@@ -9,19 +9,14 @@ fn write_fixture_file(path: &Path, contents: &[u8]) {
 fn write_fixture_document(
     path: &Path,
     channel: &str,
-    codex_command: Vec<String>,
+    codex: ProviderRuntimeIntegrationV1,
     claude_settings: String,
 ) {
     let document = ProviderRuntimeIntegrationsV1 {
         schema_version: dure_app::PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
         channel: channel.into(),
         integrations: BTreeMap::from([
-            (
-                ProviderIdV1::new("codex").unwrap(),
-                ProviderRuntimeIntegrationV1::NotificationCommand {
-                    command: codex_command,
-                },
-            ),
+            (ProviderIdV1::new("codex").unwrap(), codex),
             (
                 ProviderIdV1::new("claude").unwrap(),
                 ProviderRuntimeIntegrationV1::SettingsFile {
@@ -393,10 +388,12 @@ fn bundled_codex_launch_carries_the_semantic_lifecycle_adapter() {
         .unwrap()
         .unwrap();
 
-    assert!(
+    // On Windows its driver reports instead.
+    assert_eq!(
         plan.arguments
             .windows(2)
-            .any(|pair| { pair == ["-c", "notify=[\"/fixture/managed-codex-notify.sh\"]"] })
+            .any(|pair| { pair == ["-c", "notify=[\"/fixture/managed-codex-notify.sh\"]"] }),
+        cfg!(not(windows))
     );
     assert!(!plan.arguments.iter().any(|value| value.contains("hook")));
     assert!(
@@ -665,19 +662,31 @@ fn channel_contract_drives_both_adapters_and_rejects_outside_references() {
     let control_dir = fixture.path().join("channels").join(channel);
     dure_private_files::create_private_folders(&control_dir).unwrap();
 
-    let codex_notify = control_dir.join(if cfg!(windows) {
-        "managed-codex-notify.exe"
-    } else {
-        "managed-codex-notify.sh"
-    });
+    let codex_file = |folder: &Path| {
+        let file = folder.join(if cfg!(windows) {
+            "managed-codex-driver.json"
+        } else {
+            "managed-codex-notify.sh"
+        });
+        write_fixture_executable(&file, b"#!/bin/sh\nexit 0\n");
+        let path = file.to_str().unwrap().to_owned();
+        let integration = if cfg!(windows) {
+            ProviderRuntimeIntegrationV1::SettingsFile { path: path.clone() }
+        } else {
+            ProviderRuntimeIntegrationV1::NotificationCommand {
+                command: vec![path.clone()],
+            }
+        };
+        (path, integration)
+    };
+    let (codex_path, codex_integration) = codex_file(&control_dir);
     let claude_settings = control_dir.join("managed-claude-settings.json");
-    write_fixture_executable(&codex_notify, b"#!/bin/sh\nexit 0\n");
     write_fixture_file(&claude_settings, b"{}\n");
     let document_path = control_dir.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
     write_fixture_document(
         &document_path,
         channel,
-        vec![codex_notify.to_string_lossy().into_owned()],
+        codex_integration,
         claude_settings.to_string_lossy().into_owned(),
     );
 
@@ -709,20 +718,19 @@ fn channel_contract_drives_both_adapters_and_rejects_outside_references() {
         )
         .unwrap()
         .unwrap();
-    let notify_name = codex_notify.file_name().unwrap().to_str().unwrap();
-    // On Windows this program starts it, with the channel's environment.
-    let first = if cfg!(windows) {
-        "managed-launch"
+    if cfg!(windows) {
+        // This program starts it, with its driver.
+        assert_eq!(codex.arguments[0], "managed-launch");
+        assert!(codex.arguments.contains(&codex_path));
     } else {
-        "-c"
-    };
-    assert_eq!(codex.arguments[0], first);
-    assert!(
-        codex
-            .arguments
-            .windows(2)
-            .any(|arguments| { arguments[0] == "-c" && arguments[1].contains(notify_name) })
-    );
+        assert_eq!(codex.arguments[0], "-c");
+        assert!(
+            codex
+                .arguments
+                .windows(2)
+                .any(|pair| pair[0] == "-c" && pair[1].contains(&codex_path))
+        );
+    }
     assert!(
         !codex
             .arguments
@@ -745,12 +753,11 @@ fn channel_contract_drives_both_adapters_and_rejects_outside_references() {
     );
 
     fs::remove_file(&document_path).unwrap();
-    let outside_notify = fixture.path().join("outside-notify.sh");
-    write_fixture_executable(&outside_notify, b"#!/bin/sh\nexit 0\n");
+    let (_, outside) = codex_file(fixture.path());
     write_fixture_document(
         &document_path,
         channel,
-        vec![outside_notify.to_string_lossy().into_owned()],
+        outside,
         claude_settings.to_string_lossy().into_owned(),
     );
     let error = registry

@@ -78,8 +78,12 @@ not running and omits the current holder's latest turn). Unknown times and
 models are null.
 
 usage counts calls and tokens in Claude and Codex logs on this backend for
-the last 24 hours, or --hours 1 to 720. It groups agents by login, busiest
-first by total tokens. Input excludes cached reads. --json also includes
+the last 24 hours, or --hours 1 to 720. Newer hosts group agents across
+logins. Each model shows the agent's share of recorded tokens on that
+model and the fraction due to forks. Raw token counts cannot predict plan
+consumption. --account shows one login. JSON includes the combined view in
+agents and the login detail in rows.
+Input excludes cached reads. --json also includes
 cache writes when reported, exact counts and the first and last call times.
 Where the logs distinguish them, each agent's total includes its own calls
 and those of its forks. Unknown origins stay in the total. A registered

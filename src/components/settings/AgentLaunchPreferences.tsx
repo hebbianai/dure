@@ -10,7 +10,6 @@ import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { Segmented } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
-import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
@@ -31,8 +30,6 @@ export function AgentLaunchPreferences({ className, disabled = false }: { classN
 
 export function DefaultProvider() {
 	const { availableProviders, defaultProvider, setDefaultProvider } = useAgentLaunchPreferences();
-	// New starts another provider here instead, so the choice says so.
-	const notHere = defaultProvider && cannotRunHere(defaultProvider, { hostId: null });
 	return (
 		<div className="flex flex-col gap-2">
 			<SettingRow title={t("settings.general.defaultProvider.title")} />
@@ -49,7 +46,6 @@ export function DefaultProvider() {
 					})),
 				]}
 			/>
-			{notHere && <p className="text-xs text-muted-foreground">{notHere}</p>}
 		</div>
 	);
 }

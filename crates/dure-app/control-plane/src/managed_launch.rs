@@ -80,12 +80,28 @@ fn clear_hooks(command: &mut Command) {
 }
 
 fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
-    use std::io::Write;
-
     let search = hebbian_bounded_process::person_launch::search_path();
     let (program, script) = starting(Path::new(launch.program), search.as_deref())?;
-    let mut command = Command::new(&program);
-    command.args(&script);
+    let driver = launch.hook.map(Path::new).filter(|entry| {
+        step_of(entry).is_some_and(|step| step.activation == ManagedHookActivationV1::Driver)
+    });
+    let mut command = if let Some(entry) = driver {
+        let mut command = under_driver(entry).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "Dure can't start Codex without {}: {error}",
+                    entry.display()
+                ),
+            )
+        })?;
+        command.arg(launch.program);
+        command
+    } else {
+        let mut command = Command::new(&program);
+        command.args(&script);
+        command
+    };
     clear_hooks(&mut command);
     for key in INHERITED_LAUNCH_KEYS {
         command.env_remove(key);
@@ -109,13 +125,10 @@ fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
     } else {
         Err(io::ErrorKind::NotFound.into())
     };
-    if let Some(entry) = launch.hook
+    if let Some(entry) = launch.hook.filter(|_| driver.is_none())
         && let Err(error) = apply_hook(&mut command, Path::new(entry), node)
     {
-        let _ = writeln!(
-            io::stderr(),
-            "Dure: starting without activity reporting ({entry}): {error}"
-        );
+        without_reports(entry, &error);
     }
     command.args(approval_arguments(launch, &command));
     Ok(command)
@@ -189,6 +202,27 @@ fn approval_arguments<'a>(launch: &WindowsLaunch<'a>, command: &Command) -> &'a 
     }
 }
 
+fn without_reports(entry: &str, error: &io::Error) {
+    use std::io::Write as _;
+    let _ = writeln!(
+        io::stderr(),
+        "Dure: starting without activity reporting ({entry}): {error}"
+    );
+}
+
+/// This program as Codex's driver, before the Codex it starts.
+fn under_driver(entry: &Path) -> io::Result<Command> {
+    let entry = dunce::simplified(entry);
+    checked_step(entry)?;
+    let driver: dure_app::CodexDriverV1 = serde_json::from_slice(&std::fs::read(entry)?)?;
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .args(["codex-native-driver", "--runtime"])
+        .arg(driver.hmux_runtime)
+        .arg("--");
+    Ok(command)
+}
+
 fn is_qwen(launch: &WindowsLaunch<'_>) -> bool {
     use hmux_runtime_contract::windows_launch::{is_of_npm_package, windows_executable_name};
     let installs = |entry: &str| {
@@ -204,6 +238,7 @@ fn is_qwen(launch: &WindowsLaunch<'_>) -> bool {
 fn step_of(entry: &Path) -> Option<ManagedHookStepV1> {
     dure_app::MANAGED_HOOK_PROVIDERS_V1
         .into_iter()
+        .chain(["codex"])
         .filter_map(dure_app::managed_hook_step_v1)
         .find(|step| entry.file_name() == Some(step.entry.as_ref()))
 }
@@ -233,13 +268,11 @@ fn see_to_node(
     Ok(())
 }
 
-/// Only change the agent's argv or activate a reporter after all checks
-/// succeed. The installer's stderr belongs to the agent's terminal.
-fn apply_hook(agent: &mut Command, entry: &Path, node: io::Result<PathBuf>) -> io::Result<()> {
+/// The published folder and step of `entry`, whose files only this account can
+/// have written.
+fn checked_step(entry: &Path) -> io::Result<(&Path, ManagedHookStepV1)> {
     use dure_private_files::{assert_owner_directory, assert_owner_regular_file};
-    use std::process::Stdio;
 
-    let entry = dunce::simplified(entry);
     let directory = entry
         .parent()
         .filter(|p| p.is_absolute())
@@ -249,7 +282,19 @@ fn apply_hook(agent: &mut Command, entry: &Path, node: io::Result<PathBuf>) -> i
     for file in step.files() {
         assert_owner_regular_file(&directory.join(file)).map_err(io::Error::other)?;
     }
+    Ok((directory, step))
+}
+
+/// Only change the agent's argv or activate a reporter after all checks
+/// succeed. The installer's stderr belongs to the agent's terminal.
+fn apply_hook(agent: &mut Command, entry: &Path, node: io::Result<PathBuf>) -> io::Result<()> {
+    use std::process::Stdio;
+
+    let entry = dunce::simplified(entry);
+    let (directory, step) = checked_step(entry)?;
     match step.activation {
+        // The agent's own command (`under_driver`).
+        ManagedHookActivationV1::Driver => {}
         ManagedHookActivationV1::Argument(flag) => {
             agent.arg(flag).arg(entry);
         }
@@ -361,6 +406,53 @@ mod tests {
             let node = |folder: &PathBuf| folder.join("node.exe").is_file();
             assert!(!file.ends_with(".js") || folders.iter().any(node));
         }
+    }
+
+    #[test]
+    fn codex_starts_under_its_driver_only_with_the_channels_own_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("channel & hooks");
+        dure_private_files::create_private_directory(&folder).unwrap();
+        let hook = folder.join("managed-codex-driver.json");
+        let driver = dure_app::CodexDriverV1 {
+            hmux_runtime: temp.path().join("hmux runtime.exe"),
+        };
+        let written = serde_json::to_vec(&driver).unwrap();
+        crate::private_record::write_bytes(&hook, &written).unwrap();
+        let codex = temp.path().join("codex.exe");
+        let arguments = ["--".to_owned(), "a & b".to_owned()];
+        let launch = WindowsLaunch {
+            channel: "stable",
+            command_directory: None,
+            hook: hook.to_str(),
+            setup: None,
+            program: codex.to_str().unwrap(),
+            arguments: &arguments,
+        };
+        let words = |command: &Command| {
+            let program = std::iter::once(command.get_program());
+            program
+                .chain(command.get_args())
+                .map(|word| word.to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        let own = std::env::current_exe().unwrap();
+        let expected = [
+            own.as_os_str(),
+            "codex-native-driver".as_ref(),
+            "--runtime".as_ref(),
+            driver.hmux_runtime.as_os_str(),
+            "--".as_ref(),
+            codex.as_os_str(),
+            "--".as_ref(),
+            "a & b".as_ref(),
+        ];
+        assert_eq!(words(&command(&launch).unwrap()), expected);
+
+        crate::fixture_files::share_directory(&folder);
+        let refused = command(&launch).err().unwrap().to_string();
+        assert!(refused.contains("managed-codex-driver.json"), "{refused}");
     }
 
     #[test]

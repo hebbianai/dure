@@ -11,7 +11,6 @@ import {
 import { t } from "@/lib/i18n";
 import { agentFixture } from "@/test/agentFixtures";
 import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
-import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { PROVIDERS } from "@/types";
 import type { useWorkNew } from "./useWorkNew";
 import { useStore } from "@/store";
@@ -117,25 +116,6 @@ it("offers the cloud if possible, and says what it leaves", async () => {
 	});
 	expect(entry.textContent).toContain(t("work.place.otherwise"));
 	expect(entry.previousElementSibling?.textContent).toBe(t("work.cloud.on", { name: "Codex Cloud" }));
-});
-
-it.each([
-	["windows", null, true],
-	["windows", "studio", false],
-	["macos", null, false],
-] as const)("says in the provider list on %s, host %s, whether Codex can't run there (#1954)", async (platform, hostId, needed) => {
-	setDesktopPlatform(platform);
-	const state = newState(true, { kind: "new" });
-	Object.assign(state, { providers: ["claude", "codex"] });
-	Object.assign(state.choices, { provider: "claude", hostId });
-	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
-	fireEvent.keyDown(screen.getByRole("button", { name: t("work.new.runSettings") }), { key: "Enter" });
-	const provider = item(t("common.provider"));
-	if (!provider) throw new Error("no provider menu");
-	fireEvent.keyDown(provider, { key: "ArrowRight" });
-	const codex = await screen.findByRole("menuitemradio", { name: /^Codex/ });
-	expect(codex.textContent?.includes(t("work.new.notOnThisComputer"))).toBe(needed);
-	expect(screen.getByRole("menuitemradio", { name: /^Claude/ }).textContent).not.toContain(t("work.new.notOnThisComputer"));
 });
 
 it("keeps the project and account when a start leaves the cloud for this computer", async () => {

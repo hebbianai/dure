@@ -212,26 +212,6 @@ describe("AgentLaunchPreferences", () => {
 	});
 });
 
-it("says under a default agent when this computer can't run it", () => {
-	const sentence = t("agents.startFailure.notOnWindows", { label: "Codex" });
-	const shown = (platform: string, defaultProvider: "claude" | "codex") => {
-		vi.stubGlobal("navigator", { userAgent: "", platform });
-		useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, defaultProvider } }));
-		render(<AgentLaunchPreferences />);
-		const said = screen.queryByText(sentence) !== null;
-		cleanup();
-		return said;
-	};
-	try {
-		expect(shown("Win32", "codex")).toBe(true);
-		expect(shown("Win32", "claude")).toBe(false);
-		expect(shown("MacIntel", "codex")).toBe(false);
-	} finally {
-		vi.unstubAllGlobals();
-		useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, defaultProvider: undefined } }));
-	}
-});
-
 it("confirms the shared bypass and leaves mixed provider choices untouched on cancellation", () => {
 	useStore.setState({ providerLaunchDefaults: document, skipPermissions: { claude: true } });
 	render(<AgentLaunchPreferences />);

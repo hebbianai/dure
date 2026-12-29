@@ -1008,6 +1008,19 @@ describe("exact runtime account switch", () => {
     expect(calls[0].body).toMatchObject({ targetInteractionProfile: "native_cli", targetProviderId: provider });
   });
 
+  it("asks for a Chat's move to Claude only a backend that takes one", async () => {
+    const { result } = codexMove("claude");
+    const calls = [];
+    const report = await collectAgentRuntimeCommand({ args: ["switch", "agent-1", "chat"],
+      account: "codex-work", credentialGeneration: "gen-1", provider: "claude", expectedRevision: 1,
+      resolveBackend: async () => ({ profile: { id: "local" } }),
+      requestBackend: async (_profile, request) => { calls.push(request); return { result }; } });
+    expect(report).toMatchObject({ ok: true, result });
+    expect(calls.map(({ requiredCapabilities }) => requiredCapabilities)).toEqual([["agent_runtime.transition",
+      "agent_runtime.transition.provider_move.to_claude.v1"]]);
+    expect(calls[0].body).toMatchObject({ targetInteractionProfile: "structured_protocol", targetProviderId: "claude" });
+  });
+
   it("refuses a provider move's answer that names another provider", async () => {
     const { result } = codexMove("claude");
     const report = await collectAgentRuntimeCommand({ args: ["switch", "agent-1", "chat"],

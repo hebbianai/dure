@@ -968,7 +968,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.quickDispatch.unreachableHere": "The Dure backend on this computer can't be reached.",
 	"agents.quickDispatch.startTimedOut": "The agent hasn't started within {minutes} minutes.",
 	"agents.quickDispatch.startTimedOutOn": "The agent on {host} hasn't started within {minutes} minutes.",
-	"agents.startFailure.notOnWindows": "{label} agents can't run on Windows yet. On a server they can.",
 	"agents.startFailure.providerShutdown": "{provider} shut down on {date}. Choose another agent.",
 	"agents.startFailure.general": "The agent couldn't start.",
 	"agents.startFailure.worktree": "The worktree couldn't be created.",
