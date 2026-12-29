@@ -136,6 +136,7 @@ mod hmux_build_info;
 mod hmux_session_inspection;
 mod host_pass;
 mod hub_run_record;
+mod inbox_wake_policy;
 mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
@@ -772,6 +773,7 @@ struct OrchestrationContextBody {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OrchestrationContextGetBody {
+    resting_agent_id: Option<AgentIdV1>,
     schema_version: u16,
     session: WorkflowSessionGenerationV1,
 }
@@ -788,6 +790,8 @@ struct OrchestrationDispatchSessionReconcileBody {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExactSessionMessageOpenBody {
+    wake_urgency: Option<inbox_wake_policy::Urgency>,
+    resting_agent_id: Option<AgentIdV1>,
     schema_version: u16,
     session: WorkflowSessionGenerationV1,
     expected_endpoint_ref: String,
@@ -3973,6 +3977,13 @@ async fn exact_orchestration_context(
     session: &WorkflowSessionGenerationV1,
 ) -> Result<DispatchContextReceipt, BackendDispatchError> {
     verify_exact_orchestration_session(state, session).await?;
+    stored_orchestration_context(state, session).await
+}
+
+async fn stored_orchestration_context(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+) -> Result<DispatchContextReceipt, BackendDispatchError> {
     let target = dispatch_context_target(state, session).await?;
     let task_id = TaskIdV1::new(target.task_id.as_str())
         .map_err(|_| BackendDispatchError::from("orchestration_context_invalid"))?;
@@ -4047,7 +4058,7 @@ async fn open_session_message(
     }
     let expected_endpoint_ref = WorkerEndpointRef::new(&body.expected_endpoint_ref)
         .map_err(|_| BackendDispatchError::terminal("orchestration_request_invalid"))?;
-    let context = exact_orchestration_context(state, &body.session)
+    let context = inbox_wake_policy::context(state, &body.session, body.resting_agent_id.as_ref())
         .await
         .map_err(BackendDispatchError::stale_as_terminal)?;
     if expected_endpoint_ref != context.endpoint_fence.endpoint_ref {
@@ -4064,9 +4075,26 @@ async fn open_session_message(
         Some(sender) => Some(sender),
         None => message_sender::resolve(state, body.sender).await?,
     };
+    let agent = match body.resting_agent_id.as_ref() {
+        Some(agent) => Some(agent.clone()),
+        None => {
+            agent_runtime_session_lookup::session_agent(
+                state,
+                &session.session_id,
+                &session.workspace_id,
+            )
+            .await
+        }
+    };
+    let inbox_wake_policy::MessageWake { hold, immediate } =
+        inbox_wake_policy::message_wake(state, agent.as_ref(), sender.as_ref(), body.wake_urgency)
+            .await?;
+    if body.resting_agent_id.is_some() && hold.is_none() {
+        return Err(agent_inbox::RECIPIENT_UNAVAILABLE.into());
+    }
     let mut receipt = state
         .store
-        .interaction_service()
+        .inbox_service(hold)
         .open(OpenInteractionRequest {
             schema_version: body.schema_version,
             idempotency_key: body.idempotency_key,
@@ -4090,12 +4118,26 @@ async fn open_session_message(
         })
         .await
         .map_err(exact_message_error)?;
+    if receipt
+        .deliveries
+        .iter()
+        .any(|d| d.wake.as_ref().is_some_and(|w| w.intentional_hold()))
+    {
+        if let Some(agent) = agent {
+            state.agent_runtime_changes.announce(&agent);
+        }
+        return Ok(OpenedSessionMessage {
+            receipt,
+            wake: Ok(()),
+        });
+    }
     let wake = interaction_wake::wake_exact_session_delivery(
         state,
         &session,
         &context,
         &mut receipt.deliveries,
         body.opened_at_ms,
+        immediate,
     )
     .await;
     Ok(OpenedSessionMessage { receipt, wake })
@@ -4145,6 +4187,7 @@ async fn answer_exact_session_decision(
         &context,
         &mut receipt.deliveries,
         body.answered_at_ms,
+        true,
     )
     .await?;
     Ok(receipt)
@@ -4563,6 +4606,9 @@ pub(crate) async fn dispatch_authorized(
     request: &BackendRequest,
     peer: Option<&agent_process::Peer>,
 ) -> Result<Value, BackendDispatchError> {
+    if request.operation == inbox_wake_policy::PUT && peer.is_none() {
+        return Err(BackendDispatchError::terminal("not_the_agent"));
+    }
     if matches!(
         request.operation.as_str(),
         pull_requests::review::REVIEW
@@ -4688,6 +4734,12 @@ pub(crate) async fn dispatch_authorized(
         | storage_api::RECLAIM_OPERATION
         | storage_api::CONVERSATIONS_INSPECT_OPERATION => {
             boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
+        }
+        inbox_wake_policy::GET | inbox_wake_policy::PUT => {
+            boxed_operation(|| {
+                inbox_wake_policy::invoke(state, &request.operation, &request.body, peer)
+            })
+            .await
         }
         // Served on this computer's socket alone (`handle_connection`), where
         // the calling desktop window process is verified (#4898).
@@ -5632,6 +5684,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                 || (alone
                                     && (mail
                                         || request.operation == work_claim::PUT
+                                        || request.operation == inbox_wake_policy::PUT
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });

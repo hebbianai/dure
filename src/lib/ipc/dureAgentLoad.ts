@@ -21,6 +21,7 @@ export interface AgentLoadV1 {
 	readonly handover?: Handover;
 	/** The messages kept behind a handover. Absent when none are, and on older backends. */
 	readonly messages?: KeptMessages;
+	readonly digest?: { count: number; dueAtMs: number };
 	readonly line?: "often" | "messages" | "long";
 	/** The time threshold also holds, even when "often" takes precedence. */
 	readonly long?: boolean;
@@ -102,7 +103,10 @@ export async function readAgentLoad(
 			)
 		)
 			return;
-		const { line, canHandover, handover: progress, messages, handOff, ...load } = fact;
+		const { line, canHandover, handover: progress, messages, handOff, digest, ...load } = fact;
+		const held = asRecord(digest);
+		if (held && count(held.count) && held.count > 0 && count(held.dueAtMs) && held.dueAtMs > 0)
+			load.digest = { count: held.count, dueAtMs: held.dueAtMs };
 		const handed = asRecord(handOff);
 		if (
 			handed &&

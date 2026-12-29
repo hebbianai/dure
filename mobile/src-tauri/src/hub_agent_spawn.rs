@@ -27,6 +27,12 @@ fn on_stream<S: Read + Write>(
         Ask::Offer => HubRequest::AgentSpawnOfferV1,
         Ask::Start => HubRequest::AgentSpawnStartV1,
         Ask::Status => HubRequest::AgentSpawnStatusV1,
+        Ask::QueueList => HubRequest::AgentSpawnQueueListV1,
+        Ask::QueueGet => HubRequest::AgentSpawnQueueGetV1,
+        Ask::QueueStartNow => HubRequest::AgentSpawnQueueStartNowV1,
+        Ask::QueueReorder => HubRequest::AgentSpawnQueueReorderV1,
+        Ask::QueueRemove => HubRequest::AgentSpawnQueueRemoveV1,
+        Ask::QueueUndo => HubRequest::AgentSpawnQueueUndoV1,
     };
     // Transport loss stays an error: it is never rewritten as a refusal
     // or a fresh request. The screen reconciles its saved identity.
@@ -62,6 +68,54 @@ pub async fn hub_agent_spawn_status(
     input: Value,
 ) -> Result<Answer, CommandError> {
     exchange(app, id, input, Ask::Status).await
+}
+#[tauri::command]
+pub async fn hub_agent_spawn_queue_list(
+    app: tauri::AppHandle,
+    id: String,
+    input: Value,
+) -> Result<Answer, CommandError> {
+    exchange(app, id, input, Ask::QueueList).await
+}
+#[tauri::command]
+pub async fn hub_agent_spawn_queue_get(
+    app: tauri::AppHandle,
+    id: String,
+    input: Value,
+) -> Result<Answer, CommandError> {
+    exchange(app, id, input, Ask::QueueGet).await
+}
+#[tauri::command]
+pub async fn hub_agent_spawn_queue_start_now(
+    app: tauri::AppHandle,
+    id: String,
+    input: Value,
+) -> Result<Answer, CommandError> {
+    exchange(app, id, input, Ask::QueueStartNow).await
+}
+#[tauri::command]
+pub async fn hub_agent_spawn_queue_reorder(
+    app: tauri::AppHandle,
+    id: String,
+    input: Value,
+) -> Result<Answer, CommandError> {
+    exchange(app, id, input, Ask::QueueReorder).await
+}
+#[tauri::command]
+pub async fn hub_agent_spawn_queue_remove(
+    app: tauri::AppHandle,
+    id: String,
+    input: Value,
+) -> Result<Answer, CommandError> {
+    exchange(app, id, input, Ask::QueueRemove).await
+}
+#[tauri::command]
+pub async fn hub_agent_spawn_queue_undo(
+    app: tauri::AppHandle,
+    id: String,
+    input: Value,
+) -> Result<Answer, CommandError> {
+    exchange(app, id, input, Ask::QueueUndo).await
 }
 
 #[cfg(test)]
@@ -106,6 +160,59 @@ mod tests {
             );
             assert_eq!(wire::read_request(&mut sent, Ask::Start).unwrap(), input());
             assert!(sent.is_empty(), "no replacement key or old launch request");
+        }
+    }
+
+    #[test]
+    fn queue_requests_frame_cleanly_and_keep_lost_replies_as_errors() {
+        let cases = [
+            (
+                Ask::QueueList,
+                HubRequest::AgentSpawnQueueListV1,
+                json!({"schemaVersion": 1}),
+            ),
+            (
+                Ask::QueueGet,
+                HubRequest::AgentSpawnQueueGetV1,
+                json!({"schemaVersion": 1, "queueId": "queue-abc"}),
+            ),
+            (
+                Ask::QueueStartNow,
+                HubRequest::AgentSpawnQueueStartNowV1,
+                json!({"schemaVersion": 1, "queueId": "queue-abc"}),
+            ),
+            (
+                Ask::QueueReorder,
+                HubRequest::AgentSpawnQueueReorderV1,
+                json!({"schemaVersion": 1, "queueId": "queue-abc", "move": "first"}),
+            ),
+            (
+                Ask::QueueRemove,
+                HubRequest::AgentSpawnQueueRemoveV1,
+                json!({"schemaVersion": 1, "queueId": "queue-abc"}),
+            ),
+            (
+                Ask::QueueUndo,
+                HubRequest::AgentSpawnQueueUndoV1,
+                json!({"schemaVersion": 1, "idempotencyKey": "undo-1", "undoToken": "undo-tok"}),
+            ),
+        ];
+        for (ask, expected_request, body) in cases {
+            let answer = Answer::result(json!({"schemaVersion": 1}));
+            let response = [ack(), wire::encode_answer(&answer).unwrap()].concat();
+            let mut stream = Duplex::new(response, End::Closed);
+            assert_eq!(
+                on_stream(&mut stream, "paired-phone", body.clone(), ask).unwrap(),
+                answer
+            );
+            let mut sent = stream.written.as_slice();
+            let hello = dure_hub_protocol::hello::read_hello(&mut sent).unwrap();
+            assert_eq!(hello.request, expected_request);
+            assert_eq!(wire::read_request(&mut sent, ask).unwrap(), body);
+            assert!(sent.is_empty());
+
+            let mut dropped = Duplex::new(ack(), End::Dropped);
+            assert!(on_stream(&mut dropped, "paired-phone", body, ask).is_err());
         }
     }
 }

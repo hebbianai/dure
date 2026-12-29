@@ -192,22 +192,26 @@ fn approval_arguments<'a>(launch: &WindowsLaunch<'a>, command: &Command) -> &'a 
     match supported {
         Some(true) => args,
         Some(false) => {
-            eprintln!("{}", adapter::managed_environment::APPROVAL_LEGACY);
+            say(adapter::managed_environment::APPROVAL_LEGACY);
             &args[1..]
         }
         None => {
-            eprintln!("{}", adapter::managed_environment::APPROVAL_UNCHECKED);
+            say(adapter::managed_environment::APPROVAL_UNCHECKED);
             args
         }
     }
 }
 
 fn without_reports(entry: &str, error: &io::Error) {
-    use std::io::Write as _;
-    let _ = writeln!(
-        io::stderr(),
+    say(&format!(
         "Dure: starting without activity reporting ({entry}): {error}"
-    );
+    ));
+}
+
+/// Tells the person in the agent's terminal.
+fn say(notice: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(io::stderr(), "{notice}");
 }
 
 /// This program as Codex's driver, before the Codex it starts.

@@ -33,6 +33,9 @@ import { attachPullToRefresh } from "./pullToRefresh";
 import { watchCommands } from "./watchCommands";
 import { createWorkMessageSearch } from "./workMessageSearch";
 import { workRowState } from "./workList";
+import type { Notice } from "./toast";
+import { workQueueCommands } from "./workQueueCommands";
+import { createWorkQueueController } from "./workQueueController";
 
 /** The person's first message to an agent whose account or place Dure chose,
  * and why. */
@@ -142,6 +145,11 @@ export function createHomeListing(
 		readonly approvalGate: () => ApprovalGate;
 		/** Settles once the computers were read. */
 		readonly readAgain: () => Promise<void>;
+		readonly queue?: {
+			readonly report: (notice: string | Notice, ms?: number) => void;
+			readonly error: (notice: string | Notice) => void;
+			readonly showFolderQuestion: (hubId: string, operationId: string) => void;
+		};
 	},
 ) {
 	let first: StartedTalk | undefined;
@@ -150,6 +158,21 @@ export function createHomeListing(
 	let pulled: HTMLElement | undefined;
 	const ends = chat && createSecretEnds(chat.visible);
 	const arrangements = createHostArrangements();
+	const workQueue = chat?.queue
+		? createWorkQueueController({
+				list: workQueueCommands.hubAgentSpawnQueueList,
+				get: workQueueCommands.hubAgentSpawnQueueGet,
+				startNow: workQueueCommands.hubAgentSpawnQueueStartNow,
+				reorder: workQueueCommands.hubAgentSpawnQueueReorder,
+				remove: workQueueCommands.hubAgentSpawnQueueRemove,
+				undo: workQueueCommands.hubAgentSpawnQueueUndo,
+				refreshHubs: chat.readAgain,
+				showFolderQuestion: chat.queue.showFolderQuestion,
+				report: chat.queue.report,
+				error: chat.queue.error,
+				changed: chat.changed,
+			})
+		: undefined;
 	const chatRequests = chat
 		? createHomeChatRequests({
 				read: ipc.hubAgentChatTimeline,
@@ -196,6 +219,12 @@ export function createHomeListing(
 			choices: keptWorkChoices(localStorage),
 			notSent: unconfirmedTalks(localStorage),
 			said,
+			...(workQueue
+				? {
+						queued: workQueue.entries(listings, state().hubErrors),
+						pendingQueueUndos: workQueue.pendingUndos(),
+					}
+				: {}),
 			...(chatRequests ? { chatPending: chatRequests.pending(), chatFailures: chatRequests.failures() } : {}),
 		};
 	};
@@ -292,6 +321,8 @@ export function createHomeListing(
 		modelOffer: (card: NeedsYouCard) => modelOffers?.(card),
 		/** The choice for an agent that goes on after a fault (`faultChoices.ts`). */
 		faultChoices,
+		/** Waiting new-agent starts and detail sheet actions (`workQueueController.ts`). */
+		queue: workQueue,
 		/** Whether each place answers (`PersonalInbox.reach`). */
 		reach: () => inbox.reach(),
 		/** The way from a conversation to its agent (`agentWay`). */
@@ -320,6 +351,7 @@ export function createHomeListing(
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
 			const places = personalPlaces(paired, hubSessions, now.held.boxes);
 			inbox.observe(places, hubSessions, hubErrors);
+			workQueue?.observe(Object.values(hubSessions), hubErrors);
 			messages.observe(places, hubSessions, hubErrors, now.held.hubs, now.said);
 			chatRequests?.observe(openRequests(homeRows(now).rows, now.chatPending, now.chatFailures));
 		},
@@ -331,6 +363,7 @@ export function createHomeListing(
 			ends?.dispose();
 			messages.stop();
 			inbox.dispose();
+			workQueue?.dispose();
 			chatRequests?.dispose();
 		},
 	};

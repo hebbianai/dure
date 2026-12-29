@@ -401,3 +401,16 @@ describe("dure runs queue", () => {
     ].join("\n"));
   });
 });
+
+it("keeps a starter's batch window through a queued launch and requires its capability", async () => {
+  const policy = "agent_runtime.inbox_wake_policy.v1";
+  const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, item: { position: 1 } } }));
+  const start = { projectPath: "/repo", providerId: "claude", interactionPreference: "native_cli",
+    notifyBatchMs: 60000, prompt: "Review", idempotencyKey: "run-batch", requestBackend };
+  const older = await enqueueAgentRun({ ...start, backend: queueBackend() });
+  expect(older.error?.code).toBe("backend_capability_unsupported");
+  expect(requestBackend).not.toHaveBeenCalled();
+  await enqueueAgentRun({ ...start, backend: queueBackend([AGENT_SPAWN_QUEUE_CAPABILITY, policy]) });
+  expect(requestBackend.mock.calls[0][1]).toMatchObject({ requiredCapabilities: [AGENT_SPAWN_QUEUE_CAPABILITY, policy],
+    body: { start: { notifyBatchMs: 60000, interactionPreference: "native_cli" } } });
+});

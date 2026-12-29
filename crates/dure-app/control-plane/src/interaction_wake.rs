@@ -34,6 +34,7 @@ pub(super) async fn wake_exact_session_delivery(
     context: &DispatchContextReceipt,
     deliveries: &mut [DeliveryReceipt],
     delivered_at_ms: i64,
+    urgent: bool,
 ) -> Result<(), BackendDispatchError> {
     let Some(delivery_index) = deliveries
         .iter()
@@ -72,7 +73,11 @@ pub(super) async fn wake_exact_session_delivery(
         context,
         delivery,
         wake_capability,
-        work::Order::Normal,
+        if urgent {
+            work::Order::Immediate
+        } else {
+            work::Order::Normal
+        },
     )
     .await?;
     Ok(())
@@ -121,6 +126,7 @@ async fn claim_and_deliver(
     if !claim.applied {
         return Ok(claim.delivery);
     }
+    let batch = matches!(order, work::Order::Batch);
     let check_record = matches!(order, work::Order::Resumed { .. });
     let reference = claim.delivery.receipt_id.as_str();
     let prepared = prepare_claim(state, session, context, &claim, claimed_at_ms, order).await;
@@ -139,7 +145,9 @@ async fn claim_and_deliver(
                 context,
                 &claim.delivery,
                 wake_capability,
-                if check_record {
+                if batch {
+                    agent_orchestration::contract::BATCH_WAKE_REASON
+                } else if check_record {
                     WORK_REBOUND_WAKE_REASON
                 } else {
                     reason
@@ -191,7 +199,11 @@ async fn claim_and_deliver(
                     context,
                     &claim.delivery,
                     wake_capability,
-                    &failure.code,
+                    if batch {
+                        agent_orchestration::contract::BATCH_WAKE_REASON
+                    } else {
+                        &failure.code
+                    },
                     claimed_at_ms,
                 )
                 .await;
@@ -203,6 +215,10 @@ async fn claim_and_deliver(
         .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?
         .max(claimed_at_ms);
     let transition = match digest {
+        Some(through) if batch => DeliveryWakeTransition::TriggeredBatch {
+            effect_ref,
+            through,
+        },
         Some(through) => DeliveryWakeTransition::TriggeredDigest {
             effect_ref,
             through,
@@ -251,7 +267,12 @@ async fn prepare_claim(
     };
     let (single, message) = single.map_or((None, None), |(text, message)| (Some(text), message));
     let separate = message.is_some();
-    if !matches!(order, work::Order::Normal) && !separate {
+    let batch = matches!(order, work::Order::Batch);
+    if matches!(
+        order,
+        work::Order::BeforeReplay | work::Order::Resumed { .. }
+    ) && !separate
+    {
         return Err(person::UNAVAILABLE);
     }
     if let Some(backlog) = &claim.backlog {
@@ -261,26 +282,38 @@ async fn prepare_claim(
         {
             return Err("workflow_prompt_provider_busy");
         }
-        if !separate && unread::waits_for_earlier_read(backlog, claimed_at_ms) {
+        if !separate
+            && matches!(order, work::Order::Normal)
+            && unread::waits_for_earlier_read(backlog, claimed_at_ms)
+        {
             return Err(UNREAD_WAKE_REASON);
         }
     }
     let mut digest = None;
     if !separate
-        && let Some(backlog) = claim
-            .backlog
-            .as_ref()
-            .filter(|backlog| backlog.messages >= digest::DIGEST_WAKE_MIN_MESSAGES)
+        && let Some(backlog) = claim.backlog.as_ref().filter(|backlog| {
+            backlog.messages
+                >= if batch {
+                    2
+                } else {
+                    digest::DIGEST_WAKE_MIN_MESSAGES
+                }
+        })
     {
-        let (text, includes_work) = person::include(
-            state,
-            digest::handoff(backlog, digest::reads_by_selection(context)),
-            reference,
-            Some(backlog.through.get()),
-            queued_input,
-        )
-        .await
-        .map_err(|_| person::UNAVAILABLE)?;
+        let text = digest::handoff(backlog, digest::reads_by_selection(context));
+        let (text, includes_work) = if batch {
+            (text, None)
+        } else {
+            person::include(
+                state,
+                text,
+                reference,
+                Some(backlog.through.get()),
+                queued_input,
+            )
+            .await
+            .map_err(|_| person::UNAVAILABLE)?
+        };
         if !queued_input || includes_work.is_none() {
             digest = Some((text, backlog.through));
         }
@@ -772,6 +805,7 @@ pub(crate) async fn retry_loop(state: Arc<ServiceState>) {
         .feed_with_coalesce(Duration::ZERO);
     let mut attempted = HashMap::new();
     let mut synced_startup = false;
+    let mut deadline = None;
     loop {
         if !synced_startup && state.is_mutation_authority() {
             if let Ok(now) = now_ms() {
@@ -783,17 +817,26 @@ pub(crate) async fn retry_loop(state: Arc<ServiceState>) {
             Poll,
             Flush,
             RuntimeChanged,
+            Digest,
         }
         let trigger = tokio::select! {
             _ = interval.tick() => WakeTrigger::Poll,
+            _ = async {
+                match deadline {
+                    Some(at)=>tokio::time::sleep_until(at).await,
+                    None=>std::future::pending().await,
+                }
+            } => WakeTrigger::Digest,
             () = state.wake_watch.flush_notified() => WakeTrigger::Flush,
             Ok(_) = runtime_changes.next() => WakeTrigger::RuntimeChanged,
         };
         if !state.is_mutation_authority() {
+            deadline = None;
             continue;
         }
         let Ok(now) = now_ms() else { continue };
         match trigger {
+            WakeTrigger::Digest => flush_digests(&state, now, None).await,
             WakeTrigger::Poll => {
                 retry_queued_wakes(&state, now, &mut attempted).await;
                 sync_watched_sessions(&state, now, false).await;
@@ -807,6 +850,22 @@ pub(crate) async fn retry_loop(state: Arc<ServiceState>) {
                 sync_watched_sessions(&state, now, true).await;
             }
         }
+        // A hold announces a runtime change. Recompute from the Events,
+        // including at startup. A refused prompt waits for the next poll.
+        deadline = eligible_wake_digests(&state, None)
+            .await
+            .ok()
+            .and_then(|digests| {
+                let now = now_ms().ok()?;
+                digests
+                    .into_iter()
+                    .map(|d| d.due_at_ms)
+                    .filter(|&at| at > now)
+                    .min()
+                    .map(|at| {
+                        tokio::time::Instant::now() + Duration::from_millis((at - now) as u64)
+                    })
+            });
     }
 }
 
@@ -890,6 +949,7 @@ pub(crate) async fn retry_queued_wakes(
     now: i64,
     attempted: &mut HashMap<String, i64>,
 ) {
+    flush_digests(state, now, None).await;
     let Ok(queued) = state
         .store
         .queued_orchestration_wakes(
@@ -924,6 +984,74 @@ pub(crate) async fn retry_queued_wakes(
     });
     let due: Vec<_> = due.filter(|entry| !checking_at_rest(entry, now)).collect();
     retry_round(state, now, attempted, due).await;
+}
+
+/// Returns one pending digest per inbox using the oldest batched message that
+/// is still allowed to wake the agent (skipping messages from stopped remote
+/// links so they neither wake on their own nor hold back later messages).
+pub(crate) async fn eligible_wake_digests(
+    state: &ServiceState,
+    only: Option<&dure_app::AgentIdV1>,
+) -> Result<Vec<dure_app_sqlite::WakeDigest>, dure_app::DomainStoreErrorV1> {
+    let digests = state.store.wake_digests(only).await?;
+    if digests.iter().all(|d| remote_profile(&d.first).is_none()) {
+        return Ok(digests);
+    }
+    let reaching = crate::client_link::reaching_profile_tags(state).await;
+    state
+        .store
+        .wake_digests_where(only, |interaction_id| {
+            interaction_id
+                .and_then(crate::client_link::remote_message_profile_tag)
+                .is_none_or(|profile| {
+                    reaching
+                        .as_ref()
+                        .is_some_and(|reaching| reaching.contains(profile))
+                })
+        })
+        .await
+}
+
+/// A digest has no retry horizon. It stays due until a prompt is
+/// written, its outcome becomes uncertain, or the inbox is read.
+pub(super) async fn flush_digests(
+    state: &ServiceState,
+    now: i64,
+    only: Option<&dure_app::AgentIdV1>,
+) {
+    use crate::agent_runtime_transition_apply::deferred;
+    let Ok(digests) = eligible_wake_digests(state, only).await else {
+        return;
+    };
+    for digest in digests.into_iter().filter(|d| d.due_at_ms <= now) {
+        let agent = &digest.agent_id;
+        let mut first = digest.first;
+        if let Some(rest) = deferred::rests_for_a_message(state, agent).await {
+            if rest.session != first.session
+                || !matches!(
+                    deferred::wake_for_kept_message(
+                        state,
+                        agent,
+                        dure_app::AgentStartCauseV1::Message
+                    )
+                    .await,
+                    Ok(true)
+                )
+            {
+                continue;
+            }
+            // The new Session has a new endpoint fence.
+            let Ok(fresh) = eligible_wake_digests(state, Some(agent)).await else {
+                continue;
+            };
+            let Some(moved) = fresh.into_iter().find(|d| d.due_at_ms <= now) else {
+                continue;
+            };
+            first = moved.first;
+        }
+        let _ = retry_queued_wake(state, &first).await;
+        state.agent_runtime_changes.announce(agent);
+    }
 }
 
 /// An exact exit leaves every receipt on that generation waiting for the
@@ -1054,7 +1182,9 @@ async fn retry_queued_wake(
         .as_ref()
         .and_then(|wake| wake.reason_code.as_ref())
         .map(|code| code.as_str());
-    let order = if matches!(reason, Some(WORK_REBOUND_WAKE_REASON | work::CHECK_AT_REST)) {
+    let order = if reason == Some(agent_orchestration::contract::BATCH_WAKE_REASON) {
+        work::Order::Batch
+    } else if matches!(reason, Some(WORK_REBOUND_WAKE_REASON | work::CHECK_AT_REST)) {
         if let Some(first) = work::first_waiting(state, &queued.session).await
             && addressed_to(&first, &context)
         {

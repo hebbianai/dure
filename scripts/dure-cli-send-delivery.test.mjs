@@ -720,3 +720,11 @@ describe("which Runs may take dure send only through their inbox", () => {
       .toBe("run_send_delivery_unsupported");
   });
 });
+
+it("an app-started Agent with a timer takes a plain send in its inbox without a Run", async () => {
+  const backend = { profile: { id: "local", transport: { kind: "local" },
+    expected: { capabilities: ["agent_runtime.inbox_wake_policy.v1"] } } };
+  const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, agentId: agent.id, batchMs: 30000 } }));
+  expect(await sendTargetDelivery({ target: agent, backend, requestBackend })).toBe("inbox");
+  expect(requestBackend.mock.calls.map(([, r]) => r.operation)).toEqual(["agent_runtime.inbox_wake_policy.get"]);
+});

@@ -312,10 +312,7 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
     fn live_generation<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<
-        'a,
-        Option<crate::workflow_launch::started_hosts::Generation>,
-    > {
+    ) -> StructuredProviderRuntimeFuture<'a, Option<Generation>> {
         Box::pin(async move {
             Ok(ManagedStructuredRuntimeManager::live_generation(self, binding).await)
         })

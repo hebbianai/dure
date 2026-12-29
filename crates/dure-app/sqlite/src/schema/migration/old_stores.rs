@@ -453,7 +453,7 @@ async fn schedule_progress_migration_preserves_v105_launch_states_and_starts_und
         heard
             .steps
             .iter()
-            .any(|step| step.from == 125 && step.to == 126 && !step.rebuilds)
+            .any(|step| step.from == 126 && step.to == 127 && !step.rebuilds)
     );
     let marked: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM schedules WHERE removal_pause_revision IS NOT NULL",

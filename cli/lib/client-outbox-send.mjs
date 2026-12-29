@@ -18,6 +18,8 @@
  * the receipt of a send says how many wait for that agent (#4288). Both come
  * from this backend's own outbox: the computer says nothing about its agents.
  */
+import { parseWaitForRoom } from "./wait-duration.mjs";
+export { parseWaitForRoom };
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { ageText } from "./age-text.mjs";
@@ -53,24 +55,7 @@ const AGENT_ID_BEGINNING = /^(?:agent-)?[0-9a-f]{6,32}$/;
 const GENERATED_AGENT_ID = /^agent-[0-9a-f]{16,}$/;
 export const PARENT_PLACEMENT = "--parent goes right after --to-client, in place of the agent";
 // `--wait-for-room DURATION`: positive whole seconds, minutes or hours, up to 2h.
-const WAIT_UNIT_MS = Object.freeze({ s: 1_000, m: 60_000, h: 3_600_000 });
-const MAX_WAIT_FOR_ROOM_MS = 2 * 60 * 60 * 1_000;
 const WAIT_FOR_ROOM_INTERVAL_MS = 30_000;
-
-/** Parses `--wait-for-room DURATION` (such as `30m` or `2h`, at most `2h`). */
-export function parseWaitForRoom(value) {
-  if (typeof value === "object" && value !== null && Number.isSafeInteger(value.ms) &&
-      value.ms > 0 && value.ms <= MAX_WAIT_FOR_ROOM_MS && typeof value.label === "string") {
-    return value;
-  }
-  const text = typeof value === "string" ? value.trim() : "";
-  const parts = /^([1-9][0-9]*)([smh])$/u.exec(text);
-  const ms = parts ? Number(parts[1]) * WAIT_UNIT_MS[parts[2]] : NaN;
-  if (!Number.isSafeInteger(ms) || ms <= 0 || ms > MAX_WAIT_FOR_ROOM_MS) {
-    throw new Error("--wait-for-room takes a duration such as 30m or 2h, up to 2h.");
-  }
-  return { ms, label: text };
-}
 
 /** A send `--to-client` starts with it: `dure send --to-client AGENT
  * [--client ID] [--wait-for-room DURATION] <text...>`, `--to-client --parent`

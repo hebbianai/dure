@@ -349,4 +349,56 @@ describe("workListViewOptions", () => {
 		]);
 		expect(projected.finished.map((r) => r.agent?.id)).toEqual(["ended-1"]);
 	});
+
+	it("keeps DM-less ended unfinished agents and their leads visible in active Work until dismissed", () => {
+		const lead = makeAgentRow("lead-ended", { project: "web" });
+		lead.agent!.session = "ended";
+		lead.direct = undefined;
+		const child = makeAgentRow("child-unfinished", { project: "web" });
+		child.agent!.session = "ended";
+		child.agent!.lead = lead.key;
+		child.direct = undefined;
+		const clean = makeAgentRow("clean-ended", { project: "web" });
+		clean.agent!.session = "ended";
+		clean.direct = undefined;
+
+		// None of the DM-less ended rows are in `list.rows` (`leftOut` only).
+		const list = { rows: [], every: [lead, child, clean] };
+		const withUnfinished = projectWorkListView({
+			list,
+			choices: noChoices,
+			view: DEFAULT_WORK_LIST_VIEW_OPTIONS,
+			projectOf,
+			finish: {
+				nowMs: Date.now(),
+				turns: new Map(),
+				unfinished: { "local:child-unfinished": true },
+			},
+		});
+		expect(
+			withUnfinished.groupedBand?.groups[0]?.rows.map((r) => r.agent?.id),
+		).toEqual(["lead-ended", "child-unfinished"]);
+		expect(withUnfinished.finished.map((r) => r.agent?.id)).toEqual([
+			"clean-ended",
+		]);
+
+		// Once dismissed, both child and its ended lead move into Finished.
+		const afterDismiss = projectWorkListView({
+			list,
+			choices: noChoices,
+			view: DEFAULT_WORK_LIST_VIEW_OPTIONS,
+			projectOf,
+			finish: {
+				nowMs: Date.now(),
+				turns: new Map(),
+				unfinished: {},
+			},
+		});
+		expect(afterDismiss.groupedBand).toBeUndefined();
+		expect(afterDismiss.finished.map((r) => r.agent?.id)).toEqual([
+			"lead-ended",
+			"child-unfinished",
+			"clean-ended",
+		]);
+	});
 });

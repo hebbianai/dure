@@ -440,6 +440,21 @@ mod refresh_tests;
 mod unrefreshed;
 pub use dure_provider_transcript as transcript;
 
+/// The provider's own state directory for a resolved launch: the selected
+/// account's profile, or the provider default under `HOME`. Antigravity keeps
+/// its CLI state under `.gemini` in both cases.
+pub fn provider_state_directory(
+    provider_id: &dure_app::ProviderIdV1,
+    resolved: Option<&Path>,
+) -> Option<PathBuf> {
+    let home = || std::env::var_os(transcript::person_home::VARIABLE).map(PathBuf::from);
+    let account = resolved.map(Path::to_path_buf);
+    if provider_id.as_str() == "antigravity" {
+        return account.or_else(home).map(|root| root.join(".gemini"));
+    }
+    account.or_else(|| home().map(|root| root.join(format!(".{}", provider_id.as_str()))))
+}
+
 pub mod background_work;
 
 mod app_home {
