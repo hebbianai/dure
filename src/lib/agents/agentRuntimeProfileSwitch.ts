@@ -79,6 +79,12 @@ export function withAgentRuntimeProjectionContext(
 		: result;
 }
 
+/** An older record can lack its folder; it is then in none of them. */
+function isAgentFolder(agent: Agent, path: string): boolean {
+	const own: string | undefined = agent.worktreePath;
+	return own !== undefined && pathKey(own) === pathKey(path);
+}
+
 /** A project change is authorized only by the committed journal's exact source
  * generation. Ordinary mismatched project observations still fail closed. */
 function matchesCommittedWorkspaceMove(
@@ -86,7 +92,7 @@ function matchesCommittedWorkspaceMove(
 	context: DureAgentRuntimeProjectionContextV1,
 ): boolean {
 	const move = context.workspaceMove;
-	if (!move || pathKey(agent.worktreePath) !== pathKey(move.sourceRootPath)) return false;
+	if (!move || !isAgentFolder(agent, move.sourceRootPath)) return false;
 	if (move.sourceStructuredBinding) {
 		const profile = agent.interactionProfile;
 		const source = move.sourceStructuredBinding;
@@ -105,7 +111,6 @@ function matchesCommittedWorkspaceMove(
 	const source = move.sourceAuthority;
 	if (!source || binding?.runtime !== "hmux_managed_v1") return false;
 	return (
-		pathKey(agent.worktreePath) === pathKey(move.sourceRootPath) &&
 		source.binding.agentId === agent.id &&
 		agent.conversationId === source.binding.providerConversationId &&
 		binding.sessionId === source.binding.sessionId &&
@@ -181,7 +186,7 @@ export function resolveAgentRuntimeProjectionProject(
 	const projectless = !assigned && agentRuntimeTransitionRoute(agent, undefined);
 	const moving = matchesCommittedWorkspaceMove(agent, context);
 	if (projectless && !moving) {
-		if (pathKey(agent.worktreePath) !== pathKey(context.workspace.rootPath)) return undefined;
+		if (!isAgentFolder(agent, context.workspace.rootPath)) return undefined;
 		const path = context.project.rootPath;
 		if ((agent.runtimeBinding?.source ?? routeAuthority.target.source) === "local")
 			return { id: agent.id, path, kind: "local" };
@@ -588,7 +593,7 @@ export function projectRuntimeTransition(
 	}
 
 	const moving =
-		(agent.projectId !== project.id || pathKey(agent.worktreePath) !== pathKey(projectionContext.workspace.rootPath)) &&
+		(agent.projectId !== project.id || !isAgentFolder(agent, projectionContext.workspace.rootPath)) &&
 		matchesCommittedWorkspaceMove(agent, projectionContext);
 	if (
 		moving &&

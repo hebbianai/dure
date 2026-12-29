@@ -212,6 +212,46 @@ describe("agent runtime profile switch", () => {
 		).toBeUndefined();
 	});
 
+	it.each([
+		["neither a project nor a folder", undefined, true],
+		["neither a project nor a folder", undefined, false],
+		["a project but no folder", "project-1", true],
+		["a project but no folder", "project-1", false],
+	])("recovers an older record with %s (project %s, moved: %s)", (_kind, projectId, moved) => {
+		const older = {
+			...nativeClaude(),
+			projectId,
+			worktreePath: undefined,
+			runtimeBinding: null,
+			conversationId: "conversation-1",
+		} as unknown as Agent;
+		const options = localRecoveryOptions();
+		const projectionContext = {
+			...options.projectionContext,
+			...(moved
+				? { workspaceMove: { sourceRootPath: "/old", committedSelectionRevision: 1 } }
+				: {}),
+		} as unknown as typeof options.projectionContext;
+		const recovered = projectRuntimeTransition(
+			older,
+			{
+				agentId: "agent-1",
+				providerId: "claude",
+				interactionProfile: "structured_protocol",
+				launchSelection: defaultLaunchSelection,
+				executionProfile: { kind: "provider_default" },
+				providerConversationRef: "conversation-1",
+				interactionSessionId: "interaction-1",
+			},
+			"local",
+			resolveAgentRuntimeProjectionProject(
+				older, [project], projectionContext, options.routeAuthority,
+			),
+			{ ...options, projectionContext },
+		);
+		expect(recovered).toMatchObject({ projectId: "project-1", worktreePath: "/workspace" });
+	});
+
 	it("recovers the same route-less Agent from backend-owned project identity", () => {
 		const routeLess = {
 			...nativeClaude(),
