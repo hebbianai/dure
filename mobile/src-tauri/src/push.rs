@@ -1021,9 +1021,6 @@ pub fn reply_from_alert(
         return;
     }
     if let Some(press) = AnswerPress::read(&context, payload, request_id) {
-        let Some(words) = actions else {
-            return done(None);
-        };
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let check = async {
@@ -1035,10 +1032,12 @@ pub fn reply_from_alert(
             let result =
                 background_reply(deadline, check, || crate::hub_target(&app, &press.hub).ok())
                     .await;
+            // Without the words on file the reply is still sent; only the
+            // notice about a failure needs them.
             done(
                 result
                     .err()
-                    .and_then(|why| press.failure(&context, words, why, text)),
+                    .and_then(|why| press.failure(&context, actions?, why, text)),
             );
         });
         return;
