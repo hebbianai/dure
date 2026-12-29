@@ -690,7 +690,7 @@ fn login_inputs(home: &Path, id: &str) -> Option<Box<SshLoginInputs>> {
     SshLoginInputs::read(
         home,
         id,
-        crate::owner_write_access::account_home().as_deref(),
+        crate::owner_write_access::account::home().as_deref(),
     )
     .map(Box::new)
 }
@@ -1492,7 +1492,7 @@ impl ProfileLink {
         require_ssh_login_at(
             &selected,
             std::env::var_os("SSH_AUTH_SOCK").as_deref(),
-            crate::owner_write_access::account_home().as_deref(),
+            crate::owner_write_access::account::home().as_deref(),
         )?;
         let deadline =
             Instant::now() + Duration::from_millis(effective_connect_timeout_ms(&selected.profile));

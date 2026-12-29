@@ -1,3 +1,4 @@
+import { PROVIDER_PREFLIGHT_GUIDANCE } from "./agent-spawn-refusals.mjs";
 import { validExecutionProfile } from "./agent-spawn-query.mjs";
 import { isProviderEffortSelection, isProviderModelSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendCommandErrorReports } from "./backend-request-failure.mjs";
@@ -548,6 +549,7 @@ export function scheduleCommandExitCode(report) {
 
 export function formatScheduleCommand(report) {
   if (report.kind === "dure.schedules.error") {
+    if (report.error.remoteCode === "model_selection_unsupported") return PROVIDER_PREFLIGHT_GUIDANCE.model_selection_unsupported;
     // What is wrong with the command's own words is said as that, not as an outage.
     if (report.error.code === "backend_schedule_request_invalid" && report.error.message) return report.error.message;
     return `Dure schedules unavailable: ${report.error.remoteCode ?? report.error.code}`;
@@ -686,6 +688,7 @@ function inspectRun({ operationId }) {
 function runStatus(occurrence, runtimeStatus) {
   if (occurrence.run?.blockedBy) return "Awaiting decision";
   if (occurrence.launchState === "failed") {
+    if (occurrence.errorCode === "model_selection_unsupported") return PROVIDER_PREFLIGHT_GUIDANCE.model_selection_unsupported;
     if (occurrence.errorCode === "antigravity_first_setup_open") return "Not started: Antigravity's first setup is still open";
     if (occurrence.errorCode === "schedule_claude_project_trust_required") return "Not started: Claude doesn't trust its folder. Run it again while Dure is open there, and Dure asks the person";
     if (occurrence.errorCode === "agent_spawn_folder_not_trusted") return "Not started: the person didn't trust its folder in Dure";

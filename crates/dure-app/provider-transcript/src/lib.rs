@@ -1642,9 +1642,9 @@ const NEAR_SESSION_SETTINGS_BYTES: u64 = 256 * 1024;
 /// configuration, or only in the session, so a relaunch cannot recover it
 /// from configuration. Claude, Codex and agy record it on every turn instead.
 ///
-/// Records written before `written_since_ms`, when given, say nothing: they
-/// are of what ran before Dure relaunched the conversation with a selection
-/// of its own (#2662).
+/// Only requests since `written_since_ms` count when Dure relaunched the
+/// conversation with a selection of its own (#2662). An older request can
+/// finish after that selection (#5206).
 pub fn read_session_settings_roots(
     roots: &TranscriptRoots,
     provider: &str,
@@ -1663,11 +1663,7 @@ pub fn read_session_settings(
     written_since_ms: Option<u64>,
 ) -> Result<ProviderSessionSettings, String> {
     let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
-    Ok(read_newest_records(path, |newest_first| {
-        written_since(newest_first, written_since_ms)
-            .find_map(|value| turn(&value).map(Found::Settled))
-    })?
-    .unwrap_or_default())
+    Ok(read_session_record(path, provider, written_since_ms, turn)?.unwrap_or_default())
 }
 
 /// Reads `requestedModel` and `effort` for the newest real main-thread
@@ -1754,7 +1750,7 @@ fn claude_latest_run(
     mut newest_first: NewestRecords<'_>,
     when_asked: impl Fn(&ProviderTurnRun) -> bool,
 ) -> Option<Found<ProviderTurnRun>> {
-    let (mut run, reply) = newest_first.find_map(|value| {
+    let (run, reply) = newest_first.find_map(|value| {
         let settings = claude_turn_settings(&value)?;
         let run = ProviderTurnRun {
             model: recorded_setting(value.pointer("/message/model")).or(settings.model),
@@ -1767,31 +1763,37 @@ fn claude_latest_run(
     if !when_asked(&run) {
         return Some(Found::Settled(run));
     }
+    let asked = claude_asked_at(newest_first, reply);
+    Some(asked.map(|asked_at| ProviderTurnRun { asked_at, ..run }))
+}
+
+fn claude_asked_at(older: NewestRecords<'_>, reply: Option<String>) -> Found<Option<String>> {
+    let mut asked_at = None;
     // Claude asks its model with each prompt and each tool's result. It
     // records a reply in parts, and the result of a tool that one part called
     // can stand before the next part: only what is older than the whole reply
     // asked for it.
     let mut reply_is_whole = reply.is_none();
-    for value in newest_first {
+    for value in older {
         if value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
             continue;
         }
         match value.get("type").and_then(Value::as_str) {
             Some("assistant") if !reply_is_whole => {
                 if recorded_setting(value.pointer("/message/id")) == reply {
-                    run.asked_at = None;
+                    asked_at = None;
                 } else {
                     reply_is_whole = true;
                 }
             }
-            Some("user") if run.asked_at.is_none() => run.asked_at = recorded_at(&value),
+            Some("user") if asked_at.is_none() => asked_at = recorded_at(&value),
             _ => {}
         }
-        if reply_is_whole && run.asked_at.is_some() {
-            return Some(Found::Settled(run));
+        if reply_is_whole && asked_at.is_some() {
+            return Found::Settled(asked_at);
         }
     }
-    Some(Found::SoFar(run))
+    Found::SoFar(asked_at)
 }
 
 /// Codex records what a turn runs on as it starts, and again when it compacts
@@ -1876,35 +1878,32 @@ pub fn read_session_model_roots(
     let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
     let claude = provider == "claude";
     let agy = provider == "antigravity";
-    let says = |value: Value| {
-        if claude && claude_model_command(&value) {
+    let says = |value: &Value| {
+        if claude && claude_model_command(value) {
             return Some(SessionModel::ChangedSince);
         }
-        if let Some(model) = claude.then(|| claude_limit_model(&value)).flatten() {
+        if let Some(model) = claude.then(|| claude_limit_model(value)).flatten() {
             return Some(SessionModel::Shown(model));
         }
         if let Some(model) = agy
-            .then(|| antigravity::antigravity_picked_model(&value))
+            .then(|| antigravity::antigravity_picked_model(value))
             .flatten()
         {
             return Some(SessionModel::Shown(model.to_owned()));
         }
         // Its own quota group limits a model without a level too.
         if agy {
-            let (model, _) = antigravity::antigravity_step_model(&value)?;
+            let (model, _) = antigravity::antigravity_step_model(value)?;
             return Some(SessionModel::Recorded(model.to_owned()));
         }
-        turn(&value).map(|settings| {
+        turn(value).map(|settings| {
             settings
                 .model
                 .map_or(SessionModel::Unrecorded, SessionModel::Recorded)
         })
     };
     let path = conversation_path(roots, provider, conversation_id)?;
-    let latest = read_newest_records(&path, |newest_first| {
-        written_since(newest_first, written_since_ms)
-            .find_map(|value| says(value).map(Found::Settled))
-    })?;
+    let latest = read_session_record(&path, provider, written_since_ms, says)?;
     Ok(latest.unwrap_or(SessionModel::Unrecorded))
 }
 
@@ -2030,7 +2029,15 @@ type TurnSettingsReader = fn(&Value) -> Option<ProviderSessionSettings>;
 
 fn turn_settings_reader(provider: &str) -> Option<TurnSettingsReader> {
     match provider {
-        "claude" => Some(claude_turn_settings),
+        "claude" => Some(|value| {
+            let mut settings = claude_turn_settings(value)?;
+            // Keep the requested spelling (including [1m]). Older CLIs only
+            // name the model on the reply to this very request.
+            if settings.model.is_none() {
+                settings.model = recorded_setting(value.pointer("/message/model"));
+            }
+            Some(settings)
+        }),
         "codex" => Some(codex_turn_settings),
         "antigravity" => Some(antigravity::antigravity_turn_settings),
         _ => None,
@@ -2046,6 +2053,15 @@ enum Found<T> {
     Settled(T),
     /// Older records than were given could say more.
     SoFar(T),
+}
+
+impl<T> Found<T> {
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> Found<U> {
+        match self {
+            Self::Settled(value) => Found::Settled(f(value)),
+            Self::SoFar(value) => Found::SoFar(f(value)),
+        }
+    }
 }
 
 /// What `read` finds in the newest records of the conversation in `path`.
@@ -2074,12 +2090,63 @@ fn read_newest_records<T>(
     Ok(so_far)
 }
 
+/// A late answer still belongs to the request that started it. Look for
+/// that request in the same snapshot, even across the cutoff. Where the
+/// provider recorded no request time, keep the record's own time (#4224).
+fn read_session_record<T>(
+    path: &Path,
+    provider: &str,
+    since: Option<u64>,
+    read: impl Fn(&Value) -> Option<T>,
+) -> Result<Option<T>, String> {
+    let latest = read_newest_records(path, |mut records| {
+        let (record, result) = written_since(records.by_ref(), since)
+            .find_map(|value| read(&value).map(|result| (value, result)))?;
+        let Some(since) = since else {
+            return Some(Found::Settled(Some(result)));
+        };
+        let asked = match provider {
+            "claude" if claude_turn_settings(&record).is_some() => {
+                claude_asked_at(records, recorded_setting(record.pointer("/message/id")))
+            }
+            "codex" => {
+                let id = record.pointer("/payload/turn_id");
+                let Some(turn) = id.and_then(Value::as_str) else {
+                    return Some(Found::Settled(Some(result)));
+                };
+                // Compaction repeats a turn's context, including its model.
+                records
+                    .find_map(|value| {
+                        let opened = codex_opened_turn(&value)?;
+                        let at = (opened == turn).then(|| recorded_at(&value)).flatten();
+                        Some(Found::Settled(at))
+                    })
+                    .unwrap_or(Found::SoFar(None))
+            }
+            "antigravity" if antigravity::antigravity_step_model(&record).is_some() => {
+                match records.find(|value| {
+                    value.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE")
+                }) {
+                    Some(previous) => Found::Settled(recorded_at(&previous)),
+                    None => Found::SoFar(None),
+                }
+            }
+            _ => return Some(Found::Settled(Some(result))),
+        };
+        Some(asked.map(|at| {
+            let asked_at = at.as_deref().and_then(unix_ms);
+            asked_at.is_none_or(|ms| ms >= since).then_some(result)
+        }))
+    })?;
+    Ok(latest.flatten())
+}
+
 /// `newest_first` up to the first record written before `written_since_ms`,
 /// when given, which ends them.
 fn written_since(
-    newest_first: NewestRecords<'_>,
+    newest_first: impl Iterator<Item = Value>,
     written_since_ms: Option<u64>,
-) -> impl Iterator<Item = Value> + '_ {
+) -> impl Iterator<Item = Value> {
     newest_first
         .take_while(move |value| written_since_ms.is_none_or(|since| !written_before(value, since)))
 }

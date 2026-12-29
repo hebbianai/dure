@@ -68,6 +68,8 @@ mod agent_start_names;
 mod agent_start_queue;
 mod agent_timeline;
 mod agent_turn_stop;
+mod agent_unfinished;
+pub use agent_unfinished::AgentChatTurnSummaryV1;
 mod app_selected_accounts;
 mod browser_profiles;
 mod checkpoint_bindings;

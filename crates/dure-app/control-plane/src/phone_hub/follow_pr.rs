@@ -8,14 +8,14 @@ use crate::BackendDispatchError;
 use crate::pull_requests::follow;
 use dure_app::AgentIdV1;
 use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
-use dure_phone_hub::agent_follow_pr::PullRequestFollows;
+use dure_phone_hub::agent_follow_pr::{PullRequestFollows, PullRequestStatus};
 use dure_phone_hub::permission::{Asks, ENDED, PhonePermission};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
 
 impl PullRequestFollows for BackendChats {
-    fn statuses(&self, agent_ids: &[&str], within: Duration) -> HashMap<String, bool> {
+    fn statuses(&self, agent_ids: &[&str], within: Duration) -> HashMap<String, PullRequestStatus> {
         let Ok(backend) = self.backend() else {
             return HashMap::new();
         };

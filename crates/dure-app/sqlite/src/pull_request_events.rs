@@ -193,10 +193,25 @@ impl SqliteDomainStore {
         &self,
         agent_id: &AgentIdV1,
     ) -> Result<Vec<PullRequestEventRecordV1>, DomainStoreErrorV1> {
+        self.pull_request_events_of_agents(&[agent_id.as_str()])
+            .await
+    }
+
+    /// Resolve all listed agents' URLs together, including those observed
+    /// through work claims that have no Run receipt.
+    pub async fn pull_request_events_of_agents(
+        &self,
+        agents: &[&str],
+    ) -> Result<Vec<PullRequestEventRecordV1>, DomainStoreErrorV1> {
+        if agents.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = serde_json::to_string(agents)
+            .map_err(|error| serialization("pull request event agents", error))?;
         self.pull_request_history(
             "pull_request_events_agent_history_idx",
-            "json_extract(event_json, '$.subject.agentId') = ?1",
-            agent_id.as_str(),
+            "json_extract(event_json, '$.subject.agentId') IN (SELECT value FROM json_each(?1))",
+            &ids,
         )
         .await
     }

@@ -18,6 +18,8 @@ interface WorkSignInTarget {
 	readonly setup?: boolean;
 	/** Whose login a `backend` action signs in, as its dialog names it. */
 	readonly login?: Pick<BackendSignInDialogTarget, "profileId" | "provider" | "server"> & { readonly account: string };
+	/** Some installers also exit zero when the person declines. */
+	readonly verify?: () => Promise<boolean>;
 	/** Runs once that sign-in worked. */
 	readonly onSignedIn?: () => void;
 	/** A person can finish setup and close the terminal before the CLI exits. */
@@ -36,7 +38,7 @@ export interface WorkSignIn {
 		readonly title: string;
 		readonly setup?: boolean;
 		readonly shell?: Shell;
-		/** Present once the terminal command exited non-zero and stays open to be read. */
+		/** Keep output for retry. Zero means the requested change could not be verified. */
 		readonly failed?: { readonly exitCode: number | null };
 	};
 	/** A named login of a remote backend signs in here instead. */
@@ -69,6 +71,7 @@ interface Attempt {
 	readonly target: WorkSignInTarget;
 	readonly confirm?: () => Promise<WorkSignInTarget | undefined>;
 	shell?: Shell;
+	verificationStarted?: boolean;
 	failed?: boolean;
 	signedIn?: boolean;
 	/** Its surface went away while it goes on by itself. */
@@ -193,10 +196,16 @@ export function useWorkSignIn(
 	};
 	const exited: WorkSignIn["exited"] = (exitCode, attemptId) => {
 		const attempt = current.current;
-		if (!attempt) return;
+		if (!attempt || attempt.verificationStarted) return;
 		if (attemptId !== undefined && attempt.id !== attemptId) return;
 		attempt.target.onExit?.();
-		if (exitCode !== 0) {
+		const finish = (verified: boolean) => {
+			if (current.current !== attempt) return;
+			if (verified) {
+				attempt.signedIn = true;
+				close();
+				return;
+			}
 			attempt.failed = true;
 			const normalizedCode =
 				typeof exitCode === "number" && Number.isFinite(exitCode)
@@ -207,10 +216,13 @@ export function useWorkSignIn(
 					? { ...prev, failed: { exitCode: normalizedCode } }
 					: prev,
 			);
-			return;
+		};
+		if (exitCode === 0 && attempt.target.verify && current.current === attempt) {
+			attempt.verificationStarted = true;
+			void attempt.target.verify().then(finish, () => finish(false));
+		} else {
+			finish(exitCode === 0);
 		}
-		attempt.signedIn = true;
-		close();
 	};
 	const signedIn = () => {
 		if (current.current) current.current.signedIn = true;

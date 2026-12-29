@@ -93,6 +93,37 @@ describe("what dure run says about options it can't take", () => {
     expect(problem({ agent: "codex", provider: "codex" }, spawn)).toBeNull();
   });
 
+  it("checks only typed overrides before run, spawn and preview start work", () => {
+    const home = mkdtempSync(join(tmpdir(), "dure-permissions-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const message = "Goose runs commands without asking, unless you changed that in Goose. Leave out --permission-override to start it that way.";
+    expect(problem({ provider: "goose", handOff: true })).toBeNull();
+    expect(problem({ provider: "goose", permissionOverride: "require_approvals" })).toBe(message);
+    expect(problem({ provider: "hermes", permissionOverride: "require_approvals" }))
+      .toContain("first run: dure provider-defaults set hermes require_approvals.");
+    for (const args of [
+      ["run", "--provider", "goose"], ["spawn", "--agent", "goose"],
+      ["spawn", "--reuse", "--project", "p", "--name", "existing", "--provider", "goose"],
+      ["schedule", "create", "--provider", "goose", "--cron", "0 * * * *"],
+      ["provider-defaults", "set", "goose"],
+      ["spawn", "preview", "--provider", "goose", "--project", "p", "--name", "worker", "--no-worktree", "--idempotency-key", "key"],
+    ]) {
+      const task = args[0] === "run" ? ["task"] : args[0] === "provider-defaults" ? [] : ["--prompt", "task"];
+      const result = spawnSync(process.execPath, [cli, ...args, "--permission-override", "require_approvals", ...task], {
+        encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, DURE_HOME: join(home, "dure"), HMUX_DISCOVERY_ROOT: join(home, "hmux") },
+      });
+      if (args.includes("--reuse")) {
+        expect(result.stderr).toContain("dure spawn --reuse continues an agent that exists, so it takes no --permission-override.");
+      } else if (args[0] === "provider-defaults") {
+        expect(result.stderr).toContain("Usage: dure provider-defaults set <provider-id> require_approvals|bypass_approvals");
+      } else {
+        expect(result.stderr, args.join(" ")).toContain(message);
+      }
+      expect(result.stderr).not.toContain("Retry key:");
+      expect(result.status).not.toBe(0);
+    }
+  });
+
   it("answers a wrong start with the problem and where the options are, not with the help", () => {
     const home = mkdtempSync(join(tmpdir(), "dure-run-usage-"));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));

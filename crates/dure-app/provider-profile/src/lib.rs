@@ -17,6 +17,7 @@ pub mod amp_login;
 mod antigravity_trust;
 pub mod claude_account_settings;
 mod claude_file_lock;
+pub mod claude_live_session;
 pub mod claude_login;
 pub mod claude_memory;
 mod claude_permission_mode;

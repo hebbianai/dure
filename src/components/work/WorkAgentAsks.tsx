@@ -43,7 +43,7 @@ import {
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
-import { canResendFailedTurn, unconfirmedToSendAgain } from "@/lib/agents/chat/failedTurnResend";
+import { canResendFailedTurn, failedTurnHeldDeleted, unconfirmedToSendAgain } from "@/lib/agents/chat/failedTurnResend";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import { type LatestTurnFailure, latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
@@ -151,7 +151,7 @@ function TerminalAgentAsks({
 			</AsksPlace>
 		);
 	}
-	const waits = state === "waiting" && goesOnElsewhere(agent.provider);
+	const waits = state === "waiting" && goesOnElsewhere(agent.provider, true);
 	const matchedLimit = matchedLimitReached(runtime, waits ? waitedLimit : limitReached);
 	const failure =
 		isFailedDisplayState(state) || state === "input" || (waits && matchedLimit)
@@ -202,7 +202,7 @@ function ChatAgentAsks({
 	const waits = useAgentAttention(
 		({ recoveryWaits, recoveryFaults }) =>
 			state === "waiting" &&
-			goesOnElsewhere(agent.provider) &&
+			goesOnElsewhere(agent.provider, false) &&
 			recoveryWaits[agent.id] !== undefined &&
 			recoveryFaults[agent.id] === undefined,
 	);
@@ -316,6 +316,7 @@ function ChatAgentFailedTurn({
 			choosesModel={launchSelection !== undefined}
 			// Why a send did not go is said under the failure.
 			resend={resends ? () => void session.resendFailedTurn().catch(() => {}) : undefined}
+			heldDeleted={failedTurnHeldDeleted(session)}
 			goOn={closed ? undefined : goOn}
 			clientMessageId={session.page?.rows.find(({ item }) => item.itemId === failure.itemId)?.item.clientMessageId}
 			sendAgainFor={available.size ? new Set(available.keys()) : undefined}
@@ -383,6 +384,7 @@ function FailedTurnCard({
 	move,
 	choosesModel,
 	resend,
+	heldDeleted,
 	goOn,
 	clientMessageId,
 	sendAgainFor,
@@ -398,6 +400,7 @@ function FailedTurnCard({
 	move: ReturnType<typeof useWorkFailedTurnSwitch>;
 	choosesModel: boolean;
 	resend?: () => void;
+	heldDeleted?: string;
 	goOn?: ChatGoOn;
 	clientMessageId?: string | null;
 	sendAgainFor?: ReadonlySet<string>;
@@ -411,6 +414,7 @@ function FailedTurnCard({
 			// About holds the agent's model, as it does its account.
 			openModelPicker={choosesModel ? recovery.chooseAccount : undefined}
 			resend={resend}
+			heldDeleted={heldDeleted}
 			goOn={goOn}
 			sendAgainFor={sendAgainFor}
 			sentAgain={sentAgain}

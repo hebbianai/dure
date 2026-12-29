@@ -42,7 +42,7 @@ const calls = vi.hoisted(() => ({
 	move: vi.fn<AccountMove>(),
 	logins: vi.fn<(profileId?: string) => unknown>(),
 	launch: vi.fn<() => unknown>(),
-	movesTerminals: vi.fn(async (_profileId: string) => true),
+	movesTerminals: vi.fn(async (_profileId: string, _target: string) => true),
 	tell: vi.fn<typeof import("@/lib/work/writeFirst").writeFirst>(),
 	toast: vi.fn(),
 	hold: vi.fn<typeof import("@/lib/ipc/dureAgentRuntimeHold").readAgentRuntimeHold>(async () => undefined),
@@ -218,6 +218,20 @@ it("sends the message again after a lost connection, as the pane does", async ()
 	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.connectionLost"));
 	await press(t("common.retry"));
 	expect(resend).toHaveBeenCalledOnce();
+});
+
+it("says why the turn can't be tried again once the message it held was deleted, as the pane does (#5119)", () => {
+	const { page } = lostConnection(chatComposerSessionFixture("claude"));
+	const [cause, ended] = page.rows;
+	// The backend gives the message's own row as the fact, and keeps no
+	// message of the turn to send again.
+	const body = { type: "provider_evidence" as const, namespace: "dure.delivery", kind: "deleted", value: { clientMessageId: "message-1", message: true } };
+	const gone = { ...cause!, item: { ...cause!.item, itemId: "gone", body } };
+	failed("provider_error", {
+		page: { ...page, latestFailure: { ...page.latestFailure, userInput: null }, rows: [gone, cause!, ended!] },
+	});
+	expect(screen.getByText(t("agents.chat.turnFailure.heldDeleted"))).toBeTruthy();
+	expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
 });
 
 it("keeps its buttons while the agent's work shows beside, without the way to that work", () => {
@@ -1823,4 +1837,25 @@ it("says to write such a message again where the page doesn't hold it", () => {
 	expect(screen.getByText(t("agents.chat.turnFailure.writeAgainIfUnanswered"))).toBeTruthy();
 	expect(names()).not.toContain(t("team.notDelivered.sendAgain"));
 	expect(names()).not.toContain(t("agents.chat.recovery.goOn"));
+});
+
+it("goes on with Claude Code in one press from a Codex terminal, where the backend takes that way (#2857)", async () => {
+	const onCodex: Agent = { ...terminal, provider: "codex", credentialId: "acc-codex" };
+	const toClaude = t("agents.chat.recovery.goOnWith", { provider: "Claude Code" });
+	const claudeHasRoom = () => {
+		codexHasRoom();
+		usage = [read("acc-team", 10), read("acc-codex", 100)];
+	};
+	calls.move.mockResolvedValue({ kind: "completed", conversationId: "thread" });
+	claudeHasRoom();
+	calls.movesTerminals.mockResolvedValueOnce(false);
+	failedInTerminal("usage_limit", true, 90_001, onCodex);
+	await waitFor(() => expect(calls.movesTerminals).toHaveBeenLastCalledWith(expect.anything(), "claude"));
+	await act(async () => {});
+	expect(screen.queryByRole("button", { name: toClaude })).toBeNull();
+	cleanup();
+	failedInTerminal("usage_limit", true, 90_002, onCodex);
+	await screen.findByRole("button", { name: toClaude });
+	await press(toClaude);
+	expect(calls.move).toHaveBeenCalledExactlyOnceWith("acc-team", { targetProviderId: "claude" });
 });

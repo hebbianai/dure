@@ -7,7 +7,7 @@ use dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1;
 use serde_json::json;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdout, Command};
 use tokio::task::JoinSet;
 use tokio::time::{Duration, Instant, timeout_at};
 
@@ -72,7 +72,11 @@ pub enum PersistentConnection {
     Local(BufReader<LocalStream>),
     Ssh {
         child: Box<SshChild>,
-        stdin: ChildStdin,
+        #[cfg(not(all(test, unix)))]
+        stdin: tokio::process::ChildStdin,
+        // Unit tests can substitute a writer that fails partway through a frame.
+        #[cfg(all(test, unix))]
+        stdin: Box<dyn tokio::io::AsyncWrite + Send + Unpin>,
         stdout: BufReader<ChildStdout>,
         materials: Option<ssh_references::PinnedSshReferences>,
         /// Whether the child runs the host's gateway, whose exit status can
@@ -488,6 +492,8 @@ impl PersistentConnection {
                         "the SSH backend output stream is unavailable",
                     )
                 })?;
+                #[cfg(all(test, unix))]
+                let stdin = Box::new(stdin);
                 Ok(Self::Ssh {
                     child,
                     stdin,
