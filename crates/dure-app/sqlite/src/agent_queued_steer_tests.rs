@@ -267,6 +267,8 @@ async fn the_drain_selects_one_input_through_existing_indexes() {
         crate::agent_queued_steer::Waiting::Any.next()
     )))
     .bind(interaction_binding().interaction_session_id.as_str())
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
     .fetch_all(&store.pool)
     .await
     .unwrap();

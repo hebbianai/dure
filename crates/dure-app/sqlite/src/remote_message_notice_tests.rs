@@ -197,14 +197,35 @@ async fn a_fallback_without_a_failed_effect_does_not_hide_a_remote_notice() {
         .record_agent_steer_intent_from(&steer, None, Some(&AgentNoticeV1::remote_message(from())))
         .await
         .unwrap();
-    store
-        .enqueue_agent_turn_from(
-            &remote_input("remote-2-queued"),
-            None,
-            Some(&AgentNoticeV1::remote_message(from())),
-        )
-        .await
-        .unwrap();
+    // The current writer rejects a second ID while the original is
+    // prepared. Recreate an older writer's copy to test the reader.
+    let copy = remote_input("remote-2-queued");
+    let notice = AgentNoticeV1::remote_message(from());
+    assert!(
+        store
+            .enqueue_agent_turn_from(&copy, None, Some(&notice))
+            .await
+            .is_err()
+    );
+    let mut tx = store.pool.begin().await.unwrap();
+    crate::agent_queue::record_state_on(
+        &mut tx,
+        &interaction_binding(),
+        &copy,
+        dure_app::AgentQueuedTurnStateV1::Queued,
+        copy.requested_at_ms,
+    )
+    .await
+    .unwrap();
+    crate::remote_message_notices::put_on(
+        &mut tx,
+        &copy.interaction_session_id,
+        &copy.client_message_id,
+        &notice,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
     assert!(
         tail(&store)
             .await

@@ -1192,6 +1192,78 @@ fn accept_event(
     }
 }
 
+/// The sender read a refused steer, but the provider's acceptance can be
+/// committed before the sender writes the fallback under its second ID.
+#[tokio::test]
+async fn a_stale_fallback_cannot_resubmit_an_accepted_or_unconfirmed_message() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("late-queue.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    for index in 1..=2 {
+        let steer = AgentStartTurnIntentV1 {
+            turn_id: start_turn().turn_id,
+            ..queued_input(index)
+        };
+        store
+            .record_agent_steer_intent_from(&steer, None, None)
+            .await
+            .unwrap();
+        let mut outcome = left_unconfirmed(&steer);
+        if index == 1 {
+            outcome.provider_receipt = Some(json!({"errorCode": "turn_not_running"}));
+        }
+        store.complete_agent_turn_effect(&outcome).await.unwrap();
+        if index == 1 {
+            store
+                .apply_agent_provider_event(&accept_event(
+                    1,
+                    steer.runtime.clone(),
+                    &steer.client_message_id,
+                    210,
+                ))
+                .await
+                .unwrap();
+        }
+        let effect = store
+            .agent_input_effect(&steer.interaction_session_id, &steer.client_message_id)
+            .await
+            .unwrap()
+            .unwrap();
+        if index == 1 {
+            assert_eq!(effect.state, AgentTurnEffectStateV1::Accepted);
+            assert_eq!(effect.provider_receipt.unwrap()["acceptedEventSequence"], 1);
+        } else {
+            assert!(dure_app::agent_input_is_unconfirmed(
+                effect.provider_receipt.as_ref()
+            ));
+        }
+        let id = dure_app::refused_steer_queue_id(steer.client_message_id.as_str());
+        let retry = AgentStartTurnIntentV1 {
+            turn_id: AgentTurnIdV1::new(&id).unwrap(),
+            client_message_id: AgentClientMessageIdV1::new(&id).unwrap(),
+            ..steer
+        };
+        assert!(
+            store
+                .queue_agent_input(&retry, None, dure_app::AgentQueuedInputRouteV1::Sent)
+                .await
+                .is_err(),
+            "a second ID must not bypass the original receipt"
+        );
+        assert!(
+            store
+                .claim_queued_agent_steer(&retry.interaction_session_id, &retry.runtime, 220)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+}
+
 #[tokio::test]
 async fn accept_input_settles_unconfirmed_drain_and_hides_line() {
     let root = TempDir::new().unwrap();

@@ -47,7 +47,7 @@ pub(crate) async fn assert_background_recovered(
     assert_eq!(queued, ["client-background-queued"]);
 }
 
-pub(crate) async fn assert_cloud_steer_unconfirmed(
+pub(crate) async fn assert_steer_unconfirmed(
     service: &Arc<ConversationService>,
     binding: &AgentInteractionBindingV1,
 ) {
