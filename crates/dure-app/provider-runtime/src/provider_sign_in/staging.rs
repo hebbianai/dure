@@ -20,7 +20,7 @@ use hmux_client::ProviderStateEnvironment;
 use tokio::process::Command;
 
 use super::{SignInFailureV1, parse_target, valid_sign_in_id};
-use crate::provider_login_observation::CODEX_CREDENTIAL_FILE;
+use crate::provider_login_observation::{CODEX_CREDENTIAL_FILE, codex_system_directory};
 
 const PREFIX: &str = ".dure-sign-in-";
 
@@ -32,11 +32,7 @@ pub(super) struct Stage {
 }
 
 fn settings(account: &Path) -> io::Result<CodexSignIn> {
-    #[cfg(test)]
-    let system = account.join("etc/codex");
-    #[cfg(not(test))]
-    let system = dure_provider_profile::sign_in::codex_system_directory();
-    codex_sign_in(account, &system)
+    codex_sign_in(account, &codex_system_directory(account))
 }
 
 impl Stage {

@@ -516,7 +516,7 @@ log_codes! {
 #[cfg(windows)]
 impl HomeEntry {
     /// `name` is an entry's, or the path of the folder itself.
-    pub(crate) fn of(name: &std::ffi::OsStr) -> Option<Self> {
+    pub fn of(name: &std::ffi::OsStr) -> Option<Self> {
         if std::path::Path::new(name).is_absolute() {
             return Some(Self::Home);
         }

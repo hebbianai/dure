@@ -27,6 +27,17 @@ use serde_json::Value;
 
 /// The file in CODEX_HOME that Codex keeps a login in.
 pub const CODEX_CREDENTIAL_FILE: &str = "auth.json";
+
+/// Unit tests keep system settings under each account. A spawned backend
+/// gets its own system directory from the integration harness instead.
+pub(crate) fn codex_system_directory(_account: &Path) -> PathBuf {
+    #[cfg_attr(not(test), cfg(feature = "test-support"))]
+    if std::env::var_os("DURE_TEST_CODEX_SYSTEM_DIR").is_none() {
+        return _account.join("etc/codex");
+    }
+    dure_provider_profile::sign_in::codex_system_directory()
+}
+
 /// Where a Codex login's ID token names its ChatGPT plan.
 const CODEX_PLAN_CLAIM: &str = "/https:~1~1api.openai.com~1auth/chatgpt_plan_type";
 /// Where a Codex login's ID token names its ChatGPT user.
@@ -667,10 +678,7 @@ pub(crate) fn observe(
                 Some(CODEX_NOT_SIGNED_IN | CODEX_LOGIN_EXPIRED)
             ) && !auth.is_file()
             {
-                #[cfg(test)]
-                let system = home.join("etc/codex");
-                #[cfg(not(test))]
-                let system = dure_provider_profile::sign_in::codex_system_directory();
+                let system = codex_system_directory(home);
                 if !dure_provider_profile::sign_in::codex_uses_file_store(home, &system) {
                     usage.last_check = None;
                     usage.signed_out = None;
