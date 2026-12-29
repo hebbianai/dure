@@ -16,6 +16,13 @@ use dure_app::{
 
 pub(super) const TIMEOUT: Duration = Duration::from_secs(8);
 
+pub(crate) fn terminal_busy(host: &crate::hmux_session_inspection::HmuxSessionInspection) -> bool {
+    host.program_prevents_stop()
+        || host.is_agent_working()
+        || host.has_background_work()
+        || host.controller_input_pending == Some(true)
+}
+
 pub(super) async fn inspect(
     state: &ServiceState,
     run: &ScheduleOccurrenceRecordV2,
@@ -150,10 +157,7 @@ async fn check(
             if runtime.last_turn_by_person || host.turn_completed_count().ok_or("unreadable")? > 1 {
                 return Err("input");
             }
-            if host.is_agent_working()
-                || host.has_background_work()
-                || host.controller_input_pending == Some(true)
-            {
+            if terminal_busy(&host) {
                 return Err("working");
             }
             // Stop preview can fill in the conversation without changing the session.

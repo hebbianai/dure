@@ -50,6 +50,8 @@ export interface DemoSession {
   readonly notificationsMuted?: true;
   /** Kept on its account from the phone's row menu, likewise. */
   readonly recoveryPinned?: true;
+  /** Following its pull request from the phone's row menu, likewise. */
+  readonly followPullRequest?: true;
 }
 
 export interface DemoHub {
@@ -276,10 +278,20 @@ export function toProbeSession(hub: DemoHub, session: DemoSession, now: number):
       // An agent row names its agent and the settings a computer applies, and
       // may be removed, so the row menu offers each one as a real computer's would.
       ...(session.kind === "agent"
-        ? { agentId: session.id, agentSettings: HUB_AGENT_SETTING_KINDS, removable: true }
+        ? {
+            agentId: session.id,
+            agentSettings: HUB_AGENT_SETTING_KINDS.filter(
+              (kind) =>
+                kind !== "follow_pull_request" ||
+                session.followPullRequest === true ||
+                (Boolean(session.branch) && session.branch !== "main" && session.branch !== "(detached)"),
+            ),
+            removable: true,
+          }
         : {}),
       ...(session.notificationsMuted ? { notificationsMuted: true } : {}),
       ...(session.recoveryPinned ? { recoveryPinned: true } : {}),
+      ...(session.followPullRequest ? { followPullRequest: true } : {}),
     },
   };
 }

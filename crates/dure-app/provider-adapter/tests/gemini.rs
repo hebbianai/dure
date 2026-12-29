@@ -5,7 +5,7 @@ use dure_provider_adapter::{
 };
 
 #[test]
-fn gemini_carries_the_prompt_on_fresh_launches_and_windows_resumes() {
+fn gemini_carries_the_prompt_on_fresh_launches_only() {
     let provider = ProviderIdV1::new("gemini").unwrap();
     let prompt = "Review 'quoted'\n한글";
     let plan = native_provider_launch_plan_with_initial_prompt(
@@ -30,17 +30,13 @@ fn gemini_carries_the_prompt_on_fresh_launches_and_windows_resumes() {
         );
         assert_eq!(
             launch.prompt_target(&provider, Some("conversation-1")),
-            Some(if cfg!(windows) {
-                AgentProviderPromptTargetV1::LaunchArgument
-            } else {
-                AgentProviderPromptTargetV1::ProviderEvent
-            })
+            Some(AgentProviderPromptTargetV1::ProviderEvent)
         );
     }
 }
 
 #[test]
-fn gemini_resumes_the_exact_conversation_with_the_runners_prompt_delivery() {
+fn gemini_resumes_the_exact_conversation_and_leaves_the_prompt_to_the_host() {
     let provider = ProviderIdV1::new("gemini").unwrap();
     let resume = |prompt| {
         native_provider_launch_plan_with_initial_prompt(
@@ -68,28 +64,6 @@ fn gemini_resumes_the_exact_conversation_with_the_runners_prompt_delivery() {
     let prepared: Vec<_> = std::iter::once(plan.executable)
         .chain(plan.arguments)
         .collect();
-    if cfg!(windows) {
-        let mut expected = prepared.clone();
-        expected.extend(["--prompt-interactive".to_owned(), prompt.to_owned()]);
-        let plan = resume(Some(prompt)).unwrap().unwrap();
-        assert_eq!(
-            std::iter::once(plan.executable)
-                .chain(plan.arguments)
-                .collect::<Vec<_>>(),
-            expected
-        );
-        assert_eq!(
-            native_provider_command_with_initial_prompt(
-                &provider,
-                Some("conversation-1"),
-                prepared,
-                prompt
-            )
-            .unwrap(),
-            expected
-        );
-        return;
-    }
     assert_eq!(
         resume(Some(prompt)).unwrap_err().as_str(),
         "initial_prompt_launch_unsupported"

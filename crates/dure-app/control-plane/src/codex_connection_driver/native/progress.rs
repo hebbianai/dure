@@ -8,8 +8,6 @@ use std::{
 };
 
 mod evidence;
-#[cfg(test)]
-mod tests;
 
 /// The delivery reference of a wake prompt, a single message's or a
 /// digest's, as `interaction_wake` wrote it.
@@ -22,10 +20,10 @@ pub(super) fn wake_message(message: &Value) -> Option<String> {
     InboxWake::read(input[0].get("text")?.as_str()?).map(|wake| wake.reference)
 }
 
-pub(super) struct Progress {
-    pub(super) compaction_edge: Option<AgentCompaction>,
-    source: String,
-    sequence: u64,
+pub(crate) struct Progress {
+    pub(crate) compaction_edge: Option<AgentCompaction>,
+    pub(crate) source: String,
+    pub(crate) sequence: u64,
     turn: Option<String>,
     turn_completed: bool,
     evidence: evidence::Evidence,
@@ -64,7 +62,7 @@ impl Default for Progress {
     }
 }
 impl Progress {
-    pub(super) fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         *self = Self::default();
     }
     pub(super) fn correlate(&mut self, delivery_receipt_id: String, turn: &str) {
@@ -88,7 +86,7 @@ impl Progress {
         self.sequence = self.sequence.saturating_add(1);
         self.dirty = true;
     }
-    pub(super) fn observe(&mut self, message: &Value, thread: &str, now: Instant) -> bool {
+    pub(crate) fn observe(&mut self, message: &Value, thread: &str, now: Instant) -> bool {
         if message.pointer("/params/threadId").and_then(Value::as_str) != Some(thread) {
             return false;
         }
@@ -206,7 +204,7 @@ impl Progress {
         self.advance();
         true
     }
-    pub(super) fn take(
+    pub(crate) fn take(
         &mut self,
         now: Instant,
         resource_working: bool,
@@ -233,7 +231,7 @@ impl Progress {
             message_turns: self.messages.clone(),
         })
     }
-    pub(super) fn activity(&mut self, working: bool) {
+    pub(crate) fn activity(&mut self, working: bool) {
         if self.sequence == 0 {
             return;
         }

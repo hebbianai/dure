@@ -362,31 +362,7 @@ impl crate::SqliteDomainStore {
         let Some(binding) = binding_on(&mut tx, session).await? else {
             return Ok(false);
         };
-        // Domain IDs cannot contain GLOB metacharacters.
-        let held: Vec<String> = sqlx::query_scalar(
-            "SELECT client_message_id FROM agent_turn_effects WHERE interaction_session_id = ?1 \
-             AND (client_message_id = ?2 OR client_message_id GLOB ?3 \
-               OR client_message_id GLOB ?4)",
-        )
-        .bind(session.as_str())
-        .bind(original.as_str())
-        .bind(format!(
-            "{}*",
-            dure_app::refused_steer_queue_id(original.as_str())
-        ))
-        .bind(format!(
-            "{}*",
-            dure_app::edited_input_prefix(original.as_str())
-        ))
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(failed)?;
-        for id in held {
-            let id = AgentClientMessageIdV1::new(id)
-                .map_err(|error| corrupt_identifier("held client_message_id", error))?;
-            let Some(effect) = turn_effect_on(&mut tx, session, &id).await? else {
-                continue;
-            };
+        for effect in held_on(&mut tx, session, original).await? {
             // The notice of a cut turn that gives several messages again is
             // one input under a second ID, and this its first message. Left
             // withdrawn too, it goes on with the others' words once the
@@ -423,6 +399,42 @@ impl crate::SqliteDomainStore {
         tx.commit().await.map_err(failed)?;
         Ok(changed)
     }
+}
+
+/// What turns hold of the message `original`, each under the ID a turn took
+/// it by: the message itself, its edits, and a copy of either that a turn
+/// took from the queue.
+pub(crate) async fn held_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    original: &AgentClientMessageIdV1,
+) -> Result<Vec<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
+    // Domain IDs cannot contain GLOB metacharacters.
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT client_message_id FROM agent_turn_effects WHERE interaction_session_id = ?1 \
+         AND (client_message_id = ?2 OR client_message_id GLOB ?3 \
+           OR client_message_id GLOB ?4)",
+    )
+    .bind(session.as_str())
+    .bind(original.as_str())
+    .bind(format!(
+        "{}*",
+        dure_app::refused_steer_queue_id(original.as_str())
+    ))
+    .bind(format!(
+        "{}*",
+        dure_app::edited_input_prefix(original.as_str())
+    ))
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_held_agent_input", error))?;
+    let mut held = Vec::with_capacity(ids.len());
+    for id in ids {
+        let id = AgentClientMessageIdV1::new(id)
+            .map_err(|error| corrupt_identifier("held client_message_id", error))?;
+        held.extend(turn_effect_on(connection, session, &id).await?);
+    }
+    Ok(held)
 }
 
 /// How many of a conversation's rows are read for the turn that a waiting

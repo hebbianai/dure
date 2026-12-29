@@ -60,6 +60,13 @@ const server = http.createServer(async (request, response) => {
   const newest = JSON.stringify(contents.at(-1));
   joinedMessages.push([...JSON.stringify(contents).matchAll(/DURE_QA_JOINED ([a-z-]+)/gu)].map((match) => match[1]));
   for (const [, caller] of JSON.stringify(contents.filter((content) => content.parts?.some((part) => part.functionResponse))).matchAll(/released by ([\w-]+)/gu)) callers.add(caller);
+  // A turn that the model's service turns down.
+  if (newest.includes("DURE_QA_REFUSED")) {
+    observations.push("refused");
+    response.writeHead(403, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ error: { code: 403, message: "The fixture model refuses this key.", status: "PERMISSION_DENIED" } }));
+    return;
+  }
   const joined = newest.includes("DURE_QA_JOINED");
   const command = newest.match(/DURE_QA_COMMAND_(\w+?)_END/u)?.[1];
   observations.push(joined ? "joined" : command ? `command ${command}` : "answer");
@@ -100,8 +107,8 @@ try {
   process.stdout.write(await run(test, ["--ignored", "--nocapture", "--test-threads=1", "live_antigravity_"], { env }));
   console.log(`The model was asked: ${observations.join(", ")}`);
   assert.equal(observations.filter((entry) => entry === "joined").length, 2, "each message that joined a turn is answered once");
-  assert.deepEqual(joinedMessages.at(-1), ["one", "two"], "the conversation holds each message agy took, once");
-  assert.deepEqual([...new Set(joinedMessages.flat())], ["one", "two"], "the model never gets a message agy refused or a Stop dropped");
+  assert.deepEqual(joinedMessages.at(-1), ["one", "two", "three"], "the conversation holds each message agy took, once");
+  assert.deepEqual([...new Set(joinedMessages.slice(0, -1).flat())], ["one", "two"], "a message that a Stop cut off reaches the model with the next turn, not before");
   assert.deepEqual([...callers], ["agent-antigravity-scale-0"], "a command's own shell names the Chat's Agent");
   assert(!fs.existsSync(reported), "Chat's agy runs no hook that a terminal launch selected");
   console.log(`agy ${VERSION} conformance passed`);

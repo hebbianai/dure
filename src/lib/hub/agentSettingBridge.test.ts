@@ -154,4 +154,23 @@ describe("answerHubAgentSetting", () => {
 			});
 		});
 	});
+
+	it("refuses backend-owned pull request following if routed to the desktop screen", async () => {
+		const report = vi.fn(async () => true);
+
+		await answerHubAgentSetting(
+			{
+				request_id: "agent-setting-2",
+				agent_id: agent.id,
+				setting: { kind: "follow_pull_request", following: true },
+			},
+			report,
+		);
+
+		expect(report).toHaveBeenCalledWith("agent-setting-2", {
+			applied: false,
+			code: "apply_failed",
+			detail: "Pull request following is handled by the agent's backend",
+		});
+	});
 });
