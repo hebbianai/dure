@@ -490,16 +490,13 @@ async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
 }
 
 /// The `chatRuntime` `attach` adds to the live row of `relay`.
-pub(crate) async fn listed_chat_runtime(
-    state: &ServiceState,
-    relay: &WorkflowSessionGenerationV1,
-) -> Value {
+async fn listed_chat_runtime(state: &ServiceState, relay: &WorkflowSessionGenerationV1) -> Value {
     let mut rows = vec![session_row(relay, "healthy")];
     crate::session_chat_runtime::attach(state, &mut rows).await;
     rows[0]["chatRuntime"].take()
 }
 
-pub(crate) async fn hosted_chat() -> (
+async fn hosted_chat() -> (
     TempDir,
     ServiceState,
     AgentInteractionBindingV1,
@@ -524,18 +521,83 @@ pub(crate) async fn hosted_chat() -> (
     (_root, state, binding, relay)
 }
 
-pub(crate) async fn chat_turn_event(
-    state: &ServiceState,
-    binding: &AgentInteractionBindingV1,
-    sequence: i64,
-    id: &str,
-    event: AgentTimelineLifecycleStateV1,
-) {
+#[tokio::test]
+async fn a_chat_row_marks_a_turn_finished_while_the_same_input_waits() {
+    use dure_app::AgentTimelineLifecycleStateV1::{TurnCompleted, TurnStarted};
+    use dure_app::{AgentCancelQueuedTurnV1, AgentQueuedTurnStore as _, AgentStartTurnIntentV1};
+
+    let (_root, state, binding, relay) = hosted_chat().await;
+    let register = || {
+        state
+            .agent_conversation_runtimes
+            .register(binding.clone(), Arc::new(UnansweredCommands))
+            .unwrap()
+    };
+    register();
     let mut chat = ChatConversation {
         binding: binding.clone(),
-        sequence: sequence - 1,
+        sequence: 0,
     };
-    chat.commit(state, vec![chat.lifecycle(id, event)]).await;
+    chat.commit(&state, vec![chat.lifecycle("started", TurnStarted)])
+        .await;
+    let since = crate::now_ms().unwrap() - 20 * 60_000;
+    let enqueue = async |id: &str| {
+        let intent = AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: dure_app::AgentTurnIdV1::new(format!("turn-{id}")).unwrap(),
+            client_message_id: dure_app::AgentClientMessageIdV1::new(id).unwrap(),
+            input: "private input".into(),
+            requested_at_ms: since,
+        };
+        state.store.enqueue_agent_turn(&intent, None).await.unwrap();
+        intent.client_message_id
+    };
+    let first = enqueue("first").await;
+    enqueue("second").await;
+    let wait = async || listed_chat_runtime(&state, &relay).await["queuedInputs"].take();
+    let ordinary = json!({"count": 2, "sinceMs": since});
+    let marked = json!({"count": 2, "sinceMs": since, "turnCompletedWhileWaiting": true});
+    // A long working turn and repeated reads alone say nothing.
+    assert_eq!(wait().await, ordinary);
+    assert_eq!(wait().await, ordinary);
+    chat.commit(&state, vec![chat.lifecycle("finished", TurnCompleted)])
+        .await;
+    assert_eq!(wait().await, marked);
+    assert_eq!(wait().await, marked);
+
+    // The next head was already waiting, with the same timestamp and count.
+    state
+        .store
+        .cancel_queued_agent_turn(
+            &AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                client_message_id: first,
+                notice_revision: None,
+            },
+            since + 1,
+        )
+        .await
+        .unwrap();
+    enqueue("third").await;
+    assert_eq!(wait().await, ordinary);
+    chat.commit(&state, vec![chat.lifecycle("next", TurnCompleted)])
+        .await;
+    assert_eq!(wait().await, marked);
+    // Recovery reattaches even when the binding is unchanged.
+    register();
+    assert_eq!(wait().await, ordinary);
+    chat.commit(&state, vec![chat.lifecycle("again", TurnCompleted)])
+        .await;
+    assert_eq!(wait().await, marked);
+    // A disconnected provider may still have a listed conversation.
+    state
+        .agent_conversation_runtimes
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+    assert_eq!(wait().await, ordinary);
 }
 
 /// A Chat row whose turn ended reads background work its provider reports
@@ -1227,7 +1289,7 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
 }
 
 /// A provider that is never asked anything here.
-pub(crate) struct UnansweredCommands;
+struct UnansweredCommands;
 
 impl crate::agent_conversation::AgentProviderCommands for UnansweredCommands {
     fn start_turn<'a>(

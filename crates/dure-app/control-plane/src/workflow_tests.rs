@@ -57,7 +57,7 @@ use crate::service_fixture::*;
 use convergence::{HANG_DEADLINE, clock_advances, eventually};
 
 mod admitted_login_check_tests;
-pub(crate) mod agent_conversation_activity_tests;
+mod agent_conversation_activity_tests;
 mod agent_conversation_history_tests;
 mod agent_conversation_recovery_tests;
 mod agent_goal_tests;

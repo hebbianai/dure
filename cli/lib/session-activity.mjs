@@ -30,5 +30,5 @@ export function heldColumn(session) {
   const held = session.heldPrompts ?? session.chatRuntime?.queuedInputs;
   if (!held) return "-";
   const age = formatDuration(session.liveness.observedAtMs - held.sinceMs);
-  return `${held.count} for ${age}${held.turnCompletedWhileWaiting ? " (turn finished)" : ""}`;
+  return `${held.count} for ${age}${held.turnCompletedWhileWaiting ? " (still queued after turn)" : ""}`;
 }

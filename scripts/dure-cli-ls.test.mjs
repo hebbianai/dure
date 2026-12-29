@@ -2351,7 +2351,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     expect(table.status, table.stderr).toBe(0);
     expect(json.status, json.stderr).toBe(0);
     const held = table.stdout.split("\n")[0].split("\t").indexOf("HELD");
-    expect(rowOf(table.stdout, "session-1")[held]).toMatch(/^2 for 20m \d+s \(turn finished\)$/);
+    expect(rowOf(table.stdout, "session-1")[held]).toMatch(/^2 for 20m \d+s \(still queued after turn\)$/);
     for (const index of [2, 3, 4, 5]) {
       expect(rowOf(table.stdout, `session-${index}`)[held]).toMatch(/^2 for 20m \d+s$/);
     }
