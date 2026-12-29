@@ -884,7 +884,9 @@ async fn next_resting_handover_on(
 /// The handovers in this timeline, newest first and each once, which no
 /// provider read ahead of `input`: of a move that left the Agent at rest, and
 /// one whose own turn was refused or ended unread. None where `input` is a
-/// command ([`provider_command`]), and none that `input` itself is.
+/// command ([`provider_command`]), and none that `input` or a newer one holds:
+/// a handover given again has a note ahead of it, and one of a later move holds
+/// the one before.
 pub(crate) async fn unread_handovers(
     pool: &SqlitePool,
     session: &AgentInteractionSessionIdV1,
@@ -934,8 +936,8 @@ pub(crate) async fn unread_handovers(
     {
         if let AgentTimelineItemBodyV1::Notice { markdown, .. } =
             serde_json::from_str(row).map_err(|error| serialization("handover", error))?
-            && markdown != input
-            && !unread.contains(&markdown)
+            && !input.contains(&markdown)
+            && !unread.iter().any(|told: &String| told.contains(&markdown))
         {
             unread.push(markdown);
         }

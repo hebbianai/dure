@@ -29,7 +29,15 @@ fn later() -> AgentStartTurnIntentV1 {
 
 /// The provider on runtime `generation` acknowledges `message`.
 async fn acknowledge(store: &SqliteDomainStore, generation: u32, message: &str) {
-    settle(store, generation, message, AgentTurnEffectStateV1::Accepted).await;
+    let receipt = json!({ "accepted": true });
+    settle(
+        store,
+        generation,
+        message,
+        AgentTurnEffectStateV1::Accepted,
+        receipt,
+    )
+    .await;
 }
 
 async fn settle(
@@ -37,6 +45,7 @@ async fn settle(
     generation: u32,
     message: &str,
     state: AgentTurnEffectStateV1,
+    receipt: serde_json::Value,
 ) {
     store
         .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
@@ -44,9 +53,7 @@ async fn settle(
             interaction_session_id: session(),
             runtime: runtime(generation),
             client_message_id: id(message),
-            provider_receipt: Some(
-                json!({ "accepted": state == AgentTurnEffectStateV1::Accepted }),
-            ),
+            provider_receipt: Some(receipt),
             state,
             updated_at_ms: 115,
         })

@@ -1184,8 +1184,8 @@ where
         detached: Option<DetachedWait>,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1> {
         let probing = admission.and_then(Admission::quiet).is_some();
-        // The first turn after a move that left the Agent at rest carries the
-        // move's handover (#2857). The record keeps the message as it was sent.
+        // The first turn after a move carries the move's handover, unless a
+        // turn of its own was read (#2857). The record keeps the message as it was sent.
         let given = match command {
             Start(_) => self
                 .store
