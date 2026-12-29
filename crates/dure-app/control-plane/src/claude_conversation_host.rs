@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, RwLock, broadcast};
 
 use crate::agent_conversation::AgentConversationService;
-use crate::agent_conversation_api::{
+use crate::agent_conversation::registry::{
     AgentConversationApiErrorV1, AgentConversationRuntimeRegistry,
 };
 use crate::claude_sdk_host_client::{
