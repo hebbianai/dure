@@ -1,3 +1,4 @@
+import { supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { type AgentChatSubmission, normalizeAgentChatSubmissions } from "@/lib/agents/chat/agentChatSubmission";
 import { normalizeAgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
 import { normalizeAppUpdateReminder } from "@/lib/updates/appUpdateReminder";
@@ -243,7 +244,7 @@ function providerBooleanRecord(
   return Object.fromEntries(
     Object.entries(recordValue(value)).flatMap(([provider, enabled]) =>
       provider in PROVIDERS && typeof enabled === "boolean"
-        ? [[provider, enabled] as const]
+        ? [[provider, enabled && supportsSkipPermissions(provider)] as const]
         : [],
     ),
   ) as Partial<Record<Provider, boolean>>;

@@ -370,6 +370,23 @@ describe("remote Host-atomic initial prompt IPC", () => {
 		);
 	});
 
+	it("forwards both coordinates of the conversation on a resumed prompt", async () => {
+		const expectedConversation = { providerId: "codex", conversationId: "thread-7" };
+		mocks.invoke.mockResolvedValue({
+			hostId: target.hostId,
+			sessionId: managedSession.sessionId,
+			workspaceId: managedSession.workspaceId,
+			terminalEpoch: managedSession.terminalEpoch,
+			recordId: "3",
+			inputBaselineOutputSequence: "2",
+			initialAgentRuntimeRevision: "4",
+		});
+		await remoteHmuxInitialAgentPrompt({ target, session: managedSession, prompt: "Continue", expectedConversation });
+		expect(mocks.invoke).toHaveBeenCalledWith("remote_hmux_initial_agent_prompt", {
+			request: expect.objectContaining({ session: managedSession, prompt: "Continue", expectedConversation }),
+		});
+	});
+
 	it("does not invoke an older remote backend", async () => {
 		mocks.backendSupports.mockResolvedValue(false);
 

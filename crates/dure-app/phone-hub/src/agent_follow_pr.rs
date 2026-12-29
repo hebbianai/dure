@@ -16,12 +16,12 @@
 //! currently follows its pull request (`follow_pull_request`) and whether the
 //! phone may switch it (`follow_pull_request` in `agent_settings`, offered only
 //! when the agent has a followable branch or is already following so it can be
-//! turned off). Rows of other boxes never carry `follow_pull_request` from this
-//! hub.
+//! turned off). Its observed pull request can be known without a switch.
+//! Rows of other boxes never carry either fact from this hub.
 
 use crate::permission::PhonePermission;
 use dure_hub_protocol::agent_setting::HubAgentSettingResult;
-use dure_hub_protocol::catalog::HubCatalog;
+use dure_hub_protocol::catalog::{HubCatalog, SessionPresentation, SessionPullRequest};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -32,12 +32,34 @@ pub const LIST_BUDGET: Duration = Duration::from_secs(2);
 /// The kind a row lists where a phone may switch pull request following.
 pub const KIND: &str = "follow_pull_request";
 
+/// What the backend can show in one agent's menu. A missing switch is
+/// distinct from a switch that is off.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PullRequestStatus {
+    pub following: Option<bool>,
+    pub pull_request: Option<SessionPullRequest>,
+}
+
+impl PullRequestStatus {
+    fn show(&self, presentation: &mut SessionPresentation) {
+        presentation.pull_request.clone_from(&self.pull_request);
+        if let Some(following) = self.following {
+            presentation.follow_pull_request = following.then_some(true);
+            presentation.agent_settings.push(KIND.to_owned());
+        }
+    }
+}
+
+fn clear(presentation: &mut SessionPresentation) {
+    presentation.pull_request = None;
+    presentation.follow_pull_request = None;
+    presentation.agent_settings.retain(|kind| kind != KIND);
+}
+
 /// The side that holds this box's agents' pull request following: its backend.
 pub trait PullRequestFollows: Send + Sync {
-    /// For each of `agent_ids` this backend knows that either follows its pull
-    /// request (`true`) or has a branch it can follow (`false`), within
-    /// `within`. Empty when it did not answer in time.
-    fn statuses(&self, agent_ids: &[&str], within: Duration) -> HashMap<String, bool>;
+    /// One listing for all the agents, empty when the backend did not answer in time.
+    fn statuses(&self, agent_ids: &[&str], within: Duration) -> HashMap<String, PullRequestStatus>;
 
     /// Turns pull request following on or off within `within`, asking
     /// `permission` right before it writes.
@@ -61,8 +83,7 @@ pub fn present(
     let mut asked = Vec::new();
     for session in &mut catalog.sessions {
         if let Some(presentation) = session.presentation.as_mut() {
-            presentation.follow_pull_request = None;
-            presentation.agent_settings.retain(|kind| kind != KIND);
+            clear(presentation);
             if local(&session.box_id)
                 && let Some(agent_id) = presentation.agent_id.clone()
             {
@@ -72,8 +93,7 @@ pub fn present(
     }
     for chat in &mut catalog.chat_sessions {
         if let Some(presentation) = chat.presentation.as_mut() {
-            presentation.follow_pull_request = None;
-            presentation.agent_settings.retain(|kind| kind != KIND);
+            clear(presentation);
         }
         // `mark_read` names the chat agents this box's own backend runs; remote
         // chats also carry `THIS_BOX_ID` as `box_id` and must not be asked here.
@@ -93,27 +113,21 @@ pub fn present(
         if local(&session.box_id)
             && let Some(presentation) = session.presentation.as_mut()
             && let Some(agent_id) = presentation.agent_id.as_deref()
-            && let Some(&following) = statuses.get(agent_id)
+            && let Some(status) = statuses.get(agent_id)
         {
-            presentation.follow_pull_request = following.then_some(true);
-            if !presentation.agent_settings.iter().any(|kind| kind == KIND) {
-                presentation.agent_settings.push(KIND.to_owned());
-            }
+            status.show(presentation);
         }
     }
     for chat in &mut catalog.chat_sessions {
         if chat.mark_read
             && local(&chat.box_id)
-            && let Some(&following) = statuses.get(&chat.agent_id)
+            && let Some(status) = statuses.get(&chat.agent_id)
         {
             let presentation = chat.presentation.get_or_insert_default();
             presentation
                 .agent_id
                 .get_or_insert_with(|| chat.agent_id.clone());
-            presentation.follow_pull_request = following.then_some(true);
-            if !presentation.agent_settings.iter().any(|kind| kind == KIND) {
-                presentation.agent_settings.push(KIND.to_owned());
-            }
+            status.show(presentation);
         }
     }
 }
@@ -122,15 +136,53 @@ pub fn present(
 mod tests {
     use super::*;
     use dure_hub_protocol::agent_chat::HubChatSession;
-    use dure_hub_protocol::catalog::SessionPresentation;
 
-    struct Held;
+    struct Held {
+        timed_out: bool,
+    }
+
+    fn pr(number: u64) -> SessionPullRequest {
+        SessionPullRequest {
+            number,
+            url: format!("https://example.org/pull/{number}"),
+            state: "open".into(),
+            checks_failed: true,
+        }
+    }
 
     impl PullRequestFollows for Held {
-        fn statuses(&self, _: &[&str], _: Duration) -> HashMap<String, bool> {
+        fn statuses(
+            &self,
+            agents: &[&str],
+            within: Duration,
+        ) -> HashMap<String, PullRequestStatus> {
+            assert_eq!(within, LIST_BUDGET);
+            assert!(!agents.contains(&"remote-chat"));
+            if self.timed_out {
+                return HashMap::new();
+            }
             [
-                ("following".to_owned(), true),
-                ("can-follow".to_owned(), false),
+                (
+                    "following".to_owned(),
+                    PullRequestStatus {
+                        following: Some(true),
+                        pull_request: Some(pr(42)),
+                    },
+                ),
+                (
+                    "can-follow".to_owned(),
+                    PullRequestStatus {
+                        following: Some(false),
+                        pull_request: Some(pr(43)),
+                    },
+                ),
+                (
+                    "pr-only".to_owned(),
+                    PullRequestStatus {
+                        following: None,
+                        pull_request: Some(pr(44)),
+                    },
+                ),
             ]
             .into()
         }
@@ -145,6 +197,7 @@ mod tests {
             agent_id: Some(agent_id.into()),
             notifications_muted: Some(true),
             follow_pull_request: following.then_some(true),
+            pull_request: Some(pr(99)),
             agent_settings: vec!["notifications_muted".into(), KIND.to_owned()],
             ..SessionPresentation::default()
         })
@@ -219,7 +272,20 @@ mod tests {
         };
         // Presenting twice offers it once.
         for _ in 0..2 {
-            present(&mut catalog, Some(&Held), |box_id| box_id == "this-laptop");
+            present(&mut catalog, Some(&Held { timed_out: false }), |box_id| {
+                box_id == "this-laptop"
+            });
+        }
+        let listed =
+            |p: &Option<SessionPresentation>| p.as_ref().and_then(|p| p.pull_request.clone());
+        assert_eq!(listed(&catalog.sessions[0].presentation), Some(pr(43)));
+        assert_eq!(listed(&catalog.chat_sessions[0].presentation), Some(pr(42)));
+        for row in [
+            &catalog.sessions[1].presentation,
+            &catalog.sessions[2].presentation,
+            &catalog.chat_sessions[2].presentation,
+        ] {
+            assert_eq!(listed(row), None);
         }
         assert_eq!(
             catalog
@@ -273,5 +339,26 @@ mod tests {
                 }),
             ]
         );
+
+        catalog.chat_sessions.push(chat("pr-only", true, None));
+        catalog.sessions.push(terminal("gate", "can-follow"));
+        present(&mut catalog, Some(&Held { timed_out: false }), |id| {
+            id == "this-laptop"
+        });
+        let only = catalog.chat_sessions[3].presentation.as_ref().unwrap();
+        assert_eq!(only.pull_request, Some(pr(44)));
+        assert!(only.agent_settings.is_empty());
+        assert_eq!(listed(&catalog.sessions[3].presentation), None);
+
+        present(&mut catalog, Some(&Held { timed_out: true }), |id| {
+            id == "this-laptop"
+        });
+        for row in [
+            &catalog.sessions[0].presentation,
+            &catalog.chat_sessions[0].presentation,
+        ] {
+            assert_eq!(listed(row), None);
+            assert_eq!(row_summary(row).unwrap().follow_setting_count, 0);
+        }
     }
 }

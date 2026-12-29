@@ -89,6 +89,7 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { askedProject, type ProjectDecisions } from "@/lib/team/projectDecisions";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
+import { liveDirectAgentId } from "@/lib/team/recentConversations";
 import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty, type SecretSupport } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { directConversationActions } from "@/lib/work/directConversationSource";
@@ -765,6 +766,7 @@ function DirectTimeline({
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
 	const recipient = row.direct && partyAgentId(row.direct);
+	const liveRecipient = row.direct && liveDirectAgentId(row.direct);
 	const offer = actions.secrets?.offer;
 	const compose = useWorkConversationStore((state) => state.compose);
 	const place = conversationOf(key);
@@ -841,10 +843,9 @@ function DirectTimeline({
 			<KeptClear className="flex flex-col">
 				{/* Requests and failures stand below the list, with the composer. */}
 				<WorkAgentAsks
-					agent={asking}
-					title={name}
-					line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
-					onOpenTerminal={onOpenTerminal}
+					agent={asking} title={name} onOpenTerminal={onOpenTerminal}
+					unlisted={!row.agent?.app && liveRecipient ? { profile, agentId: liveRecipient } : undefined}
+					line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} profile={profile} departed={!liveRecipient} />} />}
 				/>
 				{startedHere && (
 					<WorkStartedBanner

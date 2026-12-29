@@ -28,6 +28,7 @@ mod agent_runtime_transition;
 mod agent_spawn;
 mod agent_start_queue;
 mod agent_timeline;
+mod agent_unfinished;
 pub mod app_sign_in;
 mod backend_observation;
 mod browser_profile;
@@ -155,6 +156,7 @@ pub use agent_spawn::{
 };
 pub use agent_start_queue::*;
 pub use agent_timeline::*;
+pub use agent_unfinished::*;
 pub use backend_observation::is_durable_agent_observation;
 pub use browser_profile::{
     BrowserProfileIdV1, BrowserProfileRecordV1, BrowserProfileScopeV1, BrowserProfileSpecV1,
@@ -239,9 +241,11 @@ pub use issue_tracker_v2::{
     IssueTrackerTaskSummaryV2,
 };
 pub use managed_provider_hooks::{
-    MANAGED_HOOK_PROVIDERS_V1, ManagedHookFileV1, ManagedHookIntegrationV1,
-    managed_hook_integration_required_v1, managed_hook_integration_v1,
-    managed_hook_launcher_required_v1, managed_launch_selections_v1,
+    MANAGED_HOOK_PROVIDERS_V1, ManagedHookActivationV1, ManagedHookFileV1,
+    ManagedHookIntegrationV1, ManagedHookStepV1, managed_hook_integration_required_v1,
+    managed_hook_integration_v1, managed_hook_launcher_required_v1,
+    managed_hook_reports_activity_v1, managed_hook_step_v1, managed_launch_selections_v1,
+    published_hook_providers_v1,
 };
 pub use plugin_apply_compensation::{
     PluginApplyCompensationLinkV2, PluginApplyCompensationPlanErrorV2,

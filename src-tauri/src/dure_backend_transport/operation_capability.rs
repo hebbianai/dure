@@ -38,6 +38,8 @@ const FAULT_CHOICE: &str = "account_recovery.fault.v1";
 /// Heavy command turn queue (#4860). A backend that predates it simply reports
 /// no waiting heavy commands.
 const HEAVY_TURN: &str = "heavy_turn.v1";
+/// Older hosts still start Gemini. They have no install offer.
+const GEMINI_EXTENSION: &str = "provider_extension.gemini.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -412,14 +414,16 @@ pub(super) fn window_operation_capability(
 const LOCAL_PROFILE: &str = "local";
 
 /// What only a page in one of the app's full windows may send: asking the
-/// person for consent, a profile's or a relay's (#1799). Settings opens in a
+/// person for consent, a profile's or a relay's (#1799), or removing old
+/// provider conversations after confirmation (#4898). Settings opens in a
 /// full window, the main one or one torn out.
-const FULL_WINDOWS_ONLY: [&str; 5] = [
+const FULL_WINDOWS_ONLY: [&str; 6] = [
     "client_link.consent.ask",
     "client_link.consent.wait",
     "client_link.consent.put",
     "client_link.relay.ask",
     "client_link.relay.put",
+    "storage.conversations.remove",
 ];
 
 /// Why a window's page may not send an operation.
@@ -490,6 +494,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | CONVERSATION_HOLDER
                     | FAULT_CHOICE
                     | HEAVY_TURN
+                    | GEMINI_EXTENSION
             ) && enabled_in_build(capability)
         })
 }
@@ -908,6 +913,7 @@ mod tests {
                 "provider_credential_profile.forget",
                 "provider_credential_profile.rename",
                 "storage.conversations.inspect",
+                "storage.conversations.remove",
             ]
         );
         for operation in &local {
@@ -941,6 +947,7 @@ mod tests {
             super::CONVERSATION_HOLDER,
             super::FAULT_CHOICE,
             super::HEAVY_TURN,
+            super::GEMINI_EXTENSION,
             "agent_runtime.native_session.resolve.v1",
             "agent_spawn.choose_place.v1",
             "agent_spawn.cloud_choice.v1",
@@ -953,6 +960,7 @@ mod tests {
             "provider_credential_profile.forget.v1",
             "provider_credential_profile.rename.v1",
             "storage.conversations.v1",
+            "storage.conversations.remove.v1",
         ] {
             assert!(!asked.contains(capability), "{capability} {asked:?}");
         }

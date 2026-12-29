@@ -1,10 +1,147 @@
 //! A prompt to an agent started again on its conversation whose provider
 //! reports nothing until its first turn (#4104): the launch named the
-//! conversation, and the program's own status says that it rests.
+//! conversation, and the program's status or its empty editor shows it is ready.
 use super::*;
 
 const IDLE: &str = "state=idle";
 const SIGN_IN: &str = "state=blocked:kind=auth";
+
+fn resumed(provider: AgentProvider) -> (TerminalReplay, AgentPromptTarget) {
+    let mut replay =
+        TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+    replay.observe_direct_agent_launch();
+    assert!(!replay.launch_requires_editor);
+    replay
+        .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
+            provider.as_str(),
+            "conversation-1",
+            ProviderConversationIdentitySource::LaunchRequest,
+        ))
+        .unwrap();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(provider)))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    let target = AgentPromptTarget::ExistingConversation {
+        expected_provider_id: provider.as_str().into(),
+        expected_conversation_id: "conversation-1".into(),
+        accepts_input_while_working: false,
+        limit_hold_until_unix_ms: None,
+    };
+    assert_eq!(replay.prepare_agent_prompt(&target), None);
+    (replay, target)
+}
+
+fn accepts_one_submit(mut replay: TerminalReplay, target: AgentPromptTarget) {
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Eligible
+    );
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+    replay
+        .record_written_submit(
+            SubmitWrite::Admitted,
+            ProgramStatusRead::Settled,
+            Some(true),
+            Some("Continue here"),
+        )
+        .unwrap();
+    if replay.provider_reports_turns() {
+        assert!(replay.has_pending_controller_input());
+    } else {
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(state.source, AgentRuntimeStateSource::ControllerInput);
+        assert_eq!(state.activity, AgentRuntimeActivity::Working);
+    }
+    assert_eq!(replay.prepare_agent_prompt(&target), None);
+}
+
+#[test]
+fn resumed_claude_takes_the_targeted_prompt_after_its_start_report() {
+    let (mut replay, target) = resumed(AgentProvider::Claude);
+    replay
+        .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
+            "claude",
+            "conversation-1",
+            ProviderConversationIdentitySource::ProviderEvent,
+        ))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    accepts_one_submit(replay, target);
+}
+
+#[test]
+fn resumed_antigravity_takes_the_targeted_prompt_at_idle_without_a_hook() {
+    let (mut replay, target) = resumed(AgentProvider::Antigravity);
+    program_says(&mut replay, SIGN_IN);
+    assert_eq!(replay.prepare_agent_prompt(&target), None);
+    program_says(&mut replay, IDLE);
+    accepts_one_submit(replay, target);
+}
+
+#[test]
+fn resumed_kimi_takes_the_targeted_prompt_only_when_its_model_is_ready() {
+    let (mut replay, target) = resumed(AgentProvider::Kimi);
+    replay
+        .ingest_output("\x1b[?25l  ⠋ Preparing Kimi Code…".as_bytes())
+        .unwrap();
+    assert_eq!(replay.prepare_agent_prompt(&target), None);
+    let rule = "─".repeat(96);
+    let ready = format!(
+        "\x1b[?2004h\x1b[H\x1b[2J\x1b[26;1H ╭{rule}╮\r\n │ >{}│\r\n ╰{rule}╯\r\n model-a  ~/project\x1b[27;6H",
+        " ".repeat(94)
+    );
+    replay.ingest_output(ready.as_bytes()).unwrap();
+    accepts_one_submit(replay, target);
+}
+
+#[test]
+fn resumed_codex_takes_only_its_own_prompt_at_the_empty_editor_without_a_hook() {
+    let (mut replay, target) = resumed(AgentProvider::Codex);
+    replay
+        .ingest_output(&super::person_enter::codex("draft"))
+        .unwrap();
+    assert_eq!(replay.prepare_agent_prompt(&target), None);
+    replay
+        .ingest_output(&super::person_enter::codex(""))
+        .unwrap();
+    for (provider, conversation) in [("claude", "conversation-1"), ("codex", "conversation-2")] {
+        assert_eq!(
+            replay.prepare_agent_prompt(&AgentPromptTarget::ExistingConversation {
+                expected_provider_id: provider.into(),
+                expected_conversation_id: conversation.into(),
+                accepts_input_while_working: false,
+                limit_hold_until_unix_ms: None,
+            }),
+            None
+        );
+    }
+    accepts_one_submit(replay, target);
+}
+
+#[test]
+fn a_resumed_editor_cannot_overrule_a_dialog_or_a_persons_unseen_draft() {
+    for status in [Some(SIGN_IN), Some("state=working"), None] {
+        let (mut replay, target) = resumed(AgentProvider::Codex);
+        replay
+            .ingest_output(&super::person_enter::codex(""))
+            .unwrap();
+        if let Some(status) = status {
+            program_says(&mut replay, status);
+        } else {
+            replay.record_controller_input();
+        }
+        assert_eq!(replay.prepare_agent_prompt(&target), None);
+    }
+}
 
 /// Process inspection found the agent, and nothing reported since.
 fn started_again() -> TerminalReplay {

@@ -29,7 +29,9 @@
 // `failed_limit_moves` is a Codex Chat at its limit that may go on with Claude
 // Code, `failed_limit_moving` the same after the press.
 // `failed_unconfirmed` is a start that nobody confirmed (#4817), and
-// `failed_refused` one its host refused.
+// `failed_refused` one its host refused. `failed_deleted` is a turn that
+// failed for a cause that may pass after its sender deleted the message it
+// held (#5119): nothing is left to send again.
 // `goes_on` is a turn that a passing fault cut off and Dure repairs by itself
 // (#4529): `goes_on_unreached` while the provider can't be reached,
 // `goes_on_soon` before Dure set the wait, and `goes_on_went` once the agent
@@ -427,6 +429,7 @@ const FAILURES = {
 	failed_limit_moves: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_limit_moving: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_again: { reason: "provider_error", code: "provider_assistant_error", words: "API Error: 529 Overloaded." },
+	failed_deleted: { reason: "provider_error", code: "provider_assistant_error", words: "API Error: 529 Overloaded." },
 } as const;
 /** The unread message's turn, which worked and then failed for a provider
  * error with these facts. */
@@ -446,8 +449,11 @@ if (failure) {
 	const [started, asked] = unread;
 	SCENES[scene] = [
 		{ ...started, item: { ...started.item, createdAtMs: Date.now() - 600_000 } },
-		asked,
-		...(scene === "failed_again"
+		// The backend gives a deleted message's own row as that fact.
+		scene === "failed_deleted"
+			? row(5, { type: "provider_evidence", namespace: "dure.delivery", kind: "deleted", value: { clientMessageId: "qa-message", message: true } }, "qa-message")
+			: asked,
+		...(scene === "failed_again" || scene === "failed_deleted"
 			? [row(6, { type: "provider_evidence", namespace: "provider.claude", kind: "turn_failure_cause", value: { error: "server_error", status: 529 } }, "qa-message")]
 			: [row(6, { type: "message", role: "assistant", markdown: "Starting the Windows run." }, "qa-message")]),
 		row(7, { type: "error", code: failure.code, message: failure.words }, "qa-message"),
@@ -626,7 +632,7 @@ const base = qaChatSessionView({
 		latestFailure: { itemId: "qa-7", createdAtMs: Date.now() - 240_000, reason: "provider_error", userInput: UNREAD },
 	}),
 	...(failure && {
-		latestFailure: { itemId: "qa-8", createdAtMs: Date.now() - 240_000, reason: failure.reason, userInput: UNREAD },
+		latestFailure: { itemId: "qa-8", createdAtMs: Date.now() - 240_000, reason: failure.reason, userInput: scene === "failed_deleted" ? null : UNREAD },
 	}),
 });
 if ((scene === "goes_on" || scene === "goes_on_unreached") && base.page) {

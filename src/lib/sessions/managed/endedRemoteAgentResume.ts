@@ -6,6 +6,11 @@ import {
 import { assertShowableWithoutProject } from "@/lib/agents/agentRuntimeTransitionTarget";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { dureBackendRefused } from "@/lib/ipc/dureBackend";
+import {
+	appKeepsRemoteSession,
+	requireRemoteSessionEnded,
+	startEndedRemoteAgent,
+} from "@/lib/sessions/launch/managedAgentFirstStart";
 import { wakeClosedManagedLineage } from "@/lib/sessions/managed/managedClosedLineageWake";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { useStore } from "@/store";
@@ -33,11 +38,6 @@ export async function resumeEndedRemoteAgent(
 	) {
 		return false;
 	}
-	const {
-		appKeepsRemoteSession,
-		requireRemoteSessionEnded,
-		startEndedRemoteAgent,
-	} = await import("@/lib/sessions/launch/managedAgentFirstStart");
 	if (binding.backendProfileId) {
 		// A backend brings back the conversation it holds for the Agent, and
 		// would do so in place of another one chosen from the history.
@@ -78,9 +78,6 @@ export async function startEndedRemoteAgentFresh(
 	) {
 		return false;
 	}
-	const { requireRemoteSessionEnded } = await import(
-		"@/lib/sessions/launch/managedAgentFirstStart"
-	);
 	await requireRemoteSessionEnded(agent, binding);
 	return startThroughBackend(
 		agentId,

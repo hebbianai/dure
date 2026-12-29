@@ -2,8 +2,8 @@
 //! Once an editor has started, ordinary draft and dialog guards suffice.
 use super::left_message::PasteEditor;
 use super::line_reading::{LINE_SETTLE, SteadyLooks};
-use super::{AgentProvider, TerminalReplay};
-use crate::local_protocol::AgentRuntimeLifecycle;
+use super::{AgentPromptTarget, AgentProvider, TerminalReplay};
+use crate::local_protocol::{AgentRuntimeActivity, AgentRuntimeLifecycle, AgentRuntimeStateSource};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,6 +24,45 @@ pub(super) struct Startup {
 }
 
 impl TerminalReplay {
+    /// A launch names the conversation only until the first submit or a
+    /// conflicting report. Some providers report nothing until that turn.
+    /// Their own idle status, or a matching process at its empty editor if
+    /// they emit no status, can admit that turn. The caller still checks
+    /// both parts of the target and the ordinary runtime and draft guards.
+    pub(super) fn takes_a_prompt_before_its_first_report(
+        &self,
+        target: &AgentPromptTarget,
+    ) -> bool {
+        if self.launch_conversation_in_doubt {
+            return false;
+        }
+        if !target.is_fresh() && self.rests_before_its_first_report() {
+            return true;
+        }
+        let (Some(agent), Some(runtime)) =
+            (self.current_agent_provider(), &self.agent_runtime_state)
+        else {
+            return false;
+        };
+        if target.expected_provider_id() != Some(agent.as_str())
+            || runtime.source != AgentRuntimeStateSource::ProcessLifecycle
+        {
+            return false;
+        }
+        // Cline's process-observed brief has its own editor check.
+        if target.is_fresh() {
+            return agent == AgentProvider::Cline;
+        }
+        self.program_state().is_none()
+            && runtime.activity == AgentRuntimeActivity::Waiting
+            && match agent {
+                // Gemini without hooks admits only the first brief (see gemini.rs).
+                AgentProvider::Gemini => false,
+                AgentProvider::Openclaude => self.at_empty_paste_editor(),
+                _ => self.shows_startup_editor(agent),
+            }
+    }
+
     pub(super) fn starting_editor(&self) -> Option<AgentProvider> {
         if self.line_view.startup.started
             || self

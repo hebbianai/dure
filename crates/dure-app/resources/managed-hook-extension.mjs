@@ -1,31 +1,47 @@
 import fs from "node:fs";
 import path from "node:path";
 
-function ownedDirectory(directory, privateMode = false) {
+// Dure's Rust launcher checks the channel folder's Windows ACL before
+// starting Node. uid and mode describe access only on Unix.
+function unsafePermissions(stat, mask) {
+  return process.platform !== "win32" && (stat.uid !== process.getuid() || (stat.mode & mask) !== 0);
+}
+
+// For a version that would still give the hook to cmd, which looks for a
+// program in the project's folder first. It stops that for the hook alone:
+// the agent's own commands may count on that search.
+export const windowsHookEnvironment = { NoDefaultCurrentDirectoryInExePath: "1" };
+
+// Dure's launcher sees to a node.exe on PATH. Restore argv[1] so the module's
+// normal entry point reads the hook's stdin.
+export function windowsHookArguments(variable) {
+  return ["-e", `const p=process.env.${variable};if(p){process.argv[1]=p;import(require('node:url').pathToFileURL(p).href)}else process.stdout.write('{}')`];
+}
+
+function ownedDirectory(directory, forbidden = 0o022) {
   const stat = fs.lstatSync(directory);
-  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & (privateMode ? 0o077 : 0o022)) !== 0) {
-    throw new Error("Provider extension directory must be owned and not writable by other users");
+  if (!stat.isDirectory() || unsafePermissions(stat, forbidden)) {
+    throw new Error("Provider extension directory has unsafe ownership or permissions");
   }
 }
 
 /** Dure's copies are private. A provider's installation may also be
  * readable by others and must include its own regular metadata file. */
-function verifyExtension(directory, files, metadata) {
-  const forbidden = metadata ? 0o022 : 0o077;
-  const matchesFile = (entry, stat) => stat.isFile() && stat.uid === process.getuid() && (stat.mode & forbidden) === 0
+function verifyExtension(directory, files, metadata, forbidden = 0o077) {
+  const matchesFile = (entry, stat) => stat.isFile() && !unsafePermissions(stat, forbidden)
     && (entry === metadata || (stat.size === Buffer.byteLength(files[entry])
       && fs.readFileSync(path.join(directory, entry), "utf8") === files[entry]));
   const listed = new Set(Object.keys(files));
   if (metadata) listed.add(metadata);
   const folders = new Set(Object.keys(files).flatMap((file) => {
     const parents = [];
-    for (let parent = path.dirname(file); parent !== "."; parent = path.dirname(parent)) parents.push(parent);
+    for (let parent = path.posix.dirname(file); parent !== "."; parent = path.posix.dirname(parent)) parents.push(parent);
     return parents;
   }));
   const visit = (relative) => {
-    ownedDirectory(path.join(directory, relative), !metadata);
+    ownedDirectory(path.join(directory, relative), forbidden);
     for (const name of fs.readdirSync(path.join(directory, relative))) {
-      const entry = relative ? path.join(relative, name) : name;
+      const entry = relative ? path.posix.join(relative, name) : name;
       const stat = fs.lstatSync(path.join(directory, entry));
       if (stat.isDirectory() && folders.has(entry)) visit(entry);
       else if (stat.isDirectory() || !listed.delete(entry)) {
@@ -42,11 +58,13 @@ function verifyExtension(directory, files, metadata) {
 
 /** Recognize the provider's copy without reading or writing its metadata.
  * The provider alone verifies the installation record. */
-export function providerInstalledHookExtension(extensions, name, files, metadata) {
+export function providerInstalledHookExtension(extensions, name, files, metadata, { groupWritable = false } = {}) {
+  // Gemini may install with umask 0002. This exception is read-only.
+  const forbidden = groupWritable ? 0o002 : 0o022;
   try {
-    ownedDirectory(path.dirname(extensions));
-    ownedDirectory(extensions);
-    verifyExtension(path.join(extensions, name), files, metadata);
+    ownedDirectory(path.dirname(extensions), forbidden);
+    ownedDirectory(extensions, forbidden);
+    verifyExtension(path.join(extensions, name), files, metadata, forbidden);
     return true;
   } catch {
     return false;
@@ -58,7 +76,7 @@ export function providerInstalledHookExtension(extensions, name, files, metadata
  * once; afterwards only verify that it is still Dure's. A version's files
  * never change: different files take a new name. */
 export function prepareHookExtension(directory, extensions, files, name = "dure-lifecycle-v1") {
-  ownedDirectory(directory, true);
+  ownedDirectory(directory, 0o077);
   if (!path.isAbsolute(extensions)) throw new Error("Provider extension directory must be absolute");
   const parent = path.dirname(extensions);
   fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -75,7 +93,11 @@ export function prepareHookExtension(directory, extensions, files, name = "dure-
         fs.writeFileSync(path.join(pending, relative), contents, { mode: 0o600, flag: "wx" });
       }
       try { fs.renameSync(pending, destination); }
-      catch (error) { if (error.code !== "EEXIST" && error.code !== "ENOTEMPTY") throw error; }
+      catch (error) {
+        // Another launch published it meanwhile, which Windows calls EPERM.
+        if (!["EEXIST", "ENOTEMPTY"].includes(error.code)
+          && !(error.code === "EPERM" && fs.existsSync(destination))) throw error;
+      }
     } finally { fs.rmSync(pending, { recursive: true, force: true }); }
   }
   verifyExtension(destination, files);

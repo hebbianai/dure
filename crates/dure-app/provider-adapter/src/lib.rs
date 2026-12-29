@@ -32,8 +32,9 @@ pub use launch_features::{
 use dure_app::{
     AgentProviderLaunchPlanV1, AgentProviderPreflightPlanV1, AgentProviderPromptTargetV1,
     AgentProviderSessionLaunchPlanV1, AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1,
-    ExtensionFailureCodeV1, ProviderIdV1, ProviderPermissionModeV1, ProviderRuntimeIntegrationV1,
-    agent_provider_launch_prompt_is_valid, managed_hook_integration_required_v1,
+    ExtensionFailureCodeV1, ProviderIdV1, ProviderLaunchPermissionOverrideV1,
+    ProviderPermissionModeV1, ProviderRuntimeIntegrationV1, agent_provider_launch_prompt_is_valid,
+    managed_hook_integration_required_v1,
 };
 
 const CODEX_MANAGED_STARTUP_CONFIG: &str = "check_for_update_on_startup=false";
@@ -78,6 +79,7 @@ enum ExactIdentity {
     Any,
     Uuid,
     UuidOrUlid,
+    UuidOrSnowflake,
 }
 
 impl ExactIdentity {
@@ -86,6 +88,13 @@ impl ExactIdentity {
             && match self {
                 Self::Any => true,
                 Self::Uuid => exact_uuid_identity(value),
+                Self::UuidOrSnowflake => {
+                    exact_uuid_identity(value)
+                        || (value.len() == 16
+                            && value
+                                .bytes()
+                                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+                }
                 Self::UuidOrUlid => exact_uuid_identity(value) || exact_ulid_identity(value),
             }
     }
@@ -137,6 +146,7 @@ enum PromptDelivery {
     ProviderEvent,
     Stdin,
     Positional,
+    PositionalWithHelpSwitches,
     FramedPositional,
     StdinOrFramedPositional,
     InstructionsOrText,
@@ -167,6 +177,7 @@ impl PromptDelivery {
             }
             Self::Stdin
             | Self::Positional
+            | Self::PositionalWithHelpSwitches
             | Self::FramedPositional
             | Self::StdinOrFramedPositional
             | Self::FreshFramedPositional
@@ -189,11 +200,16 @@ impl PromptDelivery {
             Self::ProviderEvent | Self::Stdin | Self::InstructionsOrText => {
                 Err(failure("initial_prompt_launch_unsupported"))
             }
+            // Oh My Pi checks these two words before its parser sees `--`.
+            Self::PositionalWithHelpSwitches if !matches!(prompt, "-h" | "--help") => {
+                Ok(vec!["--".to_owned(), prompt.to_owned()])
+            }
             Self::Positional => Ok(vec!["--".to_owned(), prompt.to_owned()]),
             // ponytail: these CLIs dispatch positional command words even after
             // --. A leading newline frames literal input until they expose an
             // unambiguous interactive prompt option.
-            Self::FramedPositional
+            Self::PositionalWithHelpSwitches
+            | Self::FramedPositional
             | Self::StdinOrFramedPositional
             | Self::FreshFramedPositional => Ok(vec!["--".to_owned(), format!("\n{prompt}")]),
             Self::FramedWithoutHook => Ok(vec![format!("\n{prompt}")]),
@@ -211,12 +227,44 @@ impl PromptDelivery {
     }
 }
 
+/// Whether a normal start asks before running a shell command, with the
+/// provider's own settings unchanged. This is independent of skip support.
+#[derive(Clone, Copy)]
+enum CommandApproval {
+    Asks,
+    DoesNotAsk,
+    Unknown,
+}
+
+impl CommandApproval {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Asks => "asks",
+            Self::DoesNotAsk => "does_not_ask",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// The app can build these commands itself. They have no Host launcher or phone offer.
+pub fn app_only_permissions()
+-> impl Iterator<Item = (&'static str, &'static str, Option<&'static str>)> {
+    [
+        ("charm", CommandApproval::Asks, Some("--yolo")),
+        ("kiro", CommandApproval::Unknown, Some("--trust-all-tools")),
+        ("rovo-dev", CommandApproval::Unknown, None),
+    ]
+    .into_iter()
+    .map(|(id, approval, flag)| (id, approval.as_str(), flag))
+}
+
 #[derive(Clone, Copy)]
 struct NativeProviderAdapter {
     provider_id: &'static str,
     executable: &'static str,
     startup_arguments: &'static [&'static str],
     prompt_delivery: PromptDelivery,
+    command_approval: CommandApproval,
     /// What a launch in the Default mode passes so the provider asks before
     /// it acts, where its own default approves on its own.
     default_arguments: &'static [&'static str],
@@ -239,6 +287,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "claude",
         executable: "claude",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         // A launch prompt on the command line is readable by anyone who can
         // list processes, and `pkill -f` style cleanups that match its text
@@ -261,6 +310,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "codex",
         executable: "codex",
+        command_approval: CommandApproval::Unknown,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
         default_arguments: &[],
@@ -282,6 +332,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "kimi",
         executable: "kimi",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::ProviderEvent,
         default_arguments: &[],
@@ -298,6 +349,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "gemini",
         executable: "gemini",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         // The Host types a resumed start's prompt: 0.74.1 can submit one from
         // its arguments before it has loaded the history.
@@ -316,6 +368,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "cursor",
         executable: "cursor-agent",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &["agent"],
         prompt_delivery: PromptDelivery::Positional,
         default_arguments: &[],
@@ -332,6 +385,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "copilot",
         executable: "copilot",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--interactive")),
         default_arguments: &[],
@@ -348,6 +402,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "opencode",
         executable: "opencode",
+        command_approval: CommandApproval::DoesNotAsk,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::FreshOnly("--prompt")),
         default_arguments: &[],
@@ -364,6 +419,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "grok",
         executable: "grok",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
         default_arguments: &[],
@@ -380,6 +436,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "pi",
         executable: "pi",
+        command_approval: CommandApproval::DoesNotAsk,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedWithoutHook,
         default_arguments: &[],
@@ -396,6 +453,9 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "amp",
         executable: "amp",
+        // Amp's built-in rules allow some commands (such as "touch *") and
+        // may ask for others.
+        command_approval: CommandApproval::Unknown,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Stdin,
         default_arguments: &[],
@@ -412,6 +472,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "droid",
         executable: "droid",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedPositional,
         default_arguments: &[],
@@ -428,6 +489,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "auggie",
         executable: "auggie",
+        command_approval: CommandApproval::Unknown,
         startup_arguments: &[],
         // Auggie 1.x stops parsing options and @files at --, but still
         // dispatches a leading slash as a command when it takes the prompt.
@@ -447,6 +509,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "qwen-code",
         executable: "qwen",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::NamedWithoutHook(LaunchFlag::Always(
             "--prompt-interactive",
@@ -466,6 +529,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "cline",
         executable: "cline",
+        command_approval: CommandApproval::DoesNotAsk,
         startup_arguments: &["--tui"],
         // Cline 3.0.77 clears its positional prompt when --id selects a chat.
         prompt_delivery: PromptDelivery::FreshFramedPositional,
@@ -483,13 +547,15 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "continue",
         executable: "cn",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedPositional,
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
-        model_argument: Some(LaunchFlag::Always("--model")),
+        skip_permissions_argument: Some("--auto"),
+        // cn --model adds a Hub package. It does not select the active model.
+        model_argument: None,
         effort_argument: None,
         resume: ResumeArgument::Unsupported,
         exact_identity: ExactIdentity::Any,
@@ -499,6 +565,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "codebuff",
         executable: "codebuff",
+        command_approval: CommandApproval::Unknown,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedPositional,
         default_arguments: &[],
@@ -515,12 +582,13 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "kilocode",
         executable: "kilo",
+        command_approval: CommandApproval::DoesNotAsk,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::FreshOnly("--prompt")),
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--dangerously-skip-permissions"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--session"]),
@@ -531,6 +599,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "mistral-vibe",
         executable: "vibe",
+        command_approval: CommandApproval::Unknown,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
         default_arguments: &[],
@@ -547,6 +616,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "antigravity",
         executable: "agy",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--prompt-interactive")),
         // agy 1.5.30 starts in Auto mode, which approves edits and the commands it
@@ -566,6 +636,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "openclaude",
         executable: "openclaude",
+        command_approval: CommandApproval::Asks,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::StdinOrFramedPositional,
         default_arguments: &[],
@@ -582,8 +653,9 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "oh-my-pi",
         executable: "omp",
+        command_approval: CommandApproval::DoesNotAsk,
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::Positional,
+        prompt_delivery: PromptDelivery::PositionalWithHelpSwitches,
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
@@ -591,13 +663,16 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity: ExactIdentity::Any,
+        // --resume also accepts a prefix or a transcript path.
+        // Older versions wrote Snowflake.next() as 16 lowercase hex digits.
+        exact_identity: ExactIdentity::UuidOrSnowflake,
         accepts_input_while_working: false,
         launch_features: &[],
     },
     NativeProviderAdapter {
         provider_id: "command-code",
         executable: "cmd",
+        command_approval: CommandApproval::Unknown,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FreshFramedPositional,
         default_arguments: &[],
@@ -614,7 +689,8 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "goose",
         executable: "goose",
-        startup_arguments: &["run", "--interactive", "--text="],
+        command_approval: CommandApproval::DoesNotAsk,
+        startup_arguments: &["session"],
         prompt_delivery: PromptDelivery::InstructionsOrText,
         default_arguments: &[],
         auto_edit_arguments: None,
@@ -630,12 +706,13 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "hermes",
         executable: "hermes",
+        command_approval: CommandApproval::DoesNotAsk,
         startup_arguments: &["chat", "--tui"],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("-q")),
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
-        skip_permissions_argument: None,
+        skip_permissions_argument: Some("--yolo"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
@@ -675,12 +752,59 @@ pub fn reviewed_native_provider_ids() -> impl ExactSizeIterator<Item = &'static 
     ADAPTERS.iter().map(|adapter| adapter.provider_id)
 }
 
+/// The wire spelling shared by New on the phone and the generated clients.
+pub fn native_provider_command_approval(provider: &ProviderIdV1) -> &'static str {
+    adapter(provider)
+        .map_or(CommandApproval::Unknown, |entry| entry.command_approval)
+        .as_str()
+}
+
+/// The modes each provider's accepted plans support.
+pub fn native_provider_permission_modes(
+    provider: &ProviderIdV1,
+) -> impl Iterator<Item = ProviderPermissionModeV1> {
+    [
+        ProviderPermissionModeV1::Default,
+        ProviderPermissionModeV1::AutoEdit,
+        ProviderPermissionModeV1::Plan,
+        ProviderPermissionModeV1::SkipPermissions,
+    ]
+    .into_iter()
+    .filter(|mode| {
+        native_provider_launch_plan(
+            provider,
+            mode,
+            None,
+            None,
+            NativeProviderConversationReference::Fresh,
+        )
+        .is_ok_and(|plan| plan.is_some())
+    })
+}
+
+/// Plan is a pane selection and has no Run override.
+pub fn native_provider_launch_overrides(
+    provider: &ProviderIdV1,
+) -> Vec<ProviderLaunchPermissionOverrideV1> {
+    native_provider_permission_modes(provider)
+        .filter(|mode| *mode != ProviderPermissionModeV1::Plan)
+        .map(|mode| ProviderLaunchPermissionOverrideV1::from_concrete(&mode))
+        .collect()
+}
+
 pub fn native_provider_preflight_plan(
     provider_id: &ProviderIdV1,
 ) -> Option<AgentProviderPreflightPlanV1> {
     adapter(provider_id).map(|adapter| AgentProviderPreflightPlanV1 {
         executable: adapter.executable.to_string(),
     })
+}
+
+pub const MODEL_SELECTION_UNSUPPORTED: &str = "model_selection_unsupported";
+
+/// Whether a fresh launch can select a model. Resume may keep a stored model instead.
+pub fn native_provider_accepts_model(provider_id: &ProviderIdV1) -> bool {
+    adapter(provider_id).is_some_and(|adapter| adapter.model_argument.is_some())
 }
 
 /// Whether the provider's own prompt takes typed input while a turn runs,
@@ -763,7 +887,9 @@ fn command_with_initial_prompt(
         return Ok(wrapped);
     }
     if matches!(delivery, PromptDelivery::InstructionsOrText) {
-        managed_input::empty_text_slot(&mut command[1..])?.push_str(prompt);
+        let mut arguments = command.split_off(1);
+        managed_input::prepare_run(&mut arguments, [format!("--text={prompt}")])?;
+        command.extend(arguments);
     } else {
         command.extend(delivery.arguments(conversation, prompt)?);
     }
@@ -963,7 +1089,7 @@ fn selection_options(
         let flag = adapter
             .model_argument
             .and_then(|flag| flag.resolve(conversation))
-            .ok_or_else(|| failure("model_selection_unsupported"))?;
+            .ok_or_else(|| failure(MODEL_SELECTION_UNSUPPORTED))?;
         options.push([flag.to_string(), model.as_str().to_string()]);
         if adapter.provider_id == "codex"
             && let Some(acknowledgement) = codex_model_migration_acknowledgement(model.as_str())
@@ -1002,7 +1128,9 @@ fn fork_arguments(
     // against prefix matching on resume and does not apply to forks.
     let identity = match adapter.exact_identity {
         ExactIdentity::Uuid => ExactIdentity::Uuid,
-        ExactIdentity::Any | ExactIdentity::UuidOrUlid => ExactIdentity::Any,
+        ExactIdentity::Any | ExactIdentity::UuidOrUlid | ExactIdentity::UuidOrSnowflake => {
+            ExactIdentity::Any
+        }
     };
     if !identity.accepts(source) || conversation.is_some_and(|id| !identity.accepts(id)) {
         return Err(failure("conversation_resume_identity_invalid"));
@@ -1494,6 +1622,63 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(kimi_effort.as_str(), "effort_selection_unsupported");
+    }
+
+    #[test]
+    fn app_only_permissions_do_not_register_native_launchers() {
+        for id in ["charm", "kiro", "rovo-dev"] {
+            assert!(
+                native_provider_launch_plan(
+                    &provider(id),
+                    &ProviderPermissionModeV1::SkipPermissions,
+                    None,
+                    None,
+                    NativeProviderConversationReference::Fresh,
+                )
+                .unwrap()
+                .is_none(),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn measured_skip_flags_apply_to_fresh_and_supported_resumed_sessions() {
+        for (id, flag, resume) in [
+            ("continue", "--auto", None),
+            ("hermes", "--yolo", Some("--resume")),
+            (
+                "kilocode",
+                "--dangerously-skip-permissions",
+                Some("--session"),
+            ),
+        ] {
+            let plan = native_provider_session_launch_plan(
+                &provider(id),
+                &ProviderPermissionModeV1::SkipPermissions,
+                None,
+                None,
+                NativeProviderConversationReference::Fresh,
+                "conversation",
+            )
+            .unwrap()
+            .unwrap();
+            let mut expected = if id == "hermes" {
+                vec!["chat", "--tui"]
+            } else {
+                vec![]
+            };
+            expected.push(flag);
+            assert_eq!(plan.launch.arguments, expected, "{id}");
+            assert_eq!(
+                plan.resume_arguments,
+                resume.map(|key| {
+                    expected.extend([key, "conversation"]);
+                    expected.into_iter().map(str::to_owned).collect()
+                }),
+                "{id}"
+            );
+        }
     }
 
     #[test]

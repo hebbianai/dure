@@ -28,7 +28,7 @@ import { misplacedMessageOption, unknownMessageFlag } from "./lib/message-argume
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
-import { permissionProblem, RUN_OPTIONS_HINT, runParentProblem, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
+import { permissionProblem, RUN_OPTIONS_HINT, runParentProblem, runPermissionOverride, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
@@ -1568,7 +1568,7 @@ async function cmdProviderLaunchDefaults(opts) {
     providerLaunchDefaultsCommand,
     providerLaunchDefaultsExitCode,
   } = await import("./lib/provider-launch-defaults.mjs");
-  const command = providerLaunchDefaultsCommand(sub, opts.rest);
+  const command = opts.permissionOverride === undefined && providerLaunchDefaultsCommand(sub, opts.rest);
   if (!command) fail(`Usage: ${commandUsage(PROVIDER_DEFAULTS_COMMANDS, sub)}`);
   const backend = await backendProfileQueryContext(opts);
   const report = await collectProviderLaunchDefaults({
@@ -1585,8 +1585,7 @@ async function cmdProviderLaunchDefaults(opts) {
 
 async function cmdAgentSpawn(sub, opts) {
   const action = sub;
-  const operationId = opts.operationId;
-  const idempotencyKey = opts.idempotencyKey;
+  const { operationId, idempotencyKey } = opts;
   // --worktree NAME selects the same dedicated checkout `dure run` does.
   const namedWorktree =
     typeof opts.worktree === "string" ? opts.worktree : undefined;
@@ -1606,8 +1605,9 @@ async function cmdAgentSpawn(sub, opts) {
         : opts.worktree === false
           ? { kind: "project_root" }
           : null;
-  const invalidPreview =
-    action === "preview" &&
+  const permissionError = action === "preview" ? permissionProblem(opts) : (opts.permissionOverride !== undefined || opts.skipPermissions) && SPAWN_USAGE;
+  if (permissionError) fail(permissionError);
+  const invalidPreview = action === "preview" &&
     ((Boolean(opts.project) ? 1 : 0) + (opts.pathSpecified ? 1 : 0) !== 1 ||
       (opts.pathSpecified && !opts.path) ||
       !opts.provider ||
@@ -1620,7 +1620,6 @@ async function cmdAgentSpawn(sub, opts) {
       (opts.account !== undefined && !opts.account) ||
       (opts.setupCommand !== undefined &&
         (!opts.setupCommand || dedicatedWorktree?.kind !== "dedicated")) ||
-      permissionProblem(opts) !== null ||
       runParentProblem(opts) !== null ||
       invalidLaunchSelection(opts) ||
       (opts.worktree === false &&
@@ -1899,9 +1898,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     prompt: runPrompt,
     idempotencyKey, generatedKey: !opts.idempotencyKey,
     worktree, placeChoice: place,
-    permissionOverride: handOff ? "require_approvals" : opts.skipPermissions
-      ? "bypass_approvals"
-      : opts.permissionOverride,
+    permissionOverride: runPermissionOverride(opts),
     setupCommand: opts.setupCommand, model: opts.model, effort: opts.effort,
     includePresentationProject: presentationTarget.state === "requested" || loadServer()?.capabilities?.includes("agent.run_background_v1"),
     executionProfile,

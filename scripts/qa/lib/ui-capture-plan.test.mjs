@@ -12,6 +12,13 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
+  it("captures provider rules and a saved Hermes bypass in both themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["permission-words"]);
+    for (const scene of ["settings-off", "settings-on", "permissions-goose", "permissions-claude"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
   it("shows a slow server in the agent transcript in both languages and themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-conversation-wait"]);
     for (const scene of ["transcript", "transcript-ko"]) {
@@ -75,7 +82,27 @@ it("shows schedule pauses and their runs in both languages, widths and themes", 
   }
 });
 
+it.each([960, 360])("shows Gemini setup at %i in both languages and themes", (width) => {
+  const fixture = UI_CAPTURE_FIXTURES[`gemini-extension-${width}`];
+  expect(fixture?.viewport.width).toBe(width);
+  expect(uiCaptureViews(fixture)).toEqual(
+    ["en", "ko"].flatMap((lang) => ["local", "server", "terminal", "cancelled", "installed", "settings"]
+      .flatMap((state) => ["light", "dark"].map((theme) => ({ scene: `${state}-${lang}`, theme })))),
+  );
+});
+
 describe("ui:capture fixtures", () => {
+  it("shows short, folded, open and notice queues in a full and a small chat pane", () => {
+    for (const [name, width, height] of [["chat-queue", 760, 480], ["chat-queue-narrow", 320, 400]]) {
+      const fixture = UI_CAPTURE_FIXTURES[name];
+      expect(fixture?.viewport).toEqual({ width, height });
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["queue-3", "queue-12", "queue-12-open", "queue-120-open", "queue-notice"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
   it("captures both faster model offers and a CPU default in both themes", () => {
     for (const [name, scenes] of [
       ["chat-dictation", ["download", "installed"]],
