@@ -5,6 +5,9 @@
 // request, or one its backend does not say, the line of what the agent does
 // now stays (TeamAgentNow).
 import type { ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { WorkWaitingReview } from "@/components/work/WorkWaitingReview";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
@@ -78,9 +81,9 @@ export function WorkAgentAsks({
 	 * while that terminal shows already: the card offers no way there. */
 	onOpenTerminal?: (() => void) | null;
 }) {
-	const target = agent && agentSessionWindowTarget(agent);
-	if (!agent || !target) return line;
-	return target.kind === "chat" ? (
+	if (!agent) return line;
+	const target = agentSessionWindowTarget(agent);
+	const own = !target ? line : target.kind === "chat" ? (
 		<ChatAgentAsks agent={agent} profile={target.profile} line={line} />
 	) : (
 		<TerminalAgentAsks
@@ -89,6 +92,25 @@ export function WorkAgentAsks({
 			line={line}
 			onOpenTerminal={onOpenTerminal}
 		/>
+	);
+	return <>{own}<WorkReviewAsks agent={agent} title={title} /></>;
+}
+
+/** The same place above the first message box, before a direct conversation exists. */
+export function WorkReviewAsks({ agent, title }: { agent: Agent; title?: string }) {
+	const questions = useAgentAttention(useShallow(({ waitingReviews }) =>
+		agentBackendProfileId(agent) === "local" ? waitingReviews.filter((q) => q.authorId === agent.id) : [],
+	));
+	if (!questions.length) return null;
+	const stack = questions.map(({ id, head, authority }) => [authority.revision, id, head].join(":"));
+	return (
+		<AsksPlace>
+			<div className="flex max-h-[65vh] flex-col gap-2 overflow-y-auto">
+				{questions.map((question, index) => (
+					<WorkWaitingReview key={stack[index]} question={question} author={title || agent.displayName || agent.name} stack={stack} />
+				))}
+			</div>
+		</AsksPlace>
 	);
 }
 

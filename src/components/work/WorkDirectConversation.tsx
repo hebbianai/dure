@@ -47,7 +47,7 @@ import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { WorkGiveSecret } from "@/components/work/WorkGiveSecret";
 import { partyAgentId } from "@/lib/work/conversationList";
-import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
+import { WorkAgentAsks, WorkReviewAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
@@ -323,7 +323,7 @@ function ConversationArea({ row, name, writeInTerminal }: { row: WorkRow; name: 
 					<WorkWriteFirst
 						profile={row.agent.profile}
 						agentId={row.agent.app.id}
-						reviewAction={review.action}
+						reviewAction={<><WorkReviewAsks agent={row.agent.app} title={name} />{review.action}</>}
 						name={name}
 						now={now}
 						writeInTerminal={writeInTerminal}
@@ -451,7 +451,10 @@ function AgentWork({ row, agent, name }: {
 				<WorkBackgroundWork agent={agent} />
 				<WorkConversation
 					agent={agent}
-					firstMessage={row.agent && { profile: row.agent.profile, name, reviewAction: review.action }}
+					firstMessage={row.agent && {
+						profile: row.agent.profile, name,
+						reviewAction: <><WorkReviewAsks agent={agent} title={name} />{review.action}</>,
+					}}
 					paneId={pane?.panelId}
 					onOpenLargeWindow={openLargeWindow}
 					forceTerminal={terminalOpen}

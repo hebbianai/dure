@@ -37,6 +37,7 @@ import {
 	managedBindingFixture,
 	stopFenceFixture,
 } from "@/test/agentFixtures";
+import { waitingReview } from "@/test/waitingReviewFixture";
 import { focusByKeyboard } from "@/test/keyboardFocus";
 import type { Agent, Project, Space } from "@/types";
 
@@ -1097,6 +1098,20 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		expect(composerOf(screen.getByRole("region", { name: t("work.conversation.label") }))).toBeTruthy();
 		expect(useStore.getState().activeSpaceId).toBe("space-a");
 		expect(mocks.revealAgent).not.toHaveBeenCalled();
+	});
+
+	it("marks the waiting conversation and shows the review even before the first direct message", async () => {
+		useWorkConversationStore.setState({ selected: "local\nd" });
+		render(<><div data-testid="list"><WorkConversationList /></div><WorkMain /></>);
+		await screen.findByText("Fix the flaky test");
+		const tone = (name: string) => within(screen.getByTestId("list")).getByText(name).closest("button")!.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone;
+		act(() => useAgentAttention.setState({ waitingReviews: [{ ...waitingReview, authorId: "d" }] }));
+		expect(tone("Agent d")).toBe("attention");
+		expect(tone("Agent solo")).not.toBe("attention");
+		expect(screen.getByText(/7ac412e/)).toBeTruthy();
+		act(() => useAgentAttention.setState({ waitingReviews: [] }));
+		expect(tone("Agent d")).not.toBe("attention");
+		expect(screen.queryByText(/7ac412e/)).toBeNull();
 	});
 
 	it.each([
