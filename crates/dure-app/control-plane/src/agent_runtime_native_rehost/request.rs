@@ -297,6 +297,18 @@ pub(super) async fn resolve_successor(
     }
 }
 
+/// Whether Hmux put another session in the place of the recorded one, which
+/// [`publish_completed_successor_locked`] would make the Agent's.
+pub(crate) async fn has_successor(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<bool, BackendDispatchError> {
+    let resolution = resolve_successor(state, authority).await?;
+    Ok(resolution.is_some_and(|resolution| {
+        !generation_matches_authority(resolution.current_generation(), authority)
+    }))
+}
+
 /// Publishes `resolution`'s current session as the Agent's.
 async fn publish_successor(
     state: &ServiceState,

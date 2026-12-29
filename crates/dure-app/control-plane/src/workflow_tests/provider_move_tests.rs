@@ -30,11 +30,11 @@ use std::path::Path;
 /// One provider's Chat runtime. Its source stops; its target goes on in the
 /// Agent's conversation, as the managed runtime does, and finds it there
 /// again when it starts a second time.
-struct ChatRuntime {
+pub(crate) struct ChatRuntime {
     provider: &'static str,
     store: Arc<SqliteDomainStore>,
-    stops: AtomicUsize,
-    opens: StdMutex<Vec<StructuredProviderOpenRequestV1>>,
+    pub(crate) stops: AtomicUsize,
+    pub(crate) opens: StdMutex<Vec<StructuredProviderOpenRequestV1>>,
     /// Fails its next start once the conversation is its own.
     fail_once_published: AtomicBool,
     /// This host has no program of the provider.
@@ -155,10 +155,27 @@ impl StructuredProviderRuntime for ChatRuntime {
     }
 }
 
+/// What Codex's record says of the agent's folder.
+pub(crate) struct Trust {
+    pub(crate) given: AtomicBool,
+    /// Whether Codex has a record that takes an answer.
+    pub(crate) kept: AtomicBool,
+}
+
+impl Trust {
+    fn given() -> Arc<Self> {
+        Arc::new(Self {
+            given: AtomicBool::new(true),
+            kept: AtomicBool::new(true),
+        })
+    }
+}
+
 /// The organization this host records for each provider's login.
 struct Logins {
     claude: Option<ProviderOrganizationV1>,
     codex: Option<ProviderOrganizationV1>,
+    trust: Arc<Trust>,
     delegate: NativeProviderCredentialProfileLaunchPreparer,
 }
 
@@ -192,6 +209,20 @@ impl ProviderCredentialProfileLaunchPreparer for Logins {
         }
     }
 
+    fn workspace_trusted(
+        &self,
+        provider_id: &ProviderIdV1,
+        _directory: Option<&Path>,
+        _workspace: &Path,
+    ) -> Result<bool, &'static str> {
+        // The folder the agent runs in is trusted for Claude all along.
+        Ok(provider_id.as_str() == "claude" || self.trust.given.load(Ordering::SeqCst))
+    }
+
+    fn takes_folder_trust(&self, _provider_id: &ProviderIdV1, _directory: Option<&Path>) -> bool {
+        self.trust.kept.load(Ordering::SeqCst)
+    }
+
     fn stored_login<'a>(
         &'a self,
         provider_id: &'a ProviderIdV1,
@@ -210,7 +241,7 @@ fn organization(id: &str, kind: ProviderOrganizationKindV1) -> Option<ProviderOr
     })
 }
 
-fn personal(id: &str) -> Option<ProviderOrganizationV1> {
+pub(crate) fn personal(id: &str) -> Option<ProviderOrganizationV1> {
     organization(id, ProviderOrganizationKindV1::Personal)
 }
 
@@ -221,33 +252,37 @@ fn company(id: &str) -> Option<ProviderOrganizationV1> {
 /// Has `state` read both providers' logins as one person's own, from the
 /// account folders under `root`.
 #[cfg(unix)]
-pub(super) fn use_personal_logins(state: &mut ServiceState, root: &Path) {
+pub(super) fn use_personal_logins(state: &mut ServiceState, root: &Path) -> Arc<Trust> {
+    let trust = Trust::given();
     state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
         root.to_path_buf(),
         Arc::clone(&state.store),
         Arc::new(Logins {
             claude: personal("user-claude"),
             codex: personal("user-codex"),
+            trust: Arc::clone(&trust),
             delegate: NativeProviderCredentialProfileLaunchPreparer::new(
                 root.to_path_buf(),
                 Some(root.to_path_buf()),
             ),
         }),
     ));
+    trust
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     root: TempDir,
     _destination: TempDir,
-    state: ServiceState,
-    claude: Arc<ChatRuntime>,
-    codex: Arc<ChatRuntime>,
-    codex_login: AgentExecutionProfileV1,
+    pub(crate) state: ServiceState,
+    pub(crate) claude: Arc<ChatRuntime>,
+    pub(crate) codex: Arc<ChatRuntime>,
+    pub(crate) codex_login: AgentExecutionProfileV1,
+    pub(crate) trust: Arc<Trust>,
 }
 
 /// A Chat agent on Claude, a Codex login beside it, and what the host
 /// records of each login's organization.
-async fn fixture(
+pub(crate) async fn fixture(
     claude: Option<ProviderOrganizationV1>,
     codex: Option<ProviderOrganizationV1>,
 ) -> Fixture {
@@ -277,12 +312,14 @@ async fn fixture_in(
         })
         .await
         .unwrap();
+    let trust = Trust::given();
     state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
         root.path().to_path_buf(),
         Arc::clone(&state.store),
         Arc::new(Logins {
             claude,
             codex,
+            trust: Arc::clone(&trust),
             delegate: NativeProviderCredentialProfileLaunchPreparer::new(
                 root.path().to_path_buf(),
                 Some(root.path().to_path_buf()),
@@ -300,6 +337,7 @@ async fn fixture_in(
             reference_id: registered.reference_id,
             credential_generation: Some(registered.credential_generation),
         },
+        trust,
     }
 }
 
@@ -317,11 +355,13 @@ fn install_chat_runtimes(state: &mut ServiceState) -> (Arc<ChatRuntime>, Arc<Cha
     (claude, codex)
 }
 
-fn agent() -> AgentIdV1 {
+pub(crate) fn agent() -> AgentIdV1 {
     AgentIdV1::new("coordinator-1").unwrap()
 }
 
-fn go_on_with_codex(login: &AgentExecutionProfileV1) -> AgentRuntimeTransitionApplyBodyV1 {
+pub(crate) fn go_on_with_codex(
+    login: &AgentExecutionProfileV1,
+) -> AgentRuntimeTransitionApplyBodyV1 {
     AgentRuntimeTransitionApplyBodyV1 {
         schema_version: 1,
         agent_id: agent(),
@@ -338,13 +378,27 @@ fn go_on_with_codex(login: &AgentExecutionProfileV1) -> AgentRuntimeTransitionAp
     }
 }
 
-async fn selected_provider(state: &ServiceState) -> String {
+pub(crate) async fn selected_provider(state: &ServiceState) -> String {
     let selection = state.store.agent_runtime_selection(&agent()).await.unwrap();
     selection.unwrap().provider_id.as_str().to_owned()
 }
 
 /// What the person asked, in the Claude conversation.
 async fn the_person_asked(state: &ServiceState, text: &str) {
+    let asked = AgentTimelineItemBodyV1::Message {
+        role: AgentTimelineMessageRoleV1::User,
+        markdown: text.into(),
+    };
+    record_in_claude(state, 1, "person-asked", asked).await;
+}
+
+/// The next record of the Claude conversation.
+pub(crate) async fn record_in_claude(
+    state: &ServiceState,
+    sequence: i64,
+    id: &str,
+    body: AgentTimelineItemBodyV1,
+) {
     let binding = state
         .store
         .agent_interaction_for_agent(&agent())
@@ -358,19 +412,16 @@ async fn the_person_asked(state: &ServiceState, text: &str) {
             interaction_session_id: binding.interaction_session_id.clone(),
             event: AgentProviderEventIdentityV1 {
                 runtime: binding.runtime.clone(),
-                sequence: 1,
+                sequence,
             },
-            source_fingerprint: "person-asked".into(),
+            source_fingerprint: id.into(),
             mutations: vec![AgentTimelineMutationV1::Append {
                 item: AgentTimelineItemDraftV1 {
-                    item_id: AgentTimelineItemIdV1::new("claude-item-person").unwrap(),
+                    item_id: AgentTimelineItemIdV1::new(id).unwrap(),
                     turn_id: None,
                     client_message_id: None,
                     provider_message_id: None,
-                    body: AgentTimelineItemBodyV1::Message {
-                        role: AgentTimelineMessageRoleV1::User,
-                        markdown: text.into(),
-                    },
+                    body,
                     created_at_ms: 2,
                 },
             }],
@@ -1022,7 +1073,7 @@ async fn a_move_cut_by_a_backend_restart_finishes_on_the_target_provider() {
 
 /// The person let Claude's Chats go on with the Codex login at a limit, and
 /// the agent's turn stopped at one.
-async fn stopped_at_a_limit_with_codex_allowed(
+pub(crate) async fn stopped_at_a_limit_with_codex_allowed(
     fixture: &Fixture,
     resets_at_ms: Option<i64>,
     groups: Vec<dure_app::ProviderRecoveryGroupV1>,
@@ -1178,7 +1229,7 @@ async fn at_a_limit_a_chat_goes_on_with_the_provider_its_person_allowed() {
     }
 }
 
-async fn sql(state: &ServiceState, statement: &'static str) {
+pub(crate) async fn sql(state: &ServiceState, statement: &'static str) {
     let pool = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
     )
@@ -1380,4 +1431,26 @@ async fn an_agent_in_plan_is_not_moved_by_itself() {
     assert!(takes(&selection));
     selection.permission_mode = ProviderPermissionModeV1::Plan;
     assert!(!takes(&selection));
+}
+
+pub(crate) async fn folder_questions(state: &ServiceState) -> Vec<Value> {
+    let all = json!({ "schemaVersion": 1 });
+    let listed = crate::folder_questions::list(state, &all).await;
+    listed.unwrap()["questions"].as_array().unwrap().clone()
+}
+
+pub(crate) async fn try_answer(
+    state: &ServiceState,
+    question: &Value,
+    outcome: &str,
+) -> Result<Value, BackendDispatchError> {
+    let mut wire = orchestration_backend_request(state, "folder-answer", "", Value::Null);
+    wire.operation = crate::folder_questions::SETTLE.into();
+    wire.body = json!({ "schemaVersion": 1, "operationId": question["operationId"],
+        "outcome": outcome });
+    dispatch(state, &wire).await
+}
+
+pub(crate) async fn answer(state: &ServiceState, question: &Value, outcome: &str) -> Value {
+    try_answer(state, question, outcome).await.unwrap()["receipt"]["status"].clone()
 }

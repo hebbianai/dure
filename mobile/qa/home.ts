@@ -62,7 +62,7 @@ import { type TalksScenario, talksFixture } from "./talkFixture";
 // `&keys=one|twice|both|unnamed|long|problem` has server keys wait on the person
 // (#1787): one to accept here, one the computer checks twice, both on two
 // computers, one with no label or asker, or one whose answer was refused.
-// `&folders=one|long|own|gone|two|schedule|problem` has an agent wait to start in a
+// `&folders=one|long|own|gone|two|move|schedule|problem` has an agent wait to start in a
 // folder nobody trusted yet (#3460).
 // `&talks=one|few|many|old` has agents that said something to the person
 // (#2824): one, three, 40 of which 12 wait, or some of a computer that can't
@@ -201,6 +201,7 @@ const folderQuestions = folderScene
 			"server-gone": [folder({ account_gone: true, server: { id: "ssh-1", name: "build-box" } })],
 			gone: [folder({ account_gone: true })],
 			two: [folder(), ownFolder],
+			move: [folder({ provider_id: "codex", provider_name: "Codex", account: "codex-work", agent_name: "improve-the-sign-in", asked_by: undefined, moves: true })],
 			schedule: [folder({ agent_name: "scheduled-4f2a", asked_by: undefined, schedule: "Nightly review" })],
 		}[folderScene] ?? [folder()])
 	: [];
