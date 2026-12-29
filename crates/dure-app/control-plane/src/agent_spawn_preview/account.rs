@@ -138,7 +138,7 @@ pub(super) async fn choose(
     {
         if let Ok(Some(profile)) = tokio::time::timeout(
             std::time::Duration::from_millis(650),
-            alternative(state, request, model, now, root),
+            alternative(state, request, model, now, root, false),
         )
         .await
         {
