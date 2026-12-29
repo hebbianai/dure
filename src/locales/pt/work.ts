@@ -113,6 +113,7 @@ export const work: Record<string, string> = {
 	"work.conversation.busyServer": "O backend do Dure em {server} está demorando para responder. O Dure continua aguardando.",
 	"work.conversation.notRead": "Não foi possível ler esta conversa.",
 	"work.conversation.copySessionId": "Copiar ID da sessão",
+	"work.conversation.copyAgentId": "Copiar ID do agente",
 	"work.new.greeting": "Em que vamos trabalhar?",
 	"work.new.title": "Novo",
 	"work.new.agent": "Novo agente",
