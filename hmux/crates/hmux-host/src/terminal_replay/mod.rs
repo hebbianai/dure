@@ -1687,7 +1687,7 @@ impl TerminalReplay {
         // message sent before it (`left_message`).
         if admission == AgentPromptAdmission::Eligible
             && (self.sender_editor_pending()
-                || (!self.fresh_agent_prompt_consumed
+                || (self.gemini_resume.is_some()
                     && self.is_gemini()
                     && self.startup_editor_pending())
                 || (!target.is_fresh()

@@ -1243,7 +1243,10 @@ fn a_resume_waits_past_the_first_editor_with_or_without_session_start() {
         assert!(replay.prepare_agent_prompt(&conversation).is_none());
         replay.follow_startup_editor(during + Duration::from_secs(1));
         assert!(replay.prepare_agent_prompt(&target).is_some());
-        assert!(replay.prepare_agent_prompt(&conversation).is_some());
+        assert_eq!(
+            replay.prepare_agent_prompt(&conversation).is_some(),
+            reported
+        );
     }
 }
 

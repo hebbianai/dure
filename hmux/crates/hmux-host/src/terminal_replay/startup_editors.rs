@@ -56,9 +56,8 @@ impl TerminalReplay {
         self.program_state().is_none()
             && runtime.activity == AgentRuntimeActivity::Waiting
             && match agent {
-                AgentProvider::Gemini => {
-                    !self.startup_editor_pending() && self.at_available_gemini_editor()
-                }
+                // Gemini without hooks admits only the first brief (see gemini.rs).
+                AgentProvider::Gemini => false,
                 AgentProvider::Openclaude => self.at_empty_paste_editor(),
                 _ => self.shows_startup_editor(agent),
             }
