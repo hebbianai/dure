@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vitest";
+import {
+	macosAccessibilityEra,
+	macosAccessibilityPresentation,
+	parseMacosVersion,
+} from "@/lib/settings/macosAccessibility";
+
+describe("parseMacosVersion", () => {
+	it("parses major.minor.patch and major.minor strings", () => {
+		expect(parseMacosVersion("15.4.1")).toEqual({ major: 15, minor: 4 });
+		expect(parseMacosVersion("26.5")).toEqual({ major: 26, minor: 5 });
+		expect(parseMacosVersion("27.0.1")).toEqual({ major: 27, minor: 0 });
+		expect(parseMacosVersion("27.3")).toEqual({ major: 27, minor: 3 });
+		expect(parseMacosVersion("27")).toEqual({ major: 27, minor: 0 });
+	});
+
+	it("returns null for absent or malformed versions", () => {
+		expect(parseMacosVersion(null)).toBeNull();
+		expect(parseMacosVersion(undefined)).toBeNull();
+		expect(parseMacosVersion("")).toBeNull();
+		expect(parseMacosVersion("macOS 27.3")).toBeNull();
+	});
+});
+
+describe("macosAccessibilityEra", () => {
+	it.each([
+		[null, "legacy"],
+		[undefined, "legacy"],
+		["15.2.0", "legacy"],
+		["26.5.1", "legacy"],
+		["27.0", "v27_0"],
+		["27.0.1", "v27_0"],
+		["27.2.9", "v27_0"],
+		["27.3", "v27_3"],
+		["27.3.1", "v27_3"],
+		["28.0.0", "v27_3"],
+	] as const)("maps %j to %s", (version, expected) => {
+		expect(macosAccessibilityEra(version)).toBe(expected);
+	});
+});
+
+describe("macosAccessibilityPresentation", () => {
+	it("shows scope disclosure without single-app or Recently Requested hints before allowing on macOS 26 and 27.0", () => {
+		for (const [version, labelKey] of [
+			["26.5.0", "settings.macosPerms.accessibility.label"],
+			["27.0.1", "settings.macosPerms.accessibility.v27.label"],
+		] as const) {
+			expect(macosAccessibilityPresentation(version, false, true)).toEqual({
+				era: version.startsWith("27") ? "v27_0" : "legacy",
+				labelKey,
+				allowedBadgeKey: "settings.permissions.allowed",
+				scopeBeforeAllowKey: "settings.macosPerms.accessibility.scopeBeforeAllow",
+				findHintKey: null,
+			});
+		}
+	});
+
+	it("shows the 27.3 label, single-app scope disclosure and Recently Requested hint before allowing", () => {
+		expect(macosAccessibilityPresentation("27.3.0", false, true)).toEqual({
+			era: "v27_3",
+			labelKey: "settings.macosPerms.accessibility.v273.label",
+			allowedBadgeKey: "settings.macosPerms.accessibility.allowedSomeOrAll",
+			scopeBeforeAllowKey: "settings.macosPerms.accessibility.scopeBeforeAllow273",
+			findHintKey: "settings.macosPerms.accessibility.findIn273",
+		});
+	});
+
+	it("hides pre-allow notes once allowed and uses the some-or-all badge on 27.3+", () => {
+		expect(macosAccessibilityPresentation("27.3.0", true, true)).toEqual({
+			era: "v27_3",
+			labelKey: "settings.macosPerms.accessibility.v273.label",
+			allowedBadgeKey: "settings.macosPerms.accessibility.allowedSomeOrAll",
+			scopeBeforeAllowKey: null,
+			findHintKey: null,
+		});
+		expect(macosAccessibilityPresentation("27.0.1", true, true)).toEqual({
+			era: "v27_0",
+			labelKey: "settings.macosPerms.accessibility.v27.label",
+			allowedBadgeKey: "settings.permissions.allowed",
+			scopeBeforeAllowKey: null,
+			findHintKey: null,
+		});
+	});
+
+	it("omits pre-allow notes while permissions have not loaded yet", () => {
+		expect(macosAccessibilityPresentation(undefined, undefined, false)).toEqual({
+			era: "legacy",
+			labelKey: "settings.macosPerms.accessibility.label",
+			allowedBadgeKey: "settings.permissions.allowed",
+			scopeBeforeAllowKey: null,
+			findHintKey: null,
+		});
+	});
+});

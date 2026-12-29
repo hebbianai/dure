@@ -1513,6 +1513,24 @@ fn bluetooth_authorization() -> Option<bool> {
     authorization_to_option(status)
 }
 
+/// Formats an `NSOperatingSystemVersion` triple as `"major.minor.patch"`.
+#[cfg(any(target_os = "macos", test))]
+fn format_macos_version(major: isize, minor: isize, patch: isize) -> String {
+    format!("{major}.{minor}.{patch}")
+}
+
+#[cfg(target_os = "macos")]
+fn macos_operating_system_version() -> String {
+    use objc2_foundation::NSProcessInfo;
+
+    let version = NSProcessInfo::processInfo().operatingSystemVersion();
+    format_macos_version(
+        version.majorVersion,
+        version.minorVersion,
+        version.patchVersion,
+    )
+}
+
 /// 실측 가능한 macOS 권한 상태. true/false = 실측, None = 실측 불가(수동 확인).
 #[derive(serde::Serialize)]
 struct MacosPermissions {
@@ -1526,6 +1544,9 @@ struct MacosPermissions {
     /// another copy of the app are checked against that copy instead.
     app_bundle_path: Option<String>,
     app_version: &'static str,
+    /// Running macOS product version (e.g. "27.3.0"), used by Settings to match
+    /// System Settings' permission names and guidance.
+    macos_version: Option<String>,
 }
 
 #[tauri::command]
@@ -1547,6 +1568,7 @@ fn macos_permissions() -> MacosPermissions {
             app_bundle_path: app_bundle_location::running_app_bundle()
                 .map(|path| path.to_string_lossy().into_owned()),
             app_version: env!("CARGO_PKG_VERSION"),
+            macos_version: Some(macos_operating_system_version()),
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -1560,6 +1582,7 @@ fn macos_permissions() -> MacosPermissions {
             bluetooth: None,
             app_bundle_path: None,
             app_version: env!("CARGO_PKG_VERSION"),
+            macos_version: None,
         }
     }
 }
@@ -1995,10 +2018,25 @@ mod tests {
         assert_eq!(launch.initial_prompt.as_deref(), Some("ship 'it'"));
     }
 
+    #[test]
+    fn format_macos_version_joins_major_minor_patch() {
+        assert_eq!(super::format_macos_version(27, 3, 0), "27.3.0");
+        assert_eq!(super::format_macos_version(27, 0, 1), "27.0.1");
+        assert_eq!(super::format_macos_version(26, 5, 0), "26.5.0");
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_permission_status_keeps_full_disk_access_manual() {
-        assert_eq!(macos_permissions().full_disk, None);
+        let perms = macos_permissions();
+        assert_eq!(perms.full_disk, None);
+        let version = perms.macos_version.expect("macOS version reported");
+        let parts: Vec<u32> = version
+            .split('.')
+            .map(|part| part.parse::<u32>().expect("numeric version component"))
+            .collect();
+        assert_eq!(parts.len(), 3, "unexpected macOS version format: {version}");
+        assert!(parts[0] >= 10, "unexpected macOS major version: {version}");
     }
 
     /// CoreText 열거가 실제로 이 기기의 글꼴을 돌려주는지 — 구현을 NSFontManager

@@ -28,6 +28,7 @@ import {
   requestPrivacyPrompt,
 } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
+import { macosAccessibilityPresentation } from "@/lib/settings/macosAccessibility";
 
 export function MacosPermsPage() {
   const [perms, setPerms] = useState<MacosPermissions | null>(null);
@@ -40,20 +41,41 @@ export function MacosPermsPage() {
   };
   useEffect(load, []);
 
+  const accessibility = macosAccessibilityPresentation(
+    perms?.macos_version,
+    perms?.accessibility,
+    perms !== null,
+  );
+  const accessibilityNotes = [
+    accessibility.scopeBeforeAllowKey ? t(accessibility.scopeBeforeAllowKey) : null,
+    accessibility.findHintKey ? t(accessibility.findHintKey) : null,
+  ].filter((note): note is string => note !== null);
+
   const rows: {
     key: string;
     icon: typeof Mic;
     label: string;
     desc: string;
+    notes?: string[];
     pane: string;
     status?: boolean | null;
+    allowedLabel?: string;
     /** 상태를 조회할 수 없는 권한 — 실제로 써 보게 해서 TCC 프롬프트를 유도한다. */
     prompt?: "automation" | "local_network";
   }[] = [
     { key: "mic", icon: Mic, label: t("settings.macosPerms.microphone.label"), desc: t("settings.macosPerms.microphone.desc"), pane: "Privacy_Microphone", status: perms?.microphone },
     { key: "camera", icon: Camera, label: t("settings.macosPerms.camera.label"), desc: t("settings.macosPerms.camera.desc"), pane: "Privacy_Camera", status: perms?.camera },
     { key: "screen", icon: MonitorUp, label: t("settings.macosPerms.screenRecording.label"), desc: t("settings.macosPerms.screenRecording.desc"), pane: "Privacy_ScreenCapture", status: perms?.screen_recording },
-    { key: "ax", icon: Accessibility, label: t("settings.macosPerms.accessibility.label"), desc: t("settings.macosPerms.accessibility.desc"), pane: "Privacy_Accessibility", status: perms?.accessibility },
+    {
+      key: "ax",
+      icon: Accessibility,
+      label: t(accessibility.labelKey),
+      desc: t("settings.macosPerms.accessibility.desc"),
+      notes: accessibilityNotes,
+      pane: "Privacy_Accessibility",
+      status: perms?.accessibility,
+      allowedLabel: t(accessibility.allowedBadgeKey),
+    },
     { key: "disk", icon: HardDrive, label: t("settings.macosPerms.fullDisk.label"), desc: t("settings.macosPerms.fullDisk.desc"), pane: "Privacy_AllFiles", status: perms?.full_disk },
     { key: "automation", icon: Workflow, label: t("settings.macosPerms.automation.label"), desc: t("settings.macosPerms.automation.desc"), pane: "Privacy_Automation", prompt: "automation" },
     { key: "network", icon: Network, label: t("settings.macosPerms.localNetwork.label"), desc: t("settings.macosPerms.localNetwork.desc"), pane: "Privacy_LocalNetwork", prompt: "local_network" },
@@ -61,9 +83,9 @@ export function MacosPermsPage() {
     { key: "bt", icon: Bluetooth, label: t("settings.macosPerms.bluetooth.label"), desc: t("settings.macosPerms.bluetooth.desc"), pane: "Privacy_Bluetooth", status: perms?.bluetooth },
   ];
 
-  const badge = (v: boolean | null | undefined) =>
+  const badge = (v: boolean | null | undefined, allowedLabel?: string) =>
     v === true ? (
-      <Badge size="sm">{t("settings.permissions.allowed")}</Badge>
+      <Badge size="sm">{allowedLabel ?? t("settings.permissions.allowed")}</Badge>
     ) : v === false ? (
       <Badge size="sm" variant="secondary">
         {t("settings.permissions.notAllowed")}
@@ -113,15 +135,20 @@ export function MacosPermsPage() {
         {/* 권한 목록 — 행 사이 구분선 없이 24px 간격만으로 나눈다. 아홉 줄에
             hairline을 다 그으면 선이 내용보다 많아진다. */}
         {rows.map((r) => (
-          <div key={r.key} className="flex w-full items-center gap-3 pt-6 last:pb-6">
+          <div key={r.key} className="flex w-full items-start gap-3 pt-6 last:pb-6">
             {/* 제목 줄(20px) 첫 글자 높이에 맞춘다 — 두 줄 전체의 가운데가 아니다 */}
             <r.icon className="mt-[3px] size-3.5 shrink-0 self-start text-foreground" />
             <div className="flex min-w-px flex-1 flex-col gap-1.5">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-medium text-foreground">{r.label}</span>
-                {badge(r.status)}
+                {badge(r.status, r.allowedLabel)}
               </div>
               <span className="text-xs text-muted-foreground">{r.desc}</span>
+              {r.notes?.map((note) => (
+                <span key={note} className="text-xs text-muted-foreground">
+                  {note}
+                </span>
+              ))}
             </div>
             {r.prompt && (
               // 자동화·로컬 네트워크는 조회 API가 없어 상태가 늘 "수동 확인"이다.
