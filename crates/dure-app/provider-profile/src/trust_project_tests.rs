@@ -36,7 +36,7 @@ impl Homes {
         let result = trust_project(&app, &self.home, folder);
         #[cfg(windows)]
         if app.join("accounts").is_dir() {
-            assert_eq!(result, Err(platform::multiple_accounts()));
+            assert_eq!(result, platform::multiple_accounts_of("claude"));
             // Exercise the shared edit and locking rules on the supplied fixtures.
             let accounts = account_folders(&app.join("accounts"))?;
             return trust_project_in_homes(&app, &self.home, folder.to_str().unwrap(), &accounts);
@@ -173,7 +173,10 @@ impl Homes {
         return result;
         #[cfg(windows)]
         {
-            assert_eq!(result, Err(platform::multiple_accounts()));
+            assert_eq!(
+                result,
+                platform::multiple_accounts_of("antigravity").map(|()| false)
+            );
             // Exercise the copy rules directly on the isolated settings.
             antigravity_trust::carry_account_trust(
                 &root.join(AGY),
@@ -193,7 +196,10 @@ impl Homes {
         return result;
         #[cfg(windows)]
         {
-            assert_eq!(result, Err(platform::multiple_accounts()));
+            assert_eq!(
+                result,
+                platform::multiple_accounts_of("antigravity").map(|()| false)
+            );
             antigravity_trust::carry_repository_trust(
                 &root.join(AGY),
                 &self.agy_files(),

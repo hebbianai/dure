@@ -63,8 +63,9 @@ fn a_made_folder_is_trusted_alone_until_its_agent_is_removed() {
         let homes = Homes::new().with_codex();
         let (first, second) = (make(&homes, "first"), make(&homes, "second"));
         let at = account.unwrap_or_default();
-        if cfg!(windows) && account.is_some() {
-            let refused = crate::require_multiple_accounts().unwrap_err();
+        if account.is_some()
+            && let Err(refused) = crate::require_multiple_accounts(provider)
+        {
             assert_eq!(
                 trust(&homes, "agent-1", provider, account, &first),
                 Err(refused)
@@ -106,8 +107,9 @@ fn trust_goes_with_the_folder_and_stays_out_of_the_one_in_its_place() {
         let folder = make(&homes, "agent");
         let at = account.unwrap_or_default();
         let result = trust(&homes, "agent-1", provider, account, &folder);
-        if cfg!(windows) && account.is_some() {
-            let refused = crate::require_multiple_accounts().unwrap_err();
+        if account.is_some()
+            && let Err(refused) = crate::require_multiple_accounts(provider)
+        {
             assert_eq!(result, Err(refused));
             assert!(made(&homes).is_empty());
             continue;
@@ -179,8 +181,7 @@ fn copies_on_other_accounts_go_with_it() {
     let spare = homes.file("antigravity-spare", "");
     let carried =
         crate::carry_account_trust("antigravity", &spare, &homes.dure(), &homes.home, &folder);
-    if cfg!(windows) {
-        let refused = crate::require_multiple_accounts().unwrap_err();
+    if let Err(refused) = crate::require_multiple_accounts("antigravity") {
         assert_eq!(carried, Err(refused));
         assert!(!trusted(
             &homes,
@@ -235,8 +236,7 @@ fn removing_the_account_first_leaves_nothing_behind() {
     let homes = Homes::new();
     let folder = make(&homes, "agent");
     let result = trust(&homes, "agent-1", "claude", Some("claude-work"), &folder);
-    if cfg!(windows) {
-        let refused = crate::require_multiple_accounts().unwrap_err();
+    if let Err(refused) = crate::require_multiple_accounts("claude") {
         assert_eq!(result, Err(refused));
         assert!(made(&homes).is_empty());
         return;

@@ -3,25 +3,27 @@ use dure_private_files::FileId;
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
-pub(crate) fn multiple_accounts() -> String {
-    typed_error(
+/// Whether `provider` can have further accounts beside the person's own login.
+pub(crate) fn multiple_accounts_of(provider: &str) -> Result<(), String> {
+    if provider == "codex" {
+        return Ok(());
+    }
+    Err(typed_error(
         "credential_multiple_accounts_unsupported",
-        "Several accounts aren't available on Windows yet.",
-    )
-}
-
-pub fn prepare_provider_profile_launch(
-    _provider: &str,
-    _dure_home: &Path,
-    _platform_home: &Path,
-    _account_directory: &Path,
-    _codex_notify_command: Option<&str>,
-) -> Result<PreparedProviderProfileLaunch, String> {
-    Err(multiple_accounts())
+        "Only Codex can have several accounts on Windows yet.",
+    ))
 }
 
 const CHANGED_BY_OTHERS: &str = "other accounts on this computer may change it; take their access \
      away under Properties, Security";
+
+/// Reading an account's sign-in to send it to a server.
+pub(super) fn may_send_sign_in() -> Result<(), String> {
+    Err(typed_error(
+        "credential_transfer_unavailable",
+        "Dure can't send an account's sign-in to a server from Windows yet",
+    ))
+}
 
 /// Let nobody else open `path`, a folder or file of this account's own. One
 /// that others may only read is closed, and one a program running as

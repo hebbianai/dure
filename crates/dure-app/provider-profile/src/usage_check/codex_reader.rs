@@ -162,9 +162,6 @@ async fn read_profile(
     codex_home: &Path,
 ) -> Result<CodexUsageReading, &'static str> {
     require_login_file(codex_home)?;
-    if cfg!(windows) && registered {
-        return Err(UNAVAILABLE);
-    }
     let (shared_home, profile) = (home.to_path_buf(), codex_home.to_path_buf());
     let linked = tokio::task::spawn_blocking(move || {
         sweep_abandoned_marketplace_staging(&profile, SystemTime::now());

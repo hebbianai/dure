@@ -145,12 +145,12 @@ fn claude_keeps_a_folder_with_forward_slashes() {
 }
 
 #[test]
-fn a_default_login_needs_no_account_folder_and_a_second_is_refused_before_creation() {
+fn a_default_login_needs_no_account_folder_and_a_second_of_claude_is_refused_before_creation() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().to_str().unwrap();
     let app = root.path().join(".dure");
-    let refused = "credential_multiple_accounts_unsupported: Several accounts aren't available on Windows yet.";
-    for provider in ["claude", "codex"] {
+    let refused = "credential_multiple_accounts_unsupported: Only Codex can have several accounts on Windows yet.";
+    for provider in ["claude", "antigravity", "kimi"] {
         prepare_managed_provider_profile(provider, home, None, None).unwrap();
         assert_eq!(
             create_account_profile_directory(provider, home, "second").unwrap_err(),
@@ -189,7 +189,7 @@ fn an_existing_profile_is_readable_and_refusing_to_change_it_leaves_it_intact() 
         resolve_account_profile_directory("claude", home.to_str().unwrap(), "work", directory),
         Ok(dunce::canonicalize(&account).unwrap())
     );
-    let refused = platform::multiple_accounts();
+    let refused = platform::multiple_accounts_of("claude").unwrap_err();
     assert_eq!(
         prepare_provider_profile_launch("claude", &app, home, &account, None).err(),
         Some(refused.clone())
@@ -275,7 +275,7 @@ fn a_registered_environment_is_refused_even_when_the_profile_is_readable() {
     assert_eq!(
         managed_provider_state_environment("claude", home, Some("work"), Some(directory))
             .unwrap_err(),
-        platform::multiple_accounts()
+        platform::multiple_accounts_of("claude").unwrap_err()
     );
     assert_eq!(std::fs::read_dir(account).unwrap().count(), 0);
 }
@@ -294,7 +294,7 @@ fn trusting_a_project_in_several_homes_is_refused_before_writing_any_of_them() {
     }
     assert_eq!(
         trust_project(&app, home, &folder),
-        Err(platform::multiple_accounts())
+        platform::multiple_accounts_of("claude")
     );
     for directory in [home, &account] {
         assert_eq!(
@@ -325,7 +325,7 @@ fn a_registered_grant_is_refused_before_the_ledger_is_created() {
     };
     assert_eq!(
         grant_folder_trust(&app, home, &grant, || Ok(())),
-        Err(platform::multiple_accounts())
+        platform::multiple_accounts_of("claude")
     );
     assert_eq!(std::fs::read(&settings).unwrap(), b"{}");
     assert_eq!(std::fs::read_dir(&app).unwrap().count(), 1);

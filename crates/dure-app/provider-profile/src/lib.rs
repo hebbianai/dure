@@ -255,8 +255,8 @@ pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> R
         .to_str()
         .ok_or("the folder's path is not valid Unicode")?;
     let accounts = account_folders(&dure_home.join("accounts"))?;
-    if !accounts.is_empty() {
-        require_multiple_accounts()?;
+    for account in &accounts {
+        require_multiple_accounts(provider_of(account))?;
     }
     trust_project_in_homes(dure_home, &platform_home, folder, &accounts)
 }
@@ -363,7 +363,7 @@ pub fn carry_repository_trust(
         return Ok(false);
     };
     if dunce::simplified(root) != dunce::simplified(platform_home) {
-        require_multiple_accounts()?;
+        require_multiple_accounts(provider)?;
     }
     let homes = record.files(platform_home, &shared_accounts(dure_home)?);
     carry(&record.at(root), &homes, dure_home, repository, worktree)
@@ -390,19 +390,28 @@ pub fn carry_account_trust(
         return Ok(false);
     };
     if dunce::simplified(root) != dunce::simplified(platform_home) {
-        require_multiple_accounts()?;
+        require_multiple_accounts(provider)?;
     }
     let homes = record.files(platform_home, &shared_accounts(dure_home)?);
     antigravity_trust::carry_account_trust(&record.at(root), &homes, dure_home, folder)
         .map_err(|error| format!("{}: {error}", record.path))
 }
 
-// A default login on Windows never shares trust with a registered profile.
+/// The accounts that share trust with the person's own login: those of a
+/// provider that can have several accounts here.
 fn shared_accounts(dure_home: &Path) -> Result<Vec<PathBuf>, String> {
-    if cfg!(windows) {
-        return Ok(Vec::new());
-    }
-    account_folders(&dure_home.join("accounts"))
+    let mut accounts = account_folders(&dure_home.join("accounts"))?;
+    accounts.retain(|account| require_multiple_accounts(provider_of(account)).is_ok());
+    Ok(accounts)
+}
+
+/// The provider whose account the folder `account` is, by its name.
+fn provider_of(account: &Path) -> &str {
+    account
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.split_once('-'))
+        .map_or("", |(provider, _)| provider)
 }
 
 /// Takes back the trust Dure carried to worktrees that are gone or replaced, the
@@ -466,15 +475,14 @@ mod app_home {
 use codex_approvals::{Rewritten, made_in_the_account};
 use dure_app::provider_credential_environment_policy_v1;
 use dure_private_files::{
-    Entry, create_private_directory, create_private_file, open_without_following, replace_file,
-    unlink_folder,
+    Entry, FileId, create_private_directory, create_private_file, open_without_following,
+    replace_file, unlink_folder,
 };
 use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
 use kept_settings::{SettingsFile, SettingsKeeper};
 use left_undone::{LeftUndone, report};
 pub use overlay_topology::{check_provider_profile_links, inspect_provider_profile_blocked_links};
-pub use platform::prepare_provider_profile_launch;
 
 /// Own entries in an account folder that block Dure's shared provider links
 /// (`credential_overlay_wrong_type` or `credential_overlay_wrong_target`),
@@ -565,8 +573,7 @@ impl OverlayPolicy {
 
 pub struct PreparedProviderProfileLaunch {
     directory: PathBuf,
-    directory_device: u64,
-    directory_inode: u64,
+    directory_id: FileId,
     environment: ProviderStateEnvironment,
     unrefreshed: Option<Unrefreshed>,
 }
@@ -582,12 +589,8 @@ impl PreparedProviderProfileLaunch {
         &self.directory
     }
 
-    pub fn directory_device(&self) -> u64 {
-        self.directory_device
-    }
-
-    pub fn directory_inode(&self) -> u64 {
-        self.directory_inode
+    pub fn directory_id(&self) -> FileId {
+        self.directory_id
     }
 
     pub fn into_environment(self) -> ProviderStateEnvironment {
@@ -652,7 +655,8 @@ pub fn read_profile_credential_with_codex_notify(
     account_dir: &str,
     codex_notify_command: Option<&str>,
 ) -> Result<(String, Vec<u8>), String> {
-    require_multiple_accounts()?;
+    require_multiple_accounts(provider)?;
+    platform::may_send_sign_in()?;
     ensure_overlay_with_codex_notify(provider, home, account_dir, codex_notify_command)?;
     let policy = reviewed_overlay_policy(provider)?;
     let account_directory = resolve_account_directory(
@@ -719,11 +723,8 @@ pub fn read_profile_credential_with_codex_notify(
 
 // Only registered profiles need linked folders. The provider's default
 // login and read-only inspection of an existing profile need neither.
-fn require_multiple_accounts() -> Result<(), String> {
-    #[cfg(windows)]
-    return Err(platform::multiple_accounts());
-    #[cfg(unix)]
-    Ok(())
+fn require_multiple_accounts(provider: &str) -> Result<(), String> {
+    platform::multiple_accounts_of(provider)
 }
 
 fn typed_error(code: &str, message: impl AsRef<str>) -> String {
@@ -811,10 +812,12 @@ fn require_owned_real_directory(path: &Path, label: &str) -> Result<PathBuf, Str
         ));
     }
     if !entry.is_this_accounts() {
-        return Err(typed_error(
-            "credential_directory_untrusted",
-            format!("{label} must be owned by the current user"),
-        ));
+        // A drive without access lists names no real owner.
+        let refused = entry.way_out().map_or_else(
+            || format!("{label} must be owned by the current user"),
+            |way_out| format!("{label}: {way_out}"),
+        );
+        return Err(typed_error("credential_directory_untrusted", refused));
     }
     dunce::canonicalize(path).map_err(|error| {
         typed_error(
@@ -950,7 +953,7 @@ pub fn create_account_profile_directory(
     home: &str,
     name: &str,
 ) -> Result<PathBuf, String> {
-    require_multiple_accounts()?;
+    require_multiple_accounts(provider)?;
     let platform_home = Path::new(home);
     let app_root = credential_app_root(platform_home, true)?;
     create_account_profile_directory_at_app_root(provider, &app_root, platform_home, name)
@@ -974,7 +977,7 @@ pub fn create_account_profile_directory_with_status(
     platform_home: &Path,
     name: &str,
 ) -> Result<(PathBuf, bool), String> {
-    require_multiple_accounts()?;
+    require_multiple_accounts(provider)?;
     if !matches!(provider, "codex" | "claude" | "kimi" | "antigravity") {
         return Err(typed_error(
             "credential_alias_unsupported",
@@ -1028,7 +1031,7 @@ pub fn remove_account_profile_directory_at_app_root(
     app_root: &Path,
     name: &str,
 ) -> Result<bool, String> {
-    require_multiple_accounts()?;
+    require_multiple_accounts(provider)?;
     if !name.starts_with(&format!("{provider}-")) || name.contains('/') || name.contains("..") {
         return Err(typed_error(
             "credential_directory_untrusted",
@@ -1192,7 +1195,7 @@ pub fn managed_provider_state_environment(
     else {
         return provider_default_state_environment(provider);
     };
-    require_multiple_accounts()?;
+    require_multiple_accounts(provider)?;
     provider_state_environment(provider, home, account_directory)
 }
 
@@ -2480,7 +2483,7 @@ pub fn prepare_managed_provider_profile_with_codex_notify(
     codex_notify_command: Option<&str>,
 ) -> Result<ProviderStateEnvironment, String> {
     if credential_id.is_some() && credential_directory.is_some() {
-        require_multiple_accounts()?;
+        require_multiple_accounts(provider)?;
     }
     let Some(account_directory) =
         resolve_account_directory(provider, home, credential_id, credential_directory)?
@@ -2502,6 +2505,61 @@ pub fn prepare_managed_provider_profile_with_codex_notify(
     provider_state_environment(provider, home, account_directory)
 }
 
+/// Converge one authorized profile and return the exact environment for exec.
+pub fn prepare_provider_profile_launch(
+    provider: &str,
+    dure_home: &Path,
+    platform_home: &Path,
+    account_directory: &Path,
+    codex_notify_command: Option<&str>,
+) -> Result<PreparedProviderProfileLaunch, String> {
+    require_multiple_accounts(provider)?;
+    let dure_home = require_owned_real_directory(dure_home, "Dure root")?;
+    let account_root = require_owned_real_directory(&dure_home.join("accounts"), "account root")?;
+    let before = require_owned_real_directory(account_directory, "profile directory")?;
+    let expected_prefix = format!("{provider}-");
+    if before.parent() != Some(account_root.as_path())
+        || !before
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(&expected_prefix))
+    {
+        return Err(typed_error(
+            "credential_directory_untrusted",
+            "profile is outside the provider account root",
+        ));
+    }
+    let identity = |path: &Path| {
+        Entry::at(path).map(|entry| entry.id()).map_err(|error| {
+            typed_error(
+                "credential_directory_untrusted",
+                format!("inspect profile directory: {error}"),
+            )
+        })
+    };
+    let before_id = identity(&before)?;
+    let unrefreshed =
+        prepare_provider_profile_directory(provider, platform_home, &before, codex_notify_command)?;
+    let after = require_owned_real_directory(account_directory, "profile directory")?;
+    let directory_id = identity(&after)?;
+    if before != after || before_id != directory_id {
+        return Err(typed_error(
+            "credential_directory_untrusted",
+            "profile changed while it was prepared",
+        ));
+    }
+    let home = platform_home
+        .to_str()
+        .ok_or_else(|| typed_error("credential_directory_untrusted", "home is not UTF-8"))?;
+    let environment = provider_state_environment(provider, home, after.clone())?;
+    Ok(PreparedProviderProfileLaunch {
+        directory: after,
+        directory_id,
+        environment,
+        unrefreshed,
+    })
+}
+
 /// Converge one already-authorized provider profile immediately before exec.
 /// Returns what kept its settings files as they were, when something did.
 fn prepare_provider_profile_directory(
@@ -2510,7 +2568,7 @@ fn prepare_provider_profile_directory(
     account_directory: &Path,
     codex_notify_command: Option<&str>,
 ) -> Result<Option<Unrefreshed>, String> {
-    require_multiple_accounts()?;
+    require_multiple_accounts(provider)?;
     // A provider that keeps the account's login in its folder starts only
     // while no other user can read that login.
     if let Some(invocation) = dure_app::provider_account_invocation_v1(provider) {
@@ -3259,19 +3317,7 @@ command = "/unchanged/server"
             Some("acc-crispy"),
             Some(account.to_str().unwrap()),
         );
-        #[cfg(unix)]
         let environment = environment.unwrap();
-        #[cfg(windows)]
-        let environment = {
-            assert_eq!(environment.unwrap_err(), platform::multiple_accounts());
-            // The state roots themselves still use the provider's spelling.
-            provider_state_environment(
-                "codex",
-                home.to_str().unwrap(),
-                account.canonicalize().unwrap(),
-            )
-            .unwrap()
-        };
 
         assert_eq!(
             environment.values().get("CODEX_HOME").map(String::as_str),

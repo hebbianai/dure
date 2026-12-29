@@ -36,7 +36,7 @@ pub fn check_provider_profile_links(
     home: &Path,
     account: &Path,
 ) -> Result<(), String> {
-    require_multiple_accounts()?;
+    require_multiple_accounts(provider)?;
     check_links(provider, home, account)
 }
 
@@ -57,7 +57,7 @@ pub fn inspect_provider_profile_blocked_links(
     home: &Path,
     account: &Path,
 ) -> Option<super::BlockedProfileLinks> {
-    require_multiple_accounts().ok()?;
+    require_multiple_accounts(provider).ok()?;
     blocked_links(provider, home, account)
 }
 
@@ -95,7 +95,7 @@ pub(crate) fn link_provider_profile_shared_state(
     home: &Path,
     account: &Path,
 ) -> Result<(), String> {
-    require_multiple_accounts()?;
+    require_multiple_accounts(provider)?;
     link_shared_state(provider, home, account)
 }
 
@@ -127,6 +127,9 @@ pub(crate) fn link_shared_state(provider: &str, home: &Path, account: &Path) -> 
                 "profile is outside the provider account root",
             )
         })?;
+    // Closed to others first, as for a launch.
+    create_or_require_owned_directory(&account_root, "account root", 0o700)?;
+    create_or_require_owned_directory(&account, "profile directory", 0o700)?;
     let _lock = lock_profile(&account_root, profile_name)?;
     let entries = SharedEntries::inspect(home, &account, policy)?;
     let mut transaction = OverlayTransaction::default();

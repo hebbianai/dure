@@ -93,8 +93,9 @@ impl Homes {
     }
 
     fn refuses_registered(&self, grant: &FolderTrustGrant) -> bool {
-        if cfg!(windows) && grant.account.is_some() {
-            let refused = crate::require_multiple_accounts().unwrap_err();
+        if grant.account.is_some()
+            && let Err(refused) = crate::require_multiple_accounts(&grant.provider)
+        {
             assert_eq!(self.grant(grant), Err(refused.clone()));
             assert_eq!(self.take_back(grant), Err(refused));
             assert!(self.grants().is_empty());
