@@ -885,10 +885,11 @@ async fn observe_go_on_accounts(
                 .accounts
                 .iter()
                 .map(|account| &account.profile)
+                // One that was signed in again under its name is a new login.
                 .filter(|profile| {
                     used_up
                         .iter()
-                        .any(|used| used.is_login(&profile.execution_profile()))
+                        .any(|used| used.credential_generation == profile.credential_generation)
                 })
                 .cloned(),
         );
