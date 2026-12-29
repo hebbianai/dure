@@ -32,7 +32,7 @@ pub const CODEX_CREDENTIAL_FILE: &str = "auth.json";
 /// gets its own system directory from the integration harness instead.
 pub(crate) fn codex_system_directory(_account: &Path) -> PathBuf {
     #[cfg_attr(not(test), cfg(feature = "test-support"))]
-    if std::env::var_os("DURE_TEST_CODEX_SYSTEM_DIR").is_none() {
+    if cfg!(test) || std::env::var_os("DURE_TEST_CODEX_SYSTEM_DIR").is_none() {
         return _account.join("etc/codex");
     }
     dure_provider_profile::sign_in::codex_system_directory()

@@ -42,7 +42,6 @@ pub mod claude_timeline_bridge {
     include!("claude_timeline_bridge.rs");
 
     #[cfg(test)]
-    #[path = "outcome_tests.rs"]
     mod tests;
 }
 mod codex_app_server_protocol;
