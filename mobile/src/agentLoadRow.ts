@@ -51,6 +51,9 @@ export function createAgentLoadRow(
   node.hidden = true;
   const line = element("p");
   line.setAttribute("role", "status");
+  // Its own paragraph: a change in the other sentence must not have it read again.
+  const handedLine = element("p", "agent-load-handed");
+  handedLine.setAttribute("role", "status");
   let controlsDrawn: string | undefined;
   let questionDrawn: string | undefined;
   let compacting = false;
@@ -103,21 +106,23 @@ export function createAgentLoadRow(
 
   function draw() {
     keyboard.disconnect();
-    if (state.load?.line && !state.load.handover) {
+    if (state.load?.hand_off || (state.load?.line && !state.load.handover)) {
       keyboard.observe(document.documentElement, { attributes: true, attributeFilter: ["data-keyboard"] });
     }
-    const hand = state.load?.hand_off;
+    const typing = document.documentElement.dataset.keyboard === "on";
+    const hand = pending || typing ? undefined : state.load?.hand_off;
     const handed = hand && t(!hand.workers ? "agents.compaction.handed" :
       hand.workers === 1 ? "agents.compaction.handedOne" : "agents.compaction.handedMany",
     { name: hand.name, work: hand.work, count: hand.workers ?? 0 });
-    const row = loadDisplay(state, pending, document.documentElement.dataset.keyboard === "on");
+    if (!handed) handedLine.remove();
+    else if (handedLine.textContent !== handed) handedLine.textContent = handed;
+    const row = loadDisplay(state, pending, typing);
     if (!row || (row.kind === "compacting" && compacting)) {
       if (state.question) state = { ...state, question: undefined };
       drawQuestion();
       if (handed) {
         node.hidden = false;
-        line.textContent = handed;
-        node.replaceChildren(line);
+        if (node.childElementCount !== 1 || node.firstElementChild !== handedLine) node.replaceChildren(handedLine);
         controlsDrawn = undefined;
       } else if (!node.hidden) {
         node.hidden = true;
@@ -134,8 +139,7 @@ export function createAgentLoadRow(
       words.push(waiting === 1 ? t("agents.kept.waitingOne") : t("agents.kept.waiting", { count: waiting }));
     }
     if (state.problem) words.push(t(`agents.context.${state.problem}`));
-    // The handed work is the lead's own words and may end without a period.
-    const text = [...(handed ? [handed] : []), words.join(" ")].join("\n");
+    const text = words.join(" ");
     if (line.textContent !== text) line.textContent = text;
     const controls = JSON.stringify([
       row.episode, row.kind, row.kind === "offer" ? row.fresh : row.compact, !!state.sending, currentLanguage(),
@@ -143,7 +147,7 @@ export function createAgentLoadRow(
     if (controls !== controlsDrawn) {
       controlsDrawn = controls;
       node.hidden = false;
-      node.replaceChildren(line);
+      node.replaceChildren(...(handed ? [handedLine] : []), line);
       if (row.kind === "offer") node.append(button("ask", t(row.fresh ? "agents.handover.action" : "agents.compaction.action")));
       if (row.kind === "waiting") {
         node.append(button("cancel", t(row.compact ? "agents.compaction.withdraw" : "agents.handover.withdraw")));
@@ -153,7 +157,7 @@ export function createAgentLoadRow(
       if (row.kind === "offer" || row.kind === "failed" || row.kind === "uncertain") {
         node.append(button("dismiss", t("agents.compaction.hide")));
       }
-    }
+    } else if (handed && !node.contains(handedLine)) node.prepend(handedLine);
     drawQuestion();
   }
 
