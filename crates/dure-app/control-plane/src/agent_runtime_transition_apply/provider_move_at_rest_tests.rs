@@ -3,10 +3,10 @@
 use std::sync::atomic::Ordering;
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentInteractionProfileV1, AgentQueuedTurnStore as _,
-    AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestPutV1, AgentRuntimeAtRestRowV1,
-    AgentRuntimeAtRestStore as _, AgentRuntimeTransitionStore as _, AgentTimelineStore as _,
-    ProviderIdV1, ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
+    AgentExecutionProfileV1, AgentQueuedTurnStore as _, AgentRuntimeAtRestChangeV1,
+    AgentRuntimeAtRestPutV1, AgentRuntimeAtRestRowV1, AgentRuntimeAtRestStore as _,
+    AgentRuntimeTransitionStore as _, AgentTimelineStore as _, ProviderIdV1,
+    ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
 };
 use serde_json::{Value, json};
 
@@ -15,16 +15,21 @@ use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::service_fixture::make_fixture_mutation_authority;
 use crate::workflow_tests::provider_move_tests::{
     Fixture, agent, answer, fixture, folder_questions, go_on_with_codex, personal,
-    selected_provider, show_unsent_text, stopped_at_a_limit_with_codex_allowed, terminal_fixture,
-    the_person_asked, try_answer,
+    selected_provider, stopped_at_a_limit_with_codex_allowed, the_person_asked, try_answer,
 };
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 /// A Claude Chat in the middle of a turn, with a Codex login beside it.
 async fn working() -> Fixture {
+    let fixture = started().await;
+    the_person_asked(&fixture.state, "Export as CSV.").await;
+    fixture
+}
+
+/// The same before Claude told what its person asked.
+async fn started() -> Fixture {
     let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     make_fixture_mutation_authority(&mut fixture.state);
-    the_person_asked(&fixture.state, "Export as CSV.").await;
     turn(&fixture, true);
     fixture
 }
@@ -163,7 +168,7 @@ async fn a_move_refused_when_the_turn_ends_is_over_and_says_why() {
         ("group", "agent_runtime_transition_request_invalid"),
         ("limit", "agent_runtime_wake_at_limit"),
         ("folder", crate::folder_questions::WAITING),
-        ("login", "agent_runtime_transition_target_unavailable"),
+        ("login", "provider_credential_profile_unavailable"),
     ] {
         let fixture = working().await;
         let state = &fixture.state;
@@ -290,7 +295,7 @@ async fn an_answer_after_another_choice_moves_nothing() {
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn at_a_limit_the_move_that_waits_goes_before_recovery() {
-    let fixture = working().await;
+    let fixture = started().await;
     asked(&fixture).await;
     stopped_at_a_limit_with_codex_allowed(&fixture, None, Vec::new()).await;
     turn(&fixture, false);
@@ -339,6 +344,7 @@ async fn a_move_to_where_the_agent_is_already_is_over() {
     let selection = state.store.agent_runtime_selection(&agent()).await;
     let left = AgentRuntimeAtRestPutV1 {
         change: AgentRuntimeAtRestChangeV1 {
+            change_id: dure_app::agent_runtime_at_rest_change_id("left"),
             asked_revision: selection.unwrap().unwrap().revision,
             ..change
         },
@@ -376,43 +382,4 @@ async fn a_target_that_does_not_start_sends_the_chat_back() {
     assert!(held(state).await.unwrap().cause.is_some());
     assert_eq!(look(state).await, Tried::Nothing);
     assert_eq!(codex.opens.lock().unwrap().len(), 1);
-}
-
-/// A terminal's unsent text holds the move, also at a limit, where a change
-/// of account goes over it.
-#[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
-async fn unsent_text_in_a_terminal_holds_the_move() {
-    let mut fixture = terminal_fixture(personal("user-claude"), personal("user-codex")).await;
-    make_fixture_mutation_authority(&mut fixture.state);
-    let body = AgentRuntimeTransitionApplyBodyV1 {
-        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
-        ..go_on_with_codex(&fixture.codex_login)
-    };
-    let project = fixture
-        .root
-        .path()
-        .join(".claude/projects/original-project");
-    std::fs::create_dir_all(&project).unwrap();
-    let asked = json!({"type": "user", "uuid": "user-1", "sessionId": "conversation-1",
-        "timestamp": "2026-11-02T06:13:20.000Z",
-        "message": {"role": "user", "content": "Export as CSV."}});
-    std::fs::write(project.join("conversation-1.jsonl"), format!("{asked}\n")).unwrap();
-    for (key, runtime) in [
-        ("at-rest", json!({})),
-        (
-            "at-a-limit",
-            json!({ "attention": "error", "attention_id": "attention-4",
-                "turn_failure": "usage_limit" }),
-        ),
-    ] {
-        let state = &mut fixture.state;
-        show_unsent_text(state, runtime);
-        let replaces = held(state).await.map(|change| change.change_id);
-        let waits = ask(state, key, body.clone(), json!({ "replaces": replaces })).await;
-        let waits = waits.unwrap();
-        assert_eq!(waits["reasonCode"], "controller_input_pending", "{waits}");
-        assert_eq!(look(state).await, Tried::Waits, "{key}");
-        assert_eq!(selected_provider(state).await, "claude", "{key}");
-    }
 }

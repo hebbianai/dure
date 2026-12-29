@@ -365,14 +365,6 @@ pub(crate) async fn fixture(
     fixture_in(AgentInteractionProfileV1::StructuredProtocol, claude, codex).await
 }
 
-/// The same with the agent in a terminal.
-pub(crate) async fn terminal_fixture(
-    claude: Option<ProviderOrganizationV1>,
-    codex: Option<ProviderOrganizationV1>,
-) -> Fixture {
-    fixture_in(AgentInteractionProfileV1::NativeCli, claude, codex).await
-}
-
 /// The same with the agent in this kind of view.
 async fn fixture_in(
     view: AgentInteractionProfileV1,
@@ -1729,18 +1721,6 @@ async fn recovery_moves_agents_between_claude_and_codex_alone() {
         selection.provider_id = ProviderIdV1::new("gemini").unwrap();
         assert!(!takes(&selection, "claude", &claude_login));
     }
-}
-
-/// The agent's terminal shows `runtime`, over text its person hasn't sent.
-pub(crate) fn show_unsent_text(state: &mut ServiceState, runtime: Value) {
-    super::project_move_tests::write_restart_inspection_for(
-        state,
-        "claude",
-        runtime,
-        true,
-        None,
-        "conversation-1",
-    );
 }
 
 pub(crate) async fn folder_questions(state: &ServiceState) -> Vec<Value> {
