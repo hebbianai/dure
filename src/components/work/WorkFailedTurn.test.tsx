@@ -220,6 +220,20 @@ it("sends the message again after a lost connection, as the pane does", async ()
 	expect(resend).toHaveBeenCalledOnce();
 });
 
+it("says why the turn can't be tried again once the message it held was deleted, as the pane does (#5119)", () => {
+	const { page } = lostConnection(chatComposerSessionFixture("claude"));
+	const [cause, ended] = page.rows;
+	// The backend gives the message's own row as the fact, and keeps no
+	// message of the turn to send again.
+	const body = { type: "provider_evidence" as const, namespace: "dure.delivery", kind: "deleted", value: { clientMessageId: "message-1", message: true } };
+	const gone = { ...cause!, item: { ...cause!.item, itemId: "gone", body } };
+	failed("provider_error", {
+		page: { ...page, latestFailure: { ...page.latestFailure, userInput: null }, rows: [gone, cause!, ended!] },
+	});
+	expect(screen.getByText(t("agents.chat.turnFailure.heldDeleted"))).toBeTruthy();
+	expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+});
+
 it("keeps its buttons while the agent's work shows beside, without the way to that work", () => {
 	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
 	const ways = [t("agents.chat.recovery.signInTo", { account: "Team" }), t("agents.chat.recovery.chooseAccount")];

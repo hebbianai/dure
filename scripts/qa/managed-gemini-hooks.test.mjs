@@ -130,9 +130,50 @@ esac
     assert.equal(result.stderr, "");
     return result.stdout;
   };
-  return { root, control, extensions, launch, first: path.join(extensions, "dure-lifecycle-v1"),
+  const status = (version) => execFileSync(process.execPath, [
+    path.join(control, "managed-gemini-extension.mjs"), "--status", provider, control,
+  ], { env: { PATH: process.env.PATH, HOME: root, VERSION: version }, encoding: "utf8" });
+  return { root, control, extensions, launch, status, first: path.join(extensions, "dure-lifecycle-v1"),
     second: path.join(extensions, "dure-lifecycle-v2"), source: path.join(control, "gemini-extensions/dure-lifecycle-v2") };
 }
+
+test("the backend sees each missing Gemini home without writing into it", (t) => {
+  const { root, control, first, second, source, status, launch } = launchFixture(t);
+  const named = path.join(control, "accounts/gemini-work");
+  fs.mkdirSync(named, { recursive: true, mode: 0o700 });
+  fs.symlinkSync(root, path.join(control, "accounts/gemini-link"));
+  assert.deepEqual(JSON.parse(status("0.74.0")), []);
+  for (const version of ["failed", "unknown"]) assert.equal(JSON.parse(status(version)), null);
+  assert(!fs.existsSync(first));
+  const missing = (version) => JSON.parse(status(version));
+  assert.deepEqual(missing("0.74.1"), [root, named]);
+  assert(fs.existsSync(source));
+  assert(!fs.existsSync(path.join(root, ".gemini")));
+  assert.deepEqual(fs.readdirSync(named), []);
+  assert.equal(launch("0.74.0"), "v1");
+  assert.deepEqual(missing("0.74.1-preview.0"), [root, named]);
+  const register = (directory, mode) => {
+    const file = path.join(directory, ".gemini-extension-install.json");
+    fs.writeFileSync(file, "{}");
+    if (mode !== undefined) fs.chmodSync(file, mode);
+  };
+  register(first, 0o644);
+  assert.deepEqual(missing("1.0.0"), [named]);
+  fs.rmSync(first, { recursive: true });
+  fs.cpSync(source, second, { recursive: true });
+  assert.deepEqual(missing("0.74.1"), [root, named]);
+  register(second);
+  assert.deepEqual(missing("0.74.1"), [named]);
+  const linkedGemini = path.join(control, "accounts/gemini-linked-root");
+  fs.mkdirSync(linkedGemini, { recursive: true, mode: 0o700 });
+  const targetDir = path.join(control, "linked-target");
+  fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+  fs.symlinkSync(targetDir, path.join(linkedGemini, ".gemini"));
+  const linkedExt = path.join(control, "accounts/gemini-linked-ext");
+  fs.mkdirSync(path.join(linkedExt, ".gemini"), { recursive: true, mode: 0o700 });
+  fs.symlinkSync(targetDir, path.join(linkedExt, ".gemini/extensions"));
+  assert.deepEqual(missing("0.74.1"), [named]);
+});
 
 test("only Gemini versions through 0.74.0 get the original copied extension", (t) => {
   const { launch, first, root, control } = launchFixture(t);
@@ -209,6 +250,38 @@ test("cleanup does not follow a linked Gemini directory to a different home", (t
   fs.symlinkSync("other", path.join(root, ".gemini"));
   assert.equal(launch("0.74.1"), "");
   assert(fs.existsSync(first));
+});
+
+test("Gemini's user-owned v2 under umask 0002 is recognized but unsafe entries are rejected", (t) => {
+  const { root, control, second, source, launch, extensions } = launchFixture(t);
+  assert.equal(launch("0.74.1"), "");
+  fs.cpSync(source, second, { recursive: true });
+  const marker = path.join(second, ".gemini-extension-install.json");
+  fs.writeFileSync(marker, "{}");
+  const directories = [path.dirname(extensions), extensions, second, path.join(second, "hooks")];
+  const files = [marker, path.join(second, "gemini-extension.json"), path.join(second, "hooks/hooks.json")];
+  for (const directory of directories) fs.chmodSync(directory, 0o775);
+  for (const file of files) fs.chmodSync(file, 0o664);
+  assert.equal(launch("0.74.1"), "v2");
+  for (const entry of [...directories, ...files]) {
+    const mode = fs.statSync(entry).mode;
+    fs.chmodSync(entry, mode | 0o002);
+    assert.equal(launch("0.74.1"), "", entry);
+    fs.chmodSync(entry, mode);
+  }
+  const lstat = fs.lstatSync;
+  for (const entry of [...directories, ...files]) {
+    const ownership = t.mock.method(fs, "lstatSync", (file, ...args) => {
+      const stat = lstat(file, ...args);
+      if (file === entry) stat.uid += 1;
+      return stat;
+    });
+    assert.equal(prepareGeminiExtension(control, { HOME: root }, "0.74.1"), undefined, entry);
+    ownership.mock.restore();
+  }
+  fs.unlinkSync(marker);
+  fs.symlinkSync(files[1], marker);
+  assert.equal(launch("0.74.1"), "");
 });
 
 test("a Gemini-installed v2 and a legacy channel report each event only once", (t) => {
