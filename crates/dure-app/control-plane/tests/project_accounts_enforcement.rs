@@ -83,7 +83,10 @@ const AUDITED_SITES: &[AuditedSite] = &[
     AuditedSite {
         file: "agent_runtime_transition_apply/provider_move.rs",
         role: SiteRole::Enforced,
-        counts: &[(".provider_recovery_policy(", 2), ("decide_account_move(", 1)],
+        counts: &[
+            (".provider_recovery_policy(", 2),
+            ("decide_account_move(", 1),
+        ],
     },
     // Repair/replacement successor account switches.
     AuditedSite {
@@ -302,6 +305,9 @@ fn every_account_picking_site_is_audited_and_asks_project_accounts() {
             "project_accounts.rs must delegate to dure_app::{required}"
         );
     }
+
+    // Both move sites use the domain decision directly.
+    assert!(!owner.contains("decide_account_move("));
 
     let tracked_set: BTreeSet<&str> = TRACKED_PATTERNS.iter().copied().collect();
     let mut expected_counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
