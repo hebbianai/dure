@@ -192,6 +192,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 380, height: 660 },
     about: "The same launch choices in a 380px Work pane",
   },
+  "permission-words": {
+    page: "scripts/qa/work-new.fixture.html",
+    viewport: { width: 1060, height: 680 },
+    scenes: ["settings-off", "settings-on", "permissions-goose", "permissions-claude"],
+    about: "Settings with Hermes bypass off and on, and the permissions in Work New for Goose and Claude Code",
+  },
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
