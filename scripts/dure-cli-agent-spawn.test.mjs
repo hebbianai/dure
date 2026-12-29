@@ -453,6 +453,19 @@ describe("agent spawn query contract", () => {
   describe("dure run prints the lines dure spawn does, each ID short (#2924)", () => {
     const applied = (value) => ({ kind: "dure.agent_spawn.apply", action: "apply", found: true, receipt: value });
 
+    it("only calls the local project containing the caller its own checkout", () => {
+      const value = succeededNativeReceipt();
+      const path = process.cwd();
+      const local = { ...applied(value), source: { transport: "local" }, place: { kind: "project", path } };
+      expect(formatAgentRun(local)).not.toContain("your checkout");
+      value.plan.request.worktree = { kind: "cloud" };
+      expect(formatAgentRun(local)).not.toContain("your checkout");
+      value.plan.request.worktree = { kind: "project_root" };
+      expect(formatAgentRun({ ...local, source: { transport: "ssh" } })).not.toContain("your checkout");
+      expect(formatAgentRun({ ...local, place: { kind: "project", path: path + "-other" } })).not.toContain("your checkout");
+      expect(formatAgentRun(local)).toContain(`Works in your checkout, ${path}. For its own: --worktree.`);
+    });
+
     it("keeps every line in its place, the Session by its short ID and the operation whole for --operation-id", () => {
       const value = succeededNativeReceipt();
       expect([value.operationId, value.plan.agentId, value.plan.launch.sessionId]).toEqual([

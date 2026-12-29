@@ -1,13 +1,17 @@
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
+
+#[path = "support/blocking_stream.rs"]
+pub mod blocking_stream;
+
 // Shared with the library's tests; this binary only writes scripts.
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;
 use fixture_executable::write_fixture_executable;
 
-use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
+use blocking_stream::BlockingStream;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -104,7 +108,7 @@ fn backend_request(
     operation: &str,
     body: Value,
 ) -> Value {
-    let mut stream = UnixStream::connect(&descriptor.socket_path).unwrap();
+    let mut stream = BlockingStream::connect(&descriptor.socket_path).unwrap();
     let request = json!({
         "schemaVersion": 1,
         "apiVersion": "dure.backend-transport/v1",
@@ -132,8 +136,8 @@ fn backend_subscription(
     descriptor: &ControlPlaneEndpoint,
     request_id: &str,
     body: Value,
-) -> (BufReader<UnixStream>, Value) {
-    let mut connection = BufReader::new(UnixStream::connect(&descriptor.socket_path).unwrap());
+) -> (BufReader<BlockingStream>, Value) {
+    let mut connection = BufReader::new(BlockingStream::connect(&descriptor.socket_path).unwrap());
     let request = json!({
         "schemaVersion": 1,
         "apiVersion": "dure.backend-transport/v1",
@@ -163,24 +167,21 @@ fn backend_subscription(
 
 #[test]
 fn persistent_transport_fences_actions_and_streams_durable_invalidations() {
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-agent-conversation-actions-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-agent-conversation-actions-");
+
     let root = temporary.path().to_path_buf();
     let backend_root = root.join("backend");
     let discovery_root = root.join("hmux-discovery");
     let accounts_root = root.join("accounts");
     let claude_profile = accounts_root.join("claude-work");
-    fs::create_dir(&backend_root).unwrap();
-    fs::create_dir(&discovery_root).unwrap();
-    fs::create_dir(&accounts_root).unwrap();
-    fs::create_dir(&claude_profile).unwrap();
-    fs::set_permissions(&backend_root, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::set_permissions(&discovery_root, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::set_permissions(&accounts_root, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::set_permissions(&claude_profile, fs::Permissions::from_mode(0o700)).unwrap();
+    for directory in [
+        &backend_root,
+        &discovery_root,
+        &accounts_root,
+        &claude_profile,
+    ] {
+        dure_private_files::create_private_directory(directory).unwrap();
+    }
     let hmux = root.join("unused-hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     let database = backend_root.join("application-state.sqlite3");
@@ -226,7 +227,7 @@ fn persistent_transport_fences_actions_and_streams_durable_invalidations() {
         store.create_agent_interaction(&binding()).await.unwrap();
         store.close().await;
     });
-    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::private_database(&database);
 
     let commands = Arc::new(FakeProviderCommands::default());
     let registry = Arc::new(AgentConversationRuntimeRegistry::default());
@@ -546,25 +547,17 @@ fn persistent_transport_fences_actions_and_streams_durable_invalidations() {
     assert_eq!(stopped["kind"], "dure.backend.response");
     server.join().unwrap().unwrap();
     // Each subscription under way ends with its connection, as before the
-    // backend let go of its listener first. macOS refuses a read timeout with
-    // `EINVAL` once the other end has closed; with the other end gone no read
-    // can block, so read without one.
+    // backend let go of its listener first. Time the read itself so a peer
+    // that already closed needs no socket option change.
     for mut connection in saturated_subscriptions {
-        match connection
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_secs(5)))
-        {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::InvalidInput => {}
-            Err(error) => panic!("subscription read timeout failed: {error}"),
-        }
+        connection.get_mut().read_timeout = Some(Duration::from_secs(5));
         let mut rest = Vec::new();
         connection
             .read_to_end(&mut rest)
             .expect("a subscription ends with the backend");
     }
     assert!(
-        UnixStream::connect(&descriptor.socket_path).is_err(),
+        BlockingStream::connect(&descriptor.socket_path).is_err(),
         "nothing answers on a stopped backend's socket"
     );
 }

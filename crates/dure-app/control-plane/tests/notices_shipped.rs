@@ -3,6 +3,9 @@
 //! it. The crate's own tests turn notices on by hand, so only the program
 //! itself can show this.
 
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
+
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;

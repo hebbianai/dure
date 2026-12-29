@@ -188,6 +188,9 @@ async fn assert_rolled_back_and_the_name_is_free(root: &Path, request: Workspace
     );
 }
 
+// On Windows the filter's shell can't end Git, which is no process of its own.
+// The timeout below leaves the same there.
+#[cfg(unix)]
 #[tokio::test]
 async fn killed_checkout_is_never_adopted_and_rolls_back() {
     let root = repository().await;
@@ -499,18 +502,19 @@ printf late > "$DURE_CHECKOUT_CREATION_CRASH_FIXTURE_ROOT/.worktrees/feature-x/l
         Ok(result) => (result, true),
         Err(_) => (recovery.await, false),
     };
+    // On Windows Git ends with its creator, so there is nothing to wait for
+    // and nothing written late.
     assert!(
-        !returned_before_release,
+        cfg!(windows) || !returned_before_release,
         "recovery returned before original Git finished: {recovered:?}"
     );
     let recovered = recovered.unwrap();
+    let left_by_git = |path: PathBuf| std::fs::read(path).ok();
+    let written = |bytes: &[u8]| cfg!(unix).then(|| bytes.to_vec());
+    assert_eq!(left_by_git(fixture.root.join("hook-count")), written(b"x"));
     assert_eq!(
-        std::fs::read(fixture.root.join("hook-count")).unwrap(),
-        b"x"
-    );
-    assert_eq!(
-        std::fs::read(recovered.root.join("late-write")).unwrap(),
-        b"late"
+        left_by_git(recovered.root.join("late-write")),
+        written(b"late")
     );
     assert_eq!(list_worktrees(&fixture.root).await.unwrap().len(), 2);
     assert_eq!(

@@ -105,9 +105,9 @@ mod exact_path;
 mod file_access;
 mod first_prompt;
 #[cfg(test)]
-mod fixture_executable;
+pub mod fixture_executable;
 #[cfg(test)]
-mod fixture_files;
+pub mod fixture_files;
 #[cfg(test)]
 mod fixture_stream;
 mod folder_questions;
@@ -138,7 +138,7 @@ mod listed_sign_ins;
 #[allow(clippy::print_stderr)]
 pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod managed_create_recovery_test_support;
 #[cfg(windows)]
 mod managed_launch;
@@ -4833,8 +4833,6 @@ async fn dispatch_authorized(
         | provider_sign_in::ANSWER_OPERATION
         | provider_sign_in::CANCEL_OPERATION
         | provider_sign_in::REMOVE_OPERATION
-        | provider_credential_profile::servers::LIST_OPERATION
-        | provider_credential_profile::servers::COPY_OPERATION
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }

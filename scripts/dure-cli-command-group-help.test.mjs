@@ -236,3 +236,93 @@ describe("help and the refusals above", () => {
     expect(readdirSync(root)).toEqual([]);
   });
 });
+
+describe("one dure runs action", () => {
+  it("answers the same question before or after the selector and through dure help", () => {
+    const show = runCli(["runs", "show", "--help"]);
+    expect(show.status).toBe(0);
+    expect(show.stderr).toBe("");
+    expect(show.stdout).toContain("turnModel");
+    expect(show.stdout).not.toContain("dure runs list ");
+    for (const args of [["runs", "show", "worker", "-h"], ["runs", "--help", "show"], ["help", "runs", "show"]]) {
+      expect(runCli(args).stdout, args.join(" ")).toBe(show.stdout);
+    }
+  });
+});
+
+describe("missing option values", () => {
+  it.each([
+    "ls", "list", "sessions list", "sessions show AGENT", "inspect AGENT", "read AGENT", "transcript AGENT",
+    "attach ID --workspace ID", "tui", "projects list", "spaces list", "schedule list", "schedules list",
+    "profiles resolve", "profiles test", "integration status --remote", "backend reconcile", "server activate",
+    "hmux rehost --name AGENT", "hmux stop AGENT", "stop AGENT", "remove AGENT", "provider-defaults get",
+    "workflow show", "orch status", "orchestration health", "run text", "spawn text", "spawn status",
+    "runs show AGENT", "runtime get AGENT", "resume --all", "send AGENT text", "wait AGENT", "accounts list",
+    "recovery get claude", "claim AGENT", "claims", "goal show AGENT", "storage", "turn --list",
+    "channel list", "browser list", "send-keys AGENT Enter",
+  ])("refuses dure %s --backend before looking for a backend", (command) => {
+    const { status, stdout, stderr } = runCli([...command.split(" "), "--backend"]);
+    expect(status).toBeGreaterThan(0);
+    const message = stdout + stderr;
+    expect(message).toMatch(/--backend[^\n]*(?:profile ID|argument missing|requires a value)/i);
+    expect(message.length).toBeLessThan(300);
+  });
+
+  it.each([
+    ["read AGENT -n", /-n.*lines/], ["transcript AGENT --lines", /--lines.*lines/],
+    ["ls --hide-provider", /--hide-provider.*provider ID/], ["ls --deadline-ms", /--deadline-ms.*milliseconds/],
+    ["run text -p", /-p.*project/], ["run text --provider", /--provider.*provider/],
+    ["skills install --global --provider", /--provider.*provider/], ["enter AGENT --window-label", /--window-label.*label/],
+    ["workflow show --generation", /--generation.*number/], ["channel post notes text --mention", /--mention.*agent/],
+    ["environment recipes --project", /--project.*path/],
+    ["client pane create --host", /--host.*app SSH host ID/], ["computer state --app", /--app.*app name/],
+    ["notify --file", /--file.*file path/], ["notify --option", /--option.*label/],
+  ])("names the value missing from dure %s", (line, reason) => {
+    const result = runCli(line.split(" "));
+    expect(result.status).toBeGreaterThan(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr.trim()).toMatch(reason);
+    expect(result.stderr.trim()).not.toContain("\n");
+  });
+
+  it.each([
+    ["profiles add box --host", "--host needs an app SSH host ID."],
+    ["backend check box --host", "--host needs an app SSH host ID."],
+    ["backend install box --host", "--host needs an app SSH host ID."],
+    ["backend remove box --plan", "--plan needs the token from the removal preview."],
+    ["backend end-previous --process", "--process needs the token from dure backend previous."],
+    ["profiles messages box on --scope", "--scope takes introduced or any."],
+    ["github share example --repo", "--repo needs [HOST/]OWNER/REPO."],
+    ["github share example --port", "--port needs an SSH port number."],
+    ["turn --limit", "--limit needs a number (1-64) or auto."],
+    ["claim --paths", "--paths needs at least one pattern."],
+    ["recovery put codex --groups", "--groups needs a JSON array."],
+    ["send AGENT text --window-label", "--window-label needs a window label."],
+    ["feedback --kind", "--kind takes bug, idea or other."],
+  ])("explains the last option of dure %s", (line, reason) => {
+    const result = runCli(line.split(" "));
+    expect(result.status).toBeGreaterThan(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr.trim()).toBe((line.startsWith("github ") ? "dure: " : "") + reason);
+  });
+
+  it("keeps the JSON-only event observer's argument refusal", () => {
+    const result = runCli(["orch", "events-canary", "--backend"]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout).error).toEqual({ code: "event_canary_arguments_invalid" });
+  });
+
+  it("leaves help, literal words and switches alone", () => {
+    expect(runCli(["ls", "--backend", "--help"]).stdout).toBe(runCli(["ls", "--help"]).stdout);
+    expect(runCli(["runs", "answer", "1", "not-yet", "--", "--backend"]).stderr).not.toContain("argument missing");
+    expect(runCli(["version", "--json"]).status).toBe(0);
+  });
+
+  it("tells a person how to select a server with ls", () => {
+    const result = runCli(["ls", "--host"]);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toMatch(/Unknown flag --host.*--backend ID.*dure profiles list/);
+  });
+});

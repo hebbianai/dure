@@ -199,3 +199,13 @@ describe("ui:capture fixtures", () => {
     }
   });
 });
+
+it("shows project readers and Team reviews at both widths", () => {
+  for (const [name, width] of [["project-readers", 720], ["project-readers-narrow", 380]]) {
+    const fixture = UI_CAPTURE_FIXTURES[name];
+    expect(fixture.viewport.width).toBe(width);
+    for (const scene of ["settings-en", "team-en", "settings-ko", "team-ko"]) {
+      expect(fixture.scenes).toContain(scene);
+    }
+  }
+});

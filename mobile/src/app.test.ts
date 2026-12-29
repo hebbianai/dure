@@ -593,13 +593,21 @@ vi.mock("@tauri-apps/api/core", () => ({
           return Promise.resolve({ applied: false, detail: null, code });
         }
         // The computer applies it to the agent its catalog row names.
-        const { agentId, setting } = args.input as { agentId: string; setting: { muted: boolean } };
+        const { agentId, setting } = args.input as {
+          agentId: string;
+          setting:
+            | { kind: "notifications_muted"; muted: boolean }
+            | { kind: "follow_pull_request"; following: boolean };
+        };
         const publish = () => {
-          hubCatalogSessions = hubCatalogSessions?.map((session) =>
-            session.presentation?.agentId === agentId
-              ? { ...session, presentation: { ...session.presentation, notificationsMuted: setting.muted } }
-              : session,
-          );
+          hubCatalogSessions = hubCatalogSessions?.map((session) => {
+            if (session.presentation?.agentId !== agentId) return session;
+            const patch =
+              setting.kind === "follow_pull_request"
+                ? { followPullRequest: setting.following ? (true as const) : undefined }
+                : { notificationsMuted: setting.muted };
+            return { ...session, presentation: { ...session.presentation, ...patch } };
+          });
         };
         if (catalogLagsAgentSetting) lateCatalog = publish;
         else publish();
@@ -8645,6 +8653,57 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(catalogReads()).toBe(before + 2);
     expect(root.querySelector(".session-row__muted")).not.toBeNull();
     expect(await menuLabels()).toContain(t("agentSetting.notifications.unmute"));
+  });
+
+  it("switches pull request following from the row menu and shows no_branch refusals (#3272)", async () => {
+    const { root, pressInMenu, settings } = await mutableAgentHome();
+    hubCatalogSessions = hubCatalogSessions?.map((session) => ({
+      ...session,
+      presentation: {
+        ...session.presentation,
+        agentSettings: ["follow_pull_request", "notifications_muted"],
+      },
+    }));
+    const liveRow = () =>
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) =>
+        node.textContent?.includes("배선"),
+      );
+    const followItem = async () => {
+      await holdRow(liveRow());
+      await settle();
+      const item = [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+        .find((node) => node.textContent === t("agentSetting.followPr.label"));
+      const checked = item?.getAttribute("aria-checked");
+      root.querySelector<HTMLElement>(".row-menu")?.click();
+      await settle();
+      return checked;
+    };
+
+    // Refresh so the menu sees follow_pull_request.
+    await pressInMenu(t("agentSetting.notifications.mute"));
+    expect(await followItem()).toBe("false");
+
+    await pressInMenu(t("agentSetting.followPr.label"));
+    expect(settings()[settings().length - 1]).toEqual({
+      id: HUB_ID,
+      input: { agentId: "agent-7", setting: { kind: "follow_pull_request", following: true } },
+    });
+    expect(root.querySelector(".toast--neutral")?.textContent).toBe(t("agentSetting.followPr.on"));
+    expect(await followItem()).toBe("true");
+
+    await pressInMenu(t("agentSetting.followPr.label"));
+    expect(settings()[settings().length - 1]).toEqual({
+      id: HUB_ID,
+      input: { agentId: "agent-7", setting: { kind: "follow_pull_request", following: false } },
+    });
+    expect(root.querySelector(".toast--neutral")?.textContent).toBe(t("agentSetting.followPr.off"));
+    expect(await followItem()).toBe("false");
+
+    refuseNextAgentSetting = "no_branch";
+    await pressInMenu(t("agentSetting.followPr.label"));
+    expect(root.querySelector(".toast--destructive")?.textContent).toContain(
+      t("agentSetting.refused.noBranch"),
+    );
   });
 
   const removableRow = () => {
