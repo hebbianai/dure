@@ -3656,7 +3656,7 @@ async fn a_wait_that_ends_on_the_turn_its_parent_heard_leaves_the_notice() {
 }
 
 #[tokio::test]
-async fn an_omp_dialog_then_the_finished_turn_each_reach_the_parent_once() {
+async fn a_dialog_within_a_turn_and_the_end_of_it_each_reach_the_parent_once() {
     let (_root, state, _launcher, _) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
     let lead = BusyLead::start(&state, &["work-5"]).await;
@@ -3675,12 +3675,11 @@ async fn an_omp_dialog_then_the_finished_turn_each_reach_the_parent_once() {
             (attention, dialog.then_some("dialog-1")),
             turns,
         );
-        lead.rewrite_report(&state, 0, |session| {
-            session["provider_id"] = json!("oh-my-pi");
-            if dialog {
+        if dialog {
+            lead.rewrite_report(&state, 0, |session| {
                 session["agentRuntimeState"]["input_reason"] = json!("terminal_dialog");
-            }
-        });
+            });
+        }
         for _ in 0..2 {
             child_result_delivery::tick(&state, &mut deliveries)
                 .await
