@@ -468,7 +468,7 @@ async fn project_move_preview_requires_manual_override_and_leaves_permit_unconsu
             target: ManualMovePermitTargetV1::Project {
                 project_id: ProjectIdV1::new("proj-open").unwrap(),
             },
-            issued_at_ms: now - MANUAL_MOVE_PERMIT_TTL_MS - 5000,
+            issued_at_ms: now - MANUAL_MOVE_PERMIT_TTL_MS - 1000,
             expires_at_ms: now - 1000,
         },
     )
