@@ -1,4 +1,5 @@
 import type { QuickDispatchRemoteTarget } from "./quickDispatchIntent";
+import { pathInFolder, pathKey } from "@/lib/files/paths";
 import type { FocusContext } from "@/lib/workspace/focusContext";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
@@ -26,10 +27,9 @@ export function resolveQuickDispatchProject(input: {
 							candidate.kind === "ssh" &&
 							candidate.sshHostId === focusCtx.hostId
 						: candidate.kind === "local") &&
-					(focusCtx.cwd === candidate.path ||
-						focusCtx.cwd.startsWith(`${candidate.path}/`)),
+					pathInFolder(focusCtx.cwd, candidate.path),
 			)
-			.sort((a, b) => b.path.length - a.path.length);
+			.sort((a, b) => pathKey(b.path).length - pathKey(a.path).length);
 		if (byCwd[0]) return byCwd[0];
 	}
 	if (focusCtx?.source === "ssh" || input.allowFallback === false) return null;
