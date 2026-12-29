@@ -8,7 +8,7 @@ import { isMoveAsking, isOccupiedFolderFailure, isSwitchNotFailed, isSwitchUncon
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { backendMovesTerminals, providerMoveTarget } from "@/lib/agents/providerMove";
+import { asksBackendForMove, backendMovesAgent, providerMoveTarget } from "@/lib/agents/providerMove";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { type HandoffTarget, usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
@@ -54,21 +54,28 @@ export function useProviderMoveLogins(
 	const terminal = agent.runtimeBinding?.runtime === "hmux_managed_v1";
 	const profileId = agentManagerBackendProfileId(agent);
 	const target = permissionMode && providerMoveTarget(agent.provider, permissionMode, terminal);
-	// An older backend moves Chats alone, or terminals one way, and says so.
-	const [answered, setAnswered] = useState<{ profileId: string; target: Provider; moves: boolean }>();
+	// An older backend moves fewer agents, such as Chats to Codex alone, and
+	// says which.
+	const asks = target !== undefined && asksBackendForMove(target, terminal);
+	const [answered, setAnswered] = useState<{ profileId: string; target: Provider; terminal: boolean; moves: boolean }>();
 	useEffect(() => {
-		if (!terminal || profileId === undefined || !target) return;
+		if (!asks || profileId === undefined) return;
 		let shown = true;
-		void backendMovesTerminals(profileId, target).then((moves) => {
-			if (shown) setAnswered({ profileId, target, moves });
+		void backendMovesAgent(profileId, target, terminal).then((moves) => {
+			if (shown) setAnswered({ profileId, target, terminal, moves });
 		});
 		return () => {
 			shown = false;
 		};
-	}, [terminal, profileId, target]);
-	const movesTerminal = answered?.moves === true && answered.profileId === profileId && answered.target === target;
+	}, [asks, profileId, target, terminal]);
+	const moves =
+		!asks ||
+		(answered?.moves === true &&
+			answered.profileId === profileId &&
+			answered.target === target &&
+			answered.terminal === terminal);
 	const provider =
-		(!terminal || movesTerminal) &&
+		moves &&
 		!own.backend?.loading &&
 		!own.backend?.failed
 			? target

@@ -3,7 +3,10 @@
 use std::fs;
 use std::sync::atomic::Ordering;
 
-use dure_app::{AgentExecutionProfileV1, AgentRuntimeTransitionStore as _, ProviderIdV1};
+use dure_app::{
+    AgentExecutionProfileV1, AgentQueuedTurnStore as _, AgentRuntimeTransitionStore as _,
+    AgentTimelineStore as _, ProviderIdV1,
+};
 use serde_json::json;
 
 use crate::BackendFailureDispositionV1;
@@ -51,6 +54,73 @@ async fn a_move_to_another_providers_login_keeps_the_organization_rule() {
         assert!(fixture.codex.opens.lock().unwrap().is_empty(), "{case}");
         assert_eq!(selected_provider(&fixture.state).await, "claude", "{case}");
     }
+}
+
+/// A Codex Chat goes on in Claude's, in the same conversation of the same
+/// Agent: a new Claude conversation takes over and is handed the work.
+#[tokio::test]
+async fn a_codex_chat_goes_on_with_claude_and_is_handed_its_work() {
+    let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    let state = &fixture.state;
+    let selection = async || {
+        let selection = state.store.agent_runtime_selection(&agent()).await;
+        selection.unwrap().unwrap()
+    };
+    let conversation = async || {
+        let binding = state.store.agent_interaction_for_agent(&agent()).await;
+        binding.unwrap().unwrap()
+    };
+    let claude_login = selection().await.execution_profile;
+    let first = conversation().await;
+    let to_codex = go_on_with_codex(&fixture.codex_login);
+    agent_runtime_transition_apply::apply(state, "move-to-codex", to_codex)
+        .await
+        .unwrap();
+    let to_claude = AgentRuntimeTransitionApplyBodyV1 {
+        expected_source_revision: Some(selection().await.revision),
+        target_provider_id: Some(ProviderIdV1::new("claude").unwrap()),
+        ..go_on_with_codex(&claude_login)
+    };
+    let back = agent_runtime_transition_apply::apply(state, "move-to-claude", to_claude.clone())
+        .await
+        .unwrap();
+    assert_eq!(selected_provider(state).await, "claude");
+    assert_eq!(fixture.codex.stops.load(Ordering::SeqCst), 1);
+    let opens = fixture.claude.opens.lock().unwrap().clone();
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0].provider_conversation_ref, None);
+    assert_eq!(opens[0].execution_profile, claude_login);
+
+    let now = conversation().await;
+    assert_eq!(now.interaction_session_id, first.interaction_session_id);
+    assert_eq!(now.timeline_epoch, first.timeline_epoch);
+    assert_eq!(now.provider_id.as_str(), "claude");
+    let queued = state
+        .store
+        .read_queued_agent_turns(&now.interaction_session_id, 0)
+        .await
+        .unwrap();
+    let told = queued.inputs.last().expect("the handover waits");
+    assert_eq!(
+        told.notice,
+        Some(dure_app::AgentNoticeV1::provider_move(
+            ProviderIdV1::new("codex").unwrap(),
+            ProviderIdV1::new("claude").unwrap(),
+            None,
+        ))
+    );
+    assert!(
+        told.preview.contains("the person moved it to Claude Code."),
+        "{}",
+        told.preview
+    );
+
+    // The same request again moves nothing.
+    let again = agent_runtime_transition_apply::apply(state, "move-to-claude", to_claude)
+        .await
+        .unwrap();
+    assert_eq!(again, back);
+    assert_eq!(fixture.claude.opens.lock().unwrap().len(), 1);
 }
 
 /// A recovery group is a boundary for cross-provider moves too: when either
