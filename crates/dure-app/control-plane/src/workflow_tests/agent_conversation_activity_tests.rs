@@ -445,22 +445,7 @@ pub(super) fn host_chat_runtime(state: &mut ServiceState, runtime: HostingChatRu
 /// Chat Run no app lists as `dure ls` names a terminal Run (#2003).
 #[tokio::test]
 async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
-    let ChatAgent {
-        _root,
-        mut state,
-        binding,
-        ..
-    } = chat_agent().await;
-    let relay = relay_of(&binding);
-    host_chat_runtime(
-        &mut state,
-        HostingChatRuntime {
-            session: relay.clone(),
-            binding: binding.clone(),
-            recorded_relay: None,
-            activity: ProviderActivity::Unreported,
-        },
-    );
+    let (_root, state, binding, relay) = hosted_chat().await;
     let mut successor = relay.clone();
     successor.terminal_epoch = "terminal-successor".into();
     let mut rows = vec![
@@ -505,10 +490,52 @@ async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
 }
 
 /// The `chatRuntime` `attach` adds to the live row of `relay`.
-async fn listed_chat_runtime(state: &ServiceState, relay: &WorkflowSessionGenerationV1) -> Value {
+pub(crate) async fn listed_chat_runtime(
+    state: &ServiceState,
+    relay: &WorkflowSessionGenerationV1,
+) -> Value {
     let mut rows = vec![session_row(relay, "healthy")];
     crate::session_chat_runtime::attach(state, &mut rows).await;
     rows[0]["chatRuntime"].take()
+}
+
+pub(crate) async fn hosted_chat() -> (
+    TempDir,
+    ServiceState,
+    AgentInteractionBindingV1,
+    WorkflowSessionGenerationV1,
+) {
+    let ChatAgent {
+        _root,
+        mut state,
+        binding,
+        ..
+    } = chat_agent().await;
+    let relay = relay_of(&binding);
+    host_chat_runtime(
+        &mut state,
+        HostingChatRuntime {
+            session: relay.clone(),
+            binding: binding.clone(),
+            recorded_relay: None,
+            activity: ProviderActivity::Unreported,
+        },
+    );
+    (_root, state, binding, relay)
+}
+
+pub(crate) async fn chat_turn_event(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    sequence: i64,
+    id: &str,
+    event: AgentTimelineLifecycleStateV1,
+) {
+    let mut chat = ChatConversation {
+        binding: binding.clone(),
+        sequence: sequence - 1,
+    };
+    chat.commit(state, vec![chat.lifecycle(id, event)]).await;
 }
 
 /// A Chat row whose turn ended reads background work its provider reports
@@ -1200,7 +1227,7 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
 }
 
 /// A provider that is never asked anything here.
-struct UnansweredCommands;
+pub(crate) struct UnansweredCommands;
 
 impl crate::agent_conversation::AgentProviderCommands for UnansweredCommands {
     fn start_turn<'a>(

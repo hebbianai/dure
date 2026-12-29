@@ -167,7 +167,10 @@ when none are held, and for Hosts that predate the fact.
 On a Chat row, HELD says how many messages wait in the conversation's queue until a
 turn can take them, and for how long the oldest has: chatRuntime.queuedInputs
 ({count, sinceMs}). It counts Dure's own notices too. It is absent when none waits
-and from backends that predate it. Do not send them again.`,
+and from backends that predate it. After 15 minutes, "(turn finished)" and
+queuedInputs.turnCompletedWhileWaiting: true mean the backend saw a turn finish
+while the same message stayed first in line. This says nothing about which input
+the turn received or whether delivery failed. Do not send them again.`,
     },
     {
       about: ["list", "show"],
