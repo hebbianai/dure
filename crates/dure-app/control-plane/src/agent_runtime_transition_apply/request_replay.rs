@@ -8,6 +8,16 @@ pub(crate) async fn apply(
     body: AgentRuntimeTransitionApplyBodyV1,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError> {
     let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
+    apply_asked_locked(state, attempt_id, body).await
+}
+
+/// A person's change, for a caller that holds the Agent's lock.
+pub(crate) async fn apply_asked_locked(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: AgentRuntimeTransitionApplyBodyV1,
+) -> Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError> {
+    let agent_id = body.agent_id.clone();
     let at_rest = at_rest::AtRest::ended_by_a_person(state, &body).await?;
     let applied = apply_marked(
         state,
@@ -17,6 +27,8 @@ pub(crate) async fn apply(
         &at_rest,
     )
     .await?;
+    // Another account takes a move's question with it.
+    Box::pin(crate::folder_questions::moves::look_again(state, &agent_id)).await;
     applied.receipt()
 }
 

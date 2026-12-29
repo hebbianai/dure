@@ -8,6 +8,9 @@ use wall_clock::now_ms;
 #[allow(dead_code)]
 #[path = "../src/project_catalog.rs"]
 mod catalog;
+#[cfg(windows)]
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
 #[allow(dead_code)]
 #[path = "../src/owner_write_access.rs"]
 mod owner_write_access;

@@ -441,7 +441,7 @@ mod tests {
     #[tokio::test]
     async fn failed_agent_bootstrap_does_not_publish_partial_parent_records() {
         let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(temporary.path()).unwrap();
         let store = SqliteDomainStore::open(root.join("bootstrap.sqlite3"))
             .await
             .unwrap();

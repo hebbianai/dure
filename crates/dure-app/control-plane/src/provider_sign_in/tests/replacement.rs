@@ -164,7 +164,7 @@ async fn a_login_link_refuses_before_the_provider_starts() {
 #[tokio::test]
 async fn sign_in_tightens_an_existing_account_before_use() {
     let root = tempfile::tempdir().unwrap();
-    let home = root.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(root.path()).unwrap();
     let profiles = registry(&home).await;
     let codex = provider("codex");
     let name = name(&codex, "codex-work");
@@ -279,7 +279,7 @@ async fn only_file_storage_requires_a_login_file() {
 async fn check_store(store: Option<&str>, existing: bool) {
     let direct = !matches!(store, None | Some("file"));
     let root = tempfile::tempdir().unwrap();
-    let home = root.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(root.path()).unwrap();
     let profiles = registry(&home).await;
     let codex = provider("codex");
     let name = name(&codex, "codex-work");
@@ -447,7 +447,7 @@ async fn a_refresh_before_publication_survives_refusal_and_one_after_success_win
 #[tokio::test]
 async fn startup_keeps_two_running_sign_ins_and_their_logins() {
     let home = tempfile::tempdir().unwrap();
-    let home = home.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(home.path()).unwrap();
     let profiles = registry(&home).await;
     let codex = provider("codex");
     let sign_ins = profiles.sign_ins();
@@ -513,7 +513,7 @@ async fn a_second_backend_says_that_a_sign_in_already_runs() {
 #[tokio::test]
 async fn startup_removes_only_abandoned_stages() {
     let home = tempfile::tempdir().unwrap();
-    let home = home.path().canonicalize().unwrap();
+    let home = dunce::canonicalize(home.path()).unwrap();
     let profiles = registry(&home).await;
     let codex = provider("codex");
     profiles

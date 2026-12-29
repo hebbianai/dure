@@ -17,7 +17,7 @@ pub(crate) async fn abandon_inputs(path: &std::path::Path, binding: &AgentIntera
     // Let the parent finish releasing its SQLite connections while the
     // other process opens the same database.
     let child = tokio::process::Command::new(std::env::current_exe().unwrap())
-        .arg("attach_recovers_abandoned_effects_only")
+        .arg("leaves_inputs_for_the_process_that_asked")
         .env("DURE_EFFECT_TEST_DATABASE", path)
         .env(
             "DURE_EFFECT_TEST_BINDING",
@@ -26,10 +26,10 @@ pub(crate) async fn abandon_inputs(path: &std::path::Path, binding: &AgentIntera
         .output()
         .await
         .unwrap();
+    let output = String::from_utf8_lossy(&child.stdout);
     assert!(
-        child.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&child.stdout)
+        child.status.success() && output.contains("1 passed"),
+        "{output:?}"
     );
 }
 

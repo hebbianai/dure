@@ -857,12 +857,19 @@ pub(crate) async fn refuse_what_recovery_continues(
     }
 }
 
-/// Refuses an Agent that somebody keeps awake (#3928). A store that can't say
-/// keeps it awake too.
+/// Refuses an Agent that somebody keeps awake (#3928), or whose move to another
+/// provider waits for an answer (#2857). A store that can't say keeps it awake
+/// too.
 async fn refuse_kept_awake(state: &ServiceState, agent_id: &AgentIdV1) -> Result<(), String> {
     match state.store.agent_kept_awake(agent_id).await {
+        Ok(true) => return Err("runtime_idle_kept_awake".into()),
+        Err(_) => return Err("runtime_idle_source_unavailable".into()),
+        Ok(false) => {}
+    }
+    // Trust moves the Agent from where it runs, so it waits there.
+    match Box::pin(crate::folder_questions::moves::waits(state, agent_id)).await {
         Ok(false) => Ok(()),
-        Ok(true) => Err("runtime_idle_kept_awake".into()),
+        Ok(true) => Err("runtime_idle_waits_for_answer".into()),
         Err(_) => Err("runtime_idle_source_unavailable".into()),
     }
 }

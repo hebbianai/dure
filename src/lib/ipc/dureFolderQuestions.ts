@@ -37,6 +37,8 @@ export interface FolderQuestion extends FolderTrustScope {
 	/** The schedule whose run the start is: Don't trust pauses it. */
 	readonly schedule: { readonly id: string; readonly name: string } | null;
 	readonly askedAtMs: number;
+	/** The Agent runs already, and moves to `provider` once it is trusted. */
+	readonly moves?: boolean;
 	/** The start's account was removed or signed in anew, so it can't go on. */
 	readonly accountGone: boolean;
 }
@@ -114,6 +116,7 @@ function parseQuestion(value: unknown, server?: string): FolderQuestion {
 		schedule: scheduleOf(entry.schedule),
 		askedAtMs: entry.askedAtMs,
 		accountGone: entry.accountGone === true,
+		...(entry.moves === true ? { moves: true } : {}),
 	};
 }
 
@@ -260,6 +263,8 @@ export interface FolderTrustedOnPhone {
 	readonly provider: string;
 	/** The phone's name in Dure. */
 	readonly phone: string;
+	/** The agent moves to the provider; it started long ago. */
+	readonly moves?: boolean;
 	/** The backend profile of the server the starts are on. None: this computer. */
 	readonly server?: string;
 	/** The start asked about first. None: it couldn't go on. */
@@ -284,6 +289,7 @@ export const onFolderTrustedOnPhone = (
 				folder: told.folder,
 				provider: told.provider,
 				phone: told.phone,
+				...(told.moves === true ? { moves: true } : {}),
 				...(text(told.server) ? { server: told.server } : {}),
 				receipts: told.receipts.map(asRecord),
 			});

@@ -2,7 +2,7 @@ mod interaction_progress;
 pub(crate) mod new_agent_tests;
 mod phone_new_tests;
 mod project_move_tests;
-mod provider_move_tests;
+pub(crate) mod provider_move_tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;

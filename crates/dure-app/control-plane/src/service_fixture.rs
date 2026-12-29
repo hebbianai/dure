@@ -45,10 +45,7 @@ use super::*;
 use crate::backend_runtime_root::generation_socket_path;
 use crate::fixture_executable::write_fixture_executable;
 
-pub(crate) use launch::*;
-pub(crate) use prompt::*;
-pub(crate) use requests::*;
-pub(crate) use structured::*;
+pub(crate) use {launch::*, prompt::*, requests::*, structured::*};
 
 /// The process's own home, which only a QA runner's own may be written to: a
 /// test run by hand would write to the person's.
