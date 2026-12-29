@@ -28,7 +28,7 @@ export async function checkOmpDialog({
     return current?.attention === "input_required" && current;
   }, "needs you");
   const elapsed = clock() - opened;
-  assert(elapsed <= 3000, "wait took " + elapsed + " ms");
+  assert(elapsed <= 1500, "wait took " + elapsed + " ms");
   assert.equal(wait.input_reason, "terminal_dialog");
   assert.equal(wait.activity, "waiting");
   assert.equal(Number(wait.turn_completed_count ?? 0), 0);

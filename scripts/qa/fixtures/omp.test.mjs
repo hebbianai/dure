@@ -42,11 +42,11 @@ test("the smoke answers only a terminal wait, then requires work and one finish"
     assert.deepEqual(keys, ["held", "enter", "finish"]);
     assert.equal(states.length, 0);
   }
-  await run(blocked, 3000);
-  await assert.rejects(run(blocked, 3001));
-  await assert.rejects(run(blocked, 2000, { ...finished, program_status: { state: "idle" } }));
-  await assert.rejects(run({ ...blocked, turn_completed_count: "1" }, 2000));
-  await assert.rejects(run({ ...blocked, approval_request: {} }, 2000));
+  await run(blocked, 1500);
+  await assert.rejects(run(blocked, 1501));
+  await assert.rejects(run(blocked, 1000, { ...finished, program_status: { state: "idle" } }));
+  await assert.rejects(run({ ...blocked, turn_completed_count: "1" }, 1000));
+  await assert.rejects(run({ ...blocked, approval_request: {} }, 1000));
 });
 
 test("legacy omp returns to its editor before the final spinner disappears", async () => {
