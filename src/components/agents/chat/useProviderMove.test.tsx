@@ -7,7 +7,9 @@ import { agentFixture } from "@/test/agentFixtures";
 import type { Provider } from "@/types";
 
 const calls = vi.hoisted(() => ({
-	moves: vi.fn(async (_profileId: string, _target: string, _terminal: boolean) => true),
+	moves: vi.fn(
+		async (_profileId: string, _target: string, _terminal: boolean) => true,
+	),
 }));
 vi.mock("@/lib/agents/providerMove", async (original) => ({
 	...(await original<typeof import("@/lib/agents/providerMove")>()),
@@ -19,9 +21,19 @@ beforeEach(() => {
 });
 
 const own = { inRecoveryGroup: () => false };
-const offered = (provider: Provider) =>
-	renderHook(() =>
-		useProviderMoveLogins(agentFixture({ id: `agent-${provider}`, provider }), {
+const offered = (provider: Provider) => {
+	const chat = agentFixture({
+		id: `agent-${provider}`,
+		provider,
+		interactionProfile: {
+			schemaVersion: 1,
+			kind: "structured_protocol",
+			backendProfileId: "local",
+			interactionSessionId: "chat-1",
+		},
+	});
+	return renderHook(() =>
+		useProviderMoveLogins(chat, {
 			accounts: [],
 			project: undefined,
 			own,
@@ -29,6 +41,7 @@ const offered = (provider: Provider) =>
 			permissionMode: "default",
 		}),
 	).result;
+};
 
 it("offers a Codex Chat Claude Code only where its backend moves one there (#2857)", async () => {
 	const moves = offered("codex");
