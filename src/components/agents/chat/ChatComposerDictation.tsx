@@ -1,9 +1,12 @@
 import { Mic, Square } from "lucide-react";
 import { useHeldFor } from "@/components/agents/chat/useHeldFor";
 import type { Dictation } from "@/components/agents/chat/useDictation";
+import { Button } from "@/components/ui/button";
+import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { TextShimmer } from "@/components/ui/text-shimmer";
+import { dictationModelMeta } from "@/lib/dictation/dictationModels";
 import { downloadPercent, modelSize } from "@/lib/dictation/dictationText";
 import { t } from "@/lib/i18n";
 import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
@@ -52,7 +55,7 @@ export function ChatComposerDictationButton({ dictation }: { dictation: Dictatio
 export function ChatComposerDictationLine({ dictation }: { dictation: Dictation }) {
 	const { phase, slow, status } = dictation;
 	const reading = useHeldFor(phase === "reading", 1_000);
-	if (phase === "idle" || (phase === "reading" && !reading)) return null;
+	if (phase === "idle" || (phase === "reading" && !reading && !slow)) return null;
 	if (phase === "asking") {
 		return (
 			<InlineConfirmRow
@@ -73,7 +76,7 @@ export function ChatComposerDictationLine({ dictation }: { dictation: Dictation 
 				: phase === "opening"
 					? t("agents.chat.dictation.opening")
 					: t(slow ? "agents.chat.dictation.readingSlowly" : "agents.chat.dictation.reading");
-	return (
+	const message = (
 		<TextShimmer
 			role="status"
 			data-slot="chat-composer-dictation-line"
@@ -82,5 +85,39 @@ export function ChatComposerDictationLine({ dictation }: { dictation: Dictation 
 		>
 			{line}
 		</TextShimmer>
+	);
+	const faster = status?.fasterModel;
+	const selectedFaster = dictation.selectedFasterModel;
+	if (phase !== "reading" || !slow || (!faster && !selectedFaster)) return message;
+	const fasterName = faster ? dictationModelMeta(faster.id).name : "";
+	return (
+		<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+			{message}
+			{selectedFaster ? (
+				<span role="status" className="px-1 text-xs text-muted-foreground">
+					{t("agents.chat.dictation.fasterSelected", { model: selectedFaster })}
+				</span>
+			) : faster?.downloading ? (
+				<span role="status" className="px-1 text-xs text-muted-foreground">
+					{t("agents.chat.dictation.downloading", {
+						percent: downloadPercent({ modelBytes: faster.bytes, receivedBytes: faster.receivedBytes ?? 0 }),
+					})}
+				</span>
+			) : faster && dictation.chooseFasterModel && (
+				<Button
+					type="button"
+					variant="outline"
+					size="xs"
+					wrap
+					onMouseDown={(event) => event.preventDefault()}
+					onClick={dictation.chooseFasterModel}
+				>
+					{faster.installed
+						? t("agents.chat.dictation.useFaster", { model: fasterName })
+						: t("agents.chat.dictation.downloadFaster", { model: fasterName, size: modelSize(faster.bytes) })}
+				</Button>
+			)}
+			<ErrorText>{dictation.fasterError}</ErrorText>
+		</div>
 	);
 }

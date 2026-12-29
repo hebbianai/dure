@@ -10,7 +10,12 @@ export interface DictationWords {
 	provisional: string;
 }
 
+export type FasterModelWire = Pick<DictationModelEntryWire, "id" | "bytes" | "installed"> &
+	Partial<Pick<DictationModelEntryWire, "downloading" | "receivedBytes" | "downloadFailure">>;
+
 export interface DictationStatusWire {
+	/** The next step down for this composer's current reading, if available. */
+	fasterModel?: FasterModelWire | null;
 	/** Only the window and turn following this recording receive its words. */
 	words?: DictationWords | null;
 	model: "missing" | "downloading" | "ready";
@@ -73,11 +78,16 @@ export const dictationModelRemove = (modelId: string) =>
 
 /** Starts the download and returns at once; `dictationStatus` and
  * `dictationModels` say how far it is. When `modelId` is omitted, fetches the
- * active model. */
-export const dictationModelDownload = (modelId?: string) =>
-	modelId === undefined
+ * active model. For a slow reading, omitting the ID only permits selecting
+ * the installed alternative, never starting an unannounced download. */
+export function dictationModelDownload(modelId?: string, fasterForTurn?: number) {
+	if (fasterForTurn !== undefined) {
+		return invoke<void>("dictation_model_download", { modelId, fasterForTurn });
+	}
+	return modelId === undefined
 		? invoke<void>("dictation_model_download")
 		: invoke<void>("dictation_model_download", { modelId });
+}
 
 /** Cancels an in-progress model download, leaving the previous model ready. */
 export const dictationModelDownloadCancel = () => invoke<void>("dictation_model_download_cancel");

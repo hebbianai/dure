@@ -4,6 +4,10 @@
 // takes it (quick_message/capture.rs); this reads what it answers, names the
 // file, says what the box shows where none was taken, and keeps a small
 // picture of each image file the box took in, for its file row.
+import {
+	createSmallPictureCache,
+	smallPicture,
+} from "@/lib/files/draftAttachmentPictures";
 import { type DroppedFilePayload, draftFileBytes } from "@/lib/files/externalFileDrop";
 
 /** What a press takes: the window in front, by its app's name (empty where
@@ -85,83 +89,7 @@ export interface QuickPicturePort {
 	openSettings(): void;
 }
 
-/** The kinds of image the box's page can draw small. */
-const DRAWN = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-/** The small picture's long side, in pixels: twice what the file row shows. */
-const SMALL_EDGE = 256;
-
-/** A small picture of an image file, as a `data:` URL, or none where the
- * page cannot draw one: the file then shows by its name, as any file. */
-export async function smallPicture(dataB64: string, mediaType: string): Promise<string | undefined> {
-	if (!DRAWN.has(mediaType) || typeof document === "undefined") return undefined;
-	const image = new Image();
-	if (typeof image.decode !== "function") return undefined;
-	image.src = `data:${mediaType};base64,${dataB64}`;
-	try {
-		await image.decode();
-	} catch {
-		return undefined;
-	}
-	const long = Math.max(image.naturalWidth, image.naturalHeight);
-	if (long <= 0) return undefined;
-	const scale = Math.min(1, SMALL_EDGE / long);
-	const canvas = document.createElement("canvas");
-	canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-	canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-	const context = canvas.getContext("2d");
-	if (!context) return undefined;
-	context.imageSmoothingQuality = "high";
-	context.drawImage(image, 0, 0, canvas.width, canvas.height);
-	return canvas.toDataURL("image/png");
-}
-
-/** How many small pictures the box keeps: more than the files of a few
- * drafts. They are a few kilobytes each. */
-const KEPT = 24;
-
-/** The small pictures of the image files the box took in, by the file's id,
- * for as long as its page lives: a draft's file keeps its picture from one
- * showing of the box to the next. A file the main window took in some other
- * way has none, and shows by its name. */
-interface QuickPictures {
-	/** Counts its changes, for a view that follows it. */
-	version(): number;
-	of(id: string): string | undefined;
-	keep(id: string, picture: string): void;
-	drop(id: string): void;
-	subscribe(changed: () => void): () => void;
-}
-
-function quickPictures(): QuickPictures {
-	const kept = new Map<string, string>();
-	const listeners = new Set<() => void>();
-	let version = 0;
-	const tell = () => {
-		version += 1;
-		for (const changed of listeners) changed();
-	};
-	return {
-		version: () => version,
-		of: (id) => kept.get(id),
-		keep(id, picture) {
-			kept.delete(id);
-			kept.set(id, picture);
-			// The oldest go first: a `Map` keeps the order its keys came in.
-			for (const oldest of kept.keys()) {
-				if (kept.size <= KEPT) break;
-				kept.delete(oldest);
-			}
-			tell();
-		},
-		drop(id) {
-			if (kept.delete(id)) tell();
-		},
-		subscribe(changed) {
-			listeners.add(changed);
-			return () => listeners.delete(changed);
-		},
-	};
-}
+export { smallPicture };
 
 /** The box's own: one page, one box. */
-export const boxPictures = quickPictures();
+export const boxPictures = createSmallPictureCache();
