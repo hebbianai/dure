@@ -21,8 +21,8 @@ describe("ui:capture arguments", () => {
         expect(viewport.width).toBe(scene === state ? 900 : 400);
         for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
       }
-		}
-	});
+    }
+  });
 
   it("shows the Work digest deadline in English and Korean, wide and narrow", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-digest"]);
