@@ -16,6 +16,7 @@ use tokio::time::Instant;
 pub(crate) const OPERATION: &str = "account_usage.by_agent";
 const COMPARE: &str = "account_usage.by_agent.compare.v1";
 const MAX_BINDINGS: usize = 32768;
+// Two windows share one answer, which may have 2 MiB.
 const MAX_ROWS: usize = 2000;
 const INVALID: &str = "provider_recovery_request_invalid";
 const FAILED: &str = "account_usage_read_failed";
@@ -163,17 +164,25 @@ fn report(
     to: i64,
     compare: Option<bool>,
 ) -> Value {
-    let mut current = window(&scan, &histories, account, from, to, compare.is_some());
-    current["schemaVersion"] = json!(1);
-    if compare == Some(true) {
-        current["previous"] = window(
+    let limit = if compare == Some(true) {
+        MAX_ROWS / 2
+    } else {
+        MAX_ROWS
+    };
+    let window = |from, to| {
+        window(
             &scan,
             &histories,
             account,
-            from - (to - from),
-            from - 1,
-            true,
-        );
+            (from, to),
+            limit,
+            compare.is_some(),
+        )
+    };
+    let mut current = window(from, to);
+    current["schemaVersion"] = json!(1);
+    if compare == Some(true) {
+        current["previous"] = window(from - (to - from), from - 1);
     }
     current
 }
@@ -182,8 +191,8 @@ fn window(
     scan: &Scan,
     histories: &BTreeMap<&str, History>,
     account: Option<&str>,
-    from: i64,
-    to: i64,
+    (from, to): (i64, i64),
+    limit: usize,
     split: bool,
 ) -> Value {
     let mut rows = BTreeMap::new();
@@ -213,7 +222,7 @@ fn window(
             continue;
         }
         let key = (call.provider, login, binding.map(|b| b.agent_id.as_str()));
-        if rows.len() == MAX_ROWS && !rows.contains_key(&key) {
+        if rows.len() == limit && !rows.contains_key(&key) {
             complete = false;
             continue;
         }
