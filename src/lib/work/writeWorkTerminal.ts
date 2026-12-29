@@ -9,7 +9,6 @@ import { safeOpaqueId } from "@/lib/payloadGuards";
 import { appKeepsRemoteSession, remoteAgentStartsFreshHere } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { sameManagedCreateSource } from "@/lib/sessions/managed/managedCreateSourceCas";
-import { resumeEndedAgent } from "@/lib/sessions/managed/resumeEndedAgent";
 import {
 	agentInputNotWritten,
 	MAX_MANAGED_AGENT_INPUT_BYTES,
@@ -107,6 +106,7 @@ async function resumeWorkTerminal(
 		binding.sessionId !== agent.sessionId || !sameManagedCreateSource(currentAgent(agent), agent) ||
 		state.agents.filter(({ id }) => id === agent.id).length !== 1)
 		return { reason: "terminal.changed" };
+	const { resumeEndedAgent } = await import("@/lib/sessions/managed/resumeEndedAgent");
 	await resumeEndedAgent(agent, panelId);
 	const next = currentAgent(agent);
 	if (!next?.runtimeBinding.stopFence || !appKeepsRemoteSession(next) ||
