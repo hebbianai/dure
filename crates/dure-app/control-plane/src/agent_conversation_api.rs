@@ -267,6 +267,14 @@ pub struct AgentConversationRuntimeRegistry {
 }
 
 impl AgentConversationRuntimeRegistry {
+    /// Bindings of Chat conversations with a registered runtime.
+    pub(crate) fn running_bindings(&self) -> Vec<AgentInteractionBindingV1> {
+        self.runtimes
+            .read()
+            .map(|r| r.values().map(|b| b.binding.clone()).collect())
+            .unwrap_or_default()
+    }
+
     pub fn preflight(
         &self,
         binding: &AgentInteractionBindingV1,

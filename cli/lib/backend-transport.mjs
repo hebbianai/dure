@@ -881,6 +881,8 @@ export function backendTransportErrorReport(error, profile) {
       ...(typed.details?.limitResetsAtMs !== undefined
         ? { limitResetsAtMs: typed.details.limitResetsAtMs }
         : {}),
+      ...(validToken(typed.details?.queueId) ? { queueId: typed.details.queueId } : {}),
+      ...(typed.details?.waitReason ? { waitReason: typed.details.waitReason } : {}),
     },
   };
 }

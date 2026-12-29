@@ -2,7 +2,7 @@
 //! (#4429). A read, asked after a start that stayed here for want of that yes,
 //! so the start never waits for it. The app's window asks and keeps the answer.
 use super::*;
-use hmux_local_platform::processor_load::ProcessorLoad;
+use hmux_local_platform::processor_load::ComputerLoad;
 
 pub(crate) const CLOUD_OFFER: &str = "agent_spawn.cloud_offer";
 
@@ -12,7 +12,7 @@ pub(crate) async fn cloud_offer(
     state: &ServiceState,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
-    let busy = ProcessorLoad::read().level() == "critical";
+    let busy = ComputerLoad::read().is_busy();
     cloud_offer_when(state, body, busy).await
 }
 
