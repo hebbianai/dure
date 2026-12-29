@@ -74,6 +74,7 @@ mod hardware_profile;
 mod hmux;
 mod hmux_exact_termination;
 mod hmux_input_contract;
+mod host_tools;
 mod hub;
 mod hmux_diagnostics;
 mod dictation_diagnostics;
@@ -134,6 +135,7 @@ mod process_liveness;
 #[cfg(debug_assertions)]
 mod qa;
 mod quick_message;
+mod release_download;
 mod remote_accounts;
 mod remote_git_checkout_helper;
 mod remote_login;

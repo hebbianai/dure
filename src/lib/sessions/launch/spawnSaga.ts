@@ -14,7 +14,7 @@ import {
   type ResolvedExistingWorktreeHandle,
 } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
-import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
+import { serverStartFailure } from "@/lib/agents/serverStartFailure";
 import { showErrorToast } from "@/lib/toast";
 import { nanoid } from "nanoid";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
@@ -383,8 +383,8 @@ async function runSpawnSagaInner(
     }
     // Nobody watches this start, and its pane goes with it: the app says why
     // until the person closes that.
-    const signIn = serverSignInNeeded(error);
-    if (signIn) showErrorToast(signIn);
+    const ofServer = serverStartFailure(error);
+    if (ofServer) showErrorToast(ofServer);
     // ownership-aware compensation: 이번 실행이 만든 산출물만 역순 정리.
     if (owned.length === 0) {
       await journal({ event: "saga_finished", state: "failed" });
