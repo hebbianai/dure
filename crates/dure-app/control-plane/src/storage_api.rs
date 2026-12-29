@@ -697,14 +697,6 @@ async fn inspect_conversations(
         .turn()
         .await
         .ok_or("storage_busy: another storage scan is running")?;
-    // A zero limit explicitly asks for the unmeasured inventory (#2372).
-    // Bound that listing after waiting for our turn, matching callers like
-    // `dure backend remove` (10s), without allowing any measurement or naming.
-    let list_ends = if request.time_limit_ms == Some(0) {
-        Some((Instant::now() + Duration::from_secs(10)).min(started + maximum))
-    } else {
-        ends
-    };
     let cancel = Arc::new(AtomicBool::new(false));
     let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
     let discovery_root = state.hmux_identity.discovery_root.clone();
