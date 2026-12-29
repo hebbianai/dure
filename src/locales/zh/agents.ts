@@ -375,6 +375,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.goOn": "继续",
 	"agents.chat.recovery.goOnMessage": "请从停下的地方继续。",
 	"agents.chat.recovery.goOnWith": "用 {provider} 继续",
+	"agents.chat.recovery.goOnWithAccount": "用“{account}”的 {provider} 继续",
 	"agents.chat.recovery.goOnWithNote": "{provider} 将接手这段对话。",
 	"agents.chat.recovery.goOnWithMoving": "正在转到 {provider}…",
 	"agents.chat.recovery.goOnWithFailed": "无法转到 {provider}。{reason}",

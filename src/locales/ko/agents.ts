@@ -378,6 +378,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.goOn": "이어서 진행",
 	"agents.chat.recovery.goOnMessage": "멈춘 곳부터 이어서 진행해 주세요.",
 	"agents.chat.recovery.goOnWith": "{provider}로 이어가기",
+	"agents.chat.recovery.goOnWithAccount": "‘{account}’ 계정의 {provider}로 이어가기",
 	"agents.chat.recovery.goOnWithNote": "{provider}가 이 대화를 이어받습니다.",
 	"agents.chat.recovery.goOnWithMoving": "{provider}로 옮기는 중…",
 	"agents.chat.recovery.goOnWithFailed": "{provider}로 옮기지 못했습니다. {reason}",

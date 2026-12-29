@@ -444,6 +444,116 @@ function claudeInput(
 	};
 }
 
+it("names the next login for the person's press once the first one's folder can't take the agent", async () => {
+	const read = await usageRecent(5);
+	vi.mocked(usageRecent).mockResolvedValue({
+		...read,
+		codexLogins: ["account-next", "account-spare"].map((credentialId, at) => ({
+			...read.codexLogins![0]!,
+			credentialId,
+			usage: {
+				capturedAtMs: Date.now(),
+				source: "check",
+				fiveHour: { usedPercent: 10 + at * 40, resetsAtMs: null },
+				weekly: { usedPercent: 20 + at * 40, resetsAtMs: null },
+			},
+		})),
+	} as typeof read);
+	const taken = new AccountSwitchFailure("account_switch_folder_in_use", "Next's folder already has its own plugins.");
+	const busy = new DureBackendRequestError("backend_busy", "busy", { kind: "operation", disposition: "retry_same" });
+	const perform = vi.fn().mockRejectedValueOnce(taken).mockRejectedValueOnce(busy).mockRejectedValue(taken);
+	const props = claudeInput("usage_limit", perform);
+	const spare = { ...props.moveTo.pool[0]!, id: "account-spare", name: "Spare", dir: "/fixture/spare" };
+	const moveTo = { ...props.moveTo, pool: [...props.moveTo.pool, spare] };
+	const pane = renderHook((current) => useUsageLimitHandoff(current), { initialProps: { ...props, moveTo } });
+	const named = { targetCredentialId: "account-spare", targetName: "Spare", named: true };
+	await waitFor(() => expect(pane.result.current.providerMove?.targetCredentialId).toBe("account-next"));
+	expect(pane.result.current.providerMove).not.toHaveProperty("named");
+
+	await act(async () => pane.result.current.requestProviderMove().catch(() => undefined));
+	await waitFor(() => expect(pane.result.current.providerMove).toMatchObject(named));
+	expect(pane.result.current.providerMoveFailure?.error).toContain("its own plugins");
+	// Nothing started by itself.
+	expect(perform).toHaveBeenCalledTimes(1);
+	// The agent's other surfaces say the same.
+	const card = renderHook(() => useUsageLimitHandoff({ ...props, moveTo }));
+	await waitFor(() => expect(card.result.current.providerMove).toMatchObject(named));
+
+	// A backend that was busy leaves the name on the button.
+	await act(async () => pane.result.current.requestProviderMove().catch(() => undefined));
+	expect(perform).toHaveBeenLastCalledWith("account-spare");
+	expect(pane.result.current.providerMove).toMatchObject(named);
+
+	await act(async () => pane.result.current.requestProviderMove().catch(() => undefined));
+	// Neither can take it: the reason stays and no button repeats the move.
+	await waitFor(() => expect(pane.result.current.providerMove).toBeUndefined());
+	expect(pane.result.current.providerMoveFailure?.failed).toBe(true);
+
+	// Its next stop asks again: the person may have cleaned the folder.
+	const later = { ...props.failure, itemId: "later-row", createdAtMs: props.failure.createdAtMs + 1 };
+	pane.rerender({ ...props, moveTo, failure: later });
+	await waitFor(() => expect(pane.result.current.providerMove?.targetCredentialId).toBe("account-next"));
+	expect(pane.result.current.providerMove).not.toHaveProperty("named");
+	vi.mocked(usageRecent).mockResolvedValue(read);
+});
+
+/** Usage of the other provider's logins, by the share used. */
+async function moveUsage(used: Readonly<Record<string, number>>) {
+	const read = await usageRecent(5);
+	vi.mocked(usageRecent).mockResolvedValue({
+		...read,
+		codexLogins: Object.entries(used).map(([credentialId, usedPercent]) => ({
+			...read.codexLogins![0]!,
+			credentialId,
+			usage: {
+				capturedAtMs: Date.now(),
+				source: "check",
+				fiveHour: { usedPercent, resetsAtMs: null },
+				weekly: { usedPercent, resetsAtMs: null },
+			},
+		})),
+	} as typeof read);
+	return () => vi.mocked(usageRecent).mockResolvedValue(read);
+}
+
+const takenFolder = { check: "credential_overlay_wrong_type", names: ["plugins"], more: 0 };
+it.each([
+	{ why: "one with room is there", used: 50, reading: undefined, offered: "account-spare" },
+	{ why: "the other has no room", used: 100, reading: undefined, offered: "account-next" },
+	{ why: "the other is signed out", used: 50, reading: { signedIn: false }, offered: "account-next" },
+])("passes over a login whose folder was read as taken only for another with room: $why", async ({ used, reading, offered }) => {
+	const restore = await moveUsage({ "account-next": 10, "account-spare": used });
+	const props = claudeInput();
+	const next = props.moveTo.pool[0]!;
+	const pool = [
+		{ ...next, blocked: takenFolder },
+		{ ...next, id: "account-spare", name: "Spare", dir: "/fixture/spare", ...(reading && { reading }) },
+	] as typeof props.moveTo.pool;
+	const pane = renderHook(() => useUsageLimitHandoff({ ...props, moveTo: { ...props.moveTo, pool } }));
+	await waitFor(() => expect(pane.result.current.providerMove?.targetCredentialId).toBe(offered));
+	restore();
+});
+
+it("offers no other login while a move to a named one is under way", async () => {
+	const restore = await moveUsage({ "account-next": 10, "account-spare": 20, "account-third": 30 });
+	const perform = vi
+		.fn()
+		.mockRejectedValueOnce(new AccountSwitchFailure("account_switch_folder_in_use", "Next's folder is taken."))
+		.mockRejectedValue(new AccountSwitchFailure("account_switch_under_way", "It is under way."));
+	const props = claudeInput("usage_limit", perform);
+	const next = props.moveTo.pool[0]!;
+	const pool = ["account-next", "account-spare", "account-third"].map((id) => ({ ...next, id, name: id }));
+	const pane = renderHook(() => useUsageLimitHandoff({ ...props, moveTo: { ...props.moveTo, pool } }));
+	await waitFor(() => expect(pane.result.current.providerMove?.targetCredentialId).toBe("account-next"));
+	await act(async () => pane.result.current.requestProviderMove().catch(() => undefined));
+	await waitFor(() => expect(pane.result.current.providerMove?.targetCredentialId).toBe("account-spare"));
+	await moveUsage({ "account-spare": 90, "account-third": 5 });
+	await act(async () => pane.result.current.requestProviderMove().catch(() => undefined));
+	await act(async () => {});
+	expect(pane.result.current.providerMove).toBeUndefined();
+	restore();
+});
+
 it("offers another provider's login once no account of its own has room, and moves only on the press", async () => {
 	const props = claudeInput();
 	const first = renderHook(() => useUsageLimitHandoff(props));
