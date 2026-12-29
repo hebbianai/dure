@@ -22,6 +22,7 @@ mod app_restart;
 #[cfg(unix)]
 #[path = "default_checkpoint/build_upgrade.rs"]
 mod build_upgrade;
+#[cfg(unix)]
 #[path = "default_checkpoint/cloud_task_limit.rs"]
 mod cloud_task_limit;
 // Consent is given at a terminal on Linux; elsewhere the system's own prompt
