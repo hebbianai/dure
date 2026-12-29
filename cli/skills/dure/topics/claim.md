@@ -18,7 +18,8 @@ dure claim --release                         # all your claims in this repositor
 
 A claim belongs to one Git repository, shared by all of its worktrees.
 You can hold several issues there. Repeating `--issue N` updates that issue
-and keeps its first claim time. Claiming without `--issue` replaces all your
+and keeps its first claim time; it takes the place of a claim you made without
+an issue. Claiming without `--issue` replaces all your
 claims there. Older backends keep only one claim per holder.
 A claim you make under another name stands beside your own. Outside a Session
 or Chat, name the holder with a command like

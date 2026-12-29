@@ -35,8 +35,9 @@ const CLAIM_HELP = `dure claim — say what you are working on so others see ove
   dure claims [--repo PATH | --all] [--backend ID] [--json]
 
 A claim is advisory and locks nothing. All worktrees share the repository's
-claims. Use --issue N to add or update just that issue. Without --issue, a
-claim replaces all of the holder's claims in the repository. HOLDER defaults
+claims. Use --issue N to add or update just that issue; it takes the place of
+a claim without an issue. Without --issue, a claim replaces all of the
+holder's claims in the repository. HOLDER defaults
 to the current Dure session, or to the agent in a Chat; then --branch and
 --worktree default to the current checkout. Outside a session, name the holder
 (an agent or bot name). A claim under a given name stands beside your own.
