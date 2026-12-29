@@ -187,7 +187,8 @@ async fn spawn_resumes_a_conversation_in_the_worktree_its_folder_names() {
             &worktree_request("resume-worktree", &project_root)
         )
         .await
-        .unwrap_err(),
+        .unwrap_err()
+        .code,
         "agent_spawn_idempotency_conflict"
     );
 
@@ -208,7 +209,8 @@ async fn spawn_resumes_a_conversation_in_the_worktree_its_folder_names() {
                 &worktree_request("resume-worktree-refused", &path)
             )
             .await
-            .unwrap_err(),
+            .unwrap_err()
+            .code,
             code,
             "{}",
             path.display()

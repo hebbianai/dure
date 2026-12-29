@@ -13,6 +13,7 @@ export interface StartPlaceWhy {
 }
 export interface RefusedStart {
   code: string;
+  alternative?: string;
   executionProfile?: unknown;
   agentId: string;
   operationId: string;

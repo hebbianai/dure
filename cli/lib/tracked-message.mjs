@@ -9,7 +9,9 @@ import { createOrchestrationRequest, isOrchestrationResponse } from "./contracts
 import { integrationCommand } from "./integration-commands-help.mjs";
 import { INSTALLABLE_PROVIDERS, ORCHESTRATION_INTEGRATION_PROVIDERS } from "./orchestration-integration-target.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
+import { LIMIT_MENU_WAKE_REASON } from "./deferred-wake.mjs";
 import { backgroundAtSend, notAgentNorSession } from "./exact-session-input.mjs";
+import { readRecoveryWaits, sessionLimitResetMs } from "./recovery-waits.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, sendTargetUnavailable } from "./send-failure.mjs";
 import { sessionExitedError } from "./send-target-session.mjs";
@@ -156,8 +158,22 @@ export async function checkRemoteInbox(backend, session, request = invoke) {
   }
 }
 
+/** Reads the target session's limit reset time only when a queued wake waits
+ * on Antigravity's limit menu, so normal sends make no extra backend call. */
+async function resolveLimitMenuResetMs(live, deliveries, { backend, readWaits, deadlineMs, signal }) {
+  const waitingForLimitMenu = Array.isArray(deliveries) && deliveries.some((entry) => {
+    const wake = (entry?.delivery ?? entry)?.wake;
+    return wake?.state === "queued_until_next_turn" && wake?.reasonCode === LIMIT_MENU_WAKE_REASON;
+  });
+  if (!waitingForLimitMenu) return null;
+  const attached = sessionLimitResetMs(live, null);
+  if (attached !== null) return attached;
+  const answer = await readWaits(backend, { deadlineMs, signal });
+  return sessionLimitResetMs(live, answer);
+}
+
 /** The file retains only the exact read authority, never a second delivery state machine. */
-export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, sender, notAgent, environment = process.env, querySession = collectSessionQuery, request = invoke } = {}) {
+export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, sender, notAgent, environment = process.env, querySession = collectSessionQuery, request = invoke, readWaits = readRecoveryWaits } = {}) {
   requireSendBackend(backend);
   // A sender that asked to replace must never believe it did: an older
   // backend would keep both messages' wakes.
@@ -189,8 +205,16 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
   if (!query.readCapability || !context.endpointFence?.endpointRef) throw new SendFailure(CONTEXT_UNAVAILABLE, "Exact message context unavailable. Nothing was sent.");
   const receiptPath = writeMessageTracking({ environment, name: interactionId,
     value: { apiVersion: "dure.message-tracking/v1", backendId: backend.profile.id, session, query } });
-  const accepted = (deliveries) => ({ sessionId: session.sessionId, workspaceId: session.workspaceId, ...backgroundAtSend(live),
-    receipt: { kind: "durable_message", interactionId, receiptPath, delivery: "accepted", deliveries } });
+  const accepted = async (deliveries) => {
+    const limitResetsAtMs = await resolveLimitMenuResetMs(live, deliveries, { backend, readWaits });
+    return {
+      sessionId: session.sessionId,
+      workspaceId: session.workspaceId,
+      ...backgroundAtSend(live),
+      ...(limitResetsAtMs !== null ? { limitResetsAtMs } : {}),
+      receipt: { kind: "durable_message", interactionId, receiptPath, delivery: "accepted", deliveries },
+    };
+  };
   const claim = senderClaim(backend, sender);
   let failure;
   try {
@@ -199,14 +223,14 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
       idempotencyKey: interactionId, interactionId, title, descriptionMarkdown: text, openedAtMs: Date.now(),
       ...(claim ? { sender: claim } : {}),
     });
-    return accepted(receipt.deliveries);
+    return await accepted(receipt.deliveries);
   } catch (error) {
     failure = error;
   }
   // The request may have committed, so its exact query was kept before the write.
   // One exact read of that query settles what it can; it never resubmits.
   const stored = await storedDeliveries(backend, query, request);
-  if (stored) return accepted(stored);
+  if (stored) return await accepted(stored);
   // A backend answer means the request is no longer in flight, so only then does
   // a missing message prove it was never stored. A backend that did not answer
   // in time keeps working on the request and may still store it.
@@ -246,7 +270,7 @@ function namesReceipt(reference, receiptId) {
   return reference === receiptId || reference === receiptId.replace(/^delivery-/, "").slice(0, 12);
 }
 
-export async function queryTrackedMessage({ tracking, backend, hmuxCommand, deadlineMs, signal, request = invoke, querySession = collectSessionQuery }) {
+export async function queryTrackedMessage({ tracking, backend, hmuxCommand, deadlineMs, signal, request = invoke, querySession = collectSessionQuery, readWaits = readRecoveryWaits }) {
   if (backend.profile.id !== tracking.backendId) throw new Error("Message receipt belongs to a different backend.");
   const receipt = await readMessageProgress(backend, tracking.query, { deadlineMs, signal }, request);
   if (receipt.interactionId !== tracking.query.interactionId || !Array.isArray(receipt.deliveries)) throw new Error("Message progress identity mismatch");
@@ -257,10 +281,15 @@ export async function queryTrackedMessage({ tracking, backend, hmuxCommand, dead
   const exact = report.session?.liveness?.exactGeneration && sameGeneration(tracking.session, runtime?.generation);
   const progress = exact ? runtime.agentRuntimeState?.progress : undefined;
   const turns = (progress?.report.message_turns ?? []).filter(t => receipt.deliveries.some(d => namesDelivery(t.delivery_receipt_id, d)));
+  const pending = receipt.deliveries.filter(d => d.observedAtMs == null);
+  const limitResetsAtMs = exact
+    ? await resolveLimitMenuResetMs(report.session, pending, { backend, readWaits, deadlineMs, signal })
+    : null;
   return { receipt: { interactionId: receipt.interactionId, acceptedAtMs: receipt.acceptedAtMs, observed, acknowledged,
     wakeTurnStarted: turns.length > 0, wakeTurns: turns, dispatchState: receipt.dispatchState,
-    deliveries: receipt.deliveries, pendingDeliveryCount: receipt.deliveries.filter(d => d.observedAtMs == null).length,
-    oldestPendingAgeMs: Math.max(0, ...receipt.deliveries.filter(d => d.observedAtMs == null && Number.isSafeInteger(d.queuedAtMs)).map(d => Date.now() - d.queuedAtMs)),
+    deliveries: receipt.deliveries, pendingDeliveryCount: pending.length,
+    oldestPendingAgeMs: Math.max(0, ...pending.filter(d => Number.isSafeInteger(d.queuedAtMs)).map(d => Date.now() - d.queuedAtMs)),
+    ...(limitResetsAtMs !== null ? { limitResetsAtMs } : {}),
     progress: progress ?? null,
     runtimeObservation: !report.session?.liveness?.exactGeneration ? "unavailable" : exact ? "current_generation" : "generation_changed" } };
 }

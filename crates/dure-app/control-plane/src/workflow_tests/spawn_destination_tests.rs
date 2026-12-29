@@ -415,7 +415,8 @@ async fn existing_checkout_crosses_preview_wire_and_replays_without_recapturing_
     assert_eq!(
         preview_agent_spawn(&state, &authority, &changed)
             .await
-            .unwrap_err(),
+            .unwrap_err()
+            .code,
         "agent_spawn_idempotency_conflict"
     );
 }

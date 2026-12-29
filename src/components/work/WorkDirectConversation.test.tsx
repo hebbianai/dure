@@ -601,6 +601,41 @@ describe("the terminal the agent runs in (#4106)", () => {
 		expect(within(stepLine).queryByRole("button", openTerminal)).toBeNull();
 	});
 
+	it("names Antigravity's limit menu and reset time on the Work line, keeping Open terminal (#5049)", async () => {
+		const app = agent("solo", { provider: "antigravity", worktreePath: "/app" });
+		const resetAt = Date.now() + 30 * 60_000;
+		const withReset = directSource(app, "dm", {
+			author: "prn-me",
+			notDelivered: [{ agent: "prn-d", reason: "delivery.limit_menu", untilMs: resetAt }],
+		});
+		const { unmount } = render(
+			<TeamChannelsProvider source={withReset}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		const expected = t("team.notDelivered.limitMenuWithReset", {
+			time: momentLabel(resetAt, Date.now()),
+		});
+		const line = (await screen.findByText(expected)).closest("li")!;
+		expect(line.textContent).not.toContain(
+			t("team.notDelivered.until", { time: momentLabel(resetAt, Date.now()) }),
+		);
+		expect(within(line).getByRole("button", openTerminal)).toBeTruthy();
+		unmount();
+
+		const withoutReset = directSource(app, "dm", {
+			author: "prn-me",
+			notDelivered: [{ agent: "prn-d", reason: "delivery.limit_menu" }],
+		});
+		render(
+			<TeamChannelsProvider source={withoutReset}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		const plainLine = (await screen.findByText(t("team.notDelivered.limitMenu"))).closest("li")!;
+		expect(within(plainLine).getByRole("button", openTerminal)).toBeTruthy();
+	});
+
 	it("takes the keyboard once, and leaves the agent's pane on the view it had", () => {
 		const app = agent("solo", { worktreePath: "/app", nativeView: "conversation" });
 		useStore.setState({ agents: [app] });

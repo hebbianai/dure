@@ -134,6 +134,7 @@ mod json_rpc_socket_client;
 #[path = "../../../../hmux/crates/hmux-client/src/report_agent_state/late_host.rs"]
 mod late_host;
 mod launch_failures;
+mod limit_menu;
 mod limit_stop;
 mod listed_sign_ins;
 // Claude reads the error output of a hook.
@@ -2419,7 +2420,8 @@ async fn agent_spawn_preview_failure(
     body: &Value,
     error: BackendDispatchError,
 ) -> BackendDispatchError {
-    if agent_spawn_preview::service_ended(&error) {
+    // A structured refusal already has its wire code, guidance and disposition.
+    if error.details.is_some() {
         return error;
     }
     let code = error.message;

@@ -323,7 +323,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			!defaulted("providerId");
 		feedback.replaceChildren();
 		const error = failure ?? kept.attempt?.refusal;
-		const said = trouble() ?? (notice === undefined && error ? newAgentRefusal(error, hub?.label ?? "", kept.attempt?.input.providerId ?? defaulted("providerId")) : undefined);
+		const said = trouble() ?? (notice === undefined && error ? newAgentRefusal(
+			error, hub?.label ?? "", kept.attempt?.input.providerId ?? defaulted("providerId"), offer?.accounts,
+		) : undefined);
 		const text =
 			said?.next ??
 			(typeof notice === "string" ? notice : undefined) ??

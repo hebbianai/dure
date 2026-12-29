@@ -53,7 +53,9 @@ async fn preview(state: &ServiceState, key: &str, parent: Value) -> Result<Value
     for (field, value) in parent.as_object().unwrap() {
         request[field] = value.clone();
     }
-    preview_agent_spawn(state, &authority, &request).await
+    preview_agent_spawn(state, &authority, &request)
+        .await
+        .map_err(|error| error.message)
 }
 
 /// The parent fields a previewed Run recorded.

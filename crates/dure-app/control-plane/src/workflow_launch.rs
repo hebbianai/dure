@@ -745,6 +745,7 @@ mod launch_prompt_tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         }
     }
 
@@ -1734,6 +1735,44 @@ impl WorkflowPromptDeliverer for HmuxWorkflowPromptDeliverer {
             })
             .await
             .map_err(|_| prompt_failure("workflow_prompt_delivery_worker_failed", true))?
+        })
+    }
+
+    fn dismiss_limit_menu(
+        &self,
+        session: WorkflowSessionGenerationV1,
+    ) -> dure_app::WorkflowLimitMenuDismissFutureV1 {
+        let discovery_root = self.discovery_root.clone();
+        Box::pin(async move {
+            let fence = workflow_session_fence(&session).map_err(|error| error.code)?;
+            tokio::task::spawn_blocking(move || {
+                let catalog = LocalSessionCatalog::new(&discovery_root);
+                match hmux_client::dismiss_local_limit_menu(
+                    &catalog,
+                    &fence,
+                    Duration::from_secs(5),
+                    Duration::from_secs(2),
+                ) {
+                    Ok(hmux_client::LimitMenuDismissOutcome::Closed) => {
+                        Ok(dure_app::WorkflowLimitMenuDismissOutcomeV1::Closed)
+                    }
+                    Ok(hmux_client::LimitMenuDismissOutcome::EscapeWritten) => {
+                        Ok(dure_app::WorkflowLimitMenuDismissOutcomeV1::EscapeWritten)
+                    }
+                    Ok(hmux_client::LimitMenuDismissOutcome::Refused(reason)) => {
+                        Ok(dure_app::WorkflowLimitMenuDismissOutcomeV1::Refused {
+                            person_active: reason
+                                == hmux_client::DismissLimitMenuRefusal::PersonActive,
+                        })
+                    }
+                    Ok(hmux_client::LimitMenuDismissOutcome::Unsupported) => {
+                        Ok(dure_app::WorkflowLimitMenuDismissOutcomeV1::Unsupported)
+                    }
+                    Err(error) => Err(error.code().to_owned()),
+                }
+            })
+            .await
+            .map_err(|_| "workflow_limit_menu_dismiss_worker_failed".to_owned())?
         })
     }
 }
