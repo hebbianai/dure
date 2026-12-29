@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import {
 	INSTALLABLE_PROVIDER_IDS,
@@ -397,4 +398,21 @@ describe("providerInstallCommand", () => {
 			`^&^& ${verification}`,
 		);
 	});
+});
+
+it("offers no installer after shutdown even with a stale visible list", () => {
+	expect(INSTALLABLE_PROVIDER_IDS).not.toContain("codebuff");
+	expect(missingProviderInstallCommands(["codebuff"], [], "linux")).toEqual([]);
+	expect(offeredProviderInstallCommand("codebuff", "linux")).toBeUndefined();
+});
+
+it("withdraws existing installers when another provider shuts down", () => {
+	const original = PROVIDERS.claude;
+	try {
+		PROVIDERS.claude = { ...original, shutdownDate: "2026-12-02" };
+		expect(providerInstallCommand("claude", "linux")).toBeUndefined();
+		expect(missingProviderInstallCommands(["claude"], [], "windows")).toEqual([]);
+	} finally {
+		PROVIDERS.claude = original;
+	}
 });

@@ -14,6 +14,7 @@
 // ordering by anything volatile — open agent counts, session scans — would
 // reshuffle the buttons under the pointer as sessions come and go.
 
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import type { Provider } from "@/types";
 
 /**
@@ -24,11 +25,12 @@ import type { Provider } from "@/types";
  * never disagree about which providers exist.
  */
 export function quickStartProviders(
-	available: readonly Provider[],
+	candidates: readonly Provider[],
 	installed: readonly Provider[],
 	limit: number,
 ): Provider[] {
 	if (limit <= 0) return [];
+	const available = candidates.filter(isActiveProvider);
 	const present = new Set(installed);
 	const ranked = [
 		...available.filter((provider) => present.has(provider)),

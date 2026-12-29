@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { PROVIDER_IDS, PROVIDERS } from "../cli/lib/contracts/provider-catalog.mjs";
+import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "../cli/lib/contracts/provider-catalog.mjs";
 import { PERMISSION_OVERRIDE_MODES, permissionRefusal } from "../cli/lib/permission-override.mjs";
 import { permissionProblem } from "../cli/lib/run-usage.mjs";
 import { runChoices } from "../mobile/src/newAgentChoices.ts";
@@ -28,11 +28,11 @@ describe("permission choices projected from the adapter", () => {
   });
 
   it("requires a review for each new catalog entry", () => {
-    expect(Object.keys(permissions).sort()).toEqual([...PROVIDER_IDS].sort());
-    expect([...Object.keys(modes), "charm", "kiro", "rovo-dev"].sort()).toEqual([...PROVIDER_IDS].sort());
+    expect(Object.keys(permissions).sort()).toEqual([...ACTIVE_PROVIDER_IDS].sort());
+    expect([...Object.keys(modes), "charm", "kiro", "rovo-dev"].sort()).toEqual([...ACTIVE_PROVIDER_IDS].sort());
   });
 
-  it.each(PROVIDER_IDS)("%s agrees across Settings, Work, phone and CLI", (provider) => {
+  it.each(ACTIVE_PROVIDER_IDS)("%s agrees across Settings, Work, phone and CLI", (provider) => {
     const supported = modes[provider] ?? [];
     const overrides = Object.keys(PERMISSION_OVERRIDE_MODES).filter((key) => supported.includes(PERMISSION_OVERRIDE_MODES[key]));
     const policy = permissions[provider];
@@ -69,5 +69,12 @@ describe("permission choices projected from the adapter", () => {
       if (!modes[provider]) expect(refusal).toBe(`${PROVIDERS[provider].label} can be started only in the Dure app.`);
     }
     expect(permissionProblem({ provider })).toBeNull();
+  });
+
+  it("names the end of the service, not the mode, for a provider that shut down", () => {
+    for (const permissionOverride of Object.keys(PERMISSION_OVERRIDE_MODES)) {
+      expect(permissionProblem({ provider: "codebuff", permissionOverride }))
+        .toBe("Codebuff shut down on December 1, 2026. Choose another agent.");
+    }
   });
 });

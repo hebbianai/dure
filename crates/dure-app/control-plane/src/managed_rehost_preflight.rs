@@ -84,6 +84,10 @@ struct History<'a> {
 }
 
 fn source_preflight(source: &ManagedRehostSourceRecipe, history: Option<History<'_>>) -> Value {
+    if let Some(message) = dure_provider_adapter::provider_shutdown_message(source.provider_id()) {
+        return json!({"schemaVersion": 1, "state": "refused",
+            "error": {"code": MANAGED_REHOST_PROVIDER_UNAVAILABLE, "message": message}});
+    }
     let command = source.rehost().command_template();
     if let Some(error) = provider_unavailable(command) {
         return json!({ "schemaVersion": 1, "state": "refused", "error": error });
@@ -149,11 +153,12 @@ mod tests {
     /// wrapper with `command_directory` on PATH, then the provider program
     /// and its resume arguments.
     fn recorded_source(program: &Path, command_directory: &Path) -> ManagedRehostSourceRecipe {
-        recorded_source_on(program, command_directory, &[])
+        recorded_source_on("claude", program, command_directory, &[])
     }
 
     /// The same, launched with the `selection` options before the resume.
     fn recorded_source_on(
+        provider: &str,
         program: &Path,
         command_directory: &Path,
         selection: &[&str],
@@ -165,7 +170,7 @@ mod tests {
             "--resume".into(),
             MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
         ]);
-        recipe("claude", PermissionMode::BypassApprovals, program, command)
+        recipe(provider, PermissionMode::BypassApprovals, program, command)
     }
 
     fn recipe(
@@ -236,6 +241,17 @@ mod tests {
             let next = recipe(provider, mode, Path::new(program), current.to_vec());
             assert!(source_preflight(&next, None).get("replacement").is_none());
         }
+    }
+
+    #[test]
+    fn shutdown_refuses_a_recorded_rehost_even_when_the_command_is_on_path() {
+        let source = recorded_source_on("codebuff", Path::new("codebuff"), Path::new("/bin"), &[]);
+        let report = source_preflight(&source, None);
+        assert_eq!(report["state"], "refused");
+        assert_eq!(
+            report["error"]["message"],
+            "Codebuff shut down on December 1, 2026. Choose another agent."
+        );
     }
 
     fn executable(path: &Path) {
@@ -385,7 +401,7 @@ mod tests {
         let program = home.path().join("provider");
         executable(&program);
         let picked = ["--model", "claude-opus-5-6"];
-        let source = recorded_source_on(&program, Path::new("/cli/bin"), &picked);
+        let source = recorded_source_on("claude", &program, Path::new("/cli/bin"), &picked);
         let project = home.path().join(".claude/projects/project");
         std::fs::create_dir_all(&project).unwrap();
         let turn = |at: &str| {

@@ -3,6 +3,7 @@ import {
 	providerExecutable,
 	requireProjectProvider,
 } from "@/lib/agents/providerPreflight";
+import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import { providerPreflight } from "@/lib/ipc";
 import type { Project } from "@/types";
 
@@ -91,8 +92,10 @@ describe("provider launch preflight", () => {
 
 describe("providerExecutable", () => {
 	it("uses the exact executable from single- and multiword provider commands", () => {
-		expect(providerExecutable("codex")).toBe("codex");
-		expect(providerExecutable("goose")).toBe("goose");
-		expect(providerExecutable("rovo-dev")).toBe("acli");
+		for (const [provider, executable] of [["codex", "codex"], ["goose", "goose"], ["rovo-dev", "acli"]] as const) {
+			const ended = providerShutdownMessage(provider);
+			if (ended) expect(() => providerExecutable(provider)).toThrow(ended);
+			else expect(providerExecutable(provider)).toBe(executable);
+		}
 	});
 });

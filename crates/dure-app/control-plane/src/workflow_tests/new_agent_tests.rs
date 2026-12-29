@@ -2713,3 +2713,50 @@ async fn a_start_whose_host_failed_twice_is_discarded_with_real_hmux() {
     assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
     assert!(!is_here(&state, &run).await);
 }
+
+#[tokio::test]
+async fn shutdown_refuses_new_before_launch() {
+    let (_root, state, launcher, _) = backend().await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let mut request = note(
+        "shutdown",
+        json!({"kind":"project","projectId":"child-result-project"}),
+    );
+    request["providerId"] = json!("codebuff");
+    let failure = start(&state, request).await.unwrap_err();
+    assert_eq!(failure.code, "agent_spawn_provider_unavailable");
+    assert_eq!(
+        failure.message,
+        "Codebuff shut down on December 1, 2026. Choose another agent."
+    );
+    assert_eq!(
+        failure.details.unwrap()["reasonCode"],
+        "provider_service_ended"
+    );
+    assert!(launcher.requests().is_empty());
+}
+
+#[tokio::test]
+async fn shutdown_replays_a_successful_start_and_still_checks_the_request() {
+    let (_root, state, launcher, _) = backend().await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let mut request = note(
+        "replay-after-shutdown",
+        json!({"kind":"project","projectId":"child-result-project"}),
+    );
+    let original = start(&state, request.clone()).await.unwrap();
+    assert_eq!(original["receipt"]["state"], "succeeded");
+    crate::agent_spawn_preview::CLOSED_PROVIDER
+        .scope("codex", async {
+            let again = start(&state, request.clone()).await.unwrap();
+            assert_eq!(again["receipt"], original["receipt"]);
+            assert_eq!(again["conversation"], original["conversation"]);
+            request["note"] = json!("different prompt");
+            assert_eq!(
+                start(&state, request).await.unwrap_err().code,
+                "agent_spawn_idempotency_conflict"
+            );
+        })
+        .await;
+    assert_eq!(launcher.requests().len(), 1);
+}

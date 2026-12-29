@@ -1,3 +1,4 @@
+import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import { useState } from "react";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import {
@@ -34,7 +35,7 @@ export function useAgentLaunchPreferences() {
 	const { updating, runUpdate } = useLaunchDefaultsWrite();
 	return {
 		availableProviders,
-		defaultProvider,
+		defaultProvider: defaultProvider && isActiveProvider(defaultProvider) ? defaultProvider : undefined,
 		skipPermissions,
 		permissionsReady,
 		providerDefaultsError,

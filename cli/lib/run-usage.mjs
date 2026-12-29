@@ -1,5 +1,6 @@
 // What is wrong with the options of a start, said in one line that names the
 // option and what it takes.
+import { shutdownRefusal } from "./contracts/provider-catalog.mjs";
 import { DURE_SLUG_RULE, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { isPermissionOverride, PERMISSION_OVERRIDE_MODES, permissionRefusal } from "./permission-override.mjs";
 import { launchSelectionProblem } from "./run-launch-selection.mjs";
@@ -11,6 +12,11 @@ export const RUN_OPTIONS_HINT = "The options: dure run --help";
 const oneOf = (values) => (values.length > 1 ? `${values.slice(0, -1).join(", ")} or ${values.at(-1)}` : values[0]);
 /** The problem of the first check that is wrong and has one to name. */
 const first = (checks) => checks.find(([wrong, problem]) => wrong && problem)?.[1] ?? null;
+
+export function requestedRunProvider(opts, legacySpawn) {
+  const requestedProviderId = opts.provider || (legacySpawn && opts.agent) || undefined;
+  return { requestedProviderId, refusal: shutdownRefusal(requestedProviderId) };
+}
 
 /** What is wrong with the parent flags `dure run` and `dure spawn preview`
  * share (--parent AGENT, --parent SESSION_ID --parent-workspace ID, or

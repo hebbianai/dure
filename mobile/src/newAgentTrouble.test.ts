@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { newFailed } from "../qa/newAgentFixture";
 import { t } from "./i18n";
-import { newAgentTrouble } from "./newAgentTrouble";
+import { newAgentRefusal, newAgentTrouble } from "./newAgentTrouble";
 
 const failed = (stage: string, code: string, detail?: string) =>
 	newAgentTrouble(newFailed(stage, code, detail).receipt!, "Laptop");
@@ -62,4 +62,12 @@ describe("a start on the phone that needs the person", () => {
 			newAgentTrouble({ ...receipt!, state: "inspect_before_retry", recovery: { kind: "inspect_before_retry" } }, "Laptop"),
 		).toEqual({ next });
 	});
+});
+
+it("explains a shutdown refusal in the phone language", () => {
+	const refusal = newAgentRefusal({
+		code: "agent_spawn_provider_unavailable", message: "server text", disposition: "terminal",
+		details: { providerId: "codebuff", reasonCode: "provider_service_ended" },
+	}, "Laptop");
+	expect(refusal.next).toBe("Codebuff shut down on December 1, 2026. Choose another agent.");
 });

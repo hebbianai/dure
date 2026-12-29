@@ -22,6 +22,7 @@ import {
   remoteAccountDir,
   remoteLoginCmd,
 } from "@/lib/agents/providers";
+import { currentLang, setLang } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
 import { agentFixture } from "@/test/agentFixtures";
@@ -187,7 +188,11 @@ describe("exact resume", () => {
 
 	it.each(PROVIDER_IDS)("preserves the exact request or refuses %s", (provider) => {
 		const conversationId = PROVIDERS[provider].resumeIdPattern ? sessionUuid : "conversation-selected";
-		if (PROVIDERS[provider].resumeId) {
+		if (PROVIDERS[provider].shutdownDate) {
+			expect(() => resume(provider, conversationId)).toThrowError(
+				expect.objectContaining({ code: "provider_service_ended" }),
+			);
+		} else if (PROVIDERS[provider].resumeId) {
 			expect(resume(provider, conversationId)).toContain(conversationId);
 		} else {
 			expect(() => resume(provider, conversationId)).toThrowError(
@@ -632,6 +637,25 @@ describe("실행 파일 이름으로 프로바이더 찾기", () => {
     ).toBeNull();
     expect(providerFromLegacyLaunchCommand("codex | tee output")).toBeNull();
   });
+});
+
+it("refuses local and SSH commands after shutdown, including exact resume and sign-in", () => {
+	const previous = currentLang();
+	try {
+		setLang("en");
+		const message = "Codebuff shut down on December 1, 2026. Choose another agent.";
+		for (const command of [
+			() => providerFreshManagedCmd("codebuff", "default"),
+			() => providerRunCmd("codebuff"),
+			() => providerRunCmd("codebuff", { convId: "previous" }),
+			() => providerLoginCmd("codebuff"),
+			() => providerDefaultRemoteLoginCmd("codebuff"),
+		]) expect(command).toThrowError(message);
+		expect(providerSupportsExplicitResume("codebuff")).toBe(false);
+		expect(accountProviders()).not.toContain("codebuff");
+	} finally {
+		setLang(previous);
+	}
 });
 
 it("starts Oh My Pi with approvals and resumes by full session ID", () => {

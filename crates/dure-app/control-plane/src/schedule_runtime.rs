@@ -16,7 +16,7 @@ use tokio::time::{Duration, MissedTickBehavior};
 use crate::folder_questions::{self, FolderHold, Standing, UntrustedFolder};
 use crate::{
     BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply,
-    apply_agent_spawn_in, now_ms, preview_agent_spawn, projects_catalog,
+    apply_agent_spawn_in, now_ms, projects_catalog,
 };
 
 const MAX_SCHEDULE_ITEMS: usize = 128;
@@ -117,6 +117,11 @@ pub(crate) async fn put(
         return Err("schedule_request_invalid".into());
     }
     let target = body.target.resolve(state, form, body.enabled).await?;
+    if body.expected_revision == 0
+        && let ScheduleTargetV1::RunTemplate(template) = &target
+    {
+        crate::agent_spawn_preview::require_active_provider(template.provider_id.as_str())?;
+    }
     if let Some(template) = target.run_template()
         && template.model.is_some()
         && !native_provider_accepts_model(&template.provider_id)
@@ -727,6 +732,18 @@ async fn start_agent(
     Execution::Finished
 }
 
+// Occurrences retain a bounded code only. Keep the provider that actually
+// failed even if the schedule is later edited to use another one.
+fn schedule_refusal(error: &BackendDispatchError) -> Option<String> {
+    if !crate::agent_spawn_preview::service_ended(error) {
+        return None;
+    }
+    Some(format!(
+        "provider_service_ended.{}",
+        error.details.as_ref()?["providerId"].as_str()?
+    ))
+}
+
 /// The start of one occurrence. None while it waits for the person's answer
 /// about its folder.
 async fn spawn_occurrence(
@@ -736,9 +753,10 @@ async fn spawn_occurrence(
     prompt: String,
     cause: AgentStartCauseV1,
 ) -> Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)> {
-    let preview = preview_agent_spawn(state, &authority, &preview_body)
-        .await
-        .map_err(|error| (None, error.message))?;
+    let preview =
+        crate::agent_spawn_preview::preview_agent_spawn_at(state, &authority, &preview_body, None)
+            .await
+            .map_err(|error| (None, schedule_refusal(&error).unwrap_or(error.message)))?;
     let receipt: AgentSpawnJournalReceiptV1 = serde_json::from_value(
         preview
             .get("receipt")
@@ -831,7 +849,7 @@ async fn go_on_with_occurrence(
         // The person's answer may have moved the start on meanwhile, and its
         // question stands until the start is over: the next tick reads it.
         Err(_) if question == Standing::BrokeOff => return Ok(None),
-        Err(error) => return Err(failed(error.code)),
+        Err(error) => return Err(failed(schedule_refusal(&error).unwrap_or(error.code))),
     };
     let receipt: AgentSpawnJournalReceiptV1 =
         serde_json::from_value(applied.get("receipt").cloned().ok_or_else(|| {

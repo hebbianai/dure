@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Textarea } from "@/components/ui/textarea";
-import { PROVIDERS } from "@/lib/agents/providerCatalog";
+import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
+import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import type {
 	ActionContract,
 	FieldContract,
@@ -163,6 +164,7 @@ export function GraphInputField({
 				</SelectField>
 			) : field === "providerId" ? (
 				<SelectField
+					display={providerShutdownMessage(text)}
 					id={inputId}
 					value={text}
 					onValueChange={(nextValue) => setLiteral(nextValue)}
@@ -173,9 +175,9 @@ export function GraphInputField({
 					{text && !(text in PROVIDERS) && (
 						<SelectOption value={text}>{text}</SelectOption>
 					)}
-					{Object.entries(PROVIDERS).map(([id, provider]) => (
+					{ACTIVE_PROVIDER_IDS.map((id) => (
 						<SelectOption key={id} value={id}>
-							{provider.label}
+							{PROVIDERS[id].label}
 						</SelectOption>
 					))}
 				</SelectField>

@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
-import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { shortIds } from "./short-id.mjs";
 import {
@@ -177,12 +177,12 @@ function delegationProvider(requested, coordinatorProvider) {
   const providerId = requested ?? coordinatorProvider;
   if (
     typeof providerId !== "string" ||
-    !Object.hasOwn(PROVIDERS, providerId) ||
+    !ACTIVE_PROVIDER_IDS.includes(providerId) ||
     PROVIDERS[providerId].workflowDelegate !== true
   ) {
     fail("workflow_delegate_provider_unsupported", {
       providerId: typeof providerId === "string" ? providerId : null,
-      supported: Object.keys(PROVIDERS).filter(
+      supported: ACTIVE_PROVIDER_IDS.filter(
         (id) => PROVIDERS[id].workflowDelegate === true,
       ),
     });

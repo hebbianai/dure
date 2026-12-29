@@ -8,9 +8,11 @@ import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Textarea } from "@/components/ui/textarea";
 import { providerAsksBeforeCommands, supportsNativeBypass, commandApprovalHint } from "@/lib/agents/providerPermissions";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
-import type {
-	AgentPromptDraft,
-	ScheduleDraft,
+import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
+import {
+	type AgentPromptDraft,
+	SCHEDULE_PROVIDERS,
+	type ScheduleDraft,
 } from "@/lib/automations/scheduleContract";
 import { t } from "@/lib/i18n";
 import type { ScheduleProject } from "@/lib/ipc/dureSchedule";
@@ -98,6 +100,7 @@ export function AutomationFlow({
 	const mode = draft.runTemplate?.permissionMode;
 	const skips = mode === "skip_permissions" || (mode === undefined && inheritsBypass);
 	const approvalHint = provider && !skips ? commandApprovalHint(provider, permissions.supported) : undefined;
+	const shutdown = providerShutdownMessage(draft.runTemplate?.providerId);
 	const { name: agentName } = useScheduleAgent(
 		draft.agentPrompt?.agentId,
 		profileId,
@@ -246,10 +249,10 @@ export function AutomationFlow({
 							<FormField label={t("automations.provider")}>
 								<SelectField
 									value={draft.runTemplate.providerId}
+									display={shutdown}
 									disabled={
 										disabled ||
-										draft.runTemplate.executionProfile?.kind ===
-											"credential_reference"
+										(!shutdown && draft.runTemplate.executionProfile?.kind === "credential_reference")
 									}
 									onValueChange={(nextValue) =>
 										setDraft({
@@ -257,6 +260,7 @@ export function AutomationFlow({
 											runTemplate: {
 												...draft.runTemplate,
 												providerId: nextValue,
+												...(shutdown && { executionProfile: { kind: "provider_default" as const } }),
 												permissionMode:
 													draft.runTemplate.permissionMode === "skip_permissions" &&
 													!supportsNativeBypass(nextValue)
@@ -268,22 +272,16 @@ export function AutomationFlow({
 										})
 									}
 								>
-									{!Object.entries(PROVIDERS).some(
-										([id, spec]) =>
-											id === draft.runTemplate.providerId &&
-											spec.workflowDelegate,
-									) && (
+									{!shutdown && !SCHEDULE_PROVIDERS.some((id) => id === draft.runTemplate.providerId) && (
 										<SelectOption value={draft.runTemplate.providerId}>
 											{draft.runTemplate.providerId}
 										</SelectOption>
 									)}
-									{Object.entries(PROVIDERS)
-										.filter(([, spec]) => spec.workflowDelegate)
-										.map(([id, spec]) => (
-											<SelectOption key={id} value={id}>
-												{spec.label}
-											</SelectOption>
-										))}
+									{SCHEDULE_PROVIDERS.map((id) => (
+										<SelectOption key={id} value={id}>
+											{PROVIDERS[id].label}
+										</SelectOption>
+									))}
 								</SelectField>
 							</FormField>
 							{(["model", "effort"] as const).map((field) => (

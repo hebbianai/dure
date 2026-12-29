@@ -21,9 +21,6 @@
     "default",
     "skip_permissions"
   ],
-  "codebuff": [
-    "default"
-  ],
   "codex": [
     "default",
     "auto_edit",

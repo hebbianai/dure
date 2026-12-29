@@ -1,5 +1,5 @@
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
-import { PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
+import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
 import { t } from "@/lib/i18n";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import { backendProfileDeclares, listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
@@ -20,7 +20,7 @@ export function providerMoveTarget(
 	// Terminals move only between the providers that also take one.
 	if (terminal && !PROVIDERS[provider].takesMovedTerminal) return undefined;
 	const takes = terminal ? "takesMovedTerminal" : "takesMovedChat";
-	return PROVIDER_IDS.find((id) => id !== provider && PROVIDERS[id][takes] === true);
+	return ACTIVE_PROVIDER_IDS.find((id) => id !== provider && PROVIDERS[id][takes] === true);
 }
 
 /** Whether an agent on `provider` that waits for its limit's reset may have a
