@@ -41,9 +41,40 @@ use tempfile::TempDir;
 /// host `$HOME` while keeping native usage-snapshot observation in the temp root.
 struct QueueTestLaunchPreparer {
     delegate: NativeProviderCredentialProfileLaunchPreparer,
+    /// Whether starts wait for the folder answer in the provider's record.
+    reads_trust: bool,
+}
+
+impl QueueTestLaunchPreparer {
+    fn new(home: &Path, reads_trust: bool) -> Self {
+        Self {
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                home.to_path_buf(),
+                Some(home.to_path_buf()),
+            ),
+            reads_trust,
+        }
+    }
 }
 
 impl ProviderCredentialProfileLaunchPreparer for QueueTestLaunchPreparer {
+    fn workspace_trusted(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: Option<&Path>,
+        workspace: &Path,
+    ) -> Result<bool, &'static str> {
+        if !self.reads_trust {
+            return Err("workspace_trust_unavailable");
+        }
+        self.delegate
+            .workspace_trusted(provider_id, directory, workspace)
+    }
+
+    fn takes_folder_trust(&self, provider_id: &ProviderIdV1, directory: Option<&Path>) -> bool {
+        self.reads_trust && self.delegate.takes_folder_trust(provider_id, directory)
+    }
+
     fn platform_home(&self) -> Option<&Path> {
         self.delegate.platform_home()
     }
@@ -267,12 +298,7 @@ async fn queue_backend(
     state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
         root.path().to_path_buf(),
         state.store.clone(),
-        Arc::new(QueueTestLaunchPreparer {
-            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
-                root.path().to_path_buf(),
-                Some(root.path().to_path_buf()),
-            ),
-        }),
+        Arc::new(QueueTestLaunchPreparer::new(root.path(), false)),
     ));
     (root, state, launcher, deliverer)
 }
@@ -2377,9 +2403,10 @@ async fn folder_answer(outcome: &str, start: FolderStart, launch: LaunchOutcome)
     let (_root, mut state, launcher, _) = queue_backend(vec![launch.clone()]).await;
     let root = crate::workspace_git::tests::repository().await;
     let id = enqueue_issue(&state, root.path()).await;
-    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::new(
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
         state.home.clone(),
         state.store.clone(),
+        Arc::new(QueueTestLaunchPreparer::new(&state.home, true)),
     ));
     let app = state.folder_questions.changes().feed();
     if matches!(start, FolderStart::StartNowThenRestart) {
