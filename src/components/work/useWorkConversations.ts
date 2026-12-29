@@ -70,11 +70,9 @@ let unlistedWaitsCache:
 	  }
 	| undefined;
 
-function selectUnlistedWaits(
-	tiers: ReturnType<typeof useStore.getState>["structuredAgentRuntimeTiers"],
-	directRows: readonly DirectConversation[],
-	agents: readonly Agent[],
-): ReadonlySet<string> {
+function readUnlistedWaits(): ReadonlySet<string> {
+	const { structuredAgentRuntimeTiers: tiers, agents } = useStore.getState();
+	const directRows = directConversations().getState().rows;
 	if (
 		unlistedWaitsCache &&
 		unlistedWaitsCache.tiers === tiers &&
@@ -93,6 +91,15 @@ function selectUnlistedWaits(
 			: next;
 	unlistedWaitsCache = { tiers, directRows, agents, value };
 	return value;
+}
+
+function subscribeUnlistedWaits(listener: () => void): () => void {
+	const stopStore = useStore.subscribe(listener);
+	const stopDirect = directConversations().subscribe(listener);
+	return () => {
+		stopStore();
+		stopDirect();
+	};
 }
 
 let organizedCache:
@@ -124,8 +131,10 @@ export function useWorkConversations() {
 	const opening = useWorkConversationStore((state) => state.opening);
 	const starts = useFailedStarts((state) => state.starts);
 	const waits = useFailedStarts((state) => state.waits);
-	const unlistedWaits = useStore((state) =>
-		selectUnlistedWaits(state.structuredAgentRuntimeTiers, direct.rows, state.agents),
+	const unlistedWaits = useSyncExternalStore(
+		subscribeUnlistedWaits,
+		readUnlistedWaits,
+		readUnlistedWaits,
 	);
 	const base = useMemo(() => {
 		if (

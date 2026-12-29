@@ -388,8 +388,77 @@ describe("WorkAgentAsks", () => {
 			expect(card()).toBeNull();
 			expect(line()).toBeTruthy();
 
+			// Handles question (`input_required`) requests through the same session and card.
+			const question: AgentPendingRequestV1 = {
+				interactionSessionId: "interaction-chatty",
+				runtime: { runtimeGeneration: "runtime-1", providerEpoch: "query-1" },
+				request: {
+					requestId: "request-q",
+					kind: "question",
+					turnId: null,
+					clientMessageId: "message-2",
+					payload: {
+						questions: [
+							{
+								header: "Database",
+								question: "Which database?",
+								options: [{ label: "Postgres" }, { label: "SQLite" }],
+							},
+						],
+					},
+					createdAtMs: 2,
+				},
+			};
+			const askingQuestion = session([question]);
+			mocks.chatSession.mockReturnValue(askingQuestion);
+			act(() =>
+				useStore.setState({
+					structuredAgentRuntimeTiers: {
+						local: {
+							headless: {
+								agentId: "headless",
+								interactionSessionId: "interaction-chatty",
+								lifecycle: "running",
+								activity: "waiting",
+								attention: "input_required",
+								attentionId: "request-q",
+								timelineEpoch: "timeline-1",
+								turnCompletedSequence: "0",
+							},
+						},
+					},
+				}),
+			);
+			expect(line()).toBeNull();
+			fireEvent.click(screen.getByRole("radio", { name: "SQLite" }));
+			await press(t("agents.chat.submitAnswer"));
+			expect(askingQuestion.answerPending).toHaveBeenCalledWith("request-q", {
+				answers: { "Which database?": "SQLite" },
+			});
+
+			// A listed `agent` takes precedence over `unlisted`.
+			mocks.chatSession.mockClear();
+			act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" } }));
+			rerender(
+				<WorkAgentAsks
+					agent={chatty}
+					unlisted={{ profile: "local", agentId: "headless" }}
+					title="Chatty"
+					line={<p data-slot="the-line">{t("agents.status.approvalRequired")}</p>}
+				/>,
+			);
+			expect(mocks.chatSession).not.toHaveBeenCalled();
+			expect(line()).toBeTruthy();
+
 			// Drops the session once the agent moves on or exits.
 			mocks.chatSession.mockClear();
+			rerender(
+				<WorkAgentAsks
+					unlisted={{ profile: "local", agentId: "headless" }}
+					title="Headless"
+					line={<p data-slot="the-line">{t("agents.status.approvalRequired")}</p>}
+				/>,
+			);
 			act(() =>
 				useStore.setState({
 					structuredAgentRuntimeTiers: {
@@ -407,7 +476,7 @@ describe("WorkAgentAsks", () => {
 					},
 				}),
 			);
-			expect(mocks.chatSession).not.toHaveBeenCalled();
+			expect(card()).toBeNull();
 			expect(line()).toBeTruthy();
 		});
 	});

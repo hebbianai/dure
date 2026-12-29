@@ -65,6 +65,9 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent, D extends 
 	 * (#3532), or the start for their answer about its folder (#3460). Never
 	 * one whose folder they declined (`folderDeclined`). */
 	startWaits?: boolean;
+	/** An unlisted chat agent whose backend activity reports an approval,
+	 * question, sign-in, or error that only the person can resolve. */
+	unlistedNeedsPerson?: true;
 	/** A child that needs a sign-in or folder answer before it can run. */
 	child?: { agentId: string; name: string; profile: string; lead?: string };
 	/** When its newest word came. */
@@ -312,6 +315,7 @@ function row<A extends ListAgent, D extends ListDirect>(
 		...(direct ? { direct } : {}),
 		waits,
 		...(startWaits ? { startWaits } : {}),
+		...(unlistedWaits ? { unlistedNeedsPerson: true as const } : {}),
 		...(atMs === undefined ? {} : { atMs }),
 	};
 }

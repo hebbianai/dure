@@ -556,6 +556,26 @@ describe("TeamAgentNow", () => {
 						"agent-helper": {
 							agentId: "agent-helper",
 							interactionSessionId: "i-headless",
+							lifecycle: "running",
+							activity: "waiting",
+							attention: "error",
+							attentionId: "fail-1",
+							timelineEpoch: "timeline-1",
+							turnCompletedSequence: "0",
+						},
+					},
+				},
+			}),
+		);
+		expect(line()).toContain(t("agents.chat.lifecycle.turn_failed"));
+
+		act(() =>
+			useStore.setState({
+				structuredAgentRuntimeTiers: {
+					local: {
+						"agent-helper": {
+							agentId: "agent-helper",
+							interactionSessionId: "i-headless",
 							lifecycle: "exited",
 							activity: "waiting",
 							attention: "none",
@@ -567,6 +587,39 @@ describe("TeamAgentNow", () => {
 			}),
 		);
 		expect(line()).toBe(t("work.conversations.notRunning"));
+		view.unmount();
+
+		// A departed partner (`here === false`) ignores stale backend chat activity.
+		const gone = render(<TeamAgentNow listed={listed} profile="local" departed />, {
+			wrapper: inChannels({ ...helper, agentId: "agent-helper" }),
+		});
+		expect(line()).toBeNull();
+		gone.unmount();
+	});
+
+	it("isolates a same-id unlisted Chat agent on another backend from a listed local agent (#5195)", () => {
+		runsHere("exited");
+		useStore.setState({
+			structuredAgentRuntimeTiers: {
+				"ssh-box": {
+					"agent-helper": {
+						agentId: "agent-helper",
+						interactionSessionId: "i-remote",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "approval_required",
+						attentionId: "req-remote",
+						timelineEpoch: "timeline-1",
+						turnCompletedSequence: "0",
+					},
+				},
+			},
+		});
+		const view = render(<TeamAgentNow listed={listed} profile="ssh-box" />, {
+			wrapper: inChannels({ ...helper, agentId: "agent-helper" }),
+		});
+		expect(line()).toBe(t("agents.status.approvalRequired"));
+		expect(screen.queryByRole("button", { name: t("common.resumeContinue") })).toBeNull();
 		view.unmount();
 	});
 });

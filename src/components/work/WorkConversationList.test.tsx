@@ -913,6 +913,16 @@ describe("the mark on a Work row (#2651)", () => {
 		listed.rows = [row("headless", 0)];
 		render(<WorkConversationList />);
 		expect(dotTone("headless")).toBe("attention");
+
+		// A departed unlisted agent (`here === false`) shows no stale attention dot.
+		cleanup();
+		listed.rows = [
+			row("headless", 0, {
+				with: [{ principal: "p-headless", kind: "agent", agentId: "headless", here: false }],
+			}),
+		];
+		render(<WorkConversationList />);
+		expect(dotTone("headless")).toBeUndefined();
 	});
 
 	it("keeps a failed session's red over the orange", () => {

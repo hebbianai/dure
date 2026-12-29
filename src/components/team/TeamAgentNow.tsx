@@ -13,11 +13,11 @@ import { AgentContinuesLine } from "@/components/team/AgentContinuesLine";
 import { NowLine } from "@/components/team/NowLine";
 import { WaitBar } from "@/components/team/WaitBar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
-import { useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import {
 	stopWords,
 	useAgentNow,
+	useProfiledAgent,
 	useQuietProgressNowMs,
 	useVerifiedAgentActivityAt,
 	useRestingText,
@@ -212,6 +212,7 @@ export function TeamAgentNow({
 	listed,
 	sideOpen = false,
 	profile,
+	departed = false,
 }: {
 	listed: TeamListedConversation;
 	/** When true, the side pane already shows live work so the conversation
@@ -219,12 +220,19 @@ export function TeamAgentNow({
 	sideOpen?: boolean;
 	/** The backend that hosts this conversation, for unlisted Chat agents. */
 	profile?: string;
+	/** True when the partner has departed its backend (`here === false`). */
+	departed?: boolean;
 }) {
 	const { snapshot } = useTeamChannels();
 	const partner = dmPartner(snapshot, listed.conversation);
 	const messages = snapshot.messages.get(listed.key);
 	const stretchSinceMs = unansweredStretchSinceMs(messages, snapshot.viewer);
-	const now = useAgentNow(partner, stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer), profile);
+	const now = useAgentNow(
+		partner,
+		stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer),
+		profile,
+		departed,
+	);
 	// A move to another account began after the message its work counts from.
 	const worked = useWorkedFor(
 		now?.kind === "responding" && !now.switchingAccount ? now.compactingSinceMs ?? now.sinceMs : undefined,
@@ -244,10 +252,13 @@ export function TeamAgentNow({
 		nowMs,
 	});
 	// One of this app's agents whose session ended: Resume, right above the
-	// box (#3407).
-	const ended = now?.kind === "away" && now.display === "exited" && partner?.kind === "agent" ? partner.agentId : undefined;
-	const signedOut = now?.kind === "waits" && now.display === "signedOut" && partner?.kind === "agent" ? partner.agentId : undefined;
-	const app = useIndexedAgent(ended ?? signedOut ?? "");
+	// box (#3407). Narrowed by backend profile so a namesake on another backend
+	// never supplies controls or exit state for an unlisted agent.
+	const partnerAgentId = partner?.kind === "agent" ? partner.agentId : undefined;
+	const ended = now?.kind === "away" && now.display === "exited" ? partnerAgentId : undefined;
+	const signedOut = now?.kind === "waits" && now.display === "signedOut" ? partnerAgentId : undefined;
+	const partnerApp = useProfiledAgent(partnerAgentId, profile);
+	const app = ended !== undefined || signedOut !== undefined ? partnerApp : undefined;
 	const { resume, resuming } = useWorkResume(app);
 	const needs = useNeedsPerson();
 	if (now === undefined) return null;
@@ -255,7 +266,10 @@ export function TeamAgentNow({
 	if (now.kind === "waits") return <AgentWaitBar display={now.display} reported={now.reported} stop={now.stop} />;
 	if (now.kind === "continues") return <AgentContinuesLine atMs={now.atMs} fault={now.fault} />;
 	// An ended session reads as its Work row says it (#3407).
-	const crashed = partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""));
+	const crashed =
+		partnerAgentId !== undefined &&
+		(profile === undefined || partnerApp !== undefined) &&
+		exitedOnItsOwn(needs.get(partnerAgentId));
 	const away = crashed ? "agents.row.unexpectedExit" : "work.conversations.notRunning";
 	const state = now.kind === "away" && (
 		<span className="shrink-0">

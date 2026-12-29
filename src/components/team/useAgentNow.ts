@@ -83,13 +83,36 @@ export function useAgentShownState(id: string | undefined): AgentDisplayState | 
 	return unsaid && state === "exited" ? "unknown" : state;
 }
 
+function agentOnProfile(
+	agents: readonly Agent[],
+	id: string | undefined,
+	profile: string | undefined,
+): Agent | undefined {
+	if (id === undefined) return undefined;
+	const indexed = agentIndexOf(agents).get(id);
+	if (profile === undefined || (indexed && agentBackendProfileId(indexed) === profile)) {
+		return indexed;
+	}
+	return agents.find((candidate) => candidate.id === id && agentBackendProfileId(candidate) === profile);
+}
+
+/** One of this app's agents by id, optionally narrowed to a backend profile
+ * so a namesake on another backend never masks an unlisted agent. */
+export function useProfiledAgent(
+	id: string | undefined,
+	profile?: string,
+): Agent | undefined {
+	return useStore((state) => agentOnProfile(state.agents, id, profile));
+}
+
 /** What one of this app's agents is doing now, read as its own mark reads
  * it, with its runtime; `null` for an agent the app doesn't run. */
 export function useAppAgentNow(
 	id: string | undefined,
 	askedAtMs: number | undefined,
+	profile?: string,
 ): AgentNow | undefined | null {
-	const agent = useStore((state) => id === undefined ? undefined : agentIndexOf(state.agents).get(id));
+	const agent = useStore((state) => agentOnProfile(state.agents, id, profile));
 	const sessionId = agent?.sessionId;
 	const chatSince = useAgentCompactingSince(agent?.interactionProfile ? agent : undefined);
 	const activity = useStore((state) => (id === undefined ? undefined : state.agentActivity[id]));
@@ -110,8 +133,8 @@ export function useAppAgentNow(
 	);
 	const error = useStore(
 		useShallow((state) => {
-			const agent = id === undefined ? undefined : agentIndexOf(state.agents).get(id);
-			return agent && reportedError(agent, state);
+			const matched = agentOnProfile(state.agents, id, profile);
+			return matched && reportedError(matched, state);
 		}),
 	);
 	const { restingSinceMs, ...recovery } = useAgentRecovery(id ?? "");
@@ -180,10 +203,14 @@ export function useAgentNow(
 	principal: TeamPrincipal | undefined,
 	askedAtMs: number | undefined,
 	profile?: string,
+	departed = false,
 ): AgentNow | undefined {
 	const agentId = principal?.kind === "agent" ? principal.agentId : undefined;
-	const here = useAppAgentNow(agentId, askedAtMs);
-	const unlisted = useUnlistedChatActivity(here === null ? profile : undefined, agentId);
+	const here = useAppAgentNow(agentId, askedAtMs, profile);
+	const unlisted = useUnlistedChatActivity(
+		here === null && !departed ? profile : undefined,
+		agentId,
+	);
 	if (principal?.kind !== "agent") return undefined;
 	if (here !== null) return here;
 	if (unlisted) return unlistedChatAgentNow(unlisted, askedAtMs);

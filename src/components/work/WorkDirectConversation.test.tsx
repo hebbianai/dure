@@ -1423,5 +1423,21 @@ describe("N12: post-start worktree path visibility and copy", () => {
 		expect(document.querySelector('[data-slot="team-agent-now"]')?.textContent).toContain(
 			t("agents.status.approvalRequired"),
 		);
+
+		// A departed unlisted agent (`here === false`) ignores stale backend chat activity.
+		cleanup();
+		const departedRow: WorkRow = {
+			...row,
+			direct: {
+				...row.direct!,
+				with: [{ principal: "p", kind: "agent", agentId: "headless", here: false }],
+			},
+		};
+		render(
+			<TeamChannelsProvider source={directSource(headless, "dm")}>
+				<WorkDirectConversation row={departedRow} />
+			</TeamChannelsProvider>,
+		);
+		expect(document.querySelector('[data-slot="team-agent-now"]')).toBeNull();
 	});
 });

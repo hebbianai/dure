@@ -14,7 +14,12 @@ import {
 	structuredActivityDisplayState,
 	type StructuredAgentRuntimeTiers,
 } from "@/lib/agents/structuredAgentRuntime";
-import { readerMessageUnanswered, readerMessageWaits, recentAgent } from "@/lib/team/recentConversations";
+import {
+	liveDirectAgentId,
+	readerMessageUnanswered,
+	readerMessageWaits,
+	recentAgent,
+} from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { agentKey, type ListDirect, partyAgentId, type WorkConversationRow } from "@/lib/work/conversationList";
 import type { Agent } from "@/types";
@@ -139,21 +144,21 @@ const NO_UNLISTED_WAITS: ReadonlySet<string> = new Set();
  * that the agent waits on a person (approval, question, sign-in, or error),
  * by Work row key. */
 export function unlistedChatWaits(
-	tiers: StructuredAgentRuntimeTiers,
+	tiers: StructuredAgentRuntimeTiers | undefined,
 	conversations: readonly ListDirect[],
 	agents: readonly Pick<Agent, "id" | "interactionProfile" | "runtimeBinding">[],
 ): ReadonlySet<string> {
-	if (conversations.length === 0) return NO_UNLISTED_WAITS;
+	if (!tiers || conversations.length === 0) return NO_UNLISTED_WAITS;
 	const listed = new Set(
 		agents.map((agent) => agentKey(agentBackendProfileId(agent), agent.id)),
 	);
 	let waiting: Set<string> | undefined;
 	for (const row of conversations) {
-		const party = recentAgent(row);
-		if (!party?.agentId || party.here === false) continue;
-		const key = agentKey(row.source.profile, party.agentId);
+		const agentId = liveDirectAgentId(row);
+		if (!agentId) continue;
+		const key = agentKey(row.source.profile, agentId);
 		if (listed.has(key)) continue;
-		const activity = tiers[row.source.profile]?.[party.agentId];
+		const activity = tiers[row.source.profile]?.[agentId];
 		if (!activity) continue;
 		if (agentWaitsForPerson(structuredActivityDisplayState(activity))) {
 			waiting ??= new Set();

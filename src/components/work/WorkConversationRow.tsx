@@ -30,13 +30,20 @@ import { DELIVERY_UNCONFIRMED_CODE } from "@/lib/agents/chat/unconfirmedDelivery
 import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import type { DureAgentActivityV1 } from "@/lib/ipc/dureAgentActivity";
-import { newestIsReaders, readerMessageUnanswered, readerMessageUnconfirmed, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
+import {
+	liveDirectAgentId,
+	newestIsReaders,
+	readerMessageUnanswered,
+	readerMessageUnconfirmed,
+	readerMessageWaits,
+	waitsForPerson,
+} from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
 import { openContextMenuFromElement } from "@/lib/ui/keyboardContextMenu";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { unlistedChatAgentNow } from "@/lib/work/agentNow";
-import { partyAgentId, rowMarkState, workRowProvider } from "@/lib/work/conversationList";
+import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
 import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
@@ -98,7 +105,7 @@ function useAgentWords(
 	const { unreachable, server } = useUnreachableComputer(row.agent?.profile);
 	const askedAtMs = unanswered ? row.direct?.newest.atMs : undefined;
 	const current =
-		useAppAgentNow(row.agent?.id, askedAtMs) ??
+		useAppAgentNow(row.agent?.id, askedAtMs, row.agent?.profile) ??
 		(unlisted ? unlistedChatAgentNow(unlisted, askedAtMs) : null);
 	// Before the first observation the display fallback is "exited". An
 	// unreachable backend has not confirmed that its agent stopped.
@@ -232,9 +239,11 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 		else onSelect?.();
 	}, [onSelectRow, onSelect, row]);
 	const opens = useOpenBesideRow(row, handleSelect);
+	const unlistedAgentId =
+		row.agent || !row.direct ? undefined : liveDirectAgentId(row.direct);
 	const unlisted = useUnlistedChatActivity(
-		row.agent ? undefined : row.direct?.source.profile,
-		row.agent ? undefined : (row.direct && partyAgentId(row.direct)),
+		unlistedAgentId ? row.direct?.source.profile : undefined,
+		unlistedAgentId,
 	);
 	const session =
 		useAgentMarkedState(row.agent?.id) ??

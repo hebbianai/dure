@@ -615,7 +615,8 @@ export function projectManagedRunPresentationAgent(
 	// same runtime and checkout keeps the branch it was launched with.
 	const branch =
 		request.identity === "agent_runtime" &&
-		existing?.worktreePath === worktreePath
+		existing !== undefined &&
+		pathKey(existing.worktreePath) === pathKey(worktreePath)
 			? existing.branch
 			: receiptBranch;
 	if (idOwner && idOwner !== existing) {
@@ -651,7 +652,7 @@ export function projectManagedRunPresentationAgent(
 			existing.name !== request.agentName ||
 			existing.provider !== request.providerId ||
 			(existing.projectId !== project.id && !keptByPlace(existing)) ||
-			existing.worktreePath !== worktreePath ||
+			pathKey(existing.worktreePath) !== pathKey(worktreePath) ||
 			existing.branch !== branch ||
 			(!currentIdentity &&
 				(existing.conversationId ?? null) !==

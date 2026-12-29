@@ -20,6 +20,8 @@ import type {
 	DureAgentActivityV1,
 	DureAgentActivityWaitV1,
 } from "@/lib/ipc/dureAgentActivity";
+import { liveDirectAgentId } from "@/lib/team/recentConversations";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { Agent, AgentActivity } from "@/types";
 
 /** What one backend's tier holds, by Agent id. */
@@ -187,15 +189,9 @@ export function unlistedChatProfile(
 
 /** A Work direct conversation whose agent may run a chat session on
  * `source.profile` without a record in the app's own agent list. */
-interface UnlistedWorkConversation {
-	readonly kind: string;
+type UnlistedWorkConversation = Pick<TeamRecentConversation, "kind" | "with"> & {
 	readonly source: { readonly profile: string };
-	readonly with: readonly {
-		readonly kind: string;
-		readonly agentId?: string;
-		readonly here?: boolean;
-	}[];
-}
+};
 
 /** The backend profiles that host the given chat Agents, plus any backend
  * with a live Work direct conversation whose agent isn't in the app's own
@@ -215,10 +211,9 @@ export function structuredAgentBackendProfiles(
 		}
 	}
 	for (const row of directs) {
-		if (row.kind !== "dm") continue;
-		const party = row.with.find((member) => member.kind === "agent" && member.agentId);
-		if (!party?.agentId || party.here === false) continue;
-		if (!listed.has(`${row.source.profile}\n${party.agentId}`)) {
+		const agentId = liveDirectAgentId(row);
+		if (!agentId) continue;
+		if (!listed.has(`${row.source.profile}\n${agentId}`)) {
 			profiles.add(row.source.profile);
 		}
 	}

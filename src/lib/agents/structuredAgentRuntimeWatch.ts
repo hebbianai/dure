@@ -28,7 +28,7 @@ export function installStructuredAgentRuntimeWatch(
 	) => useStore.getState().applyStructuredAgentRuntime(...update);
 	return installBackendProfileFeedWatch({
 		profiles: (state) => structuredAgentBackendProfiles(state.agents, work.getState().rows),
-		onProfilesChanged: work.subscribe,
+		onProfilesChanged: (reconcile) => work.subscribe(reconcile),
 		subscribe,
 		apply,
 		withdraw: (profileId) => apply(profileId, null),

@@ -283,9 +283,9 @@ describe("structuredAgentBackendProfiles", () => {
 
 	it("includes backends that host live unlisted Work conversations and skips listed or departed ones (#5195)", () => {
 		const dm = (profile: string, agentId: string, here?: boolean) => ({
-			kind: "dm",
+			kind: "dm" as const,
 			source: { profile },
-			with: [{ kind: "agent", agentId, ...(here === undefined ? {} : { here }) }],
+			with: [{ principal: `p-${agentId}`, kind: "agent" as const, agentId, ...(here === undefined ? {} : { here }) }],
 		});
 		expect(
 			structuredAgentBackendProfiles(
