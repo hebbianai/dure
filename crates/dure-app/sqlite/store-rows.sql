@@ -503,5 +503,9 @@ INSERT INTO agent_unfinished_dismissals (agent_id, episode, dismissed_at_ms)
 VALUES ('agents.agent_id', 'rest:term:spawn-1:1', 1699999980000);
 
 -- step 123 -> 124
+INSERT INTO pull_request_review_messages (slot, state, speaker, answered_by)
+VALUES (1, 'yes', 'agent-2', 'person');
+
+-- step 124 -> 125
 INSERT INTO agent_wake_policies (agent_id, batch_ms)
 VALUES ('agent-1', 600000);

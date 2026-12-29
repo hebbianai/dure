@@ -129,9 +129,10 @@ export function performComputerInput(request, desktop) {
       focusMode: foreground ? "foreground" : "background" };
   } catch (error) {
     var code = error.code || "computer_native_error";
-    if (inputAttempted) code = "computer_input_unconfirmed";
+    var actionNotExecuted = !inputAttempted || error.actionNotExecuted === true;
+    if (!actionNotExecuted) code = "computer_input_unconfirmed";
     var message = String(error.message || error);
-    if (inputAttempted) {
+    if (!actionNotExecuted) {
       if (request.sub === "tree") {
         message = "Full accessibility for " + (request.app || "PID " + request.pid) + " may stay on until the app quits. " + message;
       } else if (request.sub === "press" || request.sub === "fill") {
@@ -145,7 +146,7 @@ export function performComputerInput(request, desktop) {
       error: {
         code: code,
         message: message,
-        inputMayHaveBeenSent: inputAttempted,
+        inputMayHaveBeenSent: !actionNotExecuted,
       },
     };
   } finally {

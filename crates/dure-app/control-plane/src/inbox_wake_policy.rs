@@ -30,11 +30,12 @@ pub(crate) async fn digest(
     state: &ServiceState,
     agent: &AgentIdV1,
 ) -> Result<Option<Value>, BackendDispatchError> {
-    Ok(state
-        .store
-        .wake_digest(agent)
+    Ok(interaction_wake::eligible_wake_digests(state, Some(agent))
         .await
         .map_err(unavailable)?
+        .into_iter()
+        .map(|d| (d.count, d.due_at_ms))
+        .reduce(|(n, a), (m, b)| (n + m, a.min(b)))
         .map(|(count, due)| json!({"count":count,"dueAtMs":due})))
 }
 

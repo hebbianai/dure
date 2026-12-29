@@ -62,6 +62,7 @@
       "agent_runtime.native_rehost.reconcile",
       "agent_runtime.native_resume.publish",
       "agent_runtime.pr_review.v1",
+      "agent_runtime.pr_review.waiting.v1",
       "agent_runtime.projection.inspect",
       "agent_runtime.resting.list.v1",
       "agent_runtime.native_session.list.v1",
@@ -233,6 +234,7 @@
       "account_recovery.terminals_go_on_with.v1",
       "account_usage.refresh.v1",
       "account_usage.by_agent.v1",
+      "account_usage.by_agent.compare.v1",
       "provider_credential_profile.sign_in.v1",
       "provider_credential_profile.clear_name.v1",
       "provider_credential_profile.forget.v1",
@@ -241,6 +243,7 @@
     ],
     "platformCapabilities": {
       "macos": [
+        "agent_runtime.pr_review.person_answer.v1",
         "apps.relay.v1"
       ],
       "linux": [

@@ -852,9 +852,7 @@ pub(crate) async fn retry_loop(state: Arc<ServiceState>) {
         }
         // A hold announces a runtime change. Recompute from the Events,
         // including at startup. A refused prompt waits for the next poll.
-        deadline = state
-            .store
-            .wake_digests(None)
+        deadline = eligible_wake_digests(&state, None)
             .await
             .ok()
             .and_then(|digests| {
@@ -988,6 +986,32 @@ pub(crate) async fn retry_queued_wakes(
     retry_round(state, now, attempted, due).await;
 }
 
+/// Returns one pending digest per inbox using the oldest batched message that
+/// is still allowed to wake the agent (skipping messages from stopped remote
+/// links so they neither wake on their own nor hold back later messages).
+pub(crate) async fn eligible_wake_digests(
+    state: &ServiceState,
+    only: Option<&dure_app::AgentIdV1>,
+) -> Result<Vec<dure_app_sqlite::WakeDigest>, dure_app::DomainStoreErrorV1> {
+    let digests = state.store.wake_digests(only).await?;
+    if digests.iter().all(|d| remote_profile(&d.first).is_none()) {
+        return Ok(digests);
+    }
+    let reaching = crate::client_link::reaching_profile_tags(state).await;
+    state
+        .store
+        .wake_digests_where(only, |interaction_id| {
+            interaction_id
+                .and_then(crate::client_link::remote_message_profile_tag)
+                .is_none_or(|profile| {
+                    reaching
+                        .as_ref()
+                        .is_some_and(|reaching| reaching.contains(profile))
+                })
+        })
+        .await
+}
+
 /// A digest has no retry horizon. It stays due until a prompt is
 /// written, its outcome becomes uncertain, or the inbox is read.
 pub(super) async fn flush_digests(
@@ -996,15 +1020,12 @@ pub(super) async fn flush_digests(
     only: Option<&dure_app::AgentIdV1>,
 ) {
     use crate::agent_runtime_transition_apply::deferred;
-    let Ok(digests) = state.store.wake_digests(only).await else {
+    let Ok(digests) = eligible_wake_digests(state, only).await else {
         return;
     };
     for digest in digests.into_iter().filter(|d| d.due_at_ms <= now) {
         let agent = &digest.agent_id;
         let mut first = digest.first;
-        if eligible_wakes(state, vec![first.clone()]).await.is_empty() {
-            continue;
-        }
         if let Some(rest) = deferred::rests_for_a_message(state, agent).await {
             if rest.session != first.session
                 || !matches!(
@@ -1020,7 +1041,7 @@ pub(super) async fn flush_digests(
                 continue;
             }
             // The new Session has a new endpoint fence.
-            let Ok(fresh) = state.store.wake_digests(Some(agent)).await else {
+            let Ok(fresh) = eligible_wake_digests(state, Some(agent)).await else {
                 continue;
             };
             let Some(moved) = fresh.into_iter().find(|d| d.due_at_ms <= now) else {

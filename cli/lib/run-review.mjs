@@ -71,8 +71,11 @@ export function formatReview({ review, error }) {
   if (error) return error.message ?? "Dure could not read the review.";
   const { number, head, reader, state, previous, reason } = review;
   if (state === "yes") return head;
-  if (state === "not-yet") return `Not yet from ${reader}: ${reason}`;
+  const by = (answeredBy) => answeredBy === "person";
+  if (state === "not-yet") return `Not yet from ${by(review.answeredBy) ? "the person" : reader}: ${reason}`;
   if (review.retried) return `${reader} may have missed the question for PR #${number}. Dure is asking again. You can choose another reader.`;
-  if (previous) return `${reader}'s yes was for ${previous.slice(0, 7)}. PR #${number} now waits for its yes on ${head.slice(0, 7)}.`;
+  if (previous) return by(review.previousAnsweredBy)
+    ? `The person's yes was for ${previous.slice(0, 7)}. PR #${number} now waits for ${reader}'s yes on ${head.slice(0, 7)}.`
+    : `${reader}'s yes was for ${previous.slice(0, 7)}. PR #${number} now waits for its yes on ${head.slice(0, 7)}.`;
   return `PR #${number} waits for ${reader}'s yes on ${head.slice(0, 7)}. Don't merge yet.`;
 }

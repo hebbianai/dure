@@ -335,3 +335,55 @@ async fn wake_policy_never_treats_a_stale_peer_as_the_person() {
     assert_eq!(result.unwrap_err().code, "not_the_agent");
     assert!(status(&state).await["batchMs"].is_null());
 }
+
+#[tokio::test]
+async fn wake_digest_skips_stopped_remote_link_and_wakes_for_local_message_behind_it() {
+    let (_root, state, _, deliverer) =
+        fixture_with_delivery(Vec::new(), vec![DeliveryOutcome::Succeed]).await;
+    let (context, body) = prepare_exact_session_message(&state).await;
+    policy(&state, json!(60000), Value::Null).await.unwrap();
+    let now = crate::now_ms().unwrap();
+
+    // Oldest held message came from a remote backend whose link has since stopped
+    // (no holding consent for tag `deadbeef`). With only this message waiting,
+    // nothing wakes and no digest is scheduled.
+    let mut stopped_remote = body.clone();
+    let remote_id = "message.client-link.deadbeef.1";
+    stopped_remote["idempotencyKey"] = json!(remote_id);
+    stopped_remote["interactionId"] = json!(remote_id);
+    stopped_remote["descriptionMarkdown"] = json!("Remote update from stopped link.");
+    stopped_remote["openedAtMs"] = json!(now - 10_000);
+    invoke_orchestration(&state, remote_id, OPEN, stopped_remote).await;
+
+    assert!(status(&state).await["digest"].is_null());
+    retry_at(&state, now + HOUR_MS, &mut HashMap::new()).await;
+    assert!(
+        deliverer.requests().is_empty(),
+        "only a stopped link's held message must wake nothing"
+    );
+
+    // A local message arrives behind it. The digest uses the local message's
+    // timestamp (due at `now + 60_000`, not `now - 10_000 + 60_000`) and wakes
+    // once that local message is due.
+    let local_at = now;
+    send_update(&state, &body, 0, json!({"label": "local"}), local_at).await;
+    let local_due = local_at + 60_000;
+    assert_eq!(
+        status(&state).await["digest"],
+        json!({"count": 2, "dueAtMs": local_due})
+    );
+    retry_at(&state, local_due - 1, &mut HashMap::new()).await;
+    assert!(
+        deliverer.requests().is_empty(),
+        "stopped link's earlier timestamp must not trigger the digest early"
+    );
+    retry_at(&state, local_due, &mut HashMap::new()).await;
+    let requests = deliverer.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].handoff.contains("2 unread messages"));
+    assert_eq!(
+        delivery_progress(&state, &context, 0).await["delivery"]["wake"]["state"],
+        "triggered"
+    );
+    assert!(status(&state).await["digest"].is_null());
+}

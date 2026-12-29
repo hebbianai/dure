@@ -1309,4 +1309,9 @@ export const settings: Record<string, string> = {
 	"settings.general.dictation.model.turbo.tradeoff": "영어, 한국어, 한영 혼용 전반에서 속도와 정확도의 균형이 좋습니다.",
 	"settings.general.dictation.model.large.tradeoff": "Turbo보다 약 10~15% 느립니다. 한국어 정확도가 가장 높고 영어와 한영 혼용은 Turbo와 비슷합니다.",
 	"settings.general.dictation.model.unknown.tradeoff": "로컬 음성 인식 모델입니다.",
+	"settings.agents.workingLimit.title": "동시에 작업하는 에이전트",
+	"settings.agents.workingLimit.desc": "이 수를 넘는 시작 요청은 작업 중인 에이전트가 끝날 때까지 대기합니다.",
+	"settings.agents.workingLimit.autoCount": "자동 ({count})",
+	"settings.agents.workingLimit.limit": "제한",
+	"settings.agents.workingLimit.failed": "제한을 저장하지 못했습니다. 다시 시도하세요.",
 };

@@ -157,15 +157,19 @@ pub struct WakeDigest {
     pub first: QueuedOrchestrationWakeV1,
 }
 
-// SQLite selects the row providing the single MIN, so the wake is claimed
-// on the oldest batched delivery. Quiet messages count but never set a date.
-// A removed policy means a flush, even across a crash while turning it off.
-const DIGESTS: &str = "
-SELECT history.agent_id, authority.worker_session_json, COUNT(*) AS messages,
+// Held deliveries grouped by inbox in ascending timestamp order so the caller
+// can pick the oldest batched delivery that may still wake the agent (e.g.
+// skipping a message from a stopped remote link while still waking for local
+// messages behind it). Quiet messages count but never set a due date. A
+// removed policy means an immediate flush, even across a crash while turning
+// it off.
+const DIGEST_ROWS: &str = "
+SELECT history.agent_id, authority.authority_key, authority.dispatch_id, delivery.participant,
+       authority.worker_session_json,
        json_extract(delivery.delivery_json, '$.receipt') AS receipt_json,
+       json_extract(delivery.delivery_json, '$.receipt.wake.reasonCode') AS reason_code,
        json_extract(event.event_json, '$.kind.interactionId') AS interaction_id,
-       MIN(CASE WHEN json_extract(delivery.delivery_json,'$.receipt.wake.reasonCode') = ?1
-            THEN json_extract(event.event_json, '$.recordedAtMs') END) AS oldest,
+       json_extract(event.event_json, '$.recordedAtMs') AS recorded_at_ms,
        policy.batch_ms
 FROM workflow_interaction_deliveries AS delivery
      INDEXED BY workflow_interaction_deliveries_unacknowledged
@@ -182,8 +186,8 @@ WHERE delivery.delivery_state <> 'acknowledged' AND delivery.delivery_state = 'q
   AND json_extract(delivery.delivery_json,'$.receipt.wake.state') = 'queued_until_next_turn'
   AND json_extract(delivery.delivery_json,'$.receipt.wake.reasonCode') IN (?1, ?2)
   AND (?3 IS NULL OR history.agent_id = ?3)
-GROUP BY history.agent_id, authority.authority_key, authority.dispatch_id, delivery.participant
-HAVING oldest IS NOT NULL";
+ORDER BY history.agent_id, authority.authority_key, authority.dispatch_id, delivery.participant,
+         recorded_at_ms, delivery.event_cursor";
 
 impl crate::SqliteDomainStore {
     pub fn inbox_service(&self, hold: Option<WakeReasonCode>) -> InteractionService {
@@ -238,40 +242,89 @@ impl crate::SqliteDomainStore {
         &self,
         agent: Option<&AgentIdV1>,
     ) -> Result<Vec<WakeDigest>, DomainStoreErrorV1> {
-        let rows = sqlx::query(DIGESTS)
+        self.wake_digests_where(agent, |_| true).await
+    }
+
+    /// Returns one digest candidate per inbox whose oldest batched delivery
+    /// satisfying `may_wake(interaction_id)` sets the due time and carries the
+    /// wake claim. Inboxes where no batched delivery satisfies `may_wake` are
+    /// omitted so stopped links cannot wake or block later eligible messages.
+    pub async fn wake_digests_where(
+        &self,
+        agent: Option<&AgentIdV1>,
+        mut may_wake: impl FnMut(Option<&str>) -> bool,
+    ) -> Result<Vec<WakeDigest>, DomainStoreErrorV1> {
+        let rows = sqlx::query(DIGEST_ROWS)
             .bind(BATCH_WAKE_REASON)
             .bind(QUIET_WAKE_REASON)
             .bind(agent.map(AgentIdV1::as_str))
             .fetch_all(&self.pool)
             .await
             .map_err(|e| map_sqlx("read_wake_digests", e))?;
-        rows.into_iter()
-            .map(|row| {
-                let corrupt = |e| map_sqlx("decode_wake_digest", e);
-                let id: String = row.try_get("agent_id").map_err(corrupt)?;
-                let opened_at_ms: i64 = row.try_get("oldest").map_err(corrupt)?;
-                let batch_ms: Option<i64> = row.try_get("batch_ms").map_err(corrupt)?;
-                Ok(WakeDigest {
-                    agent_id: AgentIdV1::new(id)
-                        .map_err(|e| storage("corrupt_orchestration_authority", e.to_string()))?,
-                    count: row.try_get("messages").map_err(corrupt)?,
-                    due_at_ms: batch_ms.map_or(0, |ms| opened_at_ms.saturating_add(ms)),
-                    first: QueuedOrchestrationWakeV1 {
-                        session: decode_domain(
-                            row.try_get("worker_session_json").map_err(corrupt)?,
-                            "orchestration worker Session",
-                        )?,
-                        delivery: decode_domain(
-                            row.try_get("receipt_json").map_err(corrupt)?,
-                            "orchestration delivery receipt",
-                        )?,
-                        opened_at_ms,
-                        held_at_ms: None,
-                        interaction_id: row.try_get("interaction_id").map_err(corrupt)?,
-                    },
-                })
-            })
-            .collect()
+        let corrupt = |e| map_sqlx("decode_wake_digest", e);
+        let mut digests = Vec::new();
+        let mut current_key: Option<(String, String, String, String)> = None;
+        let mut current_count: i64 = 0;
+        let mut current_digest: Option<WakeDigest> = None;
+        let flush =
+            |digests: &mut Vec<WakeDigest>, digest: &mut Option<WakeDigest>, count: &mut i64| {
+                if let Some(mut ready) = digest.take() {
+                    ready.count = *count;
+                    digests.push(ready);
+                }
+                *count = 0;
+            };
+        for row in rows {
+            let agent_id_str: String = row.try_get("agent_id").map_err(corrupt)?;
+            let authority_key: String = row.try_get("authority_key").map_err(corrupt)?;
+            let dispatch_id: String = row.try_get("dispatch_id").map_err(corrupt)?;
+            let participant: String = row.try_get("participant").map_err(corrupt)?;
+            let key = (agent_id_str, authority_key, dispatch_id, participant);
+            if current_key.as_ref() != Some(&key) {
+                flush(&mut digests, &mut current_digest, &mut current_count);
+                current_key = Some(key);
+            }
+            current_count += 1;
+            if current_digest.is_some() {
+                continue;
+            }
+            let reason_code: Option<String> = row.try_get("reason_code").map_err(corrupt)?;
+            if reason_code.as_deref() != Some(BATCH_WAKE_REASON) {
+                continue;
+            }
+            let interaction_id: Option<String> = row.try_get("interaction_id").map_err(corrupt)?;
+            if !may_wake(interaction_id.as_deref()) {
+                continue;
+            }
+            let opened_at_ms: i64 = row.try_get("recorded_at_ms").map_err(corrupt)?;
+            let batch_ms: Option<i64> = row.try_get("batch_ms").map_err(corrupt)?;
+            let id = current_key
+                .as_ref()
+                .expect("group key initialized")
+                .0
+                .clone();
+            current_digest = Some(WakeDigest {
+                agent_id: AgentIdV1::new(id)
+                    .map_err(|e| storage("corrupt_orchestration_authority", e.to_string()))?,
+                count: 0,
+                due_at_ms: batch_ms.map_or(0, |ms| opened_at_ms.saturating_add(ms)),
+                first: QueuedOrchestrationWakeV1 {
+                    session: decode_domain(
+                        row.try_get("worker_session_json").map_err(corrupt)?,
+                        "orchestration worker Session",
+                    )?,
+                    delivery: decode_domain(
+                        row.try_get("receipt_json").map_err(corrupt)?,
+                        "orchestration delivery receipt",
+                    )?,
+                    opened_at_ms,
+                    held_at_ms: None,
+                    interaction_id,
+                },
+            });
+        }
+        flush(&mut digests, &mut current_digest, &mut current_count);
+        Ok(digests)
     }
 
     /// Withdraw only while this agent's delivery still waits. A claim
@@ -352,7 +405,7 @@ async fn wake_policy_survives_reopen_and_upgrades_an_existing_store() {
         .execute(&store.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE store_metadata SET schema_version = 123")
+    sqlx::query("UPDATE store_metadata SET schema_version = 124")
         .execute(&store.pool)
         .await
         .unwrap();

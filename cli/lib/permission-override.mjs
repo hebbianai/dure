@@ -1,18 +1,8 @@
 import { readFileSync } from "node:fs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+export { PERMISSION_OVERRIDE_MODES } from "./contracts/permission-resolution.mjs";
 
 const permissions = JSON.parse(readFileSync(new URL("./provider-permissions.json", import.meta.url), "utf8"));
-
-/** What `--permission-override` takes, each with the permission mode the backend
- * records for it. */
-export const PERMISSION_OVERRIDE_MODES = Object.freeze({
-  require_approvals: "default",
-  auto_edit: "auto_edit",
-  bypass_approvals: "skip_permissions",
-});
-
-export const isPermissionOverride = (value) =>
-  typeof value === "string" && Object.hasOwn(PERMISSION_OVERRIDE_MODES, value);
 
 const policyFor = (provider) => Object.hasOwn(permissions, provider) ? permissions[provider] : undefined;
 const nameFor = (provider) => Object.hasOwn(PROVIDERS, provider) ? PROVIDERS[provider].label : provider;
