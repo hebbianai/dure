@@ -427,7 +427,7 @@ async fn a_resting_handover_is_unread_until_a_message_after_it_is_read() {
 
     // That provider ends on it too, and the message is not given a third
     // time: the handover still goes with the next one.
-    host_records(&store, 2, 1, exited(KILLED)).await;
+    host_records(&store, 2, 2, exited(KILLED)).await;
     store
         .replace_agent_interaction_runtime(&replacement(2, 3, 2, 180))
         .await

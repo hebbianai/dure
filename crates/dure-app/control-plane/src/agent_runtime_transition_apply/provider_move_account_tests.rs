@@ -540,7 +540,7 @@ async fn an_agent_moved_at_rest_starts_nothing_until_its_next_message() {
     assert!(first.contains("the person moved it to Codex"), "{first}");
     assert!(first.contains("Export as CSV."), "{first}");
     assert!(
-        first.contains("You were at rest when you moved."),
+        first.contains("Do what you are asked at the end of this message"),
         "{first}"
     );
     assert!(
