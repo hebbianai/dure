@@ -1,7 +1,7 @@
 import { WAKE_POLICY } from "./inbox-wake-policy.mjs";
 import { previewRequest, AGENT_SPAWN_QUERY_SCHEMA_VERSION, createPreviewWait, DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, MAX_AGENT_SPAWN_DEADLINE_MS } from "./agent-spawn-preview.mjs";
 import { spawnFailureDetail } from "./agent-spawn-refusals.mjs";
-import { startHandle, startPayload, startRequest, startSupport } from "./agent-start-query.mjs";
+import { startHandle, startPayload, startRequest, launchSupport } from "./agent-start-query.mjs";
 import {
   parsePreviewExtras,
   previewExtraCapabilities,
@@ -1184,7 +1184,7 @@ export async function collectAgentSpawnQuery({
   agentName,
   agentNameSupplied = false,
   worktree,
-  permissionOverride,
+  permissionOverride, handOff,
   model,
   effort,
   executionProfile,
@@ -1278,7 +1278,7 @@ export async function collectAgentSpawnQuery({
     (detail) => spawnFailureDetail(detail, request));
   if (backend?.error || !profile) return failure(backend?.error);
   const starts = newAgent && action !== "status";
-  const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile, unattended, startedByAgent) : {};
+  const { required, unsupported, accountChoice: choice } = launchSupport(profile, starts, request, accountChoice, unattended, startedByAgent, handOff);
   if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, { deadlineMs: effectiveDeadlineMs, ...unsupported.details });
   const operation = starts ? "agent_spawn.start" : `agent_spawn.${action}`;
   const body = starts
@@ -1292,7 +1292,7 @@ export async function collectAgentSpawnQuery({
     body,
     requiredCapabilities: starts ? required : action === "preview"
       ? [
-          "agent_spawn.preview.v2",
+          ...required,
           ...previewExtraCapabilities(request),
           ...(request.parent ? [AGENT_SPAWN_PARENT_LINK_CAPABILITY] : []),
           ...(request.parentAgent ? [AGENT_SPAWN_PARENT_AGENT_CAPABILITY] : []),

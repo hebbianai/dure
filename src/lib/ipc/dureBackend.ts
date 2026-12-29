@@ -49,6 +49,8 @@ const REFUSED_HERE: ReadonlySet<string> = new Set([
 ]);
 
 export interface DureBackendIdentity {
+	/** The live response, independent of the capabilities saved with a profile. */
+	commandApproval?: boolean;
 	id: string;
 	generation: string;
 }
@@ -134,6 +136,7 @@ export function parseDureBackendEnvelope(
 	return {
 		backend: {
 			id: envelope.backendId,
+			...(typeof envelope.commandApproval === "boolean" && { commandApproval: envelope.commandApproval }),
 			generation: envelope.backendGeneration,
 		},
 		routeAuthority,

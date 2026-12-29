@@ -5,6 +5,7 @@
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
 import { WAKE_POLICY } from "./inbox-wake-policy.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
+import { approvalCapability, approvalRefusal } from "./permission-override.mjs";
 import { AGENT_ORIGIN, AGENT_SPAWN_UNATTENDED_CAPABILITY, acceptsAgentOrigin, queuedAutoProviderProblem, startRequest } from "./agent-start-query.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -63,9 +64,14 @@ export function formatQueueWaitReason(reason) {
 }
 
 function queueRequest(backend, operation, body, { requestBackend, deadlineMs } = {}) {
+  const approval = approvalCapability(body.start?.providerId, body.start?.permissionOverride);
   return (requestBackend ?? performBackendProfileRequest)(backend.profile, {
     operation,
-    requiredCapabilities: [AGENT_SPAWN_QUEUE_CAPABILITY, ...(body.start?.notifyBatchMs === undefined ? [] : [WAKE_POLICY])],
+    requiredCapabilities: [
+      AGENT_SPAWN_QUEUE_CAPABILITY,
+      ...(approval ? [approval] : []),
+      ...(body.start?.notifyBatchMs === undefined ? [] : [WAKE_POLICY]),
+    ],
     body: { schemaVersion: 1, ...body },
     ...(deadlineMs === undefined ? {} : { deadlineMs }),
   });
@@ -124,7 +130,7 @@ export async function enqueueAgentRun({
   warn = (text) => process.stderr.write(text),
 } = {}) {
   const base = { schemaVersion: 1, apiVersion: "dure.run-queue/v1", action: "enqueue" };
-  const refusal = unsupportedError(backend, "queue a start for when there is room");
+  const refusal = approvalRefusal(backend?.profile, providerId, permissionOverride) ?? unsupportedError(backend, "queue a start for when there is room");
   if (refusal) return { ...base, ok: false, error: refusal };
 
   const autoProblem = queuedAutoProviderProblem(providerId);

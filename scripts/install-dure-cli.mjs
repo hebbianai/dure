@@ -162,6 +162,14 @@ if (controlPlaneSource) {
   });
   if (!headroom.ok) throw new Error(headroom.message);
   try {
+    // On Apple silicon bundle builds, compile dure-git-checkout-helper alongside
+    // dure-control-plane in one Cargo invocation so shared crates (sqlx, tokio,
+    // dure-app-sqlite, dure-session-runtime, hmux-client) compile once with
+    // unified features instead of a second time in stage-macos-remote-tools.mjs.
+    const extraPackages =
+      bundleDirectory && process.platform === "darwin" && process.arch === "arm64"
+        ? ["--package", "dure-session-runtime"]
+        : [];
     const build = nativeBuildCommand(
       "cargo",
       [
@@ -172,6 +180,7 @@ if (controlPlaneSource) {
         join(repositoryRoot, "crates", "dure-app", "Cargo.toml"),
         "--package",
         "dure-control-plane",
+        ...extraPackages,
       ],
     );
     execFileSync(build.command, build.args, {

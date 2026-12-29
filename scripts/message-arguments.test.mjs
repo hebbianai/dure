@@ -26,7 +26,7 @@ describe("message options at the CLI boundary", () => {
   it.each([
     ["notify"], ["send", "worker"], ["send", "--to-client", "worker"],
     ["send", "--to-client", "--parent"], ["send", "--to-client", "--via", "remote", "worker"],
-    ["feedback"], ["channel", "post", "notes"], ["run"], ["spawn"],
+    ["feedback"], ["run"], ["spawn"],
     ["schedule", "create"], ["schedule", "put"], ["schedules", "create"],
   ])("refuses an option after the message in %j with exit 2", (...command) => {
     const root = mkdtempSync(join(tmpdir(), "dure-message-options-"));

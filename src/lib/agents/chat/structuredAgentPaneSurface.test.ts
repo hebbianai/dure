@@ -34,7 +34,7 @@ const presentation: StructuredAgentPanePresentationV1 = {
 				sharedOrganization: null,
 			},
 		],
-		goOnWith: { provider: "codex", moving: true },
+		goOnWith: { provider: "codex", account: "Spare", moving: true },
 		goOnWithModel: { name: "Gemini 4 Neon", moving: false, failed: "The model didn't change." },
 		moveFailure: {
 			provider: "codex",
@@ -173,6 +173,10 @@ describe("structured Agent pane presentation", () => {
 			{
 				...presentation,
 				recovery: { ...presentation.recovery, goOnWith: "codex" },
+			},
+			{
+				...presentation,
+				recovery: { ...presentation.recovery, goOnWith: { provider: "codex", account: "", moving: false } },
 			},
 			{
 				...presentation,
