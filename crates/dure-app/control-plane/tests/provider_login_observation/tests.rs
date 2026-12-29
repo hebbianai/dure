@@ -742,6 +742,8 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
     );
     assert_eq!(room.limit_resets_at_ms(), Some(reset_ms));
     assert!(room.has_included_room(15.0));
+    assert_eq!(ROOM_PERCENT, 15.0);
+    assert!(measured(Some(&room), NOW_MS));
     // An active session's newer statusLine reading wins, and the check's
     // extra usage still covers its full window.
     let line = observe_as("acc-line");

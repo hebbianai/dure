@@ -712,22 +712,14 @@ where
     let program = sign_in_program(provider_id.as_str()).ok_or(Refusal::Unsupported)?;
     let joins_running = requested.is_some();
     for _ in 0..MAX_NAMING_ATTEMPTS {
-        let in_use = profiles
-            .names_in_use(&provider_id)
-            .await
-            .map_err(crate::provider_credential_profile_error)?;
+        let in_use = profiles.names_in_use(&provider_id).await?;
         let name = match &requested {
             Some(name) => name.clone(),
-            None => numbered_name(&provider_id, &in_use).ok_or_else(|| {
-                crate::provider_credential_profile_error(
-                    crate::provider_credential_profile::ProviderCredentialProfileErrorV1::Conflict,
-                )
-            })?,
+            None => numbered_name(&provider_id, &in_use).ok_or(
+                crate::provider_credential_profile::ProviderCredentialProfileErrorV1::Conflict,
+            )?,
         };
-        let registered_as = profiles
-            .registered_account(&provider_id, &name)
-            .await
-            .map_err(crate::provider_credential_profile_error)?;
+        let registered_as = profiles.registered_account(&provider_id, &name).await?;
         let conflict = match in_use
             .iter()
             .find(|used| same_folder(used, name.as_str()) && *used != name.as_str())
@@ -736,10 +728,7 @@ where
                 "{alike} is in use there, and a disk that ignores case counts it as the same folder."
             )),
             None if registered_as.is_none()
-                && profiles
-                    .names_another_folder(&provider_id, &name)
-                    .await
-                    .map_err(crate::provider_credential_profile_error)? =>
+                && profiles.names_another_folder(&provider_id, &name).await? =>
             {
                 Some(format!(
                     "{} is already the account ID of another folder.",
