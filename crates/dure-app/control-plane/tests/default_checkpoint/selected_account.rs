@@ -100,11 +100,9 @@ fn a_run_uses_the_account_the_closed_app_last_selected() {
     );
 
     // What the app sends when an account is selected in it.
-    let accounts = root.join("accounts");
-    let directory = accounts.join("codex-work");
-    for path in [&accounts, &directory] {
-        dure_private_files::create_private_directory(path).unwrap();
-    }
+    // The backend has already made the folder of accounts on Windows.
+    let directory = root.join("accounts/codex-work");
+    dure_private_files::create_private_folders(&directory).unwrap();
     let request = |operation: &str, body: Value| {
         let response = backend_request(
             root,
