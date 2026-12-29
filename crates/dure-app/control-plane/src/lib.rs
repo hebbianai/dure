@@ -2442,8 +2442,9 @@ async fn agent_spawn_preview_failure(
     body: &Value,
     error: BackendDispatchError,
 ) -> BackendDispatchError {
-    // A structured refusal already has its wire code, guidance and disposition.
-    if agent_spawn_preview::is_structured_refusal(&error) {
+    // A structured refusal already has its wire code, guidance and disposition,
+    // and so has one with words of its own.
+    if agent_spawn_preview::is_structured_refusal(&error) || error.is_worded() {
         return error;
     }
     let code = error.message;
