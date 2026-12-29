@@ -4,8 +4,8 @@ use std::fs;
 use std::sync::atomic::Ordering;
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentInteractionStore as _, AgentQueuedTurnStore as _,
-    AgentRuntimeTransitionStore as _, ProviderIdV1,
+    AgentExecutionProfileV1, AgentQueuedTurnStore as _, AgentRuntimeTransitionStore as _,
+    AgentTimelineStore as _, ProviderIdV1,
 };
 use serde_json::json;
 
