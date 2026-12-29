@@ -69,6 +69,7 @@ fn after_a_turn(attention: AgentRuntimeAttention) -> TerminalReplay {
         silenced: false,
         menu_row: |provider| (provider == PROVIDER).then_some("Keyboard: "),
         limit_menu_heading: |provider| (provider == PROVIDER).then_some("Quota limit reached"),
+        startup_dialog: |_| None,
     });
     replay
         .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
@@ -394,6 +395,7 @@ fn short_pane_limit_menu_without_rule_holds_writes_and_refuses_escape() {
         silenced: false,
         menu_row: |provider| (provider == PROVIDER).then_some("Keyboard: "),
         limit_menu_heading: |provider| (provider == PROVIDER).then_some("Quota limit reached"),
+        startup_dialog: |_| None,
     });
     replay
         .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(

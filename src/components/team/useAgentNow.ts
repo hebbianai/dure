@@ -7,6 +7,7 @@ import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
+import type { DureAgentActivityV1 } from "@/lib/ipc/dureAgentActivity";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { type AgentDisplayState, presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -17,7 +18,7 @@ import { presentTurnFailure, type TurnFailureRecovery, turnFailureRowCopy } from
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { t } from "@/lib/i18n";
-import { type AgentNow, agentNow, type AgentStop, hostCompactingSince, reportedError, workedFor } from "@/lib/work/agentNow";
+import { type AgentNow, agentNow, type AgentStop, hostCompactingSince, reportedError, unlistedChatAgentNow, workedFor } from "@/lib/work/agentNow";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -82,13 +83,36 @@ export function useAgentShownState(id: string | undefined): AgentDisplayState | 
 	return unsaid && state === "exited" ? "unknown" : state;
 }
 
+function agentOnProfile(
+	agents: readonly Agent[],
+	id: string | undefined,
+	profile: string | undefined,
+): Agent | undefined {
+	if (id === undefined) return undefined;
+	const indexed = agentIndexOf(agents).get(id);
+	if (profile === undefined || (indexed && agentBackendProfileId(indexed) === profile)) {
+		return indexed;
+	}
+	return agents.find((candidate) => candidate.id === id && agentBackendProfileId(candidate) === profile);
+}
+
+/** One of this app's agents by id, optionally narrowed to a backend profile
+ * so a namesake on another backend never masks an unlisted agent. */
+export function useProfiledAgent(
+	id: string | undefined,
+	profile?: string,
+): Agent | undefined {
+	return useStore((state) => agentOnProfile(state.agents, id, profile));
+}
+
 /** What one of this app's agents is doing now, read as its own mark reads
  * it, with its runtime; `null` for an agent the app doesn't run. */
 export function useAppAgentNow(
 	id: string | undefined,
 	askedAtMs: number | undefined,
+	profile?: string,
 ): AgentNow | undefined | null {
-	const agent = useStore((state) => id === undefined ? undefined : agentIndexOf(state.agents).get(id));
+	const agent = useStore((state) => agentOnProfile(state.agents, id, profile));
 	const sessionId = agent?.sessionId;
 	const chatSince = useAgentCompactingSince(agent?.interactionProfile ? agent : undefined);
 	const activity = useStore((state) => (id === undefined ? undefined : state.agentActivity[id]));
@@ -109,8 +133,8 @@ export function useAppAgentNow(
 	);
 	const error = useStore(
 		useShallow((state) => {
-			const agent = id === undefined ? undefined : agentIndexOf(state.agents).get(id);
-			return agent && reportedError(agent, state);
+			const matched = agentOnProfile(state.agents, id, profile);
+			return matched && reportedError(matched, state);
 		}),
 	);
 	const { restingSinceMs, ...recovery } = useAgentRecovery(id ?? "");
@@ -161,26 +185,51 @@ export function stopWords(
 	};
 }
 
-/** An agent this app runs is read as `useAppAgentNow` reads it; one it
- * doesn't, as its workspace says. A person has no line. */
+/** Live backend chat activity for an agent listed in Work without an entry
+ * in the app's own agent store. */
+export function useUnlistedChatActivity(
+	profile: string | undefined,
+	agentId: string | undefined,
+): DureAgentActivityV1 | undefined {
+	return useStore((state) =>
+		profile === undefined || agentId === undefined
+			? undefined
+			: state.structuredAgentRuntimeTiers[profile]?.[agentId],
+	);
+}
+
+/** An agent this app runs is read as `useAppAgentNow` reads it; an unlisted
+ * Chat agent is read from its backend's chat activity feed; any other, as its
+ * workspace says. A person has no line. */
 export function useAgentNow(
 	principal: TeamPrincipal | undefined,
 	askedAtMs: number | undefined,
+	profile?: string,
+	departed = false,
 ): AgentNow | undefined {
-	const here = useAppAgentNow(principal?.kind === "agent" ? principal.agentId : undefined, askedAtMs);
+	const agentId = principal?.kind === "agent" ? principal.agentId : undefined;
+	const here = useAppAgentNow(agentId, askedAtMs, profile);
+	const unlisted = useUnlistedChatActivity(
+		here === null && !departed ? profile : undefined,
+		agentId,
+	);
 	if (principal?.kind !== "agent") return undefined;
 	if (here !== null) return here;
+	if (unlisted) return unlistedChatAgentNow(unlisted, askedAtMs);
 	// A workspace that says nothing of it has not said it can't be reached.
 	return principal.state === undefined ? undefined : agentNow(agentDisplayState(principal.state), { askedAtMs });
 }
 
 /** Last verified live-observed runtime activity timestamp for an agent this
  * app runs, used as a fallback age when no interim finding is available. */
-export function useVerifiedAgentActivityAt(principal: TeamPrincipal | undefined): number | undefined {
+export function useVerifiedAgentActivityAt(
+	principal: TeamPrincipal | undefined,
+	profile?: string,
+): number | undefined {
 	const id = principal?.kind === "agent" ? principal.agentId : undefined;
 	return useStore((state) => {
 		if (id === undefined) return undefined;
-		const sessionId = agentIndexOf(state.agents).get(id)?.sessionId;
+		const sessionId = agentOnProfile(state.agents, id, profile)?.sessionId;
 		if (sessionId === undefined) return undefined;
 		const runtime = state.sessionAgentRuntimeState[sessionId];
 		const observed = hasSessionAgentRuntimeObservation(

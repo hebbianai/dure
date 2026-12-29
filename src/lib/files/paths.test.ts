@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	foldersAbove,
+	isAbsolutePath,
 	normalizeSlashPath,
 	pathBasename,
 	pathKey,
@@ -47,7 +48,19 @@ describe("a Windows path", () => {
 
 	it("keeps the root of a drive", () => {
 		expect(withoutTrailingSlash("C:\\")).toBe("C:\\");
+		expect(withoutTrailingSlash("C:/")).toBe("C:/");
+		expect(withoutTrailingSlash("C:\\\\")).toBe("C:\\");
+		expect(withoutTrailingSlash("\\\\?\\C:\\")).toBe("\\\\?\\C:\\");
+		expect(withoutTrailingSlash("\\\\?\\C:/")).toBe("\\\\?\\C:/");
 		expect(withoutTrailingSlash("C:\\work\\")).toBe("C:\\work");
+		expect(withoutTrailingSlash("C:/work/")).toBe("C:/work");
+		expect(withoutTrailingSlash("/work/odd\\")).toBe("/work/odd\\");
+		expect(isAbsolutePath("/repo")).toBe(true);
+		expect(isAbsolutePath("C:\\repo")).toBe(true);
+		expect(isAbsolutePath("C:/repo")).toBe(true);
+		expect(isAbsolutePath("\\\\server\\share\\repo")).toBe(true);
+		expect(isAbsolutePath("C:relative")).toBe(false);
+		expect(isAbsolutePath("relative/path")).toBe(false);
 	});
 
 	it("is told from a name that holds a backslash", () => {

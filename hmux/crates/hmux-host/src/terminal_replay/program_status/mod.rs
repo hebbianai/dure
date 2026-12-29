@@ -114,6 +114,10 @@ type ControllerTurn = fn(&str, ProgramStatusState) -> Option<(AgentProvider, Dur
 /// The same of the menus of a provider's program.
 type MenuRow = fn(&str) -> Option<&'static str>;
 
+/// A matcher for a full-screen startup dialog a provider draws without
+/// reporting OSC 7501 `blocked`.
+type StartupDialog = fn(&str) -> Option<fn(&str) -> bool>;
+
 /// How the Host is to read what this terminal's program reports, from the
 /// adapter that knows the program.
 #[derive(Clone, Copy, Debug)]
@@ -136,6 +140,9 @@ pub struct ProgramStatusAdapter {
     /// `menu_row`, so the Host tells that menu apart from `/model` and its
     /// other panels (`terminal_dialog`).
     pub limit_menu_heading: MenuRow,
+    /// Matcher for a startup dialog a provider draws without reporting OSC
+    /// 7501 `blocked` (`terminal_dialog`).
+    pub startup_dialog: StartupDialog,
 }
 
 pub(super) struct ProgramStatus {
@@ -144,6 +151,7 @@ pub(super) struct ProgramStatus {
     silenced: bool,
     menu_row: MenuRow,
     limit_menu_heading: MenuRow,
+    startup_dialog: StartupDialog,
     scanner: OscScanner,
     open_reviews: OpenReviews,
     records: ProgramStatusRecords,
@@ -188,6 +196,7 @@ impl Default for ProgramStatus {
             silenced: false,
             menu_row: |_| None,
             limit_menu_heading: |_| None,
+            startup_dialog: |_| None,
             scanner: OscScanner::new(FILTERS),
             open_reviews: OpenReviews::default(),
             records: ProgramStatusRecords::default(),
@@ -237,6 +246,7 @@ impl ProgramStatus {
             silenced: _,
             menu_row: _,
             limit_menu_heading: _,
+            startup_dialog: _,
             scanner,
             open_reviews,
             records,
@@ -685,6 +695,7 @@ impl TerminalReplay {
         self.program_status.silenced = adapter.silenced;
         self.program_status.menu_row = adapter.menu_row;
         self.program_status.limit_menu_heading = adapter.limit_menu_heading;
+        self.program_status.startup_dialog = adapter.startup_dialog;
     }
 
     fn running_provider_id(&self) -> Option<&str> {
@@ -708,6 +719,21 @@ impl TerminalReplay {
     /// How a row begins inside the running provider's usage-limit menu.
     pub(super) fn limit_menu_heading(&self) -> Option<&'static str> {
         (self.program_status.limit_menu_heading)(self.running_provider_id()?)
+    }
+
+    /// The screen matcher for an unreported startup dialog of this terminal's
+    /// provider, if its adapter knows one. Falls back to `launch_provider` so
+    /// a managed launch is guarded before the first process-inspection sample
+    /// or conversation identity arrives.
+    pub(super) fn startup_dialog_matcher(&self) -> Option<fn(&str) -> bool> {
+        let provider = if let Some(agent) = self.current_agent_provider() {
+            agent.as_str()
+        } else if let Some(identity) = self.provider_conversation_identity.as_ref() {
+            identity.provider_id.as_str()
+        } else {
+            self.launch_provider?.as_str()
+        };
+        (self.program_status.startup_dialog)(provider)
     }
 
     /// Whether the program is one that reports its status: it has, or only
