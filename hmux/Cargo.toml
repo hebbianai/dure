@@ -36,6 +36,23 @@ opt-level = 2
 [profile.dev.package.sha2]
 opt-level = 3
 
+# Match crates/dure-app and src-tauri: `opt-level = "s"` with Cargo's default
+# `codegen-units = 16` and thin local LTO cuts `hmux-runtime` + `hmux` release
+# compile time by ~32% (warm deps) / ~19% (cold) and shrinks both binaries by
+# ~4.4% combined compared to `-O3` (#2866, #4117). Keep hot terminal and
+# hashing crates at `-O3`.
+[profile.release]
+opt-level = "s"
+
+[profile.release.package.terminal-core-ghostty]
+opt-level = 3
+
+[profile.release.package.terminal-state-protocol]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3
+
 [workspace.package]
 # The release version. Only the programs take it, hmux-cli and hmux-runtime:
 # the libraries keep version = "0.1.0", so a release recompiles none of them
