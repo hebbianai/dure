@@ -29,7 +29,7 @@ import {
 } from "./workQueue";
 
 export const QUEUE_UNDO_TOAST_MS = 8_000;
-const REFRESH_MIN_GAP_MS = 2_000;
+const REFRESH_MIN_GAP_MS = 1_000;
 
 export type QueueBusyAction = "startNow" | "up" | "first" | "remove";
 
@@ -76,13 +76,22 @@ interface OpenState {
 	readonly busy?: QueueBusyAction;
 }
 
+interface InFlightRead {
+	readonly epoch: number;
+	readonly order: number;
+	readonly promise: Promise<readonly PhoneQueuedStartSummary[] | null>;
+}
+
 export function createWorkQueueController(ports: WorkQueuePorts) {
 	const now = () => ports.now?.() ?? Date.now();
 	const createId = () => ports.createActionId?.() ?? newActionId();
 
 	const snapshots = new Map<string, HubQueueSnapshot>();
 	const lastReadAt = new Map<string, number>();
-	const inFlightReads = new Set<string>();
+	const hubEpochs = new Map<string, number>();
+	const hubReadOrders = new Map<string, number>();
+	const hubAppliedOrders = new Map<string, number>();
+	const inFlightReads = new Map<string, InFlightRead>();
 	const inFlightEntries = new Set<string>();
 	const inFlightUndos = new Set<string>();
 
@@ -99,6 +108,14 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 
 	const hubReachable = (hub: HubSessions): boolean =>
 		hub.reachable && !latestErrors[hub.hubId];
+
+	const hubEpoch = (hubId: string): number => hubEpochs.get(hubId) ?? 0;
+
+	function bumpHubEpoch(hubId: string): number {
+		const next = hubEpoch(hubId) + 1;
+		hubEpochs.set(hubId, next);
+		return next;
+	}
 
 	function entriesFor(
 		hubs: readonly HubSessions[] = latestHubs,
@@ -137,45 +154,88 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 			JSON.stringify(previous.items) !== JSON.stringify(items) ||
 			JSON.stringify(previous.room) !== JSON.stringify(room);
 		snapshots.set(hubId, { items, room });
+		// If a fresh read proves an unconfirmed removal's item is still waiting,
+		// the removal never happened on the computer so drop the stale recovery card.
+		const itemIds = new Set(items.map((item) => item.queueId));
+		const nextPending = pendingUndos.filter(
+			(pending) =>
+				!(
+					pending.kind === "remove" &&
+					pending.hubId === hubId &&
+					pending.queueId !== undefined &&
+					itemIds.has(pending.queueId)
+				),
+		);
+		const pendingChanged = nextPending.length !== pendingUndos.length;
+		if (pendingChanged) pendingUndos = nextPending;
 		if (openState && !entryByKey(openState.key)) {
 			openState = undefined;
 		}
-		if (changed) notify();
+		if (changed || pendingChanged) notify();
 	}
 
-	async function refreshHub(hubId: string, force = false): Promise<void> {
-		if (disposed) return;
+	async function refreshHub(
+		hubId: string,
+		force = false,
+	): Promise<readonly PhoneQueuedStartSummary[] | null> {
+		if (disposed) return null;
 		const hub = latestHubs.find((each) => each.hubId === hubId);
-		if (!hub || !hubReachable(hub) || !hubOffersQueue(hub)) return;
-		if (inFlightReads.has(hubId)) return;
-		const last = lastReadAt.get(hubId);
-		if (!force && last !== undefined && now() - last < REFRESH_MIN_GAP_MS) return;
-		inFlightReads.add(hubId);
-		try {
-			const answer = await ports.list(hubId, { schemaVersion: 1 });
-			if (disposed) return;
-			lastReadAt.set(hubId, now());
-			if ("error" in answer) {
-				if (answer.error.code === "backend_expectation_mismatch") {
-					if (snapshots.delete(hubId)) {
-						if (openState && !entryByKey(openState.key)) openState = undefined;
-						notify();
-					}
-				}
-				return;
-			}
-			const parsed = parsePhoneQueueList(answer.result);
-			setHubItems(hubId, parsed.items, parsed.room);
-		} catch {
-			// Keep the last snapshot across transient network failures.
-		} finally {
-			inFlightReads.delete(hubId);
+		if (!hub || !hubReachable(hub) || !hubOffersQueue(hub)) return null;
+		const epoch = hubEpoch(hubId);
+		const running = inFlightReads.get(hubId);
+		if (running && running.epoch === epoch && !force) {
+			return running.promise;
 		}
+		const last = lastReadAt.get(hubId);
+		if (!force && last !== undefined && now() - last < REFRESH_MIN_GAP_MS) {
+			return snapshots.get(hubId)?.items ?? null;
+		}
+		const order = (hubReadOrders.get(hubId) ?? 0) + 1;
+		hubReadOrders.set(hubId, order);
+
+		const readPromise = (async (): Promise<readonly PhoneQueuedStartSummary[] | null> => {
+			try {
+				const answer = await ports.list(hubId, { schemaVersion: 1 });
+				if (disposed) return null;
+				// Ignore any read asked for before a write or overtaken by a newer answer.
+				if (
+					hubEpoch(hubId) !== epoch ||
+					order < (hubAppliedOrders.get(hubId) ?? 0)
+				) {
+					return null;
+				}
+				hubAppliedOrders.set(hubId, order);
+				lastReadAt.set(hubId, now());
+				if ("error" in answer) {
+					if (answer.error.code === "backend_expectation_mismatch") {
+						if (snapshots.delete(hubId)) {
+							if (openState && !entryByKey(openState.key)) openState = undefined;
+							notify();
+						}
+					}
+					return null;
+				}
+				const parsed = parsePhoneQueueList(answer.result);
+				setHubItems(hubId, parsed.items, parsed.room);
+				return parsed.items;
+			} catch {
+				// Keep the last snapshot across transient network failures.
+				return null;
+			} finally {
+				if (inFlightReads.get(hubId)?.order === order) {
+					inFlightReads.delete(hubId);
+				}
+			}
+		})();
+
+		inFlightReads.set(hubId, { epoch, order, promise: readPromise });
+		return readPromise;
 	}
 
 	function observe(
 		hubs: readonly HubSessions[],
 		hubErrors: Readonly<Record<string, string>>,
+		force = false,
 	): void {
 		latestHubs = hubs;
 		latestErrors = hubErrors;
@@ -196,7 +256,7 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 		if (pruned) notify();
 		for (const hub of hubs) {
 			if (hubReachable(hub) && hubOffersQueue(hub)) {
-				void refreshHub(hub.hubId, false);
+				void refreshHub(hub.hubId, force);
 			}
 		}
 	}
@@ -222,13 +282,17 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 					if (answer.error.code === "agent_start_queue_not_found") {
 						openState = undefined;
 						notify();
+						bumpHubEpoch(entry.hubId);
 						void refreshHub(entry.hubId, true);
 						return;
 					}
 					openState = {
 						...openState,
 						loading: false,
-						detailError: answer.error.message || t("work.queue.detail.failed"),
+						detailError:
+							answer.error.code === "agent_start_queue_starting"
+								? t("work.queue.error.starting")
+								: t("work.queue.detail.failed"),
 					};
 					notify();
 					return;
@@ -275,8 +339,18 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 		setHubItems(hubId, remaining, current.room);
 	}
 
+	function formatQueueErrorByCode(code: string, computer: string): string {
+		if (code === "agent_start_queue_not_found") {
+			return t("work.queue.error.notFound");
+		}
+		if (code === "agent_start_queue_starting") {
+			return t("work.queue.error.starting");
+		}
+		return t("work.queue.error.actionFailed", { computer });
+	}
+
 	function formatStartNowFailure(
-		error: { code: string; message: string; details?: unknown },
+		error: { code: string; details?: unknown },
 		entry: PhoneQueuedEntry,
 	): string {
 		if (error.code === "agent_start_queue_start_blocked") {
@@ -291,12 +365,13 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 				);
 			}
 		}
-		return error.message || t("work.queue.error.actionFailed", { computer: entry.computer });
+		return formatQueueErrorByCode(error.code, entry.computer);
 	}
 
 	async function startNow(entry: PhoneQueuedEntry): Promise<boolean> {
 		if (disposed || inFlightEntries.has(entry.key)) return false;
 		inFlightEntries.add(entry.key);
+		bumpHubEpoch(entry.hubId);
 		setBusy(entry.key, "startNow");
 		try {
 			const answer = await ports.startNow(entry.hubId, {
@@ -304,6 +379,7 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 				queueId: entry.item.queueId,
 			});
 			if (disposed) return false;
+			bumpHubEpoch(entry.hubId);
 			if ("error" in answer) {
 				setBusy(entry.key, undefined);
 				void refreshHub(entry.hubId, true);
@@ -325,6 +401,7 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 			return true;
 		} catch {
 			if (!disposed) {
+				bumpHubEpoch(entry.hubId);
 				setBusy(entry.key, undefined);
 				void refreshHub(entry.hubId, true);
 				ports.error(t("work.queue.error.unreachable", { computer: entry.computer }));
@@ -341,6 +418,7 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 	): Promise<boolean> {
 		if (disposed || inFlightEntries.has(entry.key)) return false;
 		inFlightEntries.add(entry.key);
+		bumpHubEpoch(entry.hubId);
 		setBusy(entry.key, move);
 		try {
 			const answer = await ports.reorder(entry.hubId, {
@@ -349,13 +427,11 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 				move,
 			});
 			if (disposed) return false;
+			bumpHubEpoch(entry.hubId);
 			if ("error" in answer) {
 				setBusy(entry.key, undefined);
 				void refreshHub(entry.hubId, true);
-				ports.error(
-					answer.error.message ||
-						t("work.queue.error.actionFailed", { computer: entry.computer }),
-				);
+				ports.error(formatQueueErrorByCode(answer.error.code, entry.computer));
 				return false;
 			}
 			const parsed = parsePhoneQueueReorder(answer.result);
@@ -376,6 +452,7 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 			return true;
 		} catch {
 			if (!disposed) {
+				bumpHubEpoch(entry.hubId);
 				setBusy(entry.key, undefined);
 				void refreshHub(entry.hubId, true);
 				ports.error(t("work.queue.error.unreachable", { computer: entry.computer }));
@@ -403,9 +480,46 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 		notify();
 	}
 
+	function showRemovedToast(
+		hubId: string,
+		computer: string,
+		title: string,
+		undoToken: string | undefined,
+	): void {
+		if (undoToken) {
+			const undoId = createId();
+			let triggered = false;
+			ports.report(
+				{
+					title: t("work.queue.toast.removed", { title }),
+					action: {
+						label: t("work.queue.undo"),
+						run: () => {
+							if (triggered) return;
+							triggered = true;
+							void attemptUndo({
+								id: undoId,
+								kind: "undo",
+								hubId,
+								computer,
+								title,
+								undoToken,
+								error: "",
+							});
+						},
+					},
+				},
+				QUEUE_UNDO_TOAST_MS,
+			);
+		} else {
+			ports.report(t("work.queue.toast.removed", { title }));
+		}
+	}
+
 	async function attemptUndo(pending: PendingPhoneQueueUndo): Promise<boolean> {
 		if (disposed || inFlightUndos.has(pending.id)) return false;
 		inFlightUndos.add(pending.id);
+		bumpHubEpoch(pending.hubId);
 		try {
 			const answer = await ports.undo(pending.hubId, {
 				schemaVersion: 1,
@@ -413,17 +527,41 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 				undoToken: pending.undoToken,
 			});
 			if (disposed) return false;
+			bumpHubEpoch(pending.hubId);
 			if ("error" in answer) {
 				if (answer.error.code === "agent_start_queue_not_found") {
+					// Read the current list first: if a previous Undo already worked
+					// before a backend restart, the task is already back in line.
+					const listed = await refreshHub(pending.hubId, true);
+					if (disposed) return false;
+					if (listed === null) {
+						const message = t("work.queue.error.unreachable", {
+							computer: pending.computer,
+						});
+						upsertPendingUndo({ ...pending, error: message });
+						ports.error({
+							title: message,
+							action: {
+								label: t("work.queue.retry"),
+								run: () => void retryUndo(pending.id),
+							},
+						});
+						return false;
+					}
 					removePendingUndo(pending.id);
+					if (listed.some((item) => item.idempotencyKey === pending.id)) {
+						ports.report(t("work.queue.toast.restored", { title: pending.title }));
+						return true;
+					}
 					ports.error(
 						t("work.queue.error.undoExpired", { computer: pending.computer }),
 					);
 					return false;
 				}
-				const message =
-					answer.error.message ||
-					t("work.queue.error.actionFailed", { computer: pending.computer });
+				const message = formatQueueErrorByCode(
+					answer.error.code,
+					pending.computer,
+				);
 				upsertPendingUndo({ ...pending, error: message });
 				ports.error({
 					title: message,
@@ -446,6 +584,7 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 			return true;
 		} catch {
 			if (!disposed) {
+				bumpHubEpoch(pending.hubId);
 				const message = t("work.queue.error.unreachable", {
 					computer: pending.computer,
 				});
@@ -464,10 +603,89 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 		}
 	}
 
+	async function attemptRemoveRetry(
+		pending: PendingPhoneQueueUndo,
+	): Promise<boolean> {
+		const queueId = pending.queueId;
+		if (!queueId || disposed || inFlightUndos.has(pending.id)) return false;
+		inFlightUndos.add(pending.id);
+		bumpHubEpoch(pending.hubId);
+		try {
+			const answer = await ports.remove(pending.hubId, {
+				schemaVersion: 1,
+				queueId,
+			});
+			if (disposed) return false;
+			bumpHubEpoch(pending.hubId);
+			if ("error" in answer) {
+				const code = answer.error.code;
+				const terminal =
+					code === "agent_start_queue_not_found" ||
+					code === "agent_start_queue_starting" ||
+					code === "phone_not_paired";
+				const message = formatQueueErrorByCode(code, pending.computer);
+				if (terminal) {
+					removePendingUndo(pending.id);
+					void refreshHub(pending.hubId, true);
+					ports.error(message);
+				} else {
+					upsertPendingUndo({ ...pending, error: message });
+					void refreshHub(pending.hubId, true);
+					ports.error({
+						title: message,
+						action: {
+							label: t("work.queue.retry"),
+							run: () => void retryUndo(pending.id),
+						},
+					});
+				}
+				return false;
+			}
+			const parsed = parsePhoneQueueRemove(answer.result);
+			removePendingUndo(pending.id);
+			if (openState?.key === pending.id) openState = undefined;
+			removeFromLocalSnapshot(pending.hubId, queueId);
+			void refreshHub(pending.hubId, true);
+			showRemovedToast(
+				pending.hubId,
+				pending.computer,
+				pending.title,
+				parsed.undoToken,
+			);
+			notify();
+			return true;
+		} catch {
+			if (!disposed) {
+				bumpHubEpoch(pending.hubId);
+				const message = t("work.queue.error.unreachable", {
+					computer: pending.computer,
+				});
+				upsertPendingUndo({ ...pending, error: message });
+				void refreshHub(pending.hubId, true);
+				ports.error({
+					title: message,
+					action: {
+						label: t("work.queue.retry"),
+						run: () => void retryUndo(pending.id),
+					},
+				});
+			}
+			return false;
+		} finally {
+			inFlightUndos.delete(pending.id);
+		}
+	}
+
 	async function retryUndo(id: string): Promise<boolean> {
 		const pending = pendingUndos.find((item) => item.id === id);
-		if (!pending) return false;
-		return attemptUndo(pending);
+		if (pending) {
+			return pending.kind === "remove"
+				? attemptRemoveRetry(pending)
+				: attemptUndo(pending);
+		}
+		const liveEntry = entryByKey(id);
+		if (liveEntry) return remove(liveEntry);
+		return false;
 	}
 
 	function discardUndo(id: string): void {
@@ -478,61 +696,71 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 	async function remove(entry: PhoneQueuedEntry): Promise<boolean> {
 		if (disposed || inFlightEntries.has(entry.key)) return false;
 		inFlightEntries.add(entry.key);
+		bumpHubEpoch(entry.hubId);
 		setBusy(entry.key, "remove");
+		const holdPendingRemove = (message: string): void => {
+			upsertPendingUndo({
+				id: entry.key,
+				kind: "remove",
+				hubId: entry.hubId,
+				computer: entry.computer,
+				title: entry.item.title,
+				queueId: entry.item.queueId,
+				undoToken: "",
+				error: message,
+			});
+			ports.error({
+				title: message,
+				action: {
+					label: t("work.queue.retry"),
+					run: () => void retryUndo(entry.key),
+				},
+			});
+		};
 		try {
 			const answer = await ports.remove(entry.hubId, {
 				schemaVersion: 1,
 				queueId: entry.item.queueId,
 			});
 			if (disposed) return false;
+			bumpHubEpoch(entry.hubId);
 			if ("error" in answer) {
 				setBusy(entry.key, undefined);
+				const code = answer.error.code;
+				const message = formatQueueErrorByCode(code, entry.computer);
+				const terminal =
+					code === "agent_start_queue_not_found" ||
+					code === "agent_start_queue_starting" ||
+					code === "phone_not_paired";
+				if (terminal) {
+					ports.error(message);
+				} else {
+					holdPendingRemove(message);
+				}
 				void refreshHub(entry.hubId, true);
-				ports.error(
-					answer.error.message ||
-						t("work.queue.error.actionFailed", { computer: entry.computer }),
-				);
 				return false;
 			}
 			const parsed = parsePhoneQueueRemove(answer.result);
+			removePendingUndo(entry.key);
 			if (openState?.key === entry.key) openState = undefined;
 			removeFromLocalSnapshot(entry.hubId, entry.item.queueId);
 			void refreshHub(entry.hubId, true);
-			const undoToken = parsed.undoToken;
-			if (undoToken) {
-				const undoId = createId();
-				let triggered = false;
-				ports.report(
-					{
-						title: t("work.queue.toast.removed", { title: entry.item.title }),
-						action: {
-							label: t("work.queue.undo"),
-							run: () => {
-								if (triggered) return;
-								triggered = true;
-								void attemptUndo({
-									id: undoId,
-									hubId: entry.hubId,
-									computer: entry.computer,
-									title: entry.item.title,
-									undoToken,
-									error: "",
-								});
-							},
-						},
-					},
-					QUEUE_UNDO_TOAST_MS,
-				);
-			} else {
-				ports.report(t("work.queue.toast.removed", { title: entry.item.title }));
-			}
+			showRemovedToast(
+				entry.hubId,
+				entry.computer,
+				entry.item.title,
+				parsed.undoToken,
+			);
 			notify();
 			return true;
 		} catch {
 			if (!disposed) {
+				bumpHubEpoch(entry.hubId);
 				setBusy(entry.key, undefined);
+				holdPendingRemove(
+					t("work.queue.error.unreachable", { computer: entry.computer }),
+				);
 				void refreshHub(entry.hubId, true);
-				ports.error(t("work.queue.error.unreachable", { computer: entry.computer }));
 			}
 			return false;
 		} finally {
@@ -544,9 +772,14 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 		if (!openState) return undefined;
 		const entry = entryByKey(openState.key);
 		if (!entry) return undefined;
+		const detail = openState.detail
+			? openState.detail.updatedAtMs > entry.item.updatedAtMs
+				? openState.detail
+				: { ...entry.item, note: openState.detail.note }
+			: undefined;
 		return {
 			entry,
-			detail: openState.detail,
+			detail,
 			loading: openState.loading,
 			detailError: openState.detailError,
 			busy: openState.busy,

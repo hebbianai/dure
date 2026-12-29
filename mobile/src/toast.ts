@@ -72,8 +72,9 @@ export function renderToast(
   if (model.detail) lines.append(element("span", "toast__detail", model.detail));
   card.append(lines);
   if (model.action) {
-    const action = element("button", "toast__action", model.action.label);
+    const action = element("button", "toast__action");
     action.type = "button";
+    action.append(element("span", "toast__action-pill", model.action.label));
     const run = model.action.run;
     action.addEventListener("click", (event) => {
       event.stopPropagation();

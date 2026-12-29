@@ -12,9 +12,9 @@ use dure_app::{
     AGENT_START_QUEUE_ENQUEUE_OPERATION, AGENT_START_QUEUE_GET_OPERATION,
     AGENT_START_QUEUE_LIST_OPERATION, AGENT_START_QUEUE_REMOVE_OPERATION,
     AGENT_START_QUEUE_REORDER_OPERATION, AGENT_START_QUEUE_START_NOW_OPERATION,
-    AgentExecutionProfileV1, AgentIdV1, DomainStore, ProviderCredentialProfileStore,
-    ProviderCredentialProfileV1, ProviderIdV1, ProviderLaunchPermissionOverrideV1,
-    ProviderRecoverySignedOutV1, ProviderRecoveryStore,
+    AgentExecutionProfileV1, AgentIdV1, AgentSpawnJournalStore, DomainStore,
+    ProviderCredentialProfileStore, ProviderCredentialProfileV1, ProviderIdV1,
+    ProviderLaunchPermissionOverrideV1, ProviderRecoverySignedOutV1, ProviderRecoveryStore,
 };
 use dure_hub_protocol::HubCatalog;
 use dure_hub_protocol::agent_spawn::{
@@ -33,6 +33,8 @@ const QUEUE_UNDO_TTL: Duration = Duration::from_secs(600);
 
 struct HeldQueueUndo {
     token: String,
+    queue_id: String,
+    removed_answer: Value,
     restore: Value,
     previous_position: usize,
     created_at: Instant,
@@ -270,7 +272,9 @@ async fn queue_request(
         }
         Ask::QueueRemove => {
             paired()?;
-            let queue_id = body["queueId"].as_str().unwrap_or("");
+            let queue_id = body["queueId"].as_str().unwrap_or("").to_owned();
+            // Generate the Undo token before removing so a removal without a token cannot happen.
+            let token = generate_undo_token().map_err(BackendDispatchError::from)?;
             let previous_position = state
                 .store
                 .queued_agent_starts()
@@ -283,31 +287,50 @@ async fn queue_request(
                         .map(|index| index + 1)
                 })
                 .unwrap_or(0);
-            let mut result = agent_start_queue::invoke_operation(
+            let removed = agent_start_queue::invoke_operation(
                 state,
                 authority,
                 AGENT_START_QUEUE_REMOVE_OPERATION,
                 &caps,
                 &body,
             )
-            .await?;
+            .await;
+            let mut result = match removed {
+                Ok(result) => result,
+                Err(error) if error.code == "agent_start_queue_not_found" => {
+                    let mut guard = undos.lock().unwrap_or_else(|e| e.into_inner());
+                    prune_undos(&mut guard);
+                    if let Some(held) = guard
+                        .iter()
+                        .rev()
+                        .find(|entry| entry.queue_id == queue_id && entry.used_by_key.is_none())
+                    {
+                        return Ok(held.removed_answer.clone());
+                    }
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+            };
             if let Some(obj) = result.as_object_mut()
                 && let Some(restore) = obj.remove("restore").filter(Value::is_object)
-                && let Some(token) = generate_undo_token()
             {
+                obj.insert("undoToken".into(), json!(token));
+                let removed_answer = Value::Object(obj.clone());
                 let mut guard = undos.lock().unwrap_or_else(|e| e.into_inner());
                 prune_undos(&mut guard);
+                guard.retain(|entry| entry.queue_id != queue_id);
                 while guard.len() >= MAX_HELD_QUEUE_UNDOS {
                     guard.pop_front();
                 }
                 guard.push_back(HeldQueueUndo {
-                    token: token.clone(),
+                    token,
+                    queue_id,
+                    removed_answer,
                     restore,
                     previous_position,
                     created_at: Instant::now(),
                     used_by_key: None,
                 });
-                obj.insert("undoToken".into(), json!(token));
             }
             Ok(result)
         }
@@ -323,28 +346,39 @@ async fn queue_request(
                     "agent_spawn_request_invalid",
                 ));
             };
-            let (restore, previous_position) = {
+            let held = {
                 let mut guard = undos.lock().unwrap_or_else(|e| e.into_inner());
                 prune_undos(&mut guard);
-                let Some(entry) = guard.iter_mut().find(|entry| entry.token == undo_token) else {
-                    return Err(
-                        BackendDispatchError::terminal("agent_start_queue_not_found").with_message(
-                            "That undo is no longer available. Start it again in New.",
-                        ),
-                    );
-                };
-                if let Some(existing) = &entry.used_by_key
-                    && existing != &idempotency_key
-                {
-                    return Err(
-                        BackendDispatchError::terminal("agent_start_queue_not_found")
-                            .with_message("That undo was already used."),
-                    );
+                if let Some(entry) = guard.iter_mut().find(|entry| entry.token == undo_token) {
+                    if let Some(existing) = &entry.used_by_key
+                        && existing != &idempotency_key
+                    {
+                        return Err(
+                            BackendDispatchError::terminal("agent_start_queue_not_found")
+                                .with_message("That undo was already used."),
+                        );
+                    }
+                    entry
+                        .used_by_key
+                        .get_or_insert_with(|| idempotency_key.clone());
+                    Some((entry.restore.clone(), entry.previous_position))
+                } else {
+                    None
                 }
-                entry
-                    .used_by_key
-                    .get_or_insert_with(|| idempotency_key.clone());
-                (entry.restore.clone(), entry.previous_position)
+            };
+            let Some((restore, previous_position)) = held else {
+                // After a backend restart, the in-memory undo token is gone, but a
+                // previous Undo that succeeded already persisted the item (or its
+                // launch receipt) under `queue_id_for_key(backend_id, idempotency_key)`.
+                if let Some(existing) =
+                    existing_undo_outcome(state, authority, &caps, &idempotency_key).await?
+                {
+                    return Ok(existing);
+                }
+                return Err(
+                    BackendDispatchError::terminal("agent_start_queue_not_found")
+                        .with_message("That undo is no longer available. Start it again in New."),
+                );
             };
             paired()?;
             let enqueue_body = build_undo_enqueue_body(&restore, &idempotency_key)?;
@@ -520,20 +554,78 @@ async fn restore_queue_position(
     }
 }
 
+async fn existing_undo_outcome(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    caps: &[String],
+    idempotency_key: &str,
+) -> Result<Option<Value>, BackendDispatchError> {
+    let Ok(queue_id) = dure_app::queue_id_for_key(&authority.backend_id, idempotency_key) else {
+        return Ok(None);
+    };
+    let get_body = json!({ "schemaVersion": 1, "queueId": queue_id.as_str() });
+    if let Ok(mut found) = agent_start_queue::invoke_operation(
+        state,
+        authority,
+        AGENT_START_QUEUE_GET_OPERATION,
+        caps,
+        &get_body,
+    )
+    .await
+        && found
+            .pointer("/item/idempotencyKey")
+            .and_then(Value::as_str)
+            == Some(idempotency_key)
+    {
+        if let Some(item) = found.get_mut("item").and_then(Value::as_object_mut) {
+            item.remove("restore");
+            item.remove("note");
+        }
+        return Ok(Some(found));
+    }
+    if let Ok(Some(receipt)) = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key(idempotency_key)
+        .await
+    {
+        let already_started = matches!(
+            receipt.state,
+            dure_app::AgentSpawnJournalStateV1::Succeeded
+                | dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
+        ) || (receipt.state
+            == dure_app::AgentSpawnJournalStateV1::RetryRequired
+            && matches!(
+                &receipt.recovery,
+                dure_app::AgentSpawnRecoveryDirectiveV1::RetryRequired { error_code, .. }
+                    if error_code == crate::folder_questions::WAITING
+            ));
+        if already_started {
+            return Ok(Some(json!({
+                "schemaVersion": 1,
+                "alreadyStarted": true,
+                "queueId": queue_id,
+                "agentId": receipt.plan.agent_id,
+                "operationId": receipt.operation_id,
+            })));
+        }
+    }
+    Ok(None)
+}
+
 fn prune_undos(undos: &mut VecDeque<HeldQueueUndo>) {
     undos.retain(|entry| entry.created_at.elapsed() <= QUEUE_UNDO_TTL);
 }
 
-fn generate_undo_token() -> Option<String> {
+fn generate_undo_token() -> Result<String, String> {
     let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes).ok()?;
+    getrandom::fill(&mut bytes).map_err(|err| format!("failed to generate undo token: {err}"))?;
     let mut token = String::with_capacity(5 + bytes.len() * 2);
     token.push_str("undo-");
     for byte in bytes {
         use std::fmt::Write as _;
         let _ = write!(&mut token, "{byte:02x}");
     }
-    Some(token)
+    Ok(token)
 }
 
 async fn offer(

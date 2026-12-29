@@ -1,13 +1,17 @@
 /**
  * The phone's Waiting in line band and waiting detail sheet (#4858):
- * - Collapsible band in Work (starts expanded, remembers folds in `workFolds.ts`).
+ * - Collapsible band in Work (starts folded so agent requests stay on the first
+ *   screen, remembers folds in `workFolds.ts`, and shows an amber dot when
+ *   folded if any start waits for the person to act).
  * - Groups by paired computer only when more than one computer has waiting starts.
  * - Full, never-truncated wait reason sentences; tapping a row opens its detail sheet.
+ * - Keeps an open detail sheet untouched while what it shows is unchanged, and
+ *   preserves its scroll position when live updates change it.
  */
 
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { element, glyph, groupHeading, sheetShell, withMessageLang } from "./dom";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import { providerGlyph } from "./providerGlyph";
 import {
 	canStartPhoneQueuedItemNow,
@@ -57,6 +61,41 @@ export interface WorkQueueDetailActions {
 	readonly takeOut: (entry: PhoneQueuedEntry) => void;
 }
 
+interface QueueDetailSnapshot {
+	readonly signature: string;
+	readonly key: string;
+	readonly title: string;
+	readonly position: number;
+	readonly metaText: string;
+	readonly reasonText: string;
+	readonly reasonWarn: boolean;
+	readonly canStart: boolean;
+	readonly reachable: boolean;
+	readonly busy: QueueBusyAction | undefined;
+	readonly awayText: string | undefined;
+	readonly facts: readonly { readonly label: string; readonly value: string }[];
+	readonly taskText: string;
+	readonly loading: boolean;
+	readonly detailError: string | undefined;
+}
+
+interface MountedQueueSheet {
+	signature: string;
+	key: string;
+	entry: PhoneQueuedEntry;
+	busy: QueueBusyAction | undefined;
+	dismiss: () => void;
+	actions: Omit<WorkQueueDetailActions, "dismiss">;
+}
+
+const mountedSheets = new WeakMap<HTMLElement, MountedQueueSheet>();
+
+function itemNeedsAttention(
+	item: Pick<PhoneQueuedEntry["item"], "unreadable" | "waitReason">,
+): boolean {
+	return item.unreadable || isPhoneQueueWarningReason(item.waitReason);
+}
+
 function renderQueueRow(
 	entry: PhoneQueuedEntry,
 	now: number,
@@ -97,7 +136,7 @@ function renderQueueRow(
 	);
 	const reason = element(
 		"span",
-		isPhoneQueueWarningReason(item.waitReason)
+		itemNeedsAttention(item)
 			? "work-queue__reason work-queue__reason--warn"
 			: "work-queue__reason",
 		reasonText,
@@ -121,10 +160,15 @@ function renderPendingUndoCard(
 		element(
 			"p",
 			"work-queue__pending-title",
-			t("work.queue.pendingUndo", {
-				title: pending.title,
-				computer: pending.computer,
-			}),
+			t(
+				pending.kind === "remove"
+					? "work.queue.pendingRemove"
+					: "work.queue.pendingUndo",
+				{
+					title: pending.title,
+					computer: pending.computer,
+				},
+			),
 		),
 	);
 	if (pending.error) {
@@ -155,7 +199,9 @@ function renderPendingUndoCard(
 }
 
 /** Renders the collapsible Waiting in line band for Work, or an empty array
- * when nothing waits and no failed Undo is pending. */
+ * when nothing waits and no failed Undo is pending. Starts folded so agent
+ * requests below stay on the first screen; carries an amber dot when folded if
+ * any waiting start stands still until the person acts. */
 export function renderWorkQueueBand(
 	model: WorkQueueBandModel,
 	actions: WorkQueueBandActions,
@@ -188,19 +234,32 @@ export function renderWorkQueueBand(
 		content.append(list);
 	}
 
+	const startsFolded = true;
+	const needsAttention =
+		pending.length > 0 ||
+		model.entries.some(({ item }) => itemNeedsAttention(item));
+
 	const draw = (folded: boolean): void => {
 		heading.setAttribute("aria-expanded", String(!folded));
-		heading.replaceChildren(
+		const children: HTMLElement[] = [
 			glyph(iconChevronRight, 12, "work-fold__chevron"),
 			groupHeading(t("work.queue.bandTitle"), total),
-		);
+		];
+		if (folded && needsAttention) {
+			const dot = element("span", "work-queue__attention-dot");
+			dot.setAttribute("role", "img");
+			dot.setAttribute("aria-label", t("work.queue.attention"));
+			children.push(dot);
+		}
+		heading.replaceChildren(...children);
 		content.hidden = folded;
 	};
-	draw(model.folded?.has(QUEUE_FOLD_KEY) === true);
+	// Keep departures from the default (starts folded), as Finished does.
+	draw((model.folded?.has(QUEUE_FOLD_KEY) === true) !== startsFolded);
 	heading.addEventListener("click", () => {
 		const folded = !content.hidden;
 		draw(folded);
-		actions.fold?.(QUEUE_FOLD_KEY, folded);
+		actions.fold?.(QUEUE_FOLD_KEY, folded !== startsFolded);
 	});
 
 	return [heading, content];
@@ -221,117 +280,27 @@ export function renderWorkQueueSearchSection(
 	return [heading, list];
 }
 
-/** Bottom sheet showing one waiting start's reason, actions, setup facts, and
- * full task text. */
-export function renderWorkQueueDetailSheet(
+function buildQueueDetailSnapshot(
 	model: WorkQueueDetailModel,
-	actions: WorkQueueDetailActions,
-): HTMLElement {
+): QueueDetailSnapshot {
 	const { entry, detail, loading, detailError, busy, now } = model;
 	const item = detail ?? entry.item;
-	const { host, panel } = sheetShell(
-		item.title,
-		() => {
-			if (!busy) actions.dismiss();
-		},
-		"sheet--tray work-queue-sheet",
-	);
-	host.setAttribute("role", "dialog");
-	host.setAttribute("aria-modal", "true");
-	host.setAttribute("aria-label", item.title);
-
-	const summary = element("div", "work-queue-sheet__summary");
-	summary.append(
-		element(
-			"div",
-			"work-queue-sheet__meta",
-			t("work.queue.detail.positionAdded", {
-				position: item.position,
-				computer: entry.computer,
-				added: formatPhoneQueueAddedTime(item.createdAtMs, now),
-			}),
-		),
-	);
-
+	const metaText = t("work.queue.detail.positionAdded", {
+		position: item.position,
+		computer: entry.computer,
+		added: formatPhoneQueueAddedTime(item.createdAtMs, now),
+	});
 	const reasonText = formatPhoneQueueWaitReason(
 		item.waitReason,
 		entry.computer,
 		now,
 		item.providerId,
 	);
-	const reason = element(
-		"p",
-		isPhoneQueueWarningReason(item.waitReason)
-			? "work-queue-sheet__reason work-queue-sheet__reason--warn"
-			: "work-queue-sheet__reason",
-		reasonText,
-	);
-	summary.append(reason);
-	panel.append(summary);
-
+	const reasonWarn = itemNeedsAttention(item);
 	const canStart = canStartPhoneQueuedItemNow(item);
-	const locked = Boolean(busy) || !entry.reachable;
-
-	const controls = element("div", "work-queue-sheet__actions");
-	const startNowBtn = element(
-		"button",
-		"pair-button pair-button--solid pair-button--block",
-		t("work.queue.action.startNow"),
-	);
-	startNowBtn.type = "button";
-	startNowBtn.dataset.queueAction = "startNow";
-	startNowBtn.disabled = locked || !canStart;
-	startNowBtn.addEventListener("click", () => actions.startNow(entry));
-	controls.append(startNowBtn);
-
-	if (item.position > 1) {
-		const moveRow = element("div", "work-queue-sheet__move");
-		const moveUpBtn = element(
-			"button",
-			"pair-button pair-button--outline work-queue-sheet__move-btn",
-			t("work.queue.action.moveUp"),
-		);
-		moveUpBtn.type = "button";
-		moveUpBtn.dataset.queueAction = "moveUp";
-		moveUpBtn.disabled = locked;
-		moveUpBtn.addEventListener("click", () => actions.moveUp(entry));
-		moveRow.append(moveUpBtn);
-
-		if (item.position > 2) {
-			const moveFirstBtn = element(
-				"button",
-				"pair-button pair-button--outline work-queue-sheet__move-btn",
-				t("work.queue.action.moveToFront"),
-			);
-			moveFirstBtn.type = "button";
-			moveFirstBtn.dataset.queueAction = "moveToFront";
-			moveFirstBtn.disabled = locked;
-			moveFirstBtn.addEventListener("click", () => actions.moveToFront(entry));
-			moveRow.append(moveFirstBtn);
-		}
-		controls.append(moveRow);
-	}
-
-	const takeOutBtn = element(
-		"button",
-		"pair-button pair-button--outline pair-button--block work-queue-sheet__remove",
-		t("work.queue.action.takeOut"),
-	);
-	takeOutBtn.type = "button";
-	takeOutBtn.dataset.queueAction = "takeOut";
-	takeOutBtn.disabled = locked;
-	takeOutBtn.addEventListener("click", () => actions.takeOut(entry));
-	controls.append(takeOutBtn);
-
-	if (!entry.reachable) {
-		const away = element(
-			"p",
-			"failed-start__away",
-			t("talk.unreachable", { computer: entry.computer }),
-		);
-		controls.append(away);
-	}
-	panel.append(controls);
+	const awayText = !entry.reachable
+		? t("talk.unreachable", { computer: entry.computer })
+		: undefined;
 
 	const facts: Array<{ label: string; value: string }> = [];
 	if (item.projectName) {
@@ -354,9 +323,133 @@ export function renderWorkQueueDetailSheet(
 	if (permissionLabel) {
 		facts.push({ label: t("new.permissions"), value: permissionLabel });
 	}
-	if (facts.length > 0) {
+
+	const taskText = detail ? detail.note : item.notePreview;
+	const signature = JSON.stringify([
+		currentLanguage(),
+		entry.key,
+		item.title,
+		item.position,
+		metaText,
+		reasonText,
+		reasonWarn,
+		canStart,
+		entry.reachable,
+		busy ?? "",
+		awayText ?? "",
+		facts,
+		taskText,
+		Boolean(loading),
+		detailError ?? "",
+	]);
+
+	return {
+		signature,
+		key: entry.key,
+		title: item.title,
+		position: item.position,
+		metaText,
+		reasonText,
+		reasonWarn,
+		canStart,
+		reachable: entry.reachable,
+		busy,
+		awayText,
+		facts,
+		taskText,
+		loading: Boolean(loading),
+		detailError,
+	};
+}
+
+function populateQueueDetailPanel(
+	panel: HTMLElement,
+	snapshot: QueueDetailSnapshot,
+	currentEntry: () => PhoneQueuedEntry,
+	actions: WorkQueueDetailActions,
+): void {
+	const nodes: HTMLElement[] = [
+		element("div", "sheet__grip"),
+		element("h2", "sheet__title", snapshot.title),
+	];
+
+	const summary = element("div", "work-queue-sheet__summary");
+	summary.append(element("div", "work-queue-sheet__meta", snapshot.metaText));
+	summary.append(
+		element(
+			"p",
+			snapshot.reasonWarn
+				? "work-queue-sheet__reason work-queue-sheet__reason--warn"
+				: "work-queue-sheet__reason",
+			snapshot.reasonText,
+		),
+	);
+	nodes.push(summary);
+
+	const locked = Boolean(snapshot.busy) || !snapshot.reachable;
+	const controls = element("div", "work-queue-sheet__actions");
+	const startNowBtn = element(
+		"button",
+		snapshot.canStart && snapshot.reachable
+			? "pair-button pair-button--solid pair-button--block"
+			: "pair-button pair-button--outline pair-button--block",
+		t("work.queue.action.startNow"),
+	);
+	startNowBtn.type = "button";
+	startNowBtn.dataset.queueAction = "startNow";
+	startNowBtn.disabled = locked || !snapshot.canStart;
+	startNowBtn.addEventListener("click", () => actions.startNow(currentEntry()));
+	controls.append(startNowBtn);
+
+	if (snapshot.position > 1) {
+		const moveRow = element("div", "work-queue-sheet__move");
+		const moveUpBtn = element(
+			"button",
+			"pair-button pair-button--outline work-queue-sheet__move-btn",
+			t("work.queue.action.moveUp"),
+		);
+		moveUpBtn.type = "button";
+		moveUpBtn.dataset.queueAction = "moveUp";
+		moveUpBtn.disabled = locked;
+		moveUpBtn.addEventListener("click", () => actions.moveUp(currentEntry()));
+		moveRow.append(moveUpBtn);
+
+		if (snapshot.position > 2) {
+			const moveFirstBtn = element(
+				"button",
+				"pair-button pair-button--outline work-queue-sheet__move-btn",
+				t("work.queue.action.moveToFront"),
+			);
+			moveFirstBtn.type = "button";
+			moveFirstBtn.dataset.queueAction = "moveToFront";
+			moveFirstBtn.disabled = locked;
+			moveFirstBtn.addEventListener("click", () =>
+				actions.moveToFront(currentEntry()),
+			);
+			moveRow.append(moveFirstBtn);
+		}
+		controls.append(moveRow);
+	}
+
+	const takeOutBtn = element(
+		"button",
+		"pair-button pair-button--outline pair-button--block work-queue-sheet__remove",
+		t("work.queue.action.takeOut"),
+	);
+	takeOutBtn.type = "button";
+	takeOutBtn.dataset.queueAction = "takeOut";
+	takeOutBtn.disabled = locked;
+	takeOutBtn.addEventListener("click", () => actions.takeOut(currentEntry()));
+	controls.append(takeOutBtn);
+
+	if (snapshot.awayText) {
+		controls.append(element("p", "failed-start__away", snapshot.awayText));
+	}
+	nodes.push(controls);
+
+	if (snapshot.facts.length > 0) {
 		const list = element("dl", "session-info__facts work-queue-sheet__facts");
-		for (const fact of facts) {
+		for (const fact of snapshot.facts) {
 			const line = element("div", "session-info__fact");
 			line.append(
 				element("dt", "session-info__label", fact.label),
@@ -364,30 +457,29 @@ export function renderWorkQueueDetailSheet(
 			);
 			list.append(line);
 		}
-		panel.append(list);
+		nodes.push(list);
 	}
 
-	const taskText = detail ? detail.note : item.notePreview;
-	if (taskText || loading || detailError) {
+	if (snapshot.taskText || snapshot.loading || snapshot.detailError) {
 		const taskBlock = element("div", "work-queue-sheet__task");
 		taskBlock.append(
 			element("div", "session-info__label", t("work.queue.detail.task")),
 		);
-		if (taskText) {
-			const note = element("div", "work-queue-sheet__note", taskText);
-			withMessageLang(note, taskText);
+		if (snapshot.taskText) {
+			const note = element("div", "work-queue-sheet__note", snapshot.taskText);
+			withMessageLang(note, snapshot.taskText);
 			taskBlock.append(note);
 		}
-		if (loading) {
+		if (snapshot.loading) {
 			taskBlock.append(
 				element("p", "work-queue-sheet__hint", t("work.queue.detail.loading")),
 			);
-		} else if (detailError) {
+		} else if (snapshot.detailError) {
 			taskBlock.append(
-				element("p", "work-queue-sheet__hint", detailError),
+				element("p", "work-queue-sheet__hint", snapshot.detailError),
 			);
 		}
-		panel.append(taskBlock);
+		nodes.push(taskBlock);
 	}
 
 	const close = element(
@@ -396,37 +488,121 @@ export function renderWorkQueueDetailSheet(
 		t("common.close"),
 	);
 	close.type = "button";
-	close.disabled = Boolean(busy);
+	close.disabled = Boolean(snapshot.busy);
 	close.addEventListener("click", actions.dismiss);
-	panel.append(close);
+	nodes.push(close);
 
+	panel.replaceChildren(...nodes);
+}
+
+/** Bottom sheet showing one waiting start's reason, actions, setup facts, and
+ * full task text. */
+export function renderWorkQueueDetailSheet(
+	model: WorkQueueDetailModel,
+	actions: WorkQueueDetailActions,
+): HTMLElement {
+	const snapshot = buildQueueDetailSnapshot(model);
+	const { host, panel } = sheetShell(
+		snapshot.title,
+		() => {
+			if (!snapshot.busy) actions.dismiss();
+		},
+		"sheet--tray work-queue-sheet",
+	);
+	host.setAttribute("role", "dialog");
+	host.setAttribute("aria-modal", "true");
+	host.setAttribute("aria-label", snapshot.title);
+	populateQueueDetailPanel(panel, snapshot, () => model.entry, actions);
 	return host;
 }
 
-/** Appends the open waiting-start detail sheet onto `view`, binding native Back. */
+/** Keeps the open waiting-start detail sheet in sync on `view` and binds native
+ * Back. Leaves the mounted sheet untouched when nothing shown changed, and
+ * preserves its panel scroll position across live updates of the same item. */
 export function showQueueDetail(
 	view: HTMLElement,
-	queue: {
-		openDetailModel(): OpenPhoneQueueDetail | undefined;
-		closeDetail(): void;
-		startNow(entry: PhoneQueuedEntry): Promise<boolean>;
-		reorder(entry: PhoneQueuedEntry, move: "up" | "first"): Promise<boolean>;
-		remove(entry: PhoneQueuedEntry): Promise<boolean>;
-	} | undefined,
+	queue:
+		| {
+				openDetailModel(): OpenPhoneQueueDetail | undefined;
+				closeDetail(): void;
+				startNow(entry: PhoneQueuedEntry): Promise<boolean>;
+				reorder(entry: PhoneQueuedEntry, move: "up" | "first"): Promise<boolean>;
+				remove(entry: PhoneQueuedEntry): Promise<boolean>;
+		  }
+		| undefined,
 	back: (dismiss: () => void) => () => void,
+	now = Date.now(),
 ): void {
+	const existing = view.querySelector<HTMLElement>(":scope > .work-queue-sheet");
 	const openQueue = queue?.openDetailModel();
-	if (!openQueue || !queue) return;
-	view.append(
-		renderWorkQueueDetailSheet(
-			{ ...openQueue, now: Date.now() },
-			{
-				dismiss: back(() => queue.closeDetail()),
-				startNow: (entry) => void queue.startNow(entry),
-				moveUp: (entry) => void queue.reorder(entry, "up"),
-				moveToFront: (entry) => void queue.reorder(entry, "first"),
-				takeOut: (entry) => void queue.remove(entry),
-			},
-		),
+	if (!openQueue || !queue) {
+		existing?.remove();
+		return;
+	}
+
+	const dismiss = back(() => queue.closeDetail());
+	const liveActions: Omit<WorkQueueDetailActions, "dismiss"> = {
+		startNow: (entry) => void queue.startNow(entry),
+		moveUp: (entry) => void queue.reorder(entry, "up"),
+		moveToFront: (entry) => void queue.reorder(entry, "first"),
+		takeOut: (entry) => void queue.remove(entry),
+	};
+	const snapshot = buildQueueDetailSnapshot({ ...openQueue, now });
+
+	const mounted = existing ? mountedSheets.get(existing) : undefined;
+	if (existing && mounted) {
+		mounted.entry = openQueue.entry;
+		mounted.busy = openQueue.busy;
+		mounted.dismiss = dismiss;
+		mounted.actions = liveActions;
+		if (mounted.signature === snapshot.signature) {
+			return;
+		}
+		const panel = existing.querySelector<HTMLElement>(".sheet__panel");
+		const sameItem = mounted.key === snapshot.key;
+		const previousScrollTop = sameItem && panel ? panel.scrollTop : 0;
+		mounted.signature = snapshot.signature;
+		mounted.key = snapshot.key;
+		existing.setAttribute("aria-label", snapshot.title);
+		if (panel) {
+			populateQueueDetailPanel(panel, snapshot, () => mounted.entry, {
+				dismiss: () => mounted.dismiss(),
+				startNow: (entry) => mounted.actions.startNow(entry),
+				moveUp: (entry) => mounted.actions.moveUp(entry),
+				moveToFront: (entry) => mounted.actions.moveToFront(entry),
+				takeOut: (entry) => mounted.actions.takeOut(entry),
+			});
+			panel.scrollTop = previousScrollTop;
+		}
+		return;
+	}
+
+	existing?.remove();
+	const state: MountedQueueSheet = {
+		signature: snapshot.signature,
+		key: snapshot.key,
+		entry: openQueue.entry,
+		busy: openQueue.busy,
+		dismiss,
+		actions: liveActions,
+	};
+	const { host, panel } = sheetShell(
+		snapshot.title,
+		() => {
+			if (!state.busy) state.dismiss();
+		},
+		"sheet--tray work-queue-sheet",
 	);
+	host.setAttribute("role", "dialog");
+	host.setAttribute("aria-modal", "true");
+	host.setAttribute("aria-label", snapshot.title);
+	populateQueueDetailPanel(panel, snapshot, () => state.entry, {
+		dismiss: () => state.dismiss(),
+		startNow: (entry) => state.actions.startNow(entry),
+		moveUp: (entry) => state.actions.moveUp(entry),
+		moveToFront: (entry) => state.actions.moveToFront(entry),
+		takeOut: (entry) => state.actions.takeOut(entry),
+	});
+	mountedSheets.set(host, state);
+	view.append(host);
 }

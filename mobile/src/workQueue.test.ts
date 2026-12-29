@@ -5,6 +5,7 @@ import {
 	formatPhoneQueueWaitReason,
 	groupPhoneQueuedEntries,
 	hubOffersQueue,
+	isPhoneQueueWarningReason,
 	parsePhoneQueueDetail,
 	parsePhoneQueueList,
 	parsePhoneQueueRemove,
@@ -202,6 +203,79 @@ describe("workQueue", () => {
 		expect(busyKo).toBe("Studio에 자리가 날 때까지 기다립니다(4/4 작업 중).");
 	});
 
+	it("uses account wording rather than login in both languages and marks every action-needed wait reason as warning", () => {
+		const now = Date.UTC(2026, 11, 29, 6, 0);
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language: "en" });
+		expect(
+			formatPhoneQueueWaitReason(
+				{ kind: "usage_limit", providerId: null, accountName: null, resetsAtMs: null, fromLaunch: false },
+				"Studio",
+				now,
+				null,
+				"en",
+			),
+		).toBe("This account is at its limit.");
+		expect(
+			formatPhoneQueueWaitReason(
+				{ kind: "usage_limit", providerId: null, accountName: null, resetsAtMs: now + 3_600_000, fromLaunch: false },
+				"Studio",
+				now,
+				null,
+				"en",
+			),
+		).toMatch(/^This account is at its limit until .+\.$/);
+		expect(
+			formatPhoneQueueWaitReason(
+				{ kind: "sign_in_required", providerId: null, accountName: null, fromLaunch: false },
+				"Studio",
+				now,
+				null,
+				"en",
+			),
+		).toBe("This account is signed out. Sign in again on Studio.");
+
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language: "ko" });
+		expect(
+			formatPhoneQueueWaitReason(
+				{ kind: "usage_limit", providerId: null, accountName: null, resetsAtMs: null, fromLaunch: false },
+				"Studio",
+				now,
+				null,
+				"ko",
+			),
+		).toBe("이 계정의 사용량 한도에 도달했습니다.");
+		expect(
+			formatPhoneQueueWaitReason(
+				{ kind: "usage_limit", providerId: null, accountName: null, resetsAtMs: now + 3_600_000, fromLaunch: false },
+				"Studio",
+				now,
+				null,
+				"ko",
+			),
+		).toMatch(/^이 계정의 사용량 한도는 .+에 초기화됩니다\.$/);
+		expect(
+			formatPhoneQueueWaitReason(
+				{ kind: "sign_in_required", providerId: null, accountName: null, fromLaunch: false },
+				"Studio",
+				now,
+				null,
+				"ko",
+			),
+		).toBe("이 계정의 로그인이 풀렸습니다. Studio에서 다시 로그인하세요.");
+
+		// Action-needed reasons (including folder trust) get the warning tone;
+		// self-resolving waits (computer busy, usage limit) stay quiet.
+		expect(isPhoneQueueWarningReason({ kind: "account_removed", providerId: "claude", accountName: "Work", fromLaunch: false })).toBe(true);
+		expect(isPhoneQueueWarningReason({ kind: "permission_removed", providerId: "claude" })).toBe(true);
+		expect(isPhoneQueueWarningReason({ kind: "model_unavailable", providerId: "claude", model: "opus", fromLaunch: false })).toBe(true);
+		expect(isPhoneQueueWarningReason({ kind: "sign_in_required", providerId: "claude", accountName: "Work", fromLaunch: false })).toBe(true);
+		expect(isPhoneQueueWarningReason({ kind: "folder_unavailable", trustRequired: false, fromLaunch: false })).toBe(true);
+		expect(isPhoneQueueWarningReason({ kind: "folder_unavailable", trustRequired: true, fromLaunch: true })).toBe(true);
+		expect(isPhoneQueueWarningReason({ kind: "start_blocked", code: "launch_failed", fromLaunch: true })).toBe(true);
+		expect(isPhoneQueueWarningReason({ kind: "computer_busy", workingAgents: 4, maxWorking: 4, loadCritical: false, memoryCritical: false })).toBe(false);
+		expect(isPhoneQueueWarningReason({ kind: "usage_limit", providerId: "claude", accountName: "Work", resetsAtMs: null, fromLaunch: false })).toBe(false);
+	});
+
 	it("disables Start now on usage limits, removed settings, and unreadable rows", () => {
 		expect(canStartPhoneQueuedItemNow(makeItem())).toBe(true);
 		expect(
@@ -240,6 +314,57 @@ describe("workQueue", () => {
 			),
 		).toBe(true);
 		expect(canStartPhoneQueuedItemNow(makeItem({ unreadable: true, canStartNow: true }))).toBe(false);
+	});
+
+	it("stays forward-compatible with unreadable entries, limits above 32, bad room payloads, and unknown wait reasons", () => {
+		const valid = makeItem({ queueId: "queue-ok", position: 1, title: "Valid task" });
+		const futureEntry = {
+			queueId: "queue-future",
+			position: 2,
+			title: "Saved by newer Dure",
+			createdAtMs: Date.UTC(2026, 11, 29, 5, 12),
+			// missing notePreview / canStartNow / idempotencyKey
+		};
+		const listed = parsePhoneQueueList({
+			schemaVersion: 1,
+			items: [valid, { broken: true }, futureEntry],
+			room: { ...BASE_ROOM, configuredMaxWorking: 64, maxWorking: 64 },
+		});
+		expect(listed.items).toHaveLength(2);
+		expect(listed.items[0].queueId).toBe("queue-ok");
+		expect(listed.items[1]).toMatchObject({
+			queueId: "queue-future",
+			title: "Saved by newer Dure",
+			unreadable: true,
+			canStartNow: false,
+		});
+		expect(listed.room?.configuredMaxWorking).toBe(64);
+
+		// Unrecognized room shape must not refuse the waiting list.
+		const badRoom = parsePhoneQueueList({
+			schemaVersion: 1,
+			items: [valid],
+			room: { unexpected: "shape" },
+		});
+		expect(badRoom.items).toHaveLength(1);
+		expect(badRoom.room).toBeNull();
+
+		// Unknown future wait reason follows computer's canStartNow and says only that it waits.
+		const unknownReason = { kind: "unknown" as const };
+		expect(
+			canStartPhoneQueuedItemNow(makeItem({ canStartNow: true, waitReason: unknownReason })),
+		).toBe(true);
+		expect(
+			canStartPhoneQueuedItemNow(makeItem({ canStartNow: false, waitReason: unknownReason })),
+		).toBe(false);
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language: "en" });
+		expect(
+			formatPhoneQueueWaitReason(unknownReason, "Studio", Date.UTC(2026, 11, 29, 6, 0), "claude", "en"),
+		).toBe("Waits to start.");
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language: "ko" });
+		expect(
+			formatPhoneQueueWaitReason(unknownReason, "Studio", Date.UTC(2026, 11, 29, 6, 0), "claude", "ko"),
+		).toBe("시작을 기다립니다.");
 	});
 
 	it("groups by computer only when more than one paired computer has waiting starts", () => {

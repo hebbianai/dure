@@ -61,7 +61,13 @@ applyQaLanguage(query);
 watchTextSize();
 const ko = document.documentElement.lang === "ko";
 const scene = query.get("scene") ?? "list";
-const queueScene = scene === "queue" || scene === "queue-multi" || scene === "queue-detail" || scene === "queue-detail-limit" || scene === "queue-detail-away";
+const queueScene =
+	scene === "queue" ||
+	scene === "queue-attention" ||
+	scene === "queue-multi" ||
+	scene === "queue-detail" ||
+	scene === "queue-detail-limit" ||
+	scene === "queue-detail-away";
 const declined = ["declined", "declined-open", "declined-remove", "declined-restart"].includes(scene);
 const failed = declined || scene === "failed" || scene === "failed-open" || scene === "failed-remove" || scene === "failed-away" || scene === "failed-server";
 /** The conversation alone, with no list: open, or with a card over it (a question, or a plain message). */
@@ -235,13 +241,21 @@ const queueEntries: PhoneQueuedEntry[] = queueScene
 									: "Replace expired staging keys and update the rollout checklist.",
 								createdAtMs: now - 4 * MINUTE,
 								updatedAtMs: now - MINUTE,
-								waitReason: {
-									kind: "account_removed" as const,
-									providerId: "codex",
-									accountName: "Personal",
-									fromLaunch: false,
-								},
-								canStartNow: false,
+								waitReason:
+									scene === "queue"
+										? {
+												kind: "computer_busy" as const,
+												workingAgents: 4,
+												maxWorking: 4,
+												loadCritical: false,
+												memoryCritical: false,
+											}
+										: {
+												kind: "folder_unavailable" as const,
+												trustRequired: true,
+												fromLaunch: true,
+											},
+								canStartNow: true,
 								unreadable: false,
 							},
 						},
@@ -430,7 +444,13 @@ const actions: CensusActions = {
 	dismissPhoneUpdate: () => {},
 	search: (search) => {
 		model = { ...model, search };
-		draw();
+		if (queueScene) localStorage.removeItem("dure.work.foldedGroups");
+draw();
+if (queueScene && query.has("open")) {
+	const group = root.querySelector<HTMLButtonElement>('[data-group="waiting-in-line"]');
+	if (group?.getAttribute("aria-expanded") !== "true") group?.click();
+	localStorage.removeItem("dure.work.foldedGroups");
+}
 		if (search) root.querySelector<HTMLInputElement>(".work-search__input")?.focus();
 	},
 	typed: (search) => {
@@ -499,7 +519,13 @@ function draw(): void {
 	}
 	root.replaceChildren(view);
 }
+if (queueScene) localStorage.removeItem("dure.work.foldedGroups");
 draw();
+if (queueScene && query.has("open")) {
+	const group = root.querySelector<HTMLButtonElement>('[data-group="waiting-in-line"]');
+	if (group?.getAttribute("aria-expanded") !== "true") group?.click();
+	localStorage.removeItem("dure.work.foldedGroups");
+}
 if (scene === "finished") {
 	const group = root.querySelector<HTMLButtonElement>('[data-group="finished"]');
 	if (group?.getAttribute("aria-expanded") !== String(query.has("open"))) group?.click();

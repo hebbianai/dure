@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HubSessions } from "./allSessions";
 import type { NewAnswer } from "./newAgent";
+import { loadSettingsPreferences, saveSettingsPreferences } from "./settingsPreferences";
 import { QUEUE_CAPABILITY, type PhoneQueuedStartSummary } from "./workQueue";
 import {
 	createWorkQueueController,
@@ -83,6 +84,10 @@ async function flush(): Promise<void> {
 	await Promise.resolve();
 	await Promise.resolve();
 }
+
+afterEach(() => {
+	saveSettingsPreferences({ ...loadSettingsPreferences(), language: "en" });
+});
 
 describe("workQueueController", () => {
 	it("polls only hubs advertising agent_spawn.queue.v1 and keeps last snapshot when offline", async () => {
@@ -286,5 +291,288 @@ describe("workQueueController", () => {
 		expect(error).toHaveBeenCalledWith(
 			expect.stringContaining("MacBook Pro"),
 		);
+	});
+
+	it("translates hub error codes locally instead of showing raw English error messages", async () => {
+		const item = makeItem();
+		const error = vi.fn();
+		const get = vi.fn(async () =>
+			err("backend_internal", "Raw English computer error"),
+		);
+		const startNow = vi
+			.fn<WorkQueuePorts["startNow"]>()
+			.mockResolvedValueOnce(
+				err("agent_start_queue_not_found", "That queued item is no longer waiting in line."),
+			)
+			.mockResolvedValueOnce(
+				err("agent_start_queue_starting", "That queued item is already starting."),
+			)
+			.mockResolvedValueOnce(
+				err("some_other_code", "Opaque English backend text"),
+			);
+		const reorder = vi.fn(async () =>
+			err("agent_start_queue_not_found", "That queued item is no longer waiting in line."),
+		);
+		const remove = vi.fn(async () =>
+			err("agent_start_queue_starting", "That queued item is already starting."),
+		);
+		const ctrl = createWorkQueueController({
+			list: vi.fn(async () => ok({ schemaVersion: 1, items: [item], room: ROOM })),
+			get,
+			startNow,
+			reorder,
+			remove,
+			undo: vi.fn(),
+			refreshHubs: vi.fn(async () => {}),
+			showFolderQuestion: vi.fn(),
+			report: vi.fn(),
+			error,
+			changed: vi.fn(),
+		});
+		const hub = makeHub("hub-1", "MacBook Pro");
+		ctrl.observe([hub], {});
+		await flush();
+		const [entry] = ctrl.entries([hub], {});
+
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language: "ko" });
+		ctrl.openDetail(entry.key);
+		await flush();
+		expect(ctrl.openDetailModel()?.detailError).toBe("전체 작업 내용을 불러오지 못했습니다.");
+
+		await ctrl.startNow(entry);
+		await ctrl.startNow(entry);
+		await ctrl.startNow(entry);
+		expect(error.mock.calls.map(([msg]) => msg)).toEqual([
+			"이 작업은 더 이상 대기 중이 아닙니다.",
+			"이미 시작하는 중입니다.",
+			"MacBook Pro의 대기열을 업데이트하지 못했습니다.",
+		]);
+
+		error.mockClear();
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language: "en" });
+		await ctrl.reorder(entry, "up");
+		await ctrl.remove(entry);
+		expect(error.mock.calls.map(([msg]) => msg)).toEqual([
+			"This isn't waiting in line anymore.",
+			"This is already starting.",
+		]);
+	});
+
+	it("keeps a lost Take out answer recoverable via Try again so Undo is never lost", async () => {
+		const item = makeItem();
+		const list = vi
+			.fn<WorkQueuePorts["list"]>()
+			.mockResolvedValueOnce(ok({ schemaVersion: 1, items: [item], room: ROOM }))
+			.mockResolvedValueOnce(ok({ schemaVersion: 1, items: [], room: ROOM }))
+			.mockResolvedValueOnce(ok({ schemaVersion: 1, items: [], room: ROOM }))
+			.mockResolvedValueOnce(ok({ schemaVersion: 1, items: [item], room: ROOM }));
+		const remove = vi
+			.fn<WorkQueuePorts["remove"]>()
+			.mockRejectedValueOnce(new Error("hub_unreachable"))
+			.mockResolvedValueOnce(
+				ok({
+					schemaVersion: 1,
+					queueId: "queue-1",
+					removed: { ...item, position: 0 },
+					undoToken: "undo-recovered-1",
+				}),
+			);
+		const undo = vi.fn(async () => ok({ schemaVersion: 1, item, room: ROOM }));
+		const report = vi.fn();
+		const error = vi.fn();
+		const ctrl = createWorkQueueController({
+			list,
+			get: vi.fn(),
+			startNow: vi.fn(),
+			reorder: vi.fn(),
+			remove,
+			undo,
+			refreshHubs: vi.fn(async () => {}),
+			showFolderQuestion: vi.fn(),
+			report,
+			error,
+			changed: vi.fn(),
+			createActionId: () => "undo-key-after-retry",
+		});
+		const hub = makeHub("hub-1", "MacBook Pro");
+		ctrl.observe([hub], {});
+		await flush();
+		const [entry] = ctrl.entries([hub], {});
+
+		// First Take out loses its answer while the computer already removed the item.
+		expect(await ctrl.remove(entry)).toBe(false);
+		await flush();
+		expect(ctrl.entries([hub], {})).toHaveLength(0);
+		expect(ctrl.pendingUndos()).toHaveLength(1);
+		expect(ctrl.pendingUndos()[0]).toMatchObject({
+			id: entry.key,
+			kind: "remove",
+			queueId: "queue-1",
+			title: "Audit invoice exports",
+		});
+		expect(error).toHaveBeenCalledWith(
+			expect.objectContaining({
+				action: expect.objectContaining({ label: "Try again" }),
+			}),
+		);
+
+		// Retrying receives the same removal answer + undoToken and offers Undo.
+		expect(await ctrl.retryUndo(entry.key)).toBe(true);
+		expect(ctrl.pendingUndos()).toHaveLength(0);
+		expect(report).toHaveBeenCalledTimes(1);
+		const [toastNotice] = report.mock.calls[0];
+		(toastNotice as { action: { run: () => void } }).action.run();
+		await flush();
+		expect(undo).toHaveBeenCalledWith("hub-1", {
+			schemaVersion: 1,
+			idempotencyKey: "undo-key-after-retry",
+			undoToken: "undo-recovered-1",
+		});
+	});
+
+	it("checks the current list before reporting Undo expired after a lost reply and restart", async () => {
+		const item = makeItem();
+		const restoredItem = makeItem({
+			queueId: "queue-restored",
+			idempotencyKey: "undo-key-restarted",
+		});
+		const list = vi
+			.fn<WorkQueuePorts["list"]>()
+			.mockResolvedValueOnce(ok({ schemaVersion: 1, items: [item], room: ROOM }))
+			.mockResolvedValueOnce(ok({ schemaVersion: 1, items: [], room: ROOM }))
+			.mockResolvedValueOnce(ok({ schemaVersion: 1, items: [restoredItem], room: ROOM }));
+		const remove = vi.fn(async () =>
+			ok({
+				schemaVersion: 1,
+				queueId: "queue-1",
+				removed: { ...item, position: 0 },
+				undoToken: "undo-tok-1",
+			}),
+		);
+		const undo = vi.fn(async () =>
+			err("agent_start_queue_not_found", "That undo is no longer available."),
+		);
+		const report = vi.fn();
+		const error = vi.fn();
+		const ctrl = createWorkQueueController({
+			list,
+			get: vi.fn(),
+			startNow: vi.fn(),
+			reorder: vi.fn(),
+			remove,
+			undo,
+			refreshHubs: vi.fn(async () => {}),
+			showFolderQuestion: vi.fn(),
+			report,
+			error,
+			changed: vi.fn(),
+			createActionId: () => "undo-key-restarted",
+		});
+		const hub = makeHub("hub-1", "MacBook Pro");
+		ctrl.observe([hub], {});
+		await flush();
+		const [entry] = ctrl.entries([hub], {});
+		await ctrl.remove(entry);
+		const [toastNotice] = report.mock.calls[0];
+		report.mockClear();
+
+		(toastNotice as { action: { run: () => void } }).action.run();
+		await flush();
+		expect(ctrl.pendingUndos()).toHaveLength(0);
+		expect(error).not.toHaveBeenCalled();
+		expect(report).toHaveBeenCalledWith("Put back in line: Audit invoice exports");
+	});
+
+	it("ignores older in-flight list reads after remove or reorder and reads once more", async () => {
+		const first = makeItem({ queueId: "queue-1", position: 1, title: "First" });
+		const second = makeItem({ queueId: "queue-2", position: 2, title: "Second" });
+		let resolveSlowRead!: (answer: NewAnswer<unknown>) => void;
+		let listCalls = 0;
+		const list = vi.fn<WorkQueuePorts["list"]>(() => {
+			listCalls += 1;
+			if (listCalls === 1) {
+				return Promise.resolve(ok({ schemaVersion: 1, items: [first, second], room: ROOM }));
+			}
+			if (listCalls === 2) {
+				return new Promise((resolve) => {
+					resolveSlowRead = resolve;
+				});
+			}
+			if (listCalls === 3) {
+				return Promise.resolve(
+					ok({
+						schemaVersion: 1,
+						items: [{ ...second, position: 1 }, { ...first, position: 2 }],
+						room: ROOM,
+					}),
+				);
+			}
+			return Promise.resolve(
+				ok({
+					schemaVersion: 1,
+					items: [{ ...first, position: 1 }],
+					room: ROOM,
+				}),
+			);
+		});
+		const reorder = vi.fn(async () =>
+			ok({
+				schemaVersion: 1,
+				queueId: "queue-2",
+				position: 1,
+				items: [{ ...second, position: 1 }, { ...first, position: 2 }],
+			}),
+		);
+		const remove = vi.fn(async () =>
+			ok({
+				schemaVersion: 1,
+				queueId: "queue-2",
+				removed: { ...second, position: 0 },
+				undoToken: "undo-tok-2",
+			}),
+		);
+		let clock = 10_000;
+		const ctrl = createWorkQueueController({
+			list,
+			get: vi.fn(),
+			startNow: vi.fn(),
+			reorder,
+			remove,
+			undo: vi.fn(),
+			refreshHubs: vi.fn(async () => {}),
+			showFolderQuestion: vi.fn(),
+			report: vi.fn(),
+			error: vi.fn(),
+			changed: vi.fn(),
+			now: () => clock,
+		});
+		const hub = makeHub("hub-1", "Studio");
+		ctrl.observe([hub], {});
+		await flush();
+		expect(ctrl.entries([hub], {}).map((e) => e.item.queueId)).toEqual(["queue-1", "queue-2"]);
+
+		// Start a slow poll (#2) while reordering item 2 to the front.
+		clock += 2_000;
+		ctrl.observe([hub], {});
+		expect(listCalls).toBe(2);
+
+		const secondEntry = ctrl.entries([hub], {})[1];
+		expect(await ctrl.reorder(secondEntry, "up")).toBe(true);
+		await flush();
+		// A forced post-write read (#3) ran even while #2 was still in flight.
+		expect(listCalls).toBe(3);
+		expect(ctrl.entries([hub], {}).map((e) => e.item.queueId)).toEqual(["queue-2", "queue-1"]);
+
+		// Now the older read (#2) finally arrives with the pre-reorder order: it must be ignored.
+		resolveSlowRead(ok({ schemaVersion: 1, items: [first, second], room: ROOM }));
+		await flush();
+		expect(ctrl.entries([hub], {}).map((e) => e.item.queueId)).toEqual(["queue-2", "queue-1"]);
+
+		// Removing item 2 also reads fresh (#4) and never resurrects the removed row.
+		const movedSecond = ctrl.entries([hub], {})[0];
+		expect(await ctrl.remove(movedSecond)).toBe(true);
+		await flush();
+		expect(listCalls).toBe(4);
+		expect(ctrl.entries([hub], {}).map((e) => e.item.queueId)).toEqual(["queue-1"]);
 	});
 });

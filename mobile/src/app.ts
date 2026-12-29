@@ -1041,10 +1041,10 @@ export function startApp(root: HTMLElement): () => void {
     root,
     current: () => state,
     epoch: () => connectionEpoch,
-    home: () => homeVisible() || ((state.screen.kind === "agent-chat" || state.screen.kind === "talk") && chatOnly.needsListing()),
+    home: () => homeVisible() || !!workQueue?.openDetailModel() || ((state.screen.kind === "agent-chat" || state.screen.kind === "talk") && chatOnly.needsListing()),
     detached: () => dispose(),
     publish: publishHome,
-    reconcile: async (publish) => { await Promise.all([refreshHubs(publish), refresh(publish)]); },
+    reconcile: async (publish) => { await Promise.all([refreshHubs(publish), refresh(publish)]); }, hubAnswered: (sessions, errors, force) => workQueue?.observe(Object.values(sessions), errors, force),
   });
   const census = sessionCensus.refresh;
   const readHubs = sessionCensus.hubs;
@@ -1133,7 +1133,7 @@ export function startApp(root: HTMLElement): () => void {
     const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
       ["home", "sessions", "terminal", "terminal-failed", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
     if (!hasWorkspace && !keeping) terminalPicture.left(false);
-    for (const child of [...view.children]) if (!hasWorkspace || child !== workspace.node) child.remove();
+    for (const child of [...view.children]) if ((!hasWorkspace || child !== workspace.node) && !child.classList.contains("work-queue-sheet")) child.remove();
 
     // The camera only shows through a webview with nothing painted on it, so
     // the attribute that strips every app surface is set here — the one place

@@ -11,6 +11,7 @@ import {
 import {
 	renderWorkQueueBand,
 	renderWorkQueueDetailSheet,
+	showQueueDetail,
 } from "./workQueueView";
 
 function makeItem(
@@ -64,57 +65,140 @@ afterEach(() => {
 });
 
 describe("workQueueView", () => {
-	it("renders collapsible band with multi-computer sub-headings and pending Undo recovery", () => {
+	it("starts folded, remembers opening, and shows an amber dot only while folded with an action-needed start", () => {
 		saveSettingsPreferences({ ...loadSettingsPreferences(), language: "en" });
 		const open = vi.fn();
 		const fold = vi.fn();
+
+		// Calm waiting starts: folded by default with NO amber dot.
+		const calmRoot = document.createElement("div");
+		calmRoot.append(
+			...renderWorkQueueBand(
+				{
+					entries: [
+						makeEntry({ hubId: "a", computer: "MacBook Pro" }, { queueId: "q1", position: 1 }),
+						makeEntry(
+							{ hubId: "a", computer: "MacBook Pro" },
+							{
+								queueId: "q2",
+								position: 2,
+								waitReason: {
+									kind: "usage_limit",
+									providerId: "claude",
+									accountName: "Work",
+									resetsAtMs: Date.UTC(2026, 11, 29, 7, 0),
+									fromLaunch: false,
+								},
+							},
+						),
+					],
+					now: Date.UTC(2026, 11, 29, 6, 0),
+				},
+				{ open, fold },
+			),
+		);
+		const calmHeading = calmRoot.querySelector<HTMLButtonElement>(`[data-group="${QUEUE_FOLD_KEY}"]`)!;
+		const calmContent = calmRoot.querySelector<HTMLElement>(`[data-list="${QUEUE_FOLD_KEY}"]`)!;
+		expect(calmHeading.getAttribute("aria-expanded")).toBe("false");
+		expect(calmContent.hidden).toBe(true);
+		expect(calmHeading.querySelector(".work-queue__attention-dot")).toBeNull();
+
+		// Action-needed start (including untrusted folder): folded by default WITH amber dot and VoiceOver label.
 		const retryUndo = vi.fn();
 		const discardUndo = vi.fn();
-		const nodes = renderWorkQueueBand(
-			{
-				entries: [
-					makeEntry({ hubId: "a", computer: "MacBook Pro" }, { queueId: "q1", position: 1 }),
-					makeEntry({ hubId: "b", computer: "Studio" }, { queueId: "q2", position: 1, title: "Fix CI cache" }),
-				],
-				pendingUndos: [
-					{
-						id: "undo-1",
-						hubId: "a",
-						computer: "MacBook Pro",
-						title: "Release draft",
-						undoToken: "tok-1",
-						error: "Can't reach MacBook Pro. Try again.",
-					},
-				],
-				now: Date.UTC(2026, 11, 29, 6, 0),
-			},
-			{ open, fold, retryUndo, discardUndo },
+		const attentionRoot = document.createElement("div");
+		attentionRoot.append(
+			...renderWorkQueueBand(
+				{
+					entries: [
+						makeEntry({ hubId: "a", computer: "MacBook Pro" }, { queueId: "q1", position: 1 }),
+						makeEntry(
+							{ hubId: "b", computer: "Studio" },
+							{
+								queueId: "q2",
+								position: 1,
+								title: "Fix CI cache",
+								waitReason: {
+									kind: "folder_unavailable",
+									trustRequired: true,
+									fromLaunch: true,
+								},
+							},
+						),
+					],
+					pendingUndos: [
+						{
+							id: "undo-1",
+							hubId: "a",
+							computer: "MacBook Pro",
+							title: "Release draft",
+							undoToken: "tok-1",
+							error: "Can't reach MacBook Pro. Try again.",
+						},
+					],
+					now: Date.UTC(2026, 11, 29, 6, 0),
+				},
+				{ open, fold, retryUndo, discardUndo },
+			),
 		);
-		const root = document.createElement("div");
-		root.append(...nodes);
 
-		const heading = root.querySelector<HTMLButtonElement>(`[data-group="${QUEUE_FOLD_KEY}"]`)!;
-		expect(heading.getAttribute("aria-expanded")).toBe("true");
+		const heading = attentionRoot.querySelector<HTMLButtonElement>(`[data-group="${QUEUE_FOLD_KEY}"]`)!;
+		const content = attentionRoot.querySelector<HTMLElement>(`[data-list="${QUEUE_FOLD_KEY}"]`)!;
+		expect(heading.getAttribute("aria-expanded")).toBe("false");
+		expect(content.hidden).toBe(true);
 		expect(heading.textContent).toContain("Waiting in line");
 		expect(heading.textContent).toContain("3");
+		const dot = heading.querySelector<HTMLElement>(".work-queue__attention-dot")!;
+		expect(dot).not.toBeNull();
+		expect(dot.getAttribute("role")).toBe("img");
+		expect(dot.getAttribute("aria-label")).toBe("Needs your attention");
 
-		const places = [...root.querySelectorAll(".work-queue__place")].map((el) => el.textContent);
+		// Clicking opens the band, saves departure from default (`true`), hides the folded dot,
+		// and shows multi-computer headings plus the amber folder-trust sentence.
+		heading.click();
+		expect(heading.getAttribute("aria-expanded")).toBe("true");
+		expect(content.hidden).toBe(false);
+		expect(heading.querySelector(".work-queue__attention-dot")).toBeNull();
+		expect(fold).toHaveBeenCalledWith(QUEUE_FOLD_KEY, true);
+
+		const places = [...attentionRoot.querySelectorAll(".work-queue__place")].map((el) => el.textContent);
 		expect(places).toEqual(["MacBook Pro", "Studio"]);
+		const trustRow = attentionRoot.querySelector('[data-queue-open="q2"]')!;
+		expect(trustRow.querySelector(".work-queue__reason--warn")).not.toBeNull();
 
-		root.querySelector<HTMLButtonElement>('[data-queue-open="q2"]')!.click();
+		attentionRoot.querySelector<HTMLButtonElement>('[data-queue-open="q2"]')!.click();
 		expect(open).toHaveBeenCalledWith(phoneQueueKey("b", "q2"));
-
-		root.querySelector<HTMLButtonElement>('[data-undo-retry="undo-1"]')!.click();
+		attentionRoot.querySelector<HTMLButtonElement>('[data-undo-retry="undo-1"]')!.click();
 		expect(retryUndo).toHaveBeenCalledWith("undo-1");
-		root.querySelector<HTMLButtonElement>('[data-undo-discard="undo-1"]')!.click();
+		attentionRoot.querySelector<HTMLButtonElement>('[data-undo-discard="undo-1"]')!.click();
 		expect(discardUndo).toHaveBeenCalledWith("undo-1");
 
+		// Folding back clears the departure (`false`) and restores the amber dot.
 		heading.click();
 		expect(heading.getAttribute("aria-expanded")).toBe("false");
-		expect(fold).toHaveBeenCalledWith(QUEUE_FOLD_KEY, true);
+		expect(heading.querySelector(".work-queue__attention-dot")).not.toBeNull();
+		expect(fold).toHaveBeenLastCalledWith(QUEUE_FOLD_KEY, false);
+
+		// A saved departure in `folded` starts the band open on the next render.
+		const rememberedRoot = document.createElement("div");
+		rememberedRoot.append(
+			...renderWorkQueueBand(
+				{
+					entries: [makeEntry()],
+					now: Date.UTC(2026, 11, 29, 6, 0),
+					folded: new Set([QUEUE_FOLD_KEY]),
+				},
+				{ open },
+			),
+		);
+		expect(
+			rememberedRoot
+				.querySelector<HTMLButtonElement>(`[data-group="${QUEUE_FOLD_KEY}"]`)!
+				.getAttribute("aria-expanded"),
+		).toBe("true");
 	});
 
-	it("renders detail sheet with position, full note, setup facts, and truthful button states", () => {
+	it("renders detail sheet with position, full note, setup facts, and truthful button styles", () => {
 		saveSettingsPreferences({ ...loadSettingsPreferences(), language: "en" });
 		const actions = {
 			dismiss: vi.fn(),
@@ -147,23 +231,30 @@ describe("workQueueView", () => {
 		expect(sheet.querySelector(".work-queue-sheet__meta")!.textContent).toContain("#2 in line on Studio");
 		expect(sheet.querySelector(".work-queue-sheet__note")!.textContent).toBe("Full multi-line task\nwith details.");
 
-		// Usage limit disables Start now; at #2 Move up is enabled and Move to front is omitted (same effect).
-		expect(sheet.querySelector<HTMLButtonElement>('[data-queue-action="startNow"]')!.disabled).toBe(true);
+		// Usage limit disables Start now and gives it the outline style rather than a loud solid block.
+		const startLimit = sheet.querySelector<HTMLButtonElement>('[data-queue-action="startNow"]')!;
+		expect(startLimit.disabled).toBe(true);
+		expect(startLimit.classList.contains("pair-button--outline")).toBe(true);
+		expect(startLimit.classList.contains("pair-button--solid")).toBe(false);
+
 		const moveUp = sheet.querySelector<HTMLButtonElement>('[data-queue-action="moveUp"]')!;
 		expect(moveUp.disabled).toBe(false);
 		expect(sheet.querySelector('[data-queue-action="moveToFront"]')).toBeNull();
 		moveUp.click();
 		expect(actions.moveUp).toHaveBeenCalledWith(entry);
 
-		// At #1, neither Move up nor Move to front is shown.
+		// At #1 with a startable item, Start now is solid and enabled; Move buttons are omitted.
 		const firstSheet = renderWorkQueueDetailSheet(
 			{ entry: makeEntry({ computer: "Studio" }, { position: 1 }), now: Date.UTC(2026, 11, 29, 6, 0) },
 			actions,
 		);
+		const startReady = firstSheet.querySelector<HTMLButtonElement>('[data-queue-action="startNow"]')!;
+		expect(startReady.disabled).toBe(false);
+		expect(startReady.classList.contains("pair-button--solid")).toBe(true);
 		expect(firstSheet.querySelector('[data-queue-action="moveUp"]')).toBeNull();
 		expect(firstSheet.querySelector('[data-queue-action="moveToFront"]')).toBeNull();
 
-		// At #3, both Move up and Move to front appear; unreachable computer disables every action.
+		// At #3 on an unreachable computer, Start now falls back to outline and every action is disabled.
 		const awaySheet = renderWorkQueueDetailSheet(
 			{
 				entry: makeEntry({ computer: "Studio", reachable: false }, { position: 3 }),
@@ -171,13 +262,80 @@ describe("workQueueView", () => {
 			},
 			actions,
 		);
+		expect(
+			awaySheet
+				.querySelector<HTMLButtonElement>('[data-queue-action="startNow"]')!
+				.classList.contains("pair-button--outline"),
+		).toBe(true);
 		for (const action of ["startNow", "moveUp", "moveToFront", "takeOut"]) {
 			expect(awaySheet.querySelector<HTMLButtonElement>(`[data-queue-action="${action}"]`)!.disabled).toBe(true);
 		}
 		expect(awaySheet.textContent).toContain("Can't reach Studio.");
 	});
 
-	it("renders actionable Undo button inside mobile toast and stops click bubbling", () => {
+	it("leaves an open detail sheet untouched when nothing shown changed and preserves scroll when updated", () => {
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language: "en" });
+		const view = document.createElement("div");
+		const baseNow = Date.UTC(2026, 11, 29, 6, 0);
+		let entry = makeEntry({ computer: "Studio" }, { position: 3, notePreview: "Short preview" });
+		let detail: { note: string } | undefined = { note: "Long task body\n".repeat(40) };
+		let open = true;
+		const closeDetail = vi.fn(() => {
+			open = false;
+		});
+		const queue = {
+			openDetailModel: () =>
+				open
+					? {
+							entry: { ...entry, item: { ...entry.item } },
+							detail: detail ? { ...entry.item, note: detail.note } : undefined,
+							loading: false,
+						}
+					: undefined,
+			closeDetail,
+			startNow: vi.fn(async () => true),
+			reorder: vi.fn(async () => true),
+			remove: vi.fn(async () => true),
+		};
+		const back = vi.fn((dismiss: () => void) => dismiss);
+
+		// First mount and scroll down as the person reads a long task.
+		showQueueDetail(view, queue, back, baseNow);
+		const sheet = view.querySelector<HTMLElement>(".work-queue-sheet")!;
+		const panel = sheet.querySelector<HTMLElement>(".sheet__panel")!;
+		const note = sheet.querySelector<HTMLElement>(".work-queue-sheet__note")!;
+		panel.scrollTop = 260;
+
+		// Unchanged list poll: sheet DOM is left completely untouched and scroll stays at 260.
+		showQueueDetail(view, queue, back, baseNow + 2_000);
+		expect(view.querySelector(".work-queue-sheet")).toBe(sheet);
+		expect(view.querySelector(".work-queue-sheet .sheet__panel")).toBe(panel);
+		expect(view.querySelector(".work-queue-sheet__note")).toBe(note);
+		expect(panel.scrollTop).toBe(260);
+		expect(back).toHaveBeenCalledTimes(2);
+
+		// Live update changes position (#3 -> #2): content updates in place and scroll stays at 260.
+		entry = makeEntry({ computer: "Studio" }, { position: 2, notePreview: "Short preview" });
+		showQueueDetail(view, queue, back, baseNow + 4_000);
+		expect(view.querySelector(".work-queue-sheet")).toBe(sheet);
+		expect(sheet.querySelector(".work-queue-sheet__meta")!.textContent).toContain("#2 in line on Studio");
+		expect(sheet.querySelector('[data-queue-action="moveToFront"]')).toBeNull();
+		expect(panel.scrollTop).toBe(260);
+
+		// Switching to a different waiting item resets scroll to 0.
+		entry = makeEntry({ computer: "Studio" }, { queueId: "queue-2", position: 1, title: "Another task" });
+		detail = { note: "Different task body" };
+		showQueueDetail(view, queue, back, baseNow + 6_000);
+		expect(sheet.querySelector(".sheet__title")!.textContent).toBe("Another task");
+		expect(panel.scrollTop).toBe(0);
+
+		// Closing removes the sheet cleanly.
+		open = false;
+		showQueueDetail(view, queue, back, baseNow + 8_000);
+		expect(view.querySelector(".work-queue-sheet")).toBeNull();
+	});
+
+	it("renders actionable Undo button with inner pill inside mobile toast and stops click bubbling", () => {
 		const dismiss = vi.fn();
 		const run = vi.fn();
 		const toast = renderToast(
@@ -188,7 +346,9 @@ describe("workQueueView", () => {
 			},
 			{ dismiss },
 		);
-		toast.querySelector<HTMLButtonElement>(".toast__action")!.click();
+		const button = toast.querySelector<HTMLButtonElement>(".toast__action")!;
+		expect(button.querySelector(".toast__action-pill")!.textContent).toBe("Undo");
+		button.click();
 		expect(dismiss).toHaveBeenCalledTimes(1);
 		expect(run).toHaveBeenCalledTimes(1);
 	});

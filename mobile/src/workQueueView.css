@@ -2,6 +2,21 @@
  * Follows Work's flat `glass/pane` rhythm, 44px touch floors, and Dynamic Type
  * (`--type` / `--type-chrome`). Wait reason lines are never line-clamped. */
 
+.work-queue__fold {
+  padding: 8px 10px 8px 8px;
+}
+
+/* Matches the row unread/attention dot (`workList.css`) when the band is folded
+   and at least one waiting start needs the person to act. */
+.work-queue__attention-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-inline-start: auto;
+  border-radius: 9999px;
+  background: var(--status-blocked);
+}
+
 .work-queue {
   display: flex;
   flex-direction: column;
@@ -126,7 +141,7 @@
 }
 
 .work-queue-sheet__remove {
-  color: var(--destructive);
+  color: var(--muted-foreground);
 }
 
 .work-queue-sheet__facts {

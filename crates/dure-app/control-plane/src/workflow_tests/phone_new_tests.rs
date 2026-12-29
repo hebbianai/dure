@@ -366,6 +366,18 @@ async fn phone_queue_lists_gets_without_restore_reorders_removes_and_undoes_idem
     assert!(removed.get("restore").is_none());
     let undo_token = removed["undoToken"].as_str().unwrap().to_string();
 
+    // A lost-answer retry of the same Remove within the 10-minute window returns
+    // the exact same answer and Undo token instead of losing the task.
+    let removed_again = ask_bridge(
+        Arc::clone(&bridge),
+        Ask::QueueRemove,
+        json!({ "schemaVersion": 1, "queueId": queued_ids[0] }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed_again, removed);
+
     // Revoked phone cannot Undo.
     let revoked = ask_bridge(
         Arc::clone(&bridge),
@@ -406,6 +418,20 @@ async fn phone_queue_lists_gets_without_restore_reorders_removes_and_undoes_idem
     .await
     .unwrap();
     assert_eq!(retried["item"]["queueId"], restored_id);
+
+    // Even after a backend restart (fresh bridge with empty in-memory undo table),
+    // retrying the same Undo answers from the persisted queue item itself.
+    let restarted_bridge: Arc<dyn AgentSpawnBackend> = Arc::new(test_support::new_agents(&state));
+    let retried_after_restart = ask_bridge(
+        Arc::clone(&restarted_bridge),
+        Ask::QueueUndo,
+        json!({ "schemaVersion": 1, "idempotencyKey": "undo-press-1", "undoToken": undo_token }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retried_after_restart["item"]["queueId"], restored_id);
+    assert!(retried_after_restart["item"].get("restore").is_none());
 
     // A different idempotencyKey for the already-used undoToken is refused.
     let second_key = ask_bridge(
@@ -453,4 +479,18 @@ async fn phone_queue_lists_gets_without_restore_reorders_removes_and_undoes_idem
     assert!(started["agentId"].as_str().is_some());
     assert!(started.get("started").is_none());
     assert_eq!(launcher.requests().len(), 1);
+
+    // After the Undo'd item has already started AND the backend restarts, a late
+    // Undo retry still converges as `alreadyStarted: true` instead of `not_found`.
+    let late_retry = ask_bridge(
+        restarted_bridge,
+        Ask::QueueUndo,
+        json!({ "schemaVersion": 1, "idempotencyKey": "undo-press-1", "undoToken": undo_token }),
+        PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(late_retry["alreadyStarted"], true);
+    assert_eq!(late_retry["queueId"], restored_id);
+    assert_eq!(late_retry["agentId"], started["agentId"]);
 }

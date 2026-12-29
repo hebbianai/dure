@@ -18,7 +18,6 @@ import type { WorkSearch } from "./workList";
 
 export const QUEUE_CAPABILITY = "agent_spawn.queue.v1";
 export const QUEUE_FOLD_KEY = "waiting-in-line";
-const WORKING_AGENTS_MAX_LIMIT = 32;
 const KEY_SEPARATOR = "\u0000";
 
 export type PhoneQueuedStartWaitReason =
@@ -104,12 +103,12 @@ export interface PhoneQueuedStartDetail extends PhoneQueuedStartSummary {
 
 export interface PhoneQueueListResult {
 	readonly items: readonly PhoneQueuedStartSummary[];
-	readonly room: PhoneComputerRoom;
+	readonly room: PhoneComputerRoom | null;
 }
 
 export interface PhoneQueueDetailResult {
 	readonly item: PhoneQueuedStartDetail;
-	readonly room: PhoneComputerRoom;
+	readonly room: PhoneComputerRoom | null;
 }
 
 export interface PhoneQueueStartNowResult {
@@ -136,7 +135,7 @@ export type PhoneQueueUndoResult =
 	| {
 			readonly kind: "queued";
 			readonly item: PhoneQueuedStartSummary;
-			readonly room: PhoneComputerRoom;
+			readonly room: PhoneComputerRoom | null;
 	  }
 	| {
 			readonly kind: "already_started";
@@ -153,14 +152,16 @@ export interface PhoneQueuedEntry {
 	readonly item: PhoneQueuedStartSummary;
 }
 
-/** A failed Undo kept on this phone with its stable `idempotencyKey` (`id`)
- * and opaque hub `undoToken` so retries never duplicate or lose the task. */
+/** A failed Undo or unconfirmed Take out kept on this phone so retries never
+ * duplicate or lose the task. */
 export interface PendingPhoneQueueUndo {
 	readonly id: string;
+	readonly kind?: "undo" | "remove";
 	readonly hubId: string;
 	readonly computer: string;
 	readonly title: string;
 	readonly undoToken: string;
+	readonly queueId?: string;
 	readonly error: string;
 }
 
@@ -265,9 +266,9 @@ export function parsePhoneQueueWaitReason(
 	}
 }
 
-function parseRoom(raw: unknown): PhoneComputerRoom {
+function parseRoom(raw: unknown): PhoneComputerRoom | null {
 	const value = asRecord(raw);
-	if (!value) throw new Error("Invalid queue room");
+	if (!value) return null;
 	const {
 		workingAgents,
 		maxWorking,
@@ -279,8 +280,7 @@ function parseRoom(raw: unknown): PhoneComputerRoom {
 	const configured =
 		configuredMaxWorking === null || configuredMaxWorking === undefined
 			? null
-			: positiveInteger(configuredMaxWorking) &&
-					configuredMaxWorking <= WORKING_AGENTS_MAX_LIMIT
+			: positiveInteger(configuredMaxWorking)
 				? configuredMaxWorking
 				: undefined;
 	if (
@@ -291,7 +291,7 @@ function parseRoom(raw: unknown): PhoneComputerRoom {
 		typeof loadLevel !== "string" ||
 		typeof memoryLevel !== "string"
 	) {
-		throw new Error("Invalid queue room");
+		return null;
 	}
 	return {
 		workingAgents,
@@ -338,13 +338,63 @@ function parseSummary(raw: unknown): PhoneQueuedStartSummary {
 	};
 }
 
+function parseSummaryOrNull(raw: unknown): PhoneQueuedStartSummary | null {
+	try {
+		return parseSummary(raw);
+	} catch {
+		const value = asRecord(raw);
+		if (
+			!value ||
+			!nonEmptyString(value.queueId) ||
+			!nonNegativeInteger(value.position) ||
+			typeof value.title !== "string" ||
+			!nonNegativeInteger(value.createdAtMs)
+		) {
+			return null;
+		}
+		return {
+			queueId: value.queueId,
+			idempotencyKey: asNonEmptyString(value.idempotencyKey) ?? value.queueId,
+			position: value.position,
+			title: value.title,
+			projectName: nullableString(value.projectName),
+			providerId: nullableString(value.providerId),
+			accountName: nullableString(value.accountName),
+			model: nullableString(value.model),
+			effort: nullableString(value.effort),
+			permissionMode: nullableString(value.permissionMode),
+			notePreview: typeof value.notePreview === "string" ? value.notePreview : "",
+			createdAtMs: value.createdAtMs,
+			updatedAtMs: nonNegativeInteger(value.updatedAtMs)
+				? value.updatedAtMs
+				: value.createdAtMs,
+			waitReason: {
+				kind: "start_blocked",
+				code: "agent_start_queue_unreadable_row",
+				fromLaunch: false,
+			},
+			canStartNow: false,
+			unreadable: true,
+		};
+	}
+}
+
+function parseSummaryList(rawItems: readonly unknown[]): PhoneQueuedStartSummary[] {
+	const items: PhoneQueuedStartSummary[] = [];
+	for (const raw of rawItems) {
+		const parsed = parseSummaryOrNull(raw);
+		if (parsed) items.push(parsed);
+	}
+	return items;
+}
+
 export function parsePhoneQueueList(raw: unknown): PhoneQueueListResult {
 	const value = asRecord(raw);
 	if (value?.schemaVersion !== 1 || !Array.isArray(value.items)) {
 		throw new Error("Invalid queue list");
 	}
 	return {
-		items: value.items.map(parseSummary),
+		items: parseSummaryList(value.items),
 		room: parseRoom(value.room),
 	};
 }
@@ -391,7 +441,7 @@ export function parsePhoneQueueReorder(raw: unknown): PhoneQueueReorderResult {
 	return {
 		queueId: value.queueId,
 		position: value.position,
-		items: value.items.map(parseSummary),
+		items: parseSummaryList(value.items),
 	};
 }
 
@@ -435,8 +485,8 @@ export function parsePhoneQueueUndo(raw: unknown): PhoneQueueUndoResult {
 	};
 }
 
-/** Whether Start now is offered for a waiting item: disabled when waiting on a
- * login usage limit, when an account/model/permission must be replaced on the
+/** Whether Start now is offered for a waiting item: disabled when waiting on an
+ * account usage limit, when an account/model/permission must be replaced on the
  * computer, or on unreadable/permanent blocks. */
 export function canStartPhoneQueuedItemNow(
 	item: Pick<PhoneQueuedStartSummary, "canStartNow" | "waitReason" | "unreadable">,
@@ -446,12 +496,12 @@ export function canStartPhoneQueuedItemNow(
 	if (!reason) return item.canStartNow;
 	switch (reason.kind) {
 		case "computer_busy":
+		case "unknown":
 			return item.canStartNow;
 		case "usage_limit":
 		case "account_removed":
 		case "permission_removed":
 		case "model_unavailable":
-		case "unknown":
 			return false;
 		case "folder_unavailable":
 			return item.canStartNow && reason.fromLaunch;
@@ -476,10 +526,9 @@ export function isPhoneQueueWarningReason(
 		case "permission_removed":
 		case "model_unavailable":
 		case "sign_in_required":
+		case "folder_unavailable":
 		case "start_blocked":
 			return true;
-		case "folder_unavailable":
-			return !reason.trustRequired;
 		default:
 			return false;
 	}
@@ -505,7 +554,7 @@ export function phoneQueuePermissionLabel(mode: string | null): string | null {
 	return mode;
 }
 
-function loginTargetLabel(
+function accountTargetLabel(
 	providerId: string | null,
 	accountName: string | null,
 ): string | null {
@@ -548,7 +597,7 @@ export function formatPhoneQueueWaitReason(
 				limit: reason.maxWorking,
 			});
 		case "usage_limit": {
-			const target = loginTargetLabel(reason.providerId, reason.accountName);
+			const target = accountTargetLabel(reason.providerId, reason.accountName);
 			if (reason.resetsAtMs !== null) {
 				const until = dayAndClockIn(language, reason.resetsAtMs, nowMs);
 				return target
@@ -560,7 +609,7 @@ export function formatPhoneQueueWaitReason(
 				: t("work.queue.reason.usageLimit");
 		}
 		case "sign_in_required": {
-			const target = loginTargetLabel(reason.providerId, reason.accountName);
+			const target = accountTargetLabel(reason.providerId, reason.accountName);
 			return target
 				? t("work.queue.reason.signInNamed", { target, computer })
 				: t("work.queue.reason.signIn", { computer });
