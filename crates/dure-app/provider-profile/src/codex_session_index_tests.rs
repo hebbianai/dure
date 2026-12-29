@@ -1,13 +1,15 @@
-use crate::overlay_topology::link_provider_profile_shared_state;
+use crate::overlay_topology::{blocked_links, check_links, link_shared_state};
+use crate::prepare_codex_overlay_for_test;
 use crate::regenerated_copy::{SetAside, take_reported};
-use crate::{
-    check_provider_profile_links, inspect_provider_profile_blocked_links,
-    prepare_codex_overlay_for_test,
-};
+use dure_private_files::{Entry, FileId};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -17,9 +19,8 @@ const LOCK: &str = "session_index.jsonl.lock";
 const COMMON: &[u8] = b"{\"id\":1,\"thread_name\":\"keep\"}\n";
 const DELETED: &[u8] = b"{\"id\":2,\"thread_name\":\"deleted\"}\n";
 
-fn identity(path: &Path) -> (u64, u64) {
-    let entry = fs::symlink_metadata(path).unwrap();
-    (entry.dev(), entry.ino())
+fn identity(path: &Path) -> FileId {
+    Entry::at(path).unwrap().id()
 }
 
 fn append(path: &Path, bytes: &[u8]) {
@@ -129,11 +130,8 @@ fn check_delete(delete_in_account: bool) {
         };
         let saved = before();
         take_reported();
-        check_provider_profile_links("codex", home, &split.account).unwrap();
-        assert_eq!(
-            inspect_provider_profile_blocked_links("codex", home, &split.account),
-            None
-        );
+        check_links("codex", home, &split.account).unwrap();
+        assert_eq!(blocked_links("codex", home, &split.account), None);
         assert_eq!(before(), saved);
         assert_eq!(identity(&split.own), account_inode);
         assert_eq!(identity(&split.shared), original);
@@ -141,7 +139,7 @@ fn check_delete(delete_in_account: bool) {
         assert!(kept(&split.account).is_empty());
 
         if usage_check {
-            link_provider_profile_shared_state("codex", home, &split.account).unwrap();
+            link_shared_state("codex", home, &split.account).unwrap();
         } else {
             split.launch().unwrap();
         }
@@ -250,7 +248,7 @@ fn an_append_after_publication_does_not_prevent_rollback() {
     let split = Split::new(true);
     let original = identity(&split.own);
     let contents = fs::read(&split.own).unwrap();
-    let linked = crate::platform::prepare_links(
+    let linked = crate::linked_profile::prepare_links(
         split.home.path(),
         &split.account,
         &crate::CODEX_OVERLAY_POLICY,
@@ -278,7 +276,7 @@ fn a_codex_writer_in_either_home_can_finish_before_the_merge() {
         } else {
             (split.canonical.join(LOCK), &split.shared)
         };
-        let held = crate::platform::open_lock(&lock).unwrap();
+        let held = crate::platform::open_providers_lock(&lock).unwrap();
         let original = identity(&lock);
         fs2::FileExt::lock_exclusive(&held).unwrap();
         let profile =
@@ -291,7 +289,11 @@ fn a_codex_writer_in_either_home_can_finish_before_the_merge() {
                 assert!(!repair.is_finished() && Instant::now() < deadline);
                 match fs2::FileExt::try_lock_exclusive(&profile) {
                     Ok(()) => fs2::FileExt::unlock(&profile).unwrap(),
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(error)
+                        if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+                    {
+                        break;
+                    }
                     Err(error) => panic!("{error}"),
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -312,8 +314,9 @@ fn a_codex_writer_in_either_home_can_finish_before_the_merge() {
         split.assert_merged();
         for folder in [&split.account, &split.canonical] {
             let path = folder.join(LOCK);
+            #[cfg(unix)]
             assert_eq!(fs::symlink_metadata(&path).unwrap().mode() & 0o777, 0o600);
-            let lock = crate::platform::open_lock(&path).unwrap();
+            let lock = crate::platform::open_providers_lock(&path).unwrap();
             fs2::FileExt::try_lock_exclusive(&lock).unwrap();
         }
     }
@@ -329,7 +332,7 @@ fn a_busy_lock_in_either_home_times_out_without_changing_the_indexes() {
             &split.canonical
         }
         .join(LOCK);
-        let held = crate::platform::open_lock(&path).unwrap();
+        let held = crate::platform::open_providers_lock(&path).unwrap();
         fs2::FileExt::lock_exclusive(&held).unwrap();
         let original = identity(&path);
         let before = split.snapshot();
@@ -372,13 +375,12 @@ fn an_untrusted_lock_is_never_followed_or_replaced() {
 }
 
 impl Split {
-    fn snapshot(&self) -> [((u64, u64), Vec<u8>); 2] {
+    fn snapshot(&self) -> [(FileId, Vec<u8>); 2] {
         [&self.own, &self.shared].map(|path| (identity(path), fs::read(path).unwrap()))
     }
 
     fn refused(&self, code: &str) {
-        let error =
-            check_provider_profile_links("codex", self.home.path(), &self.account).unwrap_err();
+        let error = check_links("codex", self.home.path(), &self.account).unwrap_err();
         assert!(error.starts_with(code), "{error}");
         assert_eq!(self.launch().unwrap_err(), error);
         assert!(kept(&self.account).is_empty());
@@ -386,19 +388,8 @@ impl Split {
     }
 }
 
-#[test]
-fn only_a_plain_index_with_a_real_canonical_source_can_be_repaired() {
-    let split = Split::new(true);
-    let source = fs::read(&split.shared).unwrap();
-    fs::remove_file(&split.own).unwrap();
-    symlink(&split.shared, &split.own).unwrap();
-    split.refused("credential_overlay_wrong_type:");
-    assert_eq!(fs::read_link(&split.own).unwrap(), split.shared);
-    fs::remove_file(&split.own).unwrap();
-    fs::create_dir(&split.own).unwrap();
-    split.refused("credential_overlay_wrong_type:");
-    assert!(split.own.is_dir());
-    fs::remove_dir(&split.own).unwrap();
+#[cfg(unix)]
+fn a_pipe_and_a_socket_are_refused(split: &Split) {
     let pipe = std::ffi::CString::new(split.own.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
     split.refused("credential_overlay_wrong_type:");
@@ -422,6 +413,23 @@ fn only_a_plain_index_with_a_real_canonical_source_can_be_repaired() {
             .is_socket()
     );
     drop(socket);
+}
+
+#[test]
+fn only_a_plain_index_with_a_real_canonical_source_can_be_repaired() {
+    let split = Split::new(true);
+    let source = fs::read(&split.shared).unwrap();
+    fs::remove_file(&split.own).unwrap();
+    symlink(&split.shared, &split.own).unwrap();
+    split.refused("credential_overlay_wrong_type:");
+    assert_eq!(fs::read_link(&split.own).unwrap(), split.shared);
+    fs::remove_file(&split.own).unwrap();
+    fs::create_dir(&split.own).unwrap();
+    split.refused("credential_overlay_wrong_type:");
+    assert!(split.own.is_dir());
+    fs::remove_dir(&split.own).unwrap();
+    #[cfg(unix)]
+    a_pipe_and_a_socket_are_refused(&split);
     assert_eq!(fs::read(&split.shared).unwrap(), source);
 
     let split = Split::new(true);
@@ -435,6 +443,7 @@ fn only_a_plain_index_with_a_real_canonical_source_can_be_repaired() {
     assert_eq!(fs::read(&split.own).unwrap(), original);
 }
 
+#[cfg(unix)]
 #[test]
 fn unreadable_indexes_are_refused_before_publication() {
     if unsafe { libc::geteuid() } == 0 {
@@ -457,12 +466,12 @@ fn a_separate_history_still_blocks_both_providers() {
         let home = tempfile::tempdir().unwrap();
         let account = home.path().join(format!(".dure/accounts/{provider}-work"));
         fs::create_dir_all(&account).unwrap();
-        let link = || link_provider_profile_shared_state(provider, home.path(), &account);
+        let link = || link_shared_state(provider, home.path(), &account);
         link().unwrap();
         let own = account.join("history.jsonl");
         let shared = home.path().join(format!(".{provider}/history.jsonl"));
         rewrite(&own, b"own history");
-        let error = check_provider_profile_links(provider, home.path(), &account).unwrap_err();
+        let error = check_links(provider, home.path(), &account).unwrap_err();
         assert!(
             error.starts_with("credential_overlay_wrong_target:"),
             "{error}"
@@ -477,12 +486,10 @@ fn a_separate_history_still_blocks_both_providers() {
 #[test]
 fn a_foreign_owned_index_is_ineligible() {
     let split = Split::new(true);
-    let own = fs::symlink_metadata(&split.own).unwrap();
-    let foreign = own.uid().wrapping_add(1);
-    assert_eq!(
-        crate::codex_session_index::check_account(&own, foreign),
-        Err("credential_overlay_wrong_target")
-    );
+    let own = Entry::at(&split.own).unwrap();
+    let check = crate::codex_session_index::check_account;
+    assert_eq!(check(&own, own.is_this_accounts()), Ok(()));
+    assert_eq!(check(&own, false), Err("credential_overlay_wrong_target"));
 }
 
 #[test]
@@ -588,4 +595,21 @@ fn a_lost_source_between_inspection_and_publication_is_not_recreated_for_repair(
     );
     assert!(!split.shared.exists());
     assert_eq!(identity(&split.own), original);
+}
+
+/// Codex makes its lock with the access of the folder it is in, and its
+/// sandbox can read the person's own one.
+#[cfg(windows)]
+#[test]
+fn a_lock_of_codex_that_others_may_read_is_taken() {
+    let split = Split::new(true);
+    crate::windows_tests::others(&split.canonical, Some("RX"));
+    let lock = split.canonical.join(LOCK);
+    fs::write(&lock, b"").unwrap();
+    assert!(Entry::at(&lock).unwrap().others_may_open());
+    let original = identity(&lock);
+    split.launch().unwrap();
+    split.assert_merged();
+    assert_eq!(identity(&lock), original);
+    assert!(Entry::at(&split.shared).unwrap().others_may_open());
 }

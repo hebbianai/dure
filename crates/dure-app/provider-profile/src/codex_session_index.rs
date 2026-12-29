@@ -2,13 +2,12 @@
 //! the old one. Rejoin the two indexes without replacing the shared inode.
 
 use std::collections::HashSet;
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dure_private_files::{Entry, open_without_following};
+use dure_private_files::{Entry, open_without_following, replace_file};
 
 use super::{
     FaultInjection, FileGeneration, OverlayTransaction, PublishedPath, platform,
@@ -35,23 +34,21 @@ fn changed() -> String {
     )
 }
 
-pub(super) fn check_account(entry: &Metadata, euid: u32) -> Result<(), &'static str> {
-    if !entry.is_file() || entry.is_symlink() {
+/// `ours` is whether this account owns `entry`.
+pub(super) fn check_account(entry: &Entry, ours: bool) -> Result<(), &'static str> {
+    if !entry.metadata().is_file() || entry.is_link() {
         return Err("credential_overlay_wrong_type");
     }
-    if entry.uid() != euid {
+    if !ours {
         return Err("credential_overlay_wrong_target");
     }
     Ok(())
 }
 
-fn open_index(path: &Path, expected: &Metadata, options: &mut OpenOptions) -> Result<File, String> {
+fn open_index(path: &Path, expected: &Entry, options: &mut OpenOptions) -> Result<File, String> {
     let file = open_without_following(path, options).map_err(index_io)?;
     let entry = Entry::of(&file).map_err(index_io)?;
-    if !entry.metadata().is_file()
-        || !entry.is_this_accounts()
-        || FileGeneration::of(&entry).identity() != FileGeneration::from(expected).identity()
-    {
+    if !entry.metadata().is_file() || !entry.is_this_accounts() || entry.id() != expected.id() {
         return Err(changed());
     }
     Ok(file)
@@ -67,9 +64,9 @@ pub(super) struct SplitIndex {
 impl SplitIndex {
     pub(super) fn inspect(
         source: &Path,
-        shared: &Metadata,
+        shared: &Entry,
         destination: &Path,
-        own: &Metadata,
+        own: &Entry,
     ) -> Result<Self, String> {
         Ok(Self {
             shared: open_index(source, shared, OpenOptions::new().read(true))?,
@@ -86,19 +83,17 @@ impl SplitIndex {
     ) -> Result<(), String> {
         let locks = lock_indexes(source, destination, LOCK_WAIT)?;
         let shared = require_canonical_entry(source, false)?;
-        let own = fs::symlink_metadata(destination).map_err(index_io)?;
-        check_account(&own, unsafe { libc::geteuid() })
+        let own = Entry::at(destination).map_err(index_io)?;
+        check_account(&own, own.is_this_accounts())
             .map_err(|code| typed_error(code, "untrusted account session index"))?;
         let mut locked = Self::inspect(source, &shared, destination, &own)?;
-        let original = PublishedPath::from_metadata(destination.to_path_buf(), &own);
-        let canonical = FileGeneration::from(&shared);
-        if original.generation.identity() == canonical.identity() {
+        let original = PublishedPath::from_entry(destination.to_path_buf(), &own);
+        let canonical = FileGeneration::of(&shared);
+        if own.id() == shared.id() {
             return Ok(());
         }
-        if original.generation.identity()
-            != FileGeneration::from(&self.own.metadata().map_err(index_io)?).identity()
-            || canonical.identity()
-                != FileGeneration::from(&self.shared.metadata().map_err(index_io)?).identity()
+        if own.id() != Entry::of(&self.own).map_err(index_io)?.id()
+            || shared.id() != Entry::of(&self.shared).map_err(index_io)?.id()
         {
             return Err(changed());
         }
@@ -153,13 +148,12 @@ impl SplitIndex {
         {
             return Err(changed());
         }
-        fs::rename(&stage, destination).map_err(index_io)?;
+        replace_file(&stage, destination).map_err(index_io)?;
         repair.relinked = true;
         sync_parent_directory(destination)?;
         fault.after_mutation()?;
         if !repair.published.is_current()
-            || FileGeneration::from(&require_canonical_entry(source, false)?).identity()
-                != canonical.identity()
+            || require_canonical_entry(source, false)?.id() != shared.id()
         {
             return Err(changed());
         }
@@ -198,7 +192,7 @@ impl SplitIndex {
 }
 
 /// Called only from overlay publication under the profile lock. Codex locks
-/// these persistent files with flock, even when it replaces the index itself.
+/// these persistent files, even when it replaces the index itself.
 fn lock_indexes(source: &Path, destination: &Path, wait: Duration) -> Result<Vec<File>, String> {
     let mut paths = vec![
         source.with_extension("jsonl.lock"),
@@ -225,7 +219,7 @@ fn lock_indexes(source: &Path, destination: &Path, wait: Duration) -> Result<Vec
         if Entry::at(path).is_ok_and(|entry| !trusted(&entry)) {
             return Err(untrusted());
         }
-        let file = platform::open_lock(path).map_err(failed)?;
+        let file = platform::open_providers_lock(path).map_err(failed)?;
         if !trusted(&Entry::of(&file).map_err(failed)?) {
             return Err(untrusted());
         }
@@ -284,7 +278,7 @@ impl Repair {
         let destination = &self.published.path;
         let restored = self.kept.is_current()
             && if self.relinked {
-                self.published.is_current() && fs::rename(&self.kept.path, destination).is_ok()
+                self.published.is_current() && replace_file(&self.kept.path, destination).is_ok()
             } else {
                 hard_link_path(destination, self.kept.generation).is_current()
                     && fs::remove_file(&self.kept.path).is_ok()

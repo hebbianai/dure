@@ -1,4 +1,4 @@
-import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
+import { serverStartFailure } from "@/lib/agents/serverStartFailure";
 import {
 	CONVERSATION_WRITER_CONFLICT_CODE,
 	isConversationHeldElsewhere,
@@ -38,8 +38,8 @@ export function sessionStartFailureReason(detail: string): string {
 	if (detail.startsWith(CONVERSATION_WRITER_CONFLICT_CODE)) {
 		return t("terminal.recovery.heldElsewhere");
 	}
-	const signIn = serverSignInNeeded(detail);
-	if (signIn) return signIn;
+	const ofServer = serverStartFailure(detail);
+	if (ofServer) return ofServer;
 	switch (detail) {
 		// Not "still runs": a Host process that died, as in a reboot, leaves its
 		// session listed as ready.

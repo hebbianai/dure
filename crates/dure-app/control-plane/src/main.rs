@@ -469,7 +469,11 @@ async fn execute(command: Command) -> Result<(), dure_control_plane::ControlPlan
             }
             Err(error) => Err(error),
         },
-        Command::Serve(options, launch) => serve(options, launch).await,
+        Command::Serve(options, launch) => {
+            #[cfg(target_os = "macos")]
+            std::thread::spawn(dure_control_plane::macos_starter_cleanup::reap_orphaned_jobs);
+            serve(options, launch).await
+        }
     }
 }
 
