@@ -1,9 +1,33 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+	claimIssueUrl,
 	createWorkTeamGithubCache,
 	parseClaimIssueNumber,
 	TEAM_GITHUB_REFRESH_MS,
 } from "@/lib/work/workTeamGithub";
+
+it("links an issue only through its explicit address or a matching known GitHub repository", () => {
+	const claim = { issue: "42", repository: "/repo/.git" };
+	const repo = { path: "/repo", repositoryKey: "github.com/example/repo", kind: "ssh" as const };
+	const url = "https://github.com/example/repo/issues/42";
+	expect(claimIssueUrl(claim, repo)).toBe(url);
+	expect(claimIssueUrl({ ...claim, issue: url })).toBe(url);
+	expect(claimIssueUrl({ ...claim, issue: "example/repo#42" })).toBe(url);
+	expect(claimIssueUrl(claim, { ...repo, path: "/other" })).toBeUndefined();
+	expect(claimIssueUrl(claim, { ...repo, repositoryKey: "other.com/example/repo" })).toBeUndefined();
+	expect(claimIssueUrl({ ...claim, issue: "javascript:evil/issues/42" })).toBeUndefined();
+});
+
+it("uses the Team issue cache for the local checkout without guessing a server's repository", () => {
+	const item = { repository: "/repo/.git", issue: "42" };
+	const project = { path: "/repo", kind: "local" as const };
+	const url = "https://github.com/example/repo/issues/42";
+	const lookup = vi.fn().mockReturnValue({ number: 42, title: "Issue", closed: false, url });
+	expect(claimIssueUrl(item, project, lookup)).toBe(url);
+	expect(lookup).toHaveBeenCalledExactlyOnceWith("/repo", 42);
+	expect(claimIssueUrl(item, { ...project, kind: "ssh" }, lookup)).toBeUndefined();
+	expect(claimIssueUrl(item, { ...project, path: "/other" }, lookup)).toBeUndefined();
+});
 
 describe("parseClaimIssueNumber", () => {
 	it("parses plain, hash-prefixed, qualified, and URL issue references", () => {

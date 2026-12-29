@@ -117,29 +117,58 @@ where
     }
 }
 
-/// What became of it within `budget`. After that it may still arrive.
-async fn within(budget: Duration, answering: impl Future<Output = Answered>) -> Answered {
-    tokio::time::timeout(budget, answering)
+/// What became of it within `budget`, which `agent` and the answer share.
+/// `agent` finds the one the alert names, and `open` asks the computer for
+/// the person's conversation with it. Nothing is sent unless that is
+/// `conversation`. Once the sending began, it may still arrive after the time
+/// is up.
+async fn within<F>(
+    budget: Duration,
+    conversation: &str,
+    agent: impl Future<Output = Option<String>>,
+    open: impl FnOnce(PersonalCommand) -> F,
+    answering: impl Future<Output = Answered>,
+) -> Answered
+where
+    F: Future<Output = Result<PersonalOutcome, CommandError>>,
+{
+    let deadline = tokio::time::Instant::now() + budget;
+    let named = async {
+        let agent_id = agent.await?;
+        match open(PersonalCommand::Open { agent_id }).await.ok()? {
+            PersonalOutcome::Result(document) => {
+                (document.get("conversation")?.as_str()? == conversation).then_some(())
+            }
+            PersonalOutcome::Failed(_) => None,
+        }
+    };
+    if !matches!(tokio::time::timeout_at(deadline, named).await, Ok(Some(()))) {
+        return Answered::Refused;
+    }
+    tokio::time::timeout_at(deadline, answering)
         .await
         .unwrap_or(Answered::Unconfirmed)
 }
 
-/// [`answer_with`], to the paired computer `hub`, within [`ANSWER_BUDGET`].
+/// [`answer_with`], to the paired computer `hub`, within [`ANSWER_BUDGET`]
+/// and only in the conversation with `agent`.
 pub(crate) async fn answer_message(
     app: &tauri::AppHandle,
     hub: &str,
     (conversation, seq): (&str, u64),
+    agent: impl Future<Output = Option<String>>,
     text: &str,
     client_id: &str,
 ) -> Answered {
-    let answering = answer_with(conversation, seq, text, client_id, |command| {
+    let command = |command| {
         let input = PersonalCommandInput {
             box_id: OWN_BOX.to_string(),
             command,
         };
         hub_personal_command(app.clone(), hub.to_string(), input)
-    });
-    within(ANSWER_BUDGET, answering).await
+    };
+    let answering = answer_with(conversation, seq, text, client_id, command);
+    within(ANSWER_BUDGET, conversation, agent, command, answering).await
 }
 
 #[derive(Deserialize)]
@@ -322,10 +351,107 @@ mod tests {
         }
     }
 
+    fn opened(conversation: &str) -> Result<PersonalOutcome, CommandError> {
+        Ok(PersonalOutcome::Result(
+            json!({ "schemaVersion": 1, "conversation": conversation, "principal": "prn-1" }),
+        ))
+    }
+
     #[test]
-    fn an_answer_still_on_its_way_when_time_is_up_may_arrive() {
-        let late = within(Duration::ZERO, std::future::pending());
+    fn an_answer_goes_only_into_the_conversation_with_the_alerts_agent() {
+        for (agent, opens, sends) in [
+            (Some("agent-1"), opened("cnv-1"), true),
+            (Some("agent-1"), opened("cnv-2"), false),
+            (None, opened("cnv-1"), false),
+            (
+                Some("agent-1"),
+                Ok(PersonalOutcome::Result(
+                    json!({ "refused": { "refused": "not_found" } }),
+                )),
+                false,
+            ),
+            (
+                Some("agent-1"),
+                Ok(PersonalOutcome::Failed(PersonalFailure::Unavailable)),
+                false,
+            ),
+        ] {
+            let (sent, asked) = (std::cell::Cell::new(false), std::cell::RefCell::new(None));
+            let answered = tauri::async_runtime::block_on(within(
+                Duration::from_secs(5),
+                "cnv-1",
+                std::future::ready(agent.map(str::to_string)),
+                |command| {
+                    *asked.borrow_mut() = Some(serde_json::to_value(command).expect("encodes"));
+                    std::future::ready(opens)
+                },
+                async {
+                    sent.set(true);
+                    Answered::Kept
+                },
+            ));
+            assert_eq!(sent.get(), sends);
+            assert_eq!(
+                answered,
+                if sends {
+                    Answered::Kept
+                } else {
+                    Answered::Refused
+                }
+            );
+            assert_eq!(
+                asked.into_inner(),
+                agent.map(|agent| json!({ "do": "open", "agentId": agent }))
+            );
+        }
+    }
+
+    /// The lookup and the answer share one limit. Before the sending began
+    /// nothing can arrive; after it, the answer may.
+    #[test]
+    fn time_that_runs_out_before_the_sending_leaves_the_answer_unsent() {
+        let soon = Duration::from_millis(20);
+        let agent = || std::future::ready(Some("agent-1".to_string()));
+        let unsent = || async { panic!("nothing is sent") };
+        let slow_catalog = within(
+            soon,
+            "cnv-1",
+            std::future::pending(),
+            |_| std::future::ready(opened("cnv-1")),
+            unsent(),
+        );
+        assert_eq!(
+            tauri::async_runtime::block_on(slow_catalog),
+            Answered::Refused
+        );
+        let slow_open = within(soon, "cnv-1", agent(), |_| std::future::pending(), unsent());
+        assert_eq!(tauri::async_runtime::block_on(slow_open), Answered::Refused);
+        let late = within(
+            soon,
+            "cnv-1",
+            agent(),
+            |_| std::future::ready(opened("cnv-1")),
+            std::future::pending(),
+        );
         assert_eq!(tauri::async_runtime::block_on(late), Answered::Unconfirmed);
+        // The sending gets only the time the lookup left.
+        let shared = within(
+            Duration::from_secs(2),
+            "cnv-1",
+            async {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                Some("agent-1".to_string())
+            },
+            |_| std::future::ready(opened("cnv-1")),
+            async {
+                tokio::time::sleep(Duration::from_millis(1600)).await;
+                Answered::Kept
+            },
+        );
+        assert_eq!(
+            tauri::async_runtime::block_on(shared),
+            Answered::Unconfirmed
+        );
     }
 
     /// The computer took nothing: the answer stays in the box.

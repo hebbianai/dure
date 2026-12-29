@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { issueTitles, teamProgress } from "../work-side.fixture-issues.ts";
 import {
   parseUiCaptureArguments,
   UI_CAPTURE_FIXTURES,
@@ -139,6 +140,18 @@ describe("ui:capture fixtures", () => {
     }
   });
 
+  it("captures Work suggested replies at both widths and in both themes", () => {
+    const fixture = UI_CAPTURE_FIXTURES["work-questions"];
+    const views = uiCaptureViews(fixture);
+    for (const state of ["choices", "choices-long", "choices-sent", "choices-refused", "choices-ko"]) {
+      for (const scene of [state, `${state}-narrow`]) {
+        const viewport = fixture.viewportForScene?.(scene) ?? fixture.viewport;
+        expect(viewport.width).toBe(scene === state ? 900 : 400);
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
   it("shows the Work limit warning beside a folder question at three window widths", () => {
     for (const width of [1440, 1000, 720]) {
       const fixture = UI_CAPTURE_FIXTURES[`work-corner-${width}`];
@@ -211,6 +224,28 @@ describe("ui:capture fixtures", () => {
           .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
       );
     }
+  });
+
+  it("shows unstaffed issues and claimed jobs in Work in both themes", () => {
+    for (const [fixture, scenes] of Object.entries({
+      "work-unfinished": ["claim", "claim-four", "claim-interrupted", "claim-ended", "claim-long", "claim-four-ko"],
+      "work-side": ["team-progress", "team-progress-narrow", "team-progress-ko", "team-solo"],
+    })) {
+      const views = uiCaptureViews(UI_CAPTURE_FIXTURES[fixture]);
+      for (const scene of scenes) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
+  it("pairs an unstaffed title with the claimed agent that asks a question in team-progress", () => {
+    const lead = { id: "lead" };
+    const waiting = { id: "token-migration" };
+    const { agents, items } = teamProgress(false, 1, lead, { id: "runner" }, waiting);
+    expect(agents).toContain(waiting);
+    expect(items).toContainEqual(expect.objectContaining({ issue: "410", lead: lead.id, owner: waiting.id }));
+    const unstaffed = items.find((item) => item.state === "no_worker");
+    expect(issueTitles[unstaffed.issue]).toBe("Refresh expired tokens");
   });
 
   it("shows command messages in both languages at the minimum and a wider window size", () => {

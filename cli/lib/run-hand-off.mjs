@@ -61,7 +61,7 @@ export async function planHandOff({ opts, backend, registry, caller, brief, retr
     if (!result || typeof result.state !== "string") refuse("Check dure runs list before trying again. The handoff answer was unreadable.");
     if (result.state === "start") {
       if (finish || route.claimed || route.reuse || !isDureDomainIdV1(result.key)) refuse("Check dure runs list before trying again. No new agent was started.");
-      return { key: result.key, finish: () => request(result.key) };
+      return { key: result.key, reporters, finish: () => request(result.key) };
     }
     return { result, ...describe(result) };
   };

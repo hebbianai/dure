@@ -42,6 +42,7 @@ ${RUN_LAUNCH_SELECTION_HELP}
 Pane and permissions
 ${RUN_HEADLESS_HELP}
   --when-room      Wait until computer and login have room (dure runs queue).
+  --now            Start right away even when memory is short.
   --send-delivery inbox  Make every dure send a tracked inbox message.
     Requires a terminal. No fallback to typing or later change.
 

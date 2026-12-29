@@ -310,6 +310,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_limit_moves", "failed_limit_moves-ko", "failed_limit_moves-narrow", "failed_limit_moves-narrow-ko", "failed_limit_moving", "failed_limit_other_login", "failed_limit_other_login-ko", "failed_limit_other_login-narrow", "failed_limit_other_login-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused", "failed_deleted", "failed_deleted-ko", "failed_deleted-narrow", "failed_deleted-narrow-ko"],
     about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, at one where Claude Code may take over from Codex, and for a cause that may pass, in Korean and in a narrow pane; a start that nobody confirmed, beside one its host refused; and a turn that can't be tried again, since the message it held was deleted",
   },
+  "chat-moved-to-claude": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["moved_to_claude", "moved_to_claude-ko", "moved_to_claude-narrow", "moved_to_claude-narrow-ko"],
+    about: "A Codex Chat that its person moved to Claude Code at its limit, with the offer to go on that way by itself, in Korean and in a narrow pane",
+  },
   "chat-goes-on": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 420 },
@@ -573,14 +579,19 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-unfinished": {
     page: "scripts/qa/work-unfinished.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["empty", "few", "stopped", "many", "narrow", "few-ko", "many-ko"],
-    about: "Work list and conversation bar for agents that ended, stopped, or rested without finishing: empty, few, stopped, many, narrow column, and Korean",
+    scenes: ["empty", "few", "stopped", "many", "narrow", "few-ko", "many-ko", "claim", "claim-four", "claim-interrupted", "claim-ended", "claim-long", "claim-four-ko"],
+    about: "Work list and conversation bar for unfinished agents and issues without a worker, including an interrupted start, an ended worker, a narrow column and Korean",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
     viewport: { width: 900, height: 960 },
-    scenes: ["one", "three", "partly", "sent", "not-taken", "answered", "kept"],
-    about: "The questions a terminal agent asks at once, on their card in Work: one, three with several choices and own words, one of three answered, sent, still open after 5 seconds, answered elsewhere, and kept where only the terminal answers now",
+    viewportForScene: (scene) => scene.endsWith("-narrow") ? { width: 400, height: 960 } : undefined,
+    scenes: [
+      "one", "three", "partly", "sent", "not-taken", "answered", "kept",
+      ...["choices", "choices-long", "choices-sent", "choices-refused", "choices-ko"]
+        .flatMap((scene) => [scene, scene + "-narrow"]),
+    ],
+    about: "Question cards in Work and suggested replies under ordinary messages, including long labels, a sent reply and a refusal",
   },
   "work-message-edit": {
     page: "scripts/qa/work-not-delivered.fixture.html",
@@ -611,7 +622,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",
     viewport: { width: 1200, height: 760 },
-    scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
+    scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "team-progress", "team-progress-narrow", "team-progress-ko", "team-solo", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
     about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
   },
   "chat-dictation": {

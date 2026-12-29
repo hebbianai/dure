@@ -181,8 +181,26 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         capability: "browser.profile_recovery.v1",
     },
     // Accounts of other providers an agent goes on with at a limit (#2857):
-    // terminal agents, then Chats. A backend with one of these also has those
-    // below it. The first match wins.
+    // back to Claude, then terminal agents, then Chats. A backend with one of
+    // these also has those below it. The first match wins.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| {
+            ["goOnWith", "terminalsGoOnWith"].iter().any(|list| {
+                body.get(list)
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|accounts| {
+                        accounts.iter().any(|account| {
+                            account
+                                .pointer("/profile/providerId")
+                                .and_then(serde_json::Value::as_str)
+                                == Some("claude")
+                        })
+                    })
+            })
+        },
+        capability: "account_recovery.go_on_with.to_claude.v1",
+    },
     BodyCapability {
         operations: &["provider_recovery.put"],
         applies: |body| body.get("terminalsGoOnWith").is_some(),
@@ -1782,6 +1800,22 @@ mod tests {
             ),
             Some("account_recovery.terminals_go_on_with.v1")
         );
+        // Claude in either list asks for the backend that goes back there.
+        for list in ["goOnWith", "terminalsGoOnWith"] {
+            let naming = |provider: &str| {
+                let mut body = serde_json::json!({"goOnWith": [], "terminalsGoOnWith": []});
+                body[list] = serde_json::json!([{"profile": {"providerId": provider}}]);
+                operation_body_capability("provider_recovery.put", &body)
+            };
+            assert_eq!(
+                naming("claude"),
+                Some("account_recovery.go_on_with.to_claude.v1")
+            );
+            assert_eq!(
+                naming("codex"),
+                Some("account_recovery.terminals_go_on_with.v1")
+            );
+        }
         // Keeping one agent on its account is part of the same boundary.
         for operation in ["agent_recovery.pin.get", "agent_recovery.pin.put"] {
             assert_eq!(

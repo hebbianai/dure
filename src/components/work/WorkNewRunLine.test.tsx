@@ -10,6 +10,7 @@ import {
 } from "@/lib/agents/providerPermissions";
 import { t } from "@/lib/i18n";
 import { agentFixture } from "@/test/agentFixtures";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
 import { PROVIDERS } from "@/types";
 import type { useWorkNew } from "./useWorkNew";
@@ -346,13 +347,25 @@ describe("signing in on a server (#3940)", () => {
 			<WorkNewRunLine state={shown} disabled={false} onFolder={vi.fn()} />
 		</form>
 	);
-	const openAccounts = async () => {
+	const openAccountMenu = () => {
 		fireEvent.keyDown(screen.getByRole("button", { name: t("work.new.runSettings") }), { key: "Enter" });
 		fireEvent.keyDown(item(t("work.new.account"))!, { key: "Enter" });
+	};
+	const openAccounts = async () => {
+		openAccountMenu();
 		return screen.findByRole("menuitem", { name: t("agents.account.add") });
 	};
 
-	it("signs a new account in on the backend the run would start on", async () => {
+	it("keeps the local default login without Add account on Windows", async () => {
+		setDesktopPlatform("windows");
+		render(box(state([], false)));
+		openAccountMenu();
+		expect(await screen.findByRole("menuitem", { name: t("agents.account.defaultCli") })).toBeTruthy();
+		expect(screen.queryByRole("menuitem", { name: t("agents.account.add") })).toBeNull();
+	});
+
+	it.each(["linux", "windows"] as const)("signs a new account in on the remote backend from %s", async (platform) => {
+		setDesktopPlatform(platform);
 		const submit = vi.fn();
 		const shown = state([work]);
 		const view = render(box(shown, submit));
@@ -439,7 +452,8 @@ describe("signing in on a server (#3940)", () => {
 		);
 	});
 
-	it("still manages this computer's own accounts for a run here", async () => {
+	it.each(["linux", "macos"] as const)("manages this computer's own accounts on %s", async (platform) => {
+		setDesktopPlatform(platform);
 		render(box(state([], false)));
 		fireEvent.click(await openAccounts());
 		expect(await screen.findByText("accounts of this computer")).toBeTruthy();

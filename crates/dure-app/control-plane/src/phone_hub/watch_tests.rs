@@ -430,6 +430,60 @@ impl Watched {
     }
 }
 
+#[tokio::test]
+async fn answer_reply_names_the_observed_terminal_only_in_the_notice() {
+    use crate::phone_hub::notices::{self, Notices};
+    let mut watched = Watched::hosting().await;
+    let phone = watched.phone("aa", PushPreference::All);
+    watched.hosts.state.phone_hub.notices = Notices::new(watched.home.path(), true);
+    watched.hosts.add("a", OTHER).await;
+    let state = &watched.hosts.state;
+    watched
+        .alerting()
+        .owner
+        .follow_rules(dure_phone_hub::alerts::AlertRules {
+            agent_messages: true,
+        });
+    let sender = notices::resolve(
+        state,
+        &crate::caller_agent_claim::CallerAgentClaimV1 {
+            agent_id: Some(dure_app::AgentIdV1::new("a").unwrap()),
+            session: None,
+        },
+    )
+    .await
+    .unwrap();
+    let suffix = "a".repeat(32);
+    let mut runtime = crate::host_pass::tests::resting(3);
+    runtime["terminal_epoch"] = "a-terminal".into();
+    let shown = Shown {
+        key: sender.key.clone(),
+        agent_id: sender.agent_id.clone(),
+        on: On::Terminal,
+        reading: serde_json::from_value(runtime).unwrap(),
+        failure: None,
+        answer: None,
+    };
+    notices::alert_answer(
+        state,
+        sender,
+        &suffix,
+        "Done".into(),
+        1_000_000,
+        false,
+        shown.reply_target(),
+    )
+    .await;
+    let answer = state.phone_hub.notices.store.answer(
+        &format!("t.{suffix}"),
+        &phone,
+        std::time::Instant::now(),
+    );
+    let wire = serde_json::to_value(answer).unwrap();
+    assert_eq!(wire["text"], "Done");
+    assert_eq!(wire["reply"], json!({"terminalEpoch":"a-terminal"}));
+}
+
 /// This computer's Hmux sessions, as its census lists them.
 struct Census(Vec<SessionDescriptor>);
 
@@ -2450,6 +2504,7 @@ impl ConversationSink for Writes {
         &self,
         _: PromptRequest,
         _: &dure_phone_hub::permission::PhonePermission,
+        _: dure_phone_hub::conversation::PromptSource,
     ) -> HubAgentPromptResult {
         self.0.clone()
     }

@@ -5,6 +5,7 @@ import { SecretLifetime, SecretTime } from "@/components/team/SecretLifetime";
 import { KeptAsker, keptFailed, useKeptChoices } from "@/components/team/KeptValues";
 import { SecretForm } from "@/components/team/SecretForm";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { ChoiceButton, ChoiceGroup } from "@/components/team/TeamChoices";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { usePlaceNotice } from "@/components/team/useChannelsSelection";
@@ -46,7 +47,6 @@ import {
 import { settle } from "@/lib/team/teamNotices";
 import { whenShown } from "@/lib/team/direct/secretEnds";
 import { clockTime, momentLabel } from "@/lib/ui/moment";
-import { cn } from "@/lib/utils";
 import { useUnsentText } from "@/lib/ui/unsentText";
 
 type Select = Extract<TeamAskResponse, { kind: "select" }>;
@@ -93,25 +93,15 @@ function Choices({
 	const single = response.maxSelections === 1;
 	return (
 		<div className="flex flex-col gap-2">
-			<div role="group" aria-label={t("team.question.options")} className="flex flex-wrap gap-1.5">
+			<ChoiceGroup label={t("team.question.options")} offered={[allowed, response.options.map(({ id }) => id)]}>
 				{response.options.map((option) => {
 					const on = chosen.has(option.id);
 					return (
-						<Button
+						<ChoiceButton
 							key={option.id}
-							type="button"
-							size="xs"
-							wrap
-							variant="outline"
-							aria-pressed={on}
+							pressed={on}
 							disabled={!allowed || off}
 							title={option.descriptionMarkdown}
-							className={cn(
-								"text-[length:inherit] leading-[inherit] font-normal disabled:opacity-100 aria-disabled:opacity-100",
-								on &&
-									"border-foreground/40 bg-glass-tint-selected text-foreground dark:border-foreground/40 dark:bg-glass-tint-selected",
-								!on && (!allowed || off) && "text-muted-foreground",
-							)}
 							onClick={() => {
 								if (single) {
 									send({ kind: "select", optionIds: [option.id] });
@@ -125,10 +115,10 @@ function Choices({
 						>
 							{on && settled && <Check aria-hidden="true" />}
 							{option.label}
-						</Button>
+						</ChoiceButton>
 					);
 				})}
-			</div>
+			</ChoiceGroup>
 			{allowed && !single && (
 				<SendAnswer
 					disabled={off || !answerFitsResponse({ kind: "select", optionIds: [...picked] }, response)}

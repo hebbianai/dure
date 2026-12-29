@@ -33,6 +33,7 @@ export const team: Record<string, string> = {
 	"team.message.react": "반응 추가",
 	"team.message.reply": "스레드에 답장",
 	"team.message.answer": "답장",
+	"team.message.suggestedReplies": "추천 답장",
 	"team.message.quote": "{name}: {words}",
 	"team.message.quoteEarlier": "이전 메시지",
 	"team.message.edit": "수정",

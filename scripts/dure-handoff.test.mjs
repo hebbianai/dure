@@ -203,6 +203,11 @@ describe("dure run --hand-off", () => {
     expect(requestBackend.mock.calls[1][1].body).toMatchObject({ reuse: "agent-worker" });
   });
 
+  it("keeps workers on a hand-off that starts now", () => {
+    expect(parseLaunchArgs("run", ["--now", "--hand-off", "Review", "--with", "W"]).opts)
+      .toMatchObject({ now: true, handOff: true, workers: ["W"], rest: ["Review"] });
+  });
+
   it("moves up to 32 named workers only with a handoff and checks support before starting", async () => {
     const workers = Array.from({ length: 32 }, (_, i) => "agent-" + i);
     expect(parseLaunchArgs("run", ["--hand-off", "task", "--with", ...workers]).opts)

@@ -20,6 +20,7 @@ pub(crate) fn record_left_undone() {
 fn set_aside_event(copy: SetAside) -> Event {
     account_copy_set_aside(match copy {
         SetAside::CodexSystemSkills => ProviderCopy::CodexSystemSkills,
+        SetAside::CodexSessionIndex => ProviderCopy::CodexSessionIndex,
     })
 }
 
@@ -49,5 +50,12 @@ mod tests {
         let set_aside = set_aside_event(SetAside::CodexSystemSkills);
         assert_eq!(set_aside.name(), "account_copy_set_aside");
         assert_eq!(set_aside.field("what"), Some(&"codex_system_skills".into()));
+    }
+
+    #[test]
+    fn the_log_identifies_a_split_codex_session_index_without_its_path() {
+        let set_aside = set_aside_event(SetAside::CodexSessionIndex);
+        assert_eq!(set_aside.name(), "account_copy_set_aside");
+        assert_eq!(set_aside.field("what"), Some(&"codex_session_index".into()));
     }
 }

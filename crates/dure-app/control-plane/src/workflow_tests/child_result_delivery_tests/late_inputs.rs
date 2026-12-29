@@ -476,3 +476,494 @@ async fn late_background_steer_before_turn_end() {
 async fn queued_backend_steer_keeps_its_reply_even_after_turn_end() {
     check(false, Reply::Queued).await;
 }
+
+async fn codex_bridge_on_socket(
+    root: &std::path::Path,
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+    socket_name: &str,
+) -> (
+    Arc<crate::codex_timeline_bridge::CodexTimelineBridge<crate::SqliteDomainStore>>,
+    tokio_tungstenite::WebSocketStream<dure_backend_client::local_stream::LocalStream>,
+    tokio::task::JoinHandle<()>,
+) {
+    let path = crate::fixture_stream::endpoint(root, socket_name);
+    let listener = dure_backend_client::local_stream::LocalListener::bind(&path).unwrap();
+    let accept = tokio::spawn(async move {
+        tokio_tungstenite::accept_async(crate::fixture_stream::accepted(&listener).await)
+            .await
+            .unwrap()
+    });
+    let (client, incoming) =
+        crate::json_rpc_socket_client::JsonRpcSocketClient::connect(&path, Default::default())
+            .await
+            .unwrap();
+    let socket = accept.await.unwrap();
+    let bridge = Arc::new(
+        crate::codex_timeline_bridge::CodexTimelineBridge::new(
+            binding.clone(),
+            client,
+            binding.provider_conversation_ref.clone().unwrap(),
+            root.into(),
+            None,
+            crate::provider_turn_settings::ProviderTurnSettings::new(
+                ProviderPermissionModeV1::Default,
+                None,
+                None,
+            ),
+            Arc::new(AgentConversationService::new(state.store.clone())),
+        )
+        .await
+        .unwrap(),
+    );
+    let handler = bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+        early: vec![],
+        incoming,
+    });
+    (bridge, socket, handler)
+}
+
+#[tokio::test]
+async fn codex_unanswered_inbox_start_waits_for_replacement_runtime_through_queue_loop() {
+    for arrived_in_history in [false, true] {
+        let (root, state, _, _) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+        let (chat, _) = chat_agent_of(
+            &state,
+            "codex",
+            "chat-codex",
+            "Chat Codex",
+            "thread-1",
+            "interaction-codex",
+        )
+        .await;
+        let binding = chat.binding;
+        let session = &binding.interaction_session_id;
+        let (bridge1, mut socket1, handler1) =
+            codex_bridge_on_socket(root.path(), &state, &binding, "codex-1.sock").await;
+        state
+            .agent_conversation_runtimes
+            .register(binding.clone(), bridge1)
+            .unwrap();
+
+        assert_eq!(
+            AgentInbox::Conversation(binding.clone())
+                .hand(
+                    &state,
+                    InboxMessage {
+                        ids: InboxMessageIds {
+                            interaction_id: "inbox-1".into(),
+                            input_id: "msg-1".into(),
+                        },
+                        title: "Message".into(),
+                        markdown: "A message".into(),
+                        from: None,
+                        hearing: Hearing::NextStep,
+                        chat_notice: None,
+                    },
+                )
+                .await
+                .unwrap(),
+            Handed::Waits
+        );
+
+        let peer1 = tokio::spawn(async move {
+            let frame = socket1.next().await.unwrap().unwrap();
+            let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(request["method"], "turn/start");
+            let client_message_id = request["params"]["clientUserMessageId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let text = request["params"]["input"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            drop(socket1);
+            (client_message_id, text)
+        });
+
+        let first =
+            crate::agent_conversation::continuation::advance(&state, &binding.agent_id, None).await;
+        assert!(first.is_err());
+        let (first_id, first_input) = peer1.await.unwrap();
+
+        // The queue loop runs again before the dead runtime leaves the registry.
+        assert!(state.agent_conversation_runtimes.resolve(&binding).is_ok());
+        assert!(
+            crate::agent_conversation::continuation::advance(&state, &binding.agent_id, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let queued = state
+            .store
+            .read_queued_agent_turns(session, 0)
+            .await
+            .unwrap();
+        assert_eq!(queued.inputs.len(), 1);
+        assert_eq!(
+            queued.inputs[0].client_message_id.as_str(),
+            format!("{first_id}-queued")
+        );
+        assert!(matches!(
+            state
+                .store
+                .inspect_agent_input(session, &queued.inputs[0].client_message_id)
+                .await
+                .unwrap(),
+            Some(AgentInputReceiptV1::Queued { receipt })
+                if receipt.state == AgentQueuedTurnStateV1::Queued
+        ));
+        assert!(state.stable_runtime_requests.has_pending(&binding.agent_id));
+
+        // The replacement runtime reconciles thread history and attaches.
+        handler1.abort();
+        state
+            .agent_conversation_runtimes
+            .retire(session, &binding.runtime)
+            .unwrap();
+        let (bridge2, mut socket2, handler2) =
+            codex_bridge_on_socket(root.path(), &state, &binding, "codex-2.sock").await;
+        let turns = if arrived_in_history {
+            vec![json!({
+                "id": "provider-turn-1",
+                "status": "completed",
+                "startedAt": 1000,
+                "completedAt": 1001,
+                "items": [{
+                    "type": "userMessage",
+                    "id": "user-1",
+                    "clientId": first_id,
+                    "content": [{"type": "text", "text": first_input}],
+                }],
+            })]
+        } else {
+            vec![]
+        };
+        bridge2
+            .reconcile_history(
+                json!({
+                    "thread": {
+                        "id": binding.provider_conversation_ref,
+                        "turns": turns,
+                    }
+                }),
+                0,
+            )
+            .await
+            .unwrap();
+        state
+            .agent_conversation_runtimes
+            .register_attached(state.agent_conversations.service(), &binding, bridge2)
+            .await
+            .unwrap();
+
+        let peer2 = tokio::spawn(async move {
+            let mut starts = Vec::new();
+            while let Some(Ok(frame)) = socket2.next().await {
+                if !frame.is_text() {
+                    continue;
+                }
+                let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                if request["method"] == "turn/start" {
+                    starts.push(
+                        request["params"]["input"][0]["text"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned(),
+                    );
+                    let response = json!({
+                        "id": request["id"],
+                        "result": { "turn": { "id": "provider-turn-2" } }
+                    });
+                    socket2
+                        .send(Message::Text(response.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+            }
+            starts
+        });
+
+        for _ in 0..2 {
+            crate::agent_conversation::continuation::advance(&state, &binding.agent_id, None)
+                .await
+                .unwrap();
+        }
+        assert!(
+            state
+                .store
+                .read_queued_agent_turns(session, 0)
+                .await
+                .unwrap()
+                .inputs
+                .is_empty()
+        );
+
+        state
+            .agent_conversation_runtimes
+            .retire(session, &binding.runtime)
+            .unwrap();
+        handler2.abort();
+        let starts = tokio::time::timeout(HANG_DEADLINE, peer2)
+            .await
+            .unwrap()
+            .unwrap();
+        if arrived_in_history {
+            assert!(starts.is_empty(), "first copy arrived: {starts:?}");
+        } else {
+            assert_eq!(starts.len(), 1, "expected one retry: {starts:?}");
+            assert!(starts[0].starts_with(dure_app::POSSIBLE_DUPLICATE_NOTE_V1));
+            assert!(starts[0].contains("A message"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn claude_unanswered_inbox_start_waits_for_replacement_runtime_through_queue_loop() {
+    use crate::claude_sdk_host_client::{
+        ClaudeDch1Client, ClaudeDch1QueryIdentity, encode_frame, read_frame,
+    };
+    use crate::claude_timeline_bridge::ClaudeTimelineBridge;
+    use tokio::io::AsyncWriteExt;
+
+    for arrived_in_history in [false, true] {
+        let (_root, state, _, _) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+        let (chat, _) = chat_agent_of(
+            &state,
+            "claude",
+            "chat-claude",
+            "Chat Claude",
+            "claude-session-1",
+            "interaction-claude",
+        )
+        .await;
+        let binding = chat.binding;
+        let session = &binding.interaction_session_id;
+        let identity = ClaudeDch1QueryIdentity {
+            runtime_generation: binding.runtime.runtime_generation.clone(),
+            query_epoch: binding.runtime.provider_epoch.clone(),
+            relay_id: "relay-1".into(),
+        };
+        let (stream1, peer1) = crate::fixture_stream::pair().await;
+        let (client1, _events1, _terminal1) = ClaudeDch1Client::from_stream(stream1, "host-1");
+        let bridge1 = Arc::new(
+            ClaudeTimelineBridge::new(
+                Arc::new(AgentConversationService::new(state.store.clone())),
+                client1,
+                session.clone(),
+                identity.clone(),
+            )
+            .unwrap(),
+        );
+        state
+            .agent_conversation_runtimes
+            .register(binding.clone(), bridge1)
+            .unwrap();
+
+        assert_eq!(
+            AgentInbox::Conversation(binding.clone())
+                .hand(
+                    &state,
+                    InboxMessage {
+                        ids: InboxMessageIds {
+                            interaction_id: "inbox-1".into(),
+                            input_id: "msg-1".into(),
+                        },
+                        title: "Message".into(),
+                        markdown: "A message".into(),
+                        from: None,
+                        hearing: Hearing::NextStep,
+                        chat_notice: None,
+                    },
+                )
+                .await
+                .unwrap(),
+            Handed::Waits
+        );
+
+        let peer1_task = tokio::spawn(async move {
+            let (mut reader1, _writer1) = peer1.into_split();
+            let request = read_frame(&mut reader1).await.unwrap();
+            assert_eq!(request["action"], "start_turn");
+            let client_message_id = request["payload"]["turn"]["clientMessageId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            drop((reader1, _writer1));
+            client_message_id
+        });
+
+        let first =
+            crate::agent_conversation::continuation::advance(&state, &binding.agent_id, None).await;
+        assert!(first.is_err());
+        let first_id = peer1_task.await.unwrap();
+
+        // The queue loop runs again before the dead runtime leaves the registry.
+        assert!(state.agent_conversation_runtimes.resolve(&binding).is_ok());
+        assert!(
+            crate::agent_conversation::continuation::advance(&state, &binding.agent_id, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let queued = state
+            .store
+            .read_queued_agent_turns(session, 0)
+            .await
+            .unwrap();
+        assert_eq!(queued.inputs.len(), 1);
+        assert_eq!(
+            queued.inputs[0].client_message_id.as_str(),
+            format!("{first_id}-queued")
+        );
+        assert!(matches!(
+            state
+                .store
+                .inspect_agent_input(session, &queued.inputs[0].client_message_id)
+                .await
+                .unwrap(),
+            Some(AgentInputReceiptV1::Queued { receipt })
+                if receipt.state == AgentQueuedTurnStateV1::Queued
+        ));
+        assert!(state.stable_runtime_requests.has_pending(&binding.agent_id));
+
+        // The replacement runtime reconciles host replay and attaches.
+        state
+            .agent_conversation_runtimes
+            .retire(session, &binding.runtime)
+            .unwrap();
+        let (stream2, peer2) = crate::fixture_stream::pair().await;
+        let (client2, _events2, _terminal2) = ClaudeDch1Client::from_stream(stream2, "host-2");
+        let bridge2 = Arc::new(
+            ClaudeTimelineBridge::new(
+                Arc::new(AgentConversationService::new(state.store.clone())),
+                client2,
+                session.clone(),
+                identity.clone(),
+            )
+            .unwrap(),
+        );
+        bridge2
+            .validate_attached_snapshot(&json!({
+                "queries": [{ "identity": identity, "state": "waiting_for_input" }]
+            }))
+            .unwrap();
+
+        let peer2_task = tokio::spawn(async move {
+            let (mut reader, mut writer) = peer2.into_split();
+            let mut starts = Vec::new();
+            let mut sequence = 0_u64;
+            while let Ok(request) = read_frame(&mut reader).await {
+                sequence += 1;
+                let action = request["action"].as_str().unwrap();
+                let result = match action {
+                    "history_page" => json!({
+                        "status": "complete",
+                        "offset": 0,
+                        "nextOffset": 0,
+                        "hasMore": false,
+                        "items": [],
+                    }),
+                    "ack_history" | "ack" => json!({}),
+                    "replay" => {
+                        let after = request["payload"]["afterSequence"].as_i64().unwrap();
+                        if arrived_in_history && after == 0 {
+                            json!({
+                                "events": [
+                                    {
+                                        "sequence": 1,
+                                        "kind": "user_message_accepted",
+                                        "payload": { "clientMessageId": first_id },
+                                    },
+                                    {
+                                        "sequence": 2,
+                                        "kind": "turn_completed",
+                                        "payload": { "clientMessageId": first_id },
+                                    },
+                                ],
+                                "latestSequence": 2,
+                                "hasMore": false,
+                            })
+                        } else {
+                            json!({
+                                "events": [],
+                                "latestSequence": after,
+                                "hasMore": false,
+                            })
+                        }
+                    }
+                    "pending_snapshot" => json!({
+                        "observedThroughSequence": if arrived_in_history { 2 } else { 0 },
+                        "requests": [],
+                    }),
+                    "start_turn" => {
+                        starts.push(
+                            request["payload"]["turn"]["input"]
+                                .as_str()
+                                .unwrap()
+                                .to_owned(),
+                        );
+                        json!({})
+                    }
+                    other => panic!("unexpected Claude host action: {other}"),
+                };
+                writer
+                    .write_all(
+                        &encode_frame(json!({
+                            "hostGeneration": "host-2",
+                            "kind": "response",
+                            "ok": true,
+                            "requestSequence": request["requestSequence"],
+                            "serverSequence": sequence,
+                            "result": result,
+                        }))
+                        .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            starts
+        });
+
+        bridge2.reconcile().await.unwrap();
+        state
+            .agent_conversation_runtimes
+            .register_attached(state.agent_conversations.service(), &binding, bridge2)
+            .await
+            .unwrap();
+
+        for _ in 0..2 {
+            crate::agent_conversation::continuation::advance(&state, &binding.agent_id, None)
+                .await
+                .unwrap();
+        }
+        assert!(
+            state
+                .store
+                .read_queued_agent_turns(session, 0)
+                .await
+                .unwrap()
+                .inputs
+                .is_empty()
+        );
+
+        state
+            .agent_conversation_runtimes
+            .retire(session, &binding.runtime)
+            .unwrap();
+        let starts = tokio::time::timeout(HANG_DEADLINE, peer2_task)
+            .await
+            .unwrap()
+            .unwrap();
+        if arrived_in_history {
+            assert!(starts.is_empty(), "first copy arrived: {starts:?}");
+        } else {
+            assert_eq!(starts.len(), 1, "expected one retry: {starts:?}");
+            assert!(starts[0].starts_with(dure_app::POSSIBLE_DUPLICATE_NOTE_V1));
+            assert!(starts[0].contains("A message"));
+        }
+    }
+}

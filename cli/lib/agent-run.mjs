@@ -19,6 +19,8 @@ import { backendCapabilityUnsupported, backendRequestFailure } from "./backend-r
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, selectRegisteredAccount } from "./registered-account-profiles.mjs";
+import { onThisComputer } from "./recovery-accounts.mjs";
+import { accountRefusal, MULTIPLE_ACCOUNTS_UNSUPPORTED } from "./spawn-credential-refusal.mjs";
 import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
 import { agentLifecycleUnsupported, requestAgentLifecycle } from "./agent-lifecycle.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
@@ -175,9 +177,12 @@ function plannedInteractionProfile(receipt) {
  * when that is unknown instead of silently changing its account.
  */
 export async function resolveAgentRunAccount({ descriptor, providerId, backendProfileId, account, backend,
-  resolveAppBackend, requestBackend = performBackendProfileRequest, requestClient = requestAppControl }) {
+  platform = process.platform, resolveAppBackend, requestBackend = performBackendProfileRequest, requestClient = requestAppControl }) {
   const appSelects = descriptor?.capabilities?.includes("agent.launch_account_v1") === true;
   if (account === "default" || (account === undefined && !appSelects)) return { kind: "provider_default" };
+  if (account !== undefined && platform === "win32" && backend?.profile && onThisComputer(backend.profile)) {
+    throw new AppControlClientError(MULTIPLE_ACCOUNTS_UNSUPPORTED, accountRefusal(MULTIPLE_ACCOUNTS_UNSUPPORTED).message);
+  }
   let appError = new AppControlClientError("client_account_unavailable",
     "Selecting an account requires a connected app with agent.launch_account_v1 support.");
   if (appSelects) {

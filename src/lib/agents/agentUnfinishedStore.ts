@@ -8,6 +8,9 @@ import {
 	dismissAgentUnfinished,
 } from "@/lib/ipc/dureAgentUnfinished";
 import { unfinishedKey } from "@/lib/work/unfinishedKey";
+import type { WorkClaimProgressV1 } from "@/lib/ipc/dureWorkClaims";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { claimRepositoryPath, parseClaimIssueNumber, useTeamGithubVersion, workTeamGithubCache } from "@/lib/work/workTeamGithub";
 
 function sameWorktree(
 	a: AgentUnfinishedV1["worktree"],
@@ -41,6 +44,9 @@ function sameEntry(
 
 export interface AgentUnfinishedState {
 	readonly items: Readonly<Record<string, AgentUnfinishedV1>>;
+	/** One snapshot per profile, grouped by lead in claim order. */
+	readonly progress: ReadonlyMap<string, ReadonlyMap<string, readonly WorkClaimProgressV1[]>>;
+	applyProgress(profileId: string, items: readonly WorkClaimProgressV1[]): void;
 	/** Active dismissal request by `unfinishedKey`, holding the episode being dismissed. */
 	readonly dismissing: Readonly<Record<string, string>>;
 	/** Last dismissal failure for the current episode, shown quietly on the bar. */
@@ -63,8 +69,23 @@ export interface AgentUnfinishedState {
 
 export const useAgentUnfinished = create<AgentUnfinishedState>((set, get) => ({
 	items: {},
+	progress: new Map(),
 	dismissing: {},
 	dismissError: {},
+
+	applyProgress(profileId, items) {
+		const progress = new Map(get().progress);
+		const leads = new Map<string, WorkClaimProgressV1[]>();
+		for (const item of items) {
+			const claims = leads.get(item.lead) ?? [];
+			claims.push(item);
+			leads.set(item.lead, claims);
+		}
+		for (const claims of leads.values()) claims.sort((a, b) => a.claimedAtMs - b.claimedAtMs);
+		if (leads.size) progress.set(profileId, leads);
+		else if (!progress.delete(profileId)) return;
+		set({ progress });
+	},
 
 	applyBatch(profileId, requestedIds, entries) {
 		const prev = get().items;
@@ -192,4 +213,37 @@ export function useAgentUnfinishedItem(
 			? state.items[unfinishedKey(profileId, agentId)]
 			: undefined,
 	);
+}
+
+export function useLeadProgress(profile: string | undefined, lead: string | undefined) {
+	return useAgentUnfinished((state) =>
+		profile && lead ? state.progress.get(profile)?.get(lead) : undefined,
+	);
+}
+
+function unstaffed(profile: string, claim: WorkClaimProgressV1) {
+	if (claim.state !== "no_worker") return false;
+	// Only Team fetches issues. A server's checkout can have the very same path.
+	if (profile !== LOCAL_BACKEND_PROFILE) return true;
+	const number = parseClaimIssueNumber(claim.issue);
+	return !number || !workTeamGithubCache.peekIssue(claimRepositoryPath(claim.repository), number)?.closed;
+}
+
+export function useUnstaffedClaims(profile: string | undefined, lead: string | undefined) {
+	const claims = useLeadProgress(profile, lead);
+	useTeamGithubVersion(profile === LOCAL_BACKEND_PROFILE && !!claims);
+	return profile ? claims?.filter((claim) => unstaffed(profile, claim)) : undefined;
+}
+
+/** The list and its cleanup both leave a quiet lead with unstaffed work visible. */
+export function unfinishedAgents({ items, progress }: AgentUnfinishedState) {
+	const visible: Record<string, unknown> = { ...items };
+	for (const [profile, leads] of progress) {
+		for (const [lead, claims] of leads) {
+			if (claims.some((claim) => unstaffed(profile, claim))) {
+				visible[unfinishedKey(profile, lead)] = true;
+			}
+		}
+	}
+	return visible;
 }

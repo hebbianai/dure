@@ -1,5 +1,5 @@
 use crate::{
-    alert_line::{allows_once, chat_line, chat_permission, whole_request},
+    alert_line::{alert_title, allows_once, chat_line, chat_permission, whole_request},
     hub_conversation::{
         self, AgentChatActionInput, AgentChatTarget, AgentChatTimelineInput, ApprovalAnswerInput,
         PromptInput,
@@ -17,6 +17,8 @@ use dure_hub_protocol::{
     allow::{AllowShown, ALLOW_ONCE},
     catalog::SessionApprovalRequest,
     conversation::{AgentPromptState, HubAgentPromptResult},
+    hello::HubRequest,
+    notice::{is_answer_notice, NoticeReply},
     push::{
         PushAlertContext, PushApproval, PushChatApproval, PushId, PushLanguage, PushPreference,
         PushRefusal, PushReply, PUSH_ALERT_CONTEXT_KEY, PUSH_APPROVAL_CATEGORY,
@@ -53,6 +55,9 @@ pub struct PushActivation {
     /// The conversation a message's alert is about, which the tap opens.
     #[serde(skip_serializing_if = "Option::is_none")]
     talk: Option<ActivationTalk>,
+    /// A reply for the agent's own composer, only from our local notice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unsent: Option<UnsentAnswer>,
 }
 
 /// The action the person chose and the alert they saw. Only the phone
@@ -84,14 +89,26 @@ pub struct ActivationTalk {
 }
 
 /// An answer the person typed on an alert, as it was not sent.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnsentAnswer {
     text: String,
-    /// Its name, where it may have arrived after all: sent again with it, it
-    /// posts once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    uncertain: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    conversation_changed: bool,
+    /// Chat and kept messages retry with this ID. A terminal box uses it
+    /// only to recognize another tap on the same returned reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interaction_session_id: Option<String>,
+}
+
+impl std::fmt::Debug for UnsentAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnsentAnswer").finish_non_exhaustive()
+    }
 }
 
 /// The key beside [`PUSH_ALERT_CONTEXT_KEY`] under which this phone's own
@@ -127,6 +144,7 @@ impl PushActivation {
             chat_answer: None,
             answer: None,
             talk,
+            unsent: None,
         })
     }
 
@@ -135,19 +153,20 @@ impl PushActivation {
     /// push carries under that key is not read.
     fn from_own_notice(payload: &[u8], hubs: &[HubEntry]) -> Option<Self> {
         let mut activation = Self::from_payload(payload, hubs)?;
+        let unsent = serde_json::from_slice::<serde_json::Value>(payload)
+            .ok()
+            .and_then(|mut notice| serde_json::from_value(notice.get_mut(UNSENT_KEY)?.take()).ok());
         if let Some(talk) = &mut activation.talk {
-            talk.unsent = serde_json::from_slice::<serde_json::Value>(payload)
-                .ok()
-                .and_then(|mut notice| {
-                    serde_json::from_value(notice.get_mut(UNSENT_KEY)?.take()).ok()
-                });
+            talk.unsent = unsent;
+        } else {
+            activation.unsent = unsent;
         }
         Some(activation)
     }
 
     /// Whether it brings back an answer the person typed, which is nowhere else.
     fn has_words(&self) -> bool {
-        self.talk.as_ref().is_some_and(|talk| talk.unsent.is_some())
+        self.unsent.is_some() || self.talk.as_ref().is_some_and(|talk| talk.unsent.is_some())
     }
 }
 
@@ -214,6 +233,9 @@ pub fn action_choice(action: &str) -> Option<&'static str> {
         .find(|(id, _)| *id == action)
         .map(|(_, choice)| choice)
 }
+
+/// Leave the system time to post the local notice and complete the response.
+const PRESS_BUDGET: Duration = Duration::from_secs(20);
 
 /// The text action [`push_alert_actions`] registers under [`PUSH_REPLY_CATEGORY`].
 pub const REPLY_ACTION: &str = "dure.reply.send";
@@ -444,6 +466,7 @@ fn alert_answer(
                 answer: None,
                 chat_answer: Some(Box::new(press)),
                 talk: None,
+                unsent: None,
             });
         }
         return AlertAnswer::Chat {
@@ -471,6 +494,7 @@ fn alert_answer(
             }),
             open_work: false,
             talk: None,
+            unsent: None,
         });
     }
     AlertAnswer::Here {
@@ -536,7 +560,7 @@ pub fn answer_from_alert(
     choice: &'static str,
     done: impl FnOnce(Option<FailureNotice>) + Send + 'static,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + PRESS_BUDGET;
     let context = PushAlertContext::from_payload(payload);
     let actions = AlertActions::load_for(app);
     let notice =
@@ -576,7 +600,9 @@ pub fn answer_from_alert(
                     let body = match why {
                         ChatNotice::Unconfirmed => words.unconfirmed,
                         ChatNotice::Gone => words.gone,
-                        ChatNotice::Failed => words.failed,
+                        ChatNotice::Changed | ChatNotice::Rejected | ChatNotice::Failed => {
+                            words.failed
+                        }
                     };
                     FailureNotice::about(&context, body)
                 }));
@@ -661,6 +687,8 @@ async fn chat_target<F: std::future::Future<Output = Option<HubAgentChatTimeline
 
 #[derive(Debug, PartialEq, Eq)]
 enum ChatNotice {
+    Changed,
+    Rejected,
     Failed,
     Gone,
     Unconfirmed,
@@ -674,13 +702,31 @@ async fn background_chat(
     check: impl std::future::Future<Output = Result<Option<AgentChatActionInput>, ()>>,
     paired: impl FnOnce() -> Option<HubEntry>,
 ) -> Result<(), ChatNotice> {
+    background_reply(
+        deadline,
+        async {
+            let input = check
+                .await
+                .map_err(|_| ChatNotice::Failed)?
+                .ok_or(ChatNotice::Gone)?;
+            hub_conversation::agent_chat_action_request(input).map_err(|_| ChatNotice::Failed)
+        },
+        paired,
+    )
+    .await
+}
+
+async fn background_reply(
+    deadline: Instant,
+    check: impl std::future::Future<Output = Result<HubRequest, ChatNotice>>,
+    paired: impl FnOnce() -> Option<HubEntry>,
+) -> Result<(), ChatNotice> {
     use tauri::async_runtime::spawn_blocking;
     use tokio::time::timeout_at;
     use ChatNotice::{Failed, Gone, Unconfirmed};
 
     let prepare = async {
-        let input = check.await.map_err(|_| Failed)?.ok_or(Gone)?;
-        let request = hub_conversation::agent_chat_action_request(input).map_err(|_| Failed)?;
+        let request = check.await?;
         let entry = paired().ok_or(Failed)?;
         spawn_blocking(move || {
             let left = deadline
@@ -704,10 +750,24 @@ async fn background_chat(
         if Instant::now() >= deadline {
             return Err(Failed);
         }
+        if matches!(request, HubRequest::AgentAlertPromptV1 { .. }) {
+            let result = hub_conversation::prompt_on_stream(&mut stream, &token, request)
+                .map_err(|_| Failed)?;
+            return match result.state {
+                AgentPromptState::WrittenToPty => Ok(()),
+                AgentPromptState::Refused => Err(Failed),
+                AgentPromptState::Unknown | AgentPromptState::Waiting => Err(Unconfirmed),
+            };
+        }
         let result = hub_conversation::agent_chat_action_on_stream(&mut stream, &token, request)
             .map_err(|_| Failed)?;
         match result.state {
             AgentChatActionState::Done => Ok(()),
+            AgentChatActionState::Refused
+                if result.code == Some(AgentChatRefusal::ConversationChanged) =>
+            {
+                Err(ChatNotice::Changed)
+            }
             AgentChatActionState::Refused
                 if matches!(
                     result.code,
@@ -715,6 +775,9 @@ async fn background_chat(
                 ) =>
             {
                 Err(Gone)
+            }
+            AgentChatActionState::Refused if result.code == Some(AgentChatRefusal::Rejected) => {
+                Err(ChatNotice::Rejected)
             }
             AgentChatActionState::Refused => Err(Failed),
             AgentChatActionState::Unknown | AgentChatActionState::Unrecognized => Err(Unconfirmed),
@@ -724,6 +787,15 @@ async fn background_chat(
         .await
         .map_err(|_| Unconfirmed)?
         .map_err(|_| Unconfirmed)?
+}
+
+fn alert_action_id(identity: &impl Serialize) -> Option<String> {
+    let identity = serde_json::to_vec(identity).ok()?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, &identity);
+    Some(format!(
+        "alert-{}",
+        base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, digest)
+    ))
 }
 
 fn chat_action(
@@ -746,12 +818,7 @@ fn chat_action(
     };
     // All deliveries of one press use the same bounded backend idempotency
     // key. Hash a tuple rather than joining ids that may contain separators.
-    let identity = serde_json::to_vec(&(hub, &target.agent_id, approval)).ok()?;
-    let digest = ring::digest::digest(&ring::digest::SHA256, &identity);
-    let action_id = format!(
-        "alert-{}",
-        base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, digest)
-    );
+    let action_id = alert_action_id(&(hub, &target.agent_id, approval))?;
     Some(AgentChatActionInput::Answer {
         target,
         action_id,
@@ -795,12 +862,10 @@ fn reply_target(
     probe: &HubProbe,
     session: &PushId,
     reply: &PushReply,
+    title: &str,
     text: &str,
 ) -> Option<PromptInput> {
-    let row = probe
-        .sessions
-        .iter()
-        .find(|row| row.session.session_id == session.as_str() && row.conversation)?;
+    let row = agent_titled(probe, session, title).filter(|row| row.conversation)?;
     Some(PromptInput {
         box_id: row.box_id.clone(),
         workspace_id: row.session.workspace_id.clone(),
@@ -812,16 +877,158 @@ fn reply_target(
     })
 }
 
+/// The extension and a later press both check the direct route. A proxied
+/// catalog row may describe the same agent but cannot accept its prompt.
+pub(crate) fn takes_answer_reply(row: &HubProbeSession, target: &NoticeReply) -> bool {
+    row.box_id == hub_personal::OWN_BOX
+        && match target {
+            NoticeReply::TerminalEpoch(epoch) => {
+                row.conversation && !row.agent_chat && row.session.terminal_epoch == epoch.as_str()
+            }
+            NoticeReply::InteractionSessionId(_) => row.agent_chat,
+        }
+}
+
+/// A single notification response. iOS supplies the same request identifier
+/// again on redelivery. Only identifiers, never the typed words, name it.
+struct AnswerPress {
+    hub: String,
+    session: PushId,
+    notice: String,
+    target: NoticeReply,
+    action_id: String,
+}
+
+impl AnswerPress {
+    fn read(context: &PushAlertContext, payload: &[u8], request_id: &str) -> Option<Self> {
+        let (hub, session, kind) = context.subject()?;
+        let notice = context.notice.as_ref()?.as_str();
+        if kind != dure_hub_protocol::push::PushKind::Message
+            || !is_answer_notice(notice)
+            || context.approval.is_some()
+            || context.reply.is_some()
+        {
+            return None;
+        }
+        #[derive(Deserialize)]
+        struct Delivered {
+            #[serde(rename = "answerReply")]
+            target: NoticeReply,
+        }
+        let target = serde_json::from_slice::<Delivered>(payload).ok()?.target;
+        let action_id = alert_action_id(&(hub, session, notice, &target, request_id))?;
+        Some(Self {
+            hub: hub.into(),
+            session: session.clone(),
+            notice: notice.into(),
+            target,
+            action_id,
+        })
+    }
+
+    fn request(&self, probe: &HubProbe, title: &str, text: &str) -> Option<HubRequest> {
+        let row = agent_titled(probe, &self.session, title)
+            .filter(|row| takes_answer_reply(row, &self.target))?;
+        match &self.target {
+            NoticeReply::InteractionSessionId(id) => {
+                hub_conversation::agent_chat_action_request(AgentChatActionInput::Send {
+                    target: AgentChatTarget {
+                        box_id: row.box_id.clone(),
+                        agent_id: row.session.session_id.clone(),
+                    },
+                    action_id: self.action_id.clone(),
+                    text: text.into(),
+                    expected_interaction_session_id: Some(id.as_str().into()),
+                })
+                .ok()
+            }
+            NoticeReply::TerminalEpoch(epoch) => Some(HubRequest::AgentAlertPromptV1 {
+                box_id: row.box_id.clone(),
+                workspace_id: row.session.workspace_id.clone(),
+                session_id: row.session.session_id.clone(),
+                expected_terminal_epoch: epoch.as_str().into(),
+                notice: self.notice.clone(),
+                text: dure_hub_protocol::conversation::normalize_agent_prompt(text)
+                    .ok()?
+                    .into(),
+            }),
+        }
+    }
+
+    fn failure(
+        &self,
+        context: &PushAlertContext,
+        words: AlertActions,
+        why: ChatNotice,
+        text: String,
+    ) -> Option<FailureNotice> {
+        let interaction_session_id = match &self.target {
+            NoticeReply::InteractionSessionId(_) if why == ChatNotice::Changed => None,
+            NoticeReply::InteractionSessionId(id) => Some(id.as_str().to_owned()),
+            NoticeReply::TerminalEpoch(_) => None,
+        };
+        let unsent = UnsentAnswer {
+            text,
+            uncertain: why == ChatNotice::Unconfirmed,
+            conversation_changed: why == ChatNotice::Changed,
+            client_id: (!matches!(why, ChatNotice::Changed | ChatNotice::Rejected))
+                .then(|| self.action_id.clone()),
+            interaction_session_id,
+        };
+        reply_failure(context, words, &why, unsent)
+    }
+}
+
+/// The notice for a reply to an agent that did not get there, with its text
+/// for the agent's box.
+fn reply_failure(
+    context: &PushAlertContext,
+    words: AlertActions,
+    why: &ChatNotice,
+    unsent: UnsentAnswer,
+) -> Option<FailureNotice> {
+    let body = match why {
+        ChatNotice::Unconfirmed if !words.unconfirmed.is_empty() => words.unconfirmed,
+        ChatNotice::Unconfirmed if !words.delivery_unconfirmed.is_empty() => {
+            words.delivery_unconfirmed
+        }
+        _ => words.reply_failed,
+    };
+    Some(FailureNotice {
+        unsent: Some(unsent),
+        ..FailureNotice::about(context, body)?
+    })
+}
+
+/// The agent `session`, while the computer's catalog gives it the name and
+/// project that stand on the alert as `title`. What the person types goes to
+/// the agent they read there, and to no other.
+fn agent_titled<'a>(
+    probe: &'a HubProbe,
+    session: &PushId,
+    title: &str,
+) -> Option<&'a HubProbeSession> {
+    probe
+        .sessions
+        .iter()
+        .find(|row| row.session.session_id == session.as_str())
+        .filter(|row| alert_title(probe, row).as_deref() == Some(title))
+}
+
 /// Text typed on an alert: the next prompt to an agent whose turn finished, or
-/// the answer to a message, in its conversation. `done` is called once, when
+/// the answer to a message, in its conversation. `title` is what stands on the
+/// alert. `done` is called once, when
 /// nothing more will happen, with what to tell the person if it failed. An
 /// empty reply sends nothing and says nothing.
 pub fn reply_from_alert(
     app: &tauri::AppHandle,
     payload: &[u8],
+    request_id: &str,
+    title: String,
     text: String,
     done: impl FnOnce(Option<FailureNotice>) + Send + 'static,
 ) {
+    let deadline = Instant::now() + PRESS_BUDGET;
     if text.trim().is_empty() {
         return done(None);
     }
@@ -833,21 +1040,55 @@ pub fn reply_from_alert(
         let (app, hub) = (app.clone(), hub.to_string());
         let (conversation, text) = (conversation.to_string(), text.trim().to_string());
         let client_id = typed_answer_id(seq);
+        let session = context.session.clone();
         tauri::async_runtime::spawn(async move {
             let place = (conversation.as_str(), seq);
-            let answered = hub_personal::answer_message(&app, &hub, place, &text, &client_id).await;
+            let agent = async {
+                let probe = catalog_of(&app, &hub).await?;
+                message_agent(&probe, session.as_ref()?, &title)
+            };
+            let answered =
+                hub_personal::answer_message(&app, &hub, place, agent, &text, &client_id).await;
             done(failed.and_then(|notice| unsent_notice(notice, answered, text, client_id)));
         });
         return;
     }
-    let failed = actions.and_then(|actions| FailureNotice::about(&context, actions.reply_failed));
+    if let Some(press) = AnswerPress::read(&context, payload, request_id) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let check = async {
+                let probe = catalog_of(&app, &press.hub)
+                    .await
+                    .ok_or(ChatNotice::Failed)?;
+                press
+                    .request(&probe, &title, &text)
+                    .ok_or(ChatNotice::Failed)
+            };
+            let result =
+                background_reply(deadline, check, || crate::hub_target(&app, &press.hub).ok())
+                    .await;
+            // Without the words on file the reply is still sent; only the
+            // notice about a failure needs them.
+            done(
+                result
+                    .err()
+                    .and_then(|why| press.failure(&context, actions?, why, text)),
+            );
+        });
+        return;
+    }
     let Some((hub, session, reply)) = reply_to(&context, &hubs) else {
-        return done(failed);
+        return done(
+            actions.and_then(|words| typed_back(&context, words, &ChatNotice::Failed, text)),
+        );
     };
     let (app, hub, session, reply) = (app.clone(), hub.to_string(), session.clone(), reply.clone());
     tauri::async_runtime::spawn(async move {
-        let landed = reply_here(&app, hub, &session, &reply, &text).await;
-        done(if landed { None } else { failed });
+        let sent = reply_here(&app, hub, &session, &reply, &title, &text, deadline).await;
+        done(
+            sent.err()
+                .and_then(|why| typed_back(&context, actions?, &why, text)),
+        );
     });
 }
 
@@ -860,6 +1101,34 @@ fn message_to<'a>(
     let hub = context.hub.as_deref()?;
     let (conversation, seq) = context.message()?;
     paired(hubs, hub).map(|_| (hub, conversation, seq))
+}
+
+/// The agent whose message this alert showed under `title`, by the id its
+/// computer opens a conversation with. A Chat is listed under that id itself,
+/// also while an agent that was a Chat runs in a terminal. One that runs in
+/// another session by now is found as the only agent under `title`; the
+/// caller sends only into the conversation of the alert.
+fn message_agent(probe: &HubProbe, session: &PushId, title: &str) -> Option<String> {
+    let agent_id = |row: &HubProbeSession| {
+        let named = row.presentation.as_ref().and_then(|p| p.agent_id.clone());
+        named.or_else(|| row.agent_chat.then(|| row.session.session_id.clone()))
+    };
+    let titled: Vec<_> = probe
+        .sessions
+        .iter()
+        .filter(|row| row.box_id == hub_personal::OWN_BOX)
+        .filter(|row| alert_title(probe, row).as_deref() == Some(title))
+        .collect();
+    let named = titled.iter().copied().find(|row| {
+        row.session.session_id == session.as_str()
+            || agent_id(row).as_deref() == Some(session.as_str())
+    });
+    named
+        .or(match titled[..] {
+            [only] => Some(only),
+            _ => None,
+        })
+        .and_then(agent_id)
 }
 
 /// Names an answer typed on the alert of the message `seq`, so that sent twice
@@ -906,7 +1175,13 @@ fn unsent_notice(
         Answered::Refused => None,
     };
     Some(FailureNotice {
-        unsent: Some(UnsentAnswer { text, client_id }),
+        unsent: Some(UnsentAnswer {
+            text,
+            client_id,
+            uncertain: false,
+            conversation_changed: false,
+            interaction_session_id: None,
+        }),
         ..notice
     })
 }
@@ -918,6 +1193,12 @@ fn reply_to<'a>(
     context: &'a PushAlertContext,
     hubs: &[HubEntry],
 ) -> Option<(&'a str, &'a PushId, &'a PushReply)> {
+    if !matches!(
+        context.kind,
+        None | Some(dure_hub_protocol::push::PushKind::Done)
+    ) {
+        return None;
+    }
     context
         .repliable()
         .filter(|(hub, _, _)| paired(hubs, hub).is_some())
@@ -928,15 +1209,62 @@ async fn reply_here(
     hub: String,
     session: &PushId,
     reply: &PushReply,
+    title: &str,
     text: &str,
-) -> bool {
-    let Some(probe) = catalog_of(app, &hub).await else {
-        return false;
+    deadline: Instant,
+) -> Result<(), ChatNotice> {
+    let target = async {
+        let probe = catalog_of(app, &hub).await?;
+        reply_target(&probe, session, reply, title, text)
     };
-    let Some(input) = reply_target(&probe, session, reply, text) else {
-        return false;
+    let send = |input| async {
+        prompt_outcome(crate::hub_conversation::send_prompt(app, &hub, input).await)
     };
-    written(crate::hub_conversation::send_prompt(app, &hub, input).await)
+    found_then_sent(deadline, target, send).await
+}
+
+/// Find what a reply goes to and send it, both by `deadline`. Time that runs
+/// out before the sending means nothing was sent; after it, that is unknown.
+async fn found_then_sent<T, F>(
+    deadline: Instant,
+    target: impl std::future::Future<Output = Option<T>>,
+    send: impl FnOnce(T) -> F,
+) -> Result<(), ChatNotice>
+where
+    F: std::future::Future<Output = Result<(), ChatNotice>>,
+{
+    use tokio::time::timeout_at;
+    let found = timeout_at(deadline.into(), target).await;
+    let input = found.ok().flatten().ok_or(ChatNotice::Failed)?;
+    timeout_at(deadline.into(), send(input))
+        .await
+        .unwrap_or(Err(ChatNotice::Unconfirmed))
+}
+
+/// What became of a prompt. An error comes before anything was written.
+fn prompt_outcome(result: Result<HubAgentPromptResult, CommandError>) -> Result<(), ChatNotice> {
+    match result.map(|result| result.state) {
+        Ok(AgentPromptState::WrittenToPty) => Ok(()),
+        Ok(AgentPromptState::Unknown | AgentPromptState::Waiting) => Err(ChatNotice::Unconfirmed),
+        Ok(AgentPromptState::Refused) | Err(_) => Err(ChatNotice::Failed),
+    }
+}
+
+/// [`reply_failure`] for a reply that has no press of its own.
+fn typed_back(
+    context: &PushAlertContext,
+    words: AlertActions,
+    why: &ChatNotice,
+    text: String,
+) -> Option<FailureNotice> {
+    let unsent = UnsentAnswer {
+        text,
+        uncertain: *why == ChatNotice::Unconfirmed,
+        conversation_changed: false,
+        client_id: None,
+        interaction_session_id: None,
+    };
+    reply_failure(context, words, why, unsent)
 }
 
 /// The paired computer's catalog, read the way the screen's `hub_open` reads it.
@@ -951,15 +1279,9 @@ async fn catalog_of(app: &tauri::AppHandle, hub: &str) -> Option<HubProbe> {
     Some(probe)
 }
 
-/// Whether the Host confirmed it wrote the answer or prompt.
+/// Whether the Host confirmed it wrote the answer.
 fn written(result: Result<HubAgentPromptResult, CommandError>) -> bool {
-    matches!(
-        result,
-        Ok(HubAgentPromptResult {
-            state: AgentPromptState::WrittenToPty,
-            ..
-        })
-    )
+    prompt_outcome(result).is_ok()
 }
 
 /// The screen's approval preference or copy changed, or it started: keep
@@ -1409,6 +1731,9 @@ pub(super) mod tests {
             conversation: "cnv-1".into(),
             unsent: Some(UnsentAnswer {
                 text: "B, please.".into(),
+                uncertain: false,
+                conversation_changed: false,
+                interaction_session_id: None,
                 client_id: None,
             }),
         });
@@ -1767,6 +2092,7 @@ pub(super) mod tests {
                     }),
                     open_work: false,
                     talk: None,
+                    unsent: None,
                 })
             );
         }
@@ -1879,6 +2205,7 @@ pub(super) mod tests {
                 answer: None,
                 open_work: false,
                 talk: None,
+                unsent: None,
             })
         );
         let unnamed = PushAlertContext::from_payload(br#"{"aps":{},"dure":{}}"#);
@@ -1935,7 +2262,16 @@ pub(super) mod tests {
             let posted = serde_json::to_vec(&told(answered).unwrap().user_info()).unwrap();
             let tapped = PushActivation::from_own_notice(&posted, &hubs).unwrap();
             let text = "B, please.".to_string();
-            assert_eq!(tapped.talk, talk(Some(UnsentAnswer { text, client_id })));
+            assert_eq!(
+                tapped.talk,
+                talk(Some(UnsentAnswer {
+                    text,
+                    client_id,
+                    uncertain: false,
+                    conversation_changed: false,
+                    interaction_session_id: None
+                }))
+            );
         }
     }
 
@@ -1995,7 +2331,7 @@ pub(super) mod tests {
         let entry = |&(session, conversation, approval_answer): &(&str, bool, bool)| {
             dure_hub_protocol::catalog::HubCatalogEntry {
                 session_id: session.into(),
-                session_name: None,
+                session_name: Some(format!("Name of {session}")),
                 display_title: None,
                 presentation: Some(pending_approval()),
                 workspace_id: "workspace_0123456789abcdef".into(),
@@ -2056,6 +2392,202 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn answer_reply_failure_returns_private_words_only_on_a_local_tap() {
+        let hubs = paired_with(&hub());
+        for chat in [true, false] {
+            let info = serde_json::json!({"dure":{"session":"agent","hub":hub(),"kind":"message",
+                "notice":"t.0123456789abcdef0123456789abcdef"},
+                "unsent":{"text":"private","clientId":"press"},
+                "answerReply":if chat {serde_json::json!({"interactionSessionId":"one"})} else {serde_json::json!({"terminalEpoch":"7"})}});
+            let bytes = serde_json::to_vec(&info).unwrap();
+            let tap = PushActivation::from_own_notice(&bytes, &hubs).unwrap();
+            assert!(tap.has_words());
+            assert!(!format!("{tap:?}").contains("private"));
+            assert_eq!(
+                serde_json::to_value(tap).unwrap()["unsent"]["text"],
+                "private"
+            );
+            assert!(!PushActivation::from_payload(&bytes, &hubs)
+                .unwrap()
+                .has_words());
+        }
+    }
+
+    #[test]
+    fn answer_reply_cannot_fall_back_to_the_old_done_write() {
+        let hubs = paired_with(&hub());
+        let context = PushAlertContext::from_payload(&serde_json::to_vec(&serde_json::json!({
+            "dure":{"session":"agent","hub":hub(),"kind":"message","notice":"t.0123456789abcdef0123456789abcdef",
+            "reply":{"terminalEpoch":"7"}}
+        })).unwrap());
+        assert!(reply_to(&context, &hubs).is_none());
+    }
+
+    async fn refused_chat_reply(code: AgentChatRefusal) -> serde_json::Value {
+        use serde_json::json;
+        let (relay, hub, served) = crate::alert_content::tests::serve(json!({}), 1, move |_| {
+            let result =
+                dure_hub_protocol::agent_chat::HubAgentChatActionResult::refused(code, "Refused");
+            (
+                "press".into(),
+                dure_hub_protocol::agent_chat::encode_action(&result).unwrap(),
+            )
+        });
+        let mut entry = paired_with(&hub).pop().unwrap();
+        entry.relay_endpoint = Some(relay);
+        let bytes = serde_json::to_vec(&json!({"dure":{"session":"agent","hub":hub,"kind":"message",
+            "notice":"t.0123456789abcdef0123456789abcdef"},"answerReply":{"interactionSessionId":"one"}})).unwrap();
+        let context = PushAlertContext::from_payload(&bytes);
+        let mut probe = probe_of(&[("agent", false, false)]);
+        probe.sessions[0].agent_chat = true;
+        let press = AnswerPress::read(&context, &bytes, "request-1").unwrap();
+        let title = title_of(&probe, "agent");
+        let request = press.request(&probe, &title, "Next").unwrap();
+        let why = background_reply(
+            Instant::now() + Duration::from_secs(4),
+            async { Ok(request) },
+            || Some(entry),
+        )
+        .await
+        .unwrap_err();
+        served.join().unwrap();
+        let notice = press
+            .failure(
+                &context,
+                approval_alert(Some(false)).1.unwrap(),
+                why,
+                "Next".into(),
+            )
+            .unwrap();
+        notice.user_info()["unsent"].clone()
+    }
+
+    #[tokio::test]
+    async fn review_a_confirmed_replacement_releases_the_old_target() {
+        assert_eq!(
+            refused_chat_reply(AgentChatRefusal::ConversationChanged).await,
+            serde_json::json!({"text":"Next","conversationChanged":true})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejected_chat_reply_releases_only_the_press_id() {
+        assert_eq!(
+            refused_chat_reply(AgentChatRefusal::Rejected).await,
+            serde_json::json!({"text":"Next","interactionSessionId":"one"})
+        );
+        let missing = refused_chat_reply(AgentChatRefusal::AgentNotFound).await;
+        assert!(missing["clientId"].is_string());
+        assert_eq!(missing["interactionSessionId"], "one");
+    }
+
+    #[tokio::test]
+    async fn answer_reply_uses_one_deadline_and_one_press_even_if_the_receipt_is_lost() {
+        use serde_json::json;
+        for chat in [false, true] {
+            let target = if chat {
+                json!({"interactionSessionId":"one"})
+            } else {
+                json!({"terminalEpoch":"8"})
+            };
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let (relay, hub, served) =
+                crate::alert_content::tests::serve(json!({}), 3, move |request| {
+                    let wire = serde_json::to_value(request).unwrap();
+                    assert_eq!(wire["text"], "Next");
+                    let id = if chat {
+                        assert_eq!(wire["kind"], "agent_chat_alert_send_v1");
+                        assert_eq!(wire["interaction_session_id"], "one");
+                        &wire["action_id"]
+                    } else {
+                        assert_eq!(wire["kind"], "agent_alert_prompt_v1");
+                        assert_eq!(wire["expected_terminal_epoch"], "8");
+                        &wire["notice"]
+                    };
+                    let bytes = if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                        Vec::new()
+                    } else if chat {
+                        use dure_hub_protocol::agent_chat::{
+                            encode_action, AgentChatDelivery, HubAgentChatActionResult,
+                        };
+                        encode_action(&HubAgentChatActionResult::done(Some(
+                            AgentChatDelivery::Started,
+                        )))
+                        .unwrap()
+                    } else {
+                        dure_hub_protocol::conversation::encode_prompt(
+                            &HubAgentPromptResult::written("8", "7"),
+                        )
+                        .unwrap()
+                    };
+                    (id.as_str().unwrap().to_owned(), bytes)
+                });
+            let mut entry = paired_with(&hub).pop().unwrap();
+            entry.relay_endpoint = Some(relay);
+            let bytes = serde_json::to_vec(
+                &json!({"dure":{"session":"agent","hub":hub,"kind":"message",
+                "notice":"t.0123456789abcdef0123456789abcdef"},"answerReply":target}),
+            )
+            .unwrap();
+            let context = PushAlertContext::from_payload(&bytes);
+            let mut probe = probe_of(&[("agent", !chat, false)]);
+            probe.sessions[0].agent_chat = chat;
+            let press = AnswerPress::read(&context, &bytes, "request-1").unwrap();
+            let title = title_of(&probe, "agent");
+            let local = std::mem::replace(&mut probe.sessions[0].box_id, "other-server".into());
+            assert!(press.request(&probe, &title, "Next").is_none());
+            probe.sessions[0].box_id = local;
+            assert_eq!(
+                background_reply(
+                    Instant::now() + Duration::from_millis(20),
+                    std::future::pending(),
+                    || panic!("expired")
+                )
+                .await,
+                Err(ChatNotice::Failed)
+            );
+            for _ in 0..2 {
+                let request = press.request(&probe, &title, "Next").unwrap();
+                let result = background_reply(
+                    Instant::now() + Duration::from_secs(4),
+                    async { Ok(request) },
+                    || Some(entry.clone()),
+                )
+                .await;
+                assert_eq!(result, Err(ChatNotice::Unconfirmed));
+                let notice = press
+                    .failure(
+                        &context,
+                        approval_alert(Some(false)).1.unwrap(),
+                        result.unwrap_err(),
+                        "Next".into(),
+                    )
+                    .unwrap();
+                assert_eq!(notice.body, "The answer could not be confirmed.");
+                assert_eq!(notice.user_info()["unsent"]["text"], "Next");
+                assert_eq!(notice.user_info()["unsent"]["uncertain"], true);
+                assert_eq!(notice.user_info()["unsent"]["clientId"], press.action_id);
+            }
+            let another = AnswerPress::read(&context, &bytes, "request-2").unwrap();
+            let request = another.request(&probe, &title, "Next").unwrap();
+            assert_eq!(
+                background_reply(
+                    Instant::now() + Duration::from_secs(4),
+                    async { Ok(request) },
+                    || Some(entry.clone())
+                )
+                .await,
+                Ok(())
+            );
+            let ids = served.join().unwrap();
+            assert_eq!(ids[0], ids[1]);
+            if chat {
+                assert_ne!(ids[0], ids[2]);
+            }
+        }
+    }
+
+    #[test]
     fn a_reply_from_an_alert_is_the_composers_prompt_fenced_on_the_alerted_process() {
         assert_eq!(REPLY_ACTION, "dure.reply.send");
         assert_eq!(action_choice(REPLY_ACTION), None);
@@ -2069,7 +2601,8 @@ pub(super) mod tests {
         let (computer, session, reply) = context.repliable().unwrap();
         assert_eq!(computer, hub);
         let probe = probe_of(&[("managed_1", true, false), ("managed_2", false, false)]);
-        let input = reply_target(&probe, session, reply, "Now run the tests").unwrap();
+        let title = title_of(&probe, "managed_1");
+        let input = reply_target(&probe, session, reply, &title, "Now run the tests").unwrap();
         assert_eq!(
             (
                 input.box_id.as_str(),
@@ -2090,7 +2623,181 @@ pub(super) mod tests {
         );
         // A computer that does not serve this agent's prompts is not asked.
         let other: PushId = "managed_2".to_string().try_into().unwrap();
-        assert!(reply_target(&probe, &other, reply, "Now run the tests").is_none());
+        let title = title_of(&probe, "managed_2");
+        assert!(reply_target(&probe, &other, reply, &title, "Now run the tests").is_none());
+    }
+
+    /// What an alert about the agent `session` is titled.
+    fn title_of(probe: &HubProbe, session: &str) -> String {
+        let mut rows = probe.sessions.iter();
+        let row = rows.find(|row| row.session.session_id == session);
+        alert_title(probe, row.unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_typed_reply_goes_only_to_the_agent_whose_name_the_alert_shows() {
+        let hub = hub();
+        let alert = |session: &str| {
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "dure":{"session":session,"hub":hub,"kind":"message","notice":"t.0123456789abcdef0123456789abcdef"},
+                "answerReply":{"terminalEpoch":"8"}
+            }))
+            .unwrap();
+            let context = PushAlertContext::from_payload(&bytes);
+            AnswerPress::read(&context, &bytes, "request-1").unwrap()
+        };
+        let mut probe = probe_of(&[("managed_1", true, false), ("managed_2", true, false)]);
+        let (first, second) = (title_of(&probe, "managed_1"), title_of(&probe, "managed_2"));
+        assert_ne!(first, second);
+        let older = PushReply {
+            terminal_epoch: "8".to_string().try_into().unwrap(),
+        };
+        let takes = |probe: &HubProbe, session: &str, title: &str| {
+            let id: PushId = session.to_string().try_into().unwrap();
+            let press = alert(session).request(probe, title, "Next").is_some();
+            assert_eq!(
+                press,
+                reply_target(probe, &id, &older, title, "Next").is_some()
+            );
+            press
+        };
+        assert!(takes(&probe, "managed_1", &first));
+        assert!(takes(&probe, "managed_2", &second));
+        for title in [&second, "Dure", ""] {
+            assert!(!takes(&probe, "managed_1", title), "{title:?}");
+        }
+        // Renamed since the alert: the person reads the old name there.
+        probe.sessions[0].session.session_name = Some("Renamed".into());
+        assert!(!takes(&probe, "managed_1", &first));
+        probe.sessions[0].session.session_name = None;
+        probe.sessions[0].presentation = None;
+        assert!(!takes(&probe, "managed_1", "Dure"));
+    }
+
+    #[test]
+    fn an_answer_to_a_message_names_the_agent_whose_name_the_alert_shows() {
+        let id = |session: &str| PushId::try_from(session.to_string()).unwrap();
+        let mut probe = probe_of(&[("managed_1", true, false), ("agent-2", false, false)]);
+        let presentation = probe.sessions[0].presentation.as_mut().unwrap();
+        presentation.agent_id = Some("agent-1".into());
+        probe.sessions[1].agent_chat = true;
+        let (first, second) = (title_of(&probe, "managed_1"), title_of(&probe, "agent-2"));
+        let agent = |probe: &HubProbe, session: &str, title: &str| {
+            message_agent(probe, &id(session), title)
+        };
+        assert_eq!(
+            agent(&probe, "managed_1", &first).as_deref(),
+            Some("agent-1")
+        );
+        // The alert came while this agent was a Chat.
+        assert_eq!(agent(&probe, "agent-1", &first).as_deref(), Some("agent-1"));
+        assert_eq!(
+            agent(&probe, "agent-2", &second).as_deref(),
+            Some("agent-2")
+        );
+        // Never the session's own agent under another name. The conversation
+        // decides whether the one with that name gets the words.
+        assert_eq!(
+            agent(&probe, "managed_1", &second).as_deref(),
+            Some("agent-2")
+        );
+        for title in ["Dure", ""] {
+            assert_eq!(agent(&probe, "managed_1", title), None);
+        }
+        // Since the alert the agent runs in another session.
+        assert_eq!(
+            agent(&probe, "managed_9", &first).as_deref(),
+            Some("agent-1")
+        );
+        // Two agents under that name: the session has to tell them apart.
+        let mut twin = probe_of(&[("managed_3", true, false)]).sessions.remove(0);
+        twin.session
+            .session_name
+            .clone_from(&probe.sessions[0].session.session_name);
+        let presentation = twin.presentation.as_mut().unwrap();
+        presentation.agent_id = Some("agent-3".into());
+        presentation.project_name.clone_from(
+            &probe.sessions[0]
+                .presentation
+                .as_ref()
+                .unwrap()
+                .project_name,
+        );
+        probe.sessions.push(twin);
+        assert_eq!(title_of(&probe, "managed_3"), first);
+        assert_eq!(agent(&probe, "managed_9", &first), None);
+        assert_eq!(
+            agent(&probe, "managed_3", &first).as_deref(),
+            Some("agent-3")
+        );
+        probe.sessions.pop();
+        // An agent of a server that this computer lists is not its own.
+        probe.sessions[0].box_id = "server".into();
+        assert_eq!(agent(&probe, "managed_1", &first), None);
+    }
+
+    #[test]
+    fn a_reply_has_one_time_limit_and_says_whether_it_may_have_arrived() {
+        let run = |target: Option<Option<&'static str>>, sent: Option<Result<(), ChatNotice>>| {
+            let target = async move {
+                match target {
+                    Some(found) => found,
+                    None => std::future::pending().await,
+                }
+            };
+            let send = |_| async move {
+                match sent {
+                    Some(result) => result,
+                    None => std::future::pending().await,
+                }
+            };
+            tauri::async_runtime::block_on(async {
+                let deadline = Instant::now() + Duration::from_millis(50);
+                found_then_sent(deadline, target, send).await
+            })
+        };
+        assert_eq!(run(Some(Some("agent")), Some(Ok(()))), Ok(()));
+        assert_eq!(run(None, Some(Ok(()))), Err(ChatNotice::Failed));
+        assert_eq!(run(Some(None), Some(Ok(()))), Err(ChatNotice::Failed));
+        assert_eq!(run(Some(Some("agent")), None), Err(ChatNotice::Unconfirmed));
+    }
+
+    #[test]
+    fn a_reply_that_did_not_arrive_comes_back_with_its_text() {
+        let answered = |state| {
+            let mut result = HubAgentPromptResult::written("8", "7");
+            result.state = state;
+            prompt_outcome(Ok(result))
+        };
+        assert_eq!(answered(AgentPromptState::WrittenToPty), Ok(()));
+        let unreachable = CommandError {
+            code: "hub_unreachable".into(),
+            message: String::new(),
+        };
+        let bytes = format!(
+            r#"{{"dure":{{"session":"managed_1","hub":"{}","reply":{{"terminalEpoch":"7"}}}}}}"#,
+            hub()
+        );
+        let context = PushAlertContext::from_payload(bytes.as_bytes());
+        for (outcome, uncertain) in [
+            (answered(AgentPromptState::Refused), false),
+            (prompt_outcome(Err(unreachable)), false),
+            (answered(AgentPromptState::Unknown), true),
+        ] {
+            let words = approval_alert(Some(false)).1.unwrap();
+            let failed = words.reply_failed.clone();
+            let why = outcome.unwrap_err();
+            let notice = typed_back(&context, words, &why, "Next".into()).unwrap();
+            assert_eq!(notice.body == failed, !uncertain);
+            let posted = serde_json::to_vec(&notice.user_info()).unwrap();
+            let tap = PushActivation::from_own_notice(&posted, &paired_with(&hub())).unwrap();
+            let unsent = tap.unsent.unwrap();
+            assert_eq!(
+                (unsent.text.as_str(), unsent.uncertain),
+                ("Next", uncertain)
+            );
+            assert_eq!(unsent.client_id, None);
+        }
     }
 
     #[test]

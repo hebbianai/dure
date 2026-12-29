@@ -22,7 +22,7 @@ const launchOptions = {
 };
 export const RUN_OPTIONS = {
   ...launchOptions,
-  "--issue": 1, "--hand-off": 0, "--reporter": 1, "--with": 1, "--when-room": 0,
+  "--issue": 1, "--hand-off": 0, "--reporter": 1, "--with": 1, "--when-room": 0, "--now": 0,
   "--cloud": 0, "--cloud-if-possible": 0, "--here": 0, "--push": 0, "--no-push": 0, "--env": 1, "--list-environments": 0, "--lead": 0, "--merge-policy": 1,
 };
 export const SPAWN_OPTIONS = {
@@ -150,6 +150,7 @@ export function parseOpts(args, { run = false } = {}) {
     else if (run && a === "--cloud-if-possible") opts.cloudIfPossible = true;
     else if (run && a === "--here") opts.here = true;
     else if (run && a === "--when-room") opts.whenRoom = true;
+    else if (run && a === "--now") opts.now = true;
     else if (run && (a === "--push" || a === "--no-push")) (opts.push ??= new Set()).add(a);
     else if (run && a === "--list-environments") opts.listEnvironments = true;
     else if (run && a === "--env") opts.environmentId = take("");

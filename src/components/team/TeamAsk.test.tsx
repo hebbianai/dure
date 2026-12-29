@@ -11,6 +11,7 @@ import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { createProjectDecisions, type ProjectDecisions, type TeamDecision } from "@/lib/team/projectDecisions";
 import { momentLabel } from "@/lib/ui/moment";
 import { useStore } from "@/store";
+import { letItStand } from "@/test/letItStand";
 import {
 	type TeamAsk as Ask,
 	type TeamChannelsActions,
@@ -86,6 +87,14 @@ afterEach(cleanup);
 describe("the card under an agent's question", () => {
 	it("sends a single choice with one click", async () => {
 		const answer = shows(message(3, "agent", { ask: { response: yesNo, state: "open" } }));
+		const options = screen.getByRole("group", { name: t("team.question.options") });
+		expect(options.contains(button("Not now"))).toBe(true);
+		expect(button("Not now").getAttribute("aria-pressed")).toBe("false");
+		expect(button("Not now").getAttribute("data-variant")).toBe("outline");
+		// It may be meant for what stood there before.
+		fireEvent.click(button("Not now"));
+		await letItStand();
+		expect(answer).not.toHaveBeenCalled();
 		fireEvent.click(button("Not now"));
 		await waitFor(() => expect(answer).toHaveBeenCalledWith(key, 3, { kind: "select", optionIds: ["o2"] }));
 	});
@@ -93,6 +102,7 @@ describe("the card under an agent's question", () => {
 	it("takes one answer: one the host took or keeps to send again is the answer", async () => {
 		for (const outcome of [{ taken: true }, { taken: false, notice: { reason: "not_sent" } }] as Outcome[]) {
 			const answer = shows(message(3, "agent", { ask: { response: yesNo, state: "open" } }), [], outcome);
+			await letItStand();
 			fireEvent.click(button("Not now"));
 			await waitFor(() => expect(button("Yes")).toHaveProperty("disabled", true));
 			fireEvent.click(button("Yes"));
@@ -104,6 +114,7 @@ describe("the card under an agent's question", () => {
 			taken: false,
 			notice: { reason: "unavailable" },
 		});
+		await letItStand();
 		fireEvent.click(button("Not now"));
 		await waitFor(() => expect(button("Yes")).toHaveProperty("disabled", false));
 	});
@@ -115,6 +126,7 @@ describe("the card under an agent's question", () => {
 		expect(button(t("team.question.send"))).toHaveProperty("disabled", true);
 		// It sends the card, on its own line: it is not one of the choices.
 		expect(screen.getByRole("group").contains(button(t("team.question.send")))).toBe(false);
+		await letItStand();
 		fireEvent.click(button("Yes"));
 		fireEvent.click(button("Not now"));
 		fireEvent.click(button(t("team.question.send")));

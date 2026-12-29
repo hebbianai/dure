@@ -34,6 +34,14 @@ pub(crate) struct InputIds {
     pub turn_id: String,
 }
 
+impl InputIds {
+    /// A busy provider can refuse a steer before the backend queues it.
+    /// Both delivery and later inspection then report the queued copy.
+    fn owns(&self, id: &str) -> bool {
+        id == self.client_message_id || id == refused_steer_queue_id(&self.client_message_id)
+    }
+}
+
 /// One press's IDs: its first write's, and its queued copy's. They follow from
 /// the phone's action ID alone, so a retried press finds what the first one
 /// did instead of doing it twice.
@@ -127,9 +135,7 @@ pub(crate) fn delivered(
     };
     let intent = kept.intent();
     let id = intent.client_message_id.as_str();
-    let ours =
-        id == sent.client_message_id || id == refused_steer_queue_id(&sent.client_message_id);
-    if !ours || intent.interaction_session_id != *session || intent.input != input {
+    if !sent.owns(id) || intent.interaction_session_id != *session || intent.input != input {
         return Outcome::Uncertain;
     }
     Outcome::Delivered(match delivery {
@@ -161,7 +167,7 @@ pub(crate) fn delivered(
 pub(crate) fn recorded(input: &AgentInputReceiptV1, sent: &InputIds) -> Outcome {
     match input {
         AgentInputReceiptV1::Queued { receipt }
-            if receipt.intent.client_message_id.as_str() == sent.client_message_id =>
+            if sent.owns(receipt.intent.client_message_id.as_str()) =>
         {
             match receipt.state {
                 AgentQueuedTurnStateV1::Queued | AgentQueuedTurnStateV1::Dispatched => {
@@ -171,7 +177,7 @@ pub(crate) fn recorded(input: &AgentInputReceiptV1, sent: &InputIds) -> Outcome 
             }
         }
         AgentInputReceiptV1::Turn { receipt }
-            if receipt.intent.client_message_id.as_str() == sent.client_message_id =>
+            if sent.owns(receipt.intent.client_message_id.as_str()) =>
         {
             let steered = receipt.intent.turn_id.as_str() != sent.turn_id;
             match receipt.state {

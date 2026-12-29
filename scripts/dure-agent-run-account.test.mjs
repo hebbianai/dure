@@ -28,6 +28,26 @@ describe("Run account selection on the backend registry", () => {
   const requestBackend=vi.fn(async () => ({result:{schemaVersion:1,profiles:[registered],
     policy:{accounts:[{profile:registered,name:"Work"}]}}}));
   const unknownToApp=async () => { throw new AppControlClientError("agent_launch_account_unavailable","credential reference is unavailable for codex: recovery-ref"); };
+  it("explains why a named local account cannot start on Windows even with an empty registry", async () => {
+    const options = { platform: "win32", providerId: "codex",
+      backend: { profile: { id: "local", transport: { kind: "local" } } },
+      requestBackend: async () => ({ result: { schemaVersion: 1, profiles: [] } }) };
+    await expect(resolveAgentRunAccount({ ...options, account: "Work" })).rejects.toMatchObject({
+      code: "credential_multiple_accounts_unsupported",
+      message: "On Windows, agents use this computer's sign-in. A second account needs macOS or Linux for now. " +
+        "Run the command again without --account.",
+    });
+    for (const account of ["default", undefined]) {
+      expect(await resolveAgentRunAccount({ ...options, account })).toEqual({ kind: "provider_default" });
+    }
+  });
+  it("still resolves an SSH backend's named account from Windows", async () => {
+    const remote = { profile: { id: "vm", transport: { kind: "ssh_stdio" } } };
+    expect(await resolveAgentRunAccount({ platform: "win32", backend: remote, providerId: "codex",
+      account: "Work", requestBackend })).toEqual({
+      kind: "credential_reference", reference_id: "recovery-ref", credential_generation: "generation-2",
+    });
+  });
   it("accepts a registered account the app does not list, as runs switch-account does", async () => {
     expect(await resolveAgentRunAccount({descriptor,providerId:"codex",backendProfileId:"local",account:"recovery-ref",
       backend,requestBackend,requestClient:unknownToApp})).toEqual({kind:"credential_reference",reference_id:"recovery-ref",credential_generation:"generation-2"});

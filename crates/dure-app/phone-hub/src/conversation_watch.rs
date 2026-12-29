@@ -128,6 +128,7 @@ mod tests {
             &self,
             _: PromptRequest,
             _: &crate::permission::PhonePermission,
+            _: crate::conversation::PromptSource,
         ) -> HubAgentPromptResult {
             unreachable!("a watch writes nothing")
         }
@@ -356,6 +357,7 @@ mod tests {
             &self,
             _: PromptRequest,
             _: &crate::permission::PhonePermission,
+            _: crate::conversation::PromptSource,
         ) -> HubAgentPromptResult {
             unreachable!("the phone only reads")
         }
