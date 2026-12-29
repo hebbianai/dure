@@ -388,9 +388,8 @@ pub(crate) async fn invoke(
                 .map_err(store_error)?;
             // A terminal Agent has no conversation observation, so its wait
             // is reported on its own; omitted when the Agent does not wait.
-            let wait = state
-                .store
-                .agent_recovery_waits()
+            let observed_at_ms = now_ms().map_err(|_| "provider_recovery_clock_unavailable")?;
+            let wait = crate::agent_recovery::other_reset::waits(state, observed_at_ms)
                 .await
                 .map_err(store_error)?
                 .into_iter()
@@ -568,9 +567,7 @@ pub(crate) async fn invoke(
                 .await;
                 return Ok(json!({"schemaVersion": 1, "limit": limit}));
             }
-            let waits = state
-                .store
-                .agent_recovery_waits()
+            let waits = crate::agent_recovery::other_reset::waits(state, observed_at_ms)
                 .await
                 .map_err(store_error)?;
             let identities =
@@ -712,6 +709,26 @@ pub(crate) async fn invoke(
                 .collect();
             if !waited_limits.is_empty() {
                 response["waitedLimits"] = json!(waited_limits);
+            }
+            // The other provider each Agent goes on with at the end of its wait,
+            // where that provider's limit resets before its own.
+            let resume_on: Vec<_> = waits
+                .iter()
+                .filter_map(|wait| {
+                    let other = state.other_resets.ahead(
+                        &wait.agent_id,
+                        &wait.attempt_id,
+                        observed_at_ms,
+                    )?;
+                    Some(json!({
+                        "agentId": wait.agent_id,
+                        "attemptId": wait.attempt_id,
+                        "providerId": other.provider_id,
+                    }))
+                })
+                .collect();
+            if !resume_on.is_empty() {
+                response["resumeOn"] = json!(resume_on);
             }
             let limit_menus = state.native_limits.limit_menus(observed_at_ms);
             if !limit_menus.is_empty() {

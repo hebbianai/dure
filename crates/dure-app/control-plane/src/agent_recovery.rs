@@ -21,6 +21,7 @@
 
 mod limit_episodes;
 mod native_scan;
+pub(crate) mod other_reset;
 pub(crate) mod passing_fault;
 mod target_wait;
 
@@ -788,6 +789,15 @@ pub(crate) async fn observe_pool(
     Ok(pool)
 }
 
+/// What a look at the accounts of other providers found.
+#[derive(Default)]
+struct GoOnLookV1 {
+    set_aside: AgentRecoverySetAsideV1,
+    rooms: Vec<dure_app::ProviderAccountRoomV1>,
+    /// The first reset of an account that is only used up.
+    opens: Option<other_reset::OtherResetV1>,
+}
+
 /// What this host observes about the accounts of other providers the Agent may
 /// go on with (#2857): the ones it can't use, and the room of the rest. The
 /// organization rule and both providers' groups hold as for every move, and an Agent no mode of the
@@ -800,15 +810,12 @@ async fn observe_go_on_accounts(
     selection: Option<&AgentRuntimeSelectionV1>,
     observed_at_ms: i64,
     project_set: &dure_app::EffectiveAccountSetV1,
-) -> Result<
-    (
-        AgentRecoverySetAsideV1,
-        Vec<dure_app::ProviderAccountRoomV1>,
-    ),
-    &'static str,
-> {
-    let mut set_aside = AgentRecoverySetAsideV1::default();
-    let mut rooms = Vec::new();
+) -> Result<GoOnLookV1, &'static str> {
+    let GoOnLookV1 {
+        mut set_aside,
+        mut rooms,
+        mut opens,
+    } = GoOnLookV1::default();
     let source = record.source_login();
     let view = record.source_interaction_profile();
     let provider_groups: Vec<Vec<dure_app::ProviderRecoveryAccountV1>> =
@@ -880,23 +887,42 @@ async fn observe_go_on_accounts(
             .provider_recovery_exhausted(&others.provider_id, None)
             .await
             .map_err(|_| "agent_recovery_store_failed")?;
-        set_aside.unusable.extend(
-            others
-                .accounts
-                .iter()
-                .map(|account| &account.profile)
-                .filter(|profile| {
-                    used_up
-                        .iter()
-                        .any(|used| used.is_login(&profile.execution_profile()))
-                })
-                .cloned(),
-        );
         set_aside.unusable.extend(pool.set_aside.unusable);
         set_aside.unusable.extend(pool.set_aside.other_organization);
         rooms.extend(pool.rooms);
+        for account in others.accounts {
+            let login = account.execution_profile();
+            if !used_up.iter().any(|used| used.is_login(&login)) {
+                continue;
+            }
+            if !set_aside.unusable.contains(&account.profile)
+                && let Some(reset_ms) = state
+                    .credential_profiles
+                    .observe_profile_login(&others.provider_id, &login, observed_at_ms)
+                    .await
+                    .and_then(|reading| reading.opens_at_ms(observed_at_ms))
+                && let Some(resume_at_ms) = dure_app_sqlite::resume_after_reset(
+                    record.attempt_id(),
+                    reset_ms,
+                    record.failure_created_at_ms(),
+                )
+                && opens
+                    .as_ref()
+                    .is_none_or(|first| resume_at_ms < first.resume_at_ms)
+            {
+                opens = Some(other_reset::OtherResetV1 {
+                    provider_id: others.provider_id.clone(),
+                    resume_at_ms,
+                });
+            }
+            set_aside.used_up.push(account.profile);
+        }
     }
-    Ok((set_aside, rooms))
+    Ok(GoOnLookV1 {
+        set_aside,
+        rooms,
+        opens,
+    })
 }
 
 /// Selects again where no login failed.
@@ -1166,17 +1192,21 @@ async fn check_target(
         })
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    let mut others_observed = false;
-    while let Some(target) = record.target().filter(|_| record.stopped().is_none()) {
+    let mut look = None;
+    while record.stopped().is_none() {
         // Only an Agent left without an account of its own provider looks at
-        // another provider's.
-        if record.other_provider().is_some() && !others_observed {
+        // another provider's, also when it would wait for its own reset.
+        if look.is_none()
+            && (record.other_provider().is_some()
+                || (record.resume_at_ms().is_some()
+                    && record.goes_on_elsewhere(&policy, observed_at_ms)))
+        {
             let selection = state
                 .store
                 .agent_runtime_selection(record.agent_id())
                 .await
                 .map_err(|_| "agent_recovery_store_failed")?;
-            let (set_aside, rooms) = observe_go_on_accounts(
+            let found = observe_go_on_accounts(
                 state,
                 &policy,
                 &record,
@@ -1185,14 +1215,13 @@ async fn check_target(
                 &project_set,
             )
             .await?;
-            others_observed = true;
-            pool.rooms.extend(rooms);
+            pool.rooms.extend(found.rooms);
             record = state
                 .store
                 .reselect_agent_recovery_target_with_policy(
                     dure_app_sqlite::AgentRecoveryReselectInputV1 {
                         attempt_id: record.attempt_id(),
-                        set_aside: &set_aside,
+                        set_aside: &found.set_aside,
                         rooms: &pool.rooms,
                         failure_code: None,
                         observed_at_ms,
@@ -1202,8 +1231,12 @@ async fn check_target(
                 )
                 .await
                 .map_err(|_| "agent_recovery_store_failed")?;
+            look = Some((found.set_aside.used_up, found.opens));
             continue;
         }
+        let Some(target) = record.target() else {
+            break;
+        };
         if !state
             .credential_profiles
             .login_signed_out(
@@ -1215,23 +1248,30 @@ async fn check_target(
         {
             break;
         }
+        let used_up = look.as_ref().map(|(used_up, _)| used_up.as_slice());
         record = set_aside_target(
             state,
             &record,
-            &pool.rooms,
+            (used_up.unwrap_or_default(), &pool.rooms),
             "agent_recovery_target_signed_out",
         )
         .await?;
     }
+    let opens = look.and_then(|(_, opens)| opens);
+    state.other_resets.looked(&record, opens, observed_at_ms);
     Ok(record)
 }
 
 /// Sets the current target aside for this attempt and selects the next one.
-/// Without `rooms` the next pass's `check_target` ranks the rest again.
+/// Without a look at the pool, the accounts used up and the rooms of the rest,
+/// the next pass's `check_target` ranks the rest again.
 async fn set_aside_target(
     state: &ServiceState,
     record: &AgentRecoveryAttemptV1,
-    rooms: &[dure_app::ProviderAccountRoomV1],
+    (used_up, rooms): (
+        &[dure_app::ProviderCredentialProfileV1],
+        &[dure_app::ProviderAccountRoomV1],
+    ),
     code: &str,
 ) -> Result<AgentRecoveryAttemptV1, &'static str> {
     let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
@@ -1249,6 +1289,7 @@ async fn set_aside_target(
             .target()
             .map(|target| vec![target.profile.clone()])
             .unwrap_or_default(),
+        used_up: used_up.to_vec(),
         ..AgentRecoverySetAsideV1::default()
     };
     state
@@ -1914,7 +1955,7 @@ async fn advance_attempt(
                     )
                     .await;
                 }
-                record = set_aside_target(state, &record, &[], REPAIR_REQUIRED).await?;
+                record = set_aside_target(state, &record, (&[], &[]), REPAIR_REQUIRED).await?;
                 continue;
             }
             // The stop kept the source, read again after its journal was
@@ -1929,7 +1970,7 @@ async fn advance_attempt(
                         crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE.to_owned()
                     });
                 if transition.as_ref().is_some_and(kept_for_target_login) {
-                    record = set_aside_target(state, &record, &[], &code).await?;
+                    record = set_aside_target(state, &record, (&[], &[]), &code).await?;
                     continue;
                 }
                 // Text typed just before the stop: the move waits for it as it
@@ -1958,11 +1999,14 @@ async fn advance_attempt(
                 // dialog: the attempt keeps what it holds until that ends.
                 MayStartV1::Undecided => {
                     return Ok(reset_ahead(&record, observed_at_ms)
+                        .map(|own_ms| state.other_resets.wakes_at(&record, own_ms, observed_at_ms))
                         .map_or(AgentRecoveryHoldV1::Owned, AgentRecoveryHoldV1::WaitsUntil));
                 }
                 // A same-account continuation after a reset has no target to
-                // check.
-                MayStartV1::Yes if record.resume_at_ms().is_some() => {}
+                // check, until another provider's reset comes first.
+                MayStartV1::Yes
+                    if record.resume_at_ms().is_some()
+                        && !state.other_resets.due(&record, observed_at_ms) => {}
                 // With every login set aside before any apply, the store may
                 // have turned the switch into a wait for the reported reset.
                 allowed @ (MayStartV1::Yes | MayStartV1::OnNextStart) => {
@@ -1977,6 +2021,10 @@ async fn advance_attempt(
                         return waits;
                     }
                     on_next_start = allowed == MayStartV1::OnNextStart;
+                    if let Some(provider) = state.other_resets.reads_again(&record, observed_at_ms)
+                    {
+                        crate::account_usage::read_again(state, &provider).await;
+                    }
                     record = check_target(state, record).await?;
                     if record.stopped().is_some() {
                         continue;
@@ -1984,7 +2032,7 @@ async fn advance_attempt(
                     if waits_for_unsent_text(state, &record, observed_at_ms).await? {
                         let unread = Box::pin(unread_conversation(state, &record));
                         if let Some(code) = unread.await? {
-                            record = set_aside_target(state, &record, &[], &code).await?;
+                            record = set_aside_target(state, &record, (&[], &[]), &code).await?;
                             continue;
                         }
                         if record.other_provider().is_some() {
@@ -2003,8 +2051,10 @@ async fn advance_attempt(
         }
         if let (None, Some(_)) = (record.target(), record.resume_at_ms()) {
             // The same runtime continues; only the provider's reset is awaited.
-            if let Some(resume_at_ms) = reset_ahead(&record, observed_at_ms) {
-                return Ok(AgentRecoveryHoldV1::WaitsUntil(resume_at_ms));
+            if let Some(own_ms) = reset_ahead(&record, observed_at_ms) {
+                return Ok(AgentRecoveryHoldV1::WaitsUntil(
+                    state.other_resets.wakes_at(&record, own_ms, observed_at_ms),
+                ));
             }
             if record.repairs_passing_fault() {
                 let answered = passing_fault::reaches_provider(state, &record).await;
@@ -2090,7 +2140,7 @@ async fn advance_attempt(
             // reads why from its journal, as a replay does.
             Some(AgentRuntimeTransitionStateV1::RepairRequired) => continue,
             None if login_refused_before_admission(&error.code) => {
-                record = set_aside_target(state, &record, &[], &error.code).await?;
+                record = set_aside_target(state, &record, (&[], &[]), &error.code).await?;
                 continue;
             }
             // Another provider that can't take the agent, for whatever
@@ -2103,7 +2153,7 @@ async fn advance_attempt(
                         observed_at_ms + HOST_RECHECK_MS,
                     ));
                 }
-                record = set_aside_target(state, &record, &[], &error.code).await?;
+                record = set_aside_target(state, &record, (&[], &[]), &error.code).await?;
                 continue;
             }
             // The login it switches to kept the source, so another account
@@ -2112,7 +2162,7 @@ async fn advance_attempt(
                 let code = crate::agent_runtime_stop_boundary::retained_reason(&error)
                     .unwrap_or(&error.code)
                     .to_owned();
-                record = set_aside_target(state, &record, &[], &code).await?;
+                record = set_aside_target(state, &record, (&[], &[]), &code).await?;
                 continue;
             }
             // Any other refusal, such as the source's, is not the

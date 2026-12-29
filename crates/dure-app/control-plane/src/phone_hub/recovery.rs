@@ -114,7 +114,7 @@ where
         // that look inside `reasons_within` below.
         Ok(true) => HashMap::new(),
     };
-    let waits = state.store.agent_recovery_waits().await;
+    let waits = crate::agent_recovery::other_reset::waits(state, now).await;
     let faults_over = match &waits {
         Ok(waits) => faults_over(state, waits, now).await,
         Err(_) => None,

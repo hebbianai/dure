@@ -122,6 +122,21 @@ impl ProviderLoginObservationV1 {
             .filter(|resets_at_ms| *resets_at_ms > observed_at_ms)
     }
 
+    /// When a login whose windows are used up can be used again: the last of
+    /// their resets, while it is ahead. None where one says no reset.
+    pub(crate) fn opens_at_ms(&self, now_ms: i64) -> Option<i64> {
+        self.used_up_until(now_ms)?;
+        let full = [self.usage.five_hour, self.usage.weekly]
+            .into_iter()
+            .flatten()
+            .filter(|window| window.used_percent >= 100.0);
+        full.map(|window| window.resets_at_ms)
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .max()
+            .filter(|at| *at > now_ms)
+    }
+
     /// Whether this login refuses an agent that runs `model` because that
     /// model's own weekly window is used up and has not reset, however old
     /// the reading, because use only grows until the reset. Without a
