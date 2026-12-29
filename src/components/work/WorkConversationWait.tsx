@@ -84,14 +84,14 @@ export function WorkConversationEmpty({ profile }: { profile: string }) {
 
 /** Before a direct conversation exists, the first draft and the provider's
  * own prompt share the same composer shell. Focus the one that opens. */
-export function WorkFirstBox({ agent: { app, profile, id, session }, work, write }: {
+export function WorkFirstBox({ agent: { app, profile, id }, work, write }: {
 	agent: WorkListAgent;
 	work: ReactNode;
 	write(terminal: boolean): ReactNode;
 }) {
-	const { runtime, state, observed } = useNativeAgentResponseState(app);
-	const ended = session === "ended" || (observed && state === "exited");
-	const terminal = !ended && writesToWorkTerminal(app);
+	const { runtime } = useNativeAgentResponseState(app);
+	// A terminal reached directly over SSH has no backend history to wait for.
+	const terminal = writesToWorkTerminal(app);
 	const finding = useFindWorkConversation(profile, id, terminal);
 	const key = workRowKeyOf(app);
 	const requested = useWorkConversationStore((state) => state.compose === key);

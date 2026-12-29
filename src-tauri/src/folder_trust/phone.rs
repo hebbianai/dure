@@ -306,6 +306,7 @@ fn described(
                     .and_then(|names| names.asked_by.clone())
                     .or_else(|| asker(&asked["parent"])),
                 schedule: text(&asked["schedule"]["name"]),
+                moves: asked["moves"] == json!(true),
                 account_gone: asked["accountGone"] != json!(false),
                 operation_id,
                 server,
@@ -575,8 +576,10 @@ fn tell<R: Runtime>(app: &AppHandle<R>, mut told: Value, receipts: Vec<Value>) {
 
 /// What the main window hears of the start a phone answered about.
 fn told(held: &Value, answer: &FolderAnswer, phone: &AnsweringPhone) -> Value {
+    let question = question(held, &answer.operation_id);
     json!({
-        "agentName": agent_name(held, &answer.operation_id),
+        "agentName": question["agentName"],
+        "moves": question["moves"],
         "folder": answer.folder,
         "provider": answer.provider_id,
         "phone": phone.label,
@@ -608,13 +611,13 @@ fn trusted<R: Runtime>(
     tauri::async_runtime::spawn(go_on(app.clone(), place.to_owned(), starts, told, receipts));
 }
 
-fn agent_name<'a>(held: &'a Value, operation: &str) -> &'a Value {
+fn question<'a>(held: &'a Value, operation: &str) -> &'a Value {
     held["questions"]
         .as_array()
         .into_iter()
         .flatten()
         .find(|asked| asked["operationId"] == json!(operation))
-        .map_or(&Value::Null, |asked| &asked["agentName"])
+        .unwrap_or(&Value::Null)
 }
 
 fn failure(code: String) -> BackendFailure {

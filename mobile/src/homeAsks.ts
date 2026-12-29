@@ -47,7 +47,13 @@ export function createHomeAsks(port: HomeAsksPort) {
 		port.report(
 			schedule
 				? t("home.folderAsk.schedulePaused", { schedule, folder })
-				: t("home.folderAsk.notStarted", { agent, folder }),
+				: question.moves
+					? t("home.folderAsk.notMoved", {
+							agent,
+							provider: question.provider_name ?? question.provider_id,
+							folder,
+						})
+					: t("home.folderAsk.notStarted", { agent, folder }),
 		);
 	});
 	return {

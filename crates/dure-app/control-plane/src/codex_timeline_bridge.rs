@@ -2255,8 +2255,12 @@ mod tests {
             input: "Prompt 1".into(),
             requested_at_ms: now_ms().unwrap(),
         };
-        let (first, _incoming, _server) =
-            refusing_codex(&temporary.path().join("first.sock"), service, binding).await;
+        let (first, _incoming, _server) = refusing_codex(
+            &crate::fixture_stream::endpoint(temporary.path(), "first.sock"),
+            service,
+            binding,
+        )
+        .await;
         let error = service.start_turn(&first, &intent, None).await.unwrap_err();
         let page = newest_page(service, binding).await;
         assert!(says_unconfirmed(&page), "{error:?} {:?}", page.rows);
@@ -2330,8 +2334,12 @@ mod tests {
                 } else {
                     binding
                 };
-                let (codex, _incoming, _server) =
-                    refusing_codex(&temporary.path().join("next.sock"), &service, &binding).await;
+                let (codex, _incoming, _server) = refusing_codex(
+                    &crate::fixture_stream::endpoint(temporary.path(), "next.sock"),
+                    &service,
+                    &binding,
+                )
+                .await;
                 let window = codex
                     .reconcile_history(turn_one_of(&turn), 0)
                     .await
@@ -2439,8 +2447,12 @@ mod tests {
                 requested_at_ms: now_ms().unwrap(),
             };
             store.record_agent_turn_intent(&intent, None).await.unwrap();
-            let (codex, _incoming, _server) =
-                refusing_codex(&temporary.path().join("next.sock"), &service, &binding).await;
+            let (codex, _incoming, _server) = refusing_codex(
+                &crate::fixture_stream::endpoint(temporary.path(), "next.sock"),
+                &service,
+                &binding,
+            )
+            .await;
             let turn = if named {
                 dure_turn("inProgress", None)
             } else {
@@ -2479,8 +2491,12 @@ mod tests {
             requested_at_ms: now_ms().unwrap(),
         };
         store.record_agent_turn_intent(&intent, None).await.unwrap();
-        let (codex, _incoming, _server) =
-            refusing_codex(&temporary.path().join("codex.sock"), &service, &binding).await;
+        let (codex, _incoming, _server) = refusing_codex(
+            &crate::fixture_stream::endpoint(temporary.path(), "codex.sock"),
+            &service,
+            &binding,
+        )
+        .await;
         codex
             .timeline_projection
             .lock()
