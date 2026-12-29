@@ -199,7 +199,7 @@ function parseQueueWaitReason(reason) {
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`
  * answered with. The transport has checked its shape and its disposition. */
 export function remoteRefusalDetails(profile, error) {
-  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId, alternative, queueId } = error.details ?? {};
+  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId, accountId, alternative, queueId } = error.details ?? {};
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
   const remoteMessage = error.code === "environment_git_for_windows_missing" ? GIT_FOR_WINDOWS_MISSING
@@ -216,6 +216,8 @@ export function remoteRefusalDetails(profile, error) {
     // The check of an account's folder a refused login failed, beside the
     // code: a reader words only a check it knows (#2662).
     ...(validTransportToken(reasonCheck) ? { reasonCheck } : {}),
+    // The registered account whose folder failed a launch check (#5218).
+    ...(isDureDomainIdV1(accountId) ? { accountId } : {}),
     // Another registered account with room offered beside an occupied-folder
     // refusal (#3530). Account referenceIds use the domain-ID grammar.
     ...(isDureDomainIdV1(alternative) ? { alternative } : {}),

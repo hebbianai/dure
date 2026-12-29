@@ -114,11 +114,27 @@ async fn answer(
             .await
         }
         "agent_runtime.transition" => {
+            let mut raw = request.body.clone();
+            let manual_override = raw
+                .as_object_mut()
+                .and_then(|map| map.remove("projectAccountsOverride"))
+                .map(
+                    serde_json::from_value::<
+                        crate::project_accounts::ProjectAccountsManualMoveOverrideV1,
+                    >,
+                )
+                .transpose()
+                .map_err(|_| "agent_runtime_transition_request_invalid".to_string())?;
             let body: agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 =
-                serde_json::from_value(request.body.clone())
+                serde_json::from_value(raw)
                     .map_err(|_| "agent_runtime_transition_request_invalid".to_string())?;
             let receipt = boxed_operation(|| {
-                agent_runtime_transition_apply::apply(state, &request.request_id, body)
+                agent_runtime_transition_apply::apply_with_override(
+                    state,
+                    &request.request_id,
+                    body,
+                    manual_override,
+                )
             })
             .await?;
             Ok(json!({ "schemaVersion": 1, "receipt": receipt }))

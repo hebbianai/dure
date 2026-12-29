@@ -1054,6 +1054,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
             plan: Some("claude_team".into()),
             kind: Some(ProviderOrganizationKindV1::Company),
         }),
+        provider_identity: None,
     };
     let served: Value = serde_json::from_str(include_str!(
         "../../testdata/registered-login-observation-v1.json"
@@ -1155,6 +1156,7 @@ fn registered_login_clears_login_expires_at_when_signed_out_report_applies() {
         renewed_at_ms: Some((NOW_S - 60) * 1000),
         usage: None,
         organization: None,
+        provider_identity: None,
     };
     assert_eq!(
         serde_json::to_value(&login).unwrap()["loginExpiresAtMs"],

@@ -27,6 +27,7 @@ import {
 import { IconButton } from "@/components/ui/icon-button";
 import { TerminalPage } from "@/components/settings/TerminalPage";
 import { CloudPushes } from "@/components/settings/CloudPushes";
+import { ProjectAccountsSection } from "@/components/settings/ProjectAccountsSection";
 import { ProjectReaderSection } from "@/components/settings/ProjectReaderSection";
 import { CloudUses } from "@/components/settings/CloudUses";
 import { TrustedFolders } from "@/components/settings/TrustedFolders";
@@ -64,6 +65,7 @@ type Destination = {
   server?: string;
   provider?: Provider;
   readerProject?: string;
+  projectAccountsProject?: string;
 };
 
 export function SettingsDialog({
@@ -72,12 +74,14 @@ export function SettingsDialog({
   initialServer,
   initialProvider,
   initialReaderProject,
+  initialProjectAccountsProject,
 }: {
   onClose: () => void;
   initialPage?: PageId;
   initialServer?: string;
   initialProvider?: Provider;
   initialReaderProject?: string;
+  initialProjectAccountsProject?: string;
 }) {
   const mac = isMacPlatform();
   const [apps, setApps] = useState(false);
@@ -100,26 +104,46 @@ export function SettingsDialog({
     server: initialServer,
     provider: initialProvider,
     readerProject: initialReaderProject,
+    projectAccountsProject: initialProjectAccountsProject,
   });
   const { route, label, server } = destination;
-  const previous = useRef({ initialPage, initialServer, initialProvider, initialReaderProject });
+  const previous = useRef({
+    initialPage,
+    initialServer,
+    initialProvider,
+    initialReaderProject,
+    initialProjectAccountsProject,
+  });
   useEffect(() => {
     if (
       previous.current.initialPage === initialPage &&
       previous.current.initialServer === initialServer &&
       previous.current.initialProvider === initialProvider &&
-      previous.current.initialReaderProject === initialReaderProject
+      previous.current.initialReaderProject === initialReaderProject &&
+      previous.current.initialProjectAccountsProject === initialProjectAccountsProject
     ) {
       return;
     }
-    previous.current = { initialPage, initialServer, initialProvider, initialReaderProject };
+    previous.current = {
+      initialPage,
+      initialServer,
+      initialProvider,
+      initialReaderProject,
+      initialProjectAccountsProject,
+    };
     // Opening Settings while it is open, as ⌘, does, keeps the page and
     // whatever runs in it.
     if (!initialPage) return;
-    show({ route: initialPage, server: initialServer, provider: initialProvider, readerProject: initialReaderProject });
+    show({
+      route: initialPage,
+      server: initialServer,
+      provider: initialProvider,
+      readerProject: initialReaderProject,
+      projectAccountsProject: initialProjectAccountsProject,
+    });
     setQuery("");
     setNarrowNavOpen(false);
-  }, [initialPage, initialServer, initialProvider, initialReaderProject]);
+  }, [initialPage, initialServer, initialProvider, initialReaderProject, initialProjectAccountsProject]);
   const providers = useAvailableProviders();
   const accounts = useSettingsAccounts();
   // Search finds the Grok Build switch only while the page has it.
@@ -356,6 +380,10 @@ export function SettingsDialog({
                   <PageTitle title={t("common.agent")} />
                   <AgentSettings />
                   <AccountsPage embedded target={destination} />
+                  <ProjectAccountsSection
+                    targetProject={destination.projectAccountsProject}
+                    targetServer={destination.server}
+                  />
                   <ProjectReaderSection readerProject={destination.readerProject} />
                   <Disclosure label={t("settings.trustedFolders.title")} data-part="trusted" open={trusted} onOpenChange={setTrusted}
                     summaryClassName="text-sm">{trusted && <TrustedFolders />}</Disclosure>
