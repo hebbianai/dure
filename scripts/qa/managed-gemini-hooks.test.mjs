@@ -212,13 +212,15 @@ test("cleanup does not follow a linked Gemini directory to a different home", (t
 });
 
 test("a Gemini-installed v2 and a legacy channel report each event only once", (t) => {
-  const { first, second, source, launch, root, control } = launchFixture(t);
+  const { first, second, source, launch, root, control, extensions } = launchFixture(t);
   assert.equal(launch("0.74.1"), "");
   fs.cpSync(source, second, { recursive: true });
+  for (const dir of [path.dirname(extensions), extensions, second, path.join(second, "hooks")]) {
+    fs.chmodSync(dir, 0o755);
+  }
   assert.equal(launch("0.74.1"), "", "a copy alone is not an installation");
   const secondMarker = path.join(second, ".gemini-extension-install.json");
   fs.writeFileSync(secondMarker, "{}", { mode: 0o644 });
-  for (const dir of [second, path.join(second, "hooks")]) fs.chmodSync(dir, 0o755);
   for (const file of [path.join(second, "gemini-extension.json"), path.join(second, "hooks/hooks.json"), secondMarker]) {
     fs.chmodSync(file, 0o644);
   }
