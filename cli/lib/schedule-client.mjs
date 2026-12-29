@@ -23,6 +23,7 @@ const BLOCK_REASONS = {
   usage_limit: "provider usage limit reached",
   question: "provider waiting for an answer or approval",
   folder_trust: "folder trust required",
+  project_accounts: "account not allowed for this project",
   start_failed: "agent failed to start",
 };
 

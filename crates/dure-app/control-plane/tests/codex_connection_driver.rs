@@ -33,10 +33,14 @@ use source::{codex_connection_driver_protocol, private_driver_socket};
 #[allow(dead_code)]
 #[path = "../src/codex_connection_driver/driver.rs"]
 mod driver;
+#[path = "../src/codex_connection_driver/driver_fixture.rs"]
+mod driver_fixture;
 
 // Keep the original paths for test filters.
 mod codex_connection_driver {
     mod tests;
+    #[cfg(windows)]
+    mod windows;
     mod state {
         mod tests;
     }

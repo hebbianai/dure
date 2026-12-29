@@ -508,6 +508,17 @@ async fn load_or_admit(
 
         let provider = target_provider.as_ref().unwrap_or(&source.provider_id);
         let profile = &target_execution_profile;
+        let switching_account =
+            target_provider.is_some() || target_execution_profile != source.execution_profile;
+        if switching_account || (cloud && source_already_stopped) {
+            crate::project_accounts::check_agent_account_switch(
+                state,
+                &source.agent_id,
+                provider,
+                profile,
+            )
+            .await?;
+        }
         let mode = body.target_interaction_profile;
         let wake = source_already_stopped || activation.wakes_after_stop();
         if state

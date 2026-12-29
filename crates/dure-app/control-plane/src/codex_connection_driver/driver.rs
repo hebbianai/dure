@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use dure_backend_client::local_stream::{LocalListener, LocalStream};
+use dure_backend_client::local_stream::{LocalListener, LocalStream, UncheckedStream};
 use futures_util::{SinkExt, StreamExt};
 use hmux_session_protocol::exit::ProviderExitDiagnostic;
 use serde_json::{Value, json};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
+#[cfg(unix)]
+use tokio::process::Command;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -26,6 +28,8 @@ use crate::codex_connection_driver_protocol::{
 #[allow(clippy::print_stderr)]
 pub mod native;
 pub(crate) mod state;
+#[cfg(windows)]
+pub(crate) mod windows;
 
 use state::*;
 
@@ -36,18 +40,16 @@ pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 /// driver runs on; past it the driver ends with its Codex, as every larger
 /// message once ended it, cutting the turn in it (#3099: a whole history of
 /// 200 MB, read in one reply).
-const MAX_UPSTREAM_MESSAGE_BYTES: usize = 1024 * 1024 * 1024;
+pub(crate) const MAX_UPSTREAM_MESSAGE_BYTES: usize = 1024 * 1024 * 1024;
 /// A first app-server start can index the whole rollout history under Codex's
 /// 15-minute backfill lease before it listens. Stopping it earlier leaves the
 /// lease held and every Codex session sharing that home fails until it lapses.
 /// A server that exits is still reported as soon as it exits.
-#[cfg(unix)]
 pub(crate) const UPSTREAM_READY_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-#[cfg(unix)]
 pub(crate) const UPSTREAM_READY_INTERVAL: Duration = Duration::from_millis(25);
-
-/// Codex serves its connection on a Unix socket, which it can't on Windows.
-const UNSUPPORTED_ON_WINDOWS: &str = "unsupported_on_windows";
+/// How long a client may take until its connection is one. A silent one must
+/// not hold up the next.
+pub(crate) const CLIENT_PATIENCE: Duration = Duration::from_secs(10);
 
 /// Starts every error code of this driver, as launch details carry it.
 pub(crate) const ERROR_PREFIX: &str = "dure_codex_connection_driver_";
@@ -78,10 +80,11 @@ impl CodexConnectionDriverError {
         }
         [
             "arguments_invalid",
-            UNSUPPORTED_ON_WINDOWS,
             "socket_target_invalid",
             "socket_parent_invalid",
             "socket_parent_unsafe",
+            "socket_path_too_long",
+            "native_socket_directory_failed",
             "upstream_launch_failed",
             "upstream_socket_unsafe",
             "upstream_readiness_failed",
@@ -116,6 +119,8 @@ impl std::error::Error for CodexConnectionDriverError {}
 
 pub(crate) struct DriverOptions {
     pub(crate) endpoint: PathBuf,
+    /// On Windows the driver chooses it itself (`windows`).
+    #[cfg(unix)]
     pub(crate) upstream: PathBuf,
     pub(crate) executable: PathBuf,
     pub(crate) arguments: Vec<OsString>,
@@ -126,6 +131,7 @@ impl DriverOptions {
         arguments: impl Iterator<Item = OsString>,
     ) -> Result<Self, CodexConnectionDriverError> {
         let mut endpoint = None;
+        #[cfg(unix)]
         let mut upstream = None;
         let mut arguments = arguments;
         loop {
@@ -140,6 +146,7 @@ impl DriverOptions {
                 .ok_or_else(|| CodexConnectionDriverError::new("arguments_invalid"))?;
             match argument.to_str() {
                 Some("--endpoint") if endpoint.is_none() => endpoint = Some(PathBuf::from(value)),
+                #[cfg(unix)]
                 Some("--upstream") if upstream.is_none() => upstream = Some(PathBuf::from(value)),
                 _ => return Err(CodexConnectionDriverError::new("arguments_invalid")),
             }
@@ -155,13 +162,16 @@ impl DriverOptions {
         }
         let endpoint =
             endpoint.ok_or_else(|| CodexConnectionDriverError::new("arguments_invalid"))?;
+        #[cfg(unix)]
         let upstream =
             upstream.ok_or_else(|| CodexConnectionDriverError::new("arguments_invalid"))?;
+        #[cfg(unix)]
         if endpoint == upstream || endpoint.parent() != upstream.parent() {
             return Err(CodexConnectionDriverError::new("arguments_invalid"));
         }
         Ok(Self {
             endpoint,
+            #[cfg(unix)]
             upstream,
             executable,
             arguments,
@@ -183,28 +193,51 @@ async fn run_chat(
     arguments: impl Iterator<Item = OsString>,
 ) -> Result<(), CodexConnectionDriverError> {
     let options = DriverOptions::parse(arguments)?;
-    supported()?;
     validate_socket_target(&options.endpoint)?;
+    #[cfg(unix)]
     validate_socket_target(&options.upstream)?;
-    let mut child = Command::new(&options.executable)
+    let mut command = codex(&options.executable)?;
+    command
         .args(&options.arguments)
         .env_remove(hmux_runtime_contract::HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV)
         .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| CodexConnectionDriverError::new("upstream_launch_failed"))?;
-    let result = run_driver(&options, &mut child).await;
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    let result = {
+        let mut child = command
+            .spawn()
+            .map_err(|_| CodexConnectionDriverError::new("upstream_launch_failed"))?;
+        let result = run_driver(&options, &mut child).await;
+        cleanup_socket(&options.upstream);
+        result
+    };
+    #[cfg(windows)]
+    let result = {
+        let folder = windows::SocketFolder::create()?;
+        let (mut child, server) = folder.start_server(&mut command)?;
+        match connect_upstream(&server, &mut child, MAX_UPSTREAM_MESSAGE_BYTES).await {
+            Ok(upstream) => drive(&options, upstream, &mut child).await,
+            Err(error) => Err(error),
+        }
+    };
     cleanup_socket(&options.endpoint);
-    cleanup_socket(&options.upstream);
     result
 }
 
+#[cfg(unix)]
 pub(crate) async fn run_driver(
     options: &DriverOptions,
     child: &mut Child,
 ) -> Result<(), CodexConnectionDriverError> {
-    let mut upstream =
-        connect_upstream(&options.upstream, child, MAX_UPSTREAM_MESSAGE_BYTES).await?;
+    let upstream = connect_upstream(&options.upstream, child, MAX_UPSTREAM_MESSAGE_BYTES).await?;
+    drive(options, upstream, child).await
+}
+
+pub(crate) async fn drive(
+    options: &DriverOptions,
+    mut upstream: Socket,
+    child: &mut Child,
+) -> Result<(), CodexConnectionDriverError> {
     let mut initialize_result = initialize_upstream(&mut upstream).await?;
     if !advertise_thread_attach(&mut initialize_result) {
         return Err(CodexConnectionDriverError::new(
@@ -233,13 +266,7 @@ pub(crate) async fn run_driver(
                     .map_err(|_| CodexConnectionDriverError::new("endpoint_accept_failed"))?,
             }
         };
-        let Ok(stream) = accepted.check().await else {
-            continue;
-        };
-        enlarge_send_buffer(&stream);
-        let Ok(downstream) =
-            accept_async_with_config(stream, Some(websocket_configuration())).await
-        else {
+        let Some(downstream) = taken_client(accepted).await else {
             // An uninitialized client owns no provider work. Reject only this
             // connection, including queued peers that closed while the UI ran.
             continue;
@@ -717,21 +744,50 @@ async fn initialize_upstream(upstream: &mut Socket) -> Result<Value, CodexConnec
     Ok(result)
 }
 
-/// Refuses, before anything is started, where Codex isn't supported yet.
-fn supported() -> Result<(), CodexConnectionDriverError> {
-    if cfg!(windows) {
-        return Err(CodexConnectionDriverError::new(UNSUPPORTED_ON_WINDOWS));
-    }
-    Ok(())
+#[cfg(windows)]
+use windows::codex;
+
+#[cfg(unix)]
+#[expect(clippy::unnecessary_wraps, reason = "Windows can find no Node")]
+fn codex(executable: impl AsRef<std::ffi::OsStr>) -> Result<Command, CodexConnectionDriverError> {
+    Ok(Command::new(executable))
 }
 
+/// The connection of a client of this account that says what it is in time.
+pub(crate) async fn taken_client(client: UncheckedStream) -> Option<Socket> {
+    let connecting = async {
+        let stream = client.check().await.ok()?;
+        enlarge_send_buffer(&stream);
+        accept_async_with_config(stream, Some(websocket_configuration()))
+            .await
+            .ok()
+    };
+    tokio::time::timeout(CLIENT_PATIENCE, connecting)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The connection to the app-server `child` serves at `server`, reading
+/// messages of up to `limit` bytes.
 #[cfg(windows)]
 async fn connect_upstream(
-    _path: &Path,
-    _child: &mut Child,
-    _limit: usize,
+    server: &windows::AppServer,
+    child: &mut Child,
+    limit: usize,
 ) -> Result<Socket, CodexConnectionDriverError> {
-    Err(CodexConnectionDriverError::new(UNSUPPORTED_ON_WINDOWS))
+    let deadline = Instant::now() + UPSTREAM_READY_TIMEOUT;
+    while Instant::now() < deadline {
+        if let Some(stream) = server.connect().await? {
+            return handshake_upstream(stream, limit).await;
+        }
+        tokio::select! {
+            biased;
+            status = child.wait() => return child_exited(status),
+            () = tokio::time::sleep(UPSTREAM_READY_INTERVAL) => {}
+        }
+    }
+    Err(CodexConnectionDriverError::new("upstream_readiness_failed"))
 }
 
 /// The connection to the app-server `child` serves at `path`, reading
@@ -834,6 +890,22 @@ pub(crate) async fn connect_upstream_in(
     Err(CodexConnectionDriverError::new("upstream_readiness_failed"))
 }
 
+/// Where a server is that runs already.
+#[cfg(unix)]
+pub(crate) type UpstreamAddress = PathBuf;
+#[cfg(windows)]
+pub(crate) type UpstreamAddress = windows::AppServer;
+
+#[cfg(windows)]
+async fn open_upstream(server: &UpstreamAddress) -> Result<Socket, CodexConnectionDriverError> {
+    let stream = server
+        .connect()
+        .await?
+        .ok_or_else(|| CodexConnectionDriverError::new("upstream_connect_failed"))?;
+    handshake_upstream(stream, MAX_MESSAGE_BYTES).await
+}
+
+#[cfg(unix)]
 pub(crate) async fn open_upstream(path: &Path) -> Result<Socket, CodexConnectionDriverError> {
     let stream = LocalStream::connect(path)
         .await
@@ -841,7 +913,7 @@ pub(crate) async fn open_upstream(path: &Path) -> Result<Socket, CodexConnection
     handshake_upstream(stream, MAX_MESSAGE_BYTES).await
 }
 
-async fn handshake_upstream(
+pub(crate) async fn handshake_upstream(
     stream: LocalStream,
     limit: usize,
 ) -> Result<Socket, CodexConnectionDriverError> {
