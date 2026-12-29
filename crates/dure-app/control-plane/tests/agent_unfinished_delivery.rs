@@ -1474,10 +1474,10 @@ async fn dismissal_and_parent_notice_hold_across_exit_archive_stop_hibernate_mov
     })
     .await;
 
-    // Wait for nh's single unfinished notice (d1/d2/mv/nh all rested, so record current count).
-    poll_until("nh unfinished notice", || async {
+    // Wait for all four rested children (d1/d2/mv/nh) to deliver their single unfinished notices.
+    let before_restart_inputs = poll_until("d1/d2/mv/nh unfinished notices", || async {
         let inputs = env.unfinished_inputs(&lead_session).await;
-        (!inputs.is_empty()).then_some(inputs)
+        (inputs.len() == 4).then_some(inputs)
     })
     .await;
 
@@ -1494,9 +1494,6 @@ async fn dismissal_and_parent_notice_hold_across_exit_archive_stop_hibernate_mov
         .await
         .is_empty()
     );
-
-    // Capture exact unfinished notice list before transitioning states & restarting.
-    let before_restart_inputs = env.unfinished_inputs(&lead_session).await;
 
     // Transition 1: d1 exits, then archives across restart, then is explicitly stopped.
     env.write_session(&d1.authority, "exited", "1", None, None);
@@ -1649,14 +1646,15 @@ async fn deleted_transcript_preserves_dismissal_and_parent_notice_across_restart
     let ep_a = with_tx["episode"].as_str().unwrap().to_owned();
     assert!(ep_a.starts_with("rest:turn:"), "got {ep_a}");
     assert_eq!(with_tx["lastSentence"], "Halfway through.");
-    assert!(env.dismiss(d_child.agent_id.as_str(), &ep_a).await);
-
-    // Wait for n_child's unfinished notice to be delivered while its rollout exists.
-    let first_inputs = poll_until("n_child unfinished notice", || async {
+    // Wait for both rested children (d_child and n_child) to deliver their
+    // transcript-backed notices before dismissing and deleting the rollouts.
+    let first_inputs = poll_until("d_child and n_child unfinished notices", || async {
         let inputs = env.unfinished_inputs(&lead_session).await;
-        (!inputs.is_empty()).then_some(inputs)
+        (inputs.len() == 2).then_some(inputs)
     })
     .await;
+
+    assert!(env.dismiss(d_child.agent_id.as_str(), &ep_a).await);
 
     // Delete both rollout transcripts and restart.
     std::fs::remove_file(&r_a).unwrap();
