@@ -342,14 +342,12 @@ pub(crate) async fn forget_links_on(
         .await?;
         crate::child_result_notices::detach_on(connection, &run, None, completed_at_ms).await?;
     }
+    // An ended worker still needs its active route for its stop and any
+    // in-flight deliveries. Release that route when its recipient leaves.
     for statement in [
             "DELETE FROM agent_notice_parents WHERE
              parent_id = (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)
-             OR (agent_id = (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)
-                 AND (active=0 OR NOT EXISTS (
-                    SELECT 1 FROM child_result_terminal_deliveries AS parts
-                    JOIN agent_spawn_receipts AS runs USING (operation_id)
-                    WHERE parts.waiting=1 AND runs.planned_agent_id=agent_notice_parents.agent_id)))",
+             OR (active=0 AND agent_id = (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1))",
             "DELETE FROM agent_manager_choices WHERE
              (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)
              IN (agent_id, json_extract(record_json, '$.managerChoice.agentId'))",

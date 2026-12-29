@@ -1,6 +1,7 @@
 mod engine;
 pub use engine::*;
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -204,6 +205,8 @@ pub struct QueuedHandOffV1 {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reporters: Vec<AgentIdV1>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub workers: BTreeSet<AgentIdV1>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

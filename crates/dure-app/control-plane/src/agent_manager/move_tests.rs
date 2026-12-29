@@ -5,6 +5,7 @@ use super::child_result_delivery_tests::{
 };
 use super::*;
 use crate::child_result_delivery::{ChildResultDeliveries, tick};
+use dure_app::AgentSpawnJournalReceiptV1;
 
 async fn change(
     state: &ServiceState,
@@ -830,6 +831,34 @@ async fn client_parent_keeps_results_on_all_person_moves() {
     }
 }
 
+async fn dispatch_stop(state: &ServiceState, operation: &OperationIdV1) {
+    use super::child_result_delivery_tests::stops::stop_via_api;
+    let preview = stop_via_api(
+        state,
+        "preview",
+        "dispatch.stop.preview",
+        json!({
+            "schemaVersion":1, "spawnOperationId":operation,
+            "workspaceDisposition":"preserve"
+        }),
+    )
+    .await
+    .unwrap();
+    let receipt = &preview["receipt"];
+    stop_via_api(
+        state,
+        "apply",
+        "dispatch.stop.apply",
+        json!({
+            "schemaVersion":1, "operationId":receipt["plan"]["operationId"],
+            "planToken":receipt["plan"]["planToken"],
+            "expectedJournalRevision":receipt["journalRevision"]
+        }),
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn dispatch_stop_releases_workers_but_a_readable_stop_keeps_them() {
     use super::child_result_delivery_tests::stops::{finish_chat_turn, stop_via_api};
@@ -844,30 +873,7 @@ async fn dispatch_stop_releases_workers_but_a_readable_stop_keeps_them() {
             .unwrap();
         finish_chat_turn(&mut state, to).await;
         if dispatch {
-            let preview = stop_via_api(
-                &state,
-                "preview",
-                "dispatch.stop.preview",
-                json!({
-                    "schemaVersion":1, "spawnOperationId":delegate.operation_id,
-                    "workspaceDisposition":"preserve"
-                }),
-            )
-            .await
-            .unwrap();
-            let receipt = &preview["receipt"];
-            stop_via_api(
-                &state,
-                "apply",
-                "dispatch.stop.apply",
-                json!({
-                    "schemaVersion":1, "operationId":receipt["plan"]["operationId"],
-                    "planToken":receipt["plan"]["planToken"],
-                    "expectedJournalRevision":receipt["journalRevision"]
-                }),
-            )
-            .await
-            .unwrap();
+            dispatch_stop(&state, &delegate.operation_id).await;
         } else {
             stop_via_api(
                 &state,
@@ -1153,7 +1159,7 @@ async fn only_transfer_retries_a_waiting_result() {
 }
 
 #[tokio::test]
-async fn removal_keeps_the_last_destination_until_transfer_finishes() {
+async fn removal_keeps_the_last_destination_after_transfer_finishes() {
     let (_root, state, _, _) = fixture_with_delivery(
         vec![LaunchOutcome::Succeed],
         vec![DeliveryOutcome::Succeed; 4],
@@ -1180,7 +1186,10 @@ async fn removal_keeps_the_last_destination_until_transfer_finishes() {
             .unwrap()
             .is_empty()
     );
-    assert!(state.store.notice_parents().await.unwrap().is_empty());
+    assert_eq!(
+        state.store.notice_parents().await.unwrap().get(worker),
+        Some(&terminal)
+    );
 }
 
 #[tokio::test]
@@ -1254,4 +1263,154 @@ async fn unread_unfinished_notice_follows_the_worker() {
         .unwrap();
     assert_eq!(chat.inputs().len(), 1);
     assert!(chat.inputs()[0].contains("ended without a result"));
+}
+
+async fn moved_to_busy_chat(state: &ServiceState) -> (Value, BusyLead, AgentSpawnJournalReceiptV1) {
+    let (context, _) = prepare_exact_session_run(state).await;
+    let original = manage_coordinator(state).await;
+    let busy = BusyLead::start(state, &["later"]).await;
+    let worker = spawn_registered_child(
+        state,
+        json!({
+            "agentName":"first", "parentAgent":{"agentId":original}
+        }),
+    )
+    .await;
+    change(
+        state,
+        &worker.plan.agent_id,
+        json!({"agentId":busy.lead.binding.agent_id}),
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    (context, busy, worker)
+}
+
+async fn end_worker(state: &mut ServiceState, worker: &AgentSpawnJournalReceiptV1, dispatch: bool) {
+    use super::child_result_delivery_tests::stops::{finish_chat_turn, stop_via_api};
+    let id = &worker.plan.agent_id;
+    finish_chat_turn(state, id).await;
+    if dispatch {
+        dispatch_stop(state, &worker.operation_id).await;
+    } else {
+        stop_via_api(
+            state,
+            "remove",
+            "agent_runtime.remove",
+            json!({"schemaVersion":1,"agentId":id}),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn removed_worker_with_a_prepared_steer_does_not_block_the_next_child() {
+    let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed; 2]).await;
+    let (_, busy, worker) = moved_to_busy_chat(&state).await;
+    busy.provider
+        .delayed
+        .get_or_init(Default::default)
+        .attach(busy.provider.clone());
+    let host = state
+        .store
+        .agent_checkpoint_binding_authority(&worker.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &host, "ready", "waiting", ("none", None), "1");
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    tick(&state, &mut deliveries).await.unwrap();
+    let part = state
+        .store
+        .child_result_notice(&worker.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let input = part.pending.unwrap().input_id;
+    let pool = sql(&state).await;
+    let effect = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT state FROM agent_turn_effects WHERE client_message_id=?1",
+        )
+        .bind(input.as_str())
+        .fetch_one(&pool)
+    };
+    assert_eq!(effect().await.unwrap(), "prepared");
+    end_worker(&mut state, &worker, false).await;
+    busy.provider.accept_first.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while effect().await.unwrap() != "accepted" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    busy.report(&state, 0, "waiting", ("none", None), "1");
+    tick(&state, &mut deliveries).await.unwrap();
+    let heard = busy.provider.steered();
+    assert!(heard.iter().any(|line| line.contains("later")), "{heard:?}");
+}
+
+#[tokio::test]
+async fn moved_workers_stop_reaches_only_the_chat_parent_on_removal() {
+    check_moved_worker_stop(false).await;
+}
+
+#[tokio::test]
+async fn moved_workers_stop_reaches_only_the_chat_parent_on_dispatch_stop() {
+    check_moved_worker_stop(true).await;
+}
+
+async fn check_moved_worker_stop(dispatch: bool) {
+    let (_root, mut state, _, wakes) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed; 2],
+        vec![DeliveryOutcome::Succeed; 2],
+    )
+    .await;
+    let (context, busy, worker) = moved_to_busy_chat(&state).await;
+    super::child_result_policy_tests::set_policy(&state, &worker, "all").await;
+    end_worker(&mut state, &worker, dispatch).await;
+    tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    let heard = busy.provider.steered();
+    assert_eq!(heard.len(), 1, "dispatch={dispatch}: {heard:?}");
+    assert!(heard[0].contains("was stopped"), "{heard:?}");
+    assert!(wakes.requests().is_empty());
+    assert!(messages(&state, &context, "old-inbox").await.is_empty());
+}
+
+#[tokio::test]
+async fn dispatch_stopped_agent_cannot_receive_a_move_or_a_return() {
+    let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed; 3]).await;
+    let busy = BusyLead::start(&state, &["delegate", "other"]).await;
+    let ended = &busy.runs[0];
+    let id = &ended.plan.agent_id;
+    let child = spawn_registered_child(&state, json!({"parentAgent":{"agentId":id}})).await;
+    let worker = &child.plan.agent_id;
+    change(
+        &state,
+        worker,
+        json!({"agentId":busy.lead.binding.agent_id}),
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    end_worker(&mut state, ended, true).await;
+    let direct = change(
+        &state,
+        &busy.runs[1].plan.agent_id,
+        json!({"agentId":id}),
+        Value::Null,
+    )
+    .await;
+    let back = change(&state, worker, json!({"runParent":true}), Value::Null).await;
+    assert_eq!(direct.unwrap_err().code, "agent_manager_manager_not_found");
+    assert_eq!(back.unwrap_err().code, "agent_manager_start_gone");
+    assert_eq!(
+        state.store.notice_parents().await.unwrap().get(worker),
+        Some(&busy.lead.binding.agent_id)
+    );
 }

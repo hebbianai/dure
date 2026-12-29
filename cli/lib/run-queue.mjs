@@ -5,6 +5,7 @@
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
 import { WAKE_POLICY } from "./inbox-wake-policy.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
+import { NOTICES_CAPABILITY } from "./agent-manager-choice.mjs";
 import { approvalCapability, approvalRefusal } from "./permission-override.mjs";
 import { AGENT_ORIGIN, AGENT_SPAWN_UNATTENDED_CAPABILITY, acceptsAgentOrigin, queuedAutoProviderProblem, startRequest } from "./agent-start-query.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
@@ -333,6 +334,7 @@ export async function enqueueAgentRunWhenMemoryShort({
   noRecovery = false,
   ephemeral = false,
   handOffReporters = [],
+  handOffWorkers = [],
   prompt,
   idempotencyKey,
   generatedKey = false,
@@ -351,6 +353,7 @@ export async function enqueueAgentRunWhenMemoryShort({
     worktree?.kind === "cloud" ||
     providerId === "auto" ||
     !caps.includes(AGENT_SPAWN_QUEUE_CAPABILITY) ||
+    (handOffWorkers.length > 0 && !caps.includes(NOTICES_CAPABILITY)) ||
     !caps.includes(AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY)
   ) {
     return { queued: false };
@@ -424,11 +427,15 @@ export async function enqueueAgentRunWhenMemoryShort({
         onlyWhenMemoryShort: true,
         ...(localCaller ? { callerClaim: localCaller } : {}),
         ...(reporters.length > 0 ? { handOffReporters: reporters } : {}),
+        ...(handOffWorkers.length ? { handOffWorkers } : {}),
         ...(notify === undefined ? {} : { notify }),
         ...(noRecovery ? { noRecovery: true } : {}),
         ...(ephemeral ? { ephemeral: true } : {}),
       },
-      { requestBackend, deadlineMs, extraCapabilities: [AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY] },
+      { requestBackend, deadlineMs, extraCapabilities: [
+        AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY,
+        ...(handOffWorkers.length ? [NOTICES_CAPABILITY] : []),
+      ] },
     );
     const result = response.result ?? response;
     if (result?.queued !== true || !result.item) {
@@ -511,6 +518,7 @@ export async function maybeQueueAgentRun(opts, context) {
     noRecovery: opts.noRecovery === true,
     ephemeral: opts.ephemeral === true,
     handOffReporters: handOff?.reporters ?? [],
+    handOffWorkers: handOff?.workers ?? [],
     prompt: runPrompt,
     idempotencyKey,
     generatedKey: !opts.idempotencyKey,

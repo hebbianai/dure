@@ -183,8 +183,9 @@ pub(crate) async fn prepare_queued(
     key: &str,
     brief: &str,
     reporters: &[AgentIdV1],
+    workers: &[AgentIdV1],
 ) -> Result<Option<dure_app::QueuedHandOffV1>, BackendDispatchError> {
-    if reporters.len() > 32 {
+    if reporters.len() > 32 || workers.len() > 32 {
         return Err(invalid());
     }
     let pending = state
@@ -193,7 +194,7 @@ pub(crate) async fn prepare_queued(
         .await
         .map_err(store_error)?;
     if !pending {
-        if !reporters.is_empty() {
+        if !reporters.is_empty() || !workers.is_empty() {
             return Err(invalid());
         }
         return Ok(None);
@@ -208,10 +209,20 @@ pub(crate) async fn prepare_queued(
         }
         unique.insert(report.clone());
     }
+    for worker in workers {
+        if crate::agent_manager::receiving(&state.store, worker)
+            .await?
+            .as_ref()
+            != Some(caller)
+        {
+            return Err(invalid());
+        }
+    }
     Ok(Some(dure_app::QueuedHandOffV1 {
         caller_agent_id: caller.clone(),
         summary: summary.to_owned(),
         reporters: unique.into_iter().collect(),
+        workers: workers.iter().cloned().collect(),
     }))
 }
 
@@ -224,7 +235,8 @@ pub(crate) async fn complete_for_recipient(
     to: &AgentIdV1,
     summary: &str,
     mut pending: BTreeSet<AgentIdV1>,
-) -> Result<(bool, BTreeSet<AgentIdV1>), BackendDispatchError> {
+    workers: &BTreeSet<AgentIdV1>,
+) -> Result<Value, BackendDispatchError> {
     let won = state
         .store
         .complete_hand_off(
@@ -259,7 +271,11 @@ pub(crate) async fn complete_for_recipient(
                 .map_err(store_error)?;
         }
     }
-    Ok((won, pending))
+    // After a restart the recipient can be known while some workers
+    // still lack receipts. Each move records its own receipt atomically.
+    let mut answer = json!({"state":"handed","agentId":to,"pending":ids(&pending),"replay":!won});
+    crate::agent_manager::hand_off_workers(state, agent, key, to, workers, &mut answer).await?;
+    Ok(answer)
 }
 
 pub(crate) async fn apply(
@@ -411,11 +427,9 @@ pub(crate) async fn apply(
             json!({"state":if r.finish.is_none() && !r.claimed && r.reuse.is_none() {"start"}else{"pending"},"key":key}),
         );
     };
-    let (won, pending) =
-        complete_for_recipient(state, &agent, key, &to, summary, r.reporters).await?;
-    let mut answer = json!({"state":"handed","agentId":to,"name":name(state,&to).await?,"pending":ids(&pending),"replay":!won});
-    crate::agent_manager::hand_off_workers(state, &agent, key, &to, &r.workers, &mut answer)
-        .await?;
+    let mut answer =
+        complete_for_recipient(state, &agent, key, &to, summary, r.reporters, &r.workers).await?;
+    answer["name"] = json!(name(state, &to).await?);
     Ok(answer)
 }
 

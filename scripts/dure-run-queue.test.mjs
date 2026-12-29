@@ -506,6 +506,25 @@ describe("automatic short-memory waiting (#4858 slice 4)", () => {
     expect(requestBackend).not.toHaveBeenCalled();
   });
 
+  it("queues the resolved workers only with support for moving their notices", async () => {
+    const caps = [AGENT_SPAWN_QUEUE_CAPABILITY, AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY];
+    const workers = ["agent-one", "agent-two"];
+    const requestBackend = vi.fn(async () => ({ result: { queued: false } }));
+    const args = {
+      projectPath: "/repo", providerId: "codex", startedByAgent: true,
+      handOffWorkers: workers, prompt: "Review", idempotencyKey: "split-review",
+      requestBackend, environment: { DURE_AGENT_ID: "agent-lead" },
+    };
+    await enqueueAgentRunWhenMemoryShort({ ...args, backend: queueBackend(caps) });
+    expect(requestBackend).not.toHaveBeenCalled();
+    const supported = [...caps, "agent_manager.notices.v1"];
+    await enqueueAgentRunWhenMemoryShort({ ...args, backend: queueBackend(supported) });
+    expect(requestBackend.mock.calls[0][1]).toMatchObject({
+      requiredCapabilities: supported,
+      body: { handOffWorkers: workers, onlyWhenMemoryShort: true },
+    });
+  });
+
   it("enqueues agent starts when memory is short with distinct JSON state and no receipt", async () => {
     const caps = [AGENT_SPAWN_QUEUE_CAPABILITY, AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY];
     const requestBackend = vi.fn(async (_profile, envelope) => {
@@ -514,6 +533,7 @@ describe("automatic short-memory waiting (#4858 slice 4)", () => {
       expect(envelope.body.onlyWhenMemoryShort).toBe(true);
       expect(envelope.body.callerClaim).toEqual({ agentId: "agent-lead" });
       expect(envelope.body.handOffReporters).toEqual(["agent-rep-1"]);
+      expect(envelope.body).not.toHaveProperty("handOffWorkers");
       return {
         result: {
           schemaVersion: 1,

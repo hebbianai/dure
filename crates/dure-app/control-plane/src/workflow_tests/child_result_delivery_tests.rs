@@ -1403,6 +1403,8 @@ pub(super) struct RecordingCommands {
     pub(super) answers: StdMutex<Option<Vec<serde_json::Value>>>,
     inputs: StdMutex<Vec<String>>,
     steers: StdMutex<Vec<String>>,
+    pub(super) delayed: std::sync::OnceLock<crate::agent_conversation::TurnReplies>,
+    pub(super) accept_first: tokio::sync::Notify,
     /// The client message IDs of the steers it took, in order.
     steer_ids: StdMutex<Vec<String>>,
     lacks_steering: AtomicBool,
@@ -1435,6 +1437,14 @@ impl RecordingCommands {
 }
 
 impl AgentProviderCommands for RecordingCommands {
+    fn turn_replies(
+        &self,
+    ) -> Option<(&crate::agent_conversation::TurnReplies, std::time::Duration)> {
+        self.delayed
+            .get()
+            .map(|replies| (replies, std::time::Duration::from_millis(100)))
+    }
+
     fn start_turn<'a>(
         &'a self,
         _: &'a AgentInteractionBindingV1,
@@ -1466,7 +1476,12 @@ impl AgentProviderCommands for RecordingCommands {
             .lock()
             .unwrap()
             .push(intent.client_message_id.to_string());
-        Box::pin(async { Ok(json!({ "accepted": true })) })
+        Box::pin(async move {
+            if self.delayed.get().is_some() && self.steers.lock().unwrap().len() == 1 {
+                self.accept_first.notified().await;
+            }
+            Ok(json!({ "accepted": true }))
+        })
     }
 
     fn answer_pending<'a>(

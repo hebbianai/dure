@@ -39,7 +39,7 @@ use dure_app_sqlite::{NoticeMove, SqliteDomainStore};
 
 mod notices;
 use dure_backend_client::local_stream::LocalStream;
-pub(crate) use notices::{caller, entrusted};
+pub(crate) use notices::{caller, entrusted, receiving};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::BufReader;

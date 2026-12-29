@@ -80,7 +80,7 @@ async fn name(store: &SqliteDomainStore, id: &AgentIdV1) -> Result<String, Backe
     })
 }
 
-pub(super) async fn receiving(
+pub(crate) async fn receiving(
     store: &SqliteDomainStore,
     id: &AgentIdV1,
 ) -> Result<Option<AgentIdV1>, BackendDispatchError> {
@@ -91,6 +91,17 @@ pub(super) async fn receiving(
         Some(parent) => Ok(Some(parent.clone())),
         None => starting(store, id).await,
     }
+}
+
+async fn can_receive(
+    store: &SqliteDomainStore,
+    id: &AgentIdV1,
+) -> Result<bool, BackendDispatchError> {
+    Ok(store.agent_present(id).await.map_err(|_| unavailable())?
+        && !crate::agent_runtime_projection::read_from(store, id)
+            .await
+            .map_err(|_| unavailable())?
+            .is_removed())
 }
 
 #[derive(Default)]
@@ -112,7 +123,7 @@ pub(super) async fn plan(
     let store = &state.store;
     let parents = crate::run_links::NoticeParents::read(store).await?;
     if let Some(to) = choice.manager()
-        && !store.agent_present(to).await.map_err(|_| unavailable())?
+        && !can_receive(store, to).await?
     {
         return Err(BackendDispatchError::terminal(
             "agent_manager_manager_not_found",
@@ -179,10 +190,7 @@ pub(super) async fn plan(
         }
         if matches!(choice, AgentManagerChoiceV1::RunParent)
             && let Some(parent) = &start
-            && !store
-                .agent_present(parent)
-                .await
-                .map_err(|_| unavailable())?
+            && !can_receive(store, parent).await?
         {
             return Err(BackendDispatchError::terminal("agent_manager_start_gone"));
         }

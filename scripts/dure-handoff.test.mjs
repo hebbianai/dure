@@ -251,6 +251,7 @@ describe("dure run --hand-off", () => {
         workers: 1, failedWorkers: ["agent-two"], leadsNotTold: ["agent-one"] } });
     const plan = await planHandOff({ ...input, backend: current, registry: { state: "available", agents: [] },
       opts: { workers: ["one", "two"] }, requestBackend });
+    expect(plan.workers).toEqual(["agent-one", "agent-two"]);
     const answer = await plan.finish();
     expect(requestBackend.mock.calls[3][1]).toMatchObject({ operation, requiredCapabilities: [operation, capability],
       body: { finish: "split-one", workers: ["agent-one", "agent-two"] } });
@@ -266,6 +267,7 @@ describe("dure run --hand-off", () => {
       .mockResolvedValueOnce({ result: { state: "handed", agentId: "child", name: "Reviewer", pending: "another" } });
     const plan = await planHandOff({ ...input, requestBackend });
     expect(plan.key).toBe("split-one");
+    expect(plan).not.toHaveProperty("workers");
     expect(requestBackend).toHaveBeenCalledTimes(1);
     const answer = await plan.finish();
     expect(answer.message).toContain("unconfirmed for another");
