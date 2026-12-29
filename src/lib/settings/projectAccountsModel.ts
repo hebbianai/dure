@@ -8,7 +8,7 @@ import { t } from "@/lib/i18n";
 import { PROVIDERS, type Provider } from "@/types";
 
 export const DEFAULT_ACCOUNT_ID = PROVIDER_DEFAULT_ACCOUNT_ID;
-export const MAX_OUTSIDE_AGENTS_NAMED = 3;
+const MAX_OUTSIDE_AGENTS_NAMED = 3;
 
 /** One selectable account under a provider in the project-accounts editor. */
 export interface SelectableProjectAccount {
@@ -27,7 +27,7 @@ export interface SelectableProjectAccount {
 }
 
 /** One entry rendered inside a row's summary for a restricted project. */
-export interface ProjectAccountSummaryItem {
+interface ProjectAccountSummaryItem {
 	readonly key: string;
 	readonly label: string;
 	readonly warn?: "removed" | "signed_out";

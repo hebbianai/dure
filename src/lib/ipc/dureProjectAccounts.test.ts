@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	authorizeManualMoveOutsideProjectAccounts,
 	clearProjectAccounts,
@@ -52,15 +53,16 @@ describe("dureProjectAccounts", () => {
 	});
 
 	it("parses readProjectAccounts and listProjectAccounts payloads", async () => {
-		const route = {
-			profileId: "local",
-			backend: { id: "local", generation: 1 },
-			target: { source: "local", runtime: "local" },
-		};
-		const invoke = vi.fn().mockResolvedValueOnce({
-			backend: route.backend,
+		const route = testDureBackendRouteAuthority("local", "gen-1", "local");
+		const envelope = (result: Record<string, unknown>) => ({
+			schemaVersion: 1,
+			backendId: route.backend.id,
+			backendGeneration: route.backend.generation,
 			routeAuthority: route,
-			result: {
+			result,
+		});
+		const invoke = vi.fn().mockResolvedValueOnce(
+			envelope({
 				schemaVersion: 1,
 				projectId: "proj-a",
 				restricted: true,
@@ -80,8 +82,8 @@ describe("dureProjectAccounts", () => {
 					},
 				],
 				updatedAtMs: 1234,
-			},
-		});
+			}),
+		);
 		const detail = await readProjectAccounts("local", "proj-a", invoke);
 		expect(detail).toEqual({
 			projectId: "proj-a",
@@ -104,10 +106,8 @@ describe("dureProjectAccounts", () => {
 			updatedAtMs: 1234,
 		});
 
-		const listInvoke = vi.fn().mockResolvedValueOnce({
-			backend: route.backend,
-			routeAuthority: route,
-			result: {
+		const listInvoke = vi.fn().mockResolvedValueOnce(
+			envelope({
 				schemaVersion: 1,
 				projects: [
 					{
@@ -118,8 +118,8 @@ describe("dureProjectAccounts", () => {
 					},
 				],
 				unreadable: [{ fileName: "bad.json", error: "corrupt" }],
-			},
-		});
+			}),
+		);
 		const listed = await listProjectAccounts("local", listInvoke);
 		expect(listed).toEqual({
 			projects: [

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectAccountsSection } from "@/components/settings/ProjectAccountsSection";
 import type { ProjectAccountsPlaceState } from "@/components/settings/useProjectAccountsSettings";
@@ -140,7 +140,7 @@ describe("ProjectAccountsSection", () => {
 		expect(
 			screen.getByText(
 				t("settings.projectAccounts.outsideAgentsOne", {
-					agents: "Reviewer",
+					agents: "Reviewer (Personal)",
 				}),
 			),
 		).toBeTruthy();
@@ -249,20 +249,31 @@ describe("ProjectAccountsSection", () => {
 			screen.getByLabelText(t("settings.projectAccounts.onlyThese")),
 		);
 		fireEvent.click(screen.getByLabelText("Work"));
-		fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
-
-		await waitFor(() =>
+		vi.useFakeTimers();
+		try {
+			await act(async () => {
+				fireEvent.click(
+					screen.getByRole("button", { name: t("common.save") }),
+				);
+			});
 			expect(screen.getByRole("status").textContent).toBe(
 				t("settings.projectAccounts.otherApp", {
 					server: "Build Box",
 				}),
-			),
-		);
-		fireEvent.click(
-			screen.getByRole("button", {
-				name: t("settings.projectAccounts.replaceAndSave"),
-			}),
-		);
+			);
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(600);
+			});
+			await act(async () => {
+				fireEvent.click(
+					screen.getByRole("button", {
+						name: t("settings.projectAccounts.replaceAndSave"),
+					}),
+				);
+			});
+		} finally {
+			vi.useRealTimers();
+		}
 		await waitFor(() =>
 			expect(onSave).toHaveBeenLastCalledWith(
 				"build-box",

@@ -132,16 +132,16 @@ export async function prepareAgentProjectMove(
 		projectAgentRuntimeTransition(agentId, observed);
 		return { ...read, outcome: "completed" as const };
 	};
+	const state = useStore.getState();
 	const currentProjectName =
 		listed.projects.find((project) => project.id === here)?.displayName ??
-		useStore
-			.getState()
-			.projects.find((project) => project.id === here)?.name ??
+		state.projects?.find((project) => project.id === here)?.name ??
 		here;
-	const state = useStore.getState();
-	const currentAgent = state.agents.find((candidate) => candidate.id === agentId);
+	const currentAgent = state.agents?.find(
+		(candidate) => candidate.id === agentId,
+	);
 	const currentAccountLabel = currentAgent?.accountId
-		? (state.accounts.find((a) => a.id === currentAgent.accountId)?.name ??
+		? (state.accounts?.find((a) => a.id === currentAgent.accountId)?.name ??
 			currentAgent.accountId)
 		: t("common.systemDefault");
 	const move: PreparedAgentProjectMove = {

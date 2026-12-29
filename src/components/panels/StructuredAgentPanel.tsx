@@ -415,11 +415,11 @@ export function StructuredAgentPanel({
 						})
 					: kept !== undefined
 						? switchCredential(agent.id, kept, { keepCurrentLogin: true })
-						: switchCredential(
-								agent.id,
-								accountId,
-								projectAccountsOverride ? { projectAccountsOverride } : undefined,
-							),
+						: projectAccountsOverride
+							? switchCredential(agent.id, accountId, {
+									projectAccountsOverride,
+								})
+							: switchCredential(agent.id, accountId),
 			)
 			.catch(async (error: unknown) => {
 				if (

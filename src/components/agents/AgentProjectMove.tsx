@@ -347,9 +347,7 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 										: outsideConfirm.kind === "widens"
 											? t("agents.projectAccounts.moveWidens", {
 													target,
-													current:
-														prepared?.currentProjectName ??
-														t("common.project"),
+													current: prepared?.currentProjectName ?? "",
 													agent:
 														prepared?.agentName ?? prepared?.agentId ?? "",
 												})

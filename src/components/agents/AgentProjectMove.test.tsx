@@ -667,9 +667,11 @@ it.each(["apply", "status", "repair"])(
 
 it("confirms in place and authorizes manual override when project move widens or leaves allowed accounts (#4643)", async () => {
 	const mainSpy = vi.spyOn(windows, "isMainWindow").mockReturnValue(true);
-	const authSpy = vi
-		.spyOn(dureProjectAccounts, "authorizeManualMoveOutsideProjectAccounts")
-		.mockResolvedValue({ kind: "local_permit", token: "tok-move" });
+	const runSpy = vi
+		.spyOn(dureProjectAccounts, "runWithManualMoveOverride")
+		.mockImplementation(async (_profileId, _agentId, _target, action) =>
+			action({ kind: "local_permit", token: "tok-move" }),
+		);
 	try {
 		f.prepare.mockResolvedValue({
 			agentId: "agent-1",
@@ -719,10 +721,11 @@ it("confirms in place and authorizes manual override when project move widens or
 			}),
 		);
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-		expect(authSpy).toHaveBeenCalledWith(
+		expect(runSpy).toHaveBeenCalledWith(
 			"local",
 			"agent-1",
 			{ kind: "project", projectId: "new" },
+			expect.any(Function),
 			{ replace: false },
 		);
 		expect(f.preview).toHaveBeenLastCalledWith("new", {
@@ -761,6 +764,6 @@ it("confirms in place and authorizes manual override when project move widens or
 		).toBeNull();
 	} finally {
 		mainSpy.mockRestore();
-		authSpy.mockRestore();
+		runSpy.mockRestore();
 	}
 });
