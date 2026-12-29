@@ -504,7 +504,10 @@ impl DureBackendTransportState {
         self.join_start(root, route).await?;
         let mut selected = route_authority::select(root, &self.config, route)?;
         // A single-use submission retains its identity across local recovery.
-        let alone_id = served_alone(operation.name).then(request_id).transpose()?;
+        let alone_id = (served_alone(operation.name)
+            || kept_for_the_person(operation.name).is_some())
+        .then(request_id)
+        .transpose()?;
         let mut prior_failure = None;
         let follows_selected_generation =
             operation.durable_observation && matches!(route, DureBackendRouteV1::Selected { .. });
@@ -516,7 +519,10 @@ impl DureBackendTransportState {
                     .map_err(coordinator_error)?;
             }
             selected = route_authority::select(root, &self.config, route)?;
-            let answer = if let Some(id) = &alone_id {
+            let alone = alone_id.as_ref().filter(|_| {
+                served_alone(operation.name) || alone::app_answers(&selected, operation.name)
+            });
+            let answer = if let Some(id) = alone {
                 self.request_alone(root, route, &selected, operation, body, id)
                     .await
             } else {

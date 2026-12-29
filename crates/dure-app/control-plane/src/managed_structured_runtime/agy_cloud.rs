@@ -1,5 +1,6 @@
 //! Remote terminal adapter. A writer capability, absent from shipped builds,
 //! protects the unproven screen contract independently of the cloud reader.
+use super::cloud::valid_project;
 use super::{ManagedStructuredRuntimeConfiguration, ManagedStructuredRuntimeManager, unavailable};
 use crate::agent_conversation::{
     AgentProviderCommandErrorV1 as CommandError, AgentProviderCommandFuture, AgentProviderCommands,
@@ -36,14 +37,6 @@ use terminal::{Input, Launcher, Terminal};
 use turn::{Running, Turn};
 
 type Journal = ProviderTimelineJournal<SqliteDomainStore>;
-
-pub(super) fn valid_project(id: &str) -> bool {
-    id.len() <= 256
-        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'~'))
-}
 
 pub(super) async fn check(program: &Path) -> Result<(), CommandError> {
     let ok = timeout(

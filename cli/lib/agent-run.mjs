@@ -286,6 +286,7 @@ async function startAgentRun({
   issue,
   registry,
   appSelected = false,
+  explicitAccount = false,
   implicitProject = false,
   projectId,
   projectPath,
@@ -405,6 +406,7 @@ async function startAgentRun({
     model,
     effort,
     executionProfile: profile,
+    explicitAccount,
     accountChoice: action === "preview" && executionProfile
       ? fixedAccount ? "fixed" : "app_selected" : undefined,
     interactionPreference: notifyBatchMs === undefined ? selectedPreference : "native_cli",

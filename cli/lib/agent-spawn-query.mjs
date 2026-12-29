@@ -1187,7 +1187,7 @@ export async function collectAgentSpawnQuery({
   permissionOverride, handOff,
   model,
   effort,
-  executionProfile,
+  executionProfile, explicitAccount = false,
   includePresentationProject,
   includeStartFolder,
   interactionPreference,
@@ -1275,7 +1275,7 @@ export async function collectAgentSpawnQuery({
   }
   const profile = backend?.profile;
   const failure = (error) => backendFailureReport(action, error, profile, startedAt, effectiveDeadlineMs,
-    (detail) => spawnFailureDetail(detail, request));
+    (detail) => spawnFailureDetail(detail, request, profile, { explicitAccount }));
   if (backend?.error || !profile) return failure(backend?.error);
   const starts = newAgent && action !== "status";
   const { required, unsupported, accountChoice: choice } = launchSupport(profile, starts, request, accountChoice, unattended, startedByAgent, handOff);

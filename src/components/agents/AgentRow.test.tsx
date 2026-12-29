@@ -350,6 +350,10 @@ describe("AgentRow", () => {
 		).toBe(
 			t("agents.row.heldPinned", { account: t("common.default"), time }),
 		);
+		// No other account of this project has room (#4643).
+		expect(
+			agentRecoveryText({ continuesAtMs: atMs, heldReason: "project_accounts" }),
+		).toBe(t("agents.row.heldProjectAccounts"));
 	});
 
 	it("says why an agent recovery is moving to another account reads connecting", () => {

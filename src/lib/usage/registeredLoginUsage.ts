@@ -101,6 +101,9 @@ export interface RegisteredLoginReading {
 	loginExpiresAtMs?: number | null;
 	/** Null when nothing describes the login's use. */
 	usage: RegisteredLoginUsage | null;
+	/** Exact provider account + organization identity pair (`group_identity`),
+	 * when observed by the backend (#4643). */
+	providerIdentity?: string;
 }
 
 const RESET_KINDS = new Set<LoginResetWindow["kind"]>([
@@ -306,6 +309,9 @@ export function registeredLoginReadings(
 			...(signedOut ? { signedOut } : {}),
 			...(loginExpiresAtMs !== null ? { loginExpiresAtMs } : {}),
 			...(typeof login?.firstSetupOpen === "boolean" ? { firstSetupOpen: login.firstSetupOpen } : {}),
+			...(typeof login?.providerIdentity === "string" && login.providerIdentity
+				? { providerIdentity: login.providerIdentity }
+				: {}),
 			usage,
 		});
 	}
