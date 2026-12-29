@@ -42,7 +42,7 @@ const calls = vi.hoisted(() => ({
 	move: vi.fn<AccountMove>(),
 	logins: vi.fn<(profileId?: string) => unknown>(),
 	launch: vi.fn<() => unknown>(),
-	movesTerminals: vi.fn(async (_profileId: string, _target: string) => true),
+	movesAgent: vi.fn(async (_profileId: string, _target: string, _terminal: boolean) => true),
 	tell: vi.fn<typeof import("@/lib/work/writeFirst").writeFirst>(),
 	toast: vi.fn(),
 	hold: vi.fn<typeof import("@/lib/ipc/dureAgentRuntimeHold").readAgentRuntimeHold>(async () => undefined),
@@ -54,7 +54,7 @@ vi.mock("@/lib/toast", async (original) => ({
 }));
 vi.mock("@/lib/agents/providerMove", async (original) => ({
 	...(await original<typeof import("@/lib/agents/providerMove")>()),
-	backendMovesTerminals: calls.movesTerminals,
+	backendMovesAgent: calls.movesAgent,
 }));
 vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: calls.tell }));
 vi.mock("@/components/work/useWorkLaunchSelection", async () => {
@@ -812,7 +812,7 @@ it.each([
 	{ why: "an older backend", failedAtMs: 13_103, moves: false, mode: "auto_edit" as const },
 	{ why: "an agent in Plan", failedAtMs: 13_104, moves: true, mode: "plan" as const },
 ])("offers no other provider for $why (#2857)", async ({ failedAtMs, moves, mode }) => {
-	calls.movesTerminals.mockResolvedValueOnce(moves);
+	calls.movesAgent.mockResolvedValueOnce(moves);
 	codexHasRoom();
 	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, permissionMode: mode }));
 	failedInTerminal("usage_limit", true, failedAtMs);
@@ -1848,9 +1848,9 @@ it("goes on with Claude Code in one press from a Codex terminal, where the backe
 	};
 	calls.move.mockResolvedValue({ kind: "completed", conversationId: "thread" });
 	claudeHasRoom();
-	calls.movesTerminals.mockResolvedValueOnce(false);
+	calls.movesAgent.mockResolvedValueOnce(false);
 	failedInTerminal("usage_limit", true, 90_001, onCodex);
-	await waitFor(() => expect(calls.movesTerminals).toHaveBeenLastCalledWith(expect.anything(), "claude"));
+	await waitFor(() => expect(calls.movesAgent).toHaveBeenLastCalledWith(expect.anything(), "claude", true));
 	await act(async () => {});
 	expect(screen.queryByRole("button", { name: toClaude })).toBeNull();
 	cleanup();
