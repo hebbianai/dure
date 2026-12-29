@@ -630,6 +630,7 @@ export function agentRuntimeTransitionBody({
   targetExecutionProfile,
   targetLaunchSelection,
   targetProviderId,
+  projectAccountsOverride,
   atRest,
 }) {
   return {
@@ -654,6 +655,7 @@ export function agentRuntimeTransitionBody({
     ...(shareConversations ? { shareConversations } : {}),
     ...(targetExecutionProfile === undefined ? {} : { targetExecutionProfile }),
     ...(targetProviderId === undefined ? {} : { targetProviderId }),
+    ...(projectAccountsOverride === undefined ? {} : { projectAccountsOverride }),
     ...(targetLaunchSelection === undefined
       ? {}
       : { targetLaunchSelection: runtimeLaunchSelectionBody(targetLaunchSelection) }),

@@ -43,6 +43,10 @@ const GEMINI_EXTENSION: &str = "provider_extension.gemini.v1";
 /// New-agent start queue and working-agent limit (#4858). A backend that
 /// predates it stays on the immediate launch path and hides the queue UI.
 const AGENT_START_QUEUE: &str = "agent_spawn.queue.v1";
+/// Per-project allowed account sets (#4643, #3734). Older backends ignore them.
+const PROJECT_ACCOUNTS: &str = "project_accounts.v1";
+/// Person-confirmed manual-move overrides outside a project's account set.
+const PROJECT_ACCOUNTS_MANUAL_MOVE: &str = "project_accounts.manual_move.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -72,6 +76,25 @@ fn names_claude(body: &serde_json::Value, list: &str) -> bool {
 
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
+    BodyCapability {
+        operations: &[
+            "agent_spawn.start",
+            "agent_spawn.preview",
+            "agent_spawn.queue.enqueue",
+        ],
+        applies: |body| {
+            body.get("notifyBatchMs").is_some() || body.pointer("/start/notifyBatchMs").is_some()
+        },
+        capability: "agent_runtime.inbox_wake_policy.v1",
+    },
+    BodyCapability {
+        operations: &["orchestration.invoke"],
+        applies: |body| {
+            body.pointer("/body/wakeUrgency").is_some()
+                || body.pointer("/body/restingAgentId").is_some()
+        },
+        capability: "agent_runtime.inbox_wake_policy.v1",
+    },
     // Only the app's native side sends these (#4625).
     BodyCapability {
         operations: &["team.personal_secret"],
@@ -278,6 +301,19 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("prioritized").is_some(),
         capability: "sessions.list.bounded_catalog_v1",
     },
+    // Person-confirmed manual move outside a project's allowed account set
+    // (#4643, #3734); older backends reject `projectAccountsOverride`. Placed
+    // before older `agent_runtime.transition` body rules so first-match-wins
+    // always requires `project_accounts.manual_move.v1` whenever present.
+    BodyCapability {
+        operations: &[
+            "agent_runtime.transition",
+            "agent_runtime.project_move.preview.v1",
+            "agent_runtime.project_move.apply.v1",
+        ],
+        applies: |body| body.get("projectAccountsOverride").is_some(),
+        capability: PROJECT_ACCOUNTS_MANUAL_MOVE,
+    },
     // A waiting change that tells its agent to go on once it applied (#4621).
     // A backend that takes the field also keeps a change for its agent's
     // rest. Before `atRest`, which holds it: the first match wins.
@@ -302,6 +338,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["agent_runtime.transition"],
         applies: |body| body.get("expectedJournalRevision").is_some(),
         capability: "agent_runtime.transition.keep_current_login.v1",
+    },
+    // Per-project allowed account sets on provider Auto suggestions (#4643):
+    // released backends reject unknown `projectId` on `suggest_provider`.
+    BodyCapability {
+        operations: &["agent_spawn.suggest_provider"],
+        applies: |body| body.get("projectId").is_some(),
+        capability: PROJECT_ACCOUNTS,
     },
     // Back to Claude's terminal: a backend with only the entry below moves
     // terminals to Codex alone. The first match wins.
@@ -530,6 +573,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | PROJECT_TRUST
                     | MOVE_AVAILABILITY
                     | SUGGEST_PROVIDER
+                    | "agent_runtime.inbox_wake_policy.v1"
                     | AGENT_LOAD
                     | REDUCE_CONTEXT
                     | CONVERSATION_HOLDER
@@ -537,6 +581,8 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | HEAVY_TURN
                     | GEMINI_EXTENSION
                     | AGENT_START_QUEUE
+                    | PROJECT_ACCOUNTS
+                    | PROJECT_ACCOUNTS_MANUAL_MOVE
             ) && enabled_in_build(capability)
         })
 }
@@ -853,6 +899,27 @@ mod tests {
                 variant.capability
             );
         }
+    }
+
+    #[test]
+    fn inbox_wake_settings_are_optional_for_existing_backends() {
+        assert_eq!(
+            super::operation_body_capability(
+                "agent_spawn.start",
+                &serde_json::json!({ "notifyBatchMs": 600_000 })
+            ),
+            Some("agent_runtime.inbox_wake_policy.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                "orchestration.invoke",
+                &serde_json::json!({ "body": { "wakeUrgency": "quiet" } })
+            ),
+            Some("agent_runtime.inbox_wake_policy.v1")
+        );
+        assert!(
+            !super::requestable_capabilities().any(|c| c == "agent_runtime.inbox_wake_policy.v1")
+        );
     }
 
     #[test]
@@ -1902,5 +1969,81 @@ mod tests {
             !super::requestable_capabilities().any(|cap| cap == "agent_spawn.queue.v1"),
             "older SSH backends remain usable without agent_spawn.queue.v1"
         );
+    }
+
+    #[test]
+    fn project_accounts_operations_and_manual_move_override_negotiate_capabilities() {
+        assert_eq!(
+            operation_capability("project_accounts.get"),
+            Some("project_accounts.v1")
+        );
+        assert_eq!(
+            operation_capability("project_accounts.list"),
+            Some("project_accounts.v1")
+        );
+        assert_eq!(
+            operation_capability("project_accounts.set"),
+            Some("project_accounts.signed.v1")
+        );
+        assert_eq!(
+            operation_capability("project_accounts.clear"),
+            Some("project_accounts.signed.v1")
+        );
+        // Reads are screen-callable; signed writes stay app-only.
+        assert_eq!(
+            super::window_may_send("project_accounts.get", Some("server"), true, false),
+            Ok(())
+        );
+        assert_eq!(
+            super::window_may_send("project_accounts.list", Some("server"), true, false),
+            Ok(())
+        );
+        assert!(
+            super::window_may_send("project_accounts.set", Some("server"), true, false).is_err()
+        );
+        assert!(
+            super::window_may_send("project_accounts.clear", Some("server"), true, false).is_err()
+        );
+        // suggest_provider only requires project_accounts.v1 when projectId is sent.
+        assert_eq!(
+            super::operation_body_capability(
+                "agent_spawn.suggest_provider",
+                &serde_json::json!({"schemaVersion": 1, "projectId": "proj-a"})
+            ),
+            Some("project_accounts.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                "agent_spawn.suggest_provider",
+                &serde_json::json!({"schemaVersion": 1})
+            ),
+            Some("agent_spawn.suggest_provider.v1")
+        );
+        // Manual move override requires project_accounts.manual_move.v1 only when present.
+        for operation in [
+            "agent_runtime.transition",
+            "agent_runtime.project_move.preview.v1",
+            "agent_runtime.project_move.apply.v1",
+        ] {
+            assert_eq!(
+                super::operation_body_capability(
+                    operation,
+                    &serde_json::json!({
+                        "schemaVersion": 1,
+                        "projectAccountsOverride": {"kind": "local_permit", "token": "tok"}
+                    })
+                ),
+                Some("project_accounts.manual_move.v1"),
+                "{operation}"
+            );
+            assert_eq!(
+                super::operation_body_capability(
+                    operation,
+                    &serde_json::json!({"schemaVersion": 1})
+                ),
+                Some(operation),
+                "{operation}"
+            );
+        }
     }
 }

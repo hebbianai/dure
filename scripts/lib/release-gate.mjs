@@ -162,6 +162,7 @@ export const RELEASE_TOOLING_WORKFLOW_FILES = Object.freeze([
   "scripts/lib/macos-keychain-probe.mjs",
   "scripts/lib/macos-notarization.mjs",
   "scripts/lib/macos-provisioning.mjs",
+  "scripts/lib/macos-session-starter.mjs",
   "scripts/lib/macos-signing-readiness.mjs",
   "scripts/lib/macos-updater-archive.mjs",
   "scripts/lib/main-caches.mjs",

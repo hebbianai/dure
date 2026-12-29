@@ -33,6 +33,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureBackend.operationNotListed": "此版本的 Dure 无法执行此操作。请更新 Dure 后重试。",
 	"ipc.dureBackend.projectRootUnsafe": "项目文件夹必须是你拥有、以不含符号链接的真实路径指定且其他用户无法写入的目录。请修复该文件夹或选择其他文件夹后重试。",
 	"ipc.dureBackend.sharedProjectAdvice": "如需使用其他账户可以更改的文件夹，请在 Dure 主窗口中选择该文件夹。",
+	"ipc.dureBackend.sharedProjectAccount": "其他账户可以更改此文件夹，并且“{{account}}”可以登录这台电脑。如需使用此文件夹，请在 Dure 主窗口中选择它。",
 	"ipc.dureBackend.sharedProjectWarning": "此计算机上的其他账户可以更改此文件夹中的文件。",
 	"ipc.dureBackend.sharedProjectUse": "仍然使用",
 	"ipc.dureBackend.sharedProjectChoose": "选择其他文件夹",

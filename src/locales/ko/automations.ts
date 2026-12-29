@@ -273,4 +273,7 @@ export const automations: Record<string, string> = {
 		"에이전트에게 이 예약을 삭제하거나 다른 에이전트용 예약을 만들어 달라고 요청하세요.",
 	"automations.agentPrompt.notChanged":
 		"변경되지 않았습니다. 이 예약의 에이전트가 종료되었거나 삭제되었습니다.",
+	"automations.autoPause.row.projectAccounts": "마지막 실행 계정이 프로젝트의 계정 목록에 없음",
+	"automations.autoPause.projectAccounts": "마지막 실행이 시작되지 못했습니다. {account} 계정이 {project} 프로젝트의 계정이 아닙니다. 다른 계정을 고르거나 {account} 계정을 프로젝트에 추가하세요.",
+	"automations.blocked.projectAccounts": "계정이 이 프로젝트의 계정 목록에 없음",
 };

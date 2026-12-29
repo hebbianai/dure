@@ -57,6 +57,7 @@
       "agent_runtime.inspect",
       "agent_runtime.follow_checks.v1",
       "agent_runtime.follow_reviews.v1",
+      "agent_runtime.inbox_wake_policy.v1",
       "agent_runtime.keep_awake.v1",
       "agent_runtime.native_rehost.reconcile",
       "agent_runtime.native_resume.publish",
@@ -102,6 +103,7 @@
       "agent_secret.send_first.v1",
       "agent_secret.until.v1",
       "agent_secret.send_first_until.v1",
+      "apps.custom.v1",
       "apps.issues.v1",
       "apps.list.v1",
       "apps.read.v1",
@@ -210,6 +212,7 @@
       "folder_trust.projects.v1",
       "project_accounts.v1",
       "project_accounts.signed.v1",
+      "project_accounts.manual_move.v1",
       "phone_hub.v1",
       "team.v1",
       "team.personal_secret.v1",
@@ -221,6 +224,7 @@
       "storage.v1",
       "storage.time_limit.v1",
       "storage.partial_build_output.v1",
+      "storage.reclaim_only.v1",
       "storage.conversations.v1",
       "storage.conversations.remove.v1",
       "workspace_environment.v1",
@@ -252,13 +256,15 @@
     "platformCapabilities": {
       "macos": [
         "agent_runtime.pr_review.person_answer.v1",
-        "apps.relay.v1"
+        "apps.relay.v1",
+        "backend.app_answers.v1"
       ],
       "linux": [
         "account_usage.collect.claude.v1",
         "account_usage.collect.codex.v1",
         "account_usage.collect.antigravity.v1",
-        "account_usage.collect.grok.v1"
+        "account_usage.collect.grok.v1",
+        "backend.app_answers.v1"
       ]
     }
   }

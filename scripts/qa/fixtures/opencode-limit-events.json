@@ -1,0 +1,81 @@
+{
+  "retries": {
+    "OpenCode 1.19.6": {
+      "type": "retry",
+      "attempt": 1,
+      "message": "Too many requests",
+      "next": 1798544495132
+    },
+    "Kilo Code 7.11.3": {
+      "type": "retry",
+      "attempt": 1,
+      "message": "Too many requests",
+      "next": 1798544517550
+    }
+  },
+  "quota": {
+    "name": "APIError",
+    "data": {
+      "message": "429 Too many requests: plan limit reached, credit exhausted",
+      "statusCode": 429,
+      "isRetryable": true,
+      "responseBody": "{\"error\": {\"message\": \"429 Too many requests: plan limit reached, credit exhausted\", \"type\": \"insufficient_quota\", \"code\": \"insufficient_quota\"}}"
+    }
+  },
+  "billing": {
+    "name": "APIError",
+    "data": {
+      "message": "Your credit balance is too low to access the Anthropic API.",
+      "statusCode": 429,
+      "isRetryable": true,
+      "responseBody": "{\"type\": \"error\", \"error\": {\"type\": \"billing_error\", \"message\": \"Your credit balance is too low to access the Anthropic API.\"}}"
+    }
+  },
+  "rate": {
+    "name": "APIError",
+    "data": {
+      "message": "Too many requests",
+      "statusCode": 429,
+      "isRetryable": true,
+      "responseBody": "{\"error\": {\"message\": \"Too many requests\", \"type\": \"rate_limit_error\", \"code\": \"rate_limit_exceeded\"}}"
+    }
+  },
+  "unauthorized": {
+    "name": "APIError",
+    "data": {
+      "message": "Incorrect API key provided",
+      "statusCode": 401,
+      "isRetryable": false,
+      "responseBody": "{\"error\": {\"message\": \"Incorrect API key provided\", \"type\": \"invalid_api_key\", \"code\": \"invalid_api_key\"}}"
+    }
+  },
+  "freeTier": {
+    "retry": {
+      "type": "retry",
+      "attempt": 1,
+      "message": "Free usage exceeded, subscribe to Go",
+      "action": {
+        "reason": "free_tier_limit"
+      },
+      "next": 1798546978886
+    },
+    "error": {
+      "name": "APIError",
+      "data": {
+        "message": "Free limit reached",
+        "statusCode": 429,
+        "isRetryable": true,
+        "responseBody": "{\"type\": \"error\", \"error\": {\"type\": \"FreeUsageLimitError\", \"message\": \"Free limit reached\"}}"
+      }
+    }
+  },
+  "routerLimit": {
+    "name": "APIError",
+    "data": {
+      "message": "Quota exceeded",
+      "statusCode": 429,
+      "isRetryable": true,
+      "responseBody": "{\"error\": {\"code\": \"quota_exceeded\", \"message\": \"Quota exceeded\"}}"
+    }
+  }
+}

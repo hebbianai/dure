@@ -230,6 +230,7 @@ pub(crate) fn message(row: &Row<'_>) -> Result<Message, StoreError> {
         ask: maybe_decoded(row, "ask")?,
         answers: maybe_decoded(row, "answers")?,
         replaces: maybe_decoded(row, "replaces")?,
+        choices: Vec::new(),
         replaced_by: replaced_by.map(counted).transpose()?,
         device: maybe_token(row, "device")?,
         sent_at_ms: maybe_decoded(row, "sent_at_ms")?,

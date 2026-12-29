@@ -39,6 +39,7 @@ vi.mock("@/lib/ipc/dictation", () => ({
 		ipc.calls.push(`download:${modelId}:${fasterForTurn}`);
 	},
 	dictationStart: async (turn: number) => {
+		if (ipc.model !== "ready") throw "model_missing";
 		ipc.calls.push("start");
 		ipc.recording = turn;
 	},
@@ -195,6 +196,7 @@ describe("the composer's microphone", () => {
 	it("lets Escape cancel a start while the model check is pending", async () => {
 		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
 		let respond = () => {};
+		ipc.model = "missing";
 		ipc.checked = new Promise((resolve) => (respond = resolve));
 		render(<Composer />);
 		fireEvent.keyDown(draft(), dictate);
@@ -209,11 +211,13 @@ describe("the composer's microphone", () => {
 	it("can start again before a cancelled model check answers", async () => {
 		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
 		let refuse = () => {};
+		ipc.model = "missing";
 		ipc.checked = new Promise((_, reject) => (refuse = () => reject("not_recording")));
 		render(<Composer />);
 		fireEvent.keyDown(draft(), dictate);
 		await settle();
 		fireEvent.keyDown(draft(), { key: "Escape" });
+		ipc.model = "ready";
 		ipc.checked = Promise.resolve();
 		fireEvent.click(microphone()!);
 		await settle();

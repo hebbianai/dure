@@ -27,7 +27,10 @@ vi.mock("@tauri-apps/api/window", () => ({
 	}),
 }));
 
-import { readDesktopVisibilityLease } from "@/lib/workspace/desktop/desktopVisibilityLease";
+import {
+	readDesktopVisibilityLease,
+	resetDesktopVisibilityLeasesForTest,
+} from "@/lib/workspace/desktop/desktopVisibilityLease";
 import { installDesktopVisibilityLeasePublisher } from "@/lib/workspace/desktop/desktopVisibilityLeaseRuntime";
 import { subscribeCurrentWindowFocus } from "@/lib/workspace/window/currentWindowFocus";
 import { useStore } from "@/store";
@@ -40,6 +43,7 @@ beforeEach(() => {
 		CURRENT_WINDOW_FOCUS_AUTHORITY_KEY
 	];
 	localStorage.clear();
+	resetDesktopVisibilityLeasesForTest();
 	mocks.isFocused.mockReset().mockResolvedValue(false);
 	mocks.isMinimized.mockReset().mockResolvedValue(false);
 	mocks.isVisible.mockReset().mockResolvedValue(true);

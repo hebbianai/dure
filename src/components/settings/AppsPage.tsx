@@ -10,10 +10,11 @@ import { IconButton } from "@/components/ui/icon-button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
 import { listOf, t } from "@/lib/i18n";
-import { localMailProjects, type AppAction, type AppConnection, mailConnections, mailError, mailProjectOptions, onMailConnectionsChanged } from "@/lib/ipc/mailConnections";
+import { customConnect, parseCustomAppAddress, localMailProjects, type AppAction, type AppConnection, mailConnections, mailError, mailProjectOptions, onMailConnectionsChanged } from "@/lib/ipc/mailConnections";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 
 const DESKTOP_SETUP = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
+const CUSTOM_REFUSAL_KEYS = new Set(["settings.custom.registration", "settings.custom.noTools"]);
 
 function Setup({ busy, connect, cancel }: {
 	busy: boolean;
@@ -42,7 +43,7 @@ function Setup({ busy, connect, cancel }: {
 }
 
 type Projects = Awaited<ReturnType<typeof localMailProjects>>;
-type Confirmation = { id: string; grant?: ReturnType<typeof mailProjectOptions>[number] };
+type Confirmation = { id: string; grant?: ReturnType<typeof mailProjectOptions>[number]; signInHost?: string };
 
 function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, ask, change }: {
 	connection: AppConnection;
@@ -55,22 +56,29 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 }) {
 	const { id, name, address, needsSignIn, temporary, removing, unsaved } = connection;
 	const issues = connection.service === "issues";
+	const custom = connection.service === "custom";
+	const host = custom ? parseCustomAppAddress(address)?.host : undefined;
 	const recovering = unsaved || removing;
 	const options = mailProjectOptions(connection.projects, projects);
 	const granted = options.filter(option => option.granted);
 	const available = options.filter(option => !option.granted);
 	const grant = confirm?.grant;
+	const signInHost = confirm?.signInHost;
 	const selected = granted.map(option => option.label);
-	const expired = issues && needsSignIn;
+	const expired = (issues || custom) && needsSignIn;
 	const shown = selected.length > 2
 		? [...selected.slice(0, 2), t("settings.issues.more", { count: selected.length - 2 })]
 		: selected;
-	const disconnect = issues
+	const disconnect = custom ? t("settings.custom.disconnect", { host: host ?? address }) : issues
 		? t("settings.issues.disconnect", { name })
 		: `${selected.length ? t("settings.mail.disconnectProjects", { projects: listOf(selected) }) : t("settings.mail.disconnectEmpty")} ${t("settings.mail.revoke", { name })}`;
 	return (
 		<section aria-label={name} className="flex min-w-0 flex-col gap-3 border-t pt-5 text-xs [overflow-wrap:anywhere]">
-			<SettingRow title={name} desc={issues ? issuesHost : name !== address && address}>
+			<SettingRow title={name} desc={custom
+				? name !== host && host
+					? <><bdi>{host}</bdi> · <span>{t("settings.custom.readOnly")}</span></>
+					: <span>{t("settings.custom.readOnly")}</span>
+				: issues ? issuesHost : name !== address && address}>
 				{!recovering && !confirm && (
 					<Button size="xs" variant="ghost" className="text-muted-foreground" disabled={disabled} onClick={() => ask({ id })}>
 						{t("settings.mail.disconnect")}
@@ -86,11 +94,13 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 				</div>
 			) : confirm ? (
 				<InlineConfirmRow wholeQuestion busy={disabled}
-					question={grant ? t(issues ? "settings.issues.grant" : "settings.mail.grant", { project: grant.label, address }) : disconnect}
-					confirmVariant={grant ? "default" : "destructive"}
-					confirmLabel={t(grant ? "settings.mail.add" : "settings.mail.disconnect")}
+					question={signInHost ? t("settings.custom.signInHost", { host: host ?? address, signInHost })
+						: grant ? t(custom ? "settings.custom.grant" : issues ? "settings.issues.grant" : "settings.mail.grant",
+							{ project: grant.label, address: host ?? address }) : disconnect}
+					confirmVariant={signInHost || grant ? "default" : "destructive"}
+					confirmLabel={t(signInHost ? "settings.custom.continue" : grant ? "settings.mail.add" : "settings.mail.disconnect")}
 					onCancel={() => ask()}
-					onConfirm={() => change(grant ? { command: "mail_project", id, project: grant.project, allow: true } : { command: "mail_disconnect", id })} />
+					onConfirm={() => change(signInHost ? { command: "mail_reconnect", id, signInHost } : grant ? { command: "mail_project", id, project: grant.project, allow: true } : { command: "mail_disconnect", id })} />
 			) : (
 				<>
 					{temporary && <p className="text-muted-foreground">{t("settings.mail.temporary")}</p>}
@@ -104,7 +114,7 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 					)}
 					{needsSignIn && (
 						<div className="flex flex-wrap items-center justify-between gap-2">
-							<span className="text-status-warn">{issues && shown.length
+							<span className="text-status-warn">{custom ? t("settings.custom.ended") : issues && shown.length
 								? t("settings.issues.endedProjects", { projects: listOf(shown) })
 								: t(issues ? "settings.issues.ended" : "settings.mail.ended")}</span>
 							<Button size="sm" variant="outline" disabled={disabled} onClick={() => change({ command: "mail_reconnect", id })}>
@@ -159,6 +169,12 @@ export function AppsPage() {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const [missing, setMissing] = useState<AppConnection>();
+	const [unconfirmed, setUnconfirmed] = useState<AppConnection>();
+	const [address, setAddress] = useState("");
+	const [addressBlurred, setAddressBlurred] = useState(false);
+	const [connectSignInHost, setConnectSignInHost] = useState<{ address: string; host: string; signInHost: string }>();
+	const parsed = parseCustomAppAddress(address);
+	const [customError, setCustomError] = useState<string>();
 	const [adding, setAdding] = useState(false);
 	const [confirm, ask] = useState<Confirmation>();
 	useEffect(() => {
@@ -167,6 +183,8 @@ export function AppsPage() {
 			if (!current) return;
 			ask(undefined);
 			setError(undefined);
+			setCustomError(undefined);
+			setConnectSignInHost(undefined);
 			setProjectError(false);
 			setApps(undefined);
 			setProjects(undefined);
@@ -216,17 +234,41 @@ export function AppsPage() {
 		if (revision !== latest.current) return;
 		const current = "id" in action ? connections?.find(connection => connection.id === action.id) : undefined;
 		setBusy(true);
+		setCustomError(undefined);
 		setMissing(undefined);
+		setUnconfirmed(undefined);
 		setError(undefined);
 		try {
-			const list = await mailConnections(action);
+			const list = await (action.command === "custom_connect" ? customConnect(action.address, action.signInHost) : mailConnections(action));
 			if (!list) return;
+			if (list.confirmSignInHost) {
+				if (action.command === "custom_connect") {
+					setConnectSignInHost({
+						address: action.address,
+						host: parseCustomAppAddress(action.address)?.host ?? action.address,
+						signInHost: list.confirmSignInHost,
+					});
+					ask(undefined);
+				} else if (action.command === "mail_reconnect" && current) {
+					setConnectSignInHost(undefined);
+					ask({ id: current.id, signInHost: list.confirmSignInHost });
+				}
+				if (revision === latest.current) setApps(list);
+				return;
+			}
+			setConnectSignInHost(undefined);
+			if (action.command === "custom_connect") {
+				setAddress("");
+				setAddressBlurred(false);
+			}
 			if (list.missingSignIn) setMissing(current);
+			if (list.unconfirmedRevocation) setUnconfirmed(current);
 			if (revision === latest.current) setApps(list);
 			setAdding(false);
 			ask(undefined);
 		} catch (failure) {
-			setError(mailError(failure));
+			if (action.command === "custom_connect" || current?.service === "custom") setCustomError(mailError(failure));
+			else setError(mailError(failure));
 		} finally {
 			setBusy(false);
 		}
@@ -248,7 +290,7 @@ export function AppsPage() {
 				)}
 			</div>
 			{!tracker && <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{t("settings.issues.browser", { host: apps.issuesHost })}</span>}
-			<p className="text-sm text-muted-foreground">{t("settings.issues.description")}</p>
+			<p className="text-sm text-muted-foreground">{t("settings.issues.description", { aiData: t("settings.apps.aiData") })}</p>
 			{tracker && row(tracker)}
 		</section>
 	);
@@ -256,7 +298,10 @@ export function AppsPage() {
 	return (
 		<div data-section="apps" className="flex flex-col gap-5">
 			{(busy || (!connections && !error)) && <p role="status" className="text-xs">{t("common.loading")}</p>}
-			{missing && <p role="status" className="text-xs text-status-warn [overflow-wrap:anywhere]">{t(missing.service === "issues" ? "settings.issues.missingSignIn" : "settings.mail.missingSignIn", { address: missing.address })}</p>}
+			{missing && <p role="status" className="text-xs text-status-warn [overflow-wrap:anywhere]">{missing.service === "custom"
+				? t("settings.custom.missingSignIn", { host: parseCustomAppAddress(missing.address)?.host ?? missing.address })
+				: t(missing.service === "issues" ? "settings.issues.missingSignIn" : "settings.mail.missingSignIn", { address: missing.address })}</p>}
+			{unconfirmed && <p role="status" className="text-xs text-status-warn [overflow-wrap:anywhere]">{t("settings.custom.unconfirmedDisconnect", { host: parseCustomAppAddress(unconfirmed.address)?.host ?? unconfirmed.address })}</p>}
 			<ErrorText>{error && t(error)}</ErrorText>
 			{projectError && <ErrorText>{t("settings.mail.projectsFailed")}</ErrorText>}
 			{(!connections && error || projectError) && (
@@ -281,6 +326,45 @@ export function AppsPage() {
 			)}
 			{mail?.map(row)}
 			{hasMail && issues && <><hr />{issues}</>}
+			{connections && (
+				<section className="flex min-w-0 flex-col gap-3 border-t pt-5 [overflow-wrap:anywhere]" aria-label={t("settings.custom.title")}>
+					<PageTitle title={t("settings.custom.title")} />
+					<p className="text-sm text-muted-foreground">{t("settings.custom.description", { aiData: t("settings.apps.aiData") })}</p>
+					<FormField label={t("settings.custom.address")} className="min-w-0">
+						<Input type="url" autoComplete="off" spellCheck={false} placeholder="https://example.com/mcp"
+							value={address} disabled={busy}
+							onBlur={() => setAddressBlurred(true)}
+							onChange={e => {
+								setAddress(e.target.value);
+								if (!e.target.value.trim()) setAddressBlurred(false);
+								setConnectSignInHost(undefined);
+								setCustomError(undefined);
+							}} />
+					</FormField>
+					{connectSignInHost ? (
+						<InlineConfirmRow wholeQuestion busy={busy}
+							question={t("settings.custom.signInHost", { host: connectSignInHost.host, signInHost: connectSignInHost.signInHost })}
+							confirmVariant="default"
+							confirmLabel={t("settings.custom.continue")}
+							onCancel={() => setConnectSignInHost(undefined)}
+							onConfirm={() => void change({ command: "custom_connect", address: connectSignInHost.address, signInHost: connectSignInHost.signInHost })} />
+					) : (
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]" aria-live="polite">
+								{parsed ? t("settings.issues.browser", { host: parsed.host }) : null}
+							</span>
+							<Button size="sm" variant="outline" disabled={busy || !parsed} onClick={() => {
+								ask(undefined);
+								if (parsed) void change({ command: "custom_connect", address: parsed.address });
+							}}>{t("settings.issues.connect")}</Button>
+						</div>
+					)}
+					{customError && CUSTOM_REFUSAL_KEYS.has(customError)
+						? <p role="status" className="text-xs text-status-warn [overflow-wrap:anywhere]">{t(customError)}</p>
+						: <ErrorText>{customError ? t(customError) : (addressBlurred || address.includes("://")) && address.trim() && !parsed ? t("settings.custom.invalid") : undefined}</ErrorText>}
+					{connections.filter(connection => connection.service === "custom").map(row)}
+				</section>
+			)}
 			{Boolean(connections?.length) && projects && projects.length === 0 && <p className="text-xs text-muted-foreground">{t("settings.mail.noLocal", { page: t("work.title") })}</p>}
 		</div>
 	);

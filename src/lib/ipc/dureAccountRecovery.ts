@@ -147,6 +147,9 @@ export interface RecoverySettingsSnapshot {
 	logins: ReadonlyMap<string, RegisteredLoginReading> | null;
 	/** The default login has no credential generation. */
 	defaultFirstSetupOpen?: boolean;
+	/** Exact provider account + org identity pair for the default login, when
+	 * observed (#4643). */
+	defaultProviderIdentity?: string;
 	/** What people call each login, by credential generation (#2659); null
 	 * from a backend that keeps no names. The backend owns them: the app, the
 	 * CLI and the phone show these. */
@@ -325,6 +328,12 @@ export function createAccountRecoveryClient(
 				logins: registeredLoginReadings(response.result),
 				...(typeof response.result.defaultFirstSetupOpen === "boolean"
 					? { defaultFirstSetupOpen: response.result.defaultFirstSetupOpen }
+					: {}),
+				...(typeof response.result.defaultProviderIdentity === "string" &&
+				response.result.defaultProviderIdentity
+					? {
+							defaultProviderIdentity: response.result.defaultProviderIdentity,
+						}
 					: {}),
 				names,
 				goOnWith,

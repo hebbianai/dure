@@ -96,7 +96,7 @@ describe("Work's first message to a terminal agent", () => {
 		change(place, () => ({ body: "Hello" }));
 		expect(await send()).toEqual({ taken: false, kept: false });
 		expect(draft()).toMatchObject({ body: "Hello", sending: false });
-		expect(noticeText(draft().notice!, undefined)).toBe(t(reason));
+		expect(noticeText(draft().notice!)).toBe(t(reason));
 		expect(useAgentAttention.getState().armedCompletions).toEqual({});
 	});
 
@@ -107,7 +107,7 @@ describe("Work's first message to a terminal agent", () => {
 		expect(input.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
 		expect(list.openWith).not.toHaveBeenCalled();
 		expect(draft()).toMatchObject({ body: "Hello", sending: false });
-		expect(noticeText(draft().notice!, undefined)).toBe(t("agents.update.state.conversationUnknown"));
+		expect(noticeText(draft().notice!)).toBe(t("agents.update.state.conversationUnknown"));
 	});
 
 	it.each(["before", "during"] as const)("keeps the whole draft if a question appears %s upload", async (when) => {
@@ -123,7 +123,7 @@ describe("Work's first message to a terminal agent", () => {
 		expect(input.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
 		expect(result).toEqual({ taken: false, kept: false });
 		expect(draft()).toMatchObject({ body: "Review", files: [file], sending: false });
-		expect(noticeText(draft().notice!, undefined)).toBe(t("agents.nativeChat.error.attentionPending"));
+		expect(noticeText(draft().notice!)).toBe(t("agents.nativeChat.error.attentionPending"));
 		expect(useAgentAttention.getState().armedCompletions).toEqual({});
 	});
 
@@ -135,7 +135,7 @@ describe("Work's first message to a terminal agent", () => {
 		expect(save).not.toHaveBeenCalled();
 		expect(input.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
 		expect(draft()).toMatchObject({ body, files: [file], sending: false });
-		expect(noticeText(draft().notice!, undefined)).toBe(t("work.conversation.terminalTooLong"));
+		expect(noticeText(draft().notice!)).toBe(t("work.conversation.terminalTooLong"));
 	});
 
 	it("counts the server path and Enter and accepts a write exactly at the limit", async () => {
@@ -147,7 +147,7 @@ describe("Work's first message to a terminal agent", () => {
 		expect(await send()).toEqual({ taken: false, kept: false });
 		expect(input.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
 		expect(draft()).toMatchObject({ body, files: [file], sending: false });
-		expect(noticeText(draft().notice!, undefined)).toBe(t("work.conversation.terminalTooLong"));
+		expect(noticeText(draft().notice!)).toBe(t("work.conversation.terminalTooLong"));
 
 		const shorter = body.slice(1);
 		change(place, () => ({ body: shorter }));
@@ -185,7 +185,7 @@ describe("Work's first message to a terminal agent", () => {
 		expect(input.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
 		expect(list.openWith).not.toHaveBeenCalled();
 		expect(draft()).toMatchObject({ body: "Review", files: [file], sending: false });
-		expect(noticeText(draft().notice!, undefined)).toBe(t("team.notice.uploadLost"));
+		expect(noticeText(draft().notice!)).toBe(t("team.notice.uploadLost"));
 	});
 
 	it("sends no partial message if a file has no bytes", async () => {
@@ -215,7 +215,7 @@ describe("Work's first message to a terminal agent", () => {
 		expect(input.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
 		expect(list.openWith).not.toHaveBeenCalled();
 		expect(draft()).toMatchObject({ body: "Review", files: [file], sending: false });
-		expect(noticeText(draft().notice!, undefined)).toBe(t(reason));
+		expect(noticeText(draft().notice!)).toBe(t(reason));
 	});
 
 	it.each(["unknown", "not_written"] as const)(
@@ -243,7 +243,7 @@ describe("Work's first message to a terminal agent", () => {
 			change(place, () => ({ body: "Hello" }));
 			expect(await send()).toEqual({ taken: false, kept: false });
 			expect(draft()).toMatchObject({ body: "Hello", sending: false });
-			expect(noticeText(draft().notice!, undefined)).toBe(t("work.conversation.terminalUnconfirmed"));
+			expect(noticeText(draft().notice!)).toBe(t("work.conversation.terminalUnconfirmed"));
 			expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, "Hello", true, 0);
 			expect(useAgentAttention.getState().armedCompletions).toEqual({});
 			expect(list.openWith).not.toHaveBeenCalled();

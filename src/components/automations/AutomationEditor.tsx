@@ -226,6 +226,7 @@ export function AutomationEditor({
 								reason={standing.reason}
 								profileId={authority.profileId}
 								providerId={saved.runTemplate?.providerId}
+								projectId={saved.runTemplate?.projectId}
 							/>
 						)}
 					</span>
@@ -275,6 +276,7 @@ export function AutomationEditor({
 							authority={authority}
 							scheduleId={saved.scheduleId}
 							providerId={saved.runTemplate?.providerId}
+							projectId={saved.runTemplate?.projectId}
 							initialSelection={testRunKey}
 							agentGoneStep={
 								gone && t(AGENT_GONE_STEP[gone], { name: agent.name ?? "" })

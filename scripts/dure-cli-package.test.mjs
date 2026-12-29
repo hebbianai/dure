@@ -153,13 +153,14 @@ function packageFixture({ olderManagedInstall = false, appBundleInHome = null } 
       : path.join(root, "Dure with spaces.app", "Contents", "Resources");
     fs.mkdirSync(path.dirname(installedResources), { recursive: true });
     const configuration = JSON.parse(fs.readFileSync("src-tauri/tauri.macos.conf.json", "utf8"));
+    const cliEntry = Object.entries(configuration.bundle.macOS.files).find(([, source]) => source === "resources/dure-cli");
+    if (!cliEntry) throw new Error("tauri.macos.conf.json must map resources/dure-cli");
     // Match Tauri's macOS copy_dir: preserve symlinks and executable modes,
     // including under the restrictive umask used by isolated release fixtures.
-    for (const [destination, source] of Object.entries(configuration.bundle.macOS.files)) {
-      const target = path.join(path.dirname(installedResources), destination);
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      execFileSync("/bin/cp", ["-pR", path.join(resources, source), target]);
-    }
+    const [destination, source] = cliEntry;
+    const target = path.join(path.dirname(installedResources), destination);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    execFileSync("/bin/cp", ["-pR", path.join(resources, source), target]);
   } else {
     // A Linux package's resource directory is usr/lib/<product>; the finish
     // step of linux-release-packages.mjs adds the payload there with its

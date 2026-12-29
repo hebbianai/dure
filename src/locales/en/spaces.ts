@@ -74,4 +74,5 @@ export const spacesEnglishTranslations: Record<string, string> = {
 	"spaces.locations.searchComputerHint": "Search indexed folders by name, or enter a full folder path. Up to 100 matches.",
 	"spaces.locations.searchServerHint": "Press Enter to connect to “{server}” and look there.",
 	"spaces.locations.searchComputerFailed": "Could not search this computer. Enter a folder path or use Open local folder.",
+	"spaces.projectInfo.accountsLink": "Accounts for this project…",
 };

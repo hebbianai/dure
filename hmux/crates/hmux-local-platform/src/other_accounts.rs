@@ -30,7 +30,9 @@ const SANDBOX_ACCOUNTS: [&str; 2] = ["CodexSandboxOffline", "CodexSandboxOnline"
 /// organisation that the computer belongs to. An error says that Windows did
 /// not tell; who asks then has to count on another one.
 pub fn another_account_can_sign_in() -> io::Result<bool> {
-    Ok(belongs_to_a_domain()? || belongs_to_an_organisation()? || another_local_account()?)
+    Ok(belongs_to_a_domain()?
+        || belongs_to_an_organisation()?
+        || another_accounts_name()?.is_some())
 }
 
 fn belongs_to_a_domain() -> io::Result<bool> {
@@ -65,19 +67,26 @@ fn belongs_to_an_organisation() -> io::Result<bool> {
     Ok(joined)
 }
 
-fn another_local_account() -> io::Result<bool> {
+/// The name of a local account that [`another_account_can_sign_in`] counts.
+/// `None` where only a domain or an organisation does: this computer doesn't
+/// list their accounts.
+pub fn another_accounts_name() -> io::Result<Option<String>> {
     let own = current_process_sid()
         .and_then(|sid| sid.to_string())
         .map_err(WindowsSecurityError::into_io)?;
     // Where Windows doesn't tell who is in the group, each account is a person.
     let sandbox = local_group(SANDBOX_GROUP).unwrap_or_default();
-    Ok(a_person_besides(&own, &local_accounts()?, &sandbox))
+    Ok(a_person_besides(&own, &local_accounts()?, &sandbox).map(|account| account.name.clone()))
 }
 
-/// Whether one of `accounts` that can sign in is neither `own` nor a sandbox's:
-/// one by name that is also in the sandbox's group.
-fn a_person_besides(own: &str, accounts: &[LocalAccount], sandbox: &[String]) -> bool {
-    accounts.iter().any(|account| {
+/// The first of `accounts` that can sign in and is neither `own` nor a
+/// sandbox's: one by name that is also in the sandbox's group.
+fn a_person_besides<'a>(
+    own: &str,
+    accounts: &'a [LocalAccount],
+    sandbox: &[String],
+) -> Option<&'a LocalAccount> {
+    accounts.iter().find(|account| {
         let sandboxed = sandbox.contains(&account.sid)
             && SANDBOX_ACCOUNTS
                 .iter()
@@ -269,16 +278,21 @@ mod tests {
             account("CodexSandboxOnline", 1005, true),
         ];
         let group = [sid(1004), sid(1005)];
-        assert!(!a_person_besides(&sid(1001), &accounts, &group));
+        let somebody = |own, accounts: &[LocalAccount], group: &[String]| {
+            a_person_besides(&sid(own), accounts, group).map(|account| account.name.clone())
+        };
+        assert_eq!(somebody(1001, &accounts, &group), None);
         // Windows doesn't tell who is in the group, or the account isn't.
-        assert!(a_person_besides(&sid(1001), &accounts, &[]));
-        assert!(a_person_besides(&sid(1001), &accounts, &group[..1]));
+        let offline = somebody(1001, &accounts, &[]);
+        assert_eq!(offline.as_deref(), Some("CodexSandboxOffline"));
+        let online = somebody(1001, &accounts, &group[..1]);
+        assert_eq!(online.as_deref(), Some("CodexSandboxOnline"));
         // Seen from the sandbox, the person is somebody else.
-        assert!(a_person_besides(&sid(1004), &accounts, &group));
+        assert_eq!(somebody(1004, &accounts, &group).as_deref(), Some("person"));
         // A person's account in that group stays a person's.
         accounts.push(account("second", 1006, true));
         let group = [sid(1004), sid(1005), sid(1006)];
-        assert!(a_person_besides(&sid(1001), &accounts, &group));
+        assert_eq!(somebody(1001, &accounts, &group).as_deref(), Some("second"));
     }
 
     /// Makes a local account and removes it, so it needs an administrator.
@@ -350,22 +364,25 @@ mod tests {
             &own,
             &made_here(local_accounts().unwrap()),
             &local_group(SANDBOX_GROUP).unwrap_or_default(),
-        );
+        )
+        .is_some();
         net(&["localgroup", SANDBOX_GROUP, "/add"]);
         for name in SANDBOX_ACCOUNTS {
             net(&["localgroup", SANDBOX_GROUP, name, "/add"]);
         }
         let accounts = made_here(local_accounts().unwrap());
         let group = local_group(SANDBOX_GROUP).unwrap();
-        let with = a_person_besides(&own, &accounts, &group);
+        let with = a_person_besides(&own, &accounts, &group).is_some();
         net(&["user", PERSON, "Aa1!dure-test", "/add"]);
-        let person = a_person_besides(&own, &made_here(local_accounts().unwrap()), &group);
+        let person = a_person_besides(&own, &made_here(local_accounts().unwrap()), &group)
+            .map(|account| account.name.clone());
         net(&["localgroup", SANDBOX_GROUP, PERSON, "/add"]);
         let person_in_the_group = a_person_besides(
             &own,
             &made_here(local_accounts().unwrap()),
             &local_group(SANDBOX_GROUP).unwrap(),
-        );
+        )
+        .is_some();
         net(&["user", PERSON, "/delete"]);
         net(&["localgroup", SANDBOX_GROUP, "/delete"]);
         for name in SANDBOX_ACCOUNTS {
@@ -377,7 +394,7 @@ mod tests {
             "without the group they are accounts like any other"
         );
         assert!(!with, "in the group they are a sandbox's");
-        assert!(person, "a person beside them counts");
+        assert_eq!(person.as_deref(), Some(PERSON), "beside them");
         assert!(person_in_the_group, "also as a member of their group");
     }
 }

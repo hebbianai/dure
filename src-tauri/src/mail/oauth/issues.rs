@@ -1,12 +1,12 @@
 //! The tracker is a public desktop client. Only a fresh browser flow can
 //! change accounts. A refresh is tied to the saved resource and client.
 use super::{
-    bounded, json_response, post_form, private_client, response, Authorized, Browser, Error, Secret,
+    bounded_with_deadline, json_response_until, now, post_form, private_client,
+    private_client_until, remaining, response, Authorized, Browser, Error, Instant, Secret,
 };
 use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 mod reads;
@@ -17,6 +17,7 @@ const READ: &str = "read";
 
 struct Tracker {
     http: Client,
+    deadline: Option<Instant>,
     issuer: String,
 }
 
@@ -45,7 +46,7 @@ pub(in crate::mail) fn connect_issues(app: &tauri::AppHandle) -> Result<Authoriz
     let flow = Browser::open()?;
     let client = api.register(&flow.redirect)?;
     let url = api.authorization_url(&flow, &client)?;
-    let code = flow.authorize(app, url, Some(&api.issuer))?;
+    let code = flow.authorize(app, url, Some((&api.issuer, true)))?;
     drop(flow.server);
     api.authorize(client, &flow.redirect, &flow.verifier, &code)
 }
@@ -53,8 +54,9 @@ pub(in crate::mail) fn connect_issues(app: &tauri::AppHandle) -> Result<Authoriz
 pub(in crate::mail) fn refresh_issues(
     bytes: &[u8],
     force: bool,
+    deadline: Instant,
 ) -> Result<Option<Authorized>, Error> {
-    let api = Tracker::open()?;
+    let api = Tracker::open_until(deadline)?;
     api.refresh(api.load(bytes)?, force)
 }
 
@@ -70,17 +72,19 @@ pub(in crate::mail) fn revoke_issues(bytes: &[u8]) -> Result<bool, Error> {
     }
 }
 
-fn now() -> Result<u64, Error> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .map_err(|_| Error::Unavailable)
-}
-
 impl Tracker {
     fn open() -> Result<Self, Error> {
         Ok(Self {
             http: private_client()?,
+            deadline: None,
+            issuer: format!("https://{ISSUES_HOST}"),
+        })
+    }
+
+    fn open_until(deadline: Instant) -> Result<Self, Error> {
+        Ok(Self {
+            http: private_client_until(deadline)?,
+            deadline: Some(deadline),
             issuer: format!("https://{ISSUES_HOST}"),
         })
     }
@@ -196,7 +200,8 @@ impl Tracker {
         let resource = self.resource();
         let mut fields = vec![("client_id", client), ("resource", resource.as_str())];
         fields.extend_from_slice(grant);
-        let tokens: Tokens = json_response(self.token_request(&fields)?, 32768)?;
+        let tokens: Tokens =
+            json_response_until(self.token_request(&fields)?, 32768, self.deadline)?;
         let refresh_token = tokens
             .refresh_token
             .or_else(|| previous.map(|token| Secret(token.0.clone())))
@@ -253,11 +258,23 @@ impl Tracker {
     // A forgotten grant ends renewal but completes revocation. Network
     // errors and inconclusive replies leave the credential available to retry.
     fn token_request(&self, fields: &[(&str, &str)]) -> Result<Response, Error> {
-        let reply = post_form(&self.http, &format!("{}/token", self.issuer), fields)?
-            .send()
-            .map_err(|_| Error::Unavailable)?;
+        let mut request = post_form(&self.http, &format!("{}/token", self.issuer), fields)?;
+        if let Some(deadline) = self.deadline {
+            request = request.timeout(remaining(deadline)?);
+        }
+        let reply = request.send().map_err(|_| {
+            if self.deadline.is_some_and(|end| Instant::now() >= end) {
+                Error::Timeout
+            } else {
+                Error::Unavailable
+            }
+        })?;
         if matches!(reply.status().as_u16(), 400 | 401) {
-            let body = bounded(reply, 8192).map_err(|_| Error::Unavailable)?;
+            let body =
+                bounded_with_deadline(reply, 8192, self.deadline).map_err(|error| match error {
+                    Error::Timeout => Error::Timeout,
+                    _ => Error::Unavailable,
+                })?;
             let error: Value = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
             return Err(match error["error"].as_str() {
                 Some("invalid_client" | "invalid_grant" | "invalid_token") => Error::Reconnect,

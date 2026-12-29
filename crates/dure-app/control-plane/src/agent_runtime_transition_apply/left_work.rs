@@ -48,7 +48,7 @@ use tokio::time::Instant;
 use super::ServiceState;
 use super::source_background_work::MAX_RESTART_ATTEMPTS;
 use crate::held_process::{self, HeldLocalProcess, SIGKILL, SIGTERM};
-use crate::workflow_launch::started_hosts::Generation;
+use dure_session_runtime::workflow_launch::started_hosts::Generation;
 
 /// The longest a move waits for either reading of the process table.
 const READ_TIMEOUT: Duration = Duration::from_secs(2);

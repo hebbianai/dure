@@ -17,7 +17,9 @@ pub(crate) struct Live {
     language: Option<String>,
     sound: Option<Captured>,
     // Even an entirely quiet prefix counts towards the minimum recording length.
-    released_prefix: bool,
+    released_prefix: Option<PhraseEnd>,
+    // A successful, empty phrase read can be revisited with more speech.
+    rejected_through: usize,
     pending: Option<Pending>,
     // Minimum additional sound before attempting another preview.
     cadence: Option<Duration>,
@@ -29,7 +31,7 @@ struct Pending {
     stop: Arc<Stop>,
     result: mpsc::Receiver<(Option<Transcript>, Duration)>,
     // A careful reading through this many samples replaces the preview.
-    through: Option<usize>,
+    boundary: Option<(usize, PhraseEnd)>,
 }
 
 pub(crate) struct Read {
@@ -103,8 +105,8 @@ impl Live {
             self.pause.noise_floor(),
         );
         if !speech.has_voice() {
-            if let Some(end) = through {
-                self.release(end);
+            if let Some((end, kind)) = boundary {
+                self.release(end, kind);
             }
             return None;
         }
@@ -113,7 +115,7 @@ impl Live {
         self.pending = Some(Pending {
             stop: stop.clone(),
             result,
-            through,
+            boundary,
         });
         Some(Read {
             speech,
@@ -123,10 +125,11 @@ impl Live {
         })
     }
 
-    fn release(&mut self, end: usize) {
+    fn release(&mut self, end: usize, kind: PhraseEnd) {
         let sound = self.sound.as_mut().expect("a phrase has audio");
         sound.samples.drain(..end);
-        self.released_prefix = true;
+        self.released_prefix = Some(kind);
+        self.rejected_through = 0;
         self.last = 0;
         self.pause.after_release();
         self.text.provisional.clear();
@@ -134,18 +137,17 @@ impl Live {
 
     fn accept(&mut self, read: Option<Transcript>, elapsed: Duration) {
         let pending = self.pending.take().expect("a pending reading");
-        if let Some(end) = pending.through {
+        if let Some((end, kind)) = pending.boundary {
             if let Some(read) = read {
                 if !read.text.trim().is_empty() {
                     self.settle(read);
-                    self.release(end);
+                    self.release(end, kind);
                 } else {
-                    // The careful reading judged this phrase non-speech; drop
-                    // any stale provisional guess while keeping audio for Stop.
+                    self.rejected_through = end;
                     self.text.provisional.clear();
                 }
             }
-            // A failed or empty reading leaves the whole phrase for the next pause or Stop.
+            // A failed read, unlike an empty one, always gets another try at Stop.
         } else {
             self.cadence = Some(if elapsed > INTERVAL * 2 || read.is_none() {
                 Duration::MAX
@@ -175,7 +177,7 @@ impl Live {
     /// reading already in flight can still save a second reading of its sound.
     pub fn end(&mut self, tail: Captured, stop: &Stop) -> Speech {
         if let Some(pending) = &self.pending {
-            if pending.through.is_none() {
+            if pending.boundary.is_none() {
                 pending.stop.stop();
             } else {
                 let abort = pending.stop.clone();
@@ -186,15 +188,29 @@ impl Live {
             }
         }
         self.append(tail);
-        let speech = Speech::from_captured_with_floor(
-            &self.sound.take().expect("appended tail"),
-            self.pause.noise_floor(),
-        );
-        if self.released_prefix {
-            speech.after_pause()
-        } else {
-            speech
+        let sound = self.sound.take().expect("appended tail");
+        let floor = self.pause.noise_floor();
+        let after_phrase = self.has_settled() && self.released_prefix == Some(PhraseEnd::Pause);
+        let read = |frames: &[f32]| {
+            let mut speech = Speech::from_frames_with_floor(&sound, frames, floor);
+            if after_phrase {
+                speech.check_residual_noise();
+            }
+            if self.released_prefix.is_some() {
+                speech.after_pause()
+            } else {
+                speech
+            }
+        };
+        if self.rejected_through > 0 {
+            // The reader already found no words. Retry only if it can hear
+            // more speech, including a short word that arrived during the read.
+            let more = read(&sound.samples[self.rejected_through..]);
+            if !more.has_voice() {
+                return more;
+            }
         }
+        read(&sound.samples)
     }
 
     pub fn phrase(&self, end: PhraseEnd) -> Reading {
@@ -329,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_or_empty_readings_keep_the_sound_for_stop() {
+    fn failed_or_empty_readings_keep_the_sound_when_speech_resumes() {
         for result in [None, Some(words(" "))] {
             let mut live = Live::default();
             let read = live.poll(|| Some(audio(1000, 600))).unwrap();
@@ -358,6 +374,100 @@ mod tests {
         assert!(live.poll(|| Some(audio(1200, 0))).is_none());
         let all = live.end(audio(250, 0), &Stop::default());
         assert_eq!(all.samples().len(), 2450 * 16);
+    }
+
+    #[test]
+    fn stop_does_not_decode_rejected_noise_again_after_a_settled_phrase() {
+        for already_polled in [false, true] {
+            let mut live = Live::default();
+            answer(
+                live.poll(|| Some(audio(900, 600))).unwrap(),
+                "여기까지",
+                500,
+            );
+            let mut noise = room_noise(0.008, 320, 0);
+            noise.samples.extend(audio(0, 600).samples);
+            let candidate = live.poll(|| Some(noise)).unwrap();
+            answer(candidate, "", 100);
+            if already_polled {
+                assert!(live.poll(|| None).is_none());
+            }
+            let mut quiet = audio(0, 400);
+            quiet.samples[320..640].fill(0.1);
+            let tail = live.end(quiet, &Stop::default());
+            assert!(!tail.has_voice());
+            assert_eq!(live.finish(None).text, "여기까지");
+        }
+    }
+
+    #[test]
+    fn stop_ignores_steady_noise_after_a_settled_pause_even_before_a_full_window() {
+        for ms in [200, 320, 800, 1200] {
+            for (polled, padding) in [(0, 0), (100, 0), (0, 400), (100, 180)] {
+                let mut live = Live::default();
+                answer(
+                    live.poll(|| Some(audio(900, 600 + padding))).unwrap(),
+                    "여기까지",
+                    1400,
+                );
+                if polled > 0 {
+                    assert!(live.poll(|| Some(room_noise(0.008, polled, 0))).is_none());
+                }
+                let mut rest = room_noise(0.008, ms - polled, polled / 20);
+                rest.samples.extend(audio(0, padding).samples);
+                let tail = live.end(rest, &Stop::default());
+                assert!(!tail.has_voice(), "{ms} ms with {polled} ms already polled");
+                assert_eq!(live.finish(None).text, "여기까지");
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_quiet_word_is_not_a_noise_sample_even_after_initial_silence() {
+        for quiet in [0, 600] {
+            let mut live = Live::default();
+            assert!(live.poll(|| Some(audio(0, quiet))).is_none());
+            let mut word = audio(320, 0);
+            word.samples.fill(0.008);
+            assert!(live.end(word, &Stop::default()).has_voice());
+        }
+    }
+
+    #[test]
+    fn a_gap_between_soft_words_is_not_stationary_room_noise() {
+        let mut live = Live::default();
+        answer(live.poll(|| Some(audio(900, 600))).unwrap(), "준비", 100);
+        let mut words = audio(120, 100);
+        words.samples[..120 * 16].fill(0.008);
+        words.samples.extend([0.008; 100 * 16]);
+        assert!(live.end(words, &Stop::default()).has_voice());
+    }
+
+    #[test]
+    fn a_quiet_final_word_can_change_language_and_say_thanks() {
+        let mut live = Live::default();
+        answer(
+            live.poll(|| Some(audio(900, 600))).unwrap(),
+            "여기까지",
+            100,
+        );
+        let mut word = audio(320, 0);
+        for (n, frame) in word.samples.chunks_mut(320).enumerate() {
+            frame.fill(if n % 6 < 2 { 0.003 } else { 0.015 });
+        }
+        assert!(live.end(word, &Stop::default()).has_voice());
+        assert_eq!(
+            live.finish(Some(words("Thank you."))).text,
+            "여기까지 Thank you."
+        );
+    }
+
+    #[test]
+    fn stop_still_retries_a_failed_phrase_without_new_speech() {
+        let mut live = Live::default();
+        let read = live.poll(|| Some(audio(800, 600))).unwrap();
+        read.send.send((None, Duration::ZERO)).unwrap();
+        assert!(live.end(audio(0, 100), &Stop::default()).has_voice());
     }
 
     #[test]

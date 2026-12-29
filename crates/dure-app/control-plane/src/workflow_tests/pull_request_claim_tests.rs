@@ -4,9 +4,10 @@ use crate::pull_requests::{
     PassIo, PullRequestObserver, WATCH_WINDOW_MS, follow,
     tests::{MINUTE, ScriptedForge, T0, checked, pull_request},
 };
-use crate::workflow_launch::{HmuxWorkflowSessionLauncher, started_hosts::Generation};
+use crate::workflow_launch::HmuxWorkflowSessionLauncher;
 use dure_app::{AgentIdV1, DomainStore, WorkClaimPutRequestV1};
 use dure_app::{OperationIdV1, PullRequestEventRecordV1, listed_pull_request_facts};
+use dure_session_runtime::workflow_launch::started_hosts::Generation;
 use dure_source_control::forge::MAX_HEAD_BRANCHES;
 use serde_json::{Value, json};
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
