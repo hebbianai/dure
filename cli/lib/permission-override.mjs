@@ -26,6 +26,9 @@ export function permissionRefusal(provider, override, action = "start") {
   const code = "permission_mode_unsupported";
   if (action !== "start" && override === "require_approvals") return null;
   if (action === "set" && override === "bypass_approvals" && policy?.skipArgument) return null;
+  if (policy?.overrides.length === 0) {
+    return { code, message: `${name} can be started only in the Dure app.` };
+  }
   if (!policy?.overrides.includes(override)) {
     return { code, message: `${name} does not support ${override}.` };
   }
@@ -42,6 +45,6 @@ export function permissionNotice(provider, override) {
     return `${name} runs commands without asking, unless you changed that in ${name}.`;
   }
   if (override === "bypass_approvals" && !policy?.skipArgument) {
-    return `${name} has no bypass_approvals mode and starts by its own rules.`;
+    return `${name} has no bypass_approvals mode.`;
   }
 }

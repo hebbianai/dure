@@ -438,8 +438,9 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "amp",
         executable: "amp",
-        // Amp's built-in Bash rule allows "touch *" in a fresh workspace.
-        command_approval: CommandApproval::DoesNotAsk,
+        // Amp's built-in rules allow some commands (such as "touch *") and
+        // may ask for others.
+        command_approval: CommandApproval::Unknown,
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Stdin,
         default_arguments: &[],

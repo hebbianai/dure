@@ -23,7 +23,7 @@ describe("permission choices projected from the adapter", () => {
     const overrides = Object.keys(PERMISSION_OVERRIDE_MODES).filter((key) => supported.includes(PERMISSION_OVERRIDE_MODES[key]));
     const policy = permissions[provider];
     const commandApproval = policy.commandApproval;
-    const runsWithoutAsking = ["amp", "cline", "goose", "hermes", "kilocode", "oh-my-pi", "opencode", "pi"].includes(provider);
+    const runsWithoutAsking = ["cline", "goose", "hermes", "kilocode", "oh-my-pi", "opencode", "pi"].includes(provider);
     expect(commandApproval === "does_not_ask").toBe(runsWithoutAsking);
     expect(commandApproval === "asks").toBe([
       "antigravity", "charm", "claude", "continue", "copilot", "cursor", "droid", "gemini", "grok", "kimi", "openclaude", "qwen-code",
@@ -52,6 +52,7 @@ describe("permission choices projected from the adapter", () => {
       const misleading = permissionOverride === "require_approvals" && commandApproval === "does_not_ask";
       expect(refusal === null).toBe(overrides.includes(permissionOverride) && !misleading);
       if (misleading) expect(refusal).toContain(PROVIDERS[provider].label);
+      if (!modes[provider]) expect(refusal).toBe(`${PROVIDERS[provider].label} can be started only in the Dure app.`);
     }
     expect(permissionProblem({ provider })).toBeNull();
   });

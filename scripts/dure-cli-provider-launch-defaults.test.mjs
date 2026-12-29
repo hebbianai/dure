@@ -69,9 +69,9 @@ describe("provider launch defaults CLI contract", () => {
       requestBackend: async () => response({ schemaVersion: 1, document }),
     });
     expect(report.document).toEqual(document);
-    expect(report.permissionNotices).toEqual({ droid: "Droid has no bypass_approvals mode and starts by its own rules." });
+    expect(report.permissionNotices).toEqual({ droid: "Droid has no bypass_approvals mode." });
     expect(formatProviderLaunchDefaults(report).split("\n")).toEqual(expect.arrayContaining([
-      "droid\tbypass_approvals\tDroid has no bypass_approvals mode and starts by its own rules.",
+      "droid\tbypass_approvals\tDroid has no bypass_approvals mode.",
       "opencode\tbypass_approvals", "kiro\tbypass_approvals",
     ]));
   });

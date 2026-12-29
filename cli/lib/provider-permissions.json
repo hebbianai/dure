@@ -1,6 +1,6 @@
 {
   "amp": {
-    "commandApproval": "does_not_ask",
+    "commandApproval": "unknown",
     "overrides": [
       "require_approvals"
     ]
