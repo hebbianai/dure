@@ -33,7 +33,9 @@ export function permissionRefusal(provider, override, action = "start") {
     return { code, message: `${name} does not support ${override}.` };
   }
   if (override === "require_approvals" && policy.commandApproval === "does_not_ask") {
-    return { code, message: `${name} runs commands without asking. Leave out --permission-override to start with the saved default; dure provider-defaults get shows it.` };
+    const saved = policy.overrides.includes("bypass_approvals")
+      ? ` If a saved default skips approvals, first run: dure provider-defaults set ${provider} require_approvals.` : "";
+    return { code, message: `${name} runs commands without asking, unless you changed that in ${name}. Leave out --permission-override to start it that way.${saved}` };
   }
   return null;
 }

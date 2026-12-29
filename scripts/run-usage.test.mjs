@@ -96,8 +96,11 @@ describe("what dure run says about options it can't take", () => {
   it("checks only typed overrides before run, spawn and preview start work", () => {
     const home = mkdtempSync(join(tmpdir(), "dure-permissions-"));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
-    const message = "Goose runs commands without asking. Leave out --permission-override to start with the saved default; dure provider-defaults get shows it.";
+    const message = "Goose runs commands without asking, unless you changed that in Goose. Leave out --permission-override to start it that way.";
     expect(problem({ provider: "goose", handOff: true })).toBeNull();
+    expect(problem({ provider: "goose", permissionOverride: "require_approvals" })).toBe(message);
+    expect(problem({ provider: "hermes", permissionOverride: "require_approvals" }))
+      .toContain("first run: dure provider-defaults set hermes require_approvals.");
     for (const args of [
       ["run", "--provider", "goose"], ["spawn", "--agent", "goose"],
       ["spawn", "--reuse", "--project", "p", "--name", "existing", "--provider", "goose"],

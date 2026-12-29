@@ -1,4 +1,4 @@
-import { supportsSkipPermissions } from "@/lib/agents/providerPermissions";
+import { commandApprovalHint, permissionModeLabel, supportsSkipPermissions } from "@/lib/agents/providerPermissions";
 import { AlertTriangle } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { useEffect, useId, useMemo, useState } from "react";
@@ -26,12 +26,6 @@ import {
 } from "@/lib/sessions/managed/managedAgentRehost";
 import { showToast } from "@/lib/toast";
 import type { Agent } from "@/types";
-
-function permissionModeLabel(mode: AgentPermissionModeV1): string {
-	return mode === "skip_permissions"
-		? t("agents.permission.skipPrompts")
-		: t("agents.permission.defaultPrompts");
-}
 
 export function AgentPermissionModeDialog({
 	agent,
@@ -101,6 +95,10 @@ export function AgentPermissionModeDialog({
 		: undefined;
 	const unsupportedTarget =
 		targetMode === "skip_permissions" && !bypassSupported;
+	const withoutAsking =
+		preview && (targetMode === "default" || unsupportedTarget)
+			? commandApprovalHint(agent.provider)
+			: undefined;
 
 	const submit = async () => {
 		if (!inspection || !preview || unsupportedTarget || busy) return;
@@ -167,6 +165,9 @@ export function AgentPermissionModeDialog({
 							</>
 						)}
 					</InsetPanel>
+					{withoutAsking && (
+						<p className="text-sm text-muted-foreground">{withoutAsking}</p>
+					)}
 					<Alert icon={false} tone="warn" className="flex gap-2">
 						<AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
 						<div className="grid gap-1">
