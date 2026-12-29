@@ -457,6 +457,8 @@ async fn person_turn_isolation_queries_use_existing_indexes() {
             waiting.next()
         )))
         .bind(interaction_binding().interaction_session_id.as_str())
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
         .fetch_all(&store.pool)
         .await
         .unwrap();
