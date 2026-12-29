@@ -814,7 +814,6 @@ type IndependentPersistedAppState = Omit<
 >;
 
 const policies = {
-	chatSubmissions: recordPolicy<PersistedAppState["chatSubmissions"]>(),
 	spaces: idEntityPolicy<PersistedAppState["spaces"][number]>(),
 	spaceVisits: recordPolicy<PersistedAppState["spaceVisits"]>(),
 	shortcutOverrides: recordPolicy<PersistedAppState["shortcutOverrides"]>(),
@@ -824,7 +823,6 @@ const policies = {
 	terminalPrefs: recordPolicy<PersistedAppState["terminalPrefs"]>(),
 	uiPrefs: convergeUiPrefs,
 	notifyPrefs: convergeNotifyPrefs,
-	stats: recordPolicy<PersistedAppState["stats"]>(),
 	accounts: idEntityPolicy<PersistedAppState["accounts"][number]>(),
 	activeAccounts: recordPolicy<PersistedAppState["activeAccounts"]>(),
 	// A window queues the accounts it removes and the main window settles

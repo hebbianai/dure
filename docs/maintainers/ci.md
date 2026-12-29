@@ -221,6 +221,17 @@ change waits for, and only those runs count as evidence for a commit of `main`.
 Maintainers can [switch this
 off](ci-switches.md) without a merge.
 
+## Backend tests on Windows
+
+[backend-on-windows.yml](../../.github/workflows/backend-on-windows.yml) runs the
+control plane's own tests on Windows every night, on four machines for about half
+an hour each. A change waits for none of them; a red night opens an issue. To check
+a branch, dispatch the workflow on it. On a Windows computer the same tests are
+`pnpm app:windows:test --lib --bins` and
+`pnpm app:windows:test --cargo-profile dev --test *`. A test that can't pass on
+Windows yet is ignored there with its reason:
+`#[cfg_attr(windows, ignore = "… yet (#1954)")]`.
+
 ## The Windows installer
 
 The [Windows installer workflow](../../.github/workflows/windows-desktop.yml) builds

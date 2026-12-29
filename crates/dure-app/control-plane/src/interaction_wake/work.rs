@@ -102,6 +102,8 @@ async fn resume_inputs(
 #[derive(Clone, Copy)]
 pub(super) enum Order {
     Normal,
+    Immediate,
+    Batch,
     BeforeReplay,
     Resumed { moved_at: i64, expired: bool },
 }

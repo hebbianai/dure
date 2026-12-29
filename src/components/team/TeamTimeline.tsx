@@ -9,7 +9,6 @@ import { teamPictures } from "@/components/team/TeamAttachments";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { TeamMilestoneRow } from "@/components/team/TeamMilestoneRow";
-import { useWorkspaceSettings } from "@/components/team/useWorkspaceSettings";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { t } from "@/lib/i18n";
 import { askedMessagePlace, askedMessageRow } from "@/lib/team/askedMessage";
@@ -95,8 +94,7 @@ export function TeamTimeline({
 	// "Today" becomes "Yesterday" at midnight without a new row.
 	const dayStart = useLocalDayTick();
 	const { snapshot, actions } = useTeamChannels();
-	const { personalPage } = useWorkspaceSettings();
-	const failureText = useEffectEvent((notice: TeamNotice) => noticeText(notice, personalPage));
+	const failureText = useEffectEvent((notice: TeamNotice) => noticeText(notice));
 	// The message the person asked to see (`goToMessage`). The timeline that
 	// can bring it takes the request and sees it through: a thread once the
 	// message is among its rows, a conversation once it holds messages. A

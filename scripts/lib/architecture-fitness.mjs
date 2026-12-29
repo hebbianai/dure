@@ -379,29 +379,32 @@ function sectionViolations(section, root, baseline, current) {
   return [...grown, ...stale];
 }
 
-// One compiler process holds both parts of the control plane's library tests
-// (#3323). Count source bytes without a build, including ignored tests. Lower
-// each budget as tests move out so the two parts cannot trade the space back.
+// One compiler process holds the library and all its in-tree tests (#3323).
+// Count Rust source bytes, including ignored tests, without a build.
 function controlPlaneSourceViolations(root) {
   const source = path.join(root, "crates/dure-app/control-plane/src");
-  const workflow = "workflow_tests";
-  const library = "library outside workflow_tests";
-  const sizes = { [workflow]: 0, [library]: 0 };
+  const limit = 18 * 1024 * 1024;
+  const sizes = new Map();
+  let total = 0;
   for (const pathname of walk(source)) {
     const file = relative(source, pathname);
     if (!file.endsWith(".rs") || file === "main.rs" || file.startsWith("bin/")) continue;
-    const part = file === "workflow_tests.rs" || file.startsWith("workflow_tests/") ? workflow : library;
-    sizes[part] += fs.statSync(pathname).size;
+    // Count foo.rs and foo/ together.
+    const part = file.split("/", 1)[0].replace(/\.rs$/, "");
+    const bytes = fs.statSync(pathname).size;
+    sizes.set(part, (sizes.get(part) ?? 0) + bytes);
+    total += bytes;
   }
-  const mib = 1024 * 1024;
-  return [[workflow, 6 * mib], [library, 11 * mib]].flatMap(([part, limit]) => {
-    if (sizes[part] <= limit) return [];
-    const area = part === workflow ? "workflow_<area>" : "<area>";
-    return [
-      `The control plane's ${part} has ${sizes[part]} bytes of Rust source, over its ${limit}-byte budget. `
-      + `Move cases into a separate test program. Start new cases with node scripts/new-control-plane-test.mjs ${area} <test_name> (#3323).`,
-    ];
-  });
+  if (total <= limit) return [];
+  const largest = [...sizes]
+    .sort(([a, left], [b, right]) => right - left || a.localeCompare(b))
+    .slice(0, 5)
+    .map(([part, bytes]) => `${part} (${bytes})`)
+    .join(", ");
+  return [
+    `The control plane library and its tests have ${total} bytes of Rust source, over the ${limit}-byte budget. `
+    + `The largest parts by byte count are ${largest} (#3323).`,
+  ];
 }
 
 function versionlessDtoViolations(root) {

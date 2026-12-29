@@ -16,7 +16,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::ServiceDescriptor;
-use crate::workflow_launch::started_hosts::Carried;
+use dure_session_runtime::workflow_launch::started_hosts::Carried;
 
 /// How long the backend being replaced has to take the connection, and to
 /// see it closed once its answer has been read.
@@ -253,7 +253,7 @@ mod tests {
     use super::test_support::{answering, exact_peers, served_here};
     use super::*;
     use crate::fixture_stream::endpoint;
-    use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
+    use dure_session_runtime::workflow_launch::started_hosts::{Generation, StartedHosts};
     use hmux_client::ProcessDescriptor;
     use serde_json::json;
 

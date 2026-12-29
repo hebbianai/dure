@@ -4,7 +4,6 @@ import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { TeamAttachments } from "@/components/team/TeamAttachments";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamMessageContent } from "@/components/team/TeamMessageContent";
-import { useWorkspaceSettings } from "@/components/team/useWorkspaceSettings";
 import { Disclosure } from "@/components/ui/disclosure";
 import { t } from "@/lib/i18n";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
@@ -30,7 +29,6 @@ export function TeamVersions({
 	asked?: number;
 }) {
 	const { snapshot, actions } = useTeamChannels();
-	const { personalPage } = useWorkspaceSettings();
 	const now = useLocalDayTick();
 	const { messages } = versions;
 	const [open, setOpen] = useState(false);
@@ -40,7 +38,7 @@ export function TeamVersions({
 	}, [wanted]);
 	const partial = versions.partial && snapshot.earlier?.has(conversation) === true;
 	const failed = useEffectEvent((notice: TeamNotice) => {
-		showToast(noticeText(notice, personalPage));
+		showToast(noticeText(notice));
 		if (messages.length === 0) setOpen(false);
 	});
 	const [pages, setPages] = useState(0);

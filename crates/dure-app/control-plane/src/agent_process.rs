@@ -1,9 +1,9 @@
 //! Prove that a local socket's process belongs to a particular live agent session.
 use crate::ServiceState;
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
-use crate::workflow_launch::started_hosts::Generation;
 use dure_app::{AgentIdV1, AgentTimelineStore as _, DomainStore as _};
 use dure_backend_client::{local_stream::LocalStream, peer::Program};
+use dure_session_runtime::workflow_launch::started_hosts::Generation;
 use hmux_client::ProcessDescriptor;
 #[cfg(test)]
 use std::collections::HashMap;
@@ -306,17 +306,47 @@ pub(crate) async fn of_the_agent(
 /// Work claims can arrive without a caller ID or any terminal IDs. Find
 /// the Host in the same parent walk, then check the agent's live binding.
 pub(crate) async fn calling_agent(state: &ServiceState, peer: &Peer) -> Option<AgentIdV1> {
+    checked_caller(state, peer).await.ok().flatten()
+}
+
+/// An unreadable parent or stale Host must not be mistaken for a person
+/// when a request changes another agent's ability to receive messages.
+pub(crate) async fn checked_caller(
+    state: &ServiceState,
+    peer: &Peer,
+) -> Result<Option<AgentIdV1>, &'static str> {
     let launcher = state.credential_aware_workflow_launcher.clone();
     let process = peer.0.clone();
-    let (agent, host) = tokio::task::spawn_blocking(move || {
-        exact_ancestor(&process, |at| {
-            launcher.agent_of_host(at).map(|agent| (agent, at.clone()))
-        })
+    let identified = tokio::task::spawn_blocking(move || {
+        match exact_ancestor_with(
+            &process,
+            |at| launcher.agent_of_host(at).map(|agent| (agent, at.clone())),
+            || hmux_client::exact_local_process_generation(process.process_id).ok(),
+            crate::held_process::parent_of,
+        )? {
+            AncestorWalk::Found(found) => Ok(Some(found)),
+            AncestorWalk::ReachedTop => Ok(None),
+            // No matching Host can mean a person only if the walk reached the
+            // top and the same caller survived. A reused process ID or deep
+            // parent chain never grants permission.
+            AncestorWalk::Uncertain => Err("processes_unreadable"),
+        }
     })
     .await
-    .ok()?
-    .ok()??;
-    (session_root(state, &agent).await.ok()? == host).then_some(agent)
+    .map_err(|_| "processes_unreadable")??;
+    let Some((agent, host)) = identified else {
+        // Also deny any caller descending from a live Hmux session that is not
+        // in StartedHosts (e.g., an imported/standalone session or one surviving
+        // an ungraceful backend restart), so it can never pose as the person.
+        if is_any_live_agent_descendant(state, &peer.0).await? {
+            return Err("not_the_agent");
+        }
+        return Ok(None);
+    };
+    if session_root(state, &agent).await? != host {
+        return Err("not_the_agent");
+    }
+    Ok(Some(agent))
 }
 
 /// The most parents a walk reads: a terminal session is never this deep.

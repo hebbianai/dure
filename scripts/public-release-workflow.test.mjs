@@ -815,6 +815,7 @@ test("parallel macOS workspace jobs run alongside build without signing secrets 
   expect(compile).toBeDefined();
   expect(compile.env).toEqual({
     DURE_TELEMETRY_KEY: "${{ vars.DURE_TELEMETRY_KEY }}",
+    DURE_DICTATION_HELPER: "released",
   });
   expect(JSON.stringify(compile)).not.toMatch(/secrets\.|GH_TOKEN|github\.token/);
   expect(compile.run).toContain("node scripts/stage-mobile-runtime.mjs");

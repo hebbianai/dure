@@ -98,7 +98,7 @@ async fn terminal_with_conversation(
         .hmux_identity
         .discovery_root
         .join("current-session.json");
-    let mut host = runtime_native_rehost_tests::ready_hmux_session_json(
+    let mut host = crate::service_fixture::rehost::ready_hmux_session_json(
         seed.current_session.as_ref().unwrap(),
         "dispatch-conversation-current",
         None,

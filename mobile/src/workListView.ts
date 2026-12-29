@@ -52,6 +52,8 @@ import {
 	type WorkSearch,
 	workScopes,
 } from "./workList";
+import { phoneQueueMatchesSearch, type PhoneQueuedEntry } from "./workQueue";
+import { renderWorkQueueSearchSection } from "./workQueueView";
 import {
 	renderApprovalRow,
 	renderQuestionRow,
@@ -94,6 +96,7 @@ export interface WorkRowGestures extends Pick<PressHoldHooks, "pressing"> {
 
 export interface WorkRowsActions extends WaitActions, Partial<WorkRowGestures> {
 	readonly openFailedStart?: (key: string) => void;
+	readonly openQueued?: (key: string) => void;
 	readonly openTalk?: (talk: NonNullable<WorkItem["talk"]> & { match?: number }) => void;
 	/** The person folded a group, or opened it again. */
 	readonly fold?: (key: string, folded: boolean) => void;
@@ -534,8 +537,19 @@ function sameScope(a: WorkScope | undefined, b: WorkScope | undefined): boolean 
 /** The quick scopes under the open field: All, Waiting, Working, Pinned and
  * each computer. Waiting reads as the phone's "needs you" (`확인 필요`), not
  * as idle. */
-export function renderScopes(list: WorkList, search: WorkSearch, actions: WorkSearchActions): HTMLElement {
+export function renderScopes(
+	list: WorkList,
+	search: WorkSearch,
+	actions: WorkSearchActions,
+	queued: readonly PhoneQueuedEntry[] = [],
+): HTMLElement {
 	const counts = workScopes(list);
+	const computers = [...counts.computers];
+	for (const entry of queued) {
+		if (entry.computer && !computers.includes(entry.computer)) {
+			computers.push(entry.computer);
+		}
+	}
 	const row = element("div", "work-scopes");
 	row.setAttribute("role", "toolbar");
 	row.setAttribute("aria-label", t("work.search.scopes"));
@@ -544,7 +558,7 @@ export function renderScopes(list: WorkList, search: WorkSearch, actions: WorkSe
 		[{ kind: "waiting" }, t("work.scope.waiting", { n: counts.waiting })],
 		[{ kind: "working" }, t("work.scope.working", { n: counts.working })],
 		[{ kind: "pinned" }, t("spaces.pane.pinned")],
-		...counts.computers.map((label): [WorkScope, string] => [{ kind: "computer", label }, label]),
+		...computers.map((label): [WorkScope, string] => [{ kind: "computer", label }, label]),
 	];
 	for (const [scope, label] of scopes) {
 		const on = sameScope(scope, search.scope);
@@ -617,8 +631,10 @@ export function renderSearchResults(
 	model: WorkRowsModel,
 	actions: WorkRowsActions,
 	messages?: WorkMatches,
+	queued: readonly PhoneQueuedEntry[] = [],
 ): HTMLElement[] {
 	const found = searchWork(model.list, search);
+	const foundQueue = queued.filter((entry) => phoneQueueMatchesSearch(entry, search));
 	const heading = element("div", "work-heading");
 	const typed = search.query.trim() !== "";
 	const rowsOnly = typed && !messages;
@@ -630,7 +646,10 @@ export function renderSearchResults(
 			rowsOnly ? undefined : found.length,
 		),
 	);
-	const rows = found.length ? [heading, renderWorkRows("found", found, model, actions)] : [];
+	const rows = [
+		...renderWorkQueueSearchSection(foundQueue, model.now, (key) => actions.openQueued?.(key)),
+		...(found.length ? [heading, renderWorkRows("found", found, model, actions)] : []),
+	];
 	const matches = messages?.hits.length ? messageRows(messages.hits, search, model, actions) : [];
 	rows.push(...matches);
 	if (!rows.length && !messages?.pending) {

@@ -1,19 +1,25 @@
 //! The paired phone adapts New to the same Run owner as desktop and CLI.
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use super::chats::BackendChats;
 use crate::agent_start;
+use crate::agent_start_queue;
 use crate::refusal_record::AskedStart;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState};
 use dure_app::{
-    AgentExecutionProfileV1, AgentIdV1, DomainStore, ProviderCredentialProfileStore,
-    ProviderCredentialProfileV1, ProviderIdV1, ProviderLaunchPermissionOverrideV1,
-    ProviderRecoverySignedOutV1, ProviderRecoveryStore,
+    AGENT_START_QUEUE_ENQUEUE_OPERATION, AGENT_START_QUEUE_GET_OPERATION,
+    AGENT_START_QUEUE_LIST_OPERATION, AGENT_START_QUEUE_REMOVE_OPERATION,
+    AGENT_START_QUEUE_REORDER_OPERATION, AGENT_START_QUEUE_START_NOW_OPERATION,
+    AgentExecutionProfileV1, AgentIdV1, AgentSpawnJournalStore, DomainStore,
+    ProviderCredentialProfileStore, ProviderCredentialProfileV1, ProviderIdV1,
+    ProviderLaunchPermissionOverrideV1, ProviderRecoverySignedOutV1, ProviderRecoveryStore,
 };
 use dure_hub_protocol::HubCatalog;
-use dure_hub_protocol::agent_spawn::{Ask, CAPABILITY, Failure, MAX_ANSWER_BYTES, MAX_CHOICES};
+use dure_hub_protocol::agent_spawn::{
+    Ask, CAPABILITY, Failure, MAX_ANSWER_BYTES, MAX_CHOICES, QUEUE_CAPABILITY,
+};
 use dure_phone_hub::agent_spawn::AgentSpawnBackend;
 use dure_phone_hub::permission::{Asks, ENDED};
 use serde_json::{Value, json};
@@ -22,13 +28,29 @@ use serde_json::{Value, json};
 /// New-agent account list; if a provider CLI stalls, the list falls back to
 /// what this host's stored records already say.
 const NEW_AGENT_LOGIN_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_HELD_QUEUE_UNDOS: usize = 32;
+const QUEUE_UNDO_TTL: Duration = Duration::from_secs(600);
+
+struct HeldQueueUndo {
+    token: String,
+    queue_id: String,
+    removed_answer: Value,
+    restore: Value,
+    previous_position: usize,
+    created_at: Instant,
+    used_by_key: Option<String>,
+}
 
 pub(super) struct NewAgents {
     phones: Arc<BackendChats>,
+    undos: Arc<Mutex<VecDeque<HeldQueueUndo>>>,
 }
 impl NewAgents {
     pub(super) fn new(phones: Arc<BackendChats>) -> Self {
-        Self { phones }
+        Self {
+            phones,
+            undos: Arc::new(Mutex::new(VecDeque::new())),
+        }
     }
 }
 impl AgentSpawnBackend for NewAgents {
@@ -37,6 +59,12 @@ impl AgentSpawnBackend for NewAgents {
             && crate::control_plane_capabilities()
                 .iter()
                 .any(|cap| cap == CAPABILITY)
+    }
+    fn queue_offered(&self) -> bool {
+        self.offered()
+            && crate::control_plane_capabilities()
+                .iter()
+                .any(|cap| cap == QUEUE_CAPABILITY)
     }
     fn request(
         &self,
@@ -47,16 +75,28 @@ impl AgentSpawnBackend for NewAgents {
         asks: Asks<'_>,
     ) -> Result<Value, Failure> {
         let permission = asks.permission();
+        let undos = Arc::clone(&self.undos);
         let operation = match ask {
             Ask::Start => "agent_spawn.start",
             Ask::Status => "agent_spawn.status",
             Ask::Offer => "projects.list",
+            Ask::QueueList => AGENT_START_QUEUE_LIST_OPERATION,
+            Ask::QueueGet => AGENT_START_QUEUE_GET_OPERATION,
+            Ask::QueueStartNow => AGENT_START_QUEUE_START_NOW_OPERATION,
+            Ask::QueueReorder => AGENT_START_QUEUE_REORDER_OPERATION,
+            Ask::QueueRemove => AGENT_START_QUEUE_REMOVE_OPERATION,
+            Ask::QueueUndo => AGENT_START_QUEUE_ENQUEUE_OPERATION,
         };
         self.phones
             .run_full(operation, within, asks, |state| async move {
+                let required = if ask.is_queue() {
+                    QUEUE_CAPABILITY
+                } else {
+                    CAPABILITY
+                };
                 if !crate::control_plane_capabilities()
                     .iter()
-                    .any(|cap| cap == CAPABILITY)
+                    .any(|cap| cap == required)
                 {
                     return Err(BackendDispatchError::terminal(
                         "backend_expectation_mismatch",
@@ -139,6 +179,19 @@ impl AgentSpawnBackend for NewAgents {
                         Ok(answer)
                     }
                     Ask::Offer => offer(&state, body, catalog).await,
+                    Ask::QueueList
+                    | Ask::QueueGet
+                    | Ask::QueueStartNow
+                    | Ask::QueueReorder
+                    | Ask::QueueRemove
+                    | Ask::QueueUndo => {
+                        let authority = BackendRequestAuthority {
+                            backend_id: state.descriptor.backend_id.clone(),
+                            generation: state.descriptor.generation.clone(),
+                        };
+                        queue_request(&state, &authority, ask, body, &undos, permission.as_ref())
+                            .await
+                    }
                 }
             })
             .map_err(|error| Failure {
@@ -151,6 +204,428 @@ impl AgentSpawnBackend for NewAgents {
                     .unwrap_or_else(|| "retry_same".into()),
             })
     }
+}
+
+async fn queue_request(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    ask: Ask,
+    body: Value,
+    undos: &Mutex<VecDeque<HeldQueueUndo>>,
+    permission: Option<&dure_phone_hub::permission::PhonePermission>,
+) -> Result<Value, BackendDispatchError> {
+    let caps = vec![QUEUE_CAPABILITY.to_string()];
+    let paired = || match permission {
+        Some(permission) if !permission.holds() => {
+            Err(BackendDispatchError::terminal("phone_not_paired").with_message(ENDED))
+        }
+        _ => Ok(()),
+    };
+    match ask {
+        Ask::QueueList => {
+            agent_start_queue::invoke_operation(
+                state,
+                authority,
+                AGENT_START_QUEUE_LIST_OPERATION,
+                &caps,
+                &body,
+            )
+            .await
+        }
+        Ask::QueueGet => {
+            let mut result = agent_start_queue::invoke_operation(
+                state,
+                authority,
+                AGENT_START_QUEUE_GET_OPERATION,
+                &caps,
+                &body,
+            )
+            .await?;
+            // Keep desktop-only restore fields (attachments, setupCommand) on the computer.
+            if let Some(item) = result.get_mut("item").and_then(Value::as_object_mut) {
+                item.remove("restore");
+            }
+            Ok(result)
+        }
+        Ask::QueueStartNow => {
+            paired()?;
+            let result = agent_start_queue::invoke_operation(
+                state,
+                authority,
+                AGENT_START_QUEUE_START_NOW_OPERATION,
+                &caps,
+                &body,
+            )
+            .await?;
+            Ok(project_phone_start_now(&result))
+        }
+        Ask::QueueReorder => {
+            paired()?;
+            agent_start_queue::invoke_operation(
+                state,
+                authority,
+                AGENT_START_QUEUE_REORDER_OPERATION,
+                &caps,
+                &body,
+            )
+            .await
+        }
+        Ask::QueueRemove => {
+            paired()?;
+            let queue_id = body["queueId"].as_str().unwrap_or("").to_owned();
+            // Generate the Undo token before removing so a removal without a token cannot happen.
+            let token = generate_undo_token().map_err(BackendDispatchError::from)?;
+            let previous_position = state
+                .store
+                .queued_agent_starts()
+                .await
+                .ok()
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .position(|entry| entry.queue_id().as_str() == queue_id)
+                        .map(|index| index + 1)
+                })
+                .unwrap_or(0);
+            let removed = agent_start_queue::invoke_operation(
+                state,
+                authority,
+                AGENT_START_QUEUE_REMOVE_OPERATION,
+                &caps,
+                &body,
+            )
+            .await;
+            let mut result = match removed {
+                Ok(result) => result,
+                Err(error) if error.code == "agent_start_queue_not_found" => {
+                    let mut guard = undos.lock().unwrap_or_else(|e| e.into_inner());
+                    prune_undos(&mut guard);
+                    if let Some(held) = guard
+                        .iter()
+                        .rev()
+                        .find(|entry| entry.queue_id == queue_id && entry.used_by_key.is_none())
+                    {
+                        return Ok(held.removed_answer.clone());
+                    }
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+            };
+            if let Some(obj) = result.as_object_mut()
+                && let Some(restore) = obj.remove("restore").filter(Value::is_object)
+            {
+                obj.insert("undoToken".into(), json!(token));
+                let removed_answer = Value::Object(obj.clone());
+                let mut guard = undos.lock().unwrap_or_else(|e| e.into_inner());
+                prune_undos(&mut guard);
+                guard.retain(|entry| entry.queue_id != queue_id);
+                while guard.len() >= MAX_HELD_QUEUE_UNDOS {
+                    guard.pop_front();
+                }
+                guard.push_back(HeldQueueUndo {
+                    token,
+                    queue_id,
+                    removed_answer,
+                    restore,
+                    previous_position,
+                    created_at: Instant::now(),
+                    used_by_key: None,
+                });
+            }
+            Ok(result)
+        }
+        Ask::QueueUndo => {
+            paired()?;
+            let Some(idempotency_key) = body["idempotencyKey"].as_str().map(str::to_owned) else {
+                return Err(BackendDispatchError::terminal(
+                    "agent_spawn_request_invalid",
+                ));
+            };
+            let Some(undo_token) = body["undoToken"].as_str().map(str::to_owned) else {
+                return Err(BackendDispatchError::terminal(
+                    "agent_spawn_request_invalid",
+                ));
+            };
+            let held = {
+                let mut guard = undos.lock().unwrap_or_else(|e| e.into_inner());
+                prune_undos(&mut guard);
+                if let Some(entry) = guard.iter_mut().find(|entry| entry.token == undo_token) {
+                    if let Some(existing) = &entry.used_by_key
+                        && existing != &idempotency_key
+                    {
+                        return Err(
+                            BackendDispatchError::terminal("agent_start_queue_not_found")
+                                .with_message("That undo was already used."),
+                        );
+                    }
+                    entry
+                        .used_by_key
+                        .get_or_insert_with(|| idempotency_key.clone());
+                    Some((entry.restore.clone(), entry.previous_position))
+                } else {
+                    None
+                }
+            };
+            let Some((restore, previous_position)) = held else {
+                // After a backend restart, the in-memory undo token is gone, but a
+                // previous Undo that succeeded already persisted the item (or its
+                // launch receipt) under `queue_id_for_key(backend_id, idempotency_key)`.
+                if let Some(existing) =
+                    existing_undo_outcome(state, authority, &caps, &idempotency_key).await?
+                {
+                    return Ok(existing);
+                }
+                return Err(
+                    BackendDispatchError::terminal("agent_start_queue_not_found")
+                        .with_message("That undo is no longer available. Start it again in New."),
+                );
+            };
+            paired()?;
+            let enqueue_body = build_undo_enqueue_body(&restore, &idempotency_key)?;
+            let mut result = agent_start_queue::invoke_operation(
+                state,
+                authority,
+                AGENT_START_QUEUE_ENQUEUE_OPERATION,
+                &caps,
+                &enqueue_body,
+            )
+            .await?;
+            if result["alreadyStarted"] != Value::Bool(true)
+                && previous_position > 0
+                && let Some(queue_id) = result
+                    .pointer("/item/queueId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                && let Some(current_position) = result
+                    .pointer("/item/position")
+                    .and_then(Value::as_u64)
+                    .and_then(|pos| usize::try_from(pos).ok())
+                && current_position > previous_position
+            {
+                restore_queue_position(
+                    state,
+                    authority,
+                    &caps,
+                    &queue_id,
+                    previous_position,
+                    current_position,
+                    &mut result,
+                )
+                .await;
+            }
+            Ok(result)
+        }
+        Ask::Offer | Ask::Start | Ask::Status => {
+            unreachable!("non-queue ask routed to queue_request")
+        }
+    }
+}
+
+fn project_phone_start_now(result: &Value) -> Value {
+    let mut out = json!({
+        "schemaVersion": 1,
+        "queueId": result["queueId"],
+        "alreadyStarted": result["alreadyStarted"] == Value::Bool(true),
+    });
+    let Some(obj) = out.as_object_mut() else {
+        return out;
+    };
+    if result["alreadyStarted"] == Value::Bool(true) {
+        if let Some(agent_id) = result["agentId"].as_str() {
+            obj.insert("agentId".into(), json!(agent_id));
+        }
+        if let Some(operation_id) = result["operationId"].as_str() {
+            obj.insert("operationId".into(), json!(operation_id));
+        }
+        return out;
+    }
+    if let Some(receipt) = result.pointer("/started/receipt") {
+        if let Some(agent_id) = receipt.pointer("/plan/agentId").and_then(Value::as_str) {
+            obj.insert("agentId".into(), json!(agent_id));
+        }
+        if let Some(operation_id) = receipt.get("operationId").and_then(Value::as_str) {
+            obj.insert("operationId".into(), json!(operation_id));
+            if receipt["state"] == "retry_required"
+                && receipt
+                    .pointer("/recovery/error_code")
+                    .and_then(Value::as_str)
+                    == Some(crate::folder_questions::WAITING)
+            {
+                obj.insert("folderQuestion".into(), json!(operation_id));
+            }
+        }
+    }
+    out
+}
+
+fn build_undo_enqueue_body(
+    restore: &Value,
+    idempotency_key: &str,
+) -> Result<Value, BackendDispatchError> {
+    let mut start = restore.get("start").cloned().unwrap_or(Value::Null);
+    let Some(start_obj) = start.as_object_mut() else {
+        return Err(BackendDispatchError::terminal(
+            "agent_spawn_request_invalid",
+        ));
+    };
+    start_obj.insert("idempotencyKey".into(), json!(idempotency_key));
+    let mut body = json!({
+        "schemaVersion": 1,
+        "idempotencyKey": idempotency_key,
+        "start": start,
+        "source": restore.get("source").cloned().unwrap_or_else(|| json!("desktop_or_cli")),
+    });
+    if let Some(obj) = body.as_object_mut() {
+        if restore["permissionInherited"] == Value::Bool(true) {
+            obj.insert("permissionInherited".into(), json!(true));
+        }
+        if let Some(notify) = restore["notify"].as_str() {
+            obj.insert("notify".into(), json!(notify));
+        }
+        if restore["noRecovery"] == Value::Bool(true) {
+            obj.insert("noRecovery".into(), json!(true));
+        }
+        if restore["ephemeral"] == Value::Bool(true) {
+            obj.insert("ephemeral".into(), json!(true));
+        }
+    }
+    Ok(body)
+}
+
+async fn restore_queue_position(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    caps: &[String],
+    queue_id: &str,
+    target_position: usize,
+    mut current_position: usize,
+    enqueue_result: &mut Value,
+) {
+    let mut last_items: Option<Value> = None;
+    if target_position == 1 {
+        let body = json!({ "schemaVersion": 1, "queueId": queue_id, "move": "first" });
+        if let Ok(moved) = agent_start_queue::invoke_operation(
+            state,
+            authority,
+            AGENT_START_QUEUE_REORDER_OPERATION,
+            caps,
+            &body,
+        )
+        .await
+        {
+            last_items = moved.get("items").cloned();
+        }
+    } else {
+        let steps = (current_position - target_position).min(128);
+        for _ in 0..steps {
+            if current_position <= target_position {
+                break;
+            }
+            let body = json!({ "schemaVersion": 1, "queueId": queue_id, "move": "up" });
+            let Ok(moved) = agent_start_queue::invoke_operation(
+                state,
+                authority,
+                AGENT_START_QUEUE_REORDER_OPERATION,
+                caps,
+                &body,
+            )
+            .await
+            else {
+                break;
+            };
+            let next_pos = moved["position"]
+                .as_u64()
+                .and_then(|pos| usize::try_from(pos).ok())
+                .unwrap_or(current_position);
+            last_items = moved.get("items").cloned();
+            if next_pos >= current_position {
+                break;
+            }
+            current_position = next_pos;
+        }
+    }
+    if let Some(updated) = last_items
+        .as_ref()
+        .and_then(Value::as_array)
+        .and_then(|items| items.iter().find(|item| item["queueId"] == queue_id))
+        .cloned()
+    {
+        enqueue_result["item"] = updated;
+    }
+}
+
+async fn existing_undo_outcome(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    caps: &[String],
+    idempotency_key: &str,
+) -> Result<Option<Value>, BackendDispatchError> {
+    let Ok(queue_id) = dure_app::queue_id_for_key(&authority.backend_id, idempotency_key) else {
+        return Ok(None);
+    };
+    let get_body = json!({ "schemaVersion": 1, "queueId": queue_id.as_str() });
+    if let Ok(mut found) = agent_start_queue::invoke_operation(
+        state,
+        authority,
+        AGENT_START_QUEUE_GET_OPERATION,
+        caps,
+        &get_body,
+    )
+    .await
+        && found
+            .pointer("/item/idempotencyKey")
+            .and_then(Value::as_str)
+            == Some(idempotency_key)
+    {
+        if let Some(item) = found.get_mut("item").and_then(Value::as_object_mut) {
+            item.remove("restore");
+            item.remove("note");
+        }
+        return Ok(Some(found));
+    }
+    if let Ok(Some(receipt)) = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key(idempotency_key)
+        .await
+    {
+        let already_started = matches!(
+            receipt.state,
+            dure_app::AgentSpawnJournalStateV1::Succeeded
+                | dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
+        ) || (receipt.state
+            == dure_app::AgentSpawnJournalStateV1::RetryRequired
+            && matches!(
+                &receipt.recovery,
+                dure_app::AgentSpawnRecoveryDirectiveV1::RetryRequired { error_code, .. }
+                    if error_code == crate::folder_questions::WAITING
+            ));
+        if already_started {
+            return Ok(Some(json!({
+                "schemaVersion": 1,
+                "alreadyStarted": true,
+                "queueId": queue_id,
+                "agentId": receipt.plan.agent_id,
+                "operationId": receipt.operation_id,
+            })));
+        }
+    }
+    Ok(None)
+}
+
+fn prune_undos(undos: &mut VecDeque<HeldQueueUndo>) {
+    undos.retain(|entry| entry.created_at.elapsed() <= QUEUE_UNDO_TTL);
+}
+
+fn generate_undo_token() -> Result<String, String> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).map_err(|err| format!("failed to generate undo token: {err}"))?;
+    let mut token = String::with_capacity(5 + bytes.len() * 2);
+    token.push_str("undo-");
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut token, "{byte:02x}");
+    }
+    Ok(token)
 }
 
 fn offer_permissions(

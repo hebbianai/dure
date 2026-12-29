@@ -35,6 +35,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureBackend.operationNotListed": "Esta versão do Dure não consegue fazer isso. Atualize o Dure e tente novamente.",
 	"ipc.dureBackend.projectRootUnsafe": "A pasta do projeto deve ser um diretório de sua propriedade, indicado pelo caminho real sem links simbólicos e no qual outros usuários não possam gravar. Corrija a pasta ou escolha outra e tente novamente.",
 	"ipc.dureBackend.sharedProjectAdvice": "Para usar uma pasta que outras contas podem alterar, escolha-a na janela principal do Dure.",
+	"ipc.dureBackend.sharedProjectAccount": "Outras contas podem alterar esta pasta e “{{account}}” pode entrar neste computador. Para usar a pasta, escolha-a na janela principal do Dure.",
 	"ipc.dureBackend.sharedProjectWarning": "Outras contas neste computador podem alterar os arquivos desta pasta.",
 	"ipc.dureBackend.sharedProjectUse": "Usar mesmo assim",
 	"ipc.dureBackend.sharedProjectChoose": "Escolher outra pasta",
