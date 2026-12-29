@@ -58,6 +58,7 @@ import {
 	normalizePersistedState,
 	type PersistedAppState,
 } from "@/lib/persistence/persistedAppState";
+import { forgetSharedProject } from "@/lib/ipc/dureBackend";
 import { dropEditsOfRemovedProject, dropEditsOfRemovedSshHost } from "@/lib/files/removedPlaceEdits";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import type { GitCheckoutRemovalReceiptV1 } from "@/lib/scm/worktrees/gitCheckoutInstance";
@@ -690,6 +691,7 @@ export async function executeProjectRemoval(
 	if (!applied) {
 		throw new PaneCommandError("pane_changed", "project removal scope changed");
   }
+	if (plan.project?.kind === "local") await forgetSharedProject(plan.project.path);
 	if (plan.project) await dropEditsOfRemovedProject(plan.project);
 	return plan;
 }
