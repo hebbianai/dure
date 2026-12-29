@@ -40,8 +40,17 @@ const accounts: SessionAccountChoice[] = state === "outsideProject"
 				account_id: "acct-backup",
 				label: "backup",
 				current: false,
-				pending: false,
+				pending: true,
+				outside_project: "enterprise-billing-and-customer-portal-v2",
 				usage: { used_percent: 15, window: "weekly", resets_in: "4d 3h" },
+				agent_ran: true,
+			},
+			{
+				account_id: "acct-spare",
+				label: "spare",
+				current: false,
+				pending: false,
+				usage: { used_percent: 28, window: "five_hour", resets_in: "3h 10m" },
 				agent_ran: true,
 			},
 			{

@@ -203,13 +203,13 @@ export interface SessionAccountReadings {
 	/** Observed provider+org identity of the provider's system default login,
 	 * when known from `provider_recovery.get`. */
 	readonly defaultProviderIdentity?: string;
-	/** The session's project's allowed account set, when restricted or
-	 * unreadable on the hosting backend. */
+	/** The session's project's allowed account set, when restricted on the
+	 * hosting backend. Unreadable records are omitted so no account is marked
+	 * outside without knowing its set. */
 	readonly projectAccounts?: {
 		readonly projectName: string;
 		readonly restricted: boolean;
 		readonly accounts: readonly ProjectAllowedAccountV1[];
-		readonly unreadable?: boolean;
 	} | null;
 }
 
@@ -287,18 +287,16 @@ export function sessionAccountChoices(
 				choice.id === null
 					? readings.defaultProviderIdentity
 					: choice.reading?.providerIdentity;
-			const allowed =
-				!restriction.unreadable &&
-				restriction.accounts.some((saved) =>
-					savedEntryMatchesAccount(saved, {
-						providerId: agent.provider,
-						accountId: candidateId,
-						label: choice.name ?? candidateId,
-						...(candidateIdentity
-							? { providerIdentity: candidateIdentity }
-							: {}),
-					}),
-				);
+			const allowed = restriction.accounts.some((saved) =>
+				savedEntryMatchesAccount(saved, {
+					providerId: agent.provider,
+					accountId: candidateId,
+					label: choice.name ?? candidateId,
+					...(candidateIdentity
+						? { providerIdentity: candidateIdentity }
+						: {}),
+				}),
+			);
 			if (!allowed && restriction.projectName.trim()) {
 				outsideProject = restriction.projectName.trim();
 			}

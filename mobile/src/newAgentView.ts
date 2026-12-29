@@ -17,7 +17,7 @@ import type { FolderBrowserOutcome } from "./ipc";
 import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
 import { accountName, inherit, permissionLabel, type RunSetting, runChoices } from "./newAgentChoices";
 import { cloudBlocked, cloudTrouble, draftCloud, mayBeThere } from "./newAgentCloud";
-import { accountSheetNote, projectAccountsStartBlock, projectPlaceSelection, reconcileDraftAccount } from "./newAgentProjectAccounts";
+import { accountSheetNote, placeSelectionPatch, projectAccountsStartBlock, reconcileDraftAccount } from "./newAgentProjectAccounts";
 import { newAgentRefusal, type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
 import {
 	askStatus,
@@ -620,26 +620,18 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		},
 		choose: (hubId, path) => {
 			const changed = hubId !== kept.draft.hubId;
+			const picked = changed ? undefined : placeSelectionPatch(kept.draft, { kind: "folder", path }, undefined, offer);
 			edit({
 				hubId,
 				place: { kind: "folder", path },
 				...(changed
-					? {
-							providerId: undefined,
-							executionProfile: undefined,
-							model: undefined,
-							effort: undefined,
-							permissionOverride: undefined,
-							parentClaim: undefined,
-							here: undefined,
-							insteadOf: undefined,
-						}
-					: {}),
+					? { providerId: undefined, executionProfile: undefined, autoAccount: undefined, model: undefined, effort: undefined, permissionOverride: undefined, parentClaim: undefined, here: undefined, insteadOf: undefined }
+					: picked?.change),
 			});
 			folders = undefined;
 			show(undefined);
-			if (changed) {
-				preselect = true;
+			if (changed || picked?.reload) {
+				if (changed) preselect = true;
 				void loadOffer();
 			}
 		},
@@ -714,12 +706,14 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		}
 		if (active === "place") {
 			choose(t("new.noProject"), () => {
-				edit({ place: { kind: "no_project" } });
+				const picked = placeSelectionPatch(kept.draft, { kind: "no_project" }, undefined, offer);
+				edit(picked.change);
 				show(undefined);
+				if (picked.reload) void loadOffer();
 			});
 			for (const project of offer?.projects ?? [])
 				choose(project.name, () => {
-					const picked = projectPlaceSelection(kept.draft, project, offer);
+					const picked = placeSelectionPatch(kept.draft, { kind: "project", projectId: project.projectId }, project.name, offer);
 					edit(picked.change);
 					show(undefined);
 					if (picked.reload) void loadOffer();
@@ -773,6 +767,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 							place: { kind: "no_project" },
 							providerId: undefined,
 							executionProfile: undefined,
+							autoAccount: undefined,
 							model: undefined,
 							effort: undefined,
 							permissionOverride: undefined,

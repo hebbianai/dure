@@ -167,14 +167,20 @@ function accountList(
     for (const choice of current) list.append(accountRow(choice, provider, computer));
   }
   if (others.length > 0) {
-    // Choices outside the project's allowed accounts sit last, dimmed and not pressable.
-    const inSet = others.filter((choice) => outsideProjectName(choice) === undefined);
-    const outsideSet = others.filter((choice) => outsideProjectName(choice) !== undefined);
+    // Choices outside the project's allowed accounts sit last, dimmed and not
+    // pressable — except a switch that already waits, which keeps its place
+    // and its own waiting line so the person can still cancel it.
+    const isOutsideBlocked = (choice: SessionAccountChoice) =>
+      outsideProjectName(choice) !== undefined &&
+      !choice.pending &&
+      stayedAccount(accounts, choice) === undefined;
+    const inSet = others.filter((choice) => !isOutsideBlocked(choice));
+    const outsideSet = others.filter(isOutsideBlocked);
     list.append(element("h3", "account-sheet__heading", t("account.switchTo")));
     for (const choice of [...inSet, ...outsideSet]) {
       const cancels = stayedAccount(accounts, choice) !== undefined;
-      const outsideProject = outsideProjectName(choice);
-      const blockedSwitch = (Boolean(choice.signed_out) || outsideProject !== undefined) && !cancels;
+      const outsideBlocked = isOutsideBlocked(choice);
+      const blockedSwitch = (Boolean(choice.signed_out) && !cancels) || outsideBlocked;
       const row = accountRow(
         choice,
         provider,
@@ -207,7 +213,10 @@ function accountRow(
 
   const copy = element("span", "account-sheet__copy");
   copy.append(element("span", "account-sheet__name", accountName(choice)));
-  const outsideProject = !choice.current ? outsideProjectName(choice) : undefined;
+  const outsideProject =
+    !choice.current && !choice.pending && !cancels
+      ? outsideProjectName(choice)
+      : undefined;
   if (outsideProject !== undefined) {
     copy.append(
       detailLine(

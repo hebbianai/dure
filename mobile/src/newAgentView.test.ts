@@ -1308,6 +1308,55 @@ describe("per-project allowed accounts in New (#4643)", () => {
 		);
 	});
 
+	it("returns an auto-picked account to Inherited when moving to No project or an unrestricted project, while keeping an explicit choice", async () => {
+		const withOpen: NewOffer = {
+			...restrictedOffer,
+			projects: [
+				...restrictedOffer.projects,
+				{ projectId: "proj-open", name: "Open Project", pathHint: "/work/open" },
+			],
+		};
+		keepNew(localStorage, {
+			version: 1,
+			draft: {
+				hubId: "computer",
+				note: "Check the build",
+				place: { kind: "project", projectId: "proj-client" },
+				placeLabel: "Client Portal",
+				providerId: "claude",
+			},
+		});
+		const { root } = setup({ offer: async () => answered(withOpen) });
+		await settle();
+		expect(runLine(root).textContent).toContain("Work");
+		expect(readNew(localStorage)?.draft.autoAccount).toBe(true);
+
+		// Move to No project -> returns to Inherited (Work does not follow!).
+		root.querySelector<HTMLButtonElement>(".new-agent__to")!.click();
+		choose(root, t("new.noProject"));
+		await settle();
+		expect(readNew(localStorage)?.draft.executionProfile).toBeUndefined();
+		expect(readNew(localStorage)?.draft.autoAccount).toBeUndefined();
+		expect(runLine(root).textContent).not.toContain("Work");
+
+		// Move back to Client Portal, explicitly choose Work, then move to Open Project -> Work stays!
+		root.querySelector<HTMLButtonElement>(".new-agent__to")!.click();
+		choose(root, "Client Portal");
+		await settle();
+		runLine(root).click();
+		choose(root, t("new.account"));
+		choose(root, "Work");
+		await settle();
+		expect(readNew(localStorage)?.draft.autoAccount).toBeUndefined();
+		root.querySelector<HTMLButtonElement>(".new-agent__to")!.click();
+		choose(root, "Open Project");
+		await settle();
+		expect(readNew(localStorage)?.draft.executionProfile).toEqual({
+			kind: "credential_reference",
+			reference_id: "acct-work",
+		});
+	});
+
 	it("disables Start and shows the explanation above Start for empty and unreadable sets", async () => {
 		keepNew(localStorage, {
 			version: 1,

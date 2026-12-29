@@ -75,7 +75,7 @@ export function runChoices(
 			// Another provider has other accounts, models and efforts.
 			const provided = (label: string, id: string | undefined): RunChoice => ({
 				label,
-				change: { providerId: id, executionProfile: undefined, model: undefined, effort: undefined },
+				change: { providerId: id, executionProfile: undefined, autoAccount: undefined, model: undefined, effort: undefined },
 				reload: true,
 			});
 			return [
@@ -87,11 +87,11 @@ export function runChoices(
 			const { accounts, inheritedAllowed } = filterOfferAccounts(offer, place);
 			return [
 				...(inheritedAllowed
-					? [{ label: inherit(), change: { executionProfile: undefined }, reload: true as const }]
+					? [{ label: inherit(), change: { executionProfile: undefined, autoAccount: undefined }, reload: true as const }]
 					: []),
 				...accounts.map((account): RunChoice => ({
 					label: accountChoice(account, providerId),
-					change: { executionProfile: account.executionProfile },
+					change: { executionProfile: account.executionProfile, autoAccount: undefined },
 					reload: true,
 				})),
 			];

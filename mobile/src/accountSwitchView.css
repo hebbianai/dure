@@ -61,8 +61,13 @@ button.account-sheet__row:active {
   background: var(--glass-chrome);
 }
 
-button.account-sheet__row:disabled,
-.account-sheet__row--disabled {
+button.account-sheet__row:disabled {
+  opacity: 0.5;
+}
+
+/* Dim only the account's name on unpressable rows (outside project set or
+ * signed out), leaving the explanatory line at normal muted-grey contrast. */
+.account-sheet__row--disabled .account-sheet__name {
   opacity: 0.5;
 }
 

@@ -495,4 +495,31 @@ describe("renderAccountSheet", () => {
     buttons[1]!.click();
     expect(choose).toHaveBeenCalledWith(accounts[2]);
   });
+
+  it("keeps a waiting switch in place with its waiting line and Cancel switch even when outside the project's set (#4643)", () => {
+    const cancelSwitch = vi.fn();
+    const accounts: SessionAccountChoice[] = [
+      { account_id: "acct-work", label: "Work", current: true, pending: false, usage: { used_percent: 30, window: "five_hour" } },
+      { account_id: "acct-waiting", label: "Waiting Outside", current: false, pending: true, outside_project: "Enterprise Portal", usage: { used_percent: 15, window: "five_hour" } },
+      { account_id: "acct-backup", label: "Backup", current: false, pending: false, usage: { used_percent: 40, window: "five_hour" } },
+      { account_id: "acct-personal", label: "Personal", current: false, pending: false, outside_project: "Enterprise Portal", usage: { used_percent: 5, window: "five_hour" } },
+    ];
+    const host = renderAccountSheet(
+      { session: "claude-2", computer: "Mac Studio", stage: { kind: "ready", accounts } },
+      actions({ cancelSwitch }),
+    );
+    document.body.append(host);
+
+    const rows = [...host.querySelectorAll<HTMLElement>(".account-sheet__row")];
+    // Waiting switch stays in its place ahead of Personal; only non-waiting Personal moves last.
+    expect(rows.map((r) => r.dataset.account)).toEqual(["acct-work", "acct-waiting", "acct-backup", "acct-personal"]);
+    const waitingRow = rows[1]!;
+    expect(waitingRow.tagName).toBe("BUTTON");
+    expect(waitingRow.classList.contains("account-sheet__row--disabled")).toBe(false);
+    expect(waitingRow.querySelector(".account-sheet__cancel")?.textContent).toBe(t("account.cancelSwitch"));
+    expect(waitingRow.textContent).not.toContain("Not one of");
+    expect(waitingRow.textContent).toContain("Switches when idle");
+    waitingRow.click();
+    expect(cancelSwitch).toHaveBeenCalledWith(accounts[1]);
+  });
 });

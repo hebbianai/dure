@@ -895,6 +895,12 @@ describe("createHubSessionAccountAnswerer", () => {
 					path: "/work/client",
 				} as Project,
 			],
+			projectAccounts: async () => {
+				const err = new Error("project_accounts_unreadable");
+				(err as Error & { code?: string }).code =
+					"project_accounts_unreadable";
+				throw err;
+			},
 			switchAccount: async () => {
 				const err = new Error("project_accounts_unreadable");
 				(err as Error & { code?: string }).code =
@@ -902,8 +908,16 @@ describe("createHubSessionAccountAnswerer", () => {
 				throw err;
 			},
 		});
+		// An unreadable record marks no account as outside the set on read;
+		// pressing one is refused with project_accounts_unreadable.
+		await unreadable.answer(read);
+		expect(
+			unreadable.replies[0].accounts.every(
+				(choice) => choice.outsideProject === undefined,
+			),
+		).toBe(true);
 		await unreadable.answer(press("acct-spare", "press-unreadable"));
-		expect(unreadable.replies[0]).toMatchObject({
+		expect(unreadable.replies[1]).toMatchObject({
 			outcome: "refused",
 			code: "project_accounts_unreadable",
 			detail: t("sessions.hubAccountSwitch.projectAccountsUnreadable", {

@@ -42,6 +42,10 @@ export type NewDraft = Omit<NewInput, "schemaVersion" | "idempotencyKey" | "clou
 	placeLabel?: string;
 	/** The person keeps this one task on the computer. */
 	here?: true;
+	/** True when Dure auto-picked `executionProfile` to satisfy a project's
+	 * allowed account set, so moving to a place that allows Inherited returns
+	 * to Inherited instead of carrying the client account along. */
+	autoAccount?: true;
 };
 export interface NewResult {
 	schemaVersion: 1;
@@ -218,7 +222,7 @@ export function readNew(
 }
 
 export function freezeNew(draft: NewDraft, key: string, cloudIfChosen?: true): NewAttempt {
-	const { hubId, placeLabel: _placeLabel, here: _here, ...values } = draft;
+	const { hubId, placeLabel: _placeLabel, here: _here, autoAccount: _autoAccount, ...values } = draft;
 	// Snapshot by value: later edits can never change what this key means.
 	const input: NewInput = JSON.parse(
 		JSON.stringify({ schemaVersion: 1, idempotencyKey: key, ...values, cloudIfChosen }),

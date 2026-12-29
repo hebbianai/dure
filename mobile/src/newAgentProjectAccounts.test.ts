@@ -112,11 +112,12 @@ describe("newAgentProjectAccounts (#4643)", () => {
 		const filtered = filterOfferAccounts(withoutDefault, { kind: "project", projectId: "proj-a" });
 		expect(filtered.inheritedAllowed).toBe(false);
 		expect(filtered.accounts.map((a) => a.label)).toEqual(["Signed Out", "Full", "Work"]);
-		// Skips signed_out and limit_reached to choose Work.
+		// Skips signed_out and limit_reached to choose Work, remembering Dure picked it.
 		expect(reconcileDraftAccount(draft(), withoutDefault)).toEqual({
 			executionProfile: { kind: "credential_reference", reference_id: "acct-work" },
+			autoAccount: true,
 		});
-		// Changing to another project whose set excludes Personal also moves to Work.
+		// Changing to another project whose set excludes Personal also moves to Work (auto-picked).
 		expect(
 			reconcileDraftAccount(
 				draft({ executionProfile: { kind: "credential_reference", reference_id: "acct-personal" } }),
@@ -124,7 +125,52 @@ describe("newAgentProjectAccounts (#4643)", () => {
 			),
 		).toEqual({
 			executionProfile: { kind: "credential_reference", reference_id: "acct-work" },
+			autoAccount: true,
 		});
+	});
+
+	it("returns an auto-picked account to Inherited on unrestricted places while keeping an account the person chose", () => {
+		const restricted: NewOffer = {
+			...OFFER,
+			projectAccounts: {
+				"proj-a": { allowed: ["acct-work"] },
+			},
+		};
+		const autoPicked = draft({
+			place: { kind: "project", projectId: "proj-b" },
+			executionProfile: { kind: "credential_reference", reference_id: "acct-work" },
+			autoAccount: true,
+		});
+		// Moving to an unrestricted project, No project, or a folder returns to Inherited.
+		expect(reconcileDraftAccount(autoPicked, restricted)).toEqual({
+			executionProfile: undefined,
+			autoAccount: undefined,
+		});
+		expect(
+			reconcileDraftAccount({ ...autoPicked, place: { kind: "no_project" } }, restricted),
+		).toEqual({
+			executionProfile: undefined,
+			autoAccount: undefined,
+		});
+		expect(
+			reconcileDraftAccount({ ...autoPicked, place: { kind: "folder", path: "/tmp/work" } }, restricted),
+		).toEqual({
+			executionProfile: undefined,
+			autoAccount: undefined,
+		});
+
+		// An account the person explicitly chose (no autoAccount) stays on unrestricted places.
+		const personPicked = draft({
+			place: { kind: "project", projectId: "proj-b" },
+			executionProfile: { kind: "credential_reference", reference_id: "acct-work" },
+		});
+		expect(reconcileDraftAccount(personPicked, restricted)).toBeUndefined();
+		expect(
+			reconcileDraftAccount({ ...personPicked, place: { kind: "no_project" } }, restricted),
+		).toBeUndefined();
+		expect(
+			reconcileDraftAccount({ ...personPicked, place: { kind: "folder", path: "/tmp/work" } }, restricted),
+		).toBeUndefined();
 	});
 
 	it("returns exact EN and KO block sentences for empty and unreadable project sets", () => {

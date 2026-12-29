@@ -343,16 +343,7 @@ export function createHubSessionAccountAnswerer(
 						}
 					: null,
 			)
-			.catch((error) =>
-				isProjectAccountsUnreadable(error)
-					? {
-							projectName,
-							restricted: true as const,
-							accounts: [],
-							unreadable: true as const,
-						}
-					: null,
-			);
+			.catch(() => null);
 		return (await watch(read, until)) ?? null;
 	}
 

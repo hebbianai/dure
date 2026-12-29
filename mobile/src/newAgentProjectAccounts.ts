@@ -102,10 +102,16 @@ function pickAllowedAccount(
 }
 
 /**
- * Computes any account adjustment required when a restricted project's set
- * excludes `"Inherited"` (when `draft.executionProfile` is unset) or excludes
- * the currently selected `draft.executionProfile`. Returns undefined when the
- * draft already fits or the offer has not loaded accounts yet.
+ * Computes any account adjustment required when:
+ * - Dure auto-picked `draft.executionProfile` (`draft.autoAccount === true`)
+ *   and the current place now allows `"Inherited"` (unrestricted project,
+ *   No project, folder, or a restricted set that includes `"Inherited"`):
+ *   returns to `"Inherited"` so a client account never follows the person.
+ * - A restricted project's set excludes `"Inherited"` or excludes the
+ *   currently selected `draft.executionProfile`: picks the first allowed
+ *   signed-in account with room and marks `autoAccount: true`.
+ * An account the person explicitly chose (`!draft.autoAccount`) stays while
+ * the new place allows it.
  */
 export function reconcileDraftAccount(
 	draft: NewDraft,
@@ -116,6 +122,24 @@ export function reconcileDraftAccount(
 		offer,
 		draft.place,
 	);
+	if (draft.autoAccount) {
+		if (inheritedAllowed) {
+			return { executionProfile: undefined, autoAccount: undefined };
+		}
+		if (state.kind !== "restricted") {
+			return { executionProfile: undefined, autoAccount: undefined };
+		}
+		if (
+			draft.executionProfile !== undefined &&
+			state.allowed.has(profileAccountId(draft.executionProfile))
+		) {
+			return undefined;
+		}
+		const picked = pickAllowedAccount(accounts);
+		return picked
+			? { executionProfile: picked.executionProfile, autoAccount: true }
+			: { executionProfile: undefined, autoAccount: undefined };
+	}
 	if (state.kind !== "restricted") return undefined;
 	const currentAllowed =
 		draft.executionProfile === undefined
@@ -124,10 +148,10 @@ export function reconcileDraftAccount(
 	if (currentAllowed) return undefined;
 	const picked = pickAllowedAccount(accounts);
 	if (picked) {
-		return { executionProfile: picked.executionProfile };
+		return { executionProfile: picked.executionProfile, autoAccount: true };
 	}
 	return draft.executionProfile !== undefined
-		? { executionProfile: undefined }
+		? { executionProfile: undefined, autoAccount: undefined }
 		: undefined;
 }
 
@@ -193,20 +217,25 @@ export function accountSheetNote(
 	return projectAccountsStartBlock(draft, offer, providerId, computer, project);
 }
 
-/** Draft patch when picking a project in the Place sheet, reconciling the
- * selected account against the new project's allowed accounts. */
-export function projectPlaceSelection(
+/** Draft patch when picking a project, "No project", or a folder, reconciling
+ * the account against the destination place (returning an auto-picked account
+ * to Inherited when allowed). */
+export function placeSelectionPatch(
 	draft: NewDraft,
-	project: { readonly projectId: string; readonly name: string },
+	place: NewPlace,
+	placeLabel: string | undefined,
 	offer: NewOffer | undefined,
 ): { readonly change: Partial<NewDraft>; readonly reload: boolean } {
-	const place: NewPlace = { kind: "project", projectId: project.projectId };
 	const adjusted = reconcileDraftAccount(
-		{ ...draft, place, placeLabel: project.name },
+		{ ...draft, place, ...(placeLabel !== undefined ? { placeLabel } : {}) },
 		offer,
 	);
 	return {
-		change: { place, placeLabel: project.name, ...(adjusted ?? {}) },
+		change: {
+			place,
+			...(placeLabel !== undefined ? { placeLabel } : {}),
+			...(adjusted ?? {}),
+		},
 		reload: Boolean(adjusted),
 	};
 }
