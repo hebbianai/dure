@@ -17,11 +17,13 @@ use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
 
 /// Makes `link` a new junction to the folder `target`, given by its whole path
-/// on a drive of this computer. Whether anything is there isn't checked.
+/// on a drive of this computer. Whether anything is there isn't checked, nor
+/// whether the letter stands for another computer's drive.
 ///
 /// Only this account and the system may change where it leads: it is made as a
 /// folder with their list, then turned into the link. A process that stops in
-/// between leaves an empty folder, never a link to somewhere else.
+/// between leaves a folder, never a link to somewhere else. So does one that
+/// fails after another program put something into that folder.
 pub fn create_junction(target: &Path, link: &Path) -> Result<(), StorageError> {
     let failed = |error| StorageError::io("create a junction", link, error);
     let content = reparse_content(&drive_path(target).map_err(failed)?).map_err(failed)?;
@@ -37,7 +39,10 @@ pub fn create_junction(target: &Path, link: &Path) -> Result<(), StorageError> {
 pub fn junction_leads_to(link: &Path, target: &Path) -> Result<bool, StorageError> {
     let failed = |error| StorageError::io("read a junction", link, error);
     let target = drive_path(target).map_err(failed)?;
-    Ok(fs::read_link(link).map_err(failed)?.as_os_str() == target.as_os_str())
+    // A path that is long, or that Windows would write otherwise, comes back
+    // with the `\\?\` that `drive_path` takes off.
+    let found = fs::read_link(link).map_err(failed)?;
+    Ok(drive_path(&found).is_ok_and(|found| found.as_os_str() == target.as_os_str()))
 }
 
 fn turn_into_junction(link: &Path, content: &[u8]) -> Result<(), StorageError> {
@@ -175,6 +180,45 @@ mod tests {
             let error = drive_path(Path::new(given)).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{given}");
         }
+    }
+
+    #[test]
+    fn a_junction_is_known_again_by_any_path_it_can_have() {
+        let base = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(base.path()).unwrap();
+        let mut long = base.clone();
+        while long.as_os_str().len() < 300 {
+            long.push("a".repeat(60));
+        }
+        for (index, target) in [
+            base.join("plain"),
+            base.join("with a dot at its end."),
+            base.join("aux"),
+            long,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fs::create_dir_all(&target).unwrap();
+            fs::write(target.join("in it"), "x").unwrap();
+            let link = base.join(format!("link-{index}"));
+            create_junction(&target, &link).unwrap();
+            assert_eq!(fs::read(link.join("in it")).unwrap(), b"x");
+            assert!(junction_leads_to(&link, &target).unwrap(), "{target:?}");
+            assert!(!junction_leads_to(&link, &base).unwrap(), "{target:?}");
+        }
+    }
+
+    /// Something is in the folder by then: it stays, and is no link.
+    #[test]
+    fn a_folder_that_is_not_empty_does_not_become_a_link() {
+        let base = tempfile::tempdir().unwrap();
+        let folder = base.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("in it"), "x").unwrap();
+        let content = reparse_content(&drive_path(base.path()).unwrap()).unwrap();
+        turn_into_junction(&folder, &content).unwrap_err();
+        assert_eq!(fs::read(folder.join("in it")).unwrap(), b"x");
     }
 
     #[test]
