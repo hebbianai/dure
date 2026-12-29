@@ -22,6 +22,7 @@ import { useQuickMessagePicture } from "@/components/quickMessage/useQuickMessag
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
+import { pictureMediaType } from "@/lib/files/draftAttachmentPictures";
 import { t } from "@/lib/i18n";
 import {
 	mirrorFiles,
@@ -149,8 +150,10 @@ export function QuickMessageBox({
 			);
 			// An image shows as itself, small, once the page has drawn it so.
 			session.attach(added).forEach((id, at) => {
-				const { dataB64, mediaType } = added[at] as (typeof added)[number];
-				void smallPicture(dataB64, mediaType).then((small) => small && boxPictures.keep(id, small));
+				const file = added[at] as (typeof added)[number];
+				const mediaType = pictureMediaType(file);
+				if (!mediaType) return;
+				void smallPicture(file.dataB64, mediaType).then((small) => small && boxPictures.keep(id, small));
 			});
 			for (const chip of chips) {
 				if (chip.id === undefined || now.includes(chip)) continue;

@@ -2131,6 +2131,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_queue::QUEUED_ORDER,
     crate::agent_queue::context::CREATE,
     crate::agent_hand_offs::CREATE,
+    crate::agent_start_queue::CREATE_QUEUE,
+    crate::agent_start_queue::CREATE_QUEUE_ORDER_INDEX,
+    crate::agent_start_queue::CREATE_QUEUE_SETTINGS,
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
@@ -4481,6 +4484,22 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             121 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    121,
+                    122,
+                    &[
+                        crate::agent_start_queue::CREATE_QUEUE,
+                        crate::agent_start_queue::CREATE_QUEUE_ORDER_INDEX,
+                        crate::agent_start_queue::CREATE_QUEUE_SETTINGS,
+                    ],
+                    "migrate_v121_to_v122",
+                )
+                .await?;
+            }
+            122 => {
                 let mut statements = Vec::new();
                 if !table_column_exists(pool, "pull_request_review_messages", "answered_by").await?
                 {
@@ -4490,10 +4509,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    121,
                     122,
+                    123,
                     &statements,
-                    "migrate_v121_to_v122",
+                    "migrate_v122_to_v123",
                 )
                 .await?;
             }

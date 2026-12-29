@@ -3,7 +3,7 @@ use dure_app::{AgentSpawnBranchModeV1, AgentSpawnJournalStore, GitCheckoutRefere
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum AgentSpawnPreviewWorktree {
+pub(crate) enum AgentSpawnPreviewWorktree {
     ProjectRoot,
     Cloud {
         #[serde(

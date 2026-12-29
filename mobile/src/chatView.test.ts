@@ -14,6 +14,7 @@ import type { ConversationImage, InboxMessage } from "./conversationEntryWire";
 import type {
   ConversationImageAnswer,
   ConversationTranscriptAnswer,
+  HubProbeSession,
   WatchNotice,
 } from "./ipc";
 import type { AgentPromptAnswer } from "./agentPromptCommands";
@@ -592,6 +593,27 @@ describe("the chat view", () => {
       expect(container.querySelector(".chat__row--sent")?.textContent).not.toContain(
         t("chat.sentWhileWorking"),
       );
+    });
+
+    it("shows the compaction row only when the terminal status is not saying it", async () => {
+      const { container, controller } = open({
+        load: { hubId: "hub", target: { agentId: "agent", boxId: "box" } },
+        watch: async (_, read) => {
+          read({ agent_load_v1: true, agent_load: {
+            can_handover: false, can_compact: false, handover: { episode: "job", state: "compacting" },
+          } });
+          return () => {};
+        },
+      });
+      controller.observe(runtime({ compactingSinceMs: 1 }));
+      controller.setVisible(true);
+      const line = t("common.compactingConversation");
+      expect(container.querySelector(".agent-load")?.textContent).toBe(line);
+      await flush();
+      expect(container.querySelector(".chat__status")?.textContent).toContain(line);
+      expect(container.querySelector(".agent-load:not([hidden])")).toBeNull();
+      controller.observe(runtime());
+      expect(container.querySelector(".agent-load:not([hidden])")?.textContent).toBe(line);
     });
 
     it("uses the compaction clock for a manual compaction at rest and during a turn", async () => {
@@ -1740,24 +1762,121 @@ describe("following a working agent's transcript", () => {
     }
   });
 
-  it("holds no watch for an idle agent or a hidden chat", async () => {
+  it("keeps the computer watch at rest until the chat is hidden", async () => {
     const { watch, stops } = watchable();
     open({ watch });
     controller?.observe(runtime({ activity: "waiting" }));
     controller?.setVisible(true);
     await flush();
-    expect(watch).not.toHaveBeenCalled();
+    expect(watch).toHaveBeenCalledTimes(1);
 
     controller?.observe(working());
     await flush();
     expect(watch).toHaveBeenCalledTimes(1);
     controller?.observe(runtime({ activity: "waiting", turnCompletedCount: "2" }));
-    expect(stops[0]).toHaveBeenCalledTimes(1);
+    expect(stops[0]).not.toHaveBeenCalled();
 
     controller?.observe(working());
     await flush();
     controller?.setVisible(false);
-    expect(stops[1]).toHaveBeenCalledTimes(1);
+    expect(watch).toHaveBeenCalledTimes(1);
+    expect(stops[0]).toHaveBeenCalledTimes(1);
+  });
+
+  it("receives an idle offer before the first transcript and hides it while the agent asks", async () => {
+    const { controller, container } = open({
+      fetch: () => new Promise(() => {}),
+      load: { hubId: "hub", target: { agentId: "agent", boxId: "box" } },
+      watch: async (_, onLoad) => {
+        onLoad({ agent_load_v1: true, agent_load: {
+          can_handover: true, can_compact: false, line: { episode: "long", held_up_seconds: 3600 },
+        } });
+        return () => {};
+      },
+    });
+    controller.observe(runtime());
+    controller.setVisible(true);
+    await flush();
+    const row = container.querySelector<HTMLElement>(".agent-load");
+    expect(row?.textContent).toContain("Start fresh with a handover");
+    controller.observe(runtime({ attention: "approval_required" }));
+    expect(row?.hidden).toBe(true);
+  });
+
+  it("restores the ordinary exited state when the handover search expires", async () => {
+    vi.useFakeTimers();
+    const { controller, container } = open({
+      load: { hubId: "hub", target: { agentId: "agent", boxId: "box" }, fresh: async () => [] },
+      watch: async (_, read) => {
+        read({ agent_load_v1: true, agent_load: {
+          can_handover: false, can_compact: false, handover: { episode: "h", state: "starting" },
+        } });
+        return () => {};
+      },
+    });
+    controller.setVisible(true);
+    controller.observe(runtime({ lifecycle: "exited" }));
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(container.textContent).not.toContain(t("chat.status.exited"));
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(container.textContent).toContain(t("chat.status.exited"));
+  });
+
+  it("checks the handover deadline before restoring a suppressed fallback", async () => {
+    vi.useFakeTimers();
+    const { controller, options } = open({
+      load: { hubId: "hub", target: { agentId: "agent", boxId: "box" }, fresh: async () => [] },
+      fetch: async () => ({ ...TRANSCRIPT, outcome: "refused", code: "unsupported_runtime" }),
+      watch: async (_, read) => {
+        read({ agent_load_v1: true, agent_load: {
+          can_handover: false, can_compact: false, handover: { episode: "h", state: "writing" },
+        } });
+        read({ agent_load_v1: true, agent_load: null });
+        return () => {};
+      },
+    });
+    controller.setVisible(true);
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(options.fallBack).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(options.fallBack).toHaveBeenCalledExactlyOnceWith("not_available");
+  });
+
+  it("lets the hub hold text while writing and never draws it as sent or editable", async () => {
+    let clear = () => {};
+    const send = vi.fn<ChatViewOptions["send"]>(async () => ({ state: "waiting" }));
+    const { controller, container } = open({
+      send, load: { hubId: "hub", target: { agentId: "agent", boxId: "box" } },
+      watch: async (_, onLoad) => {
+        clear = () => onLoad({ agent_load_v1: true, agent_load: null });
+        onLoad?.({ agent_load_v1: true, agent_load: {
+          can_handover: false, can_compact: false, handover: { episode: "job", state: "writing" },
+        } });
+        return () => {};
+      },
+    });
+    controller.observe(working());
+    controller.setVisible(true);
+    await flush();
+    type(container, "After the restart");
+    await flush();
+    controller.observe(runtime());
+    await flush();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][3]).toBe(true);
+    expect(container.textContent?.match(/After the restart/g)).toHaveLength(1);
+    expect(container.querySelector(".agent-load")?.textContent).toBe("Writing a handover… 1 message is waiting for this agent.");
+    expect(container.querySelector(".chat__outgoing .chat__meta")?.textContent).toBe("Waiting for the handover");
+    expect(container.querySelector(".chat__row--sent, .chat__outgoing button")).toBeNull();
+    expect(loadChatEntry(localStorage, key)).toBeUndefined();
+    type(container, "And then this");
+    await flush();
+    expect(container.querySelector(".agent-load")?.textContent).toBe("Writing a handover… 2 messages are waiting for this agent.");
+    expect(container.textContent?.match(/Waiting for the handover/g)).toHaveLength(2);
+    clear();
+    expect(container.textContent).not.toContain("Waiting for the handover");
+    expect(container.textContent).not.toContain("messages are waiting");
+    expect(container.querySelector(".chat__row--sent, .chat__outgoing button")).toBeNull();
   });
 
   it("watches the new conversation once the transcript shows it", async () => {
@@ -1785,6 +1904,213 @@ describe("following a working agent's transcript", () => {
     await flush();
     expect(options.fetch).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("terminal handover continuity", () => {
+  const shot: PromptPicture = { id: "receipt", mediaType: "image/png", dataB64: "iVBORw0K" };
+  const load = { hubId: "hub", target: { agentId: "a", boxId: "box" }, fresh: async () => [] };
+  const starting = {
+    agent_load_v1: true,
+    agent_load: { can_handover: false, can_compact: false, handover: { episode: "change", state: "starting" } },
+  } as const;
+  const watch: ChatViewOptions["watch"] = async (_, read) => { read(starting); return () => {}; };
+  const newKey = () => `${key}-next`;
+
+  it("resumes the same search after a Terminal tab visit without polling while hidden", async () => {
+    vi.useFakeTimers();
+    const fresh = vi.fn<() => Promise<HubProbeSession[]>>(load.fresh);
+    const move = vi.fn(async () => true);
+    const { controller, options } = open({
+      load: { ...load, fresh, terminal: { session: { session_id: "old", terminal_epoch: "epoch" }, move } },
+      watch: vi.fn(watch).mockImplementationOnce(watch).mockImplementation(async () => () => {}),
+    });
+    controller.setVisible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.draft()?.episode).toBe("change");
+    controller.setVisible(false);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(fresh).toHaveBeenCalledTimes(1);
+    expect(options.fetch).toHaveBeenCalledTimes(1);
+    controller.setVisible(true);
+    expect(controller.draft()?.episode).toBe("change");
+    fresh.mockResolvedValue([{
+      ready: true, conversation: true, session_id: "next", box_id: "box", presentation: { agentId: "a" },
+    } as HubProbeSession]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(move).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows reconnect after two offline minutes without concluding the chat ended", async () => {
+    vi.useFakeTimers();
+    const fresh = vi.fn(async () => undefined);
+    const searchChanged = vi.fn();
+    const { controller, container } = open({
+      load: { ...load, fresh, terminal: {
+        session: { session_id: "old", terminal_epoch: "epoch" }, move: async () => false, searchChanged,
+      } },
+      watch,
+    });
+    controller.setVisible(true);
+    controller.observe(runtime({ lifecycle: "exited" }));
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(controller.searching()).toBe(true);
+    searchChanged.mockClear();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(controller.searching()).toBe(false);
+    expect(searchChanged).toHaveBeenCalled();
+    expect(controller.draft()?.episode).toBe("change");
+    expect(container.textContent).not.toContain(t("chat.status.exited"));
+  });
+
+  it("retries a refused watch immediately when the first conversation appears", async () => {
+    vi.useFakeTimers();
+    let show!: (page: ConversationTranscriptAnswer) => void;
+    const watch = vi.fn<NonNullable<ChatViewOptions["watch"]>>(async () => { throw new Error("not ready"); });
+    const { controller } = open({
+      watch, fetch: () => new Promise(resolve => { show = resolve; }),
+    });
+    controller.setVisible(true);
+    await vi.advanceTimersByTimeAsync(62_000);
+    const before = watch.mock.calls.length;
+    expect(before).toBeGreaterThan(4);
+    watch.mockResolvedValue(() => {});
+    show(TRANSCRIPT);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(watch).toHaveBeenCalledTimes(before + 1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(watch).toHaveBeenCalledTimes(before + 1);
+  });
+
+  it("moves a queued picture, wait and timestamp in one storage write and sends once to the new target", async () => {
+    saveReturnedDraft(localStorage, key, "Look", "identity_changed", [shot]);
+    const old = open({
+      load, watch, pictures: "offered", now: () => 123,
+      send: vi.fn(async () => ({ state: "refused" as const, code: "probe_timeout" as const })),
+    });
+    old.controller.observe(runtime());
+    type(old.container, "Look");
+    await flush();
+    old.controller.setVisible(true);
+    await flush();
+    const draft = old.controller.draft()!;
+    leave(old);
+    const next = open({ queueKey: newKey(), terminalEpoch: "new", pictures: "offered" });
+    const store = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      next.controller.restore(draft);
+      expect(store.mock.calls.filter(([name]) => name === CHAT_QUEUE_STORAGE_KEY)).toHaveLength(1);
+    } finally {
+      store.mockRestore();
+    }
+    expect(loadChatEntry(localStorage, key)).toBeUndefined();
+    expect(loadChatEntry(localStorage, newKey())).toMatchObject({
+      kind: "queued", prompt: { text: "Look", queuedAtMs: 123, pictures: [shot], target: { terminalEpoch: "new" } },
+    });
+    expect(next.container.querySelectorAll(".chat__row--queued .chat__image--local")).toHaveLength(1);
+    expect(next.container.querySelector(".chat__meta-hint")?.textContent).toBe(t("chat.queue.retrying"));
+    next.controller.observe(runtime());
+    next.controller.observe(runtime());
+    await flush();
+    expect(next.options.send).toHaveBeenCalledExactlyOnceWith("Look", { terminalEpoch: "new" }, [shot]);
+    expect(old.options.send).toHaveBeenCalledTimes(1);
+    expect(loadChatEntry(localStorage, newKey())).toBeUndefined();
+  });
+
+  it("takes a reply that lands after the old controller leaves but before restore", async () => {
+    const delivery = heldSend();
+    const old = open({ load, watch, send: delivery.send });
+    old.controller.observe(runtime());
+    type(old.container, "One only");
+    old.controller.setVisible(true);
+    const draft = old.controller.draft()!;
+    leave(old);
+    delivery.answer({ state: "waiting" });
+    await flush();
+    const next = open({ queueKey: newKey(), terminalEpoch: "new" });
+    next.controller.restore(draft);
+    next.controller.observe(runtime());
+    await flush();
+    expect(next.options.send).not.toHaveBeenCalled();
+    expect(next.container.querySelector(".chat__row--queued")?.textContent).toContain("One only");
+    expect(loadChatEntry(localStorage, key)).toBeUndefined();
+    expect(loadChatEntry(localStorage, newKey())).toBeUndefined();
+  });
+
+  it("does not settle an identical late receipt with the first message already on screen", async () => {
+    const delivery = heldSend();
+    delivery.send.mockResolvedValueOnce({ state: "waiting" });
+    const old = open({ load, watch, send: delivery.send });
+    old.controller.observe(runtime());
+    old.controller.setVisible(true);
+    type(old.container, "Again");
+    await flush();
+    type(old.container, "Again");
+    const draft = old.controller.draft()!;
+    leave(old);
+    const item = { role: "user" as const, text: "Message from the person\n\nAgain" };
+    const entries = [item];
+    const next = open({
+      queueKey: newKey(), terminalEpoch: "new",
+      fetch: async () => ({ ...TRANSCRIPT, entries: [...entries] }),
+    });
+    next.controller.restore(draft);
+    next.controller.setVisible(true);
+    await flush();
+    delivery.answer({ state: "waiting" });
+    await flush();
+    expect(next.container.querySelector(".chat__outgoing .chat__row--queued")?.textContent).toContain("Again");
+    entries.push(item);
+    next.controller.observe(runtime());
+    next.controller.observe(runtime({ turnCompletedCount: "2" }));
+    await flush();
+    expect(next.container.querySelector(".chat__outgoing")?.textContent).toBe("");
+    expect(next.options.send).not.toHaveBeenCalled();
+  });
+
+  it.each(["waiting", "written_to_pty", "refused", "unknown"] as const)(
+    "adopts a delivery in flight and settles %s only in the replacement chat", async (state) => {
+      const delivery = heldSend();
+      const pics = state === "waiting" ? [] : [shot];
+      saveReturnedDraft(localStorage, key, "Review", "identity_changed", pics);
+      const old = open({ load, watch, pictures: "offered", send: delivery.send });
+      old.controller.observe(runtime());
+      type(old.container, "Review");
+      old.controller.setVisible(true);
+      await flush();
+      const draft = old.controller.draft()!;
+      leave(old);
+      const next = open({ queueKey: newKey(), terminalEpoch: "new", pictures: "offered" });
+      next.controller.restore(draft);
+      next.controller.observe(runtime());
+      next.controller.setVisible(true);
+      await flush();
+      expect(loadChatEntry(localStorage, key)).toBeUndefined();
+      expect(loadChatEntry(localStorage, newKey())).toMatchObject({
+        kind: "queued", prompt: { text: "Review", interrupted: true, target: { terminalEpoch: "new" } },
+      });
+      expect(next.container.querySelector(".chat__outgoing")?.textContent).toContain(t("chat.queue.sending"));
+      delivery.answer({ state, code: state === "refused" ? "identity_changed" : undefined });
+      await flush();
+      expect(delivery.send).toHaveBeenCalledTimes(1);
+      expect(next.options.send).not.toHaveBeenCalled();
+      expect(loadChatEntry(localStorage, key)).toBeUndefined();
+      if (state === "refused" || state === "unknown") {
+        expect(composer(next.container).value).toBe("Review");
+        expect(next.container.querySelectorAll(".chat__pictures img")).toHaveLength(1);
+        const uncertain = state === "unknown";
+        expect(next.container.querySelector(".chat__note")?.textContent)
+          .toBe(t(uncertain ? "chat.returned.uncertain" : "chat.returned.identityChanged"));
+        expect(loadChatEntry(localStorage, newKey())).toMatchObject({
+          kind: "returned", text: "Review", pictures: pics, reason: uncertain ? "uncertain" : "identity_changed",
+        });
+      } else {
+        expect(loadChatEntry(localStorage, newKey())).toBeUndefined();
+        const row = state === "waiting" ? ".chat__row--queued" : ".chat__row--sent";
+        expect(next.container.querySelector(row)?.textContent).toContain("Review");
+        expect(next.container.textContent?.match(/Review/g)).toHaveLength(1);
+      }
+    },
+  );
 });
 
 describe("following a server's transcript as a stream (#2006)", () => {
@@ -1937,6 +2263,49 @@ describe("following a server's transcript as a stream (#2006)", () => {
 describe("pictures with a prompt", () => {
   const shot: PromptPicture = { id: "shot", mediaType: "image/png", dataB64: "iVBORw0K" };
   const tray = (container: HTMLElement) => container.querySelectorAll(".chat__pictures img");
+
+  it.each(["picture", "handover"])("explains why a picture waits until the %s goes away", async (remove) => {
+    let clear!: () => void;
+    const { controller, container } = open({
+      pictures: "offered", load: { hubId: "hub", target: { agentId: "agent", boxId: "box" } },
+      watch: async (_, read) => {
+        clear = () => read({ agent_load_v1: true, agent_load: null });
+        read({ agent_load_v1: true, agent_load: {
+          can_handover: false, can_compact: false, handover: { episode: "job", state: "writing" },
+        } });
+        return () => {};
+      },
+    });
+    controller.restore({ episode: "previous", text: "check", pictures: [shot], held: [] });
+    controller.observe(runtime());
+    controller.setVisible(true);
+    await flush();
+    const hint = container.querySelector<HTMLElement>(".chat__hint")!;
+    const send = container.querySelector<HTMLButtonElement>(".chat__send")!;
+    expect(send.disabled).toBe(true);
+    expect(hint.textContent).toBe("Pictures can be sent once the new conversation has started.");
+    expect(hint.hidden).toBe(false);
+    if (remove === "picture") container.querySelector<HTMLButtonElement>(".chat__picture-remove")!.click();
+    else clear();
+    expect(hint.hidden).toBe(true);
+    expect(send.disabled).toBe(false);
+  });
+
+  it("keeps a returned prompt warning ahead of the handover picture hint", () => {
+    saveReturnedDraft(localStorage, key, "check", "identity_changed", [shot]);
+    const { controller, container } = open({
+      pictures: "offered", load: { hubId: "hub", target: { agentId: "agent", boxId: "box" } },
+      watch: async (_, read) => {
+        read({ agent_load_v1: true, agent_load: {
+          can_handover: false, can_compact: false, handover: { episode: "job", state: "waiting" },
+        } });
+        return () => {};
+      },
+    });
+    controller.setVisible(true);
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.identityChanged"));
+    expect(container.querySelector<HTMLElement>(".chat__hint")?.hidden).toBe(true);
+  });
 
   it("sends pictures given back with their words, and shows them until a read shows the message", async () => {
     saveReturnedDraft(localStorage, key, "look", "identity_changed", [shot]);

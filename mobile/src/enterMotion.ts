@@ -55,14 +55,14 @@ export function markEntrances(view: HTMLElement, screen: string, previous: Motio
     if (!node) continue;
     const key = data && node.dataset[data] ? `${base}:${node.dataset[data]}` : base;
     overlays.add(key);
-    if (!previous.overlays.has(key)) enter(node, ENTER_CLASS);
+    if (!previous.overlays.has(key)) enter(node);
   }
   // The first paint has nothing to fade from; only a change of screen does.
   if (previous.screen !== undefined && previous.screen !== screen) enter(view, SCREEN_CLASS);
   return { overlays, screen };
 }
 
-function enter(node: HTMLElement, className: string): void {
+export function enter(node: HTMLElement, className = ENTER_CLASS): void {
   node.classList.add(className);
   // `animationend` bubbles: a card finishing inside a sheet, or a sheet
   // finishing inside the view, must not end the parent's own entrance early.
