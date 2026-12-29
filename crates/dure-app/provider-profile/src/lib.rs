@@ -27,7 +27,6 @@ mod claude_shared_state;
 mod cloud_push;
 mod cloud_use;
 mod codex_sandbox;
-#[cfg(unix)]
 mod codex_session_index;
 mod codex_trust;
 #[cfg(unix)]
@@ -176,11 +175,17 @@ impl WorkspaceTrustRecord {
             .and_then(|name| name.strip_prefix(self.provider))
             .is_some_and(|rest| rest.starts_with('-'))
             && root.parent().and_then(Path::file_name) == Some("accounts".as_ref());
-        dunce::simplified(root).join(if is_account {
+        let path = if is_account {
             self.account_path
         } else {
             self.path
-        })
+        };
+        // Part by part, so that Windows has one kind of slash in it: a path
+        // with both isn't taken for the real one (`trust_file::is_canonical`).
+        dunce::simplified(root)
+            .components()
+            .chain(Path::new(path).components())
+            .collect()
     }
 }
 
@@ -361,14 +366,8 @@ pub fn carry_repository_trust(
         require_multiple_accounts()?;
     }
     let homes = record.files(platform_home, &shared_accounts(dure_home)?);
-    carry(
-        &root.join(record.path),
-        &homes,
-        dure_home,
-        repository,
-        worktree,
-    )
-    .map_err(|error| format!("{}: {error}", record.path))
+    carry(&record.at(root), &homes, dure_home, repository, worktree)
+        .map_err(|error| format!("{}: {error}", record.path))
 }
 
 /// Records `folder` as trusted in `provider`'s record in `root` when the person
@@ -394,7 +393,7 @@ pub fn carry_account_trust(
         require_multiple_accounts()?;
     }
     let homes = record.files(platform_home, &shared_accounts(dure_home)?);
-    antigravity_trust::carry_account_trust(&root.join(record.path), &homes, dure_home, folder)
+    antigravity_trust::carry_account_trust(&record.at(root), &homes, dure_home, folder)
         .map_err(|error| format!("{}: {error}", record.path))
 }
 
@@ -431,10 +430,7 @@ mod codex_config_tests;
 mod kept_settings;
 #[cfg(test)]
 mod kept_settings_tests;
-#[cfg(unix)]
-mod overlay_topology;
-#[cfg(windows)]
-#[path = "overlay_topology/windows.rs"]
+mod linked_profile;
 mod overlay_topology;
 mod own_settings;
 #[cfg(test)]
@@ -470,7 +466,8 @@ mod app_home {
 use codex_approvals::{Rewritten, made_in_the_account};
 use dure_app::provider_credential_environment_policy_v1;
 use dure_private_files::{
-    Entry, create_private_directory, create_private_file, open_without_following,
+    Entry, create_private_directory, create_private_file, open_without_following, replace_file,
+    unlink_folder,
 };
 use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
@@ -554,10 +551,8 @@ pub struct OverlayPolicy {
     settings_files: &'static [SettingsFile],
     /// The shared directory the provider fills with a copy of its own when
     /// it starts, which is set aside to make its link (#3866).
-    #[cfg(unix)]
     regenerated_copy: Option<regenerated_copy::RegeneratedCopy>,
     /// Codex rewrites this append file by rename when deleting a named conversation.
-    #[cfg(unix)]
     codex_session_index: Option<&'static str>,
 }
 
@@ -609,9 +604,7 @@ const CODEX_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     append_files: CODEX_APPEND_FILES,
     spawn_sync_files: CODEX_SPAWN_SYNC_FILES,
     settings_files: kept_settings::CODEX_FILES,
-    #[cfg(unix)]
     regenerated_copy: Some(regenerated_copy::CODEX_SYSTEM_SKILLS),
-    #[cfg(unix)]
     codex_session_index: Some("session_index.jsonl"),
 };
 const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
@@ -623,9 +616,7 @@ const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     append_files: CLAUDE_APPEND_FILES,
     spawn_sync_files: CLAUDE_SPAWN_SYNC_FILES,
     settings_files: kept_settings::CLAUDE_FILES,
-    #[cfg(unix)]
     regenerated_copy: None,
-    #[cfg(unix)]
     codex_session_index: None,
 };
 static OVERLAY_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -932,7 +923,7 @@ fn credential_app_root(home: &Path, create: bool) -> Result<PathBuf, String> {
     let legacy_alias = validate_legacy_app_root_alias(home)?;
     let root_path = home.join(crate::app_home::DIR_NAME);
     let root = if create {
-        create_or_require_owned_directory(&root_path, "Dure root", 0o700)?
+        platform::own_dure_root(&root_path)?
     } else {
         require_owned_real_directory(&root_path, "Dure root")?
     };
@@ -1003,7 +994,7 @@ pub fn create_account_profile_directory_with_status(
     if safe.is_empty() {
         return Err("The name is empty".to_string());
     }
-    let dure = create_or_require_owned_directory(app_root, "Dure root", 0o700)?;
+    let dure = platform::own_dure_root(app_root)?;
     let account_root =
         create_or_require_owned_directory(&dure.join("accounts"), "account root", 0o700)?;
     let (account_directory, created) = owned_directory_with_status(
@@ -1013,19 +1004,11 @@ pub fn create_account_profile_directory_with_status(
     )?;
     match provider {
         "codex" => {
-            create_or_require_owned_directory(
-                &platform_home.join(".codex"),
-                "canonical provider state",
-                0o700,
-            )?;
+            platform::own_provider_directory(&platform_home.join(".codex"))?;
             prepare_codex_overlay(platform_home, &account_directory, None, None)?;
         }
         "claude" => {
-            create_or_require_owned_directory(
-                &platform_home.join(".claude"),
-                "canonical provider state",
-                0o700,
-            )?;
+            platform::own_provider_directory(&platform_home.join(".claude"))?;
             prepare_claude_overlay(platform_home, &account_directory, None)?;
         }
         _ => {
@@ -1402,24 +1385,22 @@ struct PublishedPath {
 }
 
 impl PublishedPath {
-    #[cfg(unix)]
-    fn from_metadata(path: PathBuf, metadata: &std::fs::Metadata) -> Self {
+    fn from_entry(path: PathBuf, entry: &Entry) -> Self {
         Self {
             path,
-            generation: FileGeneration::from(metadata),
-            content_sensitive: !metadata.is_dir(),
+            generation: FileGeneration::of(entry),
+            content_sensitive: !entry.metadata().is_dir(),
         }
     }
 
-    #[cfg(unix)]
     fn observe(path: PathBuf) -> Result<Self, String> {
-        let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
+        let entry = Entry::at(&path).map_err(|error| {
             typed_error(
                 "credential_overlay_io",
                 format!("observe published overlay entry: {error}"),
             )
         })?;
-        Ok(Self::from_metadata(path, &metadata))
+        Ok(Self::from_entry(path, &entry))
     }
 
     fn is_current(&self) -> bool {
@@ -1434,13 +1415,9 @@ impl PublishedPath {
 #[derive(Default)]
 struct OverlayTransaction {
     created: Vec<PublishedPath>,
-    #[cfg(unix)]
     created_directories: Vec<PublishedPath>,
-    #[cfg(unix)]
     removed_directories: Vec<overlay_topology::RemovedDirectory>,
-    #[cfg(unix)]
     set_aside: Vec<regenerated_copy::SetAsideDirectory>,
-    #[cfg(unix)]
     session_index: Option<codex_session_index::Repair>,
     replacements: Vec<Replacement>,
     committed: bool,
@@ -1451,7 +1428,6 @@ impl OverlayTransaction {
         self.created.push(published);
     }
 
-    #[cfg(unix)]
     fn record_created_directory(&mut self, published: PublishedPath) {
         self.created_directories.push(published);
     }
@@ -1464,11 +1440,9 @@ impl OverlayTransaction {
         // The overlay is already published. Backup cleanup must never make
         // Drop interpret it as uncommitted and remove a live destination.
         self.committed = true;
-        #[cfg(unix)]
         for set_aside in &self.set_aside {
             set_aside.report();
         }
-        #[cfg(unix)]
         if self.session_index.is_some() {
             regenerated_copy::report(regenerated_copy::SetAside::CodexSessionIndex);
         }
@@ -1482,7 +1456,6 @@ impl OverlayTransaction {
                     )
                 });
             } else {
-                #[cfg(unix)]
                 let _ = sync_parent_directory(&replacement.published.path);
             }
         }
@@ -1495,36 +1468,30 @@ impl Drop for OverlayTransaction {
         if self.committed {
             return;
         }
-        #[cfg(unix)]
         if let Some(repair) = &self.session_index {
             repair.restore();
         }
         for replacement in self.replacements.iter().rev() {
             if replacement.published.is_current() {
                 // Renamed over the new file, so the account is never without one.
-                let _ = std::fs::rename(&replacement.backup, &replacement.published.path);
+                let _ = replace_file(&replacement.backup, &replacement.published.path);
             } else {
                 let _ = std::fs::remove_file(&replacement.backup);
             }
-            #[cfg(unix)]
             let _ = sync_parent_directory(&replacement.published.path);
         }
         for created in self.created.iter().rev() {
             if created.is_current() {
-                let _ = std::fs::remove_file(&created.path);
-                #[cfg(unix)]
+                let _ = remove_published(&created.path);
                 let _ = sync_parent_directory(&created.path);
             }
         }
-        #[cfg(unix)]
         for set_aside in self.set_aside.iter().rev() {
             set_aside.restore();
         }
-        #[cfg(unix)]
         for removed in self.removed_directories.iter().rev() {
             let _ = removed.restore();
         }
-        #[cfg(unix)]
         for created in self.created_directories.iter().rev() {
             if created.is_current() {
                 let _ = std::fs::remove_dir(&created.path);
@@ -1532,6 +1499,14 @@ impl Drop for OverlayTransaction {
             }
         }
     }
+}
+
+/// Removes a file or link this launch made, never what a link leads to.
+fn remove_published(path: &Path) -> std::io::Result<()> {
+    if Entry::at(path)?.is_link() {
+        return unlink_folder(path);
+    }
+    std::fs::remove_file(path)
 }
 
 /// The step a test has the disk refuse, as a full one does.
@@ -1592,7 +1567,6 @@ fn unique_sidecar_path(destination: &Path, kind: &str) -> Result<PathBuf, String
     )))
 }
 
-#[cfg(unix)]
 fn sync_parent_directory(path: &Path) -> Result<(), WriteFailure> {
     let parent = path.parent().ok_or_else(|| {
         typed_error(
@@ -1600,9 +1574,7 @@ fn sync_parent_directory(path: &Path) -> Result<(), WriteFailure> {
             "overlay entry has no parent directory",
         )
     })?;
-    File::open(parent)
-        .and_then(|directory| directory.sync_all())
-        .map_err(WriteFailure::at(WriteStep::Sync))
+    dure_private_files::sync_folder(parent).map_err(WriteFailure::at(WriteStep::Sync))
 }
 
 fn canonical_entry_exists(path: &Path) -> Result<bool, String> {
@@ -1616,10 +1588,7 @@ fn canonical_entry_exists(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn require_canonical_entry(
-    path: &Path,
-    expected_directory: bool,
-) -> Result<std::fs::Metadata, String> {
+fn require_canonical_entry(path: &Path, expected_directory: bool) -> Result<Entry, String> {
     inspect_canonical_entry(path, expected_directory)?.ok_or_else(|| {
         typed_error(
             "credential_overlay_source_untrusted",
@@ -1628,10 +1597,7 @@ fn require_canonical_entry(
     })
 }
 
-fn inspect_canonical_entry(
-    path: &Path,
-    expected_directory: bool,
-) -> Result<Option<std::fs::Metadata>, String> {
+fn inspect_canonical_entry(path: &Path, expected_directory: bool) -> Result<Option<Entry>, String> {
     let entry = match Entry::at(path) {
         Ok(entry) => entry,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1654,10 +1620,9 @@ fn inspect_canonical_entry(
             "canonical entry has an unexpected type or owner",
         ));
     }
-    Ok(Some(metadata.clone()))
+    Ok(Some(entry))
 }
 
-#[cfg(unix)]
 fn ensure_overlay_parent_directories(
     account_directory: &Path,
     relative_path: &Path,
@@ -1900,7 +1865,7 @@ fn atomic_replace_keeping(
         if let Err(error) = fault
             .disk
             .check(WriteStep::Publish)
-            .and_then(|()| std::fs::rename(&temporary, destination))
+            .and_then(|()| replace_file(&temporary, destination))
         {
             let _ = std::fs::remove_file(&temporary);
             let _ = std::fs::remove_file(&backup);
@@ -1908,7 +1873,7 @@ fn atomic_replace_keeping(
         }
         transaction.record_replacement(published, backup);
     } else {
-        if let Err(error) = std::fs::rename(&temporary, destination) {
+        if let Err(error) = replace_file(&temporary, destination) {
             let _ = std::fs::remove_file(&temporary);
             return Err(WriteFailure::at(WriteStep::Publish)(error));
         }
@@ -1922,15 +1887,6 @@ fn atomic_replace_keeping(
     Ok(true)
 }
 
-// Drop the transaction before releasing the lock, including on a failed
-// refresh. Rollback must finish before another launch can use the profile.
-struct LinkedProfile {
-    transaction: OverlayTransaction,
-    _lock: ProfileLock,
-    account: PathBuf,
-    canonical: PathBuf,
-}
-
 /// Prepares an account's folder for a launch. Returns what kept its settings
 /// files as they were, when something did
 /// ([`PreparedProviderProfileLaunch::unrefreshed`]).
@@ -1941,7 +1897,7 @@ fn prepare_reviewed_overlay(
     mut fault: FaultInjection,
     codex_notify_script: Option<&str>,
 ) -> Result<Option<Unrefreshed>, String> {
-    let linked = platform::prepare_links(home, account_directory, policy, &mut fault)?;
+    let linked = linked_profile::prepare_links(home, account_directory, policy, &mut fault)?;
     let unrefreshed = refresh_settings(
         home,
         &linked.canonical,
@@ -2595,7 +2551,7 @@ fn ensure_overlay_with_codex_notify(
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 fn prepare_codex_overlay_for_test(
     home: &Path,
     account_directory: &Path,
