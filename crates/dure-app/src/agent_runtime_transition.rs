@@ -3364,6 +3364,83 @@ mod tests {
         }
     }
 
+    /// The Agent goes back to where a move that couldn't settle began. The Chat
+    /// it leaves is another provider's, which only such a successor may hold.
+    #[test]
+    fn only_a_way_back_leaves_the_chat_of_another_provider() {
+        let advance = |record: &AgentRuntimeTransitionRecordV1, advance| {
+            advance_agent_runtime_transition_v1(
+                record,
+                &AgentRuntimeTransitionAdvanceRequestV1 {
+                    schema_version: 1,
+                    operation_id: record.intent.operation_id.clone(),
+                    expected_journal_revision: record.journal_revision,
+                    advance,
+                    advanced_at_ms: 120,
+                },
+            )
+            .unwrap()
+        };
+        let AgentRuntimeBindingAuthorityV1::StructuredProtocol { mut binding } =
+            structured_authority()
+        else {
+            panic!("a Chat");
+        };
+        binding.provider_id = ProviderIdV1::new("codex").unwrap();
+        binding.provider_conversation_ref = None;
+        let admitted = AgentRuntimeTransitionRecordV1::admitted(move_to_codex()).unwrap();
+        let stopped = advance(&admitted, AgentRuntimeTransitionAdvanceV1::SourceStopped);
+        let parked = advance(
+            &stopped,
+            AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                replacement_workspace: None,
+                failure: AgentRuntimeTargetFailureV1::new(
+                    AgentRuntimeTargetFailureKindV1::LaunchFailed,
+                    "codex_launch_failed",
+                )
+                .unwrap(),
+                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                    authority: Some(Box::new(AgentRuntimeReplacementAuthorityV1(
+                        AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                            binding: binding.clone(),
+                        },
+                    ))),
+                },
+            },
+        );
+        assert_eq!(parked.left_with_another_provider(), None);
+
+        let mut successor_intent = parked.intent.clone();
+        successor_intent.operation_id = OperationIdV1::new("way-back").unwrap();
+        successor_intent.idempotency_key = "way-back-key".into();
+        successor_intent.target_provider_id = None;
+        successor_intent.target_launch_selection = None;
+        successor_intent.requested_at_ms = 140;
+        let (_, back) = supersede_agent_runtime_transition_v1(
+            &parked,
+            &AgentRuntimeTransitionSupersedeRequestV1 {
+                schema_version: 1,
+                operation_id: parked.intent.operation_id.clone(),
+                expected_journal_revision: parked.journal_revision,
+                successor_intent,
+                superseded_at_ms: 140,
+            },
+        )
+        .unwrap();
+        assert_eq!(back.left_with_another_provider(), Some(&binding));
+        back.validate().unwrap();
+
+        let mut no_successor = back.clone();
+        no_successor.predecessor_operation_id = None;
+        assert!(no_successor.validate().is_err());
+        binding.agent_id = AgentIdV1::new("another-agent").unwrap();
+        let mut foreign = back;
+        foreign.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+        ));
+        assert!(foreign.validate().is_err());
+    }
+
     #[test]
     fn a_move_to_another_provider_starts_its_own_conversation_on_a_whole_selection() {
         let plan = move_to_codex();
