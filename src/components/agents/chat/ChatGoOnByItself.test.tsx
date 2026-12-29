@@ -289,9 +289,8 @@ it("offers the way back to Claude in a Chat where the backend goes there by itse
 	});
 });
 
-it("offers a terminal nothing on the way back to Claude, which Dure doesn't take by itself (#2857)", async () => {
-	backendSays([], []);
-	const { container } = render(
+it("offers a terminal the way back to Claude where the backend goes there by itself (#2857)", async () => {
+	const line = () => (
 		<GoOnByItself
 			list="terminalsGoOnWith"
 			backendProfileId={`backend-${backend}`}
@@ -303,9 +302,27 @@ it("offers a terminal nothing on the way back to Claude, which Dure doesn't take
 				reference_id: "claude-work",
 				credential_generation: "generation-1",
 			}}
-		/>,
+		/>
 	);
+	backendSays([], []);
+	// One that takes only Chats back there.
+	mocks.missing = ["account_recovery.terminals_go_on_with.to_claude.v1"];
+	const older = render(line());
 	await act(async () => {});
-	expect(container.innerHTML).toBe("");
+	expect(older.container.innerHTML).toBe("");
 	expect(mocks.get).not.toHaveBeenCalled();
+	older.unmount();
+
+	backend += 1;
+	backendSays([], []);
+	mocks.missing = [];
+	render(line());
+	const name = t("agents.chat.notice.byItself.allow", { provider: "Claude Code" });
+	fireEvent.click(await screen.findByRole("button", { name }));
+	expect(await screen.findByText(t("agents.chat.notice.byItself.onTerminal", { provider: "Claude Code" }))).toBeTruthy();
+	expect(mocks.put.mock.calls[0]?.[0]).toMatchObject({
+		providerId: "codex",
+		goOnWith: [],
+		terminalsGoOnWith: [{ profile: { providerId: "claude", referenceId: "claude-work" } }],
+	});
 });
