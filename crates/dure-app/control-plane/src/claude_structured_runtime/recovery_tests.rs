@@ -537,7 +537,7 @@ fn dead_relay(files: &ClaudeRuntimeFiles, workspace_id: &str) -> SessionDescript
 /// The pinned Node and the SDK host's entrypoint, with a stand-in Claude
 /// installed under `runtime_root`.
 #[cfg(unix)]
-fn install_sdk_host(runtime_root: &Path) -> (PathBuf, PathBuf) {
+pub(super) fn install_sdk_host(runtime_root: &Path) -> (PathBuf, PathBuf) {
     let node =
         dunce::canonicalize(PathBuf::from(std::env::var_os("DURE_NODE_BIN").unwrap())).unwrap();
     let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));

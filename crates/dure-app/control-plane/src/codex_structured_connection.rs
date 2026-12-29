@@ -291,6 +291,19 @@ async fn open_thread(
     }
 }
 
+/// Whether Codex answered `initialize` from `home`. Windows has more than one
+/// spelling for a folder, and Codex gives the one it resolved.
+fn runs_in(initialized: &serde_json::Value, home: &Path) -> bool {
+    let named = initialized.get("codexHome").and_then(|home| home.as_str());
+    named.map(Path::new).is_some_and(|named| {
+        named == home
+            || matches!(
+                (dunce::canonicalize(named), dunce::canonicalize(home)),
+                (Ok(named), Ok(home)) if named == home
+            )
+    })
+}
+
 /// Whether the app-server runs on the login a Chat that it serves names: in
 /// `home`, when the login has its own, and signed in.
 async fn confirm_login(
@@ -298,13 +311,7 @@ async fn confirm_login(
     initialized: &serde_json::Value,
     home: Option<&Path>,
 ) -> Result<(), Error> {
-    if home.is_some_and(|expected| {
-        initialized
-            .get("codexHome")
-            .and_then(serde_json::Value::as_str)
-            .map(Path::new)
-            != Some(expected)
-    }) {
+    if home.is_some_and(|expected| !runs_in(initialized, expected)) {
         return Err(runs_on_another_home());
     }
     let account = client
@@ -689,6 +696,23 @@ mod tests {
             .map(|word| format!("w{word}"))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    #[test]
+    fn a_home_is_one_folder_however_it_is_spelled() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = dunce::canonicalize(folder.path()).unwrap().join("codex");
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        std::fs::create_dir(home.with_file_name("other")).unwrap();
+        let answers = |named: &Path| runs_in(&json!({ "codexHome": named }), &home);
+
+        assert!(answers(&home));
+        assert!(answers(&home.join("sessions").join("..")));
+        #[cfg(windows)]
+        assert!(answers(&std::fs::canonicalize(&home).unwrap()));
+        assert!(!answers(&home.with_file_name("other")));
+        assert!(!answers(&home.join("gone")));
+        assert!(!runs_in(&json!({}), &home));
     }
 
     /// A launch the app-server refuses says what it refused and why, rather

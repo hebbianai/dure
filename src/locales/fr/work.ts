@@ -280,7 +280,6 @@ export const work: Record<string, string> = {
 	"work.new.terminalSetting": "Pour démarrer dans un terminal, modifiez le réglage « {setting} ».",
 	"work.new.terminalReportsTo": "Un agent démarré dans un terminal ne peut pas rendre compte à un autre agent.",
 	"work.new.limit": "Ce compte a atteint sa limite",
-	"work.new.notOnThisComputer": "Pas sur cet ordinateur",
 	"work.new.reviewOptions": "Voir les options",
 	"work.new.reconnect": "Reconnecter",
 	"work.new.useServer": "Utiliser un serveur",
