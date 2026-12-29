@@ -16,7 +16,7 @@ export function useDraftAttachmentPictures<
 >(
 	attachments: readonly T[],
 	options?: {
-		readPath?: (path: string) => Promise<InlineImage>;
+		readPath?: (path: string) => Promise<InlineImage | undefined>;
 	},
 ): (file: T) => string | undefined {
 	const readPathRef = useRef(options?.readPath);
@@ -28,7 +28,7 @@ export function useDraftAttachmentPictures<
 				const reader = readPathRef.current;
 				if (reader) return reader(path);
 				if (typeof isTauri !== "function" || !isTauri()) {
-					return Promise.reject(new Error("chat_attachment_unavailable"));
+					return Promise.resolve(undefined);
 				}
 				return readChatAttachment(path);
 			},

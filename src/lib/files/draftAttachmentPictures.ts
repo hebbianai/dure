@@ -263,7 +263,9 @@ export function draftAttachmentPicturePlan(
 interface DraftAttachmentPictureStoreOptions {
 	limit?: number;
 	decode?: (dataB64: string, mediaType: string) => Promise<string | undefined>;
-	readPath?: (path: string) => Promise<{ mime: string; dataB64: string }>;
+	readPath?: (
+		path: string,
+	) => Promise<{ mime: string; dataB64: string } | undefined>;
 }
 
 /** Stateful thumbnail resolver for one composer instance: deduplicates
@@ -323,6 +325,7 @@ export function createDraftAttachmentPictureStore({
 					}
 					if (!readPath) return undefined;
 					const image = await readPath(plan.path);
+					if (!image) return undefined;
 					const resolvedType = pictureMediaType({
 						fileName: file.fileName,
 						mediaType: image.mime,

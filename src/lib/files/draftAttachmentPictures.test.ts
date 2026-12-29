@@ -222,10 +222,11 @@ describe("draft attachment thumbnails", () => {
 		);
 		const readPath = vi.fn(async (path: string) => {
 			if (path.endsWith("missing.png")) throw new Error("missing");
+			if (path.endsWith("unavailable.png")) return undefined;
 			return { mime: "image/png", dataB64: "LOCAL" };
 		});
 		const store = createDraftAttachmentPictureStore({
-			limit: 2,
+			limit: 4,
 			decode,
 			readPath,
 		});
@@ -245,26 +246,31 @@ describe("draft attachment thumbnails", () => {
 			fileName: "missing.png",
 			path: "/app/chat-attachments/s/missing.png",
 		};
+		const unavailable = {
+			fileName: "unavailable.png",
+			path: "/app/chat-attachments/s/unavailable.png",
+		};
 
 		// Repeated ensure calls while in flight do not start duplicate decodes.
-		store.ensure([slow, slow, broken, pdf, local, missing]);
-		store.ensure([slow, broken, pdf, local, missing]);
+		store.ensure([slow, slow, broken, pdf, local, missing, unavailable]);
+		store.ensure([slow, broken, pdf, local, missing, unavailable]);
 		await vi.waitFor(() => {
 			expect(store.pictureOf(local)).toBe(
 				"data:image/png;base64,image/png:LOCAL",
 			);
 		});
 		expect(decode).toHaveBeenCalledTimes(3); // slow, broken, local
-		expect(readPath).toHaveBeenCalledTimes(2); // local, missing
+		expect(readPath).toHaveBeenCalledTimes(3); // local, missing, unavailable
 
 		// Undecodable and unreadable entries stay undefined and are not retried.
-		store.ensure([broken, missing]);
+		store.ensure([broken, missing, unavailable]);
 		await Promise.resolve();
 		expect(decode).toHaveBeenCalledTimes(3);
-		expect(readPath).toHaveBeenCalledTimes(2);
+		expect(readPath).toHaveBeenCalledTimes(3);
 		expect(store.pictureOf(broken)).toBeUndefined();
 		expect(store.pictureOf(pdf)).toBeUndefined();
 		expect(store.pictureOf(missing)).toBeUndefined();
+		expect(store.pictureOf(unavailable)).toBeUndefined();
 
 		// Clearing cancels in-flight resolution and allows fresh decoding afterward.
 		store.clear();
