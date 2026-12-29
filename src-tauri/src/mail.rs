@@ -13,12 +13,39 @@ use dure_app::app_sign_in::{
 };
 use relay::Answer;
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::collections::BTreeMap;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Webview};
 
-// One tracker connection. Never exchange the same refresh token twice or
-// revoke its predecessor while the replacement is being saved.
-static RENEWAL: Mutex<()> = Mutex::new(());
+// Never exchange the same refresh token twice or revoke its predecessor while
+// the replacement is being saved, without letting one slow connection block others.
+static RENEWALS: LazyLock<Mutex<BTreeMap<ConnectionIdV1, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+const REVOKE_DEADLINE: Duration = Duration::from_secs(8);
+
+fn renewal_lock(id: &ConnectionIdV1) -> Result<Arc<Mutex<()>>> {
+    let mut map = RENEWALS.lock().map_err(|_| STORAGE)?;
+    Ok(Arc::clone(
+        map.entry(id.clone())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    ))
+}
+
+fn clear_renewal_lock(id: &ConnectionIdV1) {
+    if let Ok(mut map) = RENEWALS.lock() {
+        map.remove(id);
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum SettingsOutcome {
+    Ok,
+    Cancelled,
+    MissingSignIn,
+    UnconfirmedRevocation,
+    ConfirmSignInHost(String),
+}
 
 struct Owner {
     accounts: Accounts<SystemSignIns>,
@@ -90,16 +117,23 @@ fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
 }
 
 // The service call never holds the state lock. A grant or session change
-// during the call discards even a successful result.
-fn read(app: &AppHandle, query: Query) -> Answer {
+// during the call discards even a successful result. A renewed sign-in that
+// arrives after the caller's read deadline is still saved for the next read.
+fn read(app: &AppHandle, query: Query, deadline: Instant) -> Answer {
     let id = &query.connection_id;
     let service = query.action.service();
     let mut revision = None;
     let mut load_failure = Answer::Retry;
     let prepare = |force| {
-        let _guard = match service {
+        let lock = match service {
             Service::Mail => None,
-            Service::Issues => Some(RENEWAL.lock().map_err(|_| oauth::Error::Unavailable)?),
+            Service::Issues | Service::Custom => {
+                Some(renewal_lock(id).map_err(|_| oauth::Error::Unavailable)?)
+            }
+        };
+        let _guard = match &lock {
+            Some(mutex) => Some(mutex.lock().map_err(|_| oauth::Error::Unavailable)?),
+            None => None,
         };
         let (before, token) = access(
             app,
@@ -118,15 +152,20 @@ fn read(app: &AppHandle, query: Query) -> Answer {
             oauth::Error::Unavailable
         })?;
         revision = Some(before);
-        if service.is_mail() {
-            return Ok(token);
+        if Instant::now() >= deadline {
+            return Err(oauth::Error::Timeout);
         }
-        let Some(fresh) = oauth::refresh_issues(&token, force)? else {
+        let renewed = match service {
+            Service::Mail => return Ok(token),
+            Service::Issues => oauth::refresh_issues(&token, force, deadline)?,
+            Service::Custom => oauth::custom::refresh(&token, force, deadline)?,
+        };
+        let Some(fresh) = renewed else {
             return Ok(token);
         };
-        // A concurrent project change cancels this request but the rotated
-        // grant must survive for the next read or a pending revocation.
-        access(
+        // A concurrent project change or expired read deadline cancels this
+        // request, but the rotated grant must survive for the next read.
+        let saved = access(
             app,
             || {},
             |book| {
@@ -141,15 +180,26 @@ fn read(app: &AppHandle, query: Query) -> Answer {
                 book.token(id)
             },
         )
-        .map_err(|_| oauth::Error::Unavailable)
+        .map_err(|_| oauth::Error::Unavailable)?;
+        if Instant::now() >= deadline {
+            return Err(oauth::Error::Timeout);
+        }
+        Ok(saved)
     };
     let answer = with_token(
         service,
         prepare,
         |token: zeroize::Zeroizing<Vec<u8>>| match &query.action {
-            Action::Read(thread) => oauth::get_thread(&token, thread).map(Answer::Messages),
-            Action::Search(text) => oauth::search_threads(&token, text).map(Answer::Threads),
-            action => oauth::read_issues(&token, action).map(Answer::Issues),
+            Action::Read(thread) => {
+                oauth::get_thread(&token, thread, deadline).map(Answer::Messages)
+            }
+            Action::Search(text) => {
+                oauth::search_threads(&token, text, deadline).map(Answer::Threads)
+            }
+            action @ (Action::ListTools | Action::CallTool { .. }) => {
+                oauth::custom::read(&token, action, deadline)
+            }
+            action => oauth::read_issues(&token, action, deadline).map(Answer::Issues),
         },
     );
     let Some(revision) = revision else {
@@ -166,7 +216,7 @@ fn with_token<T>(
     mut call: impl FnMut(T) -> std::result::Result<Answer, oauth::Error>,
 ) -> std::result::Result<Answer, oauth::Error> {
     match call(prepare(false)?) {
-        Err(oauth::Error::Reconnect) if service == Service::Issues => call(prepare(true)?),
+        Err(oauth::Error::Reconnect) if !service.is_mail() => call(prepare(true)?),
         other => other,
     }
 }
@@ -201,6 +251,9 @@ fn finish(
 
 fn reason(error: oauth::Error) -> &'static str {
     match error {
+        oauth::Error::InvalidAddress => "custom_invalid_address",
+        oauth::Error::NoSelfRegistration => "custom_no_self_registration",
+        oauth::Error::NoReadOnlyTools => "custom_no_read_only_tools",
         oauth::Error::Cancelled => "cancelled",
         oauth::Error::InvalidClient => "invalid_client",
         oauth::Error::TooLong => "too_long",
@@ -220,16 +273,18 @@ pub(crate) fn mail_supported(webview: Webview) -> bool {
 async fn settings(
     app: AppHandle,
     webview: Webview,
-    action: impl FnOnce(&AppHandle) -> Result<()> + Send + 'static,
+    action: impl FnOnce(&AppHandle) -> Result<SettingsOutcome> + Send + 'static,
 ) -> Result<Value> {
     if !mail_supported(webview) {
         return Err("unavailable");
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let missing = match action(&app) {
-            Err("cancelled") => return Ok(Value::Null),
-            Err("missing_sign_in") => true,
-            other => { other?; false },
+        let (missing, unconfirmed, confirm_host) = match action(&app)? {
+            SettingsOutcome::Ok => (false, false, None),
+            SettingsOutcome::Cancelled => return Ok(Value::Null),
+            SettingsOutcome::MissingSignIn => (true, false, None),
+            SettingsOutcome::UnconfirmedRevocation => (false, true, None),
+            SettingsOutcome::ConfirmSignInHost(host) => (false, false, Some(host)),
         };
         with_accounts(&app, |book| {
             let connections: Vec<_> = book
@@ -244,7 +299,16 @@ async fn settings(
                     })
                 })
                 .collect();
-            Ok(json!({"connections":connections,"missingSignIn":missing,"issuesHost":oauth::ISSUES_HOST}))
+            let mut reply = json!({
+                "connections": connections,
+                "missingSignIn": missing,
+                "unconfirmedRevocation": unconfirmed,
+                "issuesHost": oauth::ISSUES_HOST
+            });
+            if let Some(host) = confirm_host {
+                reply["confirmSignInHost"] = json!(host);
+            }
+            Ok(reply)
         })
     })
     .await
@@ -253,7 +317,7 @@ async fn settings(
 
 #[tauri::command]
 pub(crate) async fn mail_connections(app: AppHandle, webview: Webview) -> Result<Value> {
-    settings(app, webview, |_| Ok(())).await
+    settings(app, webview, |_| Ok(SettingsOutcome::Ok)).await
 }
 
 #[tauri::command]
@@ -264,17 +328,23 @@ pub(crate) async fn mail_connect(
 ) -> Result<Value> {
     settings(app, webview, move |app| {
         with_accounts(app, |_| Ok(()))?;
-        let auth = oauth::connect(app).map_err(reason)?;
-        with_accounts(app, |book| book.connect(Service::Mail, None, name, auth))
+        let auth = match oauth::connect(app) {
+            Ok(auth) => auth,
+            Err(oauth::Error::Cancelled) => return Ok(SettingsOutcome::Cancelled),
+            Err(error) => return Err(reason(error)),
+        };
+        with_accounts(app, |book| book.connect(Service::Mail, None, name, auth))?;
+        Ok(SettingsOutcome::Ok)
     })
     .await
 }
 
-fn sign_in_issues(app: &AppHandle, previous: Option<&ConnectionIdV1>) -> Result<()> {
+fn sign_in_issues(app: &AppHandle, previous: Option<&ConnectionIdV1>) -> Result<SettingsOutcome> {
     let confirmed = if let Some(id) = previous {
         // An expired access token can still have a valid refresh grant.
         // Keep the old row for retry until the service confirms revocation.
-        let _guard = RENEWAL.lock().map_err(|_| STORAGE)?;
+        let lock = renewal_lock(id)?;
+        let _guard = lock.lock().map_err(|_| STORAGE)?;
         let token = with_accounts(app, |book| {
             let row = book.find(id)?;
             if row.service != Service::Issues || !row.needs_sign_in || row.removing {
@@ -286,17 +356,27 @@ fn sign_in_issues(app: &AppHandle, previous: Option<&ConnectionIdV1>) -> Result<
     } else {
         true
     };
-    let auth = oauth::connect_issues(app).map_err(reason)?;
+    let auth = match oauth::connect_issues(app) {
+        Ok(auth) => auth,
+        Err(oauth::Error::Cancelled) => return Ok(SettingsOutcome::Cancelled),
+        Err(error) => return Err(reason(error)),
+    };
     let issued = auth.token.clone();
     let result = with_accounts(app, |book| {
         book.connect(Service::Issues, previous, None, auth)
     });
     if result.is_err() {
         let _ = oauth::revoke_issues(&issued);
-    } else if !confirmed {
-        return Err("missing_sign_in");
+        result?;
     }
-    result
+    if let Some(id) = previous {
+        clear_renewal_lock(id);
+    }
+    Ok(if confirmed {
+        SettingsOutcome::Ok
+    } else {
+        SettingsOutcome::MissingSignIn
+    })
 }
 
 #[tauri::command]
@@ -311,6 +391,91 @@ pub(crate) async fn issues_connect(app: AppHandle, webview: Webview) -> Result<V
         sign_in_issues(app, None)
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn custom_connect(
+    app: AppHandle,
+    webview: Webview,
+    address: String,
+    sign_in_host: Option<String>,
+) -> Result<Value> {
+    settings(app, webview, move |app| {
+        sign_in_custom(app, &address, None, sign_in_host.as_deref())
+    })
+    .await
+}
+
+fn sign_in_custom(
+    app: &AppHandle,
+    raw: &str,
+    previous: Option<&ConnectionIdV1>,
+    confirmed_sign_in_host: Option<&str>,
+) -> Result<SettingsOutcome> {
+    let (address, host) = oauth::custom::parse_custom_address(raw).map_err(reason)?;
+    let old_token = if let Some(id) = previous {
+        let lock = renewal_lock(id)?;
+        let _guard = lock.lock().map_err(|_| STORAGE)?;
+        with_accounts(app, |book| {
+            let row = book.find(id)?;
+            if row.service != Service::Custom
+                || !row.needs_sign_in
+                || row.removing
+                || row.address != address.as_str()
+            {
+                return Err("unavailable");
+            }
+            book.optional_token(id)
+        })?
+    } else {
+        with_accounts(app, |book| {
+            book.check_new(Service::Custom, address.as_str())
+        })?;
+        None
+    };
+    let (auth, name) = match oauth::custom::connect(app, address, host, confirmed_sign_in_host) {
+        Ok(oauth::custom::ConnectOutcome::Connected(auth, name)) => (auth, name),
+        Ok(oauth::custom::ConnectOutcome::ConfirmSignInHost(sign_in_host)) => {
+            return Ok(SettingsOutcome::ConfirmSignInHost(sign_in_host));
+        }
+        Err(oauth::Error::Cancelled) => return Ok(SettingsOutcome::Cancelled),
+        Err(error) => return Err(reason(error)),
+    };
+    let issued = auth.token.clone();
+    finish_custom_sign_in(
+        &issued,
+        old_token,
+        || {
+            with_accounts(app, |book| {
+                book.connect(Service::Custom, previous, Some(name), auth)
+            })
+        },
+        |bytes| oauth::custom::revoke_until(bytes, Instant::now() + REVOKE_DEADLINE),
+        || {
+            if let Some(id) = previous {
+                clear_renewal_lock(id);
+            }
+        },
+    )
+}
+
+fn finish_custom_sign_in(
+    issued: &[u8],
+    old_token: Option<zeroize::Zeroizing<Vec<u8>>>,
+    save: impl FnOnce() -> Result<()>,
+    mut revoke: impl FnMut(&[u8]) -> std::result::Result<bool, oauth::Error>,
+    on_saved: impl FnOnce(),
+) -> Result<SettingsOutcome> {
+    if let Err(error) = save() {
+        let _ = revoke(issued);
+        return Err(error);
+    }
+    on_saved();
+    // An unclear or failing revocation never stops signing in again.
+    if let Some(old) = old_token {
+        let _ = revoke(&old);
+    }
+    Ok(SettingsOutcome::Ok)
 }
 
 #[tauri::command]
@@ -349,9 +514,7 @@ pub(crate) async fn mail_project(
     settings(app, webview, move |app| {
         with_accounts(app, |book| {
             let row = book.find(&id)?;
-            if row.removing
-                || row.unsaved
-                || (allow && row.service == Service::Issues && row.needs_sign_in)
+            if row.removing || row.unsaved || (allow && !row.service.is_mail() && row.needs_sign_in)
             {
                 return Err(STORAGE);
             }
@@ -368,7 +531,7 @@ pub(crate) async fn mail_project(
         if !allow {
             let _ = with_accounts(app, |book| book.save_restrictions(&id));
         }
-        Ok(())
+        Ok(SettingsOutcome::Ok)
     })
     .await
 }
@@ -378,29 +541,36 @@ pub(crate) async fn mail_reconnect(
     app: AppHandle,
     webview: Webview,
     id: ConnectionIdV1,
+    sign_in_host: Option<String>,
 ) -> Result<Value> {
     settings(app, webview, move |app| {
-        let token = with_accounts(app, |book| {
+        let target = with_accounts(app, |book| {
             let row = book.find(&id)?;
             if row.removing || row.unsaved {
                 return Err(STORAGE);
             }
-            if row.service == Service::Issues {
-                return if row.needs_sign_in {
-                    Ok(None)
-                } else {
-                    Err("duplicate")
-                };
+            if !row.service.is_mail() && !row.needs_sign_in {
+                return Err("duplicate");
             }
-            book.token(&id).map(Some)
+            Ok((row.service, row.address.clone()))
         })?;
-        let Some(token) = token else {
-            return sign_in_issues(app, Some(&id));
+        match target {
+            (Service::Issues, _) => return sign_in_issues(app, Some(&id)),
+            (Service::Custom, address) => {
+                return sign_in_custom(app, &address, Some(&id), sign_in_host.as_deref());
+            }
+            (Service::Mail, _) => {}
+        }
+        let token = with_accounts(app, |book| book.token(&id))?;
+        let auth = match oauth::reconnect(app, &token) {
+            Ok(auth) => auth,
+            Err(oauth::Error::Cancelled) => return Ok(SettingsOutcome::Cancelled),
+            Err(error) => return Err(reason(error)),
         };
-        let auth = oauth::reconnect(app, &token).map_err(reason)?;
         with_accounts(app, |book| {
             book.connect(Service::Mail, Some(&id), None, auth)
-        })
+        })?;
+        Ok(SettingsOutcome::Ok)
     })
     .await
 }
@@ -427,16 +597,21 @@ pub(crate) async fn mail_retry(
     settings(app, webview, move |app| persist_restriction(app, &id)).await
 }
 
-// Keep a retry row on an inconclusive service or storage failure. The
-// account is already disabled, so a slow service never blocks other reads.
-fn persist_restriction(app: &AppHandle, id: &ConnectionIdV1) -> Result<()> {
+// Keep a retry row on an inconclusive service or storage failure for fixed
+// services. Custom disconnects always try revocation once and finish removal
+// locally, reporting when the service did not confirm revocation.
+fn persist_restriction(app: &AppHandle, id: &ConnectionIdV1) -> Result<SettingsOutcome> {
     // Persist the disabled row before waiting on any network operation.
     let Ok(service) = with_accounts(app, |book| book.persist_restriction(id)) else {
-        return Ok(());
+        return Ok(SettingsOutcome::Ok);
     };
-    let _guard = match service {
+    let lock = match service {
         Service::Mail => None,
-        Service::Issues => Some(RENEWAL.lock().map_err(|_| STORAGE)?),
+        Service::Issues | Service::Custom => Some(renewal_lock(id)?),
+    };
+    let _guard = match &lock {
+        Some(mutex) => Some(mutex.lock().map_err(|_| STORAGE)?),
+        None => None,
     };
     let ready = with_accounts(app, |book| {
         book.save_renewal(id)?;
@@ -447,23 +622,131 @@ fn persist_restriction(app: &AppHandle, id: &ConnectionIdV1) -> Result<()> {
         Ok(Some((row.revoked, book.revocation(id)?)))
     });
     let Ok(Some((revoked, token))) = ready else {
-        return Ok(());
+        return Ok(SettingsOutcome::Ok);
     };
+    if service == Service::Custom {
+        let outcome = custom_disconnect_outcome(revoked, token, |bytes| {
+            oauth::custom::revoke_until(bytes, Instant::now() + REVOKE_DEADLINE)
+        });
+        if with_accounts(app, |book| book.finish_removal(id)).is_ok() {
+            clear_renewal_lock(id);
+            return Ok(outcome);
+        }
+        return Ok(SettingsOutcome::Ok);
+    }
     let confirmed = match token {
         None => Ok(revoked),
         Some(bytes) => match service {
             Service::Mail => oauth::revoke(&bytes).map(|()| true),
             Service::Issues => oauth::revoke_issues(&bytes),
+            Service::Custom => unreachable!(),
         },
     };
     let Ok(confirmed) = confirmed else {
-        return Ok(());
+        return Ok(SettingsOutcome::Ok);
     };
-    let _ = with_accounts(app, |book| book.finish_removal(id));
-    if !confirmed {
-        return Err("missing_sign_in");
+    if with_accounts(app, |book| book.finish_removal(id)).is_ok() {
+        clear_renewal_lock(id);
     }
-    Ok(())
+    if !confirmed {
+        return Ok(SettingsOutcome::MissingSignIn);
+    }
+    Ok(SettingsOutcome::Ok)
+}
+
+#[test]
+fn per_connection_renewal_locks_do_not_block_other_connections() {
+    let first = ConnectionIdV1::parse("11111111111111111111111111111111").unwrap();
+    let second = ConnectionIdV1::parse("22222222222222222222222222222222").unwrap();
+    let first_lock = renewal_lock(&first).unwrap();
+    let second_lock = renewal_lock(&second).unwrap();
+    let _held = first_lock.lock().unwrap();
+    assert!(first_lock.try_lock().is_err());
+    assert!(second_lock.try_lock().is_ok());
+    drop(_held);
+    clear_renewal_lock(&first);
+    clear_renewal_lock(&second);
+}
+
+fn custom_disconnect_outcome(
+    revoked: bool,
+    token: Option<zeroize::Zeroizing<Vec<u8>>>,
+    revoke: impl FnOnce(&[u8]) -> std::result::Result<bool, oauth::Error>,
+) -> SettingsOutcome {
+    match token {
+        None if revoked => SettingsOutcome::Ok,
+        None => SettingsOutcome::MissingSignIn,
+        Some(bytes) => match revoke(&bytes) {
+            Ok(true) => SettingsOutcome::Ok,
+            Ok(false) | Err(_) => SettingsOutcome::UnconfirmedRevocation,
+        },
+    }
+}
+
+#[test]
+fn custom_disconnect_always_finishes_and_distinguishes_missing_from_unconfirmed() {
+    let bytes = || Some(zeroize::Zeroizing::new(b"token".to_vec()));
+    assert_eq!(
+        custom_disconnect_outcome(false, bytes(), |_| Ok(true)),
+        SettingsOutcome::Ok
+    );
+    assert_eq!(
+        custom_disconnect_outcome(false, bytes(), |_| Ok(false)),
+        SettingsOutcome::UnconfirmedRevocation
+    );
+    assert_eq!(
+        custom_disconnect_outcome(false, bytes(), |_| Err(oauth::Error::Unavailable)),
+        SettingsOutcome::UnconfirmedRevocation
+    );
+    assert_eq!(
+        custom_disconnect_outcome(false, bytes(), |_| Err(oauth::Error::Timeout)),
+        SettingsOutcome::UnconfirmedRevocation
+    );
+    assert_eq!(
+        custom_disconnect_outcome(false, None, |_| unreachable!()),
+        SettingsOutcome::MissingSignIn
+    );
+    assert_eq!(
+        custom_disconnect_outcome(true, None, |_| unreachable!()),
+        SettingsOutcome::Ok
+    );
+}
+
+#[test]
+fn custom_reconnect_succeeds_even_when_old_token_revocation_is_unclear_or_fails() {
+    let old = || Some(zeroize::Zeroizing::new(b"old-token".to_vec()));
+    for outcome in [Ok(true), Ok(false), Err(oauth::Error::Timeout)] {
+        let mut revoked = Vec::new();
+        let mut cleared = false;
+        let result = finish_custom_sign_in(
+            b"new-token",
+            old(),
+            || Ok(()),
+            |bytes| {
+                revoked.push(bytes.to_vec());
+                outcome
+            },
+            || cleared = true,
+        );
+        assert_eq!(result, Ok(SettingsOutcome::Ok));
+        assert!(cleared);
+        assert_eq!(revoked, vec![b"old-token".to_vec()]);
+    }
+    let mut revoked = Vec::new();
+    let mut cleared = false;
+    let result = finish_custom_sign_in(
+        b"new-token",
+        old(),
+        || Err("storage"),
+        |bytes| {
+            revoked.push(bytes.to_vec());
+            Ok(true)
+        },
+        || cleared = true,
+    );
+    assert_eq!(result, Err("storage"));
+    assert!(!cleared);
+    assert_eq!(revoked, vec![b"new-token".to_vec()]);
 }
 
 #[test]
@@ -489,6 +772,8 @@ fn a_tracker_unauthorized_response_gets_one_renewal_but_an_exchange_failure_gets
     for (service, exchange_fails, expected) in [
         (Service::Issues, false, 2),
         (Service::Issues, true, 1),
+        (Service::Custom, false, 2),
+        (Service::Custom, true, 1),
         (Service::Mail, false, 1),
     ] {
         let mut exchanges = 0;

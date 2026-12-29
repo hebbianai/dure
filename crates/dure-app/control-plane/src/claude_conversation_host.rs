@@ -939,7 +939,7 @@ where
         }
         query_binding.insert(
             "instructions".into(),
-            json!(crate::agent_goal::tool_instructions(
+            json!(crate::structured_provider_runtime::goal::tool_instructions(
                 &attachment.binding.agent_id
             )),
         );

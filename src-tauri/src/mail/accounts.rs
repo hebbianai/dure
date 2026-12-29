@@ -4,7 +4,7 @@
 use super::{oauth, relay::Project, ConnectionIdV1, Service};
 use crate::app_sign_in::SystemSignIns;
 use crate::keystore::Item;
-use dure_app::app_sign_in::relay::{MAX_ISSUE_ACCOUNTS, MAX_MAIL_ACCOUNTS};
+use dure_app::app_sign_in::relay::{MAX_CUSTOM_ACCOUNTS, MAX_ISSUE_ACCOUNTS, MAX_MAIL_ACCOUNTS};
 use dure_app::app_sign_in::{Retention, SignIn, SignInStore, StoreError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -89,7 +89,11 @@ impl Account {
     }
 
     pub fn label(&self) -> String {
-        if self.name == self.address {
+        if self.service == Service::Custom {
+            oauth::custom::parse_custom_address(&self.address)
+                .map(|(_, host)| host)
+                .unwrap_or_else(|_| self.name.clone())
+        } else if self.name == self.address {
             self.name.clone()
         } else {
             format!("{} <{}>", self.name, self.address)
@@ -258,6 +262,10 @@ impl<S: Vault> Accounts<S> {
         Ok((self.revision, self.token(id)?))
     }
 
+    pub fn optional_token(&self, id: &ConnectionIdV1) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        self.loaded(self.find(id)?)
+    }
+
     pub fn token(&mut self, id: &ConnectionIdV1) -> Result<Zeroizing<Vec<u8>>> {
         if let Some(token) = self.loaded(self.find(id)?)? {
             return Ok(token);
@@ -306,6 +314,25 @@ impl<S: Vault> Accounts<S> {
         Ok(())
     }
 
+    pub fn check_new(&self, service: Service, address: &str) -> Result<()> {
+        let limit = match service {
+            Service::Mail => MAX_MAIL_ACCOUNTS,
+            Service::Issues => MAX_ISSUE_ACCOUNTS,
+            Service::Custom => MAX_CUSTOM_ACCOUNTS,
+        };
+        let mut same = self.rows().iter().filter(|a| a.service == service);
+        if same.clone().count() >= limit
+            || same.any(|a| match service {
+                // The host is canonical already. Paths and queries are case sensitive.
+                Service::Custom => a.address == address,
+                _ => a.address.eq_ignore_ascii_case(address),
+            })
+        {
+            return Err("duplicate");
+        }
+        Ok(())
+    }
+
     pub fn connect(
         &mut self,
         service: Service,
@@ -317,6 +344,9 @@ impl<S: Vault> Accounts<S> {
         if let Some(row) = &old {
             if row.removing || row.unsaved || row.service != service {
                 return Err(STORAGE);
+            }
+            if service == Service::Custom && row.address != auth.email {
+                return Err("wrong_account");
             }
             if service.is_mail() {
                 if row.address != auth.email {
@@ -330,16 +360,7 @@ impl<S: Vault> Accounts<S> {
                 return Err("duplicate");
             }
         } else {
-            let limit = match service {
-                Service::Mail => MAX_MAIL_ACCOUNTS,
-                Service::Issues => MAX_ISSUE_ACCOUNTS,
-            };
-            let mut same = self.rows().iter().filter(|a| a.service == service);
-            if same.clone().count() >= limit
-                || same.any(|a| a.address.eq_ignore_ascii_case(&auth.email))
-            {
-                return Err("duplicate");
-            }
+            self.check_new(service, &auth.email)?;
         }
         let row = Account {
             service,
@@ -367,7 +388,7 @@ impl<S: Vault> Accounts<S> {
             .iter_mut()
             .find(|a| &a.id == id)
             .ok_or(STORAGE)?;
-        if row.service != Service::Issues || row.address != auth.email {
+        if row.service.is_mail() || row.address != auth.email {
             return Err("wrong_account");
         }
         row.renewal = Some(auth.token);

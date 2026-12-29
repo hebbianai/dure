@@ -8,9 +8,10 @@ use std::sync::{Arc, RwLock};
 use dure_app::app_sign_in::{
     ConnectionIdV1,
     relay::{
-        ActionV1 as Action, AnswerV1 as Answer, ISSUES_CAPABILITY, MAX_HEADER_BYTES, MAX_THREADS,
-        ProjectV1 as Project, QueryV1 as Query, ServiceV1 as Service, issues_fit, messages_fit,
-        valid_issue_id, valid_search,
+        ActionV1 as Action, AnswerV1 as Answer, CUSTOM_CAPABILITY, ISSUES_CAPABILITY,
+        MAX_HEADER_BYTES, MAX_QUERY_BYTES, MAX_THREADS, ProjectV1 as Project, QueryV1 as Query,
+        ServiceV1 as Service, issues_fit, messages_fit, tool_result_fit, tools_fit, valid_issue_id,
+        valid_search, valid_tool_arguments, valid_tool_name,
     },
 };
 use dure_app::{
@@ -33,6 +34,8 @@ pub(super) use relay::register;
 
 const LIST: &str = "apps.list";
 const SEARCH: &str = "apps.search";
+const LIST_TOOLS: &str = "apps.list_tools";
+const CALL_TOOL: &str = "apps.call_tool";
 const GET_ISSUE: &str = "apps.get_issue";
 const SEARCH_ISSUES: &str = "apps.search_issues";
 pub(super) const OPERATION: &str = "apps.read";
@@ -58,7 +61,10 @@ pub(super) struct Connection {
 }
 
 pub(super) fn operation(name: &str) -> bool {
-    matches!(name, OPERATION | LIST | SEARCH | GET_ISSUE | SEARCH_ISSUES)
+    matches!(
+        name,
+        OPERATION | LIST | SEARCH | GET_ISSUE | SEARCH_ISSUES | LIST_TOOLS | CALL_TOOL
+    )
 }
 
 #[derive(Deserialize)]
@@ -70,6 +76,8 @@ struct Request {
     thread_id: Option<String>,
     issue_id: Option<String>,
     query: Option<String>,
+    tool: Option<String>,
+    arguments: Option<Value>,
 }
 
 fn thread_id(id: &str) -> bool {
@@ -208,8 +216,10 @@ fn too_long() -> BackendDispatchError {
 pub(super) async fn read(
     state: &ServiceState,
     peer: Option<&personal_secret::Peer>,
-    request: &BackendRequest,
+    request: BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
+    // Keep the original JSON guarded across all awaits, including cancellation.
+    let payload = dure_backend_client::Wiped::new(request.body);
     let peer = peer.ok_or_else(retry)?;
     let name = request.operation.as_str();
     let capability = match name {
@@ -217,6 +227,7 @@ pub(super) async fn read(
         SEARCH => "apps.search.v1",
         OPERATION => CAPABILITY,
         GET_ISSUE | SEARCH_ISSUES => ISSUES_CAPABILITY,
+        LIST_TOOLS | CALL_TOOL => CUSTOM_CAPABILITY,
         _ => return Err(retry()),
     };
     let requested = |capability: &str| {
@@ -227,15 +238,18 @@ pub(super) async fn read(
             .any(|cap| cap == capability)
     };
     if !requested(capability)
-        || request
-            .body
+        || payload
+            .0
             .as_object()
             .is_none_or(|body| body.values().any(Value::is_null))
     {
         return Err(retry());
     }
-    let body: Request = serde_json::from_value(request.body.clone()).map_err(|_| retry())?;
+    let body: Request = Request::deserialize(&payload.0).map_err(|_| retry())?;
     if body.schema_version != 1 || !state.is_mutation_authority() {
+        return Err(retry());
+    }
+    if name != CALL_TOOL && (body.tool.is_some() || body.arguments.is_some()) {
         return Err(retry());
     }
     let before = caller(state, peer, &body.session).await.ok_or_else(retry)?;
@@ -248,22 +262,37 @@ pub(super) async fn read(
     ) {
         (LIST, None, None, None, None) => {
             // A mail-only bridge would present an issue tracker as a mailbox.
-            let services = requested(ISSUES_CAPABILITY);
+            let issues = requested(ISSUES_CAPABILITY);
+            let custom = requested(CUSTOM_CAPABILITY);
             let apps = state.mail.read().map_err(|_| retry())?;
             let connections = apps
                 .iter()
                 .filter(|(_, c)| {
-                    (services || c.service.is_mail()) && c.projects.contains(&before.project)
+                    c.projects.contains(&before.project)
+                        && match c.service {
+                            Service::Mail => true,
+                            Service::Issues => issues,
+                            Service::Custom => custom,
+                        }
                 })
                 .map(|(id, c)| {
                     let mut row = json!({"connectionId":id, "account":c.account});
-                    if services {
+                    if issues || custom {
                         row["service"] = json!(c.service);
                     }
                     row
                 })
                 .collect::<Vec<_>>();
             return Ok(json!({"schemaVersion":1, "connections":connections}));
+        }
+        (LIST_TOOLS, Some(id), None, None, None) => (id, Action::ListTools),
+        (CALL_TOOL, Some(id), None, None, None) => {
+            let tool = body.tool.filter(|s| valid_tool_name(s)).ok_or_else(retry)?;
+            let arguments = body
+                .arguments
+                .filter(valid_tool_arguments)
+                .ok_or_else(retry)?;
+            (id, Action::CallTool { tool, arguments })
         }
         (SEARCH, Some(id), None, None, Some(query)) if valid_search(&query) => {
             (id, Action::Search(query))
@@ -288,6 +317,8 @@ pub(super) async fn read(
         project: before.project.clone(),
         action,
     };
+    // Refuse an oversized job before it can tear down the shared stream.
+    dure_backend_client::WipedBytes::encode(&job, MAX_QUERY_BYTES).map_err(|_| too_long())?;
     let (reply, receive) = oneshot::channel();
     connection
         .desktop
@@ -307,11 +338,17 @@ pub(super) async fn read(
     }
     let mut result = json!({"schemaVersion":1, "account":connection.account, "connectionId":id});
     match (name, answer) {
+        (LIST_TOOLS, Answer::Tools(tools)) if tools_fit(&tools) => {
+            result["tools"] = json!(tools);
+        }
+        (CALL_TOOL, Answer::ToolResult(output)) if tool_result_fit(&output) => {
+            result["toolResult"] = json!(output);
+        }
         (_, Answer::TooLong) => return Err(too_long()),
         (GET_ISSUE | SEARCH_ISSUES, Answer::Issues(issues)) if issues_fit(&issues) => {
             match (name, issues.as_slice()) {
                 (GET_ISSUE, [issue])
-                    if request.body["issueId"]
+                    if payload.0["issueId"]
                         .as_str()
                         .is_some_and(|id| id.eq_ignore_ascii_case(&issue.id)) => {}
                 (SEARCH_ISSUES, _) if issues.iter().all(|issue| issue.text.is_empty()) => {}
@@ -323,7 +360,7 @@ pub(super) async fn read(
             if !messages_fit(&messages) {
                 return Err(too_long());
             }
-            result["threadId"] = request.body["threadId"].clone();
+            result["threadId"] = payload.0["threadId"].clone();
             result["messages"] = json!(messages);
         }
         (SEARCH, Answer::Threads(items)) if items.iter().all(|item| thread_id(&item.id)) => {

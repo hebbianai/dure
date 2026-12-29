@@ -4,9 +4,9 @@ use crate::agent_final_response::turn::Completed;
 use crate::phone_hub::personal_replies::answer;
 use crate::phone_hub::personal_route::{Route, Runtimes, pass};
 use crate::phone_hub::{personal_ops, personal_replies};
+use crate::service_fixture::rehost::ready_hmux_session_json;
 use crate::workflow_tests::{
     child_result_delivery_tests as children, kept_notice_tests,
-    runtime_native_rehost_tests::ready_hmux_session_json,
     team_personal_tests::{self, watch},
 };
 use dure_team::conversation::DeliveryState;

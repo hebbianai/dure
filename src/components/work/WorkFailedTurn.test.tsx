@@ -515,10 +515,10 @@ it("tells an agent in a terminal to go on, once, and says why that did not go (#
 	expect(calls.tell).toHaveBeenCalledExactlyOnceWith(
 		expect.anything(), { profile: "local", agentId: "chatty" }, t("agents.chat.recovery.goOnMessage"),
 	);
-	expect(screen.getByText(noticeText({ reason: "unavailable" }, undefined))).toBeTruthy();
+	expect(screen.getByText(noticeText({ reason: "unavailable" }))).toBeTruthy();
 	calls.tell.mockResolvedValueOnce({ taken: true });
 	await press(goOn);
-	expect(screen.queryByText(noticeText({ reason: "unavailable" }, undefined))).toBeNull();
+	expect(screen.queryByText(noticeText({ reason: "unavailable" }))).toBeNull();
 	expect(screen.getByRole<HTMLButtonElement>("button", { name: goOn }).disabled).toBe(true);
 	await press(goOn);
 	expect(calls.tell).toHaveBeenCalledTimes(2);
@@ -1302,7 +1302,7 @@ it("offers no model where the login's other group is used up too (#4621)", async
 it("says so where the model changed and the agent wasn't told, on the card or once it is gone (#4621)", async () => {
 	const notice = { reason: "unavailable" as const };
 	const untold = t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon" });
-	const reason = noticeText(notice, undefined);
+	const reason = noticeText(notice);
 	calls.tell.mockResolvedValue({ taken: false, notice });
 	groupLimit(2);
 	// A stop of its own: the fixture's was already told to go on.

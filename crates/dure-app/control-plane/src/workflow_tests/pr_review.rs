@@ -232,7 +232,7 @@ async fn pr_review_wakes_a_sleeping_reader_once() {
             Box::pin(async move {
                 let receipt = launch.await?;
                 let session = &receipt.session;
-                let ready = super::runtime_native_rehost_tests::ready_hmux_session_json(
+                let ready = crate::service_fixture::rehost::ready_hmux_session_json(
                     session,
                     "conversation-asleep",
                     None,

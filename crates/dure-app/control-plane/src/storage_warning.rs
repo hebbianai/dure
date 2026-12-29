@@ -351,7 +351,9 @@ async fn largest_reclaimable_build_outputs(
             let Ok(listing) = list_checkouts(&root, &protected) else {
                 continue;
             };
-            let measured = listing.measure_reclaim(|| Instant::now() >= deadline);
+            let Ok(measured) = listing.measure_reclaim(|| Instant::now() >= deadline) else {
+                continue;
+            };
             for checkout in measured.checkouts {
                 for candidate in checkout.reclaimable_build_outputs {
                     let path = Path::new(&candidate.checkout_path).join(&candidate.relative_path);

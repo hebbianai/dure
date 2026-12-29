@@ -135,10 +135,14 @@ pub(super) fn serve(
                 secret_until_v1: hub.secrets.is_some(),
                 ..HubPersonal::SERVED
             });
-            catalog.agent_spawn = hub
-                .agent_spawn
-                .filter(|backend| backend.offered())
-                .map(|_| dure_hub_protocol::agent_spawn::AgentSpawnCapability::served());
+            catalog.agent_spawn =
+                hub.agent_spawn
+                    .filter(|backend| backend.offered())
+                    .map(|backend| {
+                        dure_hub_protocol::agent_spawn::AgentSpawnCapability::served_with_queue(
+                            backend.queue_offered(),
+                        )
+                    });
             // Both screen-published and watched rows pass this last boundary.
             for shown in catalog
                 .sessions
@@ -292,11 +296,23 @@ pub(super) fn serve(
         // "아직 안 보냄" 이다 — 그 둘은 사람이 할 일이 다르다.
         HubRequest::AgentSpawnOfferV1
         | HubRequest::AgentSpawnStartV1
-        | HubRequest::AgentSpawnStatusV1 => {
+        | HubRequest::AgentSpawnStatusV1
+        | HubRequest::AgentSpawnQueueListV1
+        | HubRequest::AgentSpawnQueueGetV1
+        | HubRequest::AgentSpawnQueueStartNowV1
+        | HubRequest::AgentSpawnQueueReorderV1
+        | HubRequest::AgentSpawnQueueRemoveV1
+        | HubRequest::AgentSpawnQueueUndoV1 => {
             use dure_hub_protocol::agent_spawn::{self as wire, Ask};
             let ask = match request {
                 HubRequest::AgentSpawnStartV1 => Ask::Start,
                 HubRequest::AgentSpawnStatusV1 => Ask::Status,
+                HubRequest::AgentSpawnQueueListV1 => Ask::QueueList,
+                HubRequest::AgentSpawnQueueGetV1 => Ask::QueueGet,
+                HubRequest::AgentSpawnQueueStartNowV1 => Ask::QueueStartNow,
+                HubRequest::AgentSpawnQueueReorderV1 => Ask::QueueReorder,
+                HubRequest::AgentSpawnQueueRemoveV1 => Ask::QueueRemove,
+                HubRequest::AgentSpawnQueueUndoV1 => Ask::QueueUndo,
                 _ => Ask::Offer,
             };
             let body = wire::read_request(&mut tls, ask);

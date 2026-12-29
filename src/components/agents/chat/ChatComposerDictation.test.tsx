@@ -38,6 +38,7 @@ function fakeProvider(initial: Partial<DictationStatus> = {}) {
 			state.status = { ...state.status, model: "downloading" };
 		},
 		start: async (turn) => {
+			if (state.status.model !== "ready") throw "model_missing";
 			calls.push("start");
 			if (state.refuse) throw state.refuse;
 			state.status = { ...state.status, recording: turn, level: 0.6, ended: null };
@@ -133,6 +134,15 @@ describe("composer dictation", () => {
 		expect(screen.getByTestId("draft").textContent).toBe("fix this 안녕하세요 hello");
 		expect(line()).toBeUndefined();
 		expect(button()?.getAttribute("aria-pressed")).toBe("false");
+	});
+
+	it("requests the microphone on the press even when a status read is slow", async () => {
+		const { provider, calls } = fakeProvider();
+		const delayed: DictationProvider = { ...provider, status: () => new Promise(() => {}) };
+		render(<Composer provider={delayed} />);
+		await press();
+		expect(calls).toEqual(["start"]);
+		expect(line()).toBe(t("agents.chat.dictation.listening"));
 	});
 
 	it("shows how loud the microphone is while it listens", async () => {
