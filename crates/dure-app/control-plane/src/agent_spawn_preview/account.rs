@@ -123,16 +123,26 @@ async fn source_exhausted_in_store(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Selection {
+    pub(super) choice: Choice,
+    pub(super) names_account: bool,
+    pub(super) source_blocked: bool,
+}
+
 pub(super) async fn choose(
     state: &ServiceState,
     request: &mut AgentSpawnPreviewIntentV1,
-    names_account: bool,
-    choice: Choice,
-    source_blocked: bool,
+    selection: Selection,
     existing: Option<&AgentSpawnJournalReceiptV1>,
     root: &std::path::Path,
     project_set: &dure_app::EffectiveAccountSetV1,
 ) -> Chosen {
+    let Selection {
+        choice,
+        names_account,
+        source_blocked,
+    } = selection;
     let unchanged = Chosen::Unchanged { alternative: None };
     let source = &request.execution_profile;
     if let Some(receipt) = existing {

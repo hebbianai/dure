@@ -469,7 +469,7 @@ async fn unknown_provider_account_does_not_count_as_inside_recovery_group() {
     );
 }
 
-pub(super) fn write_codex_account(
+pub(crate) fn write_codex_account(
     home: &Path,
     directory: Option<&str>,
     workspace_id: &str,

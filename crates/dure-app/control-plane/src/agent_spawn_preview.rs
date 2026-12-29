@@ -1,4 +1,6 @@
 mod account;
+#[cfg(all(test, unix))]
+mod occupied_folder_tests;
 mod provider;
 pub(crate) use account::{Choice as AccountChoice, Need, alternative, candidate, for_cloud};
 pub(crate) use provider::{
@@ -387,9 +389,11 @@ pub(crate) async fn preview_agent_spawn_at(
                 preselected_notice = match account::choose(
                     state,
                     &mut request,
-                    names_account,
-                    choice,
-                    false,
+                    account::Selection {
+                        choice,
+                        names_account,
+                        source_blocked: false,
+                    },
                     existing.as_ref(),
                     project.root(),
                     &effective_set,
@@ -517,9 +521,11 @@ pub(crate) async fn preview_agent_spawn_at(
                 match account::choose(
                     state,
                     &mut request,
-                    names_account,
-                    choice,
-                    source_blocked_failure.is_some(),
+                    account::Selection {
+                        choice,
+                        names_account,
+                        source_blocked: source_blocked_failure.is_some(),
+                    },
                     existing.as_ref(),
                     project.root(),
                     &effective_set,
