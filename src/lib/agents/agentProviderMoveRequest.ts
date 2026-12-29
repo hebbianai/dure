@@ -100,13 +100,15 @@ export async function moveAgentToProvider(move: ProviderMoveRequest, agreed: Mov
 			stopAtRevision !== undefined,
 		);
 	} catch (error) {
+		// Leave to wait was for this try alone.
+		const { whenIdle: _, ...agreedFor } = agreed;
 		const ask = (asks: "stop" | "outsideProject" | "otherApp", agrees: MoveAgreement) =>
-			useAgentProviderMoveQuestion.setState({ question: { move, asks, agrees: { ...agreed, ...agrees } } });
+			useAgentProviderMoveQuestion.setState({ question: { move, asks, agrees: { ...agreedFor, ...agrees } } });
 		if (error instanceof DureAgentRuntimeSourceActiveError && error.waitable && error.expectedSourceRevision !== undefined) {
 			// A yes to leave the project's accounts holds for a move made now.
-			const mayWait = !outsideProject && (await backendKeepsProviderMove(providerMovePlace(agentId).profileId));
+			const mayWait = !whenIdle && !outsideProject && (await backendKeepsProviderMove(providerMovePlace(agentId).profileId));
 			return useAgentProviderMoveQuestion.setState({
-				question: { move, asks: "stop", agrees: { ...agreed, stopAtRevision: error.expectedSourceRevision }, mayWait },
+				question: { move, asks: "stop", agrees: { ...agreedFor, stopAtRevision: error.expectedSourceRevision }, mayWait },
 			});
 		}
 		let reason = providerMoveFailureReason(error instanceof Error ? error.message : String(error));

@@ -240,6 +240,21 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
+	it("offers no second wait for one that couldn't be kept, and stops the work only when asked", async () => {
+		calls.keeps.mockResolvedValueOnce(true);
+		calls.move.mockRejectedValueOnce(busyAt(7)).mockRejectedValueOnce(busyAt(8));
+		titleMenu();
+		await choose("Codex work");
+		fireEvent.click(await screen.findByRole("button", { name: t("agents.move.whenIdle") }));
+		await waitFor(() => expect(calls.move).toHaveBeenCalledTimes(2));
+		const stop = await screen.findByRole("button", { name: t("agents.move.stopAndGoOnAction", { provider: "Codex" }) });
+		expect(screen.queryByRole("button", { name: t("agents.move.whenIdle") })).toBeNull();
+		fireEvent.click(stop);
+		await waitFor(() =>
+			expect(calls.move).toHaveBeenLastCalledWith("codex-work", { targetProviderId: "codex", stopAtRevision: 8 }),
+		);
+	});
+
 	it("offers no wait where the backend keeps none", async () => {
 		calls.move.mockRejectedValueOnce(busyAt(7));
 		titleMenu();

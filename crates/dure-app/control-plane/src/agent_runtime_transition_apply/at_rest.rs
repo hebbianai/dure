@@ -233,6 +233,10 @@ pub(super) fn refuses_target(refusal: &crate::BackendDispatchError) -> bool {
     ![
         "agent_runtime_transition_store_failed",
         "agent_runtime_clock_unavailable",
+        // What the checks of a move to another provider read (#2857).
+        "agent_spawn_store_busy",
+        "agent_spawn_store_failed",
+        dure_app::PROJECT_ACCOUNTS_UNREADABLE_CODE_V1,
         CONFLICT,
     ]
     .contains(&refusal.code.as_str())
@@ -543,7 +547,7 @@ async fn holds(
 pub(crate) struct AskedV1 {
     /// The waiting change this request was built on, which it replaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    replaces: Option<String>,
+    pub(crate) replaces: Option<String>,
     /// How long the change may wait: a day when left out, never more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     within_ms: Option<i64>,
@@ -1084,6 +1088,17 @@ async fn look_locked(
     }
     if !waits {
         return Ok(Tried::Nothing);
+    }
+    // Its person chose a move in its place, which waits for their answer about
+    // a folder: this one would take the Agent where they no longer want it.
+    if Box::pin(crate::folder_questions::moves::takes_place_of(
+        state,
+        agent_id,
+        &change.change_id,
+    ))
+    .await?
+    {
+        return Ok(Tried::Waits);
     }
     // Only a runtime that runs is asked. Admission checks it again, with its
     // provider, under this same lock. A tick that can't read it says nothing

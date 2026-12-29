@@ -258,6 +258,50 @@ async fn a_move_that_waits_asks_about_the_folder_at_the_press() {
     assert_eq!(selected_provider(state).await, "codex");
 }
 
+/// While the question about a move stands, the change it is to replace doesn't
+/// apply. Without the move it does.
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+async fn a_move_that_asks_holds_the_choice_it_replaces() {
+    let fixture = working().await;
+    let state = &fixture.state;
+    asked(&fixture).await;
+    let first = held(state).await.unwrap().change_id;
+    fixture.trust.given.store(false, Ordering::SeqCst);
+    let body = go_on_with_codex(&fixture.codex_login);
+    let again = ask(state, "again", body, json!({ "replaces": first })).await;
+    assert_eq!(again.unwrap_err().code, crate::folder_questions::WAITING);
+    let question = folder_questions(state).await.remove(0);
+
+    turn(&fixture, false);
+    fixture.trust.given.store(true, Ordering::SeqCst);
+    assert_eq!(look(state).await, Tried::Waits);
+    untouched(&fixture);
+    assert_eq!(folder_questions(state).await.len(), 1);
+
+    assert_eq!(answer(state, &question, "end").await, "ended");
+    assert_eq!(look(state).await, Tried::Applied);
+    assert_eq!(selected_provider(state).await, "codex");
+}
+
+/// What can't be read when the turn ends says nothing of the target: the move
+/// waits for the next look.
+#[tokio::test]
+#[cfg(unix)]
+async fn a_move_waits_on_while_the_projects_accounts_cannot_be_read() {
+    let fixture = working().await;
+    let state = &fixture.state;
+    asked(&fixture).await;
+    turn(&fixture, false);
+    let accounts = dure_provider_profile::project_accounts_dir(&state.home);
+    std::fs::write(&accounts, "not a folder").unwrap();
+    assert_eq!(look(state).await, Tried::Waits);
+    assert!(held(state).await.unwrap().cause.is_none());
+    untouched(&fixture);
+    std::fs::remove_file(&accounts).unwrap();
+    assert_eq!(look(state).await, Tried::Applied);
+}
+
 /// Its person chose something else, or took that back, while the question
 /// stood: an answer given then moves nothing.
 #[tokio::test]
