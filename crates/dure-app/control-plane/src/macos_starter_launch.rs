@@ -21,7 +21,7 @@
 
 #[cfg(any(target_os = "macos", test))]
 use std::io::{self, Read, Write};
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 use std::process::ExitStatus;
 use std::time::Duration;
 
@@ -88,17 +88,14 @@ fn send_go_byte(writer: &mut impl Write) -> io::Result<()> {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn exit_code_for_status(status: ExitStatus) -> i32 {
     if let Some(code) = status.code() {
         return code;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = status.signal() {
-            return 128 + signal;
-        }
+    use std::os::unix::process::ExitStatusExt;
+    if let Some(signal) = status.signal() {
+        return 128 + signal;
     }
     1
 }
@@ -354,6 +351,7 @@ mod macos {
             started_at,
             handshake_deadline,
             total_deadline,
+            BACKEND_STARTER_TOTAL_BUDGET,
         ) {
             Ok(started) => started,
             Err(failure) => return Some(fallback_from_failure(&failure)),
@@ -477,7 +475,7 @@ mod tests {
         use super::super::*;
         use hmux_session_starter::client::{AuditToken, StartedProcess, cloexec_pipe};
         use hmux_session_starter::desk::{Desk, Report};
-        use hmux_session_starter::order::LABEL_PREFIX;
+        use hmux_session_starter::order::{LABEL_PREFIX, Order};
         use std::env;
         use std::ffi::OsString;
         use std::fs::{self, OpenOptions};
@@ -492,6 +490,7 @@ mod tests {
         const SECOND_SERVE_MARKER_ENV: &str = "DURE_TEST_SECOND_SERVE_MARKER";
         const SECOND_SERVE_EXIT_ENV: &str = "DURE_TEST_SECOND_SERVE_EXIT";
         const SECOND_SERVE_SLEEP_MS_ENV: &str = "DURE_TEST_SECOND_SERVE_SLEEP_MS";
+        const SECOND_SERVE_SIGNAL_ENV: &str = "DURE_TEST_SECOND_SERVE_SIGNAL";
 
         #[test]
         fn build_serve_order_only_accepts_absolute_serve_and_sets_single_handoff_mark() {
@@ -582,6 +581,12 @@ mod tests {
                 && let Ok(ms) = ms.parse::<u64>()
             {
                 std::thread::sleep(Duration::from_millis(ms));
+            }
+            if let Ok(sig) = env::var(SECOND_SERVE_SIGNAL_ENV)
+                && let Ok(sig) = sig.parse::<libc::c_int>()
+            {
+                // SAFETY: raising a terminating signal against this test child.
+                unsafe { libc::raise(sig) };
             }
             if let Ok(code) = env::var(SECOND_SERVE_EXIT_ENV)
                 && let Ok(code) = code.parse::<i32>()
@@ -760,6 +765,102 @@ mod tests {
                 !marker.exists(),
                 "second serve must exit on EOF without touching any state"
             );
+            let _ = starter_child.wait();
+        }
+
+        #[test]
+        fn handoff_falls_back_with_commit_write_on_epipe_before_go_byte() {
+            let desk = Desk::open().unwrap();
+            let (stdin_read, stdin_write) = cloexec_pipe().unwrap();
+            // Drop read end immediately so `send_go_byte` sees `EPIPE` with 0 bytes written.
+            drop(stdin_read);
+            let now = Instant::now();
+            let fallback = handoff_after_started(
+                StartedProcess {
+                    pid: std::process::id(),
+                    stdin: stdin_write,
+                    desk,
+                    starter_token: AuditToken::default(),
+                },
+                &format!("{LABEL_PREFIX}test-epipe"),
+                now,
+                now + Duration::from_millis(200),
+                Duration::from_secs(5),
+            )
+            .expect_err("EPIPE with 0 bytes written must fall back");
+            assert_eq!(fallback.step, StarterStep::CommitWrite);
+            assert_eq!(fallback.code, Some(SystemCode(libc::EPIPE)));
+            assert!(now.elapsed() < Duration::from_secs(2));
+        }
+
+        #[test]
+        fn handoff_forwards_signal_termination_as_128_plus_signal() {
+            let dir = tempfile::tempdir().unwrap();
+            let marker = dir.path().join("second-signaled");
+            let desk = Desk::open().unwrap();
+            let mut starter_child = spawn_test_starter(desk.name());
+            let starter_pid = starter_child.id();
+            let is_starter = move |token: &AuditToken| token[5] == starter_pid;
+
+            let (stdin_read, stdin_write) = cloexec_pipe().unwrap();
+            let null = OpenOptions::new().write(true).open("/dev/null").unwrap();
+            let order = Order {
+                label: format!("{LABEL_PREFIX}test-signal"),
+                folder: PathBuf::from("/"),
+                umask: 0o022,
+                open_files: 256,
+                program: env::current_exe().unwrap(),
+                arguments: vec![
+                    OsString::from("--exact"),
+                    OsString::from(
+                        "macos_starter_launch::tests::macos_tests::test_second_serve_helper",
+                    ),
+                    OsString::from("--ignored"),
+                    OsString::from("--test-threads=1"),
+                ],
+                environment: vec![
+                    (OsString::from(STARTER_HANDOFF_MARK), OsString::from("1")),
+                    (
+                        OsString::from(SECOND_SERVE_MARKER_ENV),
+                        marker.as_os_str().to_os_string(),
+                    ),
+                    (
+                        OsString::from(SECOND_SERVE_SIGNAL_ENV),
+                        OsString::from(libc::SIGKILL.to_string()),
+                    ),
+                ],
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let starter_token = desk
+                .give(
+                    &order,
+                    [stdin_read.as_fd(), null.as_fd(), null.as_fd()],
+                    is_starter,
+                    deadline,
+                )
+                .unwrap();
+            drop(stdin_read);
+            drop(null);
+
+            let Report::Started(pid) = desk.hear(&starter_token, deadline).unwrap() else {
+                panic!("expected Report::Started");
+            };
+            let now = Instant::now();
+            let code = handoff_after_started(
+                StartedProcess {
+                    pid,
+                    stdin: stdin_write,
+                    desk,
+                    starter_token,
+                },
+                &order.label,
+                now,
+                now + Duration::from_secs(3),
+                Duration::from_secs(5),
+            )
+            .expect("commit byte sent must forward signal exit");
+            assert_eq!(code, 128 + libc::SIGKILL);
+            assert!(marker.exists());
             let _ = starter_child.wait();
         }
     }

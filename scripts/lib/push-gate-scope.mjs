@@ -773,10 +773,10 @@ export const SENSITIVE_GROUND = Object.freeze({
   ],
   "starting and stopping sessions": [
     "crates/dure-app/session-runtime/",
-    "hmux/crates/(?:hmux-runtime|hmux-local-platform)/",
+    "hmux/crates/(?:hmux-runtime|hmux-local-platform|hmux-session-starter)/",
     "hmux/crates/hmux-host/src/(?:session_host|local_transport|provider_epoch)",
     `${HMUX_CLIENT_CODE}(?:managed_stop|exited_retirement)`,
-    `${CORE_CODE}(?:agent_spawn|agent_runtime_|agent_recovery|agent_dispatch_stop|managed_|claude_structured_runtime|claude_sdk_host|codex_connection|structured_provider|owned_process)`,
+    `${CORE_CODE}(?:agent_spawn|agent_runtime_|agent_recovery|agent_dispatch_stop|managed_|macos_starter_|claude_structured_runtime|claude_sdk_host|codex_connection|structured_provider|owned_process)`,
     `${DESKTOP_CODE}(?:spawn|hmux|managed_)`,
   ],
 });

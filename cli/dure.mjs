@@ -665,6 +665,7 @@ async function cmdDiagnostics(opts) {
     home: homedir(),
     appProcessId: ["running", "listener_failed"].includes(app.state) ? app.processId : null,
     backendProcessId,
+    backendRunning: hub?.state === "not_running" ? false : undefined,
     sessionProcessId: process.pid,
     responsibleProcessId: readResponsibleProcessId(process.pid),
     controlDirectory: APP_CONTROL_DIR,

@@ -324,10 +324,17 @@ function inspectSessionLaunches(processes, context) {
  * through the macOS launchd session starter (`launchd_starter`) or directly
  * (`direct`). When `backendProcessId` is known from `control-plane.json`,
  * inspect that exact process so a transient first `serve` waiting out its
- * handoff window is never mistaken for the active backend.
+ * handoff window is never mistaken for the active backend. When the caller
+ * explicitly reports `backendRunning: false` (this `DURE_HOME` has no running
+ * backend), return `null` instead of matching another `DURE_HOME`'s backend.
  */
-function inspectBackendLaunch(processes, context, backendProcessId = null) {
+function inspectBackendLaunch(
+  processes,
+  context,
+  { backendProcessId = null, backendRunning = undefined } = {},
+) {
   if (!Array.isArray(processes)) return null;
+  if (backendRunning === false) return null;
   const byPid = new Map(processes.map((entry) => [entry.pid, entry]));
   if (Number.isSafeInteger(backendProcessId) && backendProcessId > 0) {
     const exact = byPid.get(backendProcessId);
@@ -469,6 +476,7 @@ export function inspectRuntimeIdentity({
   home,
   appProcessId = null,
   backendProcessId = null,
+  backendRunning = undefined,
   sessionProcessId = process.pid,
   responsibleProcessId = null,
   controlDirectory = null,
@@ -511,7 +519,9 @@ export function inspectRuntimeIdentity({
     state: processes ? "available" : "process_table_unavailable",
     currentBundlePath: context.currentBundlePath,
     app,
-    backend: processes ? inspectBackendLaunch(processes, context, backendProcessId) : null,
+    backend: processes
+      ? inspectBackendLaunch(processes, context, { backendProcessId, backendRunning })
+      : null,
     session,
     sessions: processes ? inspectSessionLaunches(processes, context) : [],
     otherBundles: processes ? bundleProcessGroups(processes, context, { readFile }) : [],

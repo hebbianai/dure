@@ -557,23 +557,59 @@ describe("runtime identity diagnostics", () => {
       }).backend,
     ).toEqual(identity.backend);
     // An explicit direct backend PID reports direct mode without picking another serve.
+    const directIdentity = inspectRuntimeIdentity({
+      home,
+      appProcessId: 100,
+      backendProcessId: 149,
+      sessionProcessId: 202,
+      responsibleProcessId: 200,
+      processes,
+      platform: "darwin",
+      installedAppBundle: installed,
+    });
+    expect(directIdentity.backend).toEqual({
+      processId: 149,
+      launchMode: "direct",
+      starterProcessId: null,
+      starterBundlePath: null,
+    });
+    expect(
+      formatDiagnosticReport(
+        createDiagnosticReport({
+          cli: { packageVersion: "0.3.99", pathMatchesCurrent: true },
+          app: { state: "running", packageVersion: "0.3.99", compatibility: { state: "available", mode: "current" } },
+          hmux: { compatible: true },
+          runtimeIdentity: directIdentity,
+        }),
+      ),
+    ).toContain("  backend_launch: direct (pid 149)");
+    // A stopped local hub never falls back to reporting another DURE_HOME's backend,
+    // and a recycled non-backend PID is ignored.
     expect(
       inspectRuntimeIdentity({
         home,
         appProcessId: 100,
-        backendProcessId: 149,
+        backendProcessId: null,
+        backendRunning: false,
         sessionProcessId: 202,
         responsibleProcessId: 200,
         processes,
         platform: "darwin",
         installedAppBundle: installed,
       }).backend,
-    ).toEqual({
-      processId: 149,
-      launchMode: "direct",
-      starterProcessId: null,
-      starterBundlePath: null,
-    });
+    ).toBeNull();
+    expect(
+      inspectRuntimeIdentity({
+        home,
+        appProcessId: 100,
+        backendProcessId: 152,
+        sessionProcessId: 202,
+        responsibleProcessId: 200,
+        processes,
+        platform: "darwin",
+        installedAppBundle: installed,
+      }).backend,
+    ).toBeNull();
     expect(identity.session).toMatchObject({
       processId: 200,
       role: "session_starter",

@@ -998,14 +998,32 @@ fi
         "<key>CFBundleExecutable</key><string>Dure</string>" +
         "<key>LSUIElement</key><true/></dict></plist>\n",
     );
+    const dureHome = path.join(home, ".dure");
+    fs.mkdirSync(path.join(dureHome, "backend"), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(dureHome, "backend", "control-plane.json"),
+      JSON.stringify({
+        schemaVersion: 4,
+        backendId: "local",
+        generation: "local-v1-0123456789abcdef0123456789abcdef",
+        processId: 8051,
+      }),
+      { mode: 0o600 },
+    );
     const preload = path.join(home, "starter-process-table.cjs");
     fs.writeFileSync(preload, `
 const cp = require("node:child_process");
 const original = cp.spawnSync;
+const originalKill = process.kill.bind(process);
 const starter = ${JSON.stringify(starter)};
+process.kill = (pid, signal) => {
+  if (signal === 0 && [8049, 8050, 8051, 8100, 8101, 8200].includes(pid)) return true;
+  return originalKill(pid, signal);
+};
 cp.spawnSync = (command, args, options) => {
   if (command === "/bin/ps") return { status: 0, stderr: "", stdout:
     process.pid + " 8101 node dure.mjs\\n" +
+    "8049 1 /fixture/cli/bin/dure-control-plane serve --home /fixture/.dure\\n" +
     "8050 1 " + starter + "/Contents/MacOS/Dure io.hebbian.ade.session-starter.abcd\\n" +
     "8051 8050 /fixture/cli/bin/dure-control-plane serve --home /fixture/.dure\\n" +
     "8100 1 " + starter + "/Contents/MacOS/Dure io.hebbian.ade.session-starter.0123\\n" +
@@ -1029,7 +1047,7 @@ fi
 `,
       { mode: 0o755 },
     );
-    const environment = scriptTestEnvironment({ HOME: home, DURE_HMUX_BIN: hmux });
+    const environment = scriptTestEnvironment({ HOME: home, DURE_HOME: dureHome, DURE_HMUX_BIN: hmux });
     const diagnostics = (...args) => spawnSync(
       process.execPath,
       ["--require", preload, "cli/dure.mjs", "diagnostics", ...args],
@@ -1083,6 +1101,13 @@ fi
     expect(text.stdout).toContain("  session_launch: launchd_starter");
     expect(text.stdout).toContain("    - host pid 8101: launchd_starter (starter pid 8100)");
     expect(text.stdout).toContain("    - host pid 8200: direct");
+
+    // When this DURE_HOME has no running backend, another DURE_HOME's backend
+    // in the process table is not misattributed here.
+    fs.rmSync(path.join(dureHome, "backend", "control-plane.json"));
+    const stoppedJson = diagnostics("--json");
+    expect(stoppedJson.status, stoppedJson.stderr).toBe(0);
+    expect(JSON.parse(stoppedJson.stdout).runtimeIdentity.backend).toBeNull();
   });
 
   it("uses explicit requirements for a machine-readable strict exit status", () => {

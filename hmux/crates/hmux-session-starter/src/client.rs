@@ -38,6 +38,9 @@ pub const STARTER_APP_NAME: &str = "Dure.app";
 pub const STARTER_EXECUTABLE_REL: &str = "Contents/MacOS/Dure";
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// Matches `desk::MAX_ORDER_BYTES` (2 MiB) so oversized orders fail before
+/// creating any transient `launchd` job.
+const MAX_ORDER_BYTES: usize = 2 * 1024 * 1024;
 /// Darwin kernel 24.x corresponds to macOS 15 Sequoia (`LSMinimumSystemVersion`).
 const MIN_DARWIN_MAJOR: u32 = 24;
 /// `_CS_DARWIN_USER_TEMP_DIR` from `<unistd.h>`.
@@ -239,14 +242,28 @@ pub fn random_session_label() -> io::Result<String> {
     ))
 }
 
+/// Validates that `order` encodes within the Mach order size limit and decodes
+/// cleanly, without touching `Desk` or `launchd`.
+pub fn validate_order(order: &Order) -> io::Result<()> {
+    let encoded = order.encode()?;
+    if encoded.len() > MAX_ORDER_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "session starter order exceeds size limit",
+        ));
+    }
+    Order::decode(&encoded).map(|_| ())
+}
+
 /// Submits a transient `launchd` starter job, hands over `order` with an
 /// internal `stdin` pipe plus `stdout`/`stderr`, and waits for
 /// `Report::Started`.
 ///
 /// The handshake stops at `handshake_deadline`, and any cleanup `launchctl
-/// bootout` is bounded by `total_deadline`. On any error before
-/// `Report::Started`, the `stdin` write end is closed before `bootout` so a
-/// racing child reads EOF and exits without acting.
+/// bootout` is bounded by both `total_deadline` and `bootout_timeout` from when
+/// cleanup begins. On any error before `Report::Started`, the `stdin` write end
+/// is closed before `bootout` so a racing child reads EOF and exits without
+/// acting.
 #[allow(clippy::too_many_arguments)]
 pub fn launch_via_launchd_until(
     starter_executable: &Path,
@@ -257,10 +274,11 @@ pub fn launch_via_launchd_until(
     started_at: Instant,
     handshake_deadline: Instant,
     total_deadline: Instant,
+    bootout_timeout: Duration,
 ) -> Result<StartedProcess, LaunchFailure> {
-    // Validate order encoding before touching `launchd` so an oversized or
-    // malformed order never creates a transient job.
-    if let Err(error) = order.encode() {
+    // Validate order encoding, size, and structure before touching `launchd` so
+    // an oversized or malformed order never creates a transient job.
+    if let Err(error) = validate_order(order) {
         return Err(LaunchFailure {
             step: LaunchStep::OrderEncode,
             elapsed: started_at.elapsed(),
@@ -268,6 +286,7 @@ pub fn launch_via_launchd_until(
             detail: error.to_string(),
         });
     }
+    let bootout_deadline = || total_deadline.min(Instant::now() + bootout_timeout);
     let desk = Desk::open().map_err(|error| LaunchFailure {
         step: LaunchStep::DeskOpen,
         elapsed: started_at.elapsed(),
@@ -305,11 +324,10 @@ pub fn launch_via_launchd_until(
         drop(stdin_read);
         drop(stdout);
         drop(stderr);
-        // If `launchctl bootstrap` timed out right after launchd accepted the
-        // job, remove the label within the remaining budget so it does not
-        // linger until next backend start.
-        if error.timed_out || Instant::now() >= handshake_deadline {
-            launchctl_bootout(&order.label, total_deadline);
+        // Only remove the label when `launchctl bootstrap` actually spawned and
+        // timed out right as launchd may have accepted the job.
+        if error.spawned && (error.timed_out || Instant::now() >= handshake_deadline) {
+            launchctl_bootout(&order.label, bootout_deadline());
         }
         return Err(LaunchFailure {
             step: LaunchStep::LaunchctlBootstrap,
@@ -330,7 +348,7 @@ pub fn launch_via_launchd_until(
         Ok(token) => token,
         Err(error) => {
             drop(stdin_write);
-            launchctl_bootout(&order.label, total_deadline);
+            launchctl_bootout(&order.label, bootout_deadline());
             return Err(LaunchFailure {
                 step: LaunchStep::DeskGive,
                 elapsed: started_at.elapsed(),
@@ -349,7 +367,7 @@ pub fn launch_via_launchd_until(
         }),
         Ok(Report::NotStarted(code)) => {
             drop(stdin_write);
-            launchctl_bootout(&order.label, total_deadline);
+            launchctl_bootout(&order.label, bootout_deadline());
             Err(LaunchFailure {
                 step: LaunchStep::NotStarted,
                 elapsed: started_at.elapsed(),
@@ -359,7 +377,7 @@ pub fn launch_via_launchd_until(
         }
         Ok(Report::Ended(status)) => {
             drop(stdin_write);
-            launchctl_bootout(&order.label, total_deadline);
+            launchctl_bootout(&order.label, bootout_deadline());
             Err(LaunchFailure {
                 step: LaunchStep::EndedBeforeStarted,
                 elapsed: started_at.elapsed(),
@@ -372,7 +390,7 @@ pub fn launch_via_launchd_until(
             // past the timeout reads EOF and exits without acting, then remove
             // the launchd job within the remaining total budget.
             drop(stdin_write);
-            launchctl_bootout(&order.label, total_deadline);
+            launchctl_bootout(&order.label, bootout_deadline());
             Err(LaunchFailure {
                 step: LaunchStep::DeskHear,
                 elapsed: started_at.elapsed(),
@@ -665,6 +683,7 @@ fn private_owned_dir(path: &Path, euid: u32) -> Option<PathBuf> {
 }
 
 struct BoundedError {
+    spawned: bool,
     timed_out: bool,
     os_code: Option<i32>,
     detail: String,
@@ -688,12 +707,14 @@ fn launchctl_bootstrap(plist_path: &Path, deadline: Instant) -> Result<(), Bound
 fn run_bounded(mut command: Command, deadline: Instant) -> Result<(), BoundedError> {
     if Instant::now() >= deadline {
         return Err(BoundedError {
+            spawned: false,
             timed_out: true,
             os_code: Some(libc::ETIMEDOUT),
             detail: "timed out".to_string(),
         });
     }
     let mut child = command.spawn().map_err(|error| BoundedError {
+        spawned: false,
         timed_out: false,
         os_code: error.raw_os_error(),
         detail: format!("spawn failed: {error}"),
@@ -703,25 +724,31 @@ fn run_bounded(mut command: Command, deadline: Instant) -> Result<(), BoundedErr
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
                 return Err(BoundedError {
+                    spawned: true,
                     timed_out: false,
                     os_code: status.code().or_else(|| status.signal()),
                     detail: format!("exited with {status}"),
                 });
             }
-            Ok(None) if Instant::now() < deadline => thread::sleep(POLL_INTERVAL),
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(BoundedError {
-                    timed_out: true,
-                    os_code: Some(libc::ETIMEDOUT),
-                    detail: "timed out".to_string(),
-                });
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(BoundedError {
+                        spawned: true,
+                        timed_out: true,
+                        os_code: Some(libc::ETIMEDOUT),
+                        detail: "timed out".to_string(),
+                    });
+                }
+                thread::sleep(POLL_INTERVAL.min(remaining));
             }
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(BoundedError {
+                    spawned: true,
                     timed_out: false,
                     os_code: error.raw_os_error(),
                     detail: format!("wait failed: {error}"),
@@ -896,9 +923,61 @@ mod tests {
             started_at,
             started_at + Duration::from_millis(50),
             started_at + Duration::from_millis(100),
+            Duration::from_millis(50),
         )
         .err()
         .expect("malformed order must fail before launchd");
         assert_eq!(failure.step, LaunchStep::OrderEncode);
+    }
+
+    #[test]
+    fn launch_via_launchd_rejects_oversized_order_before_touching_launchd() {
+        let null_out = OpenOptions::new().write(true).open("/dev/null").unwrap();
+        let null_err = OpenOptions::new().write(true).open("/dev/null").unwrap();
+        let oversized_order = Order {
+            label: format!("{LABEL_PREFIX}oversized"),
+            folder: PathBuf::from("/"),
+            umask: 0o022,
+            open_files: 256,
+            program: PathBuf::from("/bin/true"),
+            arguments: vec![],
+            environment: vec![(
+                OsString::from("HUGE"),
+                OsString::from("x".repeat(MAX_ORDER_BYTES + 1)),
+            )],
+        };
+        let started_at = Instant::now();
+        let failure = launch_via_launchd_until(
+            Path::new("/nonexistent/Dure"),
+            &oversized_order,
+            OwnedFd::from(null_out),
+            OwnedFd::from(null_err),
+            |_| false,
+            started_at,
+            started_at + Duration::from_millis(50),
+            started_at + Duration::from_millis(100),
+            Duration::from_millis(50),
+        )
+        .err()
+        .expect("oversized order must fail before launchd");
+        assert_eq!(failure.step, LaunchStep::OrderEncode);
+    }
+
+    #[test]
+    fn run_bounded_kills_and_reaps_a_slow_child_at_deadline() {
+        let mut command = Command::new("/bin/sleep");
+        command
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let started = Instant::now();
+        let err = run_bounded(command, started + Duration::from_millis(80))
+            .err()
+            .expect("slow command must time out");
+        assert!(err.spawned);
+        assert!(err.timed_out);
+        assert_eq!(err.os_code, Some(libc::ETIMEDOUT));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

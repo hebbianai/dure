@@ -8,6 +8,7 @@ import {
   classifyNullDelimitedGitDiff,
   decidesChecks,
   gitDiffNameOnlyArgs,
+  onSensitiveGround,
   parseNullDelimitedGitPaths,
   PUSH_GATE_SCOPES,
   suiteOwnsPath,
@@ -523,6 +524,9 @@ describe("push-gate-scope", () => {
         "hmux-core",
       ]);
     }
+    expect(onSensitiveGround("hmux/crates/hmux-session-starter/src/client.rs")).toBe(true);
+    expect(onSensitiveGround("crates/dure-app/control-plane/src/macos_starter_launch.rs")).toBe(true);
+    expect(onSensitiveGround("crates/dure-app/control-plane/src/macos_starter_cleanup.rs")).toBe(true);
   });
 
   it("names the suites whose tests cover a path themselves, each of which the path selects", () => {

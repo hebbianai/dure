@@ -26,6 +26,7 @@ use hmux_client::{
 use hmux_session_starter::client::{
     AuditToken, LaunchStep, LoadStarterOutcome, StartedProcess, VerifiedStarter,
     current_open_files_limit, current_umask, launch_via_launchd_until, random_session_label,
+    validate_order,
 };
 use hmux_session_starter::desk::{Desk, Report};
 use hmux_session_starter::order::Order;
@@ -273,6 +274,10 @@ fn spawn_via_launchd(
     timeout: Duration,
     fallback: &FallbackContext<'_>,
 ) -> StarterAttempt {
+    if let Err(error) = validate_order(order) {
+        fallback.log(LaunchStep::OrderEncode, &error.to_string());
+        return StarterAttempt::Fallback;
+    }
     let stdout_null = match OpenOptions::new().write(true).open("/dev/null") {
         Ok(file) => OwnedFd::from(file),
         Err(error) => {
@@ -298,6 +303,7 @@ fn spawn_via_launchd(
         fallback.started_at,
         handshake_deadline,
         total_deadline,
+        LAUNCHCTL_BOOTOUT_TIMEOUT,
     ) {
         Ok(started) => finish_started_host(started),
         Err(failure) => {
