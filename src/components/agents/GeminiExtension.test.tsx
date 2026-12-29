@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
+import { resetGeminiExtensionsForTest } from "@/lib/agents/geminiExtension";
 import { setLang } from "@/lib/i18n";
 import { remoteHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
@@ -40,6 +41,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
+	resetGeminiExtensionsForTest();
 	vi.resetAllMocks();
 });
 
@@ -54,7 +56,21 @@ it("sends Not now for just this version and home on the observed backend", async
 	expect(mocks.open).not.toHaveBeenCalled();
 });
 
-it("uses the local setup terminal and confirms only a successful exit", async () => {
+it("keeps a valid offer through a timeout, a failed dismissal and a remount", async () => {
+	const first = show();
+	await screen.findByText("Install extension");
+	mocks.request.mockRejectedValue(new Error("timeout"));
+	await act(async () => { fireEvent(window, new Event("focus")); });
+	expect(screen.getByText("Install extension")).toBeTruthy();
+	await act(async () => { fireEvent.click(screen.getByText("Not now")); });
+	expect(screen.getByText("Not now")).toBeTruthy();
+	first.unmount();
+	mocks.request.mockReturnValue(new Promise(() => {}));
+	show();
+	expect(screen.getByText("Install extension")).toBeTruthy();
+});
+
+it("uses the local setup terminal and verifies installation again after exit zero", async () => {
 	show();
 	fireEvent.click(await screen.findByText("Install extension"));
 	await waitFor(() => expect(mocks.open).toHaveBeenCalledOnce());
@@ -64,8 +80,38 @@ it("uses the local setup terminal and confirms only a successful exit", async ()
 		"exec env GEMINI_CLI_HOME='/home/me' gemini extensions install '/Dure'\\''s files/gemini-extensions/dure-lifecycle-v2'" });
 	expect(screen.getByText("Not now")).toBeTruthy();
 	mocks.request.mockResolvedValue(answer("local", [work]));
-	act(() => target.onSignedIn());
+	await act(async () => {
+		expect(await target.verify()).toBe(true);
+		target.onSignedIn();
+	});
+	expect(mocks.request).toHaveBeenLastCalledWith("provider_extension.gemini", { schemaVersion: 1 },
+		{ kind: "exact", authority: answer().routeAuthority });
 	expect(await screen.findByText("Installed. This agent reports to Dure from its next start, and new ones do from now on.")).toBeTruthy();
+	mocks.request.mockResolvedValue(answer());
+	await act(async () => { fireEvent(window, new Event("focus")); });
+	expect(screen.getByText("Install extension")).toBeTruthy();
+	expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("does not confirm a declined install even if Gemini exits zero", async () => {
+	show();
+	fireEvent.click(await screen.findByText("Install extension"));
+	const [target] = mocks.open.mock.calls[0];
+	await act(async () => { expect(await target.verify()).toBe(false); });
+	expect(screen.getByText("Not now")).toBeTruthy();
+	expect(screen.queryByRole("status")).toBeNull();
+});
+
+it.each(["\\'", "!"])("rejects unsafe shell characters %s in the home or staged source", async (unsafe) => {
+	for (const field of ["home", "source"]) {
+		const result = answer();
+		if (field === "home") result.result.homes = [{ ...own, home: `/home/a${unsafe}b` }];
+		else result.result.source = `/home/a${unsafe}b${source}`;
+		mocks.request.mockResolvedValue(result);
+		await act(async () => { show(); });
+		expect(screen.queryByText("Install extension")).toBeNull();
+		cleanup();
+	}
 });
 
 it("keeps an SSH agent on its bound host and dedicated Gemini home", async () => {

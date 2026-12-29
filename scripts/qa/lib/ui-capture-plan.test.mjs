@@ -79,7 +79,7 @@ it.each([960, 360])("shows Gemini setup at %i in both languages and themes", (wi
   const fixture = UI_CAPTURE_FIXTURES[`gemini-extension-${width}`];
   expect(fixture?.viewport.width).toBe(width);
   expect(uiCaptureViews(fixture)).toEqual(
-    ["en", "ko"].flatMap((lang) => ["local", "server", "terminal", "installed", "settings"]
+    ["en", "ko"].flatMap((lang) => ["local", "server", "terminal", "cancelled", "installed", "settings"]
       .flatMap((state) => ["light", "dark"].map((theme) => ({ scene: `${state}-${lang}`, theme })))),
   );
 });

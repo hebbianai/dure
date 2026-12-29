@@ -3,7 +3,7 @@ import { useStore } from "@/store";
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { GeminiExtensionSettings } from "@/components/agents/GeminiExtension";
-import { GEMINI_PROVIDER, refreshGeminiExtensions, useGeminiExtensions } from "@/lib/agents/geminiExtension";
+import { GEMINI_PROVIDER, refreshGeminiExtensions, useGeminiExtensions, useGeminiInstallation } from "@/lib/agents/geminiExtension";
 import { ProviderInstallList } from "@/components/agents/ProviderInstallCommandRow";
 import { Disclosure } from "@/components/ui/disclosure";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
@@ -318,6 +318,7 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
   const visibleProviders = useVisibleProviders();
   const geminiProfile = visibleProviders.includes(GEMINI_PROVIDER) ? profileId : undefined;
   const gemini = useGeminiExtensions(geminiProfile);
+  const installation = useGeminiInstallation(gemini);
   const terminal = useSignInDialog();
   const install = (entry: ProviderInstallCommand) =>
     void terminal.open({
@@ -545,7 +546,8 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
   return {
     installed, status, scan, attention, details, dialog: terminal.dialog,
     geminiMissing: !!gemini?.homes.length,
-    geminiExtension: gemini && <GeminiExtensionSettings key={profileId} snapshot={gemini} open={terminal.open} />,
+    geminiInstalled: installation.installed,
+    geminiExtension: gemini && <GeminiExtensionSettings snapshot={gemini} open={terminal.open} {...installation} />,
     installers: others.length > 0 && <ProviderInstallList entries={others} onInstall={install} />,
     recheck: <Button type="button" variant="ghost" size="icon-sm" onClick={recheck}
       aria-label={t("common.recheck")} title={t("common.recheck")}><RefreshCw /></Button>,

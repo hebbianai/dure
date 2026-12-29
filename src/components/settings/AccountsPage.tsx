@@ -200,7 +200,7 @@ export function AccountsPage({
 		accounts.some((a) => a.provider === p);
 	const installed = embedded ? providers.filter(listed) : providers;
 	const listedProviders = local ? installed : rule.supportedProviders;
-	const showGemini = cli.geminiMissing || (opened === GEMINI_PROVIDER && !!cli.geminiExtension);
+	const showGemini = cli.geminiMissing || (opened === GEMINI_PROVIDER && cli.geminiInstalled);
 	const visible: readonly Provider[] = showGemini && !listedProviders.includes(GEMINI_PROVIDER)
 		? [...listedProviders, GEMINI_PROVIDER] : listedProviders;
 	const accountsTarget = target?.route === "accounts" || target?.route === "providers";

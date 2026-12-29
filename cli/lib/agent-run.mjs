@@ -501,8 +501,9 @@ async function startAgentRun({
   // The extension check runs alongside the start. It never gates an apply.
   const checking = readHostWarnings({ backend, requestBackend, receipt, deadlineMs, unattended,
     accountWarning: checkLead ? accountWarning : undefined });
-  const gemini = request.providerId === "gemini";
-  const hostWarnings = gemini ? [] : await checking;
+  // Observe rejection immediately, even when apply fails or returns early.
+  const deferred = request.providerId === "gemini" && checking.catch(() => []);
+  const hostWarnings = deferred ? [] : await checking;
   if (missingRoute) {
     const follow = dureCommandLine(["wait", receipt.plan.agentId, "--backend", backend.profile.id]);
     const message = missingRoute === "messages_off"
@@ -532,8 +533,8 @@ async function startAgentRun({
     requestBackend,
     verbose,
   });
-  if (gemini && started.receipt?.state === "succeeded") {
-    for (const warning of await checking) {
+  if (deferred && started.receipt?.state === "succeeded") {
+    for (const warning of await deferred) {
       hostWarnings.push(warning);
       warn(`${warning.message}\n`);
     }

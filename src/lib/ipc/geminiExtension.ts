@@ -16,9 +16,9 @@ export interface GeminiExtensions {
 }
 
 // A remote setup command is submitted as one terminal line. Never admit
-// terminal controls, even inside a quoted word.
+// terminal controls, fish backslash escapes or csh history expansion.
 function absolutePath(value: unknown): value is string {
-	return typeof value === "string" && value.startsWith("/") && !/\p{Cc}/u.test(value);
+	return typeof value === "string" && value.startsWith("/") && !/[\p{Cc}\\!]/u.test(value);
 }
 
 function validHome(value: unknown): value is GeminiHome {

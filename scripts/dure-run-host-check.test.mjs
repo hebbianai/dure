@@ -50,6 +50,13 @@ describe("dure run on a host that keeps its agent from working", () => {
     expect(report.hostWarnings).toEqual([{ code: "gemini_extension_missing", message }]);
   });
 
+  it("starts Gemini even if reading the parallel advisory rejects", async () => {
+    const unreadable = { get code() { throw new Error("unreadable warning"); } };
+    const { report, order } = await run(answer(unreadable), { providerId: "gemini" });
+    expect(order).toEqual(UNWARNED);
+    expect(report).not.toHaveProperty("hostWarnings");
+  });
+
   it("warns before the Run starts that Codex's sandbox can't, and reports it", async () => {
     const { report, order } = await run(answer(NO_SANDBOX));
     expect(order).toEqual(["agent_spawn.preview", "agent_spawn.host_check",

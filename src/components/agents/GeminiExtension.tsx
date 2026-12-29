@@ -1,11 +1,11 @@
-import { useContext, useState } from "react";
+import { useContext } from "react";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Button } from "@/components/ui/button";
 import { WorkSignInPlace, type WorkSignIn } from "@/components/work/useWorkSignIn";
 import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
-	dismissGeminiExtension, GEMINI_PROVIDER, geminiInstall, useGeminiAgentHome, useGeminiServer, useGeminiExtensions,
+	dismissGeminiExtension, GEMINI_PROVIDER, geminiInstall, useGeminiAgentHome, useGeminiInstallation, useGeminiServer, useGeminiExtensions,
 } from "@/lib/agents/geminiExtension";
 import { t } from "@/lib/i18n";
 import type { GeminiExtensions, GeminiHome } from "@/lib/ipc/geminiExtension";
@@ -16,17 +16,14 @@ function ExtensionLine({ snapshot, row, host, open, installed, settings }: {
 	row: GeminiHome;
 	host?: SshHostConfig;
 	open: WorkSignIn["open"];
-	installed: () => void;
+	installed: (key: string) => void;
 	settings?: boolean;
 }) {
 	const install = () => {
 		const setup = geminiInstall(snapshot, row, host);
 		void open({
 			...setup.target,
-			onSignedIn: () => {
-				setup.installed();
-				installed();
-			},
+			onSignedIn: () => installed(row.key),
 		}, setup.confirm);
 	};
 	return (
@@ -61,7 +58,7 @@ function AgentOffer({ agent }: { agent: Agent }) {
 	const snapshot = useGeminiExtensions(managedBackendProfileId(agent));
 	const beside = useContext(WorkSignInPlace);
 	const terminal = useSignInDialog();
-	const [done, setDone] = useState(false);
+	const { installed: done, onInstalled } = useGeminiInstallation(snapshot);
 	const row = useGeminiAgentHome(snapshot, agent);
 	const host = useGeminiServer(snapshot);
 	const reachable = host !== null && (!host || host.id === agent.runtimeBinding?.hostId);
@@ -70,7 +67,7 @@ function AgentOffer({ agent }: { agent: Agent }) {
 			{(done || (snapshot && row && reachable)) && (
 				<div data-slot="gemini-extension" className="shrink-0 border-b border-border bg-background px-3 py-2">
 					{done ? <Installed /> : snapshot && row && host !== null && (
-						<ExtensionLine snapshot={snapshot} row={row} host={host} open={beside ?? terminal.open} installed={() => setDone(true)} />
+						<ExtensionLine snapshot={snapshot} row={row} host={host} open={beside ?? terminal.open} installed={onInstalled} />
 					)}
 				</div>
 			)}
@@ -84,15 +81,17 @@ export function GeminiExtensionNotice({ agent }: { agent: Agent }) {
 	return <AgentOffer key={agentRuntimePresentationOwnerKey(agent)} agent={agent} />;
 }
 
-export function GeminiExtensionSettings({ snapshot, open }: { snapshot: GeminiExtensions; open: WorkSignIn["open"] }) {
+export function GeminiExtensionSettings({ snapshot, open, installed, onInstalled }: {
+	snapshot: GeminiExtensions;
+	open: WorkSignIn["open"];
+} & ReturnType<typeof useGeminiInstallation>) {
 	const host = useGeminiServer(snapshot);
-	const [done, setDone] = useState(false);
 	if (host === null) return null;
 	return (
 		<>
-			{done && <Installed />}
+			{installed && <Installed />}
 			{snapshot.homes.map((row) => (
-				<ExtensionLine key={row.key} settings snapshot={snapshot} row={row} host={host} open={open} installed={() => setDone(true)} />
+				<ExtensionLine key={row.key} settings snapshot={snapshot} row={row} host={host} open={open} installed={onInstalled} />
 			))}
 		</>
 	);

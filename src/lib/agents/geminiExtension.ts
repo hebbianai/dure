@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentCredentialReferenceId, loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { directoryName, registeredLoginDirectory } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
-import { resolveDureBackendSshHost } from "@/lib/ipc/dureBackendRoute";
+import { resolveDureBackendSshHost, sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import { type GeminiExtensions, type GeminiHome, geminiExtensions } from "@/lib/ipc/geminiExtension";
 import { shellQuote } from "@/lib/platform/shell";
 import { useStore } from "@/store";
@@ -14,41 +14,58 @@ export const GEMINI_PROVIDER = "gemini";
 // Work, panes and Settings share a read. A newer read or an installer exit
 // supersedes an outstanding probe. Only the backend remembers dismissals.
 const reads = new Map<string, ReturnType<typeof geminiExtensions>>();
-type Snapshot = GeminiExtensions | undefined;
-type Update = Snapshot | ((current: Snapshot) => Snapshot);
-const listeners = new Set<(profile: string, next: Update) => void>();
+const snapshots = new Map<string, GeminiExtensions>();
+const listeners = new Set<() => void>();
 
-function publish(profile: string, next: Update) {
-	reads.delete(profile);
-	for (const listener of listeners) listener(profile, next);
+export function resetGeminiExtensionsForTest() {
+	reads.clear();
+	snapshots.clear();
+}
+
+function subscribe(listener: () => void) {
+	listeners.add(listener);
+	return () => { listeners.delete(listener); };
+}
+
+// Only a fresh answer can verify an install. A timeout leaves the previous
+// reading available to mounted views and to a conversation opened again.
+async function readExtensions(profile: string, authority?: GeminiExtensions["authority"], dismiss?: string) {
+	const pending = geminiExtensions(profile, authority, dismiss);
+	reads.set(profile, pending);
+	try {
+		const next = await pending;
+		if (!next || reads.get(profile) !== pending) return;
+		snapshots.set(profile, next);
+		for (const listener of listeners) listener();
+		return next;
+	} finally {
+		if (reads.get(profile) === pending) reads.delete(profile);
+	}
 }
 
 export function refreshGeminiExtensions(profile: string, dismissal?: { snapshot: GeminiExtensions; key: string }) {
 	if (!dismissal && reads.has(profile)) return;
-	const pending = geminiExtensions(profile, dismissal?.snapshot.authority, dismissal?.key);
-	reads.set(profile, pending);
-	void pending.catch(() => undefined).then((next) => {
-		if (reads.get(profile) === pending) publish(profile, next);
-	});
+	void readExtensions(profile, dismissal?.snapshot.authority, dismissal?.key).catch(() => {});
 }
 
 export function useGeminiExtensions(profile?: string) {
-	const [snapshot, set] = useState<GeminiExtensions>();
+	const snapshot = useSyncExternalStore(subscribe, () => profile ? snapshots.get(profile) : undefined);
 	useEffect(() => {
 		if (!profile) return;
-		const receive = (id: string, next: Update) => {
-			if (id === profile) set(next);
-		};
 		const read = () => refreshGeminiExtensions(profile);
-		listeners.add(receive);
 		read();
 		window.addEventListener("focus", read);
-		return () => {
-			listeners.delete(receive);
-			window.removeEventListener("focus", read);
-		};
+		return () => window.removeEventListener("focus", read);
 	}, [profile]);
-	return snapshot?.authority.profileId === profile ? snapshot : undefined;
+	return snapshot;
+}
+
+export function useGeminiInstallation(snapshot?: GeminiExtensions) {
+	const [done, setDone] = useState<{ authority: GeminiExtensions["authority"]; key: string }>();
+	const installed = !!done && !!snapshot && sameDureBackendRouteAuthority(done.authority, snapshot.authority)
+		&& !snapshot.homes.some(({ key }) => key === done.key);
+	if (done && !installed) setDone(undefined);
+	return { installed, onInstalled: (key: string) => snapshot && setDone({ authority: snapshot.authority, key }) };
 }
 
 export function dismissGeminiExtension(snapshot: GeminiExtensions, key: string) {
@@ -87,6 +104,10 @@ export function geminiInstall(snapshot: GeminiExtensions, row: GeminiHome, host?
 	// Gemini's exit status, even when the person declines or cancels.
 	const command = `exec env GEMINI_CLI_HOME=${shellQuote(row.home)} gemini extensions install ${shellQuote(source)}`;
 	const target = {
+		verify: async () => {
+			const next = await readExtensions(authority.profileId, authority);
+			return next?.source === source && !next.homes.some(({ key }) => key === row.key);
+		},
 		label: host ? t("agents.geminiExtension.serverTitle", { server: host.name }) : t("agents.geminiExtension.title"),
 		action: host ? { kind: "host_terminal" as const, host, commandLine: command }
 			: { kind: "command" as const, command },
@@ -94,11 +115,8 @@ export function geminiInstall(snapshot: GeminiExtensions, row: GeminiHome, host?
 	return {
 		target,
 		confirm: async () => {
-			const next = await geminiExtensions(authority.profileId, authority);
+			const next = await readExtensions(authority.profileId, authority);
 			if (next?.source === source && next.homes.some(({ key, home }) => key === row.key && home === row.home)) return target;
-			publish(authority.profileId, next);
 		},
-		installed: () => publish(authority.profileId, (current) => current && current.authority.revision === authority.revision
-			? { ...current, homes: current.homes.filter(({ key }) => key !== row.key) } : current),
 	};
 }

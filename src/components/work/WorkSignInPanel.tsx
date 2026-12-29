@@ -91,7 +91,7 @@ export function SignInTerminalFooter({
 			)}
 		>
 			{failed ? (
-				<ErrorText className="min-w-0 flex-1">
+				failed.exitCode !== 0 && <ErrorText className="min-w-0 flex-1">
 					{failed.exitCode !== null
 						? t("agents.signIn.terminal.exitedWithCode", { code: failed.exitCode })
 						: t("agents.signIn.terminal.exitedFailed")}

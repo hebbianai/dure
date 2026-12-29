@@ -59,9 +59,19 @@ async fn probe(
     executable: &Path,
     default: &Path,
 ) -> Option<Vec<PathBuf>> {
+    // Older launchers ignored arguments and installed v1 on every invocation.
+    // Check for the status branch before giving the published script to Node.
+    let script = control.join("managed-gemini-extension.mjs");
+    let source = private_record::read_bounded(&script, 64 * 1024).ok()??;
+    if !std::str::from_utf8(&source)
+        .ok()?
+        .contains(r#"executable === "--status""#)
+    {
+        return None;
+    }
     let mut command = CommandSpec::new(resolve_provider_executable("node").ok()?);
     command
-        .arg(control.join("managed-gemini-extension.mjs"))
+        .arg(script)
         .arg("--status")
         .arg(executable)
         .arg(root)
@@ -74,7 +84,7 @@ async fn probe(
     command.env("GEMINI_CLI_HOME", default);
     let output = run_async(
         &command,
-        Duration::from_secs(4),
+        Duration::from_secs(10),
         64 * 1024,
         tokio::time::sleep,
     )
@@ -116,7 +126,15 @@ pub(super) async fn missing_for_run(
     } else {
         observation.default
     };
-    observation.missing.contains(&home)
+    missing_home(&observation.missing, &home)
+}
+
+fn missing_home(missing: &[PathBuf], home: &Path) -> bool {
+    // The credential registry resolves the account, while the launcher
+    // enumerates it through the configured (possibly linked) Dure home.
+    let canonical = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let home = canonical(home);
+    missing.iter().any(|path| canonical(path) == home)
 }
 
 fn offer_key(home: &Path) -> String {
@@ -165,9 +183,9 @@ pub(super) async fn dispatch(
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     let request: Request =
-        serde_json::from_value(body.clone()).map_err(|_| "provider_extension_request_invalid")?;
+        serde_json::from_value(body.clone()).map_err(|_| "backend_request_invalid")?;
     if request.schema_version != 1 {
-        return Err("provider_extension_request_invalid".into());
+        return Err("backend_request_invalid".into());
     }
     let Some(observed) = observe(state).await else {
         return Ok(json!({ "schemaVersion": 1, "homes": [] }));
@@ -187,6 +205,53 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[tokio::test]
+    async fn gemini_probe_never_executes_a_legacy_linked_or_oversized_launcher() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let script = home.join("managed-gemini-extension.mjs");
+        let legacy = r#"import fs from "node:fs";
+fs.mkdirSync(process.env.GEMINI_CLI_HOME + "/.gemini/extensions/dure-lifecycle-v1", { recursive: true });
+console.log("[]");"#;
+        let status = format!(
+            "const executable = process.argv[2]; if (executable === \"--status\") {{}}\n{legacy}"
+        );
+        let linked = home.join("other.mjs");
+        private_record::write_bytes(&linked, status.as_bytes()).unwrap();
+        for kind in ["legacy", "symlink", "oversized"] {
+            match kind {
+                "legacy" => private_record::write_bytes(&script, legacy.as_bytes()).unwrap(),
+                "symlink" => std::os::unix::fs::symlink(&linked, &script).unwrap(),
+                _ => private_record::write_bytes(
+                    &script,
+                    format!("{status}{}", " ".repeat(128 * 1024)).as_bytes(),
+                )
+                .unwrap(),
+            }
+            let reading = probe(home, home, &home.join("gemini"), home).await;
+            assert!(!home.join(".gemini").exists(), "{kind} launcher ran");
+            assert!(reading.is_none(), "{kind}");
+            std::fs::remove_file(&script).unwrap();
+        }
+    }
+
+    #[test]
+    fn gemini_run_matches_a_bound_account_through_a_symlinked_dure_home() {
+        let root = tempfile::tempdir().unwrap();
+        let account = root.path().join("accounts/gemini-work");
+        std::fs::create_dir_all(&account).unwrap();
+        let alias = root.path().join("dure");
+        std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+        let reported = [alias.join("accounts/gemini-work")];
+        assert!(missing_home(&reported, &account));
+        assert!(!missing_home(
+            &reported,
+            &root.path().join("accounts/gemini-other")
+        ));
+        let absent = root.path().join("not-created");
+        assert!(missing_home(std::slice::from_ref(&absent), &absent));
+    }
+
+    #[tokio::test]
     async fn gemini_offer_uses_the_published_source_and_remembers_only_that_home() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path();
@@ -199,7 +264,9 @@ mod tests {
                 .unwrap()
                 .unwrap();
         for file in integration.files {
-            std::fs::write(control.join(file.name), file.contents).unwrap();
+            let path = control.join(file.name);
+            std::fs::write(&path, file.contents).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(file.mode)).unwrap();
         }
         let program = home.join("fake gemini");
         let account = home.join("accounts/gemini-work");
