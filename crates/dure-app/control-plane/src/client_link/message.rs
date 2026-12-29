@@ -20,6 +20,9 @@ use sha2::{Digest, Sha256};
 
 use crate::agent_inbox::InboxMessageIds;
 
+mod kind;
+pub(crate) use kind::Kind;
+
 /// A delivered message's title, and its body as Markdown.
 pub(crate) fn frame(profile_id: &str, sender: &AgentIdV1, text: &str) -> (String, String) {
     let sender = sender.as_str();
@@ -206,18 +209,6 @@ pub(crate) fn quote(body: &mut String, text: &str) {
         }
         body.push('\n');
     }
-}
-
-/// What an entry delivers: a remote agent's message, a child Run's result,
-/// or a message this computer relays to an agent on another backend. Each
-/// kind has its own budgets and holds per recipient, and its IDs end with a
-/// mark of their own, so what one kind has waiting never counts against
-/// another.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum Kind {
-    Message,
-    ChildResult,
-    Relay,
 }
 
 impl Kind {

@@ -192,11 +192,12 @@ pub(crate) fn apply_viewport(
                 ) => wheel_receipt::Outcome::Refused(WheelRefused {
                     reason: WheelRefusalReason::AuthorizationDenied as i32,
                 }),
-                // A wheel carries no answers.
+                // A wheel carries no answers or limit-menu dismiss.
                 InputTransactionOutcome::NotWritten(_)
                 | InputTransactionOutcome::Failed(_)
                 | InputTransactionOutcome::HandedOver
-                | InputTransactionOutcome::AnswersRefused(_) => {
+                | InputTransactionOutcome::AnswersRefused(_)
+                | InputTransactionOutcome::LimitMenuRefused(_) => {
                     wheel_receipt::Outcome::Failed(WheelFailed {
                         reason: WheelFailureReason::PtyWriteFailed as i32,
                     })

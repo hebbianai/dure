@@ -115,6 +115,12 @@
   background: none;
 }
 
+/* A message its sender deleted: the sentence in its place is quieter than
+   words somebody wrote. */
+.chat__row--deleted .chat__bubble {
+  color: var(--muted-foreground);
+}
+
 .chat__row--sent .chat__bubble {
   opacity: 0.75;
 }

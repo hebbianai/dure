@@ -55,7 +55,7 @@ pub(super) fn holders(file: &Path) -> Vec<i32> {
 /// The descriptors `pid` has `file` open at; none once it ended.
 #[cfg(target_os = "linux")]
 fn descriptors(pid: i32, file: &Path) -> Vec<String> {
-    let file = fs::canonicalize(file).unwrap();
+    let file = dunce::canonicalize(file).unwrap();
     let Ok(open) = fs::read_dir(format!("/proc/{pid}/fd")) else {
         return Vec::new();
     };
@@ -86,7 +86,7 @@ fn detail(pid: i32, file: &Path) -> String {
 /// The processes that have `file` open.
 #[cfg(target_os = "macos")]
 pub(super) fn holders(file: &Path) -> Vec<i32> {
-    let file = fs::canonicalize(file).unwrap();
+    let file = dunce::canonicalize(file).unwrap();
     let pids = output(
         "/usr/sbin/lsof",
         &["-nP", "-t", "--", file.to_str().unwrap()],

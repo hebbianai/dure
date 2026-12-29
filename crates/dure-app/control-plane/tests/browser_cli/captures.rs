@@ -1,8 +1,9 @@
 use super::{backend, cli, envelope};
+use dure_backend_client::local_stream::LocalStream;
 use dure_control_plane::ControlPlaneEndpoint;
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::Duration};
-use tokio::{io::AsyncWriteExt, net::UnixStream, time::timeout};
+use tokio::{io::AsyncWriteExt, time::timeout};
 
 async fn eval(
     home: &Path,
@@ -202,7 +203,7 @@ pub(super) async fn exercise(
     let control = &current["result"]["control"];
     let body = json!({"kind":"action","caller":"agent-proof","authority":{"lease":control["controller"],"page":current["result"]["pages"][0]["page"],"operation_id":"print-lost-browser-proof","command_sequence":control["next_command_sequence"]},"action":{"kind":"print_pdf"}});
     let request = envelope(endpoint, "browser.resource", body.clone());
-    let mut socket = UnixStream::connect(&endpoint.socket_path)
+    let mut socket = LocalStream::connect(&endpoint.socket_path)
         .await
         .map_err(|e| e.to_string())?;
     socket

@@ -3,11 +3,8 @@ use super::*;
 #[test]
 fn detached_control_plane_owns_schedule_crud_and_recovery() {
     let _fixture = process_fixture_lock();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-standalone-schedules-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-standalone-schedules-");
+
     let root = temporary.path();
     let hmux = write_session_query_fixture(root);
 

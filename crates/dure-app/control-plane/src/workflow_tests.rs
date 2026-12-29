@@ -2,7 +2,7 @@ mod interaction_progress;
 mod new_agent_tests;
 mod phone_new_tests;
 mod project_move_tests;
-mod provider_move_tests;
+pub(crate) mod provider_move_tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -32,7 +32,8 @@ use dure_app::{
     ProviderLaunchDefaultsPutRequestV1, ProviderLaunchPermissionModeV1, ProviderPermissionModeV1,
     RuntimeKindIdV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleIdV1, SchedulePutRequestV1,
     ScheduleRunTemplateV1, SessionBindingRecordV1, WorkflowCoordinatorBindingV1,
-    WorkflowDispatchStateV1, WorkflowPromptActivityFailureV1, WorkflowPromptActivityFutureV1,
+    WorkflowDispatchStateV1, WorkflowLimitMenuDismissFutureV1, WorkflowLimitMenuDismissOutcomeV1,
+    WorkflowPromptActivityFailureV1, WorkflowPromptActivityFutureV1,
     WorkflowPromptActivityObservationRequestV1, WorkflowPromptActivityObserver,
     WorkflowPromptActivityReceiptV1, WorkflowPromptActivityStateV1, WorkflowPromptDeliverer,
     WorkflowPromptDeliveryEvidenceV1, WorkflowPromptDeliveryFailureV1,
@@ -78,7 +79,6 @@ mod child_limit_stop_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
 mod claude_goal_smoke;
-mod client_link_budget_tests;
 mod client_link_delivery_tests;
 mod client_link_tests;
 mod client_outbox_tests;
@@ -435,6 +435,8 @@ enum DeliveryOutcome {
 struct FakePromptDeliverer {
     outcomes: Arc<StdMutex<VecDeque<DeliveryOutcome>>>,
     requests: Arc<StdMutex<Vec<WorkflowPromptDeliveryRequestV1>>>,
+    limit_menu_dismiss_outcomes: Arc<StdMutex<VecDeque<WorkflowLimitMenuDismissOutcomeV1>>>,
+    limit_menu_dismiss_requests: Arc<StdMutex<Vec<WorkflowSessionGenerationV1>>>,
 }
 
 struct CountingStructuredRuntime {
@@ -1130,11 +1132,24 @@ impl FakePromptDeliverer {
         Self {
             outcomes: Arc::new(StdMutex::new(outcomes.into_iter().collect())),
             requests: Arc::new(StdMutex::new(Vec::new())),
+            limit_menu_dismiss_outcomes: Arc::new(StdMutex::new(VecDeque::new())),
+            limit_menu_dismiss_requests: Arc::new(StdMutex::new(Vec::new())),
         }
     }
 
     fn requests(&self) -> Vec<WorkflowPromptDeliveryRequestV1> {
         self.requests.lock().unwrap().clone()
+    }
+
+    fn push_limit_menu_dismiss(&self, outcome: WorkflowLimitMenuDismissOutcomeV1) {
+        self.limit_menu_dismiss_outcomes
+            .lock()
+            .unwrap()
+            .push_back(outcome);
+    }
+
+    fn limit_menu_dismiss_requests(&self) -> Vec<WorkflowSessionGenerationV1> {
+        self.limit_menu_dismiss_requests.lock().unwrap().clone()
     }
 }
 
@@ -1156,6 +1171,23 @@ impl WorkflowPromptDeliverer for FakePromptDeliverer {
                 }
             }
         })
+    }
+
+    fn dismiss_limit_menu(
+        &self,
+        session: WorkflowSessionGenerationV1,
+    ) -> WorkflowLimitMenuDismissFutureV1 {
+        self.limit_menu_dismiss_requests
+            .lock()
+            .unwrap()
+            .push(session);
+        let outcome = self
+            .limit_menu_dismiss_outcomes
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(WorkflowLimitMenuDismissOutcomeV1::Unsupported);
+        Box::pin(async move { Ok(outcome) })
     }
 }
 
@@ -3825,7 +3857,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
     );
 }
 
-fn make_fixture_mutation_authority(state: &mut ServiceState) {
+pub(crate) fn make_fixture_mutation_authority(state: &mut ServiceState) {
     let descriptor_root = state.canonical_descriptor_path.parent().unwrap();
     state.descriptor.schema_version = 3;
     state.descriptor.socket_path =

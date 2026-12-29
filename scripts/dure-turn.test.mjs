@@ -281,10 +281,10 @@ describe("parseTurnCommand", () => {
   });
 
   it("rejects invalid limits and option combinations", () => {
+    expect(() => parseTurnCommand(["--limit"])).toThrow(/^--limit needs a number \(1-64\) or auto\.$/u);
     for (const bad of [
       [],
       ["--"],
-      ["--limit"],
       ["--limit", "0"],
       ["--limit", "65"],
       ["--limit", "-2"],

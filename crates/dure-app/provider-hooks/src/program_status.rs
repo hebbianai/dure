@@ -25,8 +25,9 @@
 //! `done`, or `idle` once it was cancelled, though a command an earlier turn
 //! left may still run (#2393).
 use hmux_session_protocol::{
-    ProgramStatusBlockedKind, ProgramStatusProjection, ProgramStatusState,
+    AgentProvider, ProgramStatusBlockedKind, ProgramStatusProjection, ProgramStatusState,
 };
+use std::time::Duration;
 
 /// What a program reports while something of a finished turn is left to
 /// review, at its own prompt.
@@ -54,9 +55,94 @@ pub fn is_open_review(status: &ProgramStatusProjection) -> bool {
         })
 }
 
-/// The programs that report themselves at rest only once their turn is over,
-/// also where their hooks report no end of it.
-const RESTS_ONCE_ITS_TURN_IS_OVER: &[&str] = &["antigravity"];
+/// A hook-backed program keeps the Host's report delay. A controller
+/// turn requires a working report from the provider's own app first.
+struct TurnStatus {
+    app: &'static str,
+    controller: Option<AgentProvider>,
+}
+
+const RESTS_ONCE_ITS_TURN_IS_OVER: &[TurnStatus] = &[
+    TurnStatus {
+        app: "antigravity",
+        controller: None,
+    },
+    TurnStatus {
+        app: "goose",
+        controller: Some(AgentProvider::Goose),
+    },
+    TurnStatus {
+        app: "hermes",
+        controller: Some(AgentProvider::Hermes),
+    },
+    TurnStatus {
+        app: "kimi-code",
+        controller: Some(AgentProvider::Kimi),
+    },
+    TurnStatus {
+        app: "omp",
+        controller: Some(AgentProvider::OhMyPi),
+    },
+    TurnStatus {
+        app: "copilot",
+        controller: Some(AgentProvider::Copilot),
+    },
+];
+
+fn turn_status(app: &str) -> Option<&'static TurnStatus> {
+    RESTS_ONCE_ITS_TURN_IS_OVER
+        .iter()
+        .find(|entry| entry.app == app)
+}
+
+/// Goose answers even the empty placeholder Dure passes to start its editor.
+/// Match only that argument, never a mention of it inside the brief.
+#[must_use]
+pub fn empty_launch_turn(provider_id: &str, args: &[String]) -> Option<AgentProvider> {
+    let provider = AgentProvider::Goose;
+    if provider_id != provider.as_str() {
+        return None;
+    }
+    let empty = match args {
+        [.., flag, command] if flag == "-lc" => {
+            // SSH with a setup command quotes the entire inner shell command once more.
+            let inner = command
+                .split_once(" && exec '/bin/sh' '-lc' '")
+                .and_then(|(_, line)| line.strip_suffix('\''))
+                .map(|line| line.replace(r#"'"'"'"#, "'"));
+            let mut words = inner.as_deref().unwrap_or(command).split_ascii_whitespace();
+            // The app quotes words as needed. SSH quotes every argument.
+            words.find(|word| matches!(*word, "--interactive" | "'--interactive'"))?;
+            matches!(
+                words.next()?,
+                "--text=" | "--text=''" | "--text=\"\"" | "'--text='"
+            )
+        }
+        _ => args
+            .windows(3)
+            .any(|slot| slot == ["run", "--interactive", "--text="]),
+    };
+    empty.then_some(provider)
+}
+
+/// The provider and minimum continuous rest for a controller-submitted turn.
+#[must_use]
+pub fn controller_turn(app: &str, state: ProgramStatusState) -> Option<(AgentProvider, Duration)> {
+    use AgentProvider::{Hermes, OhMyPi};
+    use ProgramStatusState::{Done, Error, Idle};
+    let provider = turn_status(app)?.controller?;
+    let rest = match (provider, state) {
+        // Hermes v1.1.2 can repeat the previous outcome before message.start.
+        // Under load we saw done for 1.381 s and idle for 2.085 s.
+        (Hermes, Done) => Duration::from_millis(1500),
+        (Hermes, Idle) => Duration::from_millis(2500),
+        // These clients can leave error up during model retry backoff.
+        // Give a failure its own bound even if the command ran for hours.
+        (Hermes | OhMyPi, Error) => Duration::from_secs(120),
+        _ => Duration::from_millis(250),
+    };
+    Some((provider, rest))
+}
 
 /// Whether `status` says that the program's turn is over, though the
 /// provider may never report its end.
@@ -65,10 +151,7 @@ pub fn ends_turn(status: &ProgramStatusProjection) -> bool {
     matches!(
         status.state,
         ProgramStatusState::Idle | ProgramStatusState::Done
-    ) && status
-        .app
-        .as_deref()
-        .is_some_and(|app| RESTS_ONCE_ITS_TURN_IS_OVER.contains(&app))
+    ) && status.app.as_deref().and_then(turn_status).is_some()
 }
 
 /// How a row begins that `provider`'s program draws under every menu of its
@@ -84,12 +167,28 @@ pub fn menu_row(provider: &str) -> Option<&'static str> {
     (provider == "antigravity").then_some("Keyboard: ")
 }
 
+/// The primary usage-limit menu heading agy (1.6.4) draws below its prompt.
+/// Kept in one place for both Host guarded Escape ([`limit_menu_heading`],
+/// [`host_dismisses_limit_menu`]) and older-Host fallback ([`open_menu`]).
+const QUOTA_LIMIT_REACHED_TITLE: &str = "Quota limit reached";
+
 /// How the menus begin that agy (1.6.4) opens by itself at a usage limit.
 const LIMIT_MENU_TITLES: [&str; 3] = [
-    "Quota limit reached",
+    QUOTA_LIMIT_REACHED_TITLE,
     "Out of AI credits",
     "Upgrade to keep going",
 ];
+
+/// How a row begins inside `provider`'s usage-limit menu, below its prompt and
+/// beside [`menu_row`], so the Host tells that menu apart from `/model`,
+/// `/config` and its other panels.
+///
+/// agy (1.6.4) titles that menu "Quota limit reached" (followed by the plan
+/// name) and closes it on Escape.
+#[must_use]
+pub fn limit_menu_heading(provider: &str) -> Option<&'static str> {
+    (provider == "antigravity").then_some(QUOTA_LIMIT_REACHED_TITLE)
+}
 
 /// A menu the provider's program draws below its prompt ([`menu_row`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,6 +220,26 @@ pub fn open_menu(provider: &str, screen: &str) -> Option<OpenMenu> {
     } else {
         OpenMenu::Other
     })
+}
+
+/// Whether `screen` shows the usage-limit menu whose closing belongs to a Host
+/// advertising `limit_menu_dismiss_v1` ([`limit_menu_heading`]).
+#[must_use]
+pub fn host_dismisses_limit_menu(provider: &str, screen: &str) -> bool {
+    let Some(last_row) = menu_row(provider) else {
+        return false;
+    };
+    let Some(heading) = limit_menu_heading(provider) else {
+        return false;
+    };
+    let below_prompt = || {
+        screen
+            .lines()
+            .rev()
+            .take_while(|row| !row.starts_with("───"))
+    };
+    below_prompt().any(|row| row.starts_with(last_row))
+        && below_prompt().any(|row| row.trim_start().starts_with(heading))
 }
 
 /// agy accepts successive messages while a command runs, but reports no
@@ -174,6 +293,11 @@ mod tests {
     fn only_agy_draws_a_known_row_under_its_menus() {
         assert_eq!(menu_row("antigravity"), Some("Keyboard: "));
         assert_eq!(menu_row("claude"), None);
+        assert_eq!(
+            limit_menu_heading("antigravity"),
+            Some("Quota limit reached")
+        );
+        assert_eq!(limit_menu_heading("claude"), None);
     }
 
     #[test]
@@ -202,10 +326,226 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_quota_limit_reached_menu_belongs_to_the_host() {
+        let rule = "─".repeat(80);
+        let screen = |above: &str, below: &str| format!("{above}\n{rule}\n>\n{rule}\n{below}\n");
+        let keys = "Keyboard: ↑/↓ Navigate  enter Select  esc Close";
+        let quota_menu = format!(
+            "Antigravity CLI\n{QUOTA_LIMIT_REACHED_TITLE}  (Google AI Ultra)\n> Add AI credits\n{keys}"
+        );
+        assert!(host_dismisses_limit_menu(
+            "antigravity",
+            &screen("", &quota_menu)
+        ));
+        assert!(!host_dismisses_limit_menu(
+            "claude",
+            &screen("", &quota_menu)
+        ));
+        assert!(!host_dismisses_limit_menu(
+            "antigravity",
+            &screen(&quota_menu, "? for shortcuts")
+        ));
+        assert!(!host_dismisses_limit_menu(
+            "antigravity",
+            &screen("", QUOTA_LIMIT_REACHED_TITLE)
+        ));
+        // The other two limit-menu titles stay with the backend fallback.
+        for other_title in ["Out of AI credits", "Upgrade to keep going"] {
+            let other_menu = format!(
+                "Antigravity CLI\n{other_title}  (Google AI Ultra)\n> Add AI credits\n{keys}"
+            );
+            assert!(!host_dismisses_limit_menu(
+                "antigravity",
+                &screen("", &other_menu)
+            ));
+        }
+        assert!(!host_dismisses_limit_menu(
+            "antigravity",
+            &screen(QUOTA_LIMIT_REACHED_TITLE, &format!("Switch Model\n{keys}"))
+        ));
+    }
+
+    #[test]
+    fn direct_app_and_ssh_launches_skip_only_an_empty_goose_turn() {
+        for resume in [false, true] {
+            for brief in [false, true] {
+                let text = if brief {
+                    "--text=task brief"
+                } else {
+                    "--text="
+                };
+                let mut direct = vec!["run", "--interactive", text];
+                if resume {
+                    direct.extend(["--resume", "--session-id", "previous"]);
+                }
+                // The app quotes only words that need it. SSH quotes every word.
+                let app = format!(
+                    concat!(
+                        r#"PATH='/channel/bin':"${{HOME:+$HOME/.local/bin:}}${{PATH:-}}" "#,
+                        r#"exec '/bin/sh' '-c' 'unset CARGO; export DURE_APP_CHANNEL="$1"; "#,
+                        r#"shift; exec "$@"' 'dure-managed-environment' 'dev' goose {}"#,
+                    ),
+                    direct
+                        .join(" ")
+                        .replace("--text=task brief", "'--text=task brief'")
+                );
+                let ssh = format!(
+                    concat!(
+                        r#"export PATH="${{PATH:+$PATH:}}$HOME/.local/bin"; "#,
+                        r#"if ! command -v 'goose' >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; "#,
+                        r#"then NVM_DIR="$HOME/.nvm"; export NVM_DIR; . "$NVM_DIR/nvm.sh"; "#,
+                        "nvm use --silent node >/dev/null; fi; ",
+                        "command -v 'goose' >/dev/null 2>&1 || exit 127; exec 'goose' '{}'",
+                    ),
+                    direct.join("' '")
+                );
+                let setup = format!(
+                    "setup && exec '/bin/sh' '-lc' '{}'",
+                    ssh.replace('\'', r#"'"'"'"#)
+                );
+                for args in [
+                    &direct[..],
+                    &["-lc", &app],
+                    &["-lc", &ssh],
+                    &["-lc", &setup],
+                ] {
+                    let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+                    assert_eq!(
+                        empty_launch_turn("goose", &args),
+                        (!brief).then_some(AgentProvider::Goose),
+                        "{args:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_shell_must_pass_an_empty_text_word_to_goose() {
+        for (command, skip) in [
+            ("exec goose run --interactive --text=", true),
+            ("exec goose run --interactive --text='' --resume", true),
+            ("exec goose run --interactive --text=\"\"", true),
+            ("exec 'goose' 'run' '--interactive' '--text='", true),
+            ("exec goose run --interactive '--text= a brief'", false),
+            (
+                "exec goose run --interactive --text='act on --text= now'",
+                false,
+            ),
+            ("exec goose run --interactive --text=''brief", false),
+            ("exec goose run --interactive --text=brief", false),
+        ] {
+            let args = ["-lc".into(), command.into()];
+            assert_eq!(
+                empty_launch_turn("goose", &args),
+                skip.then_some(AgentProvider::Goose),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_empty_goose_launch_starts_a_turn_to_skip() {
+        use AgentProvider::{Copilot, Goose, Hermes, Kimi, OhMyPi};
+
+        let empty = ["run", "--interactive", "--text="];
+        let resume = [
+            "run",
+            "--interactive",
+            "--text=",
+            "--resume",
+            "--session-id",
+            "id",
+        ];
+        let text = ["run", "--interactive", "--text=brief", "--model", "model"];
+        let instructions = ["run", "--interactive", "--instructions", "/dev/fd/3"];
+        for (provider, args, skip) in [
+            (Goose, &empty[..], true),
+            (Goose, &resume, true),
+            (Goose, &text, false),
+            (Goose, &["run", "--interactive", "--text=brief"], false),
+            (Goose, &instructions, false),
+            (Hermes, &["chat", "--tui"], false),
+            (Hermes, &["chat", "--tui", "-q", "task brief"], false),
+            (Hermes, &["chat", "--tui", "--resume", "id"], false),
+            (Hermes, &["chat", "--tui", "-q", "brief"], false),
+            (Hermes, &["chat", "--tui", "-q=-literal"], false),
+            (Kimi, &[], false),
+            (Kimi, &["-S", "id"], false),
+            (OhMyPi, &[], false),
+            (OhMyPi, &["--", "task brief"], false),
+            (OhMyPi, &["--resume", "id"], false),
+            (OhMyPi, &["--resume", "id", "--", "brief"], false),
+            (Copilot, &[], false),
+            (Copilot, &["--interactive", "task brief"], false),
+            (Copilot, &["--resume=id"], false),
+            (Copilot, &["--interactive", "brief"], false),
+            (Copilot, &["--interactive="], false),
+            (Copilot, &["--interactive", "--resume=id"], false),
+            (Copilot, &empty, false),
+        ] {
+            let arguments = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            assert_eq!(
+                empty_launch_turn(provider.as_str(), &arguments),
+                skip.then_some(provider),
+                "{provider:?} {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn measured_turns_end_on_done_or_cancellation_but_not_retry() {
+        use AgentProvider::{Copilot, Goose, Hermes, Kimi, OhMyPi};
+        use ProgramStatusState::{Blocked, Done, Error, Idle, Working};
+        for (app, provider, done_ms, idle_ms, error_ms) in [
+            ("goose", Goose, 250, 250, 250),
+            ("hermes", Hermes, 1500, 2500, 120_000),
+            ("kimi-code", Kimi, 250, 250, 250),
+            ("omp", OhMyPi, 250, 250, 120_000),
+            ("copilot", Copilot, 250, 250, 250),
+        ] {
+            for (state, rest_ms) in [
+                (Working, 250),
+                (Blocked, 250),
+                (Error, error_ms),
+                (Done, done_ms),
+                (Idle, idle_ms),
+            ] {
+                assert_eq!(
+                    controller_turn(app, state),
+                    Some((provider, Duration::from_millis(rest_ms))),
+                    "{app}: {state:?}"
+                );
+                assert_eq!(
+                    ends_turn(&status(state, None, app, "")),
+                    matches!(state, Done | Idle),
+                    "{app}: {state:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_hook_or_an_unknown_program_cannot_confirm_a_controller_turn() {
+        for app in ["antigravity", "claude-code", "codex", "gemini", "other"] {
+            assert_eq!(controller_turn(app, ProgramStatusState::Done), None);
+        }
+    }
+
+    #[test]
+    fn a_starting_turn_and_a_model_retry_outlast_short_rests() {
+        use ProgramStatusState::{Error, Idle};
+        assert!(controller_turn("hermes", Idle).unwrap().1 > Duration::from_millis(2085));
+        for app in ["hermes", "omp"] {
+            assert!(controller_turn(app, Error).unwrap().1 > Duration::from_secs(30));
+        }
+    }
+
     /// What agy says while it works or asks ends nothing, nor does its error,
     /// which its hook reports, nor the rest of a program not known to mean it.
     #[test]
-    fn only_agy_at_rest_ends_its_turn() {
+    fn agy_ends_its_turn_only_at_rest() {
         use ProgramStatusState::{Blocked, Done, Error, Idle, Working};
         for (app, state, ends) in [
             ("antigravity", Idle, true),
