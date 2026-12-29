@@ -323,6 +323,7 @@ export const ko: Record<string, string> = {
   "account.noAgentRanYet": "아직 Dure에서 이 계정으로 실행한 에이전트가 없습니다",
   "account.confirm.title": "{account} 계정으로 다시 시작할까요?",
   "account.confirm.description": "세션이 {account} 계정으로 다시 시작되고 같은 대화를 이어 갑니다. 작업 중이면 대기 상태가 될 때까지 기다렸다가 전환합니다.",
+  "account.confirm.descriptionImmediate": "세션이 {account} 계정으로 다시 시작되고 같은 대화를 이어 갑니다.",
   "account.confirm.outsideProject": "{account} 계정은 {project} 프로젝트의 계정이 아닙니다. 직접 옮기기 전까지 {agent} 에이전트는 이 계정에 머뭅니다.",
   "account.confirm.action": "다시 시작",
   "account.notice.switched": "이제 {account} 계정으로 실행 중입니다.",

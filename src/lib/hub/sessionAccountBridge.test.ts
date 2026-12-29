@@ -1125,4 +1125,155 @@ describe("createHubSessionAccountAnswerer", () => {
 			}),
 		});
 	});
+
+	it("Step B: remembers a confirmed press before re-reading the set so concurrent retries mint only one permit, and forgets it when the read refuses (#4643)", async () => {
+		let resolveRead:
+			| ((
+					value: {
+						projectId: string;
+						restricted: boolean;
+						accounts: { providerId: string; accountId: string }[];
+						outsideAgents: never[];
+						updatedAtMs: number;
+					},
+			  ) => void)
+			| undefined;
+		let readCount = 0;
+		let authorizeCount = 0;
+		const { answer, replies } = harness({
+			projects: () => [
+				{
+					id: "project-1",
+					name: "Client Portal",
+					path: "/work/client",
+					kind: "local",
+				} as Project,
+			],
+			projectAccounts: () => {
+				readCount += 1;
+				if (readCount !== 2) {
+					return Promise.resolve({
+						projectId: "project-1",
+						restricted: true,
+						accounts: [{ providerId: "claude", accountId: "acct-work" }],
+						outsideAgents: [],
+						updatedAtMs: 1000,
+					});
+				}
+				return new Promise((resolve) => {
+					resolveRead = resolve;
+				});
+			},
+			authorizeManualMove: async (_backendProfileId, _agentId, _target, run) => {
+				authorizeCount += 1;
+				return run({ kind: "local_permit", token: `permit-${authorizeCount}` });
+			},
+		});
+
+		await answer(read);
+		const confirm = replies[0].accounts.find(
+			(choice) => choice.accountId === "acct-spare",
+		)!.outsideProjectConfirm!;
+		const dispatch: HubSessionAccountDispatch = {
+			request_id: "req-dup-1",
+			answer_within_ms: HUB_DEADLINE_MS,
+			session_id: "hmux-1",
+			switch: {
+				action_id: "press-dup",
+				account_id: "acct-spare",
+				confirm_outside_project: {
+					agent_id: confirm.agentId,
+					project_id: confirm.projectId,
+					project_name: confirm.projectName,
+					set_tag: confirm.setTag,
+				},
+			},
+		};
+
+		// Two identical presses arrive while projectAccounts is still in flight.
+		const first = answer(dispatch);
+		const second = answer({ ...dispatch, request_id: "req-dup-2" });
+		await Promise.resolve();
+		expect(readCount).toBe(2);
+		resolveRead!({
+			projectId: "project-1",
+			restricted: true,
+			accounts: [{ providerId: "claude", accountId: "acct-work" }],
+			outsideAgents: [],
+			updatedAtMs: 1000,
+		});
+		await Promise.all([first, second]);
+		expect(authorizeCount).toBe(1);
+		expect(replies[1].outcome).toBe("switched");
+		expect(replies[2].outcome).toBe("switched");
+
+		// When the set re-read refuses before any permit is minted, the press is
+		// forgotten so a subsequent retry is not stuck on a cached refusal.
+		let failReads = true;
+		let retryReads = 0;
+		const forgotten = harness({
+			projects: () => [
+				{
+					id: "project-1",
+					name: "Client Portal",
+					path: "/work/client",
+					kind: "local",
+				} as Project,
+			],
+			projectAccounts: async () => {
+				retryReads += 1;
+				if (retryReads === 1) {
+					return {
+						projectId: "project-1",
+						restricted: true,
+						accounts: [{ providerId: "claude", accountId: "acct-work" }],
+						outsideAgents: [],
+						updatedAtMs: 1000,
+					};
+				}
+				if (failReads) {
+					const err = new Error("project_accounts_unreadable");
+					(err as Error & { code?: string }).code =
+						"project_accounts_unreadable";
+					throw err;
+				}
+				return {
+					projectId: "project-1",
+					restricted: true,
+					accounts: [{ providerId: "claude", accountId: "acct-work" }],
+					outsideAgents: [],
+					updatedAtMs: 1000,
+				};
+			},
+			authorizeManualMove: async (_backendProfileId, _agentId, _target, run) =>
+				run({ kind: "local_permit", token: "permit-after-forget" }),
+		});
+		await forgotten.answer(read);
+		const fConfirm = forgotten.replies[0].accounts.find(
+			(choice) => choice.accountId === "acct-spare",
+		)!.outsideProjectConfirm!;
+		const fDispatch: HubSessionAccountDispatch = {
+			request_id: "req-forget-1",
+			answer_within_ms: HUB_DEADLINE_MS,
+			session_id: "hmux-1",
+			switch: {
+				action_id: "press-forget",
+				account_id: "acct-spare",
+				confirm_outside_project: {
+					agent_id: fConfirm.agentId,
+					project_id: fConfirm.projectId,
+					project_name: fConfirm.projectName,
+					set_tag: fConfirm.setTag,
+				},
+			},
+		};
+		await forgotten.answer(fDispatch);
+		expect(forgotten.replies[1]).toMatchObject({
+			outcome: "refused",
+			code: "project_accounts_unreadable",
+		});
+		failReads = false;
+		await forgotten.answer({ ...fDispatch, request_id: "req-forget-2" });
+		expect(forgotten.replies[2].outcome).toBe("switched");
+	});
 });

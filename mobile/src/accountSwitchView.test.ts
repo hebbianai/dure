@@ -586,13 +586,14 @@ describe("renderAccountSheet", () => {
       "Personal isn't one of enterprise-billing-and-customer-portal-v2's accounts. claude-review stays on it until you move it.",
     );
     expect(confirming.querySelector(".confirm-dialog__description")?.textContent).toBe(
-      "The session restarts on Personal and continues the same conversation. If it is working, the switch waits until it is idle.",
+      "The session restarts on Personal and continues the same conversation.",
     );
     expect(confirming.querySelector(".confirm-dialog__button--confirm")?.textContent).toBe(
       t("account.confirm.action"),
     );
 
-    // An ordinary in-set confirmation keeps the single grey paragraph.
+    // An ordinary in-set confirmation keeps the single grey paragraph including
+    // the idle-wait sentence.
     const ordinaryConfirm = renderAccountSheet(
       {
         session: "claude-review",
@@ -604,6 +605,9 @@ describe("renderAccountSheet", () => {
     expect(ordinaryConfirm.querySelector(".confirm-dialog__lead")).toBeNull();
     expect(ordinaryConfirm.querySelector(".confirm-dialog")?.getAttribute("aria-describedby")).toBe(
       "confirm-dialog-description",
+    );
+    expect(ordinaryConfirm.querySelector(".confirm-dialog__description")?.textContent).toBe(
+      "The session restarts on Backup and continues the same conversation. If it is working, the switch waits until it is idle.",
     );
   });
 });

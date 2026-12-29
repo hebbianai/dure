@@ -210,22 +210,24 @@ export function canConfirmOutsideProject(choice: SessionAccountChoice): boolean 
 
 /** Confirmation dialog copy: places the desktop's outside-project sentence
  * in its own leading paragraph when switching outside the project's accounts,
- * with the restart description below it. */
+ * with the immediate restart description (no idle-wait promise, since an
+ * overridden switch never queues behind a running turn) below it. */
 export function accountConfirmCopy(
   choice: SessionAccountChoice,
   agentName: string,
 ): { readonly lead?: string; readonly description: string } {
   const account = accountName(choice);
-  const description = t("account.confirm.description", { account });
   const project = outsideProjectName(choice);
-  if (project === undefined) return { description };
+  if (project === undefined) {
+    return { description: t("account.confirm.description", { account }) };
+  }
   return {
     lead: t("account.confirm.outsideProject", {
       account,
       project,
       agent: agentName,
     }),
-    description,
+    description: t("account.confirm.descriptionImmediate", { account }),
   };
 }
 

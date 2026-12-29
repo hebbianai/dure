@@ -547,13 +547,14 @@ export function createHubSessionAccountAnswerer(
 				agent,
 				project,
 			);
-			const staleRefusal = () =>
-				refused(
-					t("sessions.hubAccountSwitch.projectAccountsNotAllowed", {
+			const staleSettled = () =>
+				({
+					kind: "refused",
+					detail: t("sessions.hubAccountSwitch.projectAccountsNotAllowed", {
 						project: projectName || t("automations.project"),
 					}),
-					"project_accounts_not_allowed",
-				);
+					code: "project_accounts_not_allowed",
+				}) as const;
 			if (
 				!ports.authorizeManualMove ||
 				!ports.projectAccounts ||
@@ -563,59 +564,84 @@ export function createHubSessionAccountAnswerer(
 				outsideConfirm.project_id.trim() !== agent.projectId ||
 				outsideConfirm.project_name.trim() !== projectName
 			) {
-				return staleRefusal();
+				const stale = staleSettled();
+				return refused(stale.detail, stale.code);
 			}
-			let fresh: ProjectAccountsGetResultV1 | null;
-			try {
-				const watched = await watch(
-					ports.projectAccounts(backendProfileId, agent.projectId),
-					until,
-				);
-				if (watched === undefined) {
-					return refused(
-						t("sessions.hubAccountSwitch.stillSwitching"),
-						"screen_silent",
-					);
-				}
-				fresh = watched;
-			} catch (cause) {
-				if (isProjectAccountsUnreadable(cause)) {
-					return refused(
-						t("sessions.hubAccountSwitch.projectAccountsUnreadable", {
-							project: projectName || t("automations.project"),
-						}),
-						"project_accounts_unreadable",
-					);
-				}
-				return staleRefusal();
-			}
-			if (
-				!fresh?.restricted ||
-				projectAccountsSetTag(fresh) !== outsideConfirm.set_tag
-			) {
-				return staleRefusal();
-			}
+			const raced = presses.get(request.action_id);
+			if (raced) return answer(raced, until);
+			const readProjectAccounts = ports.projectAccounts;
 			const authorize = ports.authorizeManualMove;
+			const projectId = agent.projectId;
+			let reachedAuthorize = false;
+			const runConfirmed = async (): Promise<Settled> => {
+				let fresh: ProjectAccountsGetResultV1 | null;
+				try {
+					const watched = await watch(
+						readProjectAccounts(backendProfileId, projectId),
+						until,
+					);
+					if (watched === undefined) {
+						return {
+							kind: "refused",
+							detail: t("sessions.hubAccountSwitch.stillSwitching"),
+							code: "screen_silent",
+						};
+					}
+					fresh = watched;
+				} catch (cause) {
+					if (isProjectAccountsUnreadable(cause)) {
+						return {
+							kind: "refused",
+							detail: t(
+								"sessions.hubAccountSwitch.projectAccountsUnreadable",
+								{
+									project: projectName || t("automations.project"),
+								},
+							),
+							code: "project_accounts_unreadable",
+						};
+					}
+					return staleSettled();
+				}
+				if (
+					!fresh?.restricted ||
+					projectAccountsSetTag(fresh) !== outsideConfirm.set_tag
+				) {
+					return staleSettled();
+				}
+				reachedAuthorize = true;
+				try {
+					const result = await authorize(
+						backendProfileId,
+						agent.id,
+						{
+							kind: "account",
+							providerId: agent.provider,
+							accountId: request.account_id ?? PROVIDER_DEFAULT_ACCOUNT_ID,
+						},
+						(override) =>
+							ports.switchAccount(agent.id, request.account_id, override),
+					);
+					return {
+						kind: result.kind === "scheduled" ? "scheduled" : "switched",
+					};
+				} catch (cause) {
+					return failure(cause, projectName);
+				}
+			};
+			// Remember the press before re-reading the project's set so a retry
+			// arriving during that read joins this press instead of minting a
+			// second permit (#4643 Step B).
 			const press: Press = {
 				agentId: agent.id,
-				settled: authorize(
-					backendProfileId,
-					agent.id,
-					{
-						kind: "account",
-						providerId: agent.provider,
-						accountId: request.account_id ?? PROVIDER_DEFAULT_ACCOUNT_ID,
-					},
-					(override) =>
-						ports.switchAccount(agent.id, request.account_id, override),
-				).then(
-					(result): Settled => ({
-						kind: result.kind === "scheduled" ? "scheduled" : "switched",
-					}),
-					(cause) => failure(cause, projectName),
-				),
+				settled: runConfirmed(),
 			};
 			remember(request.action_id, press);
+			void press.settled.then(() => {
+				if (!reachedAuthorize && presses.get(request.action_id) === press) {
+					presses.delete(request.action_id);
+				}
+			});
 			return answer(press, until);
 		}
 		const press: Press = {

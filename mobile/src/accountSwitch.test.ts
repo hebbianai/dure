@@ -276,7 +276,7 @@ describe("outsideProjectName and project-account refusals (#4643)", () => {
     expect(accountConfirmCopy(choice, "claude-review")).toEqual({
       lead: "personal isn't one of enterprise-billing-and-customer-portal-v2's accounts. claude-review stays on it until you move it.",
       description:
-        "The session restarts on personal and continues the same conversation. If it is working, the switch waits until it is idle.",
+        "The session restarts on personal and continues the same conversation.",
     });
     expect(
       accountConfirmCopy({ ...choice, outside_project: undefined, outside_project_confirm: undefined }, "claude-review"),
@@ -297,6 +297,12 @@ describe("outsideProjectName and project-account refusals (#4643)", () => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
     expect(accountConfirmCopy(choice, "claude-review")).toEqual({
       lead: "personal 계정은 enterprise-billing-and-customer-portal-v2 프로젝트의 계정이 아닙니다. 직접 옮기기 전까지 claude-review 에이전트는 이 계정에 머뭅니다.",
+      description:
+        "세션이 personal 계정으로 다시 시작되고 같은 대화를 이어 갑니다.",
+    });
+    expect(
+      accountConfirmCopy({ ...choice, outside_project: undefined, outside_project_confirm: undefined }, "claude-review"),
+    ).toEqual({
       description:
         "세션이 personal 계정으로 다시 시작되고 같은 대화를 이어 갑니다. 작업 중이면 대기 상태가 될 때까지 기다렸다가 전환합니다.",
     });
@@ -343,6 +349,11 @@ describe("outsideProjectName and project-account refusals (#4643)", () => {
     });
     expect(nowInSetNext.confirm).toEqual(nowInSetChoice);
     expect(nowInSetNext.notice).toBeUndefined();
+    // Once the account is in the set, the re-opened question keeps the wait sentence.
+    expect(accountConfirmCopy(nowInSetNext.confirm!, "claude-review")).toEqual({
+      description:
+        "The session restarts on personal and continues the same conversation. If it is working, the switch waits until it is idle.",
+    });
 
     // When the refreshed outside_project_confirm is identical to what was just
     // sent (for example an expired permit), do NOT re-open the same question;

@@ -321,6 +321,7 @@ export const en: Record<string, string> = {
   "account.noAgentRanYet": "No agent has run on this account through Dure yet",
   "account.confirm.title": "Restart on {account}?",
   "account.confirm.description": "The session restarts on {account} and continues the same conversation. If it is working, the switch waits until it is idle.",
+  "account.confirm.descriptionImmediate": "The session restarts on {account} and continues the same conversation.",
   "account.confirm.outsideProject": "{account} isn't one of {project}'s accounts. {agent} stays on it until you move it.",
   "account.confirm.action": "Restart",
   "account.notice.switched": "Now running on {account}.",
