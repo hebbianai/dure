@@ -1420,8 +1420,14 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                         .into_iter()
                         .map(|source| decode(&source))
                         .collect::<Result<Vec<_>, _>>()?;
-                    crate::agent_queued_steer::select_batch_on(&mut tx, session, records, false)
-                        .await?
+                    crate::agent_queued_steer::select_batch_on(
+                        &mut tx,
+                        session,
+                        &binding.timeline_epoch,
+                        records,
+                        false,
+                    )
+                    .await?
                 };
                 if batch.len() >= 2 {
                     let combined_input = crate::agent_queued_steer::render_batch_input(&batch);
@@ -1533,7 +1539,12 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 &queued.client_message_id,
             )
             .await?
-                && crate::agent_queued_steer::original_unanswered_on(&mut tx, &queued).await?
+                && crate::agent_queued_steer::original_unanswered_on(
+                    &mut tx,
+                    &binding.timeline_epoch,
+                    &queued,
+                )
+                .await?
             {
                 with_possible_duplicate_note_for_body(taken.as_ref(), &queued.input)
             } else {

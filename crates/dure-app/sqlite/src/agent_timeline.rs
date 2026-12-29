@@ -669,7 +669,12 @@ async fn settle_prepared_on(
         let sent = crate::agent_queued_steer::drain_sender_on(connection, &effect.intent).await?;
         let own = sent.map_or(background == Some(true), |sent| !sent);
         let already_retried_unanswered = if own && continues && !queues_steers {
-            crate::agent_queued_steer::original_unanswered_on(connection, &effect.intent).await?
+            crate::agent_queued_steer::original_unanswered_on(
+                connection,
+                &binding.timeline_epoch,
+                &effect.intent,
+            )
+            .await?
         } else {
             false
         };
@@ -4477,14 +4482,18 @@ async fn write_turn_outcome_on(
                     "errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE
                 })
             });
-            let allow_requeue = !reserved && batch_retry_unanswered && primary_is_drain;
+            let allow_requeue = !reserved && batch_retry_unanswered;
             let primary_protected = batch.primary_protected
                 || crate::agent_queued_steer::drain_sender_on(connection, &receipt.intent).await?
                     == Some(true);
             let primary_requeue = allow_requeue
                 && !primary_protected
-                && !crate::agent_queued_steer::original_unanswered_on(connection, &receipt.intent)
-                    .await?;
+                && !crate::agent_queued_steer::original_unanswered_on(
+                    connection,
+                    &binding.timeline_epoch,
+                    &receipt.intent,
+                )
+                .await?;
             let (primary_state, primary_receipt) = if primary_requeue {
                 (AgentTurnEffectStateV1::Failed, unanswered_receipt.clone())
             } else {
@@ -4518,7 +4527,7 @@ async fn write_turn_outcome_on(
             .await
             .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
             if !reserved {
-                if primary_protected && (primary_is_drain || from_recovery) {
+                if primary_protected {
                     say_unconfirmed_on(connection, binding, &receipt.intent, receipt.updated_at_ms)
                         .await?;
                 } else if primary_requeue {
@@ -4535,6 +4544,7 @@ async fn write_turn_outcome_on(
                             original_input: batch.primary_input.as_deref(),
                             notice: batch.primary_notice.as_ref(),
                             requested_at_ms: batch.primary_requested_at_ms,
+                            sent: false,
                         }),
                     )
                     .await?;
@@ -4556,6 +4566,7 @@ async fn write_turn_outcome_on(
                         Some(effect) => {
                             !crate::agent_queued_steer::original_unanswered_on(
                                 connection,
+                                &binding.timeline_epoch,
                                 &effect.intent,
                             )
                             .await?
@@ -4616,6 +4627,7 @@ async fn write_turn_outcome_on(
                                     original_input: None,
                                     notice: member_notice.as_ref(),
                                     requested_at_ms: member_requested_at_ms,
+                                    sent: false,
                                 }),
                             )
                             .await?;
@@ -4648,29 +4660,53 @@ async fn write_turn_outcome_on(
         .execute(&mut *connection)
         .await
         .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
+        let is_refused_batch = !reserved && receipt.state == AgentTurnEffectStateV1::Failed;
+        let primary_sent = if is_refused_batch {
+            let primary_person = crate::agent_queued_steer::is_person_input_on(
+                connection,
+                session,
+                &receipt.intent.client_message_id,
+            )
+            .await?;
+            !primary_person
+                && (batch.primary_protected
+                    || crate::agent_queued_steer::drain_sender_on(connection, &receipt.intent)
+                        .await?
+                        == Some(true))
+        } else {
+            false
+        };
         if !reserved {
             if receipt.state == AgentTurnEffectStateV1::Failed {
-                crate::agent_queued_steer::requeue_refused_item_on(
-                    connection,
-                    background,
-                    binding,
-                    receipt,
-                    receipt.updated_at_ms,
-                    Some(crate::agent_queued_steer::RefusedBatchMember {
-                        original_input: batch.primary_input.as_deref(),
-                        notice: batch.primary_notice.as_ref(),
-                        requested_at_ms: batch.primary_requested_at_ms,
-                    }),
-                )
-                .await?;
+                let requeue_primary = primary_is_drain
+                    || !crate::agent_queued_steer::original_refused_start_on(
+                        connection,
+                        &binding.timeline_epoch,
+                        &receipt.intent,
+                    )
+                    .await?;
+                if requeue_primary {
+                    crate::agent_queued_steer::requeue_refused_item_on(
+                        connection,
+                        background || !primary_is_drain,
+                        binding,
+                        receipt,
+                        receipt.updated_at_ms,
+                        Some(crate::agent_queued_steer::RefusedBatchMember {
+                            original_input: batch.primary_input.as_deref(),
+                            notice: batch.primary_notice.as_ref(),
+                            requested_at_ms: batch.primary_requested_at_ms,
+                            sent: primary_sent,
+                        }),
+                    )
+                    .await?;
+                }
             }
             crate::agent_sent_inputs::drop_on(connection, &receipt.intent).await?;
         }
-        let requeue_members = !reserved
-            && receipt.state == AgentTurnEffectStateV1::Failed
-            && (background || primary_is_drain);
+        let requeue_members = is_refused_batch;
         for member_id in &batch.members {
-            let (member_notice, _, member_requested_at_ms) = if requeue_members {
+            let (member_notice, meta_protected, member_requested_at_ms) = if requeue_members {
                 read_prepared_batch_member_meta_on(connection, session, member_id).await?
             } else {
                 (None, false, None)
@@ -4693,19 +4729,39 @@ async fn write_turn_outcome_on(
             .map_err(|error| map_sqlx("complete_batch_member_effect", error))?;
             if let Some(member_effect) = turn_effect_on(connection, session, member_id).await? {
                 if requeue_members {
-                    crate::agent_queued_steer::requeue_refused_item_on(
-                        connection,
-                        background,
-                        binding,
-                        &member_effect,
-                        receipt.updated_at_ms,
-                        Some(crate::agent_queued_steer::RefusedBatchMember {
-                            original_input: None,
-                            notice: member_notice.as_ref(),
-                            requested_at_ms: member_requested_at_ms,
-                        }),
-                    )
-                    .await?;
+                    let requeue_member = primary_is_drain
+                        || !crate::agent_queued_steer::original_refused_start_on(
+                            connection,
+                            &binding.timeline_epoch,
+                            &member_effect.intent,
+                        )
+                        .await?;
+                    if requeue_member {
+                        let member_person = crate::agent_queued_steer::is_person_input_on(
+                            connection, session, member_id,
+                        )
+                        .await?;
+                        let member_sent = !member_person
+                            && (meta_protected
+                                || crate::agent_queued_steer::is_protected_input_on(
+                                    connection, session, member_id,
+                                )
+                                .await?);
+                        crate::agent_queued_steer::requeue_refused_item_on(
+                            connection,
+                            background || !primary_is_drain,
+                            binding,
+                            &member_effect,
+                            receipt.updated_at_ms,
+                            Some(crate::agent_queued_steer::RefusedBatchMember {
+                                original_input: None,
+                                notice: member_notice.as_ref(),
+                                requested_at_ms: member_requested_at_ms,
+                                sent: member_sent,
+                            }),
+                        )
+                        .await?;
+                    }
                 }
                 if !reserved {
                     crate::agent_sent_inputs::drop_on(connection, &member_effect.intent).await?;
@@ -4746,8 +4802,12 @@ async fn write_turn_outcome_on(
         } else if !unconfirmed && receipt.state == AgentTurnEffectStateV1::Failed {
             // Never retry an unanswered delivery a third time (#5208).
             let cap_unanswered_retry = unanswered
-                && crate::agent_queued_steer::original_unanswered_on(connection, &receipt.intent)
-                    .await?;
+                && crate::agent_queued_steer::original_unanswered_on(
+                    connection,
+                    &binding.timeline_epoch,
+                    &receipt.intent,
+                )
+                .await?;
             if !cap_unanswered_retry {
                 crate::agent_queued_steer::requeue_refused_item_on(
                     connection,
@@ -4936,9 +4996,16 @@ async fn close_rejected_start_turn_on(
         return Ok(None);
     };
     let failed_at_ms = completion.updated_at_ms;
+    let is_batch = read_prepared_batch_meta_on(
+        connection,
+        &binding.interaction_session_id,
+        &receipt.intent.client_message_id,
+    )
+    .await?
+    .is_some();
     let unconfirmed = dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref())
         && !crate::agent_spawn::runs_in_cloud_on(connection, &binding.agent_id).await?;
-    if unconfirmed {
+    if unconfirmed && !is_batch {
         say_unconfirmed_on(connection, binding, &receipt.intent, failed_at_ms).await?;
     }
     let turn_id = active_turn.turn_id;

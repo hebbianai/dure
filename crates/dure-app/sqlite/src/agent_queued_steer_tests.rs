@@ -2226,3 +2226,596 @@ async fn old_unanswered_queued_copies_stay_queued_and_batch_with_possible_duplic
         "dure send unanswered copy must stay out of running turns"
     );
 }
+
+/// An unanswered batch that began a new turn follows the same rule as an
+/// unanswered batch steer: child results and inbox messages retry once with
+/// the possible-duplicate note (never a third time), while `dure send` members
+/// settle unconfirmed with their own timeline error rows and are not resent
+/// (#5208).
+#[tokio::test]
+async fn unanswered_batch_start_live_retries_backend_once_and_marks_sent_unconfirmed() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("batch-start-live-unanswered.sqlite")).await;
+    let binding = interaction_binding();
+    let session = &binding.interaction_session_id;
+    let runtime = binding.runtime.clone();
+    let remote_notice = AgentNoticeV1 {
+        schema_version: 1,
+        kind: dure_app::AgentNoticeKindV1::RemoteMessage,
+        source: Some("worker-remote".into()),
+        origin: None,
+        count: None,
+        from: None,
+    };
+
+    for (id, text, ts, route) in [
+        (
+            "start-live-1",
+            "[dure send · from cli-1] sent primary",
+            1_798_521_001_000,
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        ),
+        (
+            "start-live-2",
+            "remote inbox update",
+            1_798_521_002_000,
+            dure_app::AgentQueuedInputRouteV1::Backend(Some(&remote_notice)),
+        ),
+        (
+            "start-live-3",
+            "[dure send · from lead-bg] backend inbox report",
+            1_798_521_003_000,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        ),
+        (
+            "start-live-4",
+            "[dure send · from cli-4] sent secondary",
+            1_798_521_004_000,
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        ),
+    ] {
+        let msg_id = AgentClientMessageIdV1::new(id).unwrap();
+        let intent = AgentStartTurnIntentV1 {
+            interaction_session_id: session.clone(),
+            runtime: runtime.clone(),
+            turn_id: AgentTurnIdV1::new(format!("turn-{id}")).unwrap(),
+            client_message_id: msg_id,
+            input: text.into(),
+            requested_at_ms: ts,
+            schema_version: 1,
+        };
+        store.queue_agent_input(&intent, None, route).await.unwrap();
+    }
+
+    let prepared = store
+        .prepare_queued_agent_turn(session, &runtime, 200)
+        .await
+        .unwrap()
+        .expect("4 waiting messages should start as one combined batch");
+    assert_eq!(prepared.intent.client_message_id.as_str(), "start-live-1");
+    assert!(
+        prepared
+            .intent
+            .input
+            .contains("4 queued messages arrived while you were busy, oldest first:")
+    );
+
+    let unconfirmed_completion = AgentCompleteTurnEffectV1 {
+        schema_version: 1,
+        interaction_session_id: session.clone(),
+        runtime: runtime.clone(),
+        client_message_id: prepared.intent.client_message_id.clone(),
+        state: AgentTurnEffectStateV1::Failed,
+        provider_receipt: Some(json!({
+            "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+        })),
+        updated_at_ms: 210,
+    };
+    store
+        .complete_agent_turn_effect(&unconfirmed_completion)
+        .await
+        .unwrap();
+    // Idempotent replay after settlement must succeed cleanly.
+    store
+        .complete_agent_turn_effect(&unconfirmed_completion)
+        .await
+        .unwrap();
+
+    // Both `Sent` members stay unconfirmed with one error row each and are not requeued.
+    let page = tail(&store).await;
+    let unconfirmed_ids: Vec<&str> = page
+        .items
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Error { code, .. }
+                if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
+            {
+                row.item.client_message_id.as_deref()
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unconfirmed_ids, vec!["start-live-1", "start-live-4"]);
+    for sent_id in ["start-live-1", "start-live-4"] {
+        let id = AgentClientMessageIdV1::new(sent_id).unwrap();
+        let effect = store
+            .agent_input_effect(session, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(dure_app::agent_input_is_unconfirmed(
+            effect.provider_receipt.as_ref()
+        ));
+    }
+    for bg_id in ["start-live-2", "start-live-3"] {
+        let id = AgentClientMessageIdV1::new(bg_id).unwrap();
+        let effect = store
+            .agent_input_effect(session, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(effect.state, AgentTurnEffectStateV1::Failed);
+        assert_eq!(
+            effect
+                .provider_receipt
+                .as_ref()
+                .and_then(|v| v["errorCode"].as_str()),
+            Some(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
+        );
+    }
+
+    // Only the two Backend members wait again, preserving original text, notice, and timestamps.
+    assert_eq!(
+        page.queued_inputs
+            .inputs
+            .iter()
+            .map(|item| item.client_message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["start-live-2-queued", "start-live-3-queued"]
+    );
+    let q2 = store
+        .inspect_agent_input(
+            session,
+            &AgentClientMessageIdV1::new("start-live-2-queued").unwrap(),
+        )
+        .await
+        .unwrap();
+    let dure_app::AgentInputReceiptV1::Queued { receipt: q2 } = q2.input.unwrap() else {
+        panic!("expected queued receipt for start-live-2-queued");
+    };
+    assert_eq!(q2.intent.input, "remote inbox update");
+    assert_eq!(q2.intent.requested_at_ms, 1_798_521_002_000);
+
+    // Retry starts a new turn with both Backend messages carrying the duplicate note.
+    let retry = store
+        .prepare_queued_agent_turn(session, &runtime, 220)
+        .await
+        .unwrap()
+        .expect("requeued unanswered Backend members should start a second turn");
+    assert_eq!(
+        retry.intent.client_message_id.as_str(),
+        "start-live-2-queued"
+    );
+    assert!(
+        retry
+            .intent
+            .input
+            .contains("2 queued messages arrived while you were busy, oldest first:")
+    );
+    assert!(retry.intent.input.contains("from worker-remote"));
+    assert!(retry.intent.input.contains("from lead-bg"));
+    assert_eq!(
+        retry
+            .intent
+            .input
+            .matches(dure_app::POSSIBLE_DUPLICATE_NOTE_V1)
+            .count(),
+        2
+    );
+
+    // A second unanswered completion must NEVER requeue a third time.
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: runtime.clone(),
+            client_message_id: retry.intent.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({
+                "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+            })),
+            updated_at_ms: 230,
+        })
+        .await
+        .unwrap();
+    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+    for retry_id in ["start-live-2-queued", "start-live-3-queued"] {
+        let id = AgentClientMessageIdV1::new(retry_id).unwrap();
+        let effect = store
+            .agent_input_effect(session, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(dure_app::agent_input_is_unconfirmed(
+            effect.provider_receipt.as_ref()
+        ));
+    }
+}
+
+/// When the backend stops while a batch turn start is still prepared, recovery
+/// settles `dure send` members unconfirmed and requeues inbox/child-result
+/// members once with their original text and timestamps; the retry carries the
+/// possible-duplicate note and a second backend stop never requeues a third
+/// time (#5208).
+#[tokio::test]
+async fn unanswered_batch_start_after_backend_stop_retries_backend_once_and_marks_sent_unconfirmed()
+{
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("batch-start-stop-unanswered.sqlite")).await;
+    let binding = interaction_binding();
+    let session = &binding.interaction_session_id;
+    let rt1 = binding.runtime.clone();
+
+    for (id, text, ts, route) in [
+        (
+            "start-stop-1",
+            "[dure send · from cli-1] sent primary",
+            1_798_521_011_000,
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        ),
+        (
+            "start-stop-2",
+            "[dure send · from w2] inbox two",
+            1_798_521_012_000,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        ),
+        (
+            "start-stop-3",
+            "[dure send · from w3] inbox three",
+            1_798_521_013_000,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        ),
+        (
+            "start-stop-4",
+            "[dure send · from w4] inbox four",
+            1_798_521_014_000,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        ),
+        (
+            "start-stop-5",
+            "[dure send · from w5] inbox five",
+            1_798_521_015_000,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        ),
+    ] {
+        let msg_id = AgentClientMessageIdV1::new(id).unwrap();
+        let intent = AgentStartTurnIntentV1 {
+            interaction_session_id: session.clone(),
+            runtime: rt1.clone(),
+            turn_id: AgentTurnIdV1::new(format!("turn-{id}")).unwrap(),
+            client_message_id: msg_id,
+            input: text.into(),
+            requested_at_ms: ts,
+            schema_version: 1,
+        };
+        store.queue_agent_input(&intent, None, route).await.unwrap();
+    }
+
+    let prepared = store
+        .prepare_queued_agent_turn(session, &rt1, 200)
+        .await
+        .unwrap()
+        .expect("5 waiting messages should start as one combined batch");
+    assert_eq!(prepared.intent.client_message_id.as_str(), "start-stop-1");
+
+    // Backend stops before confirmation and restarts on rt2.
+    let rt2 = replace_runtime(&store, 1, 2, 220).await;
+    let page = tail(&store).await;
+    let unconfirmed_ids: Vec<&str> = page
+        .items
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Error { code, .. }
+                if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
+            {
+                row.item.client_message_id.as_deref()
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unconfirmed_ids, vec!["start-stop-1"]);
+    let sent_effect = store
+        .agent_input_effect(
+            session,
+            &AgentClientMessageIdV1::new("start-stop-1").unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent_effect.state, AgentTurnEffectStateV1::Uncertain);
+    assert!(dure_app::agent_input_is_unconfirmed(
+        sent_effect.provider_receipt.as_ref()
+    ));
+
+    assert_eq!(
+        page.queued_inputs
+            .inputs
+            .iter()
+            .map(|item| item.client_message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "start-stop-2-queued",
+            "start-stop-3-queued",
+            "start-stop-4-queued",
+            "start-stop-5-queued",
+        ]
+    );
+
+    // On rt2, the 4 requeued Backend messages batch together with the duplicate note.
+    let retry = store
+        .prepare_queued_agent_turn(session, &rt2, 240)
+        .await
+        .unwrap()
+        .expect("4 recovered Backend messages should batch on rt2");
+    assert_eq!(
+        retry.intent.client_message_id.as_str(),
+        "start-stop-2-queued"
+    );
+    assert!(
+        retry
+            .intent
+            .input
+            .contains("4 queued messages arrived while you were busy, oldest first:")
+    );
+    assert_eq!(
+        retry
+            .intent
+            .input
+            .matches(dure_app::POSSIBLE_DUPLICATE_NOTE_V1)
+            .count(),
+        4
+    );
+
+    // Second backend stop on rt3 must NOT requeue a third time.
+    let _rt3 = replace_runtime(&store, 2, 3, 260).await;
+    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+    for retry_id in [
+        "start-stop-2-queued",
+        "start-stop-3-queued",
+        "start-stop-4-queued",
+        "start-stop-5-queued",
+    ] {
+        let id = AgentClientMessageIdV1::new(retry_id).unwrap();
+        let effect = store
+            .agent_input_effect(session, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(effect.state, AgentTurnEffectStateV1::Uncertain);
+        assert!(dure_app::agent_input_is_unconfirmed(
+            effect.provider_receipt.as_ref()
+        ));
+    }
+}
+
+/// A refused batch start puts every member back in the queue individually with
+/// its own original text, sender mark/notice, and enqueue time; subsequent
+/// starts try each message individually so a second refusal ends that one
+/// message (matching main) and terminates when a provider refuses every start
+/// (#5208).
+#[tokio::test]
+async fn refused_batch_start_requeues_individually_once_and_terminates_on_repeated_refusal() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("batch-start-refused.sqlite")).await;
+    let binding = interaction_binding();
+    let session = &binding.interaction_session_id;
+    let runtime = binding.runtime.clone();
+    let remote_notice = AgentNoticeV1 {
+        schema_version: 1,
+        kind: dure_app::AgentNoticeKindV1::RemoteMessage,
+        source: Some("remote-peer".into()),
+        origin: None,
+        count: None,
+        from: None,
+    };
+
+    for (id, text, ts, route) in [
+        (
+            "ref-start-1",
+            "[dure send · from worker-1] first sent",
+            1_798_521_101_000,
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        ),
+        (
+            "ref-start-2",
+            "second remote inbox",
+            1_798_521_102_000,
+            dure_app::AgentQueuedInputRouteV1::Backend(Some(&remote_notice)),
+        ),
+        (
+            "ref-start-3",
+            "[dure send · from worker-3] third backend",
+            1_798_521_103_000,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        ),
+        (
+            "ref-start-4",
+            "[dure send · from worker-4] fourth sent",
+            1_798_521_104_000,
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        ),
+    ] {
+        let msg_id = AgentClientMessageIdV1::new(id).unwrap();
+        let intent = AgentStartTurnIntentV1 {
+            interaction_session_id: session.clone(),
+            runtime: runtime.clone(),
+            turn_id: AgentTurnIdV1::new(format!("turn-{id}")).unwrap(),
+            client_message_id: msg_id,
+            input: text.into(),
+            requested_at_ms: ts,
+            schema_version: 1,
+        };
+        store.queue_agent_input(&intent, None, route).await.unwrap();
+    }
+
+    let first_start = store
+        .prepare_queued_agent_turn(session, &runtime, 200)
+        .await
+        .unwrap()
+        .expect("4 messages should start as a combined batch");
+    assert_eq!(first_start.intent.client_message_id.as_str(), "ref-start-1");
+    assert!(
+        first_start
+            .intent
+            .input
+            .contains("4 queued messages arrived while you were busy, oldest first:")
+    );
+
+    // First refusal: all 4 members wait again individually with original text, sender, and time.
+    let refusal = AgentCompleteTurnEffectV1 {
+        schema_version: 1,
+        interaction_session_id: session.clone(),
+        runtime: runtime.clone(),
+        client_message_id: first_start.intent.client_message_id.clone(),
+        state: AgentTurnEffectStateV1::Failed,
+        provider_receipt: Some(json!({ "errorCode": "provider_error" })),
+        updated_at_ms: 210,
+    };
+    store.complete_agent_turn_effect(&refusal).await.unwrap();
+    // Idempotent replay of the refusal must succeed cleanly.
+    store.complete_agent_turn_effect(&refusal).await.unwrap();
+
+    let after_first = tail(&store).await;
+    assert_eq!(
+        after_first
+            .queued_inputs
+            .inputs
+            .iter()
+            .map(|item| item.client_message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "ref-start-1-queued",
+            "ref-start-2-queued",
+            "ref-start-3-queued",
+            "ref-start-4-queued",
+        ]
+    );
+    for (id, expected_text, expected_ts) in [
+        (
+            "ref-start-1-queued",
+            "[dure send · from worker-1] first sent",
+            1_798_521_101_000,
+        ),
+        (
+            "ref-start-2-queued",
+            "second remote inbox",
+            1_798_521_102_000,
+        ),
+        (
+            "ref-start-3-queued",
+            "[dure send · from worker-3] third backend",
+            1_798_521_103_000,
+        ),
+        (
+            "ref-start-4-queued",
+            "[dure send · from worker-4] fourth sent",
+            1_798_521_104_000,
+        ),
+    ] {
+        let inspected = store
+            .inspect_agent_input(session, &AgentClientMessageIdV1::new(id).unwrap())
+            .await
+            .unwrap();
+        let dure_app::AgentInputReceiptV1::Queued { receipt } = inspected.input.unwrap() else {
+            panic!("expected queued receipt for {id}");
+        };
+        assert_eq!(receipt.intent.input, expected_text);
+        assert_eq!(receipt.intent.requested_at_ms, expected_ts);
+        assert!(
+            !receipt
+                .intent
+                .input
+                .contains(dure_app::POSSIBLE_DUPLICATE_NOTE_V1)
+        );
+    }
+
+    // Both `dure send` copies retained their `agent_sent_inputs` sender mark.
+    let sent_marks: Vec<String> = sqlx::query_scalar(
+        "SELECT client_message_id FROM agent_sent_inputs \
+         WHERE interaction_session_id = ?1 ORDER BY client_message_id",
+    )
+    .bind(session.as_str())
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(sent_marks, vec!["ref-start-1-queued", "ref-start-4-queued"]);
+
+    // Subsequent starts run each message individually without re-batching; a
+    // second refusal ends that one message while the rest still wait, and
+    // refusing all 4 terminates cleanly with an empty queue.
+    for (step, (expected_id, expected_text)) in [
+        (
+            "ref-start-1-queued",
+            "[dure send · from worker-1] first sent",
+        ),
+        ("ref-start-2-queued", "second remote inbox"),
+        (
+            "ref-start-3-queued",
+            "[dure send · from worker-3] third backend",
+        ),
+        (
+            "ref-start-4-queued",
+            "[dure send · from worker-4] fourth sent",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let next = store
+            .prepare_queued_agent_turn(session, &runtime, 220 + (step as i64) * 10)
+            .await
+            .unwrap()
+            .expect("each waiting message should get one individual start attempt");
+        assert_eq!(next.intent.client_message_id.as_str(), expected_id);
+        assert_eq!(next.intent.input, expected_text);
+        assert!(
+            !next
+                .intent
+                .input
+                .contains(dure_app::POSSIBLE_DUPLICATE_NOTE_V1)
+        );
+        if expected_id == "ref-start-2-queued" {
+            let page = tail(&store).await;
+            assert!(page.items.iter().any(|row| {
+                row.item.client_message_id.as_deref() == Some("ref-start-2-queued")
+                    && matches!(
+                        &row.item.body,
+                        AgentTimelineItemBodyV1::Notice { notice, .. }
+                            if notice.source.as_deref() == Some("remote-peer")
+                    )
+            }));
+        }
+        store
+            .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                runtime: runtime.clone(),
+                client_message_id: next.intent.client_message_id.clone(),
+                state: AgentTurnEffectStateV1::Failed,
+                provider_receipt: Some(json!({ "errorCode": "provider_error" })),
+                updated_at_ms: 225 + (step as i64) * 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(tail(&store).await.queued_inputs.inputs.len(), 3 - step);
+    }
+
+    assert!(
+        store
+            .prepare_queued_agent_turn(session, &runtime, 300)
+            .await
+            .unwrap()
+            .is_none(),
+        "repeated refusals must terminate with an empty queue rather than looping"
+    );
+}

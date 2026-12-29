@@ -14,8 +14,8 @@ use dure_app::{
     AgentClientMessageIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
     AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentNoticeV1, AgentProviderRuntimeFenceV1,
     AgentQueuedSteerV1, AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentStartTurnIntentV1,
-    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTurnEffectReceiptV1,
-    AgentTurnFailureReasonV1, AgentTurnIdV1, DomainStoreErrorV1,
+    AgentTimelineEpochV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
+    AgentTurnEffectReceiptV1, AgentTurnFailureReasonV1, AgentTurnIdV1, DomainStoreErrorV1,
 };
 use sqlx::{SqliteConnection, SqlitePool};
 
@@ -281,23 +281,87 @@ async fn is_refused_fallback_on(
     .map_err(|error| map_sqlx("read_input_refused_fallback", error))
 }
 
-/// Whether `intent` has any `-queued` ancestor whose steer ended without
-/// provider confirmation (interrupted by a backend stop with `NULL` receipt,
-/// or timed out with `steer_unanswered` / `agent_conversation_turn_unconfirmed`).
-/// Walking all `-queued` ancestors keeps the possible-duplicate note across
-/// later clean refusals and prevents a third unanswered delivery (#5208).
-pub(crate) async fn original_unanswered_on(
+async fn is_refused_start_effect_on(
     connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    timeline_epoch: &AgentTimelineEpochV1,
+    client_message_id: &str,
+) -> Result<bool, DomainStoreErrorV1> {
+    sqlx::query_scalar(
+        "SELECT EXISTS( \
+             SELECT 1 \
+             FROM agent_turn_effects AS e \
+             JOIN agent_timeline_rows AS started INDEXED BY agent_timeline_rows_lifecycle \
+               ON started.interaction_session_id = e.interaction_session_id \
+              AND started.timeline_epoch = ?3 \
+              AND started.body_type = 'lifecycle' \
+              AND started.lifecycle_state = 'turn_started' \
+              AND started.turn_id = e.turn_id \
+             JOIN agent_turn_effects AS starter \
+               ON starter.interaction_session_id = e.interaction_session_id \
+              AND starter.client_message_id = started.client_message_id \
+             WHERE e.interaction_session_id = ?1 \
+               AND e.client_message_id = ?2 \
+               AND e.state = 'failed' \
+               AND starter.state = 'failed' \
+               AND COALESCE(json_extract(e.provider_receipt_json, '$.errorCode'), '') NOT IN (?4, ?5) \
+               AND COALESCE(json_extract(starter.provider_receipt_json, '$.errorCode'), '') NOT IN (?4, ?5))",
+    )
+    .bind(session.as_str())
+    .bind(client_message_id)
+    .bind(timeline_epoch.as_str())
+    .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    .fetch_one(connection)
+    .await
+    .map_err(|error| map_sqlx("read_input_refused_start", error))
+}
+
+/// Whether `intent` has any `-queued` ancestor whose turn start was cleanly
+/// refused by the provider (as distinct from a refused steer into an already
+/// running turn or an unanswered attempt). Used so a refused batch start puts
+/// its messages back individually once without looping forever when a provider
+/// refuses every start (#5208).
+pub(crate) async fn original_refused_start_on(
+    connection: &mut SqliteConnection,
+    timeline_epoch: &AgentTimelineEpochV1,
     intent: &AgentStartTurnIntentV1,
 ) -> Result<bool, DomainStoreErrorV1> {
     let mut current = intent.client_message_id.as_str();
     while let Some(original) = dure_app::refused_steer_original_id(current) {
-        let unanswered: bool = sqlx::query_scalar(
+        if is_refused_start_effect_on(
+            connection,
+            &intent.interaction_session_id,
+            timeline_epoch,
+            original,
+        )
+        .await?
+        {
+            return Ok(true);
+        }
+        current = original;
+    }
+    Ok(false)
+}
+
+/// Whether `intent` has any `-queued` ancestor whose steer or batch start ended
+/// without provider confirmation (interrupted by a backend stop with `NULL`
+/// receipt, or timed out with `steer_unanswered` /
+/// `agent_conversation_turn_unconfirmed`). Walking all `-queued` ancestors
+/// keeps the possible-duplicate note across later clean refusals and prevents
+/// a third unanswered delivery (#5208).
+pub(crate) async fn original_unanswered_on(
+    connection: &mut SqliteConnection,
+    timeline_epoch: &AgentTimelineEpochV1,
+    intent: &AgentStartTurnIntentV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let mut current = intent.client_message_id.as_str();
+    while let Some(original) = dure_app::refused_steer_original_id(current) {
+        let explicit_unanswered: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_turn_effects \
              WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
                AND state = 'failed' \
-               AND (provider_receipt_json IS NULL \
-                    OR json_extract(provider_receipt_json, '$.errorCode') IN (?3, ?4)))",
+               AND json_extract(provider_receipt_json, '$.errorCode') IN (?3, ?4))",
         )
         .bind(intent.interaction_session_id.as_str())
         .bind(original)
@@ -306,7 +370,28 @@ pub(crate) async fn original_unanswered_on(
         .fetch_one(&mut *connection)
         .await
         .map_err(|error| map_sqlx("read_input_unanswered_fallback", error))?;
-        if unanswered {
+        if explicit_unanswered {
+            return Ok(true);
+        }
+        let legacy_null_failed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_turn_effects \
+             WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
+               AND state = 'failed' AND provider_receipt_json IS NULL)",
+        )
+        .bind(intent.interaction_session_id.as_str())
+        .bind(original)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_input_unanswered_fallback", error))?;
+        if legacy_null_failed
+            && !is_refused_start_effect_on(
+                connection,
+                &intent.interaction_session_id,
+                timeline_epoch,
+                original,
+            )
+            .await?
+        {
             return Ok(true);
         }
         current = original;
@@ -320,6 +405,7 @@ pub(crate) async fn original_unanswered_on(
 pub(crate) async fn select_batch_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
+    timeline_epoch: &AgentTimelineEpochV1,
     records: Vec<AgentQueuedTurnRecordV1>,
     for_steer: bool,
 ) -> Result<Vec<BatchMember>, DomainStoreErrorV1> {
@@ -365,12 +451,20 @@ pub(crate) async fn select_batch_on(
         if dure_app::without_cut_notice(&queued.intent.input) != queued.intent.input.as_str() {
             break;
         }
+        // Messages returned from a refused batch start run individually next,
+        // matching main so a second refusal ends one message instead of
+        // re-batching the pile in a loop (#5208).
+        if !for_steer
+            && original_refused_start_on(connection, timeline_epoch, &queued.intent).await?
+        {
+            break;
+        }
         if is_refused_fallback_on(connection, &queued.intent).await? {
             refused_count += 1;
         }
         let protected = is_protected_input_on(connection, session, id).await?;
-        let possible_duplicate =
-            !protected && original_unanswered_on(connection, &queued.intent).await?;
+        let possible_duplicate = !protected
+            && original_unanswered_on(connection, timeline_epoch, &queued.intent).await?;
         let sender_label = batch_sender_label(&queued.intent.input, notice.as_ref());
         collected.push(BatchMember {
             queued,
@@ -442,7 +536,7 @@ pub(crate) async fn prepare(
                     .map_err(|error| serialization("queued steer", error))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        select_batch_on(&mut tx, session, records, true).await?
+        select_batch_on(&mut tx, session, &binding.timeline_epoch, records, true).await?
     } else {
         Vec::new()
     };
@@ -539,7 +633,10 @@ pub(crate) async fn prepare(
     };
     // Read before the claim, which drops the mark of what a client sent.
     let (person, mut client) = sender_on(&mut tx, &queued.intent).await?;
-    if !person && !client && original_unanswered_on(&mut tx, &intent).await? {
+    if !person
+        && !client
+        && original_unanswered_on(&mut tx, &binding.timeline_epoch, &intent).await?
+    {
         intent.input = crate::agent_queue::with_possible_duplicate_note_for_body(
             notice.as_ref(),
             &intent.input,
@@ -1426,6 +1523,7 @@ pub(crate) struct RefusedBatchMember<'a> {
     pub(crate) original_input: Option<&'a str>,
     pub(crate) notice: Option<&'a AgentNoticeV1>,
     pub(crate) requested_at_ms: Option<i64>,
+    pub(crate) sent: bool,
 }
 
 /// Finishes a refused drain in the effect-completion transaction. A crash
@@ -1504,7 +1602,11 @@ pub(crate) async fn requeue_refused_item_on(
     .await?;
     copy_origin_on(connection, intent, &queued).await?;
     if !given_again_on(connection, intent).await? {
-        copy_sent_on(connection, intent, &queued).await?;
+        if batch_member.as_ref().is_some_and(|member| member.sent) {
+            crate::agent_sent_inputs::record_on(connection, &queued).await?;
+        } else {
+            copy_sent_on(connection, intent, &queued).await?;
+        }
     }
     if let Some(member) = batch_member {
         if let Some(notice) = member.notice {
