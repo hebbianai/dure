@@ -331,9 +331,8 @@ async fn materialize_workspace(
     acquire_owned_checkout(request, target, lease, creation, Some(base_commit_sha)).await
 }
 
-/// Re-attach an owned branch whose checkout was removed because nothing on it
-/// could be lost. The branch may have advanced since launch, so its tip is
-/// adopted instead of being compared with the launch commit.
+/// A wake accepts an advanced tip. The workspace ref still pins the launch
+/// commit if cleanup removed an untouched branch.
 pub(super) async fn restore_workspace(
     request: WorkspaceAcquireRequest,
 ) -> Result<WorkspaceHandle, WorkspaceFailure> {
@@ -450,7 +449,8 @@ async fn acquire_owned_checkout(
     let AgentSpawnWorktreePolicyV1::Dedicated {
         branch,
         checkout_path,
-        ..
+        base_commit_sha,
+        branch_mode,
     } = &request.policy
     else {
         return Err(WorkspaceFailure::new("workspace_policy_invalid"));
@@ -477,9 +477,23 @@ async fn acquire_owned_checkout(
     let target_text = target
         .to_str()
         .ok_or_else(|| WorkspaceFailure::new("workspace_path_invalid"))?;
+    let mut arguments = vec!["worktree", "add", "--no-guess-remote"];
+    // Only restore accepts a missing branch. -b never resets a branch
+    // another writer created since the read.
+    if expected_head.is_none()
+        && *branch_mode == AgentSpawnBranchModeV1::Create
+        && branch.starts_with("automation-")
+        && read_ref(&request.project_root, &branch_ref)
+            .await?
+            .is_none()
+    {
+        arguments.extend(["-b", branch, target_text, base_commit_sha]);
+    } else {
+        arguments.extend([target_text, branch]);
+    }
     let output = git_output_bound(
         &request.project_root,
-        ["worktree", "add", "--no-guess-remote", target_text, branch],
+        arguments,
         None,
         &[creation
             .execution_anchor()

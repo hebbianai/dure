@@ -610,6 +610,9 @@ fn remove_git_checkout_with_permit_using(
         &instance_digest,
         &request_digest,
     );
+    if result.is_ok() {
+        creation::retire_execution_lease(&authority);
+    }
     application::reconcile_directory_removal(
         &mut DirectoryUseGuard::open()?,
         &authority,

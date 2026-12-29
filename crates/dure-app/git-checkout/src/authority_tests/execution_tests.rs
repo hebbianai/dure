@@ -135,6 +135,12 @@ fn a_failed_creator_discards_only_a_checkout_git_left_initializing() {
     add_locked(&target, "initializing");
     assert!(creation.abort_if_absent().unwrap());
     assert!(!target.exists());
+    assert!(
+        !fixture
+            .repository
+            .join(".git/dure-checkout-execution-v1")
+            .exists()
+    );
 
     let target = fixture._temporary.path().join("operator-locked-execution");
     let creation = admit_git_checkout_creation(
@@ -611,6 +617,72 @@ fn a_start_not_bound_to_the_lease_is_never_offered_for_retirement() {
     assert_eq!(creation.retirable_owner().unwrap(), None);
     assert!(!creation.retire_finished_owner(&owner).unwrap());
     assert_eq!(read_state(&authority).unwrap().unwrap().oid, before);
+}
+
+#[test]
+fn removal_racing_a_new_creator_preserves_its_lease_until_its_own_removal() {
+    let fixture = fixture();
+    let target = fixture._temporary.path().join("reused");
+    let repository = &fixture.repository;
+    let create = |owner: &OperationIdV1| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(creation) =
+                admit_git_checkout_creation(repository, &target, owner, &["HEAD"]).unwrap()
+            {
+                git(
+                    repository,
+                    &[
+                        "worktree",
+                        "add",
+                        "--detach",
+                        target.to_str().unwrap(),
+                        "HEAD",
+                    ],
+                );
+                creation.activate().unwrap();
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+        }
+    };
+    let removal = |owner: &OperationIdV1| {
+        let request = crate::GitCheckoutRemovalRequestV1 {
+            repository_path: repository.to_string_lossy().into_owned(),
+            instance: capture_git_checkout_instance_at(repository, &target).unwrap(),
+            policy: GitCheckoutRemovalPolicyV1::RequireClean,
+        };
+        GitCheckoutRemovalOperation::new(&request, &operation("cleanup"))
+            .unwrap()
+            .retiring_registration(owner)
+            .admit()
+            .unwrap()
+    };
+    let first = operation("first");
+    let second = operation("second");
+    create(&first);
+    let leases = repository.join(".git/dure-checkout-execution-v1");
+    let digest = fs::read_dir(&leases)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let removing = removal(&first);
+    std::thread::scope(|scope| {
+        scope.spawn(|| create(&second));
+        removing.remove().unwrap();
+    });
+    assert!(digest.is_dir());
+    let sibling = leases.join("another");
+    fs::create_dir(&sibling).unwrap();
+    removal(&second).remove().unwrap();
+    assert!(!digest.exists());
+    assert!(sibling.is_dir());
+
+    // A retry may already have opened the old lock when removal won.
+    assert!(prepare_git_checkout_creation(repository, &target, &second, &["HEAD"]).is_err());
+    assert!(!digest.exists());
 }
 
 #[test]

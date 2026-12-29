@@ -15,37 +15,48 @@ use std::time::{Duration, Instant};
 
 const FILE: &str = "lease";
 const ERROR_SHARING_VIOLATION: i32 = 32;
+const FILE_SHARE_DELETE: u32 = 4;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 /// Says that the lease is held. A command needs nothing more from it.
 pub struct ExecutionAnchor<'a>(PhantomData<&'a ExecutionLease>);
 
 pub(super) struct ExecutionLease {
-    _file: File,
+    file: File,
     directory: PathBuf,
 }
 
 impl ExecutionLease {
     pub(super) fn acquire(authority: &Authority) -> Result<Self, GitCheckoutUseError> {
-        let directory = lease_directory(authority);
-        fs::create_dir_all(&directory).map_err(execution_error)?;
-        Self::hold(directory, GIT_TIMEOUT)
+        Self::hold(lease_directory(authority), GIT_TIMEOUT)
     }
 
     fn hold(directory: PathBuf, wait: Duration) -> Result<Self, GitCheckoutUseError> {
+        Self::open(directory, wait, 0)
+    }
+
+    fn open(directory: PathBuf, wait: Duration, share: u32) -> Result<Self, GitCheckoutUseError> {
         let deadline = Instant::now() + wait;
         let file = loop {
-            let opened = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .share_mode(0)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(directory.join(FILE));
+            let opened = fs::create_dir_all(&directory).and_then(|()| {
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .share_mode(share)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(directory.join(FILE))
+            });
             match opened {
                 Ok(file) => break file,
-                Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+                // A retiring lease can disappear or be delete-pending between
+                // creating the folder and opening its file.
+                Err(error)
+                    if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+                        || error.kind() == std::io::ErrorKind::PermissionDenied
+                        || lease_path_changed(&directory, &error) =>
+                {
                     if Instant::now() >= deadline {
                         return Err(reconciliation_required(
                             "original Git execution still owns its lease",
@@ -61,10 +72,22 @@ impl ExecutionLease {
                 "creation execution lease is a link",
             ));
         }
-        Ok(Self {
-            _file: file,
-            directory,
-        })
+        Ok(Self { file, directory })
+    }
+
+    pub(super) fn retire(authority: &Authority) {
+        let directory = lease_directory(authority);
+        // Still deny every reader and writer. Allow deletion through our
+        // own handle's sharing mode only for this final, locked check.
+        let Ok(lease) = Self::open(directory.clone(), GIT_TIMEOUT, FILE_SHARE_DELETE) else {
+            return;
+        };
+        if still_removed(authority) && lease.file.metadata().is_ok_and(|file| file.len() == 0) {
+            let _ = fs::remove_file(directory.join(FILE));
+            drop(lease);
+            // A successor that opened its file first keeps the folder nonempty.
+            let _ = fs::remove_dir(directory);
+        }
     }
 
     /// Every Git command of this lease has returned, and its Job with it.
