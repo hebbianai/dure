@@ -511,3 +511,111 @@ it("offers provider sign-in in the Model submenu when the catalog reports a miss
 		action: { kind: "command", command: "grok login" },
 	});
 });
+
+describe("remote server effective approval mode and origin (#5222)", () => {
+	function remoteState(
+		backendPermission: {
+			state: ReturnType<typeof useWorkNew>["backendPermission"]["state"];
+			retry?: () => void;
+		},
+		permission: "inherit" | "require_approvals" | "auto_edit" | "bypass_approvals" = "inherit",
+	) {
+		const state = newState(true, { kind: "new" });
+		state.choices.provider = "claude";
+		state.choices.hostId = "host-1";
+		state.choices.permission = permission;
+		state.hosts = [{ id: "host-1", name: "Build box" }] as typeof state.hosts;
+		state.profile = "build-box";
+		state.weeklyPercent = null;
+		state.backendPermission = {
+			state: backendPermission.state,
+			retry: backendPermission.retry ?? vi.fn<() => void>(),
+		};
+		return state;
+	}
+
+	it("shows server fallback in both the closed run summary and Permissions submenu when inherited", async () => {
+		const state = remoteState({
+			state: {
+				status: "ready",
+				resolved: { mode: "default", origin: "backend_fallback" },
+			},
+		});
+		render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+		const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
+		const fallbackLabel = t("work.new.permissionOrigin.serverFallback", {
+			mode: t("agents.chat.permissionDefault"),
+		});
+		expect(trigger.textContent).toBe(
+			["Build box", PROVIDERS.claude.label, fallbackLabel].join(" ·"),
+		);
+		expect(trigger.querySelector(".text-destructive")).toBeNull();
+
+		fireEvent.keyDown(trigger, { key: "Enter" });
+		const permItem = item(t("agents.chat.permissionLabel"))!;
+		expect(permItem.textContent).toContain(fallbackLabel);
+		fireEvent.keyDown(permItem, { key: "Enter" });
+		const radio = await screen.findByRole("menuitemradio", {
+			name: new RegExp(fallbackLabel.replace(/[()]/g, "\\$&")),
+		});
+		expect(radio.textContent).toContain(
+			t("agents.permission.serverFallbackHint", { host: "Build box" }),
+		);
+	});
+
+	it("shows danger tone when a server's saved default is bypass_approvals", async () => {
+		const state = remoteState({
+			state: {
+				status: "ready",
+				resolved: { mode: "skip_permissions", origin: "backend_default" },
+			},
+		});
+		render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+		const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
+		const expected = t("work.new.permissionOrigin.serverDefault", {
+			mode: t("agents.chat.permissionSkip"),
+		});
+		expect(trigger.querySelector(".text-destructive")?.textContent).toBe(expected);
+
+		fireEvent.keyDown(trigger, { key: "Enter" });
+		const permItem = item(t("agents.chat.permissionLabel"))!;
+		expect(permItem.querySelector(".text-destructive")?.textContent).toBe(expected);
+	});
+
+	it("preserves explicit overrides on a server and retries unreadable defaults when opened", () => {
+		const retry = vi.fn();
+		const unreadable = remoteState({
+			state: { status: "unreadable" },
+			retry,
+		});
+		const { rerender } = render(
+			<WorkNewRunLine state={unreadable} disabled={false} onFolder={vi.fn()} />,
+		);
+		const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
+		expect(trigger.textContent).toContain(t("work.new.permissionOrigin.unavailable"));
+		fireEvent.keyDown(trigger, { key: "Enter" });
+		expect(retry).toHaveBeenCalledOnce();
+
+		const overridden = remoteState(
+			{
+				state: {
+					status: "ready",
+					resolved: { mode: "default", origin: "backend_fallback" },
+				},
+			},
+			"auto_edit",
+		);
+		rerender(<WorkNewRunLine state={overridden} disabled={false} onFolder={vi.fn()} />);
+		expect(
+			screen.getByRole("button", { name: t("work.new.runSettings") }).textContent,
+		).toBe(
+			[
+				"Build box",
+				PROVIDERS.claude.label,
+				t("work.new.permissionOrigin.override", {
+					mode: launchPermissionLabel("auto_edit"),
+				}),
+			].join(" ·"),
+		);
+	});
+});

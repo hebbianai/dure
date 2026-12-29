@@ -104,7 +104,7 @@ The Run receipt executionProfile identifies the credential reference and generat
 ${RUN_LAUNCH_SELECTION_HELP}
 With --json the receipt starts with summary: agentId, sessionId, workspaceId, panelId,
 spaceId, state (the Run receipt state), presentation (the pane outcome),
-interactionProfile, parent, parentAgent, sendDelivery, startupGate (login, workspace_trust, code_mode or hook_review: stopped at
+interactionProfile, permissionMode (effective approval mode: default, auto_edit or skip_permissions), permissionOrigin (override, backend_default or backend_fallback), parent, parentAgent, sendDelivery, startupGate (login, workspace_trust, code_mode or hook_review: stopped at
 sign-in, its folder-trust prompt, its one-time Code Mode question or its question about new hooks) and error (stage, code and detail of the
 failure when the Run stopped short, and in message what to do, if known: at a gate, the command that shows
 a person the waiting terminal, and what becomes of the task once they answer); a value the receipt cannot vouch for is null. The full receipt,

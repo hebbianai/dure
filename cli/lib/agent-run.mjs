@@ -409,6 +409,7 @@ async function startAgentRun({
     backend,
     deadlineMs,
     requestBackend,
+    resolvePermissionOrigin: action !== "preview",
     verbose,
   });
   let planned = await spawn(interactionPreference);

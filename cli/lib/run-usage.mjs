@@ -1,7 +1,7 @@
 // What is wrong with the options of a start, said in one line that names the
 // option and what it takes.
 import { DURE_SLUG_RULE, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
-import { isPermissionOverride, PERMISSION_OVERRIDE_MODES } from "./permission-override.mjs";
+import { isPermissionOverride, PERMISSION_OVERRIDE_MODES } from "./contracts/permission-resolution.mjs";
 import { launchSelectionProblem } from "./run-launch-selection.mjs";
 
 const RUNTIMES = ["chat", "terminal"];

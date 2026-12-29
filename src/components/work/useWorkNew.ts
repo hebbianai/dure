@@ -24,6 +24,7 @@ import { hostsCanHaveBackends } from "@/lib/platform/backendHostRows";
 import { supportsDureProviderCredentialSpawn } from "@/lib/ipc/dureProviderCredentialProfile";
 import { startsInTerminal, workNewBackendSetup } from "@/lib/work/workNewBackendSetup";
 import { useBackendLogins } from "@/lib/agents/backendLoginRegistry";
+import { useBackendLaunchPermission } from "@/lib/settings/backendLaunchFeatures";
 import {
 	appAccountChoices,
 	registryLoginChoices,
@@ -151,6 +152,19 @@ export function useWorkNew(observe = true) {
 		choices, backend.row, backend.run, hostsCanHaveBackends(),
 	);
 	const profile = choices.hostId ? (backendSetup ? undefined : backend.profileId) : "local";
+	const remoteProfile =
+		observe &&
+		state.open &&
+		choices.hostId &&
+		!choices.cloud &&
+		profile &&
+		profile !== "local"
+			? profile
+			: undefined;
+	const backendPermission = useBackendLaunchPermission(
+		remoteProfile,
+		choices.provider,
+	);
 	const logins = useBackendLogins(profile, choices.provider, {
 		open: state.open,
 		observe: true,
@@ -278,6 +292,7 @@ export function useWorkNew(observe = true) {
 		backendSetup,
 		setupFinished,
 		profile,
+		backendPermission,
 		conversations,
 		projects,
 		hosts,

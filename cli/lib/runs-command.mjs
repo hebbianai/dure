@@ -42,7 +42,7 @@ import { formatAgentRename, MAX_AGENT_NAME_CHARS, requestAgentRename } from "./a
 import { exactRunRetry, namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
-import { isPermissionOverride } from "./permission-override.mjs";
+import { isPermissionOverride } from "./contracts/permission-resolution.mjs";
 import { startWaitLines, watchStart } from "./start-wait.mjs";
 
 export const RUNS_HELP = `Usage:

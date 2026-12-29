@@ -46,7 +46,10 @@ import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
 import { agentsWorkingIn, withCheckout } from "@/lib/work/newAgentCheckout";
-import { buildWorkNewRunSummary } from "@/lib/work/workNewRunSummary";
+import {
+	buildWorkNewRunSummary,
+	remotePermissionSummary,
+} from "@/lib/work/workNewRunSummary";
 import { readWorkRowName } from "@/lib/work/workRows";
 import type { useWorkNew } from "./useWorkNew";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
@@ -156,6 +159,36 @@ export function WorkNewRunLine({
 	)?.label;
 	const effort =
 		effortOption ?? choices.effort ?? t("agents.quickDispatch.autoEffort");
+	const hasRemoteBackend = Boolean(
+		choices.hostId && !choices.cloud && state.profile && state.profile !== "local",
+	);
+	const remotePermission = hasRemoteBackend
+		? state.backendPermission?.state
+		: undefined;
+	const inheritOption: RunChoiceOption = (() => {
+		if (!remotePermission) {
+			return {
+				value: "inherit",
+				label: launchPermissionLabel("inherit"),
+				description: launchPermissionDescription("inherit"),
+			};
+		}
+		const inherited = remotePermissionSummary("inherit", remotePermission);
+		const description =
+			remotePermission.status === "ready"
+				? remotePermission.resolved.origin === "backend_default"
+					? t("agents.permission.serverDefaultHint", { host })
+					: t("agents.permission.serverFallbackHint", { host })
+				: remotePermission.status === "unreadable"
+					? t("agents.permission.serverUnavailableHint", { host })
+					: t("agents.permission.serverCheckingHint", { host });
+		return {
+			value: "inherit",
+			label: inherited?.text ?? launchPermissionLabel("inherit"),
+			description,
+			...(inherited?.tone ? { tone: inherited.tone } : {}),
+		};
+	})();
 	const parts = buildWorkNewRunSummary({
 		provider: choices.provider,
 		hostId: choices.hostId,
@@ -174,10 +207,18 @@ export function WorkNewRunLine({
 		effort: choices.effort,
 		effortLabel: effortOption,
 		permission: choices.permission,
+		remotePermission,
 	});
 	return (
 		<>
-			<DropdownMenu onOpenChange={state.catalog.onOpenChange}>
+			<DropdownMenu
+				onOpenChange={(open) => {
+					state.catalog.onOpenChange(open);
+					if (open && remotePermission?.status === "unreadable") {
+						state.backendPermission?.retry();
+					}
+				}}
+			>
 				<DropdownMenuTrigger asChild>
 					<button
 						type="button"
@@ -425,20 +466,18 @@ export function WorkNewRunLine({
 								label={t("agents.chat.permissionLabel")}
 								value={choices.permission}
 								options={[
-									"inherit",
-									...providerLaunchPermissionOverrides(choices.provider),
-								].map((value) => ({
-									value,
-									label: launchPermissionLabel(
-										value as LaunchPermissionSelection,
+									inheritOption,
+									...providerLaunchPermissionOverrides(choices.provider).map(
+										(value) => ({
+											value,
+											label: launchPermissionLabel(value),
+											description: launchPermissionDescription(value),
+											...(value === "bypass_approvals"
+												? { tone: "danger" as const }
+												: {}),
+										}),
 									),
-									description: launchPermissionDescription(
-										value as LaunchPermissionSelection,
-									),
-									...(value === "bypass_approvals"
-										? { tone: "danger" as const }
-										: {}),
-								}))}
+								]}
 								onChange={(permission) =>
 									change({
 										permission: permission as LaunchPermissionSelection,

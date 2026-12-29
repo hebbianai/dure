@@ -441,12 +441,12 @@ describe("agent spawn query contract", () => {
       expect(formatAgentRun(applied(value), { presentation,
         registration: { state: "failed", error: { code: "client_unreachable" } } }).split("\n")).toEqual([
         `operation\t${value.operationId}`, `plan\t${value.plan.planToken}`, "state\tsucceeded", "agent\tcodex-1",
-        "account\tprovider_default", "session\t01234567", "pane\tspace-1/panel-1",
+        "account\tprovider_default", "permission\tdefault (backend_fallback)", "session\t01234567", "pane\tspace-1/panel-1",
         "registration\tfailed (client_unreachable); inspect with dure runs show 01234567",
       ]);
       // dure spawn's next step takes the whole operation ID and plan token.
       expect(whole).toEqual([`operation\t${value.operationId}`, `plan\t${value.plan.planToken}`, "state\tsucceeded",
-        "agent\tcodex-1", "account\tprovider_default", `session\t${value.plan.launch.sessionId}`]);
+        "agent\tcodex-1", "account\tprovider_default", "permission\tdefault (backend_fallback)", `session\t${value.plan.launch.sessionId}`]);
     });
 
     it("includes --backend and dure runs open when remote background registration fails (#5008)", () => {
