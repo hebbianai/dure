@@ -413,9 +413,11 @@ impl ProviderRuntimeIntegrationSource for NativeWrapperIntegration {
         &self,
         _: &ProviderIdV1,
     ) -> Result<ProviderRuntimeIntegrationV1, ExtensionFailureCodeV1> {
-        Ok(ProviderRuntimeIntegrationV1::CommandWrapper {
-            path: "/fixture/channel/native-codex.sh".into(),
-        })
+        Ok(test_codex_integration(
+            ProviderRuntimeIntegrationV1::CommandWrapper {
+                path: "/fixture/channel/native-codex.sh".into(),
+            },
+        ))
     }
 }
 
@@ -442,8 +444,12 @@ fn native_wrapper_preserves_pinned_executable_and_exact_resume_recipe() {
             launch_features: &BTreeSet::new(),
         })
         .unwrap();
-    assert_eq!(plan.launch.executable, "/fixture/channel/native-codex.sh");
-    assert_eq!(plan.launch.arguments[0], "/fixture/pinned-codex");
+    if cfg!(windows) {
+        assert_eq!(plan.launch.executable, "/fixture/pinned-codex");
+    } else {
+        assert_eq!(plan.launch.executable, "/fixture/channel/native-codex.sh");
+        assert_eq!(plan.launch.arguments[0], "/fixture/pinned-codex");
+    }
     let recipe = ManagedRehostRecipe::new(
         std::iter::once(plan.launch.executable)
             .chain(plan.resume_arguments.unwrap())
@@ -474,9 +480,11 @@ impl ProviderRuntimeIntegrationSource for ChangingIntegration {
         _provider_id: &ProviderIdV1,
     ) -> Result<ProviderRuntimeIntegrationV1, ExtensionFailureCodeV1> {
         let generation = self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(ProviderRuntimeIntegrationV1::NotificationCommand {
-            command: vec![format!("/fixture/hook-{generation}.sh")],
-        })
+        Ok(test_codex_integration(
+            ProviderRuntimeIntegrationV1::NotificationCommand {
+                command: vec![format!("/fixture/hook-{generation}.sh")],
+            },
+        ))
     }
 }
 
@@ -509,10 +517,12 @@ fn session_launch_reads_the_runtime_integration_once_for_both_commands() {
         &plan.launch.arguments,
         plan.resume_arguments.as_ref().unwrap(),
     ] {
-        assert!(
+        // On Windows its driver reports instead.
+        assert_eq!(
             arguments
                 .iter()
-                .any(|argument| argument.contains("/fixture/hook-0.sh"))
+                .any(|argument| argument.contains("/fixture/hook-0.sh")),
+            cfg!(not(windows))
         );
         assert!(
             !arguments
@@ -1085,7 +1095,7 @@ fn claude_code_mode_joins_the_one_settings_document_of_launch_and_resume() {
 }
 
 /// A launcher integration bound to a channel, as a host's published
-/// document gives it.
+/// document gives it. On Windows it is Codex's driver.
 struct ChannelLauncher(String);
 
 impl ProviderRuntimeIntegrationSource for ChannelLauncher {
@@ -1097,8 +1107,11 @@ impl ProviderRuntimeIntegrationSource for ChannelLauncher {
         &self,
         _: &ProviderIdV1,
     ) -> Result<ProviderRuntimeIntegrationV1, ExtensionFailureCodeV1> {
-        Ok(ProviderRuntimeIntegrationV1::CommandWrapper {
-            path: self.0.clone(),
+        let path = self.0.clone();
+        Ok(if cfg!(windows) {
+            ProviderRuntimeIntegrationV1::SettingsFile { path }
+        } else {
+            ProviderRuntimeIntegrationV1::CommandWrapper { path }
         })
     }
 }
@@ -1106,7 +1119,11 @@ impl ProviderRuntimeIntegrationSource for ChannelLauncher {
 #[test]
 fn a_provider_missing_under_its_launcher_is_refused_before_admission() {
     let root = tempfile::tempdir().unwrap();
-    let launcher = root.path().join("launcher.sh");
+    let launcher = root.path().join(if cfg!(windows) {
+        "managed-codex-driver.json"
+    } else {
+        "launcher.sh"
+    });
     write_fixture_executable(&launcher, "#!/bin/sh\nexec \"$@\"\n");
     let installed = root.path().join("codex");
     write_fixture_executable(&installed, "#!/bin/sh\nexit 0\n");
