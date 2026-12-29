@@ -61,6 +61,16 @@ export function recentAgent(row: TeamRecentConversation): TeamParty | undefined 
 	return row.with.find((party) => party.kind === "agent");
 }
 
+/** The agent a live direct conversation is with: absent for non-DMs or an
+ * agent its backend reports as gone (`here === false`). */
+export function liveDirectAgentId(
+	row: Pick<TeamRecentConversation, "kind" | "with">,
+): string | undefined {
+	if (row.kind !== "dm") return undefined;
+	const party = row.with.find((member) => member.kind === "agent");
+	return party?.agentId && party.here !== false ? party.agentId : undefined;
+}
+
 /** The newest words are the reader's own. The list names everyone in a
  * conversation but its reader (`with`), so they are the words none of those
  * wrote. Without its agent named, none are taken for the reader's. */

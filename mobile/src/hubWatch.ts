@@ -19,6 +19,29 @@
  */
 
 
+import type { AgentLoadNotice } from "./agentLoadWire";
+import type { WatchNotice } from "./ipc";
+
+export type ChatWatch = (
+  onNotice: (notice: WatchNotice) => void,
+  onLoad: (notice: AgentLoadNotice) => void,
+) => Promise<() => void>;
+
+export interface ChatWatchLoad {
+  read(notice: AgentLoadNotice): void;
+  ended(): void;
+}
+
+/** Both callbacks must pass the same generation check, including on a rewatch. */
+export function createChatWatch(open: ChatWatch, load: ChatWatchLoad, options: Omit<HubWatchOptions, "open">) {
+  return createHubWatch<"changed" | AgentLoadNotice>({
+    ...options,
+    open: (notify) => open(notify, notify),
+    changed: (event) => event === "changed" ? options.changed(event) : load.read(event),
+    ended: () => { load.ended(); options.ended?.(); },
+  });
+}
+
 /** How long a chat waits to watch again after a watch ended. */
 const REWATCH_MS = 2_000;
 
@@ -54,9 +77,10 @@ export interface HubWatch {
   /**
    * Watch `key` — what the chat shows, such as one conversation — or nothing
    * when `undefined`. Another key lets the open watch go and opens a new one;
-   * the same key keeps it.
+   * the same key keeps it. When a provisional key becomes known, a live
+   * watch on `keepOpenFrom` already covers it, but a retry should not wait.
    */
-  hold(key: string | undefined): void;
+  hold(key: string | undefined, keepOpenFrom?: string): void;
   /** The computer took the open watch: changes arrive as they happen. */
   watched(): boolean;
 }
@@ -134,8 +158,12 @@ export function createHubWatch<N = "changed">(options: HubWatchOptions<N>): HubW
   };
 
   return {
-    hold(key) {
+    hold(key, keepOpenFrom) {
       if (key === wanted) return;
+      if (open && wanted === keepOpenFrom && key !== undefined) {
+        wanted = key;
+        return;
+      }
       if (typeof document !== "undefined" && (wanted === undefined) !== (key === undefined)) {
         if (key === undefined) document.removeEventListener("visibilitychange", pageShown);
         else document.addEventListener("visibilitychange", pageShown);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::fixture_programs::absolute;
 use dure_app::{
     AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentIdV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
@@ -23,7 +24,7 @@ fn managed_profile_scrubs_ambient_auth_and_control_environment() {
         "CLAUDE_CODE_USE_VERTEX",
     ];
     let mut inherited = BTreeMap::from([
-        ("HOME".into(), "/home/test".into()),
+        (crate::person_home::VARIABLE.into(), absolute("/home/test")),
         ("PATH".into(), "/bin".into()),
         ("DURE_INTERNAL_CAPABILITY".into(), "secret-c".into()),
         ("HMUX_SESSION_ID".into(), "session".into()),
@@ -34,8 +35,11 @@ fn managed_profile_scrubs_ambient_auth_and_control_environment() {
     }
     let mutation = ProviderStateEnvironment::from_mutations(
         BTreeMap::from([
-            ("CLAUDE_CONFIG_DIR".into(), "/private/profile-a".into()),
-            ("ANTHROPIC_CONFIG_DIR".into(), "/private/profile-a".into()),
+            ("CLAUDE_CONFIG_DIR".into(), absolute("/private/profile-a")),
+            (
+                "ANTHROPIC_CONFIG_DIR".into(),
+                absolute("/private/profile-a"),
+            ),
         ]),
         credential_selectors
             .iter()
@@ -44,8 +48,14 @@ fn managed_profile_scrubs_ambient_auth_and_control_environment() {
     )
     .unwrap();
     let environment = prepared_claude_environment(&inherited, &mutation).unwrap();
-    assert_eq!(environment["CLAUDE_CONFIG_DIR"], "/private/profile-a");
-    assert_eq!(environment["ANTHROPIC_CONFIG_DIR"], "/private/profile-a");
+    assert_eq!(
+        environment["CLAUDE_CONFIG_DIR"],
+        absolute("/private/profile-a")
+    );
+    assert_eq!(
+        environment["ANTHROPIC_CONFIG_DIR"],
+        absolute("/private/profile-a")
+    );
     assert_eq!(environment["USER_TOOL_SETTING"], "preserved");
     for removed in credential_selectors
         .into_iter()
@@ -62,13 +72,13 @@ mod launching_environment;
 fn provider_default_preserves_ambient_claude_credentials() {
     let environment = prepared_claude_environment(
         &BTreeMap::from([
-            ("HOME".into(), "/home/test".into()),
+            (crate::person_home::VARIABLE.into(), absolute("/home/test")),
             ("PATH".into(), "/bin".into()),
             ("ANTHROPIC_API_KEY".into(), "ambient-key".into()),
-            ("CLAUDE_CONFIG_DIR".into(), "/credentials/default".into()),
+            ("CLAUDE_CONFIG_DIR".into(), absolute("/credentials/default")),
             (
                 "ANTHROPIC_CONFIG_DIR".into(),
-                "/credentials/anthropic".into(),
+                absolute("/credentials/anthropic"),
             ),
             ("DURE_INTERNAL_CAPABILITY".into(), "control-secret".into()),
         ]),

@@ -45,7 +45,8 @@ import { exactRunRetry, formatSupersededRefusal, namedAgent, namedMessage, openH
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
 import { isPermissionOverride } from "./permission-override.mjs";
-import { PARENT_OPTIONS, RUNS_ACTIONS, runsUsage, SELECTOR, validWaitSeconds, WHEN_IDLE_MAX_SECONDS } from "./runs-usage.mjs";
+import { collectRunsQueueCommand, formatRunsQueueCommand } from "./run-queue.mjs";
+import { PARENT_OPTIONS, QUEUE_OPTIONS, RUNS_ACTIONS, runsUsage, SELECTOR, validWaitSeconds, WHEN_IDLE_MAX_SECONDS } from "./runs-usage.mjs";
 import { startWaitLines, watchStart } from "./start-wait.mjs";
 import { formatGroupHelp } from "./command-help.mjs";
 import { RUNS_COMMANDS } from "./runs-commands-help.mjs";
@@ -58,7 +59,7 @@ export const RUNS_OPTIONS = Object.freeze({
   conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" }, worktree: { type: "string" },
   agent: { type: "string" }, "new-agent": { type: "boolean" }, "permission-override": { type: "string" },
   "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
-  "run-parent": { type: "boolean" }, "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
+  "run-parent": { type: "boolean" }, first: { type: "boolean" }, "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
   "without-background-work": { type: "string" }, "stop-processes": { type: "string" },
   "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
   "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
@@ -85,6 +86,12 @@ export function parseRunsOptions(args) {
     : values.parent !== undefined || values["no-parent"] !== undefined || values["run-parent"] !== undefined) {
     throw unreadable();
   }
+  // Queue takes only its own options, and no other action takes --first.
+  if (positionals[0] === "queue"
+    ? Object.keys(values).some((option) => !QUEUE_OPTIONS.has(option))
+    : values.first !== undefined) {
+    throw unreadable();
+  }
   // A conversation resume starts a new Agent, so the project selects where;
   // every other resume keeps its original workspace.
   if (positionals[0] !== "move" && values.conversation === undefined) assertNoConversationProjectOptions({ ...values,
@@ -94,7 +101,6 @@ export function parseRunsOptions(args) {
     noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], withoutWork: values["without-background-work"]?.split(","), stopProcesses: values["stop-processes"], shareConversations: values["share-conversations"],
     confirmRestart: values["confirm-restart"], permissionOverride: values["permission-override"], backendSpecified: values.backend !== undefined };
 }
-
 
 /** The actions that act on an Agent's runtime, each with its refusal of a
  * runtime it cannot act on, also when the backend records none. */
@@ -146,6 +152,9 @@ export async function collectRunsCommand({
   if (opts.conversation !== undefined) {
     return collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
       requestBackend, register, currentDirectory, loadRegistry, callerBackend, environment, native: { command, run, settle }, wait: { now, pause, signal } });
+  }
+  if (action === "queue") {
+    return withTypedRunsError(await collectRunsQueueCommand({ opts, resolveBackend, requestBackend, usage: RUNS_HELP }));
   }
   if (action === "parent") {
     const selectors = opts.rest.slice(1);
@@ -527,6 +536,7 @@ function runsReportText(report, nowMs) {
   if (report.supersededBy && !report.ok) return formatSupersededRefusal(report, reference);
   if (report.projectMove) return formatAgentProjectMove(report.projectMove, reference);
   if (report.accountSwitch) return formatRunAccountSwitch(report.accountSwitch, reference);
+  if (report.action === "queue") return formatRunsQueueCommand(report);
   if (!report.ok) return withAgentId([
     `${report.error.remoteCode ?? report.error.code}: ${namedMessage(report.error.message ?? "Run request failed", reference)}`,
     ...formatRunCandidates(report.error.candidates, { short: true }),

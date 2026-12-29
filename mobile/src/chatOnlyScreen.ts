@@ -214,6 +214,12 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps, shutdown?: string): 
         : undefined;
     let shown = false;
     const view = createAgentChatView({
+      load: { hubId: source.id, target, fresh: async () => {
+        await deps.resume?.refresh();
+        const hub = hubNow(screen, deps);
+        return hub?.reachable ? hub.sessions : undefined;
+      } },
+      holdBack: deps.holdBack,
       agentName: session.session_name?.trim(),
       works: () => deps.agent(offers.presentation?.agentId ?? target.agentId, source.place).works,
       refusals: allowRefusals({ hubId: source.id, agentId: target.agentId, terminalEpoch }),
@@ -255,7 +261,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps, shutdown?: string): 
       ...(shutdown || chatForReading(session)
         ? { closed: closedLine({ shutdown, activityAt: offers.presentation?.activityAt }, Date.now()).line }
         : {}),
-      watch: offers.chat_watch === true ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
+      watch: offers.chat_watch === true ? (notice, load) => ipc.hubAgentChatWatch(source.id, target, notice, load) : undefined,
     });
     return {
       ...view,

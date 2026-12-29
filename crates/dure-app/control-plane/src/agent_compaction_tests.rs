@@ -54,7 +54,7 @@ fn a_rebind_cannot_swallow_a_retry() {
 
 #[tokio::test]
 async fn only_a_running_unblocked_host_reading_retries_a_terminal() {
-    let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+    let (_root, state) = crate::service_fixture::goal_runtime_fixture().await;
     let mut reading = host_reading(&state).await;
     let id = reading.agent_id.clone();
     let compactions = &state.compactions;
@@ -90,7 +90,7 @@ pub(crate) async fn check_no_terminal_pause(state: &ServiceState, id: &AgentIdV1
 
 #[tokio::test]
 async fn compaction_an_early_change_is_remembered_on_the_next_eligible_pass() {
-    let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+    let (_root, state) = crate::service_fixture::goal_runtime_fixture().await;
     let reading = host_reading(&state).await;
     let id = reading.agent_id.clone();
     let service = &state.compactions;

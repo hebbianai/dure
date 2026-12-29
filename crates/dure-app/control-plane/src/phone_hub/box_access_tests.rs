@@ -189,6 +189,10 @@ async fn turning_the_hub_off_ends_what_is_kept_of_servers() {
 /// The hub is off also when the file can't be deleted, and the person hears
 /// that something stayed. Trying again deletes it.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_file_that_stays_is_said_when_the_hub_is_turned_off() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -249,6 +253,10 @@ async fn a_broken_home_is_left_without_how_servers_are_reached() {
 /// Turning the hub off is kept also where its home broke since it was last
 /// read: once that is put right, the hub is still off.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_hub_turned_off_as_its_home_broke_stays_off() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -331,6 +339,10 @@ async fn it_goes_with_the_last_code_nobody_redeemed() {
 /// Removing the last phone works also when the file can't be deleted, and the
 /// hub deletes it as soon as it can, at the next start too.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn the_last_phone_goes_though_the_file_stays() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
@@ -364,6 +376,10 @@ async fn the_last_phone_goes_though_the_file_stays() {
 /// A full Host's own hub has no screen and keeps none, also with a phone, and
 /// deletes one it finds.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    windows,
+    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+)]
 async fn a_full_hosts_own_hub_keeps_none() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;

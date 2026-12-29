@@ -104,7 +104,7 @@ export function WorkWriteFirst({
 	}, [here, writeInTerminal, onTerminalSent]);
 	const send = async () => {
 		const sent = await sendWriteFirstDraft(here, { profile, agentId });
-		if (writeInTerminal && sent?.taken && reveal.current?.place === here) reveal.current.open();
+		if (writeInTerminal && (sent?.taken || sent?.resumed) && reveal.current?.place === here) reveal.current.open();
 	};
 	const waits = now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} stop={now.stop} />;
 	return (

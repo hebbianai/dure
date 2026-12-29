@@ -460,14 +460,14 @@ describe("writing to an agent over the app's SSH connection (#5113)", () => {
 		expect(useAgentAttention.getState().armedCompletions).toEqual({});
 	});
 
-	it("keeps an ended session's existing first-message view and says that no message reaches it", async () => {
+	it("keeps the terminal draft and explains when the ended conversation is unknown", async () => {
 		useAgentAttention.setState({ displayStates: { solo: "exited" } });
 		render(<WorkDirectConversation row={row} />);
-		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
+		expect(screen.getByText(t("work.conversation.inTerminal"))).toBeTruthy();
 		expect(screen.queryByRole("button", { name: t("work.conversation.openTerminal") })).toBeNull();
 		fireEvent.change(box(), { target: { value: "One more thing" } });
 		await act(async () => { send(); });
-		expect(screen.getByText(t("work.conversation.terminalEnded"))).toBeTruthy();
+		expect(screen.getByText(t("agents.update.state.conversationUnknown"))).toBeTruthy();
 		expect(box().value).toBe("One more thing");
 		expect(directConversations().openWith).not.toHaveBeenCalled();
 	});
@@ -1599,5 +1599,58 @@ describe("N12: post-start worktree path visibility and copy", () => {
 		expect(
 			document.querySelector('[data-slot="work-new-started-worktree"]'),
 		).toBeNull();
+	});
+
+	it("shows the waiting line for an unlisted headless Chat agent waiting for approval (#5195)", () => {
+		const headless = agent("headless", {
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "local",
+				interactionSessionId: "interaction-headless",
+			},
+		});
+		const row: WorkRow = { ...directRow(headless), agent: undefined };
+		useStore.setState({
+			agents: [],
+			structuredAgentRuntimeTiers: {
+				local: {
+					headless: {
+						agentId: "headless",
+						interactionSessionId: "interaction-headless",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "approval_required",
+						attentionId: "req-1",
+						timelineEpoch: "timeline-1",
+						turnCompletedSequence: "0",
+					},
+				},
+			},
+		});
+		render(
+			<TeamChannelsProvider source={directSource(headless, "dm")}>
+				<WorkDirectConversation row={row} />
+			</TeamChannelsProvider>,
+		);
+		expect(document.querySelector('[data-slot="team-agent-now"]')?.textContent).toContain(
+			t("agents.status.approvalRequired"),
+		);
+
+		// A departed unlisted agent (`here === false`) ignores stale backend chat activity.
+		cleanup();
+		const departedRow: WorkRow = {
+			...row,
+			direct: {
+				...row.direct!,
+				with: [{ principal: "p", kind: "agent", agentId: "headless", here: false }],
+			},
+		};
+		render(
+			<TeamChannelsProvider source={directSource(headless, "dm")}>
+				<WorkDirectConversation row={departedRow} />
+			</TeamChannelsProvider>,
+		);
+		expect(document.querySelector('[data-slot="team-agent-now"]')).toBeNull();
 	});
 });

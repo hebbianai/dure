@@ -26,7 +26,7 @@ async fn relay_notice(state: &ServiceState, server: &str, id: u32, key: Option<&
 
 #[tokio::test]
 async fn commands_leave_ten_for_agents_and_a_copy_charges_only_the_first_name() {
-    let (root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
+    let (root, mut state) = crate::service_fixture::goal_runtime_fixture().await;
     state.phone_hub.notices = notices(root.path());
     let ignored = relay_notice(&state, "box", 0, None).await;
     assert_eq!(ignored["phone"]["reason"], "no_phone");
@@ -58,7 +58,7 @@ async fn commands_leave_ten_for_agents_and_a_copy_charges_only_the_first_name() 
 
 #[tokio::test]
 async fn an_agents_messages_count_toward_the_command_cutoff_too() {
-    let (root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
+    let (root, mut state) = crate::service_fixture::goal_runtime_fixture().await;
     state.phone_hub.notices = notices(root.path());
     state.phone_hub.notices.let_a_phone_take_relays();
     for id in 1..=24 {

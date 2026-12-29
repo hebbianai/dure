@@ -13,11 +13,11 @@ import { AgentContinuesLine } from "@/components/team/AgentContinuesLine";
 import { NowLine } from "@/components/team/NowLine";
 import { WaitBar } from "@/components/team/WaitBar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
-import { useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import {
 	stopWords,
 	useAgentNow,
+	useProfiledAgent,
 	useQuietProgressNowMs,
 	useVerifiedAgentActivityAt,
 	useRestingText,
@@ -59,9 +59,9 @@ export const OpenAgentWorkProvider = OpenAgentWork.Provider;
 export const OpenAgentTerminal = createContext<(() => void) | undefined>(undefined);
 export const OpenAgentTerminalProvider = OpenAgentTerminal.Provider;
 
-function Quote({ message, emphasis = false }: { message: string | undefined; emphasis?: boolean }) {
+function Quote({ message }: { message: string | undefined }) {
 	return message ? (
-		<span className={cn("min-w-0 truncate", emphasis ? "text-foreground/90" : "text-muted-foreground")}>
+		<span className="min-w-0 truncate text-muted-foreground">
 			{t("agents.row.programQuote", { message })}
 		</span>
 	) : null;
@@ -106,7 +106,7 @@ export function FailedTurnBar({
 	const coded = detail && recoveries.includes("retry") ? detail : undefined;
 	return (
 		<FailedTurnBox slot="team-agent-now" text={text} title={coded} atMs={atMs} atLimit={atLimit || fromStop} unconfirmed={failure?.unconfirmed}>
-			<Quote message={reported} emphasis />
+			<Quote message={reported} />
 			{failure && !coded && <TurnFailureDetailLine failure={failure} className="text-muted-foreground" />}
 			<UnconfirmedTurnAdvice failure={failure} clientMessageId={clientMessageId} />
 			{children}
@@ -148,15 +148,15 @@ export function AgentWaitBar({ display, reported, stop, onAct }: {
 			action={run && { label: act, run }}
 		>
 			<span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-				<span className="shrink-0 font-semibold text-status-warn">
+				<span className="shrink-0 font-medium text-foreground">
 					{t(AGENT_STATUS_MARK[display].labelKey)}
 				</span>
-				<Quote message={reported} emphasis />
+				<Quote message={reported} />
 			</span>
 			{run && (
 				<span
 					aria-hidden="true"
-					className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-md border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-status-warn transition-colors group-hover/agent-wait:bg-status-warn/25"
+					className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-meta font-medium text-muted-foreground transition-colors group-hover/agent-wait:text-foreground"
 				>
 					{act}
 					<ChevronRight className="size-3.5" />
@@ -212,17 +212,28 @@ function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; r
 export function TeamAgentNow({
 	listed,
 	sideOpen = false,
+	profile,
+	departed = false,
 }: {
 	listed: TeamListedConversation;
 	/** When true, the side pane already shows live work so the conversation
 	 * keeps its compact status line instead of duplicating interim findings. */
 	sideOpen?: boolean;
+	/** The backend that hosts this conversation, for unlisted Chat agents. */
+	profile?: string;
+	/** True when the partner has departed its backend (`here === false`). */
+	departed?: boolean;
 }) {
 	const { snapshot } = useTeamChannels();
 	const partner = dmPartner(snapshot, listed.conversation);
 	const messages = snapshot.messages.get(listed.key);
 	const stretchSinceMs = unansweredStretchSinceMs(messages, snapshot.viewer);
-	const now = useAgentNow(partner, stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer));
+	const now = useAgentNow(
+		partner,
+		stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer),
+		profile,
+		departed,
+	);
 	// A move to another account began after the message its work counts from.
 	const worked = useWorkedFor(
 		now?.kind === "responding" && !now.switchingAccount ? now.compactingSinceMs ?? now.sinceMs : undefined,
@@ -232,7 +243,7 @@ export function TeamAgentNow({
 	);
 	const resting = useRestingText(now?.kind === "away" ? now.restingSinceMs : undefined);
 	const progress = snapshot.progress?.get(listed.key);
-	const liveActivityAtMs = useVerifiedAgentActivityAt(partner);
+	const liveActivityAtMs = useVerifiedAgentActivityAt(partner, profile);
 	const nowMs = useQuietProgressNowMs(
 		!sideOpen && now?.kind === "responding" && stretchSinceMs !== undefined,
 	);
@@ -245,10 +256,13 @@ export function TeamAgentNow({
 		nowMs,
 	});
 	// One of this app's agents whose session ended: Resume, right above the
-	// box (#3407).
-	const ended = now?.kind === "away" && now.display === "exited" && partner?.kind === "agent" ? partner.agentId : undefined;
-	const signedOut = now?.kind === "waits" && now.display === "signedOut" && partner?.kind === "agent" ? partner.agentId : undefined;
-	const app = useIndexedAgent(ended ?? signedOut ?? "");
+	// box (#3407). Narrowed by backend profile so a namesake on another backend
+	// never supplies controls or exit state for an unlisted agent.
+	const partnerAgentId = partner?.kind === "agent" ? partner.agentId : undefined;
+	const ended = now?.kind === "away" && now.display === "exited" ? partnerAgentId : undefined;
+	const signedOut = now?.kind === "waits" && now.display === "signedOut" ? partnerAgentId : undefined;
+	const partnerApp = useProfiledAgent(partnerAgentId, profile);
+	const app = ended !== undefined || signedOut !== undefined ? partnerApp : undefined;
 	const { resume, resuming } = useWorkResume(app);
 	const needs = useNeedsPerson();
 	if (now === undefined) return null;
@@ -256,7 +270,10 @@ export function TeamAgentNow({
 	if (now.kind === "waits") return <AgentWaitBar display={now.display} reported={now.reported} stop={now.stop} />;
 	if (now.kind === "continues") return <AgentContinuesLine atMs={now.atMs} fault={now.fault} />;
 	// An ended session reads as its Work row says it (#3407).
-	const crashed = partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""));
+	const crashed =
+		partnerAgentId !== undefined &&
+		(profile === undefined || partnerApp !== undefined) &&
+		exitedOnItsOwn(needs.get(partnerAgentId));
 	const away = crashed ? "agents.row.unexpectedExit" : "work.conversations.notRunning";
 	const state = now.kind === "away" && (
 		<span className="shrink-0">

@@ -213,7 +213,7 @@ fn the_catalog_is_the_registry_with_each_folder_once_and_the_persons_own_login()
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_active_backend_checks_grok_without_registration_or_a_login_file() {
-    let (root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
+    let (root, mut state) = crate::service_fixture::goal_runtime_fixture().await;
     let provider = ProviderIdV1::new("grok").unwrap();
     let registered = state
         .credential_profiles
@@ -262,7 +262,7 @@ async fn observing_grok_reads_the_default_plan_from_the_backend_snapshot() {
     use dure_provider_profile::usage_check::GrokUsageReading;
     use dure_provider_profile::usage_check::collector::now_secs;
 
-    let (root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+    let (root, state) = crate::service_fixture::goal_runtime_fixture().await;
     let state = Arc::new(state);
     let home = root.path();
     let provider = ProviderIdV1::new("grok").unwrap();

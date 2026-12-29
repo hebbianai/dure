@@ -170,7 +170,7 @@ mod tests {
             "workspace-1",
             provider,
             PermissionMode::BypassApprovals,
-            "/tmp",
+            crate::fixture_programs::absolute("/tmp"),
             vec![program.to_str().unwrap().to_string()],
             30,
             120,
@@ -255,7 +255,10 @@ mod tests {
     fn bare_and_unwrapped_programs_follow_their_own_resolution() {
         let bare = vec!["provider".to_string(), "--resume".into()];
         assert_eq!(provider_unavailable(&bare), None);
-        let missing = vec!["/nonexistent/provider".to_string(), "--resume".into()];
+        let missing = vec![
+            crate::fixture_programs::absolute("/nonexistent/provider"),
+            "--resume".into(),
+        ];
         assert_eq!(
             provider_unavailable(&missing).unwrap()["code"],
             MANAGED_REHOST_PROVIDER_UNAVAILABLE
@@ -266,7 +269,7 @@ mod tests {
     #[test]
     fn a_recipe_recorded_with_a_version_command_directory_resumes_with_the_channel_command() {
         let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().canonicalize().unwrap().join("cli");
+        let root = dunce::canonicalize(temporary.path()).unwrap().join("cli");
         let commands = channel_install(&root);
         let program = temporary.path().join("provider");
         executable(&program);

@@ -3,23 +3,17 @@ import { askServerSignIn } from "@/components/agents/ServerSignInQuestion";
 import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
-import { exitedAtSignIn, useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
+import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { resumeAgentChat } from "@/lib/agents/chat/agentChatSessionRuntime";
 import { serverSignInTarget } from "@/lib/agents/serverSignIn";
 import {
 	managedAgentAwaitsFirstStart,
-	remoteAgentStartsFreshHere,
 	startAgentFirstSessionInPane,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
-import {
-	canResumeEndedAgent,
-	chatProfileOf,
-} from "@/lib/sessions/managed/endedAgentResumability";
+import { canResumeEndedAgent } from "@/lib/sessions/managed/endedAgentResumability";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
-import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
-import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
+import { resumeEndedAgent } from "@/lib/sessions/managed/resumeEndedAgent";
 import {
 	openConversationInWorkImporter,
 	type SessionsPaneTarget,
@@ -28,6 +22,8 @@ import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecove
 import { agentPaneContext } from "@/lib/workspace/pane/agentPaneContext";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
+
+export { resumeEndedAgent };
 
 /** What a surface outside the Agent's pane does with it. */
 export interface EndedSessionSurface {
@@ -43,29 +39,6 @@ export interface EndedSessionSurface {
 		target: Omit<SessionsPaneTarget, "nonce">,
 	) => void;
 	readonly close: () => void;
-}
-
-/** Resume with or without a pane. A never-created session, a sign-in
- * exit before a conversation, or an app-managed SSH session without one
- * starts fresh. Chat and existing conversations keep their own identity. */
-export function resumeEndedAgent(
-	agent: Agent,
-	panelId = `agent:${agent.id}`,
-): Promise<unknown> {
-	if (managedAgentAwaitsFirstStart(agent))
-		return startAgentFirstSessionInPane(agent.id, panelId);
-	const chat = chatProfileOf(agent);
-	if (chat) return resumeAgentChat(agent.id, chat);
-	if (
-		remoteAgentStartsFreshHere(agent) ||
-		(!managedConversationId(agent) && exitedAtSignIn(useStore.getState(), agent))
-	)
-		return recoverExitedManagedConversationPane({ agentId: agent.id, panelId, target: { kind: "fresh" } });
-	return recoverManagedConversationPane(
-		agent.id,
-		panelId,
-		managedConversationId(agent) ?? "",
-	);
 }
 
 /** The way on from an ended Agent in a Work column or a large window: the

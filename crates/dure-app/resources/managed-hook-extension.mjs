@@ -1,38 +1,73 @@
 import fs from "node:fs";
 import path from "node:path";
 
+// Dure's Rust launcher checks the channel folder's Windows ACL before
+// starting Node. uid and mode describe access only on Unix.
+function unsafePermissions(stat, mask) {
+  return process.platform !== "win32" && (stat.uid !== process.getuid() || (stat.mode & mask) !== 0);
+}
+
+// For a version that would still give the hook to cmd, which looks for a
+// program in the project's folder first. It stops that for the hook alone:
+// the agent's own commands may count on that search.
+export const windowsHookEnvironment = { NoDefaultCurrentDirectoryInExePath: "1" };
+
+// Dure's launcher sees to a node.exe on PATH. Restore argv[1] so the module's
+// normal entry point reads the hook's stdin.
+export function windowsHookArguments(variable) {
+  return ["-e", `const p=process.env.${variable};if(p){process.argv[1]=p;import(require('node:url').pathToFileURL(p).href)}else process.stdout.write('{}')`];
+}
+
 function ownedDirectory(directory, privateMode = false) {
   const stat = fs.lstatSync(directory);
-  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & (privateMode ? 0o077 : 0o022)) !== 0) {
+  if (!stat.isDirectory() || unsafePermissions(stat, privateMode ? 0o077 : 0o022)) {
     throw new Error("Provider extension directory must be owned and not writable by other users");
   }
 }
 
-/** The published tree holds exactly `files`, private to its owner. */
-function verifyExtension(directory, files) {
+/** Dure's copies are private. A provider's installation may also be
+ * readable by others and must include its own regular metadata file. */
+function verifyExtension(directory, files, metadata) {
+  const forbidden = metadata ? 0o022 : 0o077;
+  const matchesFile = (entry, stat) => stat.isFile() && !unsafePermissions(stat, forbidden)
+    && (entry === metadata || (stat.size === Buffer.byteLength(files[entry])
+      && fs.readFileSync(path.join(directory, entry), "utf8") === files[entry]));
   const listed = new Set(Object.keys(files));
+  if (metadata) listed.add(metadata);
   const folders = new Set(Object.keys(files).flatMap((file) => {
     const parents = [];
-    for (let parent = path.dirname(file); parent !== "."; parent = path.dirname(parent)) parents.push(parent);
+    for (let parent = path.posix.dirname(file); parent !== "."; parent = path.posix.dirname(parent)) parents.push(parent);
     return parents;
   }));
   const visit = (relative) => {
-    ownedDirectory(path.join(directory, relative), true);
+    ownedDirectory(path.join(directory, relative), !metadata);
     for (const name of fs.readdirSync(path.join(directory, relative))) {
-      const entry = relative ? path.join(relative, name) : name;
+      const entry = relative ? path.posix.join(relative, name) : name;
       const stat = fs.lstatSync(path.join(directory, entry));
       if (stat.isDirectory() && folders.has(entry)) visit(entry);
       else if (stat.isDirectory() || !listed.delete(entry)) {
         throw new Error("Existing Dure provider extension contains unrecognized files");
       }
-      else if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0
-        || fs.readFileSync(path.join(directory, entry), "utf8") !== files[entry]) {
+      else if (!matchesFile(entry, stat)) {
         throw new Error("Existing Dure provider extension differs; refusing to overwrite it");
       }
     }
   };
   visit("");
   if (listed.size > 0) throw new Error("Existing Dure provider extension differs; refusing to overwrite it");
+}
+
+/** Recognize the provider's copy without reading or writing its metadata.
+ * The provider alone verifies the installation record. */
+export function providerInstalledHookExtension(extensions, name, files, metadata) {
+  try {
+    ownedDirectory(path.dirname(extensions));
+    ownedDirectory(extensions);
+    verifyExtension(path.join(extensions, name), files, metadata);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Publish `files` as the provider extension `name` inside `extensions`, the
@@ -57,7 +92,11 @@ export function prepareHookExtension(directory, extensions, files, name = "dure-
         fs.writeFileSync(path.join(pending, relative), contents, { mode: 0o600, flag: "wx" });
       }
       try { fs.renameSync(pending, destination); }
-      catch (error) { if (error.code !== "EEXIST" && error.code !== "ENOTEMPTY") throw error; }
+      catch (error) {
+        // Another launch published it meanwhile, which Windows calls EPERM.
+        if (!["EEXIST", "ENOTEMPTY"].includes(error.code)
+          && !(error.code === "EPERM" && fs.existsSync(destination))) throw error;
+      }
     } finally { fs.rmSync(pending, { recursive: true, force: true }); }
   }
   verifyExtension(destination, files);
@@ -70,7 +109,12 @@ export function removeHookExtension(extensions, name, files) {
   if (!path.isAbsolute(extensions)) throw new Error("Provider extension directory must be absolute");
   const destination = path.join(extensions, name);
   if (!fs.lstatSync(destination, { throwIfNoEntry: false })) return false;
+  ownedDirectory(path.dirname(extensions));
   ownedDirectory(extensions);
+  // Do not even temporarily move a provider-installed or modified tree.
+  // Verify again after staging in case it changed between checks.
+  try { verifyExtension(destination, files); }
+  catch { return false; }
   // Move it out of the scanned directory first, into a folder only this user
   // can open, so what is checked is exactly what is deleted.
   const staging = fs.mkdtempSync(path.join(path.dirname(extensions), ".dure-lifecycle-removed-"));

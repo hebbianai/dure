@@ -11,6 +11,15 @@ const mocks = vi.hoisted(() => ({
 	readPlan: vi.fn(),
 	removeBackend: vi.fn(),
 	recheck: vi.fn(),
+	listSchedules: vi.fn(),
+	putSchedule: vi.fn(),
+	scheduleClient: vi.fn(),
+}));
+vi.mock("@/lib/ipc/dureSchedule", () => ({
+	createScheduleClient: mocks.scheduleClient.mockImplementation(() => ({
+		list: mocks.listSchedules,
+		put: mocks.putSchedule,
+	})),
 }));
 vi.mock("@/lib/ipc/dureBackendRemoval", () => ({
 	readDureBackendRemovalPlan: mocks.readPlan,
@@ -168,6 +177,7 @@ describe("a removal", () => {
 			runs: {},
 			notBegun: {},
 			notForgotten: {},
+			stillPaused: {},
 		});
 		useBackendActionStore.setState({ runs: {} });
 		useBackendCompatibilityStore.setState({ backends: [] });
@@ -224,6 +234,87 @@ describe("a removal", () => {
 		await vi.waitFor(() => expect(mocks.recheck).toHaveBeenCalledOnce());
 		late("files");
 	}
+
+	describe("the schedules it paused", () => {
+		const schedule = (scheduleId: string, enabled: boolean) => ({
+			scheduleId,
+			revision: 4,
+			name: scheduleId,
+			enabled,
+			expression: "0 9 * * *",
+			timezone: "UTC",
+			runTemplate: { prompt: "p" },
+		});
+		const listed = (...schedules: ReturnType<typeof schedule>[]) =>
+			mocks.listSchedules.mockResolvedValue({
+				authority: "route",
+				schedules,
+				complete: true,
+			});
+		const stillPaused = () =>
+			useBackendRemovalStore.getState().stillPaused.build;
+
+		it("turns on only the ones it paused that are still off, on that backend", async () => {
+			listed(
+				schedule("daily", false),
+				schedule("on-again", true),
+				schedule("paused-by-the-person", false),
+			);
+			mocks.putSchedule.mockResolvedValue({});
+			await backendRemoval.resumeSchedules("build", [
+				"daily",
+				"on-again",
+				"deleted",
+			]);
+			expect(mocks.scheduleClient).toHaveBeenCalledWith({ profileId: "build" });
+			expect(mocks.putSchedule).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					scheduleId: "daily",
+					enabled: true,
+					expectedRevision: 4,
+					expression: "0 9 * * *",
+				}),
+				"route",
+			);
+			expect(stillPaused()).toBeUndefined();
+		});
+
+		it("goes on after one that is refused, and says why until the next try", async () => {
+			listed(schedule("daily", false), schedule("nightly", false));
+			mocks.putSchedule
+				.mockRejectedValueOnce(new Error("its agent has ended"))
+				.mockResolvedValueOnce({});
+			await backendRemoval.resumeSchedules("build", ["daily", "nightly"]);
+			expect(mocks.putSchedule).toHaveBeenCalledTimes(2);
+			expect(stillPaused()).toBe("daily: its agent has ended");
+			forgetNotBegunRemoval("build");
+			expect(stillPaused()).toBeUndefined();
+			mocks.listSchedules.mockRejectedValue(new Error("no route"));
+			await backendRemoval.resumeSchedules("build", ["daily"]);
+			expect(stillPaused()).toBe("no route");
+		});
+
+		it("turns them on again when the confirmed removal changed nothing, and not when it is done", async () => {
+			listed(schedule("daily", false));
+			mocks.putSchedule.mockResolvedValue({});
+			const confirm = (outcome: unknown) => {
+				mocks.recheck.mockClear();
+				mocks.removeBackend.mockResolvedValue(outcome);
+				backendRemoval.remove(
+					{ profileId: "build", hostId: "ssh-1" },
+					plan({}),
+					["daily"],
+				);
+				return vi.waitFor(() => expect(mocks.recheck).toHaveBeenCalledOnce());
+			};
+			await confirm(DONE);
+			expect(mocks.listSchedules).not.toHaveBeenCalled();
+			await confirm(failed({ code: "backend_remove_token_expired" }));
+			await vi.waitFor(() =>
+				expect(mocks.putSchedule).toHaveBeenCalledOnce(),
+			);
+		});
+	});
 
 	describe("shownBackendRemoval", () => {
 		const backend = { profileId: "build", kind: "unreachable", remote: build } as const;

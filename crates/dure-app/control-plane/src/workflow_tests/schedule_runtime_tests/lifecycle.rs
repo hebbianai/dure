@@ -66,9 +66,13 @@ async fn launch(root: &TempDir, state: &ServiceState) -> Launched {
 async fn remove(state: &ServiceState, launched: &Launched) -> bool {
     lifecycle::remove_checkout_if_disposable(
         state,
-        &launched.operation,
+        &state
+            .store
+            .agent_spawn_receipt(&launched.operation)
+            .await
+            .unwrap()
+            .unwrap(),
         launched.checkout.clone(),
-        launched.branch.clone(),
     )
     .await
 }
@@ -181,6 +185,104 @@ async fn scheduled_spawns_are_paged_and_resolved_by_agent() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn an_untouched_run_leaves_no_branch_or_execution_lease_and_wakes_at_its_start() {
+    let (root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    let launched = launch(&root, &state).await;
+    let start = git(&launched.checkout, &["rev-parse", "HEAD"]);
+    let leases = root.path().join(".git/dure-checkout-execution-v1");
+    assert_eq!(fs::read_dir(&leases).unwrap().count(), 1);
+    put_to_rest(&state, &launched.agent, "schedule-rest").await;
+    lifecycle::remove_finished_checkouts_page(&state, None).await;
+    assert!(!launched.checkout.exists());
+    assert!(git(root.path(), &["branch", "--list", &launched.branch]).is_empty());
+    assert!(!leases.exists());
+
+    git(root.path(), &["commit", "--allow-empty", "-m", "later"]);
+    git(root.path(), &["branch", "-f", "main", "HEAD"]);
+    assert_ne!(git(root.path(), &["rev-parse", "HEAD"]), start);
+    restore(
+        &state,
+        &launched.agent,
+        &OperationIdV1::new("wake").unwrap(),
+    )
+    .await;
+    assert_eq!(git(&launched.checkout, &["rev-parse", "HEAD"]), start);
+    assert_eq!(
+        git(&launched.checkout, &["symbolic-ref", "--short", "HEAD"]),
+        launched.branch
+    );
+    assert!(remove(&state, &launched).await);
+    assert!(git(root.path(), &["branch", "--list", &launched.branch]).is_empty());
+    assert!(!leases.exists());
+}
+
+#[tokio::test]
+async fn a_missing_workspace_ref_never_authorizes_deleting_a_branch() {
+    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let launched = launch(&root, &state).await;
+    let start = git(&launched.checkout, &["rev-parse", "HEAD"]);
+    let lease = git(
+        root.path(),
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/dure/workspaces",
+        ],
+    );
+    git(root.path(), &["update-ref", "-d", &lease, &start]);
+    assert!(remove(&state, &launched).await);
+    assert_eq!(git(root.path(), &["rev-parse", &launched.branch]), start);
+}
+
+#[tokio::test]
+async fn a_second_worktree_still_using_the_automation_branch_keeps_it() {
+    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let launched = launch(&root, &state).await;
+    let start = git(&launched.checkout, &["rev-parse", "HEAD"]);
+    git(
+        root.path(),
+        &["worktree", "add", "--force", "other", &launched.branch],
+    );
+    assert!(remove(&state, &launched).await);
+    assert_eq!(
+        git(&root.path().join("other"), &["rev-parse", "HEAD"]),
+        start
+    );
+}
+
+#[tokio::test]
+async fn a_commit_arriving_during_branch_cleanup_survives_and_wakes() {
+    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let launched = launch(&root, &state).await;
+    let repository = root.path().to_owned();
+    let branch = format!("refs/heads/{}", launched.branch);
+    let checkout = launched.checkout.clone();
+    let start = git(&checkout, &["rev-parse", "HEAD"]);
+    git(
+        &repository,
+        &["commit", "--allow-empty", "-m", "concurrent"],
+    );
+    let tip = git(&repository, &["rev-parse", "HEAD"]);
+    let new_tip = tip.clone();
+    let writer = move |args: &[&str]| {
+        if args.starts_with(&["worktree", "list"]) && !checkout.exists() {
+            git(&repository, &["update-ref", &branch, &new_tip, &start]);
+        }
+        false
+    };
+    assert!(crate::workspace_git::slow_reads::with(writer, remove(&state, &launched)).await);
+    assert_eq!(git(root.path(), &["rev-parse", &launched.branch]), tip);
+    restore(
+        &state,
+        &launched.agent,
+        &OperationIdV1::new("wake").unwrap(),
+    )
+    .await;
+    assert_eq!(git(&launched.checkout, &["rev-parse", "HEAD"]), tip);
 }
 
 #[tokio::test]

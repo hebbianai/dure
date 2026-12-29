@@ -1093,6 +1093,17 @@ async fn load_or_admit(
         })));
     }
 
+    // Last, so that the person is asked only about a move that can follow.
+    if let Some(provider) = &target_provider {
+        Box::pin(crate::folder_questions::moves::admit(
+            state,
+            &source,
+            provider,
+            &operation_id,
+            body,
+        ))
+        .await?;
+    }
     crate::agent_runtime_checkout::ensure(state, &source, &source_authority).await?;
     let requested_at_ms = clock_at_least(
         replacing
