@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+	readWorkClaimProgress,
 	readWorkClaims,
 	workClaimUnsupported,
 } from "@/lib/ipc/dureWorkClaims";
@@ -9,6 +10,27 @@ const envelope = agentRuntimeBackendEnvelope();
 const profileId = envelope.routeAuthority.profileId;
 const answering = (result: unknown) =>
 	vi.fn().mockResolvedValue({ ...envelope, result });
+
+describe("readWorkClaimProgress", () => {
+	it("asks once for every repository and tolerates new states and evidence", async () => {
+		const item = {
+			repository: "/repo/.git", issue: "5212", lead: "lead", owner: null,
+			state: "future", claimedAtMs: 123,
+			evidence: [{ kind: "future" }, { kind: "claim", agentId: "lead" }],
+		};
+		const backend = answering({ schemaVersion: 1, complete: false, items: [item] });
+		const { items } = await readWorkClaimProgress(profileId, backend);
+		expect(backend.mock.calls[0][1].operation).toBe("work_claim.progress");
+		expect(backend.mock.calls[0][1].body).toEqual({ schemaVersion: 1 });
+		expect(items).toEqual([{ ...item, state: "unknown", evidence: [item.evidence[1]] }]);
+	});
+
+	it("rejects a malformed snapshot instead of treating it as a release", async () => {
+		await expect(readWorkClaimProgress(profileId, answering({
+			schemaVersion: 1, complete: true, items: [{ state: "no_worker" }],
+		}))).rejects.toMatchObject({ code: "work_claim_response_invalid" });
+	});
+});
 
 describe("readWorkClaims", () => {
 	it("reads and normalizes work_claim.list responses", async () => {

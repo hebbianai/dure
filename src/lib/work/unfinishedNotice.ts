@@ -1,6 +1,8 @@
 // Pure presentation and precedence helpers for unfinished-agent notices in Work (#4859).
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
+import type { WorkClaimProgressV1 } from "@/lib/ipc/dureWorkClaims";
+import { parseClaimIssueNumber } from "@/lib/work/workTeamGithub";
 import type {
 	AgentUnfinishedCauseV1,
 	AgentUnfinishedTriggerV1,
@@ -74,6 +76,60 @@ function unfinishedHeadline(trigger: AgentUnfinishedTriggerV1): string {
 	return trigger === "stopped"
 		? t("work.unfinished.stopped")
 		: t("work.unfinished.ended");
+}
+
+function noWorkerReason({ evidence, lead }: WorkClaimProgressV1) {
+	if (!evidence.some((entry) => entry.kind === "pull_request") &&
+		evidence.some((entry) => entry.kind === "run" && entry.agentId !== lead &&
+			(entry.status === "ended" || entry.status === "interrupted"))) return "worker";
+	if (evidence.some((entry) => entry.kind === "queued_start" && entry.interrupted)) return "start";
+	return "plain";
+}
+
+/** The row reads the whole sentence. The bar can link each issue in place,
+ * even when two repositories have the same issue number. */
+export function claimNotice(claims: readonly WorkClaimProgressV1[] | undefined) {
+	if (!claims?.length) return;
+	const groups: Record<ReturnType<typeof noWorkerReason>, WorkClaimProgressV1[]> = {
+		worker: [], start: [], plain: [],
+	};
+	for (const claim of claims) {
+		if (claim.state === "no_worker") groups[noWorkerReason(claim)].push(claim);
+	}
+	const reason = (["worker", "start", "plain"] as const).find((key) => groups[key].length);
+	if (!reason) return;
+	const selected = groups[reason];
+	const items = selected.slice(0, 2);
+	const labels = items.map(({ issue }) => {
+		const number = parseClaimIssueNumber(issue);
+		return number ? `#${number}` : issue;
+	});
+	const count = selected.length - items.length;
+	if (count > 0) {
+		labels.push(count === 1 ? t("work.unfinished.moreOne") : t("work.unfinished.moreOther", { count }));
+	}
+	const issues = listOf(labels, {
+		serialComma: false,
+		disjunction: reason === "plain" && selected.length === 2,
+	});
+	const one = selected.length === 1;
+	const text = reason === "worker"
+		? t(one ? "work.unfinished.workerEndedOne" : "work.unfinished.workerEndedOther", { issues })
+		: reason === "start"
+			? t(one ? "work.unfinished.startInterruptedOne" : "work.unfinished.startInterruptedOther", { issues })
+			: t(one ? "work.unfinished.noWorkerOne" : "work.unfinished.noWorkerOther", { issues });
+	let offset = 0;
+	const parts = items.map((item, index) => {
+		const label = labels[index];
+		const at = text.indexOf(label, offset);
+		const before = text.slice(offset, at);
+		offset = at + label.length;
+		// An inline link can wrap separately from a following list comma.
+		const punctuation = text.slice(offset).match(/^\p{P}/u)?.[0] ?? "";
+		offset += punctuation.length;
+		return { item, before, label, punctuation };
+	});
+	return { text, parts, after: text.slice(offset) };
 }
 
 /** Concise worktree fact string joined with ` · `, or undefined when clean. */
