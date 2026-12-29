@@ -2647,6 +2647,13 @@ CREATE TABLE IF NOT EXISTS agent_start_queue_settings (
 );
 
 -- step 122 -> 123 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_unfinished_dismissals (
+    agent_id TEXT PRIMARY KEY NOT NULL REFERENCES agents(agent_id) ON DELETE CASCADE,
+    episode TEXT NOT NULL CHECK (length(episode) > 0),
+    dismissed_at_ms INTEGER NOT NULL CHECK (dismissed_at_ms >= 0)
+);
+
+-- step 123 -> 124 (oldest reader 53, oldest writer 53)
 ALTER TABLE pull_request_review_messages ADD COLUMN answered_by TEXT;
 
 -- step 123 -> 124 (oldest reader 53, oldest writer 53)

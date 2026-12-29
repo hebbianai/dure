@@ -132,6 +132,9 @@ const OLD_RUN_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const SUMMARY_BYTES: usize = 512;
 const MAX_PULL_REQUESTS: usize = 8;
 const GITHUB: &str = "https://github.com/";
+/// How often a quiet/resting child is re-evaluated for unreported unfinished
+/// work (#4859), avoiding repeated git worktree probes on every 5-second tick.
+const UNFINISHED_CHECK_INTERVAL_MS: i64 = 5 * 60 * 1_000;
 /// How long one child's settlement may take, so a parent's page of children
 /// answers within its request deadline when one Host does not.
 const SETTLEMENT_TIMEOUT: Duration = Duration::from_millis(1_500);
@@ -267,6 +270,7 @@ impl ChildResultDeliveries {
         let duration = Duration::from_millis(passed.unsigned_abs());
         for child in self.children.values_mut() {
             child.retry_at_ms = child.retry_at_ms.saturating_sub(passed);
+            child.unfinished_checked_at_ms = child.unfinished_checked_at_ms.saturating_sub(passed);
             if let Some((_, since)) = &mut child.settling {
                 *since = since.checked_sub(duration).unwrap();
             }
@@ -434,6 +438,14 @@ struct LinkedChild {
     /// The last exact inspection of the child's terminal Host, kept until the
     /// Host pass reads that Host showing another outcome or cannot read it.
     terminal: Option<TerminalReading>,
+    /// Episode already sent to the parent as an unfinished-rest notice (#4859).
+    unfinished_delivered: Option<String>,
+    /// Last wall-clock ms this child was checked for unreported unfinished work.
+    unfinished_checked_at_ms: i64,
+    /// Whether an unfinished check already ran with a live Host inspection
+    /// (so transient startup `Observation::Unknown` lock contention does not
+    /// suppress the first check once the Host inspection arrives).
+    unfinished_checked_with_host: bool,
 }
 
 impl LinkedChild {
@@ -889,6 +901,9 @@ async fn refresh_children(
             conversation: None,
             repairs: false,
             terminal: None,
+            unfinished_delivered: None,
+            unfinished_checked_at_ms: 0,
+            unfinished_checked_with_host: false,
         });
         if let Some(part) = part {
             child.take_in(&part);
@@ -1034,7 +1049,12 @@ async fn deliver_outcome(
             child.settled = true;
             return Ok(nothing(child));
         }
-        Observation::Working | Observation::Settled => {
+        Observation::Working => {
+            child.read = true;
+            maybe_deliver_unfinished(state, operation_id, child, false).await?;
+            return Ok(nothing(child));
+        }
+        Observation::Settled => {
             child.read = true;
             return Ok(nothing(child));
         }
@@ -1042,13 +1062,17 @@ async fn deliver_outcome(
             child.conversation = None;
             return Ok(None);
         }
-        Observation::Unknown => return Ok(None),
+        Observation::Unknown => {
+            maybe_deliver_unfinished(state, operation_id, child, true).await?;
+            return Ok(None);
+        }
     };
     let first_reading = !std::mem::replace(&mut child.read, true);
     // An outcome held back is not recorded as delivered: a policy that
     // reports it still does while it is the child's current outcome.
     if !observed.outcome.reported_under(notify) {
         child.settled = true;
+        maybe_deliver_unfinished(state, operation_id, child, false).await?;
         return Ok(nothing(child));
     }
     if pending.is_none() && child.delivered.as_deref() == Some(observed.marker.as_str()) {
@@ -1214,6 +1238,20 @@ async fn deliver_outcome(
     if let Some(result) = &observed.cloud_result {
         markdown.push_str(&format!("\n{result}\n"));
     }
+    if observed.wait.is_none()
+        && matches!(
+            observed.outcome,
+            ChildOutcomeV1::Exited
+                | ChildOutcomeV1::SessionEnded
+                | ChildOutcomeV1::Error
+                | ChildOutcomeV1::Stopped
+        )
+        && let Some(summary) = crate::agent_unfinished::worktree_for_agent(state, &child.agent_id)
+            .await
+            .and_then(|worktree| worktree.summary())
+    {
+        markdown.push_str(&format!("\nUnfinished work in its worktree: {summary}.\n"));
+    }
     let binding = match inbox {
         AgentInbox::Conversation(binding) => binding,
         _ if old_news => {
@@ -1299,6 +1337,197 @@ async fn deliver_outcome(
             }),
         },
     }))))
+}
+
+fn marker_already_reported_result(marker: &str) -> bool {
+    marker.starts_with("turn_completed:")
+        || marker.starts_with("first_prompt:")
+        || marker.starts_with("error:")
+        || marker.starts_with("exited:")
+        || marker.starts_with("session_ended:")
+        || marker.starts_with("stopped:")
+}
+
+/// Durable check across restarts that the parent has not already been told of
+/// a finished turn, first-prompt loss, error, or end for `operation_id`.
+async fn parent_already_heard_result(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+    child: &LinkedChild,
+) -> Result<bool, BackendDispatchError> {
+    if child.heard_turn.is_some()
+        || child
+            .delivered
+            .as_deref()
+            .is_some_and(marker_already_reported_result)
+    {
+        return Ok(true);
+    }
+    if let Some(notice) = state
+        .store
+        .child_result_notice(operation_id)
+        .await
+        .map_err(|_| BackendDispatchError::from("child_result_notice_store_failed"))?
+        && (notice.heard_turn.is_some()
+            || notice
+                .heard
+                .as_deref()
+                .is_some_and(marker_already_reported_result)
+            || notice
+                .pending
+                .as_ref()
+                .is_some_and(|p| marker_already_reported_result(&p.marker))
+            || notice
+                .heard_part
+                .as_ref()
+                .is_some_and(|p| marker_already_reported_result(&p.marker)))
+    {
+        return Ok(true);
+    }
+    state
+        .store
+        .terminal_child_result_already_sent(operation_id)
+        .await
+        .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))
+}
+
+fn unfinished_run_prefix(operation_id: &OperationIdV1) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"dure-child-unfinished-run/v1\0");
+    hash.update(operation_id.as_str().as_bytes());
+    let hex: String = hash.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("child-unfinished-{hex}-")
+}
+
+/// Sends ONE durable notice to the parent when a child rested >= 1 h (or hit
+/// `RepairRequired`) without finishing and no turn, first-prompt loss, error,
+/// or end was already delivered (including across restarts). Explicit stops
+/// never send a second message here: they enrich `"was stopped"` in place
+/// above or stay quiet in Work (#4859).
+async fn maybe_deliver_unfinished(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+    child: &mut LinkedChild,
+    allow_repair: bool,
+) -> Result<(), BackendDispatchError> {
+    let LinkedParent::Here(parent) = &child.parent else {
+        return Ok(());
+    };
+    let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+    let has_host = child.terminal.is_some();
+    let fresh_host = has_host && !child.unfinished_checked_with_host;
+    if now.saturating_sub(child.created_at_ms) > OLD_RUN_MS
+        || (!fresh_host
+            && child.unfinished_checked_at_ms > 0
+            && now.saturating_sub(child.unfinished_checked_at_ms) < UNFINISHED_CHECK_INTERVAL_MS)
+    {
+        return Ok(());
+    }
+    if parent_already_heard_result(state, operation_id, child).await? {
+        child.unfinished_checked_at_ms = now;
+        child.unfinished_checked_with_host |= has_host;
+        return Ok(());
+    }
+    let host = child.terminal.as_ref().map(|reading| &reading.inspection);
+    let Some(unfinished) =
+        crate::agent_unfinished::evaluate(state, &child.agent_id, host, now).await?
+    else {
+        child.unfinished_checked_at_ms = now;
+        child.unfinished_checked_with_host |= has_host;
+        return Ok(());
+    };
+    child.unfinished_checked_at_ms = now;
+    child.unfinished_checked_with_host |= has_host;
+    let eligible = match unfinished.trigger {
+        dure_app::AgentUnfinishedTriggerV1::Rested => true,
+        dure_app::AgentUnfinishedTriggerV1::Ended => {
+            allow_repair && unfinished.episode.starts_with("repair:")
+        }
+        dure_app::AgentUnfinishedTriggerV1::Stopped => false,
+    };
+    if !eligible
+        || child.unfinished_delivered.as_deref().is_some_and(|sent| {
+            crate::agent_unfinished::episode_matches_dismissal(sent, &unfinished.episode)
+        })
+    {
+        return Ok(());
+    }
+    let (recipient, _) = recipient(state, &child.agent_id, parent).await?;
+    let inbox = match AgentInbox::waking(state, &recipient).await {
+        Ok(Some(AgentInbox::Resting(Resting {
+            has_inbox: false, ..
+        })))
+        | Ok(None)
+        | Err(_) => return Ok(()),
+        Ok(Some(inbox)) => inbox,
+    };
+    let run_prefix = unfinished_run_prefix(operation_id);
+    // When a terminal has no readable transcript (`rest:term:...`), including
+    // after hibernation/restart or after a previously readable transcript file
+    // disappears, skip if the parent already received an unfinished notice for
+    // this Run.
+    if crate::agent_unfinished::needs_run_unfinished_dedup(&unfinished.episode) {
+        let already_sent = match &inbox {
+            AgentInbox::Conversation(binding) => state
+                .store
+                .chat_child_unfinished_already_sent(&binding.interaction_session_id, &run_prefix)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?,
+            _ => state
+                .store
+                .terminal_child_unfinished_already_sent(operation_id)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?,
+        };
+        if already_sent {
+            child.unfinished_delivered = Some(unfinished.episode);
+            return Ok(());
+        }
+    }
+    let digest = outcome_digest(
+        operation_id,
+        parent,
+        crate::agent_unfinished::notice_episode_key(&unfinished.episode),
+    );
+    let ids = InboxMessageIds {
+        interaction_id: format!("message.child-unfinished.{digest}"),
+        input_id: format!("{run_prefix}{digest}"),
+    };
+    let title = format!("{} ended without a result", child.name);
+    let mut markdown = format!(
+        "Your child Run **{}** ended without a result.\n",
+        child.name
+    );
+    if let Some(summary) = unfinished.worktree.as_ref().and_then(|w| w.summary()) {
+        markdown.push_str(&format!("\nUnfinished work in its worktree: {summary}.\n"));
+    }
+    if let Some(sentence) = unfinished.last_sentence.as_deref() {
+        markdown.push_str(&format!("\nLast line:\n\n> {sentence}\n"));
+    }
+    markdown.push_str(&format!(
+        "\nContinue it with `dure send {} <text>`.\nAgent `{}` · Run `{}`.\n",
+        child.name,
+        child.agent_id.as_str(),
+        operation_id.as_str()
+    ));
+    inbox
+        .deliver(
+            state,
+            InboxMessage {
+                ids,
+                title,
+                markdown,
+                from: None,
+                hearing: Hearing::NextStep,
+                chat_notice: None,
+            },
+        )
+        .await?;
+    child.unfinished_delivered = Some(unfinished.episode);
+    Ok(())
 }
 
 /// Until when the Agent isn't worth a look, by its records alone, while its
@@ -1504,6 +1733,11 @@ async fn observe_child(
         None => inspect_terminal(state, &selection, &authority)
             .await?
             .map(|inspection| {
+                if let Ok(now) = now_ms() {
+                    state
+                        .agent_unfinished
+                        .observe_inspection(&child.agent_id, &inspection, now);
+                }
                 if selection.provider_id.as_str() == "claude" {
                     let conversation =
                         crate::agent_runtime_transition_apply::native_source_conversation(
@@ -3997,6 +4231,9 @@ mod tests {
             }),
             repairs: false,
             terminal: None,
+            unfinished_delivered: None,
+            unfinished_checked_at_ms: 0,
+            unfinished_checked_with_host: false,
         };
         let (sender, changes) = broadcast::channel(2);
         let mut deliveries = ChildResultDeliveries {
