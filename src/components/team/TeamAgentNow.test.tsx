@@ -257,8 +257,8 @@ describe("TeamAgentNow", () => {
 		expect(line()).toBe(t("agents.row.continuesAt", { time: clockTimeLabel(at, currentLang(), now) }));
 		expect(document.querySelector("[data-slot=team-agent-now] button")).toBeNull();
 		// The other provider's limit resets first (#2857).
-		act(() => useAgentAttention.setState({ recoveryResumesOn: { "agent-helper": "codex" } }));
-		expect(line()).toBe(goesOnElsewhereText({ from: "claude", to: "codex" }, at));
+		act(() => useAgentAttention.setState({ recoveryResumesOn: { "agent-helper": "claude" } }));
+		expect(line()).toBe(goesOnElsewhereText({ from: "codex", to: "claude" }, at));
 		act(() => useAgentAttention.setState({ recoveryResumesOn: {} }));
 		cleanup();
 		runsHere("error");
