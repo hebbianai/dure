@@ -385,6 +385,19 @@ async fn schedule_progress_migration_preserves_v105_launch_states_and_starts_und
             .iter()
             .any(|step| step.from == 105 && step.to == 106 && !step.rebuilds)
     );
+    assert!(
+        heard
+            .steps
+            .iter()
+            .any(|step| step.from == 122 && step.to == 123 && !step.rebuilds)
+    );
+    let marked: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM schedules WHERE removal_pause_revision IS NOT NULL",
+    )
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(marked, 0);
     let states: Vec<String> = sqlx::query_scalar(
         "SELECT state FROM schedule_occurrences JOIN schedules USING (schedule_id)
          WHERE progress_json IS NULL AND auto_pause_json IS NULL AND progress_since_revision IS NULL

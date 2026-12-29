@@ -219,6 +219,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 1000 },
     about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
   },
+  "backend-setup-paused": {
+    page: "scripts/qa/backend-host-setup.fixture.html",
+    viewport: { width: 780, height: 560 },
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["pro-one", "pro-many", "basic-one", "basic-many"].map((state) => `setup-paused-${state}-${lang}`)),
+    about: "Settings → Servers after setup finds schedules paused by a removal, in Beta and Basic",
+  },
   "backend-login-denied": {
     page: "scripts/qa/backend-host-setup.fixture.html",
     viewport: { width: 780, height: 560 },

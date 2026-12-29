@@ -587,6 +587,7 @@ pub(super) async fn prepare_schedule(root: &TempDir, state: &ServiceState) {
                 idempotency_key: "schedule-create-every-minute".into(),
                 name: "Every minute".into(),
                 enabled: true,
+                paused_by_removal: false,
                 expression: "* * * * *".into(),
                 timezone: "UTC".into(),
                 target: dure_app::ScheduleTargetV1::RunTemplate(ScheduleRunTemplateV1 {

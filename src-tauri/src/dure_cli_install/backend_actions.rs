@@ -220,8 +220,21 @@ pub(crate) struct BackendUpdateStage {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct BackendUpdated {
     version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removal_paused_schedules: Option<RemovalPausedSchedules>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemovalPausedSchedules {
+    count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schedule_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<u64>,
 }
 
 /// What a check says of an SSH Host: the room the install needs there and
@@ -511,6 +524,9 @@ fn installed_release(
         .filter(|release| valid_token(&release.version))
         .map(|release| BackendUpdated {
             version: release.version,
+            removal_paused_schedules: report
+                .removal_paused_schedules
+                .filter(|_| action == BackendAction::Setup),
         })
         .ok_or_else(|| exited(action, None))
 }
@@ -729,6 +745,7 @@ struct Report {
     api_version: String,
     kind: String,
     release: Option<Release>,
+    removal_paused_schedules: Option<RemovalPausedSchedules>,
     error: Option<ReportError>,
     space: Option<Space>,
     /// A CLI from before #1948 doesn't say.

@@ -6,8 +6,10 @@ import {
 	StepLine,
 } from "@/components/settings/BackendRowLine";
 import { Button } from "@/components/ui/button";
+import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { listOf, t } from "@/lib/i18n";
 import type { RemovalLoss } from "@/lib/ipc/dureBackendRemoval";
+import type { BackendActionRun } from "@/lib/platform/backendActions";
 import {
 	type BackendRemovalRun,
 	dismissKeptBackendNote,
@@ -196,6 +198,30 @@ export function RemovalNotBegun({ profileId }: { profileId: string }) {
 			/>
 			<RunDetails detail={note.detail} />
 		</>
+	);
+}
+
+/** Setup leaves earlier schedules off. Basic hides Automations, so give
+ * the command to resume one, or list them with their resume commands. */
+export function SetupPausedSchedules({ run, profileId }: {
+	run?: BackendActionRun;
+	profileId?: string;
+}) {
+	const mode = useInterfaceMode();
+	const paused = run?.phase === "done" ? run.removalPausedSchedules : undefined;
+	if (!paused?.count || (profileId && paused.profileId !== profileId)) return null;
+	const { count, scheduleId, revision } = paused;
+	const number = count === 1 ? "one" : "many";
+	const command = mode === "pro" ? undefined
+		: scheduleId && revision
+			? `dure schedule set ${scheduleId} --expected-revision ${revision} --enabled --backend ${paused.profileId}`
+			: `dure schedule list --backend ${paused.profileId}`;
+	return (
+		<StepLine step={{
+			text: t(`settings.backends.setup.paused.${mode}.${number}`, { count }),
+			command,
+			tone: "done",
+		}} />
 	);
 }
 

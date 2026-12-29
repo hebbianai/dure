@@ -148,6 +148,7 @@ const row = (profileId: string) =>
 	document.querySelector<HTMLElement>(`[data-backend-row="${profileId}"]`);
 
 const originalPrefs = useStore.getState().notifyPrefs;
+const originalUiPrefs = useStore.getState().uiPrefs;
 beforeEach(() => {
 	setLang("en");
 	vi.spyOn(system, "hubDevices").mockResolvedValue([]);
@@ -159,7 +160,7 @@ afterEach(() => {
 	useBackendCompatibilityStore.setState({ compatibility: null, backends: [] });
 	useBackendActionStore.setState({ runs: {}, stopsAtLogout: {} });
 	useBackendRemovalStore.setState({ runs: {}, notBegun: {}, notForgotten: {} });
-	useStore.setState({ sshHosts: [], notifyPrefs: originalPrefs });
+	useStore.setState({ sshHosts: [], notifyPrefs: originalPrefs, uiPrefs: originalUiPrefs });
 });
 
 /** The copy button of the command that lets the account linger. */
@@ -1028,6 +1029,40 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(line("build-2")?.textContent).toContain(
 			"Messages from this backend are on, through Build box.",
 		);
+	});
+
+	it.each([
+		["pro", 1, "1 schedule from before is paused. Turn it on again in Automations."],
+		["pro", 3, "3 schedules from before are paused. Turn them on again in Automations."],
+		["basic", 1, "dure schedule set daily --expected-revision 7 --enabled --backend build"],
+		["basic", 3, "dure schedule list --backend build"],
+		["pro", 0, null],
+		["basic", 0, null],
+	] as const)("keeps the %s setup notice for %i removal pauses when the Host becomes a backend", async (interfaceMode, count, text) => {
+		useStore.setState({ uiPrefs: { ...originalUiPrefs, interfaceMode } });
+		vi.mocked(checkDureBackendSetup).mockResolvedValue({
+			kind: "checked", neededBytes: 1000, freeBytes: 2000, stopsAtLogout: false, refusal: null,
+		});
+		vi.mocked(setupDureBackend).mockResolvedValue({
+			kind: "done", version: linked.version,
+			removalPausedSchedules: count === 1 ? { count, scheduleId: "daily", revision: 7 } : { count },
+		});
+		await showRead([pinned()], [{ profileId: "build", remote, kind: "gone" }], [build]);
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		await act(async () => {});
+		fireEvent.click(screen.getByRole("button", { name: "Set up" }));
+		await act(async () => {});
+		const check = (element: HTMLElement | null) => {
+			expect(element).toBeTruthy();
+			if (text) expect(element?.textContent).toContain(text);
+			if (!count || interfaceMode === "basic") expect(element?.textContent).not.toContain("Automations");
+			if (!count || interfaceMode === "pro") expect(element?.textContent).not.toContain("dure schedule");
+			if (!count) expect(element?.textContent).not.toContain("from before");
+		};
+		check(hostRow(build.id));
+		await act(async () => useBackendCompatibilityStore.setState({ backends: [linked] }));
+		expect(hostRow(build.id)).toBeNull();
+		check(row("build"));
 	});
 
 	it("asks with the room the install needs, then shows the install's stages on the Host's row", async () => {

@@ -201,6 +201,8 @@ pub struct SchedulePutRequestV1 {
     pub idempotency_key: String,
     pub name: String,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused_by_removal: bool,
     pub expression: String,
     pub timezone: String,
     #[serde(flatten)]
@@ -283,6 +285,8 @@ pub struct ScheduleRecordV1 {
     pub revision: u64,
     pub name: String,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused_by_removal: bool,
     pub expression: String,
     pub timezone: String,
     #[serde(flatten)]
@@ -598,6 +602,7 @@ mod tests {
             idempotency_key: "schedule-put-1".into(),
             name: "Morning triage".into(),
             enabled: true,
+            paused_by_removal: false,
             expression: "0 9 * * 1-5".into(),
             timezone: "Asia/Seoul".into(),
             target,

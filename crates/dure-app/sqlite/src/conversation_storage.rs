@@ -561,6 +561,7 @@ mod tests {
                     expected_revision: 0,
                     name: "Check in".into(),
                     enabled: true,
+                    paused_by_removal: false,
                     expression: "0 9 * * *".into(),
                     timezone: "UTC".into(),
                     target: ScheduleTargetV1::AgentPrompt(ScheduleAgentPromptV1 {

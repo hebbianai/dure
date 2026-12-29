@@ -70,6 +70,7 @@ const query = new URLSearchParams(location.search);
 const requested = query.get("scene") ?? "page";
 // commands-{en,ko}-{on,off,shared,shared-off,paired,absent} shows the whole dialog.
 const commands = /^commands-(en|ko)-(on|off|shared|shared-off|paired|absent)$/.exec(requested);
+const paused = /^setup-paused-(pro|basic)-(one|many)-(en|ko)$/.exec(requested);
 const loginDenied = /^login-denied-(en|ko)$/.exec(requested);
 const removeDialog = /^remove-dialog-(agents|stopping|partial|paused)-(en|ko)$/.exec(requested);
 const scene = commands
@@ -86,7 +87,7 @@ const both = [
 	"shared-stopped",
 	"shared-relay",
 ].includes(scene);
-const lang = (commands?.[1] ?? loginDenied?.[1] ?? removeDialog?.[2] ?? query.get("lang") ?? "en") as Lang;
+const lang = (paused?.[3] ?? commands?.[1] ?? loginDenied?.[1] ?? removeDialog?.[2] ?? query.get("lang") ?? "en") as Lang;
 const WIDTH = Number(query.get("width") ?? 720);
 
 const host = (
@@ -336,7 +337,7 @@ bridge.invoke = (cmd, args) => {
 					? []
 					: scene === "jump-hosts"
 						? JUMP_HOSTS.map(({ hostOf }) => catalogEntry(hostOf.name, hostOf))
-					: scene === "shared"
+					: scene === "shared" || paused
 						? [catalogEntry("build-box", build)]
 						: scene === "gone" || removes
 							? [
@@ -492,7 +493,7 @@ function seed() {
 							...(jumpHost && { jumpHost }),
 						}),
 					)
-				: scene === "shared"
+				: scene === "shared" || paused
 					? [backend("build-box", build, { kind: "current", version: VERSION })]
 					: scene === "gone"
 						? [
@@ -547,6 +548,26 @@ function seed() {
 								: []),
 						],
 	});
+	if (paused) {
+		useStore.setState(({ uiPrefs }) => ({
+			sshHosts: [build],
+			uiPrefs: { ...uiPrefs, interfaceMode: paused[1] === "pro" ? "pro" : "basic" },
+		}));
+		useBackendActionStore.setState({
+			runs: {
+				[hostRunKey(build.id)]: {
+					action: "setup",
+					basis: "absent",
+					phase: "done",
+					version: VERSION,
+					removalPausedSchedules: {
+						profileId: "build-box",
+						...(paused[2] === "one" ? { count: 1, scheduleId: "daily-review", revision: 7 } : { count: 3 }),
+					},
+				},
+			},
+		});
+	}
 	if (scene === "page")
 		useBackendActionStore.setState({
 			runs: {

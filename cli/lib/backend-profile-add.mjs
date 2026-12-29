@@ -384,6 +384,7 @@ async function probeBackendIdentity(draft, { run, request }) {
  * become. Every refusal that needs no connection happens first, and nothing is
  * written until the step calls `host.pin()`, which verifies the backend now
  * running there and persists its profile, linked to that Host.
+ * After pinning, `host.request` reaches `host.profile` through the same checked connection settings.
  * `host.run(command, input, options)` runs one SSH command with the host's
  * checked trust and credentials. The app is asked for the Host's keys again
  * before every connection: once they change, nothing more is dialled.
@@ -467,8 +468,10 @@ export async function withRegisteredSshHost(
     const material = selectProbeMaterial(candidateKnownHosts, keyPath, alias);
     const dials = hostDials(draft, material, sshExchange, stillTrusted);
     const hostName = typeof host.name === "string" && host.name.trim() ? host.name.trim() : undefined;
+    let pinnedProfile;
     return await step({
-      run: dials.run,
+      ...dials,
+      get profile() { return pinnedProfile; },
       hostName,
       pin: async () => {
         const verified = await probeBackendIdentity(draft, dials);
@@ -482,6 +485,7 @@ export async function withRegisteredSshHost(
           hostId,
           pin,
         });
+        pinnedProfile = verified;
         recordPinnedInstance(root, profile.id, {
           generation: verified.expected.generation, ...running, update: null,
         });

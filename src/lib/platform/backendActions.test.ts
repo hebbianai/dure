@@ -467,6 +467,24 @@ describe("the status a row shows", () => {
 });
 
 describe("ended runs", () => {
+	it("keeps setup pauses on the Host through recheck for one watch interval", async () => {
+		vi.useFakeTimers();
+		try {
+			await startBackendSetup("ssh-gpu", "gpu",
+				async () => ({ kind: "done", version: "1", removalPausedSchedules: { count: 2 } }),
+				() => watchReads([{ kind: "current", profileId: "gpu", remote, version: "1" }]),
+			);
+			const key = hostRunKey("ssh-gpu");
+			expect(run(key)).toMatchObject({
+				phase: "done", removalPausedSchedules: { profileId: "gpu", count: 2 },
+			});
+			vi.advanceTimersByTime(60_000);
+			expect(run(key)).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	const replaced: BackendStatus = {
 		profileId: "vm-1",
 		remote,

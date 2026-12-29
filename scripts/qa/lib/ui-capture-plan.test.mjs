@@ -12,6 +12,16 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
+  it("shows removal pauses after setup in both modes, languages and themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["backend-setup-paused"]);
+    for (const lang of ["en", "ko"]) {
+      for (const state of ["pro-one", "pro-many", "basic-one", "basic-many"]) {
+        const scene = `setup-paused-${state}-${lang}`;
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
   it("shows a slow server in the agent transcript in both languages and themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-conversation-wait"]);
     for (const scene of ["transcript", "transcript-ko"]) {

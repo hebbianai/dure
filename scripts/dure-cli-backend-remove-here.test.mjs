@@ -33,7 +33,8 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
     const there = server({ answers: {
       "schedule.list": () => ({ schemaVersion: 1, complete: true, schedules: [saved] }),
       "schedule.show": () => ({ schemaVersion: 1, schedule: saved }),
-      "schedule.put": ({ expectedRevision, enabled }) => {
+      "schedule.put": ({ expectedRevision, enabled, pausedByRemoval }) => {
+        expect(pausedByRemoval).toBe(true);
         expect(expectedRevision).toBe(saved.revision);
         saved = { ...saved, enabled, revision: saved.revision + 1 };
         return { schemaVersion: 1, schedule: saved };
