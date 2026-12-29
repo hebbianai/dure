@@ -1517,9 +1517,14 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     }
     session_host.read_program_status_with(
         &fence,
+        dure_provider_hooks::program_status::empty_launch_turn(
+            &packet.provider_id,
+            launch.arguments,
+        ),
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
+            controller_turn: dure_provider_hooks::program_status::controller_turn,
             silenced: dure_provider_hooks::conpty::silences_status(&packet.provider_id),
             menu_row: dure_provider_hooks::program_status::menu_row,
             limit_menu_heading: dure_provider_hooks::program_status::limit_menu_heading,
@@ -1616,8 +1621,12 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         let now = Instant::now();
         if now >= next_agent_runtime_expiry {
             // A failed expiry must not end the wait: the exit still has to be recorded.
-            let _ = state.expire_agent_runtime_state(now);
-            next_agent_runtime_expiry = now + AGENT_RUNTIME_EXPIRY_POLL;
+            let regular = now + AGENT_RUNTIME_EXPIRY_POLL;
+            next_agent_runtime_expiry = state
+                .expire_agent_runtime_state(now)
+                .ok()
+                .flatten()
+                .map_or(regular, |due| due.min(regular));
         }
     };
     let exited_unix_ms = unix_time_ms();
@@ -2016,16 +2025,16 @@ impl WindowsServerState {
         Ok(Some(transaction.outcome))
     }
 
-    /// The Host's own time-based steps, once per `AGENT_RUNTIME_EXPIRY_POLL`.
-    fn expire_agent_runtime_state(self: &Arc<Self>, now: Instant) -> Result<()> {
-        let (runtime_state, resubmit_due) = {
+    /// The Host's time-based steps and any earlier wake for a program at rest.
+    fn expire_agent_runtime_state(self: &Arc<Self>, now: Instant) -> Result<Option<Instant>> {
+        let (runtime_state, resubmit_due, rest_deadline) = {
             let mut host = lock(&self.host)?;
             let runtime_state = host.expire_agent_runtime_state(&self.fence, now)?;
             // Output not read yet can hold a dialog, which must not get the
             // Host's own Enter. The next tick asks again.
             let resubmit_due = !self.output_pending.load(Ordering::Acquire)
                 && host.claim_resubmit(&self.fence, now)?;
-            (runtime_state, resubmit_due)
+            (runtime_state, resubmit_due, host.program_rest_deadline(now))
         };
         if resubmit_due {
             resubmit::start_writer(self);
@@ -2034,7 +2043,7 @@ impl WindowsServerState {
             self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
             self.agent_prompt_admission.notify();
         }
-        Ok(())
+        Ok(rest_deadline)
     }
 
     fn broadcast_control(&self, body: FrameBody) {

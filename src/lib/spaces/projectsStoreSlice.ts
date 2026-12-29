@@ -3,6 +3,8 @@
 // sessionRuntimeStoreSlice); implementations moved verbatim so update and
 // error semantics are unchanged. Destructive removal belongs to resourceLifecycle's durable projection transaction.
 import { nanoid } from "nanoid";
+import { foldersAbove, pathKey } from "@/lib/files/paths";
+import { admitWindowsProject } from "@/lib/spaces/registerBackendProject";
 import { t } from "@/lib/i18n";
 import { remoteProjectDirectory } from "@/lib/ipc";
 import { track } from "@/lib/ipc/telemetry";
@@ -24,6 +26,7 @@ interface AddedServerProject {
 }
 
 export interface ProjectsStoreSlice {
+	sharedProjectQuestion: { path: string; answer: (allow: boolean) => void } | null;
 	projects: Project[];
 	pinnedProjects: string[];
 
@@ -31,6 +34,9 @@ export interface ProjectsStoreSlice {
 	 * provider, listed already or not. Resolves only after the shared
 	 * registration writer commits the project. */
 	addLocalProject: (path: string) => Promise<Project>;
+	/** The project of a folder the person chose for a new agent. It isn't added
+	 * to the list; the agent's start does that. */
+	inspectChosenFolder: (path: string) => Promise<Project>;
 	/** Register a folder without trusting it. */
 	registerLocalProject: (path: string) => Promise<Project>;
 	observeProjectRepository: (project: Project, isRepo: boolean) => Promise<void>;
@@ -73,17 +79,47 @@ export function createProjectsStoreSlice(
 		if (!known.has(registered.id)) track("project_added", { kind });
 		return registered;
 	};
+	const ask = (path: string) => new Promise<boolean>((resolve, reject) => {
+		if (get().sharedProjectQuestion) {
+			reject(new Error(t("ipc.dureBackend.sharedProjectAdvice")));
+			return;
+		}
+		const answer = (allow: boolean) => {
+			set(() => ({ sharedProjectQuestion: null }));
+			resolve(allow);
+		};
+		// Git spells a Windows path with slashes; only Windows asks.
+		set(() => ({ sharedProjectQuestion: { path: path.replace(/\//g, "\\"), answer } }));
+	});
+	// The question names the repository the chosen folder lies in. A `.git` file
+	// that points elsewhere gets no question about that other folder.
+	const admitChosen = (path: string, found: Project) => {
+		const project = pathKey(found.path);
+		const chosen = [path, ...foldersAbove(path)].some((folder) => pathKey(folder) === project);
+		return admitWindowsProject(found, chosen ? ask : undefined);
+	};
 	return {
+		sharedProjectQuestion: null,
 		projects: [],
 		pinnedProjects: [],
 		observeProjectRepository,
 
 		addLocalProject: async (path) => {
-			return registerNew(await createLocalProject(path), "local");
+			const project = await createLocalProject(path, (found) => admitChosen(path, found));
+			return registerNew(project, "local");
 		},
 
-		registerLocalProject: async (path) =>
-			registerNew(await inspectLocalProject(path), "local"),
+		inspectChosenFolder: async (path) => {
+			const project = await inspectLocalProject(path);
+			await admitChosen(path, project);
+			return project;
+		},
+
+		registerLocalProject: async (path) => {
+			const project = await inspectLocalProject(path);
+			await admitWindowsProject(project);
+			return registerNew(project, "local");
+		},
 
 		addRemoteProject: async (hostId, path) => {
 			const host = get().sshHosts.find((h) => h.id === hostId);

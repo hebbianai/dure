@@ -211,7 +211,7 @@ impl TerminalReplay {
         now: Instant,
     ) -> Option<AgentRuntimeStateProjection> {
         let observed = self.agent_runtime_state.as_ref()?;
-        if self.withholds_launch_state(observed) {
+        if self.withholds_launch_state(observed, now) {
             return None;
         }
         let previous = self.published_agent_runtime_state.as_ref();
@@ -257,10 +257,12 @@ impl TerminalReplay {
     /// The state a Windows launch starts with only admits Dure's own message.
     /// Until the provider reports, nobody may take it for an agent at rest:
     /// that one could be stopped or replaced in the middle of its work.
-    fn withholds_launch_state(&self, observed: &AgentRuntimeStateProjection) -> bool {
+    fn withholds_launch_state(&self, observed: &AgentRuntimeStateProjection, now: Instant) -> bool {
         self.launch_requires_editor
             && self.published_agent_runtime_state.is_none()
             && observed.lifecycle == AgentRuntimeLifecycle::Running
+            && !(observed.activity == AgentRuntimeActivity::Working
+                && self.program_work_rest(now).is_some())
             && !matches!(
                 observed.source,
                 AgentRuntimeStateSource::ProviderEvent
@@ -375,7 +377,7 @@ impl TerminalReplay {
         let Some(observed) = self.agent_runtime_state.as_ref() else {
             return false;
         };
-        if self.withholds_launch_state(observed) {
+        if self.withholds_launch_state(observed, now) {
             return false;
         }
         let published = self.published_agent_runtime_state.as_ref();

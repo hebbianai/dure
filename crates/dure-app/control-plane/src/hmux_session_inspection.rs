@@ -344,7 +344,26 @@ impl HmuxSessionInspection {
     /// asked: idle, or with only prompts it scheduled to run later, which the
     /// Host publishes as background work of a working provider.
     pub(crate) fn is_agent_at_rest(&self) -> bool {
-        self.is_agent_quiescent() || self.only_scheduled_work() == Some(true)
+        !self.program_prevents_stop()
+            && (self.is_agent_quiescent() || self.only_scheduled_work() == Some(true))
+    }
+
+    pub(crate) fn program_prevents_stop(&self) -> bool {
+        let Some(status) = self
+            .agent_runtime_state
+            .as_ref()
+            .and_then(|state| state.program_status.as_deref())
+        else {
+            return false;
+        };
+        status.state == hmux_session_protocol::ProgramStatusState::Working
+            && status
+                .app
+                .as_deref()
+                .and_then(|app| {
+                    dure_provider_hooks::program_status::controller_turn(app, status.state)
+                })
+                .is_some_and(|(provider, _)| provider.as_str() == self.provider_id)
     }
 
     fn supports(&self, capability: &str) -> bool {
@@ -361,7 +380,7 @@ impl HmuxSessionInspection {
     /// background work, and no typed input is pending. Nothing runs and
     /// nothing more is coming until someone sends input.
     fn settled_error_state(&self) -> Option<&AgentRuntimeState> {
-        if self.controller_input_pending != Some(false) {
+        if self.controller_input_pending != Some(false) || self.program_prevents_stop() {
             return None;
         }
         self.agent_runtime_state.as_ref().filter(|state| {
@@ -436,7 +455,8 @@ impl HmuxSessionInspection {
     /// work (`stop_background_work`) admits a stop here, while still refusing
     /// an active foreground turn, open attention, or unsent typed text.
     pub(crate) fn is_settled_with_background_work(&self) -> bool {
-        self.lifecycle == "ready"
+        !self.program_prevents_stop()
+            && self.lifecycle == "ready"
             && self.health == "healthy"
             && self.controller_input_pending != Some(true)
             && self.agent_runtime_state.as_ref().is_some_and(|state| {
@@ -469,6 +489,9 @@ impl HmuxSessionInspection {
     /// about: the stop fence names that input itself, after this, so its
     /// refusals keep their order.
     fn is_stop_boundary_state(&self) -> bool {
+        if self.program_prevents_stop() {
+            return false;
+        }
         self.is_agent_quiescent()
             || self.settled_turn_failure().is_some()
             || (self
@@ -577,8 +600,10 @@ impl HmuxSessionInspection {
         if !self.supports(hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY) {
             return Err("hmux_scheduled_work_stop_unavailable");
         }
-        self.managed_stop_fence(AgentRuntimeState::is_settled_with_scheduled_work)
-            .map(ManagedStopQuiescenceFence::ending_scheduled_work)
+        self.managed_stop_fence(|state| {
+            !self.program_prevents_stop() && state.is_settled_with_scheduled_work()
+        })
+        .map(ManagedStopQuiescenceFence::ending_scheduled_work)
     }
 
     fn managed_stop_fence(
@@ -712,6 +737,8 @@ pub(crate) struct AgentRuntimeState {
     /// `turn_failure`, so a source this backend does not know reads as none.
     #[serde(default)]
     source: Option<String>,
+    #[serde(default, deserialize_with = "readable_projection")]
+    program_status: Option<Box<hmux_session_protocol::ProgramStatusProjection>>,
     pub(crate) lifecycle: AgentRuntimeLifecycle,
     pub(crate) activity: AgentRuntimeActivity,
     pub(crate) attention: AgentRuntimeAttention,
@@ -749,7 +776,7 @@ pub(crate) struct AgentRuntimeState {
     /// What became of the first prompt the Host was given to hold, for this
     /// terminal. Anything this backend can't read is left out, never an
     /// unreadable descriptor. Older Hosts never say it.
-    #[serde(default, deserialize_with = "readable_fresh_prompt")]
+    #[serde(default, deserialize_with = "readable_projection")]
     fresh_prompt: Option<hmux_session_protocol::FreshPromptProjection>,
     /// When the running provider's usage-limit menu was first observed open
     /// below its prompt, on the Host's clock in Unix milliseconds. Older Hosts
@@ -758,9 +785,9 @@ pub(crate) struct AgentRuntimeState {
     limit_menu_since_unix_ms: Option<u64>,
 }
 
-fn readable_fresh_prompt<'de, D: serde::Deserializer<'de>>(
+fn readable_projection<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
     value: D,
-) -> Result<Option<hmux_session_protocol::FreshPromptProjection>, D::Error> {
+) -> Result<Option<T>, D::Error> {
     serde_json::Value::deserialize(value).map(|value| serde_json::from_value(value).ok())
 }
 

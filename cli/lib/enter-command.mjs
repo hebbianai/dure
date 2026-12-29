@@ -1,6 +1,7 @@
 import { unlistedTerminal } from "./agent-terminal.mjs";
 import { requestWithin } from "./backend-query-context.mjs";
 import { checkedIdempotencyKey } from "./cli-options.mjs";
+import { missingOptionValue } from "./option-value.mjs";
 import { qualifiedAgentName } from "./client-registry.mjs";
 import { extractDraftGuard } from "./draft-guard-options.mjs";
 import { chooseLiveAgent } from "./live-agent-choice.mjs";
@@ -64,6 +65,7 @@ export async function runEnterCommand(args, { parseOptions, loadRegistry, send, 
   }
   const opts = parseOptions(guard.remaining);
   checkedIdempotencyKey(parseOptions(args).idempotencyKey, fail);
+  if (opts.missingValue) return fail(missingOptionValue(opts.missingValue));
   const [name] = opts.rest;
   if (!name) return fail("An agent name is required.");
   const registry = loadRegistry();

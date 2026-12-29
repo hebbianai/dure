@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::agent_chat::{AgentChatSink, BackendFailure, ChatAction, ChatChanges};
+use crate::agent_follow_pr::PullRequestFollows;
 use crate::agent_mute::AgentMutes;
 use crate::agent_read::{AgentReads, Marks};
 use crate::agent_remove::{AgentRemoval, AgentRemovals};
@@ -405,6 +406,24 @@ impl AgentMutes for Sides {
     }
 }
 
+/// This box's backend, which holds pull request following for `own` (`agent_follow_pr.rs`).
+impl PullRequestFollows for Sides {
+    fn statuses(&self, _: &[&str], _: Duration) -> HashMap<String, bool> {
+        HashMap::new()
+    }
+
+    fn set(
+        &self,
+        agent_id: &str,
+        _: bool,
+        _: Duration,
+        permission: &PhonePermission,
+    ) -> HubAgentSettingResult {
+        self.write(agent_id, permission);
+        HubAgentSettingResult::applied()
+    }
+}
+
 impl FaultChoices for Sides {
     fn waiting(&self, _: Duration) -> HashMap<String, String> {
         HashMap::new()
@@ -719,6 +738,13 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             &[],
         ),
         with(
+            HubRequest::SetAgentSettingV1 {
+                agent_id: id(OWN),
+                setting: AgentSetting::FollowPullRequest { following: true },
+            },
+            &[],
+        ),
+        with(
             HubRequest::AgentContextV1 {
                 box_id: BOX_ID.into(),
                 agent_id: id("agent"),
@@ -823,6 +849,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .removing_agents_on_screen(sides.clone())
             .removing_agents(sides.clone())
             .holding_mutes(sides.clone())
+            .following_pull_requests(sides.clone())
             .settling_faults(sides.clone())
             .serving_agent_chats(sides.clone())
             .serving_agent_contexts(sides.clone())

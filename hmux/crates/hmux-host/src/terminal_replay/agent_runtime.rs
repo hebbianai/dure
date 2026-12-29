@@ -672,6 +672,9 @@ impl TerminalReplay {
             observation.source,
             AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::OrchestrationEvent
         );
+        // A launch may report work before process inspection names it.
+        // A submit can reach us before the next tick folds that work.
+        let continuing = controller_submit && self.program_work_rest(now).is_some();
         let counts_held_turn = self.exit_counts_held_turn(&observation);
         let projection = self.fold_agent_runtime_observation(
             observation,
@@ -694,6 +697,8 @@ impl TerminalReplay {
         // after the fallible fold so revision exhaustion cannot erase pending
         // input after bytes already crossed the PTY boundary.
         if controller_submit {
+            self.program_status.controller_submitted(continuing);
+            self.rest_beside_turn = None;
             self.pending_controller_input = PendingControllerInput::None;
             // A controller-owned successor is newer than an uncommitted
             // provider completion even when `working` is a projection no-op.
@@ -709,19 +714,28 @@ impl TerminalReplay {
         // deadline; later accepted state supersedes it. Semantic sessions do
         // not enter this path for controller submits.
         self.working_deadline = if working_observation {
-            let expires_at = now
-                .checked_add(Duration::from_millis(DEFAULT_WORKING_TTL_MS))
-                .unwrap_or(now);
-            self.agent_runtime_state
-                .as_ref()
-                .map(|current| WorkingDeadline {
-                    expires_at,
-                    state_revision: current.revision,
-                })
+            self.default_working_deadline(now)
         } else {
             None
         };
+        if observation.source == AgentRuntimeStateSource::ProcessLifecycle
+            && observation.lifecycle == AgentRuntimeLifecycle::Running
+        {
+            return Ok(self.follow_program_work(now)?.or(projection));
+        }
         Ok(projection)
+    }
+
+    pub(super) fn default_working_deadline(&self, now: Instant) -> Option<WorkingDeadline> {
+        let expires_at = now
+            .checked_add(Duration::from_millis(DEFAULT_WORKING_TTL_MS))
+            .unwrap_or(now);
+        self.agent_runtime_state
+            .as_ref()
+            .map(|current| WorkingDeadline {
+                expires_at,
+                state_revision: current.revision,
+            })
     }
 
     /// Records that a controller operation may have reached the PTY. This
@@ -1455,6 +1469,9 @@ impl TerminalReplay {
     /// limit's wait. Never idle: semantic idle age and hibernation stay
     /// quiescence-only.
     pub(crate) fn is_stop_boundary(&self) -> bool {
+        if self.program_reports_work() {
+            return false;
+        }
         self.is_semantically_quiescent()
             || (!self.has_pending_controller_input()
                 && !self.interrupt_requested
@@ -1464,6 +1481,7 @@ impl TerminalReplay {
                         || (state.attention == AgentRuntimeAttention::None
                             && self.awaited_fresh_prompts == 0
                             && self.held_fresh_prompt.is_none()
+                            && !self.may_have_left_work
                             && self.program_state() == Some(ProgramStatusState::Idle)
                             && self.rests_before_its_first_report())
                 }))
@@ -1610,7 +1628,10 @@ impl TerminalReplay {
     /// How long the agent has been idle, while it is known to be: a turn that
     /// may have left work running starts no idle time (`unreported_end`).
     pub(crate) fn semantic_idle_ms_at(&self, now: Instant) -> Option<u64> {
-        if !self.is_semantically_quiescent() || self.may_have_left_work {
+        if !self.is_semantically_quiescent()
+            || self.may_have_left_work
+            || self.program_reports_work()
+        {
             return None;
         }
         let elapsed = now.checked_duration_since(self.agent_runtime_changed_at?)?;
