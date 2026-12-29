@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { collectAgentRun } from "../cli/lib/agent-run.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { HOST_CHECK_CAPABILITY, readHostWarnings } from "../cli/lib/run-host-check.mjs";
-import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { canonicalNativeReceipt, request, succeededNativeReceipt, trustGatedNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
 // The fixture receipts carry this prompt's digest.
 const PROMPT = "never serialize this prompt";
@@ -59,14 +59,14 @@ describe("dure run on a host that keeps its agent from working", () => {
 
   it("emits a Gemini account-limit warning before apply and keeps it when apply fails, while only the extension line waits", async () => {
     const order = [];
-    let releaseHostCheck;
-    const hostCheckDone = new Promise((resolve) => { releaseHostCheck = resolve; });
     const capabilities = ["agent_spawn.start.v1", "account_recovery.boundary.v1", "agent_spawn.account_choice.v1", HOST_CHECK_CAPABILITY];
     const source = { kind: "credential_reference", reference_id: "acct-a", credential_generation: "gen-1" };
     const chosen = { kind: "credential_reference", reference_id: "acct-b", credential_generation: "gen-2" };
-    const limit = { window: "5h", resetsAtMs: Date.now() + 3600_000 };
-    const runGemini = async (applyFails) => {
+    const limit = { window: "5h", resetsAtMs: new Date(2030, 0, 1, 9).getTime() };
+    const runGemini = async (applyUncertain) => {
       order.length = 0;
+      let releaseHostCheck;
+      const hostCheckDone = new Promise((resolve) => { releaseHostCheck = resolve; });
       const requestBackend = vi.fn(async (_profile, envelope) => {
         order.push(envelope.operation);
         if (envelope.operation === "agent_spawn.host_check") {
@@ -74,17 +74,15 @@ describe("dure run on a host that keeps its agent from working", () => {
           return { result: { schemaVersion: 1, operationId: envelope.body.operationId,
             warnings: [{ code: "gemini_extension_missing" }, { code: "parent_account" }] } };
         }
-        const receipt = envelope.body.prepareOnly ? canonicalNativeReceipt() : succeededNativeReceipt();
+        const receipt = envelope.body.prepareOnly
+          ? canonicalNativeReceipt()
+          : (applyUncertain ? trustGatedNativeReceipt() : succeededNativeReceipt());
+        receipt.plan.request.agentNameSupplied = true;
         receipt.plan.request.providerId = "gemini";
         receipt.plan.request.parentAgent = { agentId: "lead" };
         receipt.plan.request.executionProfile = envelope.body.prepareOnly ? chosen : envelope.body.executionProfile;
         if (!envelope.body.prepareOnly) {
-          if (applyFails) {
-            return {
-              backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 }, capabilities, observedAtMs: Date.now() },
-              result: { schemaVersion: 1, receipt: { ...receipt, state: "failed" }, place: { kind: "project", path: "/repo" }, conversation: null },
-            };
-          }
+          releaseHostCheck();
           receipt.completed[1].inputs.provider_id = "gemini";
           receipt.completed[1].evidence.session.providerId = "gemini";
         }
@@ -99,9 +97,8 @@ describe("dure run on a host that keeps its agent from working", () => {
         backend: { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities } } },
         warn: (text) => order.push(text) });
     };
-    releaseHostCheck();
     const failed = await runGemini(true);
-    expect(failed.report.receipt.state).toBe("failed");
+    expect(failed.report.receipt.state).toBe("prompt_delivery_uncertain");
     expect(failed.report.hostWarnings.map(({ code }) => code)).toEqual(["account_at_limit"]);
     expect(order.findIndex((entry) => entry.includes("acct-a is at its 5-hour limit"))).toBeLessThan(
       order.lastIndexOf("agent_spawn.start"),
