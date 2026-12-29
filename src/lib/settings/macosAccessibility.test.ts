@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+	APP_IDENTITY_PATH_SENTINEL,
 	macosAccessibilityEra,
 	macosAccessibilityPresentation,
 	parseMacosVersion,
+	splitAppIdentitySegments,
 } from "@/lib/settings/macosAccessibility";
 
 describe("parseMacosVersion", () => {
@@ -97,5 +99,29 @@ describe("macosAccessibilityPresentation", () => {
 			scopeBeforeAllowKey: null,
 			findHintKey: null,
 		});
+	});
+});
+
+describe("splitAppIdentitySegments", () => {
+	it("separates prose, the bundle path and the dure diagnostics command", () => {
+		const template = `These permissions belong to ${APP_IDENTITY_PATH_SENTINEL} (Dure 0.3.96). Run dure diagnostics in the session.`;
+		expect(splitAppIdentitySegments(template, "/Applications/Dure.app")).toEqual([
+			{ kind: "text", value: "These permissions belong to " },
+			{ kind: "path", value: "/Applications/Dure.app" },
+			{ kind: "text", value: " (Dure 0.3.96). Run " },
+			{ kind: "code", value: "dure diagnostics" },
+			{ kind: "text", value: " in the session." },
+		]);
+	});
+
+	it("keeps a path containing the command text intact as a single path segment", () => {
+		const template = `Path: ${APP_IDENTITY_PATH_SENTINEL}; run dure diagnostics.`;
+		expect(splitAppIdentitySegments(template, "/tmp/dure diagnostics/Dure.app")).toEqual([
+			{ kind: "text", value: "Path: " },
+			{ kind: "path", value: "/tmp/dure diagnostics/Dure.app" },
+			{ kind: "text", value: "; run " },
+			{ kind: "code", value: "dure diagnostics" },
+			{ kind: "text", value: "." },
+		]);
 	});
 });

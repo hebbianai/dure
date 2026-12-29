@@ -224,4 +224,27 @@ describe("MacosPermsPage", () => {
 			setLang(previous);
 		}
 	});
+
+	it("wraps the app-identity line between words, breaks the path only after /, and keeps dure diagnostics whole in code", async () => {
+		const previous = currentLang();
+		setLang("en");
+		try {
+			macosPermissions.mockResolvedValue({
+				...PERMS,
+				app_bundle_path: "/Applications/Dure.app",
+				app_version: "0.3.96",
+			});
+			render(<MacosPermsPage />);
+			const identity = await screen.findByText((text) =>
+				text.includes("/Applications/Dure.app (Dure 0.3.96)"),
+			);
+			expect(identity.className).not.toContain("break-all");
+			expect(identity.querySelectorAll("wbr")).toHaveLength(1);
+			const code = identity.querySelector("code");
+			expect(code?.textContent).toBe("dure diagnostics");
+			expect(code?.className).toContain("whitespace-nowrap");
+		} finally {
+			setLang(previous);
+		}
+	});
 });

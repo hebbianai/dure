@@ -83,3 +83,32 @@ export function macosAccessibilityPresentation(
 		findHintKey,
 	};
 }
+
+export type AppIdentitySegment =
+	| { kind: "text"; value: string }
+	| { kind: "path"; value: string }
+	| { kind: "code"; value: string };
+
+export const APP_IDENTITY_PATH_SENTINEL = "\u0000";
+const DIAGNOSTICS_COMMAND = "dure diagnostics";
+
+/** Splits a localized app-identity sentence (with `APP_IDENTITY_PATH_SENTINEL`
+ *  in the `{path}` slot) into plain text, the bundle path, and the literal
+ *  `dure diagnostics` command so prose wraps between words, paths break only
+ *  after `/`, and the command stays whole in code type. */
+export function splitAppIdentitySegments(
+	formattedWithSentinel: string,
+	path: string,
+): AppIdentitySegment[] {
+	const out: AppIdentitySegment[] = [];
+	const chunks = formattedWithSentinel.split(APP_IDENTITY_PATH_SENTINEL);
+	for (let i = 0; i < chunks.length; i += 1) {
+		if (i > 0) out.push({ kind: "path", value: path });
+		const parts = chunks[i].split(DIAGNOSTICS_COMMAND);
+		for (let j = 0; j < parts.length; j += 1) {
+			if (j > 0) out.push({ kind: "code", value: DIAGNOSTICS_COMMAND });
+			if (parts[j]) out.push({ kind: "text", value: parts[j] });
+		}
+	}
+	return out;
+}

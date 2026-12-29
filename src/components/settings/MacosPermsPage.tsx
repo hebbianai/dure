@@ -15,7 +15,7 @@
  * 해서 TCC 프롬프트를 유도하는 것이 유일한 탈출구다.
  */
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Accessibility, Bluetooth, Camera, ExternalLink, HardDrive, Mic, MonitorUp, Network, RefreshCw, Usb, Workflow } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,7 +28,31 @@ import {
   requestPrivacyPrompt,
 } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
-import { macosAccessibilityPresentation } from "@/lib/settings/macosAccessibility";
+import {
+  APP_IDENTITY_PATH_SENTINEL,
+  macosAccessibilityPresentation,
+  splitAppIdentitySegments,
+} from "@/lib/settings/macosAccessibility";
+
+/** Renders a filesystem path so long paths break only after `/` (never
+ *  splitting a directory name or stranding a lone leading `/`). */
+function SlashBreakPath({ path }: { path: string }) {
+  const parts = path.split("/");
+  return (
+    <>
+      {parts.map((part, index) => {
+        if (index === 0) return part;
+        if (index === 1) return `/${part}`;
+        return (
+          <Fragment key={`${index}-${part}`}>
+            /<wbr />
+            {part}
+          </Fragment>
+        );
+      })}
+    </>
+  );
+}
 
 export function MacosPermsPage() {
   const [perms, setPerms] = useState<MacosPermissions | null>(null);
@@ -118,11 +142,24 @@ export function MacosPermsPage() {
             </span>
             {perms?.app_bundle_path ? (
               // TCC 프롬프트가 이름 대는 경로와 대조할 수 있게 실제 번들을 보인다.
-              <span className="break-all text-xs text-muted-foreground" data-selectable>
-                {t("settings.macosPerms.appIdentity", {
-                  path: perms.app_bundle_path,
-                  version: perms.app_version ?? "?",
-                })}
+              <span className="text-xs text-muted-foreground" data-selectable>
+                {splitAppIdentitySegments(
+                  t("settings.macosPerms.appIdentity", {
+                    path: APP_IDENTITY_PATH_SENTINEL,
+                    version: perms.app_version ?? "?",
+                  }),
+                  perms.app_bundle_path,
+                ).map((segment, index) =>
+                  segment.kind === "path" ? (
+                    <SlashBreakPath key={`path-${index}`} path={segment.value} />
+                  ) : segment.kind === "code" ? (
+                    <code key={`code-${index}`} className="whitespace-nowrap font-mono">
+                      {segment.value}
+                    </code>
+                  ) : (
+                    <Fragment key={`text-${index}`}>{segment.value}</Fragment>
+                  ),
+                )}
               </span>
             ) : null}
           </div>
