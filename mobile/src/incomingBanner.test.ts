@@ -76,6 +76,17 @@ describe("nextIncoming", () => {
 		expect(nextIncoming(first.heard, [...ignored, question, agent("b")], open("a"), NOW).incoming).toBe(question);
 	});
 
+	it("takes a request from a computer whose clock runs behind once this foreground saw it not waiting, or waiting for another", () => {
+		const behind = (attention: string, at = NOW - 30_000) => agent("birch", "blocked", { attention, at });
+		const working = nextIncoming(undefined, [agent("birch", "working")], open("a"), NOW).heard;
+		const first = nextIncoming(working, [behind("1")], open("a"), NOW);
+		expect(first.incoming?.key).toBe(behind("1").key);
+		expect(nextIncoming(first.heard, [behind("1")], open("a"), NOW).incoming).toBeUndefined();
+		expect(nextIncoming(first.heard, [behind("2", NOW - 25_000)], open("a"), NOW).incoming?.key).toBe(behind("2").key);
+		// Away since that read: it may have begun meanwhile, so it brings no card.
+		expect(nextIncoming(working, [behind("1")], open("a"), NOW + 60_000).incoming).toBeUndefined();
+	});
+
 	it("matches the open conversation, agent and session in either direction, scoped to their computer", () => {
 		const heard = nextIncoming(undefined, [], undefined, NOW).heard;
 		const self = agent("self", "input");

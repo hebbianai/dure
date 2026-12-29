@@ -122,7 +122,12 @@ function hearWait(item: WorkItem, heard: Heard | undefined, now: Map<string, num
 	const id = requestId(card);
 	const same = prior && sameWait(prior, id, at) ? prior : undefined;
 	now.set(key, { epoch, id: id ?? same?.id, at: at ?? same?.at, active: true, foreground: since });
-	return heard !== undefined && !same && (at !== undefined ? at >= since : last?.foreground === since);
+	if (heard === undefined || same) return false;
+	// The start is the computer's clock, which may run behind the phone's. This
+	// foreground's own last read, of no wait or of another request, needs no clock.
+	const watched = last?.foreground === since;
+	if (at === undefined) return watched;
+	return at >= since || (watched && (!last.active || (id !== undefined && last.id !== undefined)));
 }
 
 function incomingTime(item: WorkItem): number | undefined {
