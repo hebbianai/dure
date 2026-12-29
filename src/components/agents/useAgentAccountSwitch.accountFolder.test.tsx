@@ -13,6 +13,7 @@ import { t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import type { AccountProfile, Project } from "@/types";
 
 const get = vi.hoisted(() => vi.fn());
@@ -47,10 +48,10 @@ const port = {
 	cancelPending: vi.fn(),
 };
 
-function Control() {
+function Control({ target = agent }: { target?: typeof agent }) {
 	const { switcher, dialog, confirmation } = useAgentAccountSwitch({
-		agent,
-		binding,
+		agent: target,
+		binding: target.runtimeBinding,
 		port,
 		transitioning: false,
 		setTransitioning: () => {},
@@ -94,6 +95,37 @@ describe("a switch to an account whose folder has entries of its own (#2733, #35
 		});
 	});
 	afterEach(cleanup);
+
+	it.each(["windows", "macos"] as const)("offers local Add account only where supported on %s", async (platform) => {
+		setDesktopPlatform(platform);
+		render(<Control />);
+		openMenu();
+		expect(await screen.findByRole("menuitem", { name: /Work/ })).toBeTruthy();
+		const add = screen.queryByRole("menuitem", { name: t("agents.account.add") });
+		expect(!!add).toBe(platform === "macos");
+	});
+
+	it("adds an account on a remote backend from Windows", async () => {
+		setDesktopPlatform("windows");
+		const remote = agentFixture({
+			...agent,
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				interactionSessionId: "chat-1",
+				backendProfileId: "build-box",
+			},
+		});
+		useStore.setState({
+			agents: [remote],
+			projects: [{ id: "project-1", kind: "ssh", sshHostId: "build" } as Project],
+		});
+		render(<Control target={remote} />);
+		openMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: t("agents.account.add") }));
+		expect((await screen.findByRole("dialog")).textContent).toContain("build-box");
+	});
 
 	for (const [from, refusal, expectsAlternative] of [
 		// The backend keeps the registry's code and names the check and

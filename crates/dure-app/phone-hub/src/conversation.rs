@@ -320,11 +320,23 @@ pub struct PhoneAnswered<'a> {
     pub state: AgentPromptState,
 }
 
+/// Only the composer may steer a working provider or wait for handover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptSource {
+    Composer,
+    Alert,
+}
+
 /// The side that reads and writes this desktop's agent sessions. What writes asks its
 /// permission right before each write.
 pub trait ConversationSink: Send + Sync {
     fn transcript(&self, request: TranscriptRequest) -> HubConversationTranscriptResult;
-    fn prompt(&self, request: PromptRequest, permission: &PhonePermission) -> HubAgentPromptResult;
+    fn prompt(
+        &self,
+        request: PromptRequest,
+        permission: &PhonePermission,
+        source: PromptSource,
+    ) -> HubAgentPromptResult;
     fn background_work(&self, request: SessionRequest) -> HubAgentBackgroundWorkResult;
     fn approval_answer(
         &self,
@@ -545,9 +557,10 @@ pub fn answer_prompt(
     route: BoxRoute,
     request: PromptRequest,
     permission: &PhonePermission,
+    source: PromptSource,
 ) -> HubAgentPromptResult {
     match checked_prompt(sink, route, request, false) {
-        Ok((sink, request)) => sink.prompt(request, permission),
+        Ok((sink, request)) => sink.prompt(request, permission, source),
         Err(refusal) => refusal,
     }
 }
@@ -710,6 +723,33 @@ pub fn prompt_target(
     })
 }
 
+fn not_idle(now: &ObservedAgent) -> HubAgentPromptResult {
+    match now.runtime {
+        Some(runtime) if runtime.attention => HubAgentPromptResult::refused(
+            ConversationRefusal::AttentionPending,
+            "The agent is waiting for an answer in the terminal",
+        ),
+        _ => HubAgentPromptResult::refused(
+            ConversationRefusal::NotIdle,
+            "The agent is not waiting for input",
+        ),
+    }
+}
+
+fn alert_prompt_target(
+    observed: &ObservedAgent,
+    epoch: &str,
+) -> Result<ProviderConversationIdentitySeed, HubAgentPromptResult> {
+    let expected = prompt_target(observed, epoch, None)?;
+    if !observed
+        .runtime
+        .is_some_and(|state| !state.working && !state.attention)
+    {
+        return Err(not_idle(observed));
+    }
+    Ok(expected)
+}
+
 /// The text a prompt is written as: its words, and with pictures a
 /// reference to each where the session's program reads it, in the format a
 /// paste into the desktop's composer writes (`prompt_attachments::prompt_with_attachments`).
@@ -829,16 +869,7 @@ pub fn prompt_failure(
         {
             identity_changed()
         }
-        "hmux_agent_prompt_runtime_changed" => match now.runtime {
-            Some(runtime) if runtime.attention => HubAgentPromptResult::refused(
-                ConversationRefusal::AttentionPending,
-                "The agent is waiting for an answer in the terminal",
-            ),
-            _ => HubAgentPromptResult::refused(
-                ConversationRefusal::NotIdle,
-                "The agent is not waiting for input",
-            ),
-        },
+        "hmux_agent_prompt_runtime_changed" => not_idle(now),
         "hmux_input_draft_pending" => HubAgentPromptResult::refused(
             ConversationRefusal::InputDraftPending,
             "Someone has typed into the terminal without submitting",
@@ -1463,7 +1494,12 @@ impl ConversationSink for LocalConversations {
         }
     }
 
-    fn prompt(&self, request: PromptRequest, permission: &PhonePermission) -> HubAgentPromptResult {
+    fn prompt(
+        &self,
+        request: PromptRequest,
+        permission: &PhonePermission,
+        source: PromptSource,
+    ) -> HubAgentPromptResult {
         let (catalog, descriptor, fence) = match self.exact_session(
             &request.workspace_id,
             &request.session_id,
@@ -1482,11 +1518,15 @@ impl ConversationSink for LocalConversations {
             surface.initial_provider_conversation_identity(),
             surface.initial_agent_runtime_state(),
         );
-        let expected = match prompt_target(
-            &snapshot,
-            &request.expected_terminal_epoch,
-            request.expected_conversation_id.as_deref(),
-        ) {
+        let target = match source {
+            PromptSource::Alert => alert_prompt_target(&snapshot, &request.expected_terminal_epoch),
+            PromptSource::Composer => prompt_target(
+                &snapshot,
+                &request.expected_terminal_epoch,
+                request.expected_conversation_id.as_deref(),
+            ),
+        };
+        let expected = match target {
             Ok(expected) => expected,
             Err(refusal) => {
                 let _ = surface.detach();
@@ -1509,12 +1549,18 @@ impl ConversationSink for LocalConversations {
                 return refusal;
             }
         };
-        let sent = surface.send_existing_agent_prompt_confirmed(
-            text,
-            &expected,
-            takes_input_while_working(&descriptor.provider_id),
-            PROMPT_TIMEOUT,
-        );
+        // A snapshot cannot rule out a new turn, dialog or draft at the PTY.
+        let sent = match source {
+            PromptSource::Alert => {
+                surface.send_existing_idle_agent_prompt_confirmed(text, &expected, PROMPT_TIMEOUT)
+            }
+            PromptSource::Composer => surface.send_existing_agent_prompt_confirmed(
+                text,
+                &expected,
+                takes_input_while_working(&descriptor.provider_id),
+                PROMPT_TIMEOUT,
+            ),
+        };
         let _ = surface.detach();
         match sent {
             Ok(receipt) => HubAgentPromptResult::written(
@@ -1609,7 +1655,12 @@ mod tests {
             )
         }
 
-        fn prompt(&self, request: PromptRequest, _: &PhonePermission) -> HubAgentPromptResult {
+        fn prompt(
+            &self,
+            request: PromptRequest,
+            _: &PhonePermission,
+            _: PromptSource,
+        ) -> HubAgentPromptResult {
             self.prompts.lock().unwrap().push(request);
             HubAgentPromptResult::written("terminal-1", "7")
         }
@@ -1723,7 +1774,12 @@ mod tests {
             fn transcript(&self, _: TranscriptRequest) -> HubConversationTranscriptResult {
                 unreachable!()
             }
-            fn prompt(&self, _: PromptRequest, _: &PhonePermission) -> HubAgentPromptResult {
+            fn prompt(
+                &self,
+                _: PromptRequest,
+                _: &PhonePermission,
+                _: PromptSource,
+            ) -> HubAgentPromptResult {
                 unreachable!()
             }
             fn background_work(&self, _: SessionRequest) -> HubAgentBackgroundWorkResult {
@@ -2146,6 +2202,7 @@ mod tests {
             BoxRoute::Remote,
             prompt_request(),
             &PhonePermission::always(),
+            PromptSource::Composer,
         );
         assert_eq!(read.code, Some(ConversationRefusal::RemoteUnsupported));
         assert_eq!(prompt.state, AgentPromptState::Refused);
@@ -2172,6 +2229,7 @@ mod tests {
             BoxRoute::Local,
             prompt_request(),
             &PhonePermission::always(),
+            PromptSource::Composer,
         );
         assert_eq!(read.code, Some(ConversationRefusal::Unavailable));
         assert_eq!(prompt.code, Some(ConversationRefusal::Unavailable));
@@ -2187,6 +2245,7 @@ mod tests {
             BoxRoute::Local,
             prompt_request(),
             &PhonePermission::always(),
+            PromptSource::Composer,
         );
         assert_eq!(prompt.state, AgentPromptState::WrittenToPty);
         assert_eq!(sink.prompts.lock().unwrap().as_slice(), [prompt_request()]);
@@ -2235,6 +2294,7 @@ mod tests {
                 BoxRoute::Local,
                 request,
                 &PhonePermission::always(),
+                PromptSource::Composer,
             );
             assert_eq!(result.code, Some(ConversationRefusal::InvalidRequest));
         }
@@ -2254,6 +2314,7 @@ mod tests {
                 ..prompt_request()
             },
             &crate::permission::PhonePermission::always(),
+            PromptSource::Composer,
         );
         assert_eq!(result.code, Some(ConversationRefusal::InvalidRequest));
         assert!(
@@ -2458,6 +2519,37 @@ mod tests {
             let refused = prompt_target(&observed, "terminal-1", None).expect_err("refused");
             assert_eq!(refused.code, Some(ConversationRefusal::ConversationUnknown));
         }
+    }
+
+    #[test]
+    fn answer_reply_requires_the_same_resting_process_and_defers_to_the_host_at_write() {
+        use AgentRuntimeActivity::{Waiting, Working};
+        use AgentRuntimeAttention::{ApprovalRequired, InputRequired};
+        assert!(alert_prompt_target(&idle_agent(), "terminal-1").is_ok());
+        assert!(alert_prompt_target(&idle_agent(), "replaced").is_err());
+        for now in [
+            agent(Working, AgentRuntimeAttention::None),
+            agent(Waiting, InputRequired),
+            agent(Waiting, ApprovalRequired),
+        ] {
+            assert!(alert_prompt_target(&now, "terminal-1").is_err());
+            let late = prompt_failure(
+                "hmux_agent_prompt_runtime_changed",
+                "not_written",
+                "terminal-1",
+                &expected(),
+                &now,
+            );
+            assert_eq!(late.state, AgentPromptState::Refused);
+        }
+        let draft = prompt_failure(
+            "hmux_input_draft_pending",
+            "not_written",
+            "terminal-1",
+            &expected(),
+            &idle_agent(),
+        );
+        assert_eq!(draft.code, Some(ConversationRefusal::InputDraftPending));
     }
 
     #[test]
@@ -2712,6 +2804,7 @@ mod tests {
                 ..prompt_request()
             },
             &crate::permission::PhonePermission::always(),
+            PromptSource::Composer,
         );
         assert_eq!(sink.prompts.lock().unwrap()[0].text, "first\nsecond\nthird");
     }

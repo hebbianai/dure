@@ -15,7 +15,7 @@ import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
-import type { AgentChatTimeline } from "./agentChatTimelineWire";
+import type { AgentChatRefusal, AgentChatTimeline } from "./agentChatTimelineWire";
 
 export type SessionResolution =
   | { state: "resolved"; session: RemoteSession }
@@ -169,19 +169,6 @@ export interface ConversationTranscriptAnswer extends ConversationToolsWire {
   detail?: string | null;
 }
 
-/** Rust `AgentChatRefusal`: why the computer did not answer a chat-owned agent's request. */
-type AgentChatRefusal =
-  | "agent_not_found"
-  | "remote_unsupported"
-  | "invalid_request"
-  | "turn_changed"
-  | "not_running"
-  | "request_not_found"
-  | "runtime_unavailable"
-  | "rejected"
-  | "unavailable"
-  | "unknown";
-
 /** Rust `HubAgentChatTimelineResult`. A refusal is an answer, not an error. */
 export interface AgentChatTimelineAnswer {
   outcome: "timeline" | "refused" | "unknown";
@@ -216,7 +203,7 @@ export type WatchNotice = "changed" | "ended";
 
 /** One action on a chat-owned agent. `actionId` names the press. */
 export type AgentChatAction =
-  | { kind: "send"; actionId: string; text: string }
+  | { kind: "send"; actionId: string; text: string; expectedInteractionSessionId?: string }
   | { kind: "interrupt"; actionId: string; turnId: string }
   | { kind: "answer"; actionId: string; requestId: string; expectedInteractionSessionId?: string; answer: AgentChatAnswer };
 

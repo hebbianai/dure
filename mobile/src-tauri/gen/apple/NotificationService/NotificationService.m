@@ -8,7 +8,7 @@
 #import <UserNotifications/UserNotifications.h>
 
 // The alert's whole JSON payload in; a JSON object with `title`, `body` and
-// optional `subtitle`, `category` and `thread` out, or NULL to keep the alert as
+// optional `subtitle`, `category`, `reply` and `thread` out, or NULL to keep the alert as
 // it is.
 extern char *dure_alert_text(const uint8_t *payload, size_t length);
 extern void dure_alert_text_free(char *text);
@@ -58,9 +58,9 @@ extern void dure_alert_text_free(char *text);
 }
 
 + (UNNotificationContent *)rewritten:(UNNotificationContent *)delivered previews:(BOOL)previews {
-    NSDictionary *info = delivered.userInfo;
-    if (![NSJSONSerialization isValidJSONObject:info]) return nil;
-    NSData *payload = [NSJSONSerialization dataWithJSONObject:info options:0 error:nil];
+    NSDictionary *original = delivered.userInfo;
+    if (![NSJSONSerialization isValidJSONObject:original]) return nil;
+    NSData *payload = [NSJSONSerialization dataWithJSONObject:original options:0 error:nil];
     if (!payload) return nil;
     char *answer = dure_alert_text(payload.bytes, payload.length);
     if (!answer) return nil;
@@ -84,7 +84,15 @@ extern void dure_alert_text_free(char *text);
     // alert: a tap opens the app, where it can be answered.
     if ([category isKindOfClass:[NSString class]]) {
         BOOL answersRequest = [category hasSuffix:@".request"] || [category hasSuffix:@".request.whole"];
-        content.categoryIdentifier = !previews && answersRequest ? @"" : category;
+        BOOL answersTurn = [text[@"reply"] isKindOfClass:[NSDictionary class]];
+        content.categoryIdentifier = !previews && (answersRequest || answersTurn) ? @"" : category;
+        // Only the rewritten alert holds the target. Expiry returns the
+        // original, which has neither the words nor the Reply action.
+        if (previews && answersTurn && [category isEqualToString:@"dure.reply"]) {
+            NSMutableDictionary *info = [original mutableCopy];
+            info[@"answerReply"] = text[@"reply"];
+            content.userInfo = info;
+        }
     }
     // The messages of one conversation stand in one stack.
     if ([thread isKindOfClass:[NSString class]]) content.threadIdentifier = thread;

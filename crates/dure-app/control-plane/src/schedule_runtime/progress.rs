@@ -135,6 +135,7 @@ async fn decide(
         // A folder hold can end in a launch failure. Keep its original reason.
         _ if run.progress != Some(Progress::Undecided) => return run.progress,
         ScheduleLaunchStateV1::Failed => match run.error_code.as_deref()? {
+            REMOVED_FROM_QUEUE => return None,
             SKIPPED | folder_questions::DECLINED | "schedule_claude_project_trust_required" => {
                 Reason::FolderTrust
             }

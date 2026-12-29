@@ -5660,6 +5660,60 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".chat__code-copy")).not.toBeNull();
   });
 
+
+  it.each([false, true])("opens a failed answer reply in the agent composer without losing a draft (Chat %s)", async (chat) => {
+    hubRows = [hubRow()];
+    hubCatalogSessions = [{
+      ...remoteSession(), session_id: "hub-live", session_name: "First agent",
+      workspace_id: chat ? "" : "agent-ide", provider_id: "claude", box_id: "this-laptop", box_label: "Laptop",
+      ...(chat ? { session_class: "chat_owned", agent_chat: true } : { conversation: true }),
+    }];
+    const root = await launch();
+    const tap = (text: string) => pushActivationChannel?.onmessage?.({
+      hub: HUB_ID, sessionId: "hub-live", unsent: { text },
+    });
+    tap("My first reply");
+    await settle();
+    const input = () => pick<HTMLTextAreaElement>(root, ".chat__input");
+    expect(input().value).toBe("My first reply");
+    input().value = "Already here";
+    input().dispatchEvent(new Event("input"));
+    tap("My next reply");
+    await settle();
+    if (chat) {
+      // The first returned reply is being edited. The next one waits apart
+      // until the first has been sent or deliberately cleared.
+      expect(input().value).toBe("Already here");
+      input().value = "";
+      input().dispatchEvent(new Event("input"));
+      expect(input().value).toBe("My next reply");
+    } else {
+      expect(input().value).toContain("Already here");
+      expect(input().value).toContain("My next reply");
+    }
+    expect(invocations.some(({ command }) => command === "hub_agent_chat_action" || command === "hub_agent_prompt")).toBe(false);
+  });
+
+
+  it("retries the unedited Chat reply under the same press and conversation", async () => {
+    hubRows = [hubRow()];
+    hubCatalogSessions = [{
+      ...remoteSession(), session_id: "chat-1", session_name: "Chat agent",
+      workspace_id: "", provider_id: "claude", box_id: "this-laptop", box_label: "Laptop",
+      session_class: "chat_owned", agent_chat: true,
+    }];
+    const root = await launch();
+    pushActivationChannel?.onmessage?.({
+      hub: HUB_ID, sessionId: "chat-1", unsent: { text: "Next", clientId: "alert-1", interactionSessionId: "old-chat" },
+    });
+    await settle();
+    pick<HTMLButtonElement>(root, ".chat__send").click();
+    await settle();
+    expect(invocations.find(({command}) => command === "hub_agent_chat_action")?.args).toMatchObject({
+      input: { kind: "send", text: "Next", actionId: "alert-1", expectedInteractionSessionId: "old-chat" },
+    });
+  });
+
   /** #625: a tap on a phone alert opens the agent it names, as a tap on its row would. */
   it("opens the agent a tapped phone alert names, after the first read of the list", async () => {
     hubRows = [hubRow()];

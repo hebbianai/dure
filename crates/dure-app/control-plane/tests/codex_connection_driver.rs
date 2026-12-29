@@ -6,7 +6,8 @@ mod codex_app_server_protocol {
     mod thread_history;
 
     pub(crate) use developer_instructions::{
-        config_read_params, configured_developer_instructions, join_developer_instructions,
+        ATTACHED_FILES, config_read_params, configured_developer_instructions,
+        join_developer_instructions,
     };
     pub(crate) use thread_history::{thread_turns_paged, whole_thread_params};
 }

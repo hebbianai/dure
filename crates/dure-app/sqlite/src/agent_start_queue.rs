@@ -95,7 +95,7 @@ impl SqliteDomainStore {
                     });
                 }
                 let ordinal = ordinal_of_on(&mut connection, &existing).await?;
-                return Ok((existing, ordinal));
+                return Ok((*existing, ordinal));
             }
             let count: i64 =
                 sqlx::query_scalar("SELECT COUNT(*) FROM agent_start_queue WHERE position > 0")
@@ -134,7 +134,7 @@ impl SqliteDomainStore {
                 return Err(storage("agent_start_queue_missing", queue_id.to_string()));
             };
             let ordinal = ordinal_of_on(&mut connection, &record).await?;
-            Ok((record, ordinal))
+            Ok((*record, ordinal))
         }
         .await;
         finish_transaction(&mut connection, "enqueue_agent_start", result).await
@@ -160,7 +160,7 @@ impl SqliteDomainStore {
         .map_err(|e| map_sqlx("list_queued_agent_starts", e))?;
         rows.into_iter()
             .map(|row| match from_row_entry(row)? {
-                QueuedStartEntryV1::Ready(item) if item.request.issue.is_some() => Ok(item),
+                QueuedStartEntryV1::Ready(item) if item.request.issue.is_some() => Ok(*item),
                 _ => Err(storage(
                     "list_queued_agent_starts",
                     "unreadable queued start",
@@ -699,7 +699,7 @@ fn from_row_entry(row: SqliteRow) -> Result<QueuedStartEntryV1, DomainStoreError
             }
         }
     };
-    Ok(QueuedStartEntryV1::Ready(QueuedStartRecordV1 {
+    Ok(QueuedStartEntryV1::Ready(Box::new(QueuedStartRecordV1 {
         queue_id,
         idempotency_key,
         position,
@@ -707,7 +707,7 @@ fn from_row_entry(row: SqliteRow) -> Result<QueuedStartEntryV1, DomainStoreError
         updated_at_ms,
         request,
         wait_reason,
-    }))
+    })))
 }
 
 #[cfg(test)]
@@ -740,6 +740,9 @@ mod tests {
             notify: None,
             no_recovery: false,
             ephemeral: false,
+            memory_only: false,
+            hand_off: None,
+            schedule: false,
         }
     }
 
