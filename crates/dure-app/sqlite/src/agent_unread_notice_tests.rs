@@ -366,3 +366,60 @@ async fn child_results_that_wait_again_are_withdrawn_by_the_revision_the_person_
     assert_eq!(part.pending, None);
     assert!(part.heard.is_some());
 }
+
+/// The handover of a move that left the agent at rest is recorded without a
+/// turn, and no provider has read it until one accepts a turn after it. A
+/// message whose provider ended without reading it waits again, so the
+/// handover isn't read either: it goes with that message.
+#[tokio::test]
+async fn a_resting_handover_is_unread_until_a_message_after_it_is_read() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("resting-handover.sqlite")).await;
+    let unread = async || store.unread_handovers(&session()).await.unwrap();
+    let provider = |id| dure_app::ProviderIdV1::new(id).unwrap();
+    let moved = AgentNoticeV1::provider_move(provider("claude"), provider("codex"), None);
+    let handover = notice_input("client-handover", "What was said before.");
+    store
+        .enqueue_agent_turn_from(&handover, None, Some(&moved))
+        .await
+        .unwrap();
+    let take = async || {
+        let taken = store.take_resting_handover(&session(), &runtime(1), 111);
+        taken.await.unwrap()
+    };
+    assert!(take().await);
+    assert!(!take().await);
+    let recorded = tail(&store).await;
+    assert!(recorded.active_turn.is_none());
+    assert!(recorded.queued_inputs.inputs.is_empty());
+    assert_eq!(
+        notices(&store).await,
+        [("client-handover".to_string(), moved)]
+    );
+    assert_eq!(unread().await, ["What was said before."]);
+
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    assert_eq!(unread().await.len(), 1);
+    acknowledge(&store, 1, "client-message-1").await;
+    assert!(unread().await.is_empty());
+
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert_eq!(waiting(&store).await, ["client-message-1-queued"]);
+    assert_eq!(unread().await, ["What was said before."]);
+
+    provider_is_up(&store, 2, 1).await;
+    store
+        .prepare_queued_agent_turn(&session(), &runtime(2), 170)
+        .await
+        .unwrap()
+        .expect("the message waits again");
+    acknowledge(&store, 2, "client-message-1-queued").await;
+    assert!(unread().await.is_empty());
+}
