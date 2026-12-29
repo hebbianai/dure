@@ -542,7 +542,7 @@ mod tests {
         #[test]
         #[ignore = "subprocess helper invoked by macos_starter_launch tests"]
         fn test_starter_helper() {
-            let Some(service) = env::var(HELPER_SERVICE_ENV).ok() else {
+            let Ok(service) = env::var(HELPER_SERVICE_ENV) else {
                 return;
             };
             let parent_pid: u32 = env::var(HELPER_PARENT_PID_ENV)

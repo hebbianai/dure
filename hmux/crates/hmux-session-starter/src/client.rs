@@ -974,8 +974,7 @@ mod tests {
             .stderr(Stdio::null());
         let started = Instant::now();
         let err = run_bounded(command, started + Duration::from_millis(80))
-            .err()
-            .expect("slow command must time out");
+            .expect_err("slow command must time out");
         assert!(err.spawned);
         assert!(err.timed_out);
         assert_eq!(err.os_code, Some(libc::ETIMEDOUT));
