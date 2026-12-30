@@ -259,14 +259,26 @@ async fn together<T>(
     .await
 }
 
+// Only the POSIX launcher installs Antigravity's turn-end plugin.
+fn reports_turn_end(provider: &str, windows: bool) -> bool {
+    !windows || provider != "antigravity"
+}
+
 fn sole_login(logins: &[Value]) -> bool {
+    sole_login_on_host(logins, cfg!(windows))
+}
+
+fn sole_login_on_host(logins: &[Value], windows: bool) -> bool {
     logins
         .iter()
-        .filter(|entry| {
-            !matches!(
-                entry["reason"].as_str(),
-                Some("signed_out" | "not_installed" | "first_setup_open")
-            )
+        .filter(|entry| match entry["reason"].as_str() {
+            Some("signed_out" | "not_installed" | "first_setup_open") => false,
+            // Other unsupported requests still count: they may be a model,
+            // effort or permission mismatch on an otherwise usable login.
+            Some("unsupported") => entry["providerId"]
+                .as_str()
+                .is_none_or(|id| reports_turn_end(id, windows)),
+            _ => true,
         })
         .count()
         == 1
@@ -315,6 +327,9 @@ async fn check(
     {
         return Err(json!({"reason":"first_setup_open"}));
     }
+    if !reports_turn_end(provider.as_str(), cfg!(windows)) {
+        return Err(unsupported());
+    }
     let login = state
         .credential_profiles
         .observe_profile_login(provider, profile, now)
@@ -324,7 +339,7 @@ async fn check(
         return Err(signed_out());
     }
     let requested = candidate.settings.model.as_ref().map(|m| m.as_str());
-    let model = auto_model_on_host(provider, requested, cfg!(windows))?;
+    let model = quota_model(provider, requested)?;
     let automatic_group = requested.is_none() && model.is_some();
     let mut room = included_room(provider, account, &login, model, now)?;
     if !automatic_group && !supported(state, candidate) {
@@ -455,17 +470,15 @@ fn apply_check_result(
 
 /// Automatic choices can spend only the Gemini allowance on Antigravity.
 /// An explicit service and model bypass the selector altogether.
-fn auto_model_on_host<'a>(
+fn quota_model<'a>(
     provider: &ProviderIdV1,
     model: Option<&'a str>,
-    windows: bool,
 ) -> Result<Option<&'a str>, Value> {
     if provider.as_str() != "antigravity" {
         return Ok(model);
     }
-    // Only the POSIX launcher installs this provider's turn-end plugin.
     let model = model.unwrap_or("gemini");
-    if windows || dure_app::quota_family_word(model).as_deref() != Some("gemini") {
+    if dure_app::quota_family_word(model).as_deref() != Some("gemini") {
         return Err(json!({"reason":"unsupported"}));
     }
     Ok(Some(model))
@@ -954,12 +967,14 @@ mod tests {
         // It can't take the task, so the other login is the only one.
         assert!(sole_login(&[open, json!({"reason":"unknown"})]));
         // A Chat needs no setup, and a finished one no longer matters.
-        assert_eq!(
-            reason(json!({"schemaVersion":1})).await["reason"],
+        let expected = if cfg!(windows) {
+            "unsupported"
+        } else {
             "unconfirmed"
-        );
+        };
+        assert_eq!(reason(json!({"schemaVersion":1})).await["reason"], expected);
         answered(true);
-        assert_eq!(reason(terminal()).await["reason"], "unconfirmed");
+        assert_eq!(reason(terminal()).await["reason"], expected);
     }
 
     #[tokio::test]
@@ -1091,24 +1106,24 @@ mod tests {
 
     #[test]
     fn provider_choice_needs_turn_end_reports_on_the_execution_host() {
-        let agy = ProviderIdV1::new("antigravity").unwrap();
-        let claude = ProviderIdV1::new("claude").unwrap();
-        for model in [None, Some("gemini-test")] {
-            let error = auto_model_on_host(&agy, model, true).unwrap_err();
-            assert_eq!(error["reason"], "unsupported");
-            assert_eq!(
-                auto_model_on_host(&agy, model, false).unwrap(),
-                model.or(Some("gemini"))
-            );
-        }
         let eligible = |windows| {
-            [&agy, &claude]
+            ["antigravity", "claude"]
                 .into_iter()
-                .filter(|provider| auto_model_on_host(provider, None, windows).is_ok())
+                .filter(|provider| reports_turn_end(provider, windows))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(eligible(true), [&claude]);
-        assert_eq!(eligible(false), [&agy, &claude]);
+        assert_eq!(eligible(true), ["claude"]);
+        assert_eq!(eligible(false), ["antigravity", "claude"]);
+
+        let mut logins = [
+            json!({"providerId":"antigravity","reason":"unsupported"}),
+            json!({"providerId":"claude","reason":"unknown"}),
+        ];
+        assert!(sole_login_on_host(&logins, true));
+        assert!(!sole_login_on_host(&logins, false));
+        assert!(!sole_login_on_host(&logins[..1], true));
+        logins[0]["providerId"] = json!("codex");
+        assert!(!sole_login_on_host(&logins, true));
     }
 
     #[test]
@@ -1119,13 +1134,10 @@ mod tests {
         assert_eq!(model, Some("gemini-test"));
         assert_eq!(gemini_model(&catalog, Some("max"), true), None);
         let id = ProviderIdV1::new("antigravity").unwrap();
-        assert_eq!(
-            auto_model_on_host(&id, None, false).unwrap(),
-            Some("gemini")
-        );
-        assert_eq!(auto_model_on_host(&id, model, false).unwrap(), model);
+        assert_eq!(quota_model(&id, None).unwrap(), Some("gemini"));
+        assert_eq!(quota_model(&id, model).unwrap(), model);
         for other in ["claude-test", "gpt-test"] {
-            assert!(auto_model_on_host(&id, Some(other), false).is_err());
+            assert!(quota_model(&id, Some(other)).is_err());
         }
         let group = |name: &str, used| GroupUsageWindowV1 {
             group: name.into(),
