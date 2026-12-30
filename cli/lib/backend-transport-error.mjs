@@ -219,25 +219,10 @@ function moveRefusal({ code, details }) {
     ? { worker, parent } : {};
 }
 
-/** What the CLI keeps of the refusal `error` that the backend behind `profile`
- * answered with. The transport has checked its shape and its disposition. */
-export function remoteRefusalDetails(profile, error, readProviderRefusal) {
-  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId, accountId, alternative, queueId } = error.details ?? {};
-  const provider = providerFailure(error);
-  // Remote text stays private but for sentences a reviewed contract reads.
-  const remoteMessage = error.code === "environment_git_for_windows_missing" ? GIT_FOR_WINDOWS_MISSING
-    : error.code === "project_accounts_not_allowed" && /^[^\p{C}]+ is kept for [^\p{C}]+\.$/u.test(error.message)
-      ? error.message
-    : firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ?? provider?.remoteMessage;
-  const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
-  const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
-  const outboxFull = parseOutboxFull(error.details?.outboxFull);
-  const waitReason = parseQueueWaitReason(error.details?.waitReason);
+/** Keep the same reason fields when reading a refusal and reporting it as JSON. */
+export function refusalReasonDetails(details) {
+  const { reasonCode, reasonCheck, accountId, alternative, reasonLogin, keptCause, pendingCheck } = details ?? {};
   return {
-    code: error.code,
-    ...moveRefusal(error),
-    ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
-    ...(disposition ? { disposition } : {}),
     ...(validTransportToken(reasonCode) ? { reasonCode } : {}),
     // The check of an account's folder a refused login failed, beside the
     // code: a reader words only a check it knows (#2662).
@@ -255,6 +240,29 @@ export function remoteRefusalDetails(profile, error, readProviderRefusal) {
     ...(validTransportToken(keptCause) ? { keptCause } : {}),
     // The check a change the backend already admitted waits on (#2662).
     ...(validTransportToken(pendingCheck) ? { pendingCheck } : {}),
+  };
+}
+
+/** What the CLI keeps of the refusal `error` that the backend behind `profile`
+ * answered with. The transport has checked its shape and its disposition. */
+export function remoteRefusalDetails(profile, error, readProviderRefusal) {
+  const { disposition, throughProfileId, queueId } = error.details ?? {};
+  const provider = providerFailure(error);
+  // Remote text stays private but for sentences a reviewed contract reads.
+  const remoteMessage = error.code === "environment_git_for_windows_missing" ? GIT_FOR_WINDOWS_MISSING
+    : error.code === "project_accounts_not_allowed" && /^[^\p{C}]+ is kept for [^\p{C}]+\.$/u.test(error.message)
+      ? error.message
+    : firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ?? provider?.remoteMessage;
+  const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
+  const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
+  const outboxFull = parseOutboxFull(error.details?.outboxFull);
+  const waitReason = parseQueueWaitReason(error.details?.waitReason);
+  return {
+    code: error.code,
+    ...moveRefusal(error),
+    ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
+    ...(disposition ? { disposition } : {}),
+    ...refusalReasonDetails(error.details),
     // What a refused project move names for `claude stop` (#3893).
     ...moveBackgroundDetails(error.details),
     ...(error.code === "agent_spawn_no_provider_room" ? readProviderRefusal?.(error.details) : {}),
