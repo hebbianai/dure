@@ -724,3 +724,23 @@ describe("migratePersistedState — pane divider default", () => {
       .toBe(2);
   });
 });
+
+describe("Auto on upgrade", () => {
+  it("does not migrate a new install or an explicit choice", () => {
+    expect(normalizePersistedState({}).defaultProviderUpgrade).toBeUndefined();
+    expect(migratePersistedState({ uiPrefs: {} }, 12).defaultProviderUpgrade).toBeUndefined();
+    const explicit = migratePersistedState({ uiPrefs: { defaultProvider: "codex" } }, 11);
+    expect(explicit.uiPrefs.defaultProvider).toBe("codex");
+    expect(explicit.defaultProviderUpgrade).toBeUndefined();
+  });
+
+  it("persists pending and moved states until resolved or dismissed", () => {
+    const before = migratePersistedState({ uiPrefs: {} }, 11);
+    expect(normalizePersistedState(persistedSlice(before)).defaultProviderUpgrade).toBe("pending");
+    before.defaultProviderUpgrade = "moved";
+    before.uiPrefs.defaultProvider = "claude";
+    expect(normalizePersistedState(persistedSlice(before)).defaultProviderUpgrade).toBe("moved");
+    before.defaultProviderUpgrade = undefined;
+    expect(normalizePersistedState(persistedSlice(before)).defaultProviderUpgrade).toBeUndefined();
+  });
+});

@@ -44,7 +44,7 @@ function answer(resultOf, request) {
   } catch (error) {
     if (!(error instanceof BackendTransportError)) throw error;
     return { kind: "dure.backend.error", error: { code: error.details.code, message: "refused by the fixture",
-      details: { disposition: error.details.disposition } } };
+      details: { ...error.details.details, disposition: error.details.disposition } } };
   }
 }
 

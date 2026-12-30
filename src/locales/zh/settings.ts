@@ -1180,6 +1180,8 @@ export const settings: Record<string, string> = {
 	"settings.storage.revealInFolder": "在文件夹中显示",
 	"settings.macosPerms.fullDisk.desc": "适用于项目、Worktree 或符号链接文件涉及 macOS 受保护文件夹的情况",
 	"settings.general.defaultProvider.title": "默认代理",
+	"settings.general.defaultProvider.desc": "自动模式会选择剩余额度最多的代理。",
+	"settings.general.defaultProvider.moved": "自动模式现在按剩余额度选择。新智能体仍会像以前一样使用 {label}。选择自动即可启用新规则。",
 	"settings.general.defaultProvider.auto": "自动",
 	"settings.shortcuts.unassign": "取消分配",
 	"settings.providers.wiring.notApplicable": "不适用",

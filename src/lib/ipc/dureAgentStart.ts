@@ -1,4 +1,6 @@
-import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
+import { validAutomaticSelection } from "../../../cli/lib/contracts/provider-launch-selection.mjs";
+import { validProviderNotice } from "../../../cli/lib/contracts/launch-provider.mjs";
+import { parseAgentExecutionProfileV1, type AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import {
 	createRunRequester,
 	type DureAgentRunPermissionOverrideV1,
@@ -52,28 +54,29 @@ export function createAgentStartClient(invokeCommand?: DureBackendInvoke) {
 			permissionOverride: DureAgentRunPermissionOverrideV1,
 			authority: DureBackendRouteAuthorityV1,
 			projectId?: string,
+			interactionPreference?: "native_cli",
 		) {
 			const base = {
 				schemaVersion: 1,
 				permissionOverride,
 				hasSetupCommand: false,
+				...(interactionPreference ? { interactionPreference } : {}),
 			};
-			if (projectId) {
-				try {
-					return await request(
-						"agent_spawn.suggest_provider",
-						{ ...base, projectId },
-						{ kind: "exact", authority },
-					);
-				} catch (error) {
-					if (!dureBackendCapabilityMissing(error, PROJECT_ACCOUNTS_CAPABILITY))
-						throw error;
-				}
-			}
-			return request("agent_spawn.suggest_provider", base, {
-				kind: "exact",
-				authority,
+			const read = (project?: string) => request(
+				"agent_spawn.suggest_provider",
+				project ? { ...base, projectId: project } : base,
+				{ kind: "exact", authority },
+			);
+			const { result } = await read(projectId).catch((error) => {
+				if (!projectId || !dureBackendCapabilityMissing(error, PROJECT_ACCOUNTS_CAPABILITY)) throw error;
+				return read();
 			});
+			const profile = parseAgentExecutionProfileV1(result.executionProfile);
+			if (result.schemaVersion !== 1 || !profile ||
+				(profile.kind === "credential_reference" && !profile.credential_generation) ||
+				!validAutomaticSelection(result.providerId, profile, result.model) || !validProviderNotice(result.providerNotice))
+				throw invalidRunReceipt();
+			return { provider: result.providerId, notice: result.providerNotice, profile };
 		},
 		async suggestName(
 			note: string,

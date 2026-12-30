@@ -1191,6 +1191,8 @@ export const settingsEnglishTranslations = {
 	"settings.storage.revealInFolder": "Reveal in folder",
 	"settings.macosPerms.fullDisk.desc": "Recommended when projects, worktrees, or symlinked files touch macOS-protected folders",
 	"settings.general.defaultProvider.title": "Default agent",
+	"settings.general.defaultProvider.desc": "Auto takes the agent with the most usage left.",
+	"settings.general.defaultProvider.moved": "Auto now goes by usage left. New agents stay on {label}, as before. Pick Auto to use it.",
 	"settings.general.defaultProvider.auto": "Auto",
 	"settings.shortcuts.unassign": "Unassign",
 	"settings.providers.wiring.notApplicable": "Not applicable",

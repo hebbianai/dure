@@ -488,6 +488,64 @@ describe("signing in on a server (#3940)", () => {
 	});
 });
 
+it("offers Auto first only with support and uses the target preview", async () => {
+	const shown = newState(false, { kind: "own" });
+	shown.auto = {
+		afterSetup: vi.fn(), enabled: true, supported: true, missing: false, pending: false, error: undefined,
+		pick: { provider: "codex", profile: { kind: "provider_default" },
+			notice: { reason: "room", window: "weekly", leftPercent: 77 } },
+	};
+	render(<WorkNewRunLine state={shown} disabled={false} onFolder={vi.fn()} />);
+	const button = screen.getByRole("button", { name: t("work.new.runSettings") });
+	expect(button.textContent).toContain(t("work.new.providerWeek", { left: 77 }));
+	expect(button.textContent).not.toContain("42%");
+	fireEvent.keyDown(button, { key: "Enter" });
+	fireEvent.keyDown(item(t("common.provider"))!, { key: "Enter" });
+	const options = await screen.findAllByRole("menuitemradio");
+	expect(options[0].textContent).toBe(t("settings.general.defaultProvider.auto"));
+	expect(item(t("work.new.account"))).toBeNull();
+});
+
+it("keeps the manual provider list when room is unknown", async () => {
+	const shown = newState(false, { kind: "own" });
+	shown.auto = {
+		afterSetup: vi.fn(), enabled: true, supported: true, missing: true, pending: false, pick: undefined, error: new Error(),
+	};
+	render(<WorkNewRunLine state={shown} disabled={false} onFolder={vi.fn()} />);
+	expect(screen.getByRole("status").textContent).toBe(t("work.new.providerUnknown"));
+	fireEvent.keyDown(screen.getByRole("button", { name: t("work.new.runSettings") }), { key: "Enter" });
+	fireEvent.keyDown(item(t("common.provider"))!, { key: "Enter" });
+	const options = await screen.findAllByRole("menuitemradio");
+	expect(options.map((item) => item.textContent)).not.toContain(t("settings.general.defaultProvider.auto"));
+});
+
+it("leaves Auto quiet and services pickable after a preview timeout without guessing a model", async () => {
+	const shown = newState(false, { kind: "own" });
+	shown.auto = {
+		afterSetup: vi.fn(), enabled: true, supported: true, missing: false, pending: false, pick: undefined, error: new Error(),
+	};
+	render(<WorkNewRunLine state={shown} disabled={false} onFolder={vi.fn()} />);
+	const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
+	expect(trigger.textContent).toBe(t("settings.general.defaultProvider.auto"));
+	expect(screen.queryByRole("status")).toBeNull();
+	fireEvent.keyDown(trigger, { key: "Enter" });
+	expect(item(t("agents.chat.modelLabel"))).toBeNull();
+	expect(item(t("agents.chat.effortLabel"))).toBeNull();
+	fireEvent.keyDown(item(t("common.provider"))!, { key: "Enter" });
+	expect((await screen.findAllByRole("menuitemradio")).length).toBeGreaterThan(1);
+});
+
+it("shows only Auto when the reason is already above the box", () => {
+	const shown = newState(false, { kind: "own" });
+	shown.auto = {
+		afterSetup: vi.fn(), enabled: true, supported: true, missing: true, pending: false, pick: undefined, error: new Error(),
+	};
+	render(<WorkNewRunLine state={shown} refused disabled={false} onFolder={vi.fn()} />);
+	const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
+	expect(trigger.textContent).toBe(t("settings.general.defaultProvider.auto"));
+	expect(screen.queryByRole("status")).toBeNull();
+});
+
 it("explains an unsupported installed version and lets the person enter a model name for a new run", async () => {
 	const state = newState(false, { kind: "own" });
 	state.choices.provider = "grok";
@@ -580,6 +638,32 @@ describe("remote server effective approval mode and origin (#5222)", () => {
 		};
 		return state;
 	}
+
+	it.each([
+		["skip_permissions", "inherit", "require_approvals", true],
+		["auto_edit", "inherit", "require_approvals", true],
+		["default", "inherit", "require_approvals", false],
+		["skip_permissions", "auto_edit", "auto_edit", false],
+	] as const)("shows the actual Auto mode with a %s default and %s selected", async (mode, permission, effective, hint) => {
+		const state = remoteState({
+			state: { status: "ready", resolved: { mode, origin: "backend_default" } },
+		}, permission);
+		state.auto = {
+			afterSetup: vi.fn(), enabled: true, supported: true, missing: false, pending: false, error: undefined,
+			pick: { provider: "claude", profile: { kind: "provider_default" }, notice: { reason: "only_login" } },
+		};
+		render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+		fireEvent.keyDown(screen.getByRole("button", { name: t("work.new.runSettings") }), { key: "Enter" });
+		expect(Boolean(screen.queryByText(t("work.new.autoApprovals")))).toBe(hint);
+		const row = item(t("agents.chat.permissionLabel"))!;
+		expect(row.textContent).toContain(launchPermissionLabel(effective));
+		fireEvent.keyDown(row, { key: "Enter" });
+		const options = await screen.findAllByRole("menuitemradio");
+		expect(options.find((option) => option.getAttribute("aria-checked") === "true")?.textContent)
+			.toContain(launchPermissionLabel(effective));
+		expect(options.some((option) => option.textContent?.startsWith(launchPermissionLabel("inherit")))).toBe(false);
+		expect(state.choices.permission).toBe(permission);
+	});
 
 	it("shows server fallback in both the closed run summary and Permissions submenu when inherited", async () => {
 		const state = remoteState({
@@ -742,4 +826,24 @@ describe("remote server effective approval mode and origin (#5222)", () => {
 			screen.getByRole("button", { name: t("work.new.runSettings") }).textContent,
 		).toBe(["Build box", PROVIDERS.claude.label].join(" ·"));
 	});
+});
+
+it("keeps Auto checked during profile discovery and never shows the placeholder while applying", async () => {
+	const shown = newState(false, { kind: "own" });
+	shown.choices.autoProvider = true;
+	shown.auto = {
+		afterSetup: vi.fn(), enabled: false, supported: false, checkingProfile: true,
+		missing: false, pending: true, error: undefined, pick: undefined,
+	};
+	const view = render(<WorkNewRunLine state={shown} disabled={false} onFolder={vi.fn()} />);
+	const button = screen.getByRole("button", { name: t("work.new.runSettings") });
+	expect(button.textContent).toContain(t("work.new.checkingAccounts"));
+	fireEvent.keyDown(button, { key: "Enter" });
+	fireEvent.keyDown(item(t("common.provider"))!, { key: "Enter" });
+	const [first] = await screen.findAllByRole("menuitemradio");
+	expect(first.textContent).toContain(t("common.checking"));
+	expect(first.getAttribute("aria-checked")).toBe("true");
+	view.rerender(<WorkNewRunLine state={{ ...shown, auto: { ...shown.auto, pending: false, checkingProfile: false } }}
+		disabled onFolder={vi.fn()} />);
+	expect(button.textContent).toBe(t("settings.general.defaultProvider.auto"));
 });

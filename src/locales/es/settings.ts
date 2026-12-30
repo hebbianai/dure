@@ -1181,6 +1181,8 @@ export const settings: Record<string, string> = {
 	"settings.storage.revealInFolder": "Mostrar en la carpeta",
 	"settings.macosPerms.fullDisk.desc": "Recomendado cuando los proyectos, worktrees o archivos enlazados simbólicamente acceden a carpetas protegidas de macOS",
 	"settings.general.defaultProvider.title": "Agente predeterminado",
+	"settings.general.defaultProvider.desc": "Automático elige el agente con más cuota disponible.",
+	"settings.general.defaultProvider.moved": "Automático ahora se basa en la cuota restante. Los nuevos agentes siguen usando {label}. Elige Automático para activar la nueva opción.",
 	"settings.general.defaultProvider.auto": "Automático",
 	"settings.shortcuts.unassign": "Quitar asignación",
 	"settings.providers.wiring.notApplicable": "No aplicable",

@@ -2045,3 +2045,14 @@ describe("agent pin convergence", () => {
 		},
 	);
 });
+
+it.each([undefined, "codex" as const])("keeps a choice of %s over a late Auto migration in either window", (choice) => {
+	const base = normalizePersistedState({ defaultProviderUpgrade: "pending", uiPrefs: {} });
+	const manual = { ...base, defaultProviderUpgrade: undefined, uiPrefs: { ...base.uiPrefs, defaultProvider: choice } };
+	const moved = { ...base, defaultProviderUpgrade: "moved" as const, uiPrefs: { ...base.uiPrefs, defaultProvider: "claude" as const } };
+	for (const [local, remote] of [[manual, moved], [moved, manual]] as const) {
+		const result = convergePersistedAppState(base, local, remote);
+		expect(result.defaultProviderUpgrade).toBeUndefined();
+		expect(result.uiPrefs.defaultProvider).toBe(choice);
+	}
+});

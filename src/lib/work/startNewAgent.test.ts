@@ -3,6 +3,7 @@ import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDis
 import { t } from "@/lib/i18n";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as backend from "@/lib/ipc/dureBackend";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
@@ -24,6 +25,7 @@ const fixture = vi.hoisted(() => ({
 	status: vi.fn(),
 	route: vi.fn(),
 	save: vi.fn(),
+	read: vi.fn(),
 	credential: vi.fn(),
 	open: vi.fn(),
 	listAgent: vi.fn(async () => true),
@@ -39,7 +41,7 @@ vi.mock("@/lib/agents/projectBackend", () => ({
 vi.mock("@/lib/agents/unlistedAgentListing", () => ({
 	listUnlistedAgent: fixture.listAgent,
 }));
-vi.mock("@/lib/ipc", () => ({ saveQuickDispatchAttachments: fixture.save }));
+vi.mock("@/lib/ipc", () => ({ saveQuickDispatchAttachments: fixture.save, readFile: fixture.read }));
 vi.mock("@/lib/files/sessionFileTransfer", () => ({
 	saveSessionFiles: fixture.save,
 }));
@@ -48,6 +50,7 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => ({
 }));
 vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", () => ({
 	resolveAgentRuntimeCredentialPreparation: () => fixture.credential,
+	createRegisteredLoginPreparation: () => fixture.credential,
 }));
 vi.mock("@/lib/ipc/dureAgentManager", () => ({
 	setAgentName: fixture.rename,
@@ -145,7 +148,7 @@ beforeEach(() => {
 		principal: "agent-1",
 	});
 	fixture.listAgent.mockResolvedValue(true);
-	fixture.request.mockResolvedValue(response());
+	fixture.request.mockReset().mockResolvedValue(response());
 });
 
 it("checks the launcher platform before preparing a new start, without blocking unknown servers", async () => {
@@ -186,11 +189,41 @@ describe("New's account preview", () => {
 	function planned(sent: StartNewAgentRequest, executionProfile: typeof work | { kind: "provider_default" }, accountNotice?: unknown) {
 		const call = response({ plan: {
 			...response().result.receipt.plan,
-			request: { agentName: "review-3", providerId: sent.provider, idempotencyKey: sent.requestId, executionProfile, worktree: sent.cloud },
+			...(sent.manualLogin ? { providerLaunchDefaults: { permissionOverride: "require_approvals" } } : {}),
+			request: { agentName: "review-3", providerId: sent.provider, idempotencyKey: sent.requestId, executionProfile,
+				worktree: sent.cloud, ...(sent.manualLogin ? { permissionMode: "default" } : {}) },
 			...(sent.cloud ? { launch: { interactionProfile: "structured_protocol" } } : {}),
 		} });
 		return { ...call, result: { ...call.result, accountNotice } };
 	}
+
+	it("checks the generation from a manual refusal row before planning and never claims an Auto choice", async () => {
+		const sent = request({ accountChoice: "fixed", accountId: work.reference_id, permission: "require_approvals",
+			manualLogin: { ...work, kind: "credential_reference" } });
+		fixture.credential.mockResolvedValueOnce({ ...work, credential_generation: "replacement" });
+		await expect(startNewAgent(sent)).rejects.toBeInstanceOf(NewAgentNotStarted);
+		expect(fixture.request).not.toHaveBeenCalled();
+		fixture.credential.mockResolvedValueOnce(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, work)).mockResolvedValueOnce(planned(sent, work));
+		const launched = await startNewAgent(sent);
+		expect(launched.providerNotice).toBeUndefined();
+		expect(fixture.request.mock.calls[0]?.[1]).toMatchObject({ accountChoice: "fixed", prepareOnly: true });
+		expect(fixture.request.mock.calls[1]?.[1]).toMatchObject({ executionProfile: work, permissionOverride: "require_approvals" });
+	});
+
+	it("retries a manual choice only on request, with the original key and account", async () => {
+		const sent = request({ accountChoice: "fixed", accountId: work.reference_id, permission: "require_approvals",
+			manualLogin: { ...work, kind: "credential_reference" } });
+		fixture.credential.mockResolvedValueOnce(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, work)).mockRejectedValueOnce(new Error("lost"));
+		await expect(startNewAgent(sent)).rejects.toThrow();
+		await expect(startNewAgent({ ...sent, checkOnly: true })).rejects.toThrow();
+		expect(fixture.request).toHaveBeenCalledTimes(2);
+		fixture.request.mockResolvedValue(planned(sent, work));
+		await expect(startNewAgent(sent)).resolves.toMatchObject({ agentId: "agent-1" });
+		expect(fixture.request.mock.calls.slice(2)).toEqual(fixture.request.mock.calls.slice(0, 2));
+		expect(fixture.credential).toHaveBeenCalledOnce();
+	});
 
 	it("names the provider default when it moves and when it is picked", async () => {
 		const own = { kind: "provider_default" } as const;
@@ -1406,5 +1439,334 @@ describe("New's shared start adapter", () => {
 		expect(started.place).toBe("/work/cedar");
 		expect(started.worktreePath).toBe("/work/cedar/.worktrees/review-3");
 		expect(started.cloud).toBeUndefined();
+	});
+});
+
+describe("Work Auto", () => {
+	const profile = { kind: "credential_reference", reference_id: "fixture", credential_generation: "gen-1" };
+	const notice = { reason: "room", window: "weekly", leftPercent: 77, accountName: "Work" };
+	const automatic = () => request({ autoProvider: true, accountChoice: "app_selected" });
+	function selection(key: string, patch = {}) {
+		const plan = response().result.receipt.plan;
+		return response({ plan: {
+			...plan,
+			providerLaunchDefaults: { permissionOverride: "require_approvals" },
+			request: { ...plan.request, idempotencyKey: key, providerId: "claude", executionProfile: profile,
+				permissionMode: "default", ...patch },
+		} });
+	}
+	const checking = () => new DureBackendRequestError(
+		"agent_spawn_provider_checking", "Checking", { kind: "operation", disposition: "retry_same" },
+	);
+	it("lets the host resolve Auto even if Windows cannot run the placeholder provider", async () => {
+		setDesktopPlatform("windows");
+		const start = { ...automatic(), provider: "antigravity" as const };
+		const ready = selection(start.requestId);
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
+			.mockResolvedValueOnce(ready);
+		await expect(startNewAgent(start)).resolves.toMatchObject({ providerNotice: { provider: "claude" } });
+		expect(fixture.request.mock.calls.map(([, body]) => body.providerId)).toEqual(["auto", "claude"]);
+	});
+
+	it("repeats only Auto preparation once with its key and applies only once", async () => {
+		const start = automatic();
+		const ready = selection(start.requestId);
+		fixture.request.mockRejectedValueOnce(checking())
+			.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
+			.mockResolvedValueOnce(ready);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const result = startNewAgent(start);
+			await vi.advanceTimersByTimeAsync(2999);
+			expect(fixture.request).toHaveBeenCalledOnce();
+			await vi.advanceTimersByTimeAsync(1);
+			await expect(result).resolves.toMatchObject({ providerNotice: { provider: "claude" } });
+			const calls = fixture.request.mock.calls.map(([, body]) => body);
+			expect(calls).toHaveLength(3);
+			expect(calls[0]).toEqual(calls[1]);
+			expect(calls[1]).toMatchObject({ idempotencyKey: start.requestId, prepareOnly: true });
+			expect(calls[2].prepareOnly).toBeUndefined();
+		} finally { vi.useRealTimers(); }
+	});
+	it.each([false, true])("unlocks the original draft on unfinished checks, cancelled %s", async (cancel) => {
+		const start = automatic();
+		const controller = new AbortController();
+		fixture.request.mockRejectedValue(checking());
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const result = startNewAgent(start, { signal: controller.signal, checking: vi.fn() }).catch((error) => error);
+			await vi.advanceTimersByTimeAsync(100);
+			if (cancel) controller.abort();
+			await vi.advanceTimersByTimeAsync(6100);
+			const error = await result;
+			expect(error).toBeInstanceOf(NewAgentNotStarted);
+			expect(error.draft.body).toBe(start.body);
+			expect(fixture.request).toHaveBeenCalledTimes(cancel ? 1 : 2);
+			expect(readNewAgentAttempt()).toBeFalsy();
+		} finally { vi.useRealTimers(); }
+	});
+	it("prepares on the target and applies exactly its answer with a single provider receipt", async () => {
+		const start = { ...automatic(), folderPath: "/work/cedar" };
+		fixture.lasting.mockResolvedValue({ kind: "cloud", setFor: "owner/cedar" });
+		const ready = selection(start.requestId);
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
+			.mockResolvedValueOnce(ready);
+		const result = await startNewAgent(start);
+		expect(fixture.credential).not.toHaveBeenCalled();
+		expect(fixture.request).toHaveBeenCalledTimes(2);
+		const [preview, apply] = fixture.request.mock.calls.map((call) => call[1]);
+		expect(preview).toMatchObject({ providerId: "auto", prepareOnly: true, permissionOverride: "require_approvals" });
+		expect(preview.executionProfile).toBeUndefined();
+		expect(preview.accountChoice).toBeUndefined();
+		expect(apply).toMatchObject({ providerId: "claude", executionProfile: profile, idempotencyKey: start.requestId,
+			permissionOverride: "require_approvals" });
+		expect(result.accountNotice).toBeUndefined();
+		expect(result.providerNotice).toEqual({ provider: "claude", notice });
+		expect(fixture.lasting).not.toHaveBeenCalled();
+		expect(result.cloudOffer).toBeUndefined();
+	});
+	it.each(["native_cli", "structured_protocol"])("enforces a terminal preference on a %s plan", async (interactionProfile) => {
+		const start = { ...automatic(), interactionPreference: "native_cli" as const };
+		const selected = selection(start.requestId, { interactionPreference: "native_cli" });
+		const ready = response({ plan: { ...selected.result.receipt.plan, launch: { interactionProfile } } });
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } });
+		if (interactionProfile === "native_cli") {
+			fixture.request.mockResolvedValueOnce(ready);
+			await expect(startNewAgent(start)).resolves.toMatchObject({ providerNotice: { provider: "claude" } });
+			expect(fixture.request).toHaveBeenCalledTimes(2);
+		} else {
+			await expect(startNewAgent(start)).rejects.toThrow();
+			expect(fixture.request).toHaveBeenCalledOnce();
+		}
+		for (const [, body] of fixture.request.mock.calls)
+			expect(body.interactionPreference).toBe("native_cli");
+	});
+	it.each([{ permissionMode: "skip_permissions" }, { model: "unexpected" }, { interactionPreference: "native_cli" },
+		{ executionProfile: { kind: "credential_reference", reference_id: "unbound" } }])(
+		"never applies an invalid selection %j", async (change) => {
+			const start = automatic();
+			const ready = selection(start.requestId, change);
+			fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } });
+			await expect(startNewAgent(start)).rejects.toThrow();
+			expect(fixture.request).toHaveBeenCalledTimes(1);
+		});
+	it.each([false, true])("releases a lost preparation on a confirmed missing receipt (reload %s)", async (reload) => {
+		const start = automatic();
+		fixture.request.mockRejectedValueOnce(new Error("backend_request_deadline_exceeded"));
+		await expect(startNewAgent(start)).rejects.toThrow();
+		const restored = readNewAgentAttempt()!.request;
+		expect(fixture.request.mock.calls[0][1]).toMatchObject({ providerId: "auto", prepareOnly: true });
+		await expect(startNewAgent(reload ? { ...restored, checkOnly: true } : start))
+			.rejects.toMatchObject({ draft: { body: start.body } });
+		expect(readNewAgentAttempt()).toBeNull();
+		expect(fixture.request).toHaveBeenCalledOnce();
+		const next = automatic();
+		const ready = selection(next.requestId);
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
+			.mockResolvedValueOnce(ready);
+		await expect(startNewAgent(next)).resolves.toMatchObject({ providerNotice: { provider: "claude" } });
+		expect(fixture.request).toHaveBeenCalledTimes(3);
+	});
+
+	it("allows an explicit retry of a lost apply only after a clear missing receipt on the pinned route", async () => {
+		const start = automatic();
+		const ready = selection(start.requestId);
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
+			.mockRejectedValueOnce(new Error("lost"));
+		await expect(startNewAgent(start)).rejects.toThrow();
+		fixture.status.mockRejectedValueOnce(new Error("unavailable"))
+			.mockResolvedValueOnce({ ...ready, result: { schemaVersion: 1 } })
+			.mockResolvedValueOnce({ ...ready, result: { schemaVersion: 1, receipt: {} } })
+			.mockResolvedValueOnce({ ...ready, routeAuthority: testDureBackendRouteAuthority("backend-1", "other"),
+				result: { schemaVersion: 1, receipt: null } });
+		for (let n = 0; n < 4; n++) await expect(startNewAgent(start)).rejects.toThrow();
+		expect(fixture.request).toHaveBeenCalledTimes(2);
+		fixture.request.mockResolvedValueOnce(ready);
+		await expect(startNewAgent(start)).resolves.toMatchObject({ providerNotice: { provider: "claude" } });
+		expect(fixture.request).toHaveBeenCalledTimes(3);
+		expect(fixture.request.mock.calls[2]).toEqual(fixture.request.mock.calls[1]);
+	});
+
+	it("releases the draft if a restored preparation is definitively refused", async () => {
+		const start = automatic();
+		const ready = selection(start.requestId);
+		fixture.request.mockRejectedValueOnce(new Error("lost"));
+		await expect(startNewAgent(start)).rejects.toThrow();
+		fixture.status.mockResolvedValueOnce(response({
+			plan: ready.result.receipt.plan, state: "applying", recovery: { kind: "continue" },
+		}));
+		fixture.request.mockRejectedValueOnce(new DureBackendRequestError(
+			"agent_spawn_no_provider_room", "No room", { kind: "operation", disposition: "terminal" },
+		));
+		await expect(startNewAgent(start)).rejects.toMatchObject({ draft: { body: start.body } });
+		expect(readNewAgentAttempt()).toBeNull();
+		expect(fixture.request.mock.calls.map(([, body]) => body.prepareOnly)).toEqual([true, true]);
+	});
+
+	it.each(["same", "moved", "route changed again"])(
+		"restores a draft after a lost preparation and a restart on the same target (%s)", async (scenario) => {
+			const start = { ...automatic(), files: [
+				{ fileName: "note.txt", dataB64: "YQ==", bytes: 1, mediaType: "text/plain" },
+			] };
+			fixture.request.mockRejectedValueOnce(new Error("lost"));
+			await expect(startNewAgent(start)).rejects.toThrow();
+			const saved = readNewAgentAttempt()!.request;
+			expect(saved.files[0].dataB64).toBeUndefined();
+			const successor = testDureBackendRouteAuthority(scenario === "moved" ? "other" : "backend-1", "generation-2");
+			fixture.route.mockResolvedValue(successor);
+			fixture.status.mockRejectedValueOnce(new DureBackendRequestError(
+				"backend_route_changed", "Restarted", { kind: "authority_changed" },
+			));
+			if (scenario !== "moved") fixture.status.mockResolvedValueOnce({
+				backend: successor.backend, routeAuthority: successor, result: { schemaVersion: 1, receipt: null },
+			});
+			const verify = vi.spyOn(backend, "assertDureBackendRouteAuthority");
+			if (scenario === "route changed again") verify.mockRejectedValueOnce(new Error("changed"));
+			else verify.mockResolvedValueOnce(successor);
+			fixture.read.mockResolvedValue({ kind: "binary", size: 1, content: "YQ==" });
+			try {
+				const restored = startNewAgent({ ...saved, checkOnly: true });
+				if (scenario === "same") {
+					await expect(restored).rejects.toMatchObject({ draft: { files: start.files, body: start.body } });
+					expect(verify).toHaveBeenCalledWith(successor);
+					expect(fixture.read).toHaveBeenCalledWith("/saved/note.txt");
+					expect(readNewAgentAttempt()).toBeNull();
+				} else {
+					await expect(restored).rejects.toThrow();
+					expect(fixture.read).not.toHaveBeenCalled();
+					expect(readNewAgentAttempt()?.prepared.route).toEqual(route);
+				}
+				expect(fixture.request).toHaveBeenCalledOnce();
+			} finally { verify.mockRestore(); }
+		},
+	);
+
+	it("never lets a cloud account action replace a pending Auto preparation", async () => {
+		const start = automatic();
+		fixture.request.mockRejectedValueOnce(new Error("lost"));
+		await expect(startNewAgent(start)).rejects.toThrow();
+		const saved = readNewAgentAttempt()!;
+		for (const autoProvider of [true, false]) {
+			await expect(startNewAgent({ ...saved.request, autoProvider, startOn: "other" })).rejects.toThrow();
+		}
+		expect(fixture.status).not.toHaveBeenCalled();
+		expect(fixture.request).toHaveBeenCalledOnce();
+		expect(readNewAgentAttempt()).toEqual(saved);
+	});
+
+	it("recovers a lost preparation recorded before restart without sending on reload", async () => {
+		const start = automatic();
+		const ready = selection(start.requestId);
+		fixture.request.mockRejectedValueOnce(new Error("lost"));
+		await expect(startNewAgent(start)).rejects.toThrow();
+		const saved = readNewAgentAttempt()!.request;
+		const successor = testDureBackendRouteAuthority("backend-1", "generation-2");
+		fixture.route.mockResolvedValue(successor);
+		const reply = { ...ready, backend: successor.backend, routeAuthority: successor };
+		fixture.status.mockImplementation(async (_key, authority) => {
+			if (authority.backend.generation === "generation-1") throw new DureBackendRequestError(
+				"backend_route_changed", "Restarted", { kind: "authority_changed" },
+			);
+			return { ...reply, result: { schemaVersion: 1, receipt: {
+				...ready.result.receipt, state: "applying", recovery: { kind: "continue" },
+			} } };
+		});
+		await expect(startNewAgent({ ...saved, checkOnly: true })).rejects.toThrow();
+		expect(fixture.request).toHaveBeenCalledOnce();
+		fixture.request.mockResolvedValueOnce({ ...reply, result: { ...ready.result, providerNotice: notice } })
+			.mockResolvedValueOnce(reply);
+		await expect(startNewAgent(saved)).resolves.toMatchObject({ agentId: "agent-1" });
+		expect(fixture.request.mock.calls.slice(1).map(([, body, target]) => [
+			target.authority, body.idempotencyKey, body.providerId, body.prepareOnly,
+		])).toEqual([[successor, start.requestId, "auto", true], [successor, start.requestId, "claude", undefined]]);
+		expect(fixture.open).toHaveBeenCalledOnce();
+	});
+
+	for (const how of ["Auto", "manualLogin"]) {
+		it.each(["missing", "unfinished", "other backend", "other target", "two restarts", "empty generation", "wrong mode", "uncertain"])(
+			`checks a saved %s receipt after restart, applying only on explicit retry (${how})`, async (scenario) => {
+				const start = how === "Auto" ? automatic() : request({
+					provider: "claude", accountId: profile.reference_id, accountChoice: "fixed", permission: "require_approvals",
+					manualLogin: { ...profile, kind: "credential_reference" },
+				});
+				const ready = selection(start.requestId);
+				fixture.credential.mockResolvedValue(profile);
+				fixture.request.mockResolvedValueOnce(how === "Auto"
+					? { ...ready, result: { ...ready.result, providerNotice: notice } } : ready)
+					.mockRejectedValueOnce(new Error("lost"));
+				await expect(startNewAgent(start)).rejects.toThrow();
+				const stored = readNewAgentAttempt()!;
+				expect(stored.prepared.body.providerId).toBe("claude");
+				const successor = testDureBackendRouteAuthority(
+					scenario === "other backend" ? "other" : "backend-1", scenario === "two restarts" ? "generation-3" : "generation-2",
+					scenario === "other target" ? "other" : undefined,
+				);
+				fixture.route.mockResolvedValue(successor);
+				const plan = ready.result.receipt.plan;
+				const recorded = scenario === "two restarts" || scenario === "empty generation"
+					? { ...plan, authority: { ...plan.authority, backendGeneration: scenario === "two restarts" ? "generation-2" : "" } }
+					: scenario === "wrong mode" ? { ...plan, request: { ...plan.request, permissionMode: "skip_permissions" } } : plan;
+				const fromSuccessor = (call: ReturnType<typeof response>) =>
+					({ ...call, backend: successor.backend, routeAuthority: successor });
+				const status = scenario === "missing" ? {
+					backend: successor.backend, routeAuthority: successor, result: { schemaVersion: 1, receipt: null },
+				} : fromSuccessor(response({
+					plan: recorded,
+					...(scenario === "uncertain" ? { state: "prompt_delivery_uncertain",
+						recovery: { kind: "do_not_replay_prompt", error_code: "agent_spawn_prompt_unanswered" } } : {
+						state: "retry_required", recovery: { kind: "retry_required",
+							stage: "runtime_create", failed_attempt: 1, error_code: "provider_busy" },
+					}),
+				}));
+				fixture.status.mockImplementation(async (_key, authority) => {
+					if (authority.backend.generation === "generation-1") throw new DureBackendRequestError(
+						"backend_route_changed", "Restarted", { kind: "authority_changed" },
+					);
+					return status;
+				});
+				const read = startNewAgent({ ...stored.request, checkOnly: true });
+				if (scenario === "uncertain") {
+					// The note already belongs to its conversation. Open it, never resend it.
+					await expect(read).resolves.toMatchObject({ agentId: "agent-1" });
+					expect(fixture.request).toHaveBeenCalledTimes(2);
+					expect(fixture.open).toHaveBeenCalledOnce();
+					return;
+				}
+				await expect(read).rejects.toThrow();
+				expect(fixture.request).toHaveBeenCalledTimes(2);
+				fixture.request.mockResolvedValue(fromSuccessor(response({
+					plan: scenario === "missing" ? { ...plan, authority: {
+						...plan.authority, backendGeneration: successor.backend.generation,
+					} } : recorded,
+				})));
+				const retry = startNewAgent(stored.request);
+				if (scenario !== "missing" && scenario !== "unfinished" && scenario !== "two restarts") {
+					await expect(retry).rejects.toThrow();
+					expect(fixture.request).toHaveBeenCalledTimes(2);
+					expect(readNewAgentAttempt()!.prepared.route).toEqual(route);
+					return;
+				}
+				await expect(retry).resolves.toMatchObject({ agentId: "agent-1" });
+				expect(fixture.request.mock.calls.slice(2)).toEqual([
+					["agent_spawn.start", stored.prepared.body, { kind: "exact", authority: successor }],
+				]);
+				expect(fixture.open).toHaveBeenCalledOnce();
+				expect(readNewAgentAttempt()).toBeNull();
+			},
+		);
+	}
+
+	it("keeps the resolved account on a lost reply without preparing or applying again", async () => {
+		const start = automatic();
+		const ready = selection(start.requestId);
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
+			.mockRejectedValueOnce(new Error("lost"));
+		await expect(startNewAgent(start)).rejects.toThrow();
+		expect(readNewAgentAttempt()?.prepared.body.executionProfile).toEqual(profile);
+		await expect(startNewAgent({ ...start, checkOnly: true })).rejects.toThrow();
+		expect(fixture.request).toHaveBeenCalledTimes(2);
+		fixture.status.mockResolvedValueOnce(ready);
+		expect((await startNewAgent({ ...start, checkOnly: true })).providerNotice).toEqual({ provider: "claude", notice });
+		expect(fixture.request).toHaveBeenCalledTimes(2);
 	});
 });

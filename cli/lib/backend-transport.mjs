@@ -13,12 +13,12 @@ import {
   BackendTransportError,
   environmentRecipeRefusalDetails,
   integrationRefusalDetails,
+  refusalReasonDetails,
   remoteRefusalDetails,
   saysWhatToDo,
   validTransportToken as validToken,
 } from "./backend-transport-error.mjs";
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
-import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -385,6 +385,7 @@ export function parseBackendTransportResponse(
     nowMs = Date.now(),
     profile,
     requestId,
+    readProviderRefusal,
     requiredCapabilities = [],
     maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
   },
@@ -451,7 +452,7 @@ export function parseBackendTransportResponse(
     if (disposition !== undefined && !validOperationDisposition(disposition)) {
       fail("backend_transport_malformed_response");
     }
-    const details = remoteRefusalDetails(profile, response.error);
+    const details = remoteRefusalDetails(profile, response.error, readProviderRefusal);
     if (details.code === "backend_operation_unsupported") {
       failBackendLacks(profile, "backend_transport_remote_error", details);
     }
@@ -722,6 +723,7 @@ export async function performBackendProfileRequest(
   {
     deadlineMs: requestedDeadlineMs,
     localExchange = exchangeLocalBackendRequest,
+    readProviderRefusal,
     platform = process.platform, environment, spawnProcess, onStdout,
     clearResponse = false,
     maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
@@ -818,6 +820,7 @@ export async function performBackendProfileRequest(
       nowMs: now(),
       profile,
       requestId: request.requestId,
+      readProviderRefusal,
       requiredCapabilities,
       maxResponseBytes,
     });
@@ -850,27 +853,7 @@ export function backendTransportErrorReport(error, profile) {
         ? { capability: typed.details.capability }
         : {}),
       ...(typed.details?.code ? { remoteCode: typed.details.code } : {}),
-      ...(validToken(typed.details?.reasonCode)
-        ? { reasonCode: typed.details.reasonCode }
-        : {}),
-      ...(validToken(typed.details?.reasonCheck)
-        ? { reasonCheck: typed.details.reasonCheck }
-        : {}),
-      ...(isDureDomainIdV1(typed.details?.accountId)
-        ? { accountId: typed.details.accountId }
-        : {}),
-      ...(isDureDomainIdV1(typed.details?.alternative)
-        ? { alternative: typed.details.alternative }
-        : {}),
-      ...(validToken(typed.details?.reasonLogin)
-        ? { reasonLogin: typed.details.reasonLogin }
-        : {}),
-      ...(validToken(typed.details?.keptCause)
-        ? { keptCause: typed.details.keptCause }
-        : {}),
-      ...(validToken(typed.details?.pendingCheck)
-        ? { pendingCheck: typed.details.pendingCheck }
-        : {}),
+      ...refusalReasonDetails(typed.details),
       ...moveBackgroundDetails(typed.details),
       ...(validToken(typed.details?.providerCode)
         ? { providerCode: typed.details.providerCode }
@@ -885,6 +868,8 @@ export function backendTransportErrorReport(error, profile) {
       ...(typed.details?.backgroundWork
         ? { backgroundWork: typed.details.backgroundWork }
         : {}),
+      ...(typed.details?.logins ? { logins: typed.details.logins } : {}),
+      ...(typed.details?.nextRoomAtMs ? { nextRoomAtMs: typed.details.nextRoomAtMs } : {}),
       ...(typed.details?.limitResetsAtMs !== undefined
         ? { limitResetsAtMs: typed.details.limitResetsAtMs }
         : {}),

@@ -80,7 +80,7 @@ describe("shared New transport", () => {
 			"require_approvals",
 			authority,
 		);
-		expect(reply.result).toEqual(result);
+		expect(reply).toEqual({ provider: "codex", profile: result.executionProfile, notice: result.providerNotice });
 		expect(invoke).toHaveBeenCalledOnce();
 		expect(invoke).toHaveBeenCalledWith(
 			"dure_backend_request",
@@ -100,6 +100,7 @@ describe("shared New transport", () => {
 			schemaVersion: 1,
 			providerId: "claude",
 			executionProfile: { kind: "provider_default" },
+			providerNotice: { reason: "only_login" },
 		};
 		const invoke = vi
 			.fn()
@@ -114,7 +115,7 @@ describe("shared New transport", () => {
 			authority,
 			"proj-a",
 		);
-		expect(reply.result).toEqual(result);
+		expect(reply).toEqual({ provider: "claude", profile: result.executionProfile, notice: result.providerNotice });
 		expect(invoke).toHaveBeenCalledTimes(2);
 		expect(invoke).toHaveBeenNthCalledWith(
 			1,
@@ -193,4 +194,29 @@ describe("shared New transport", () => {
 			}),
 		);
 	});
+});
+
+it("checks the suggested model group and sends a terminal preference explicitly", async () => {
+	const result = {
+		schemaVersion: 1, providerId: "antigravity", executionProfile: { kind: "provider_default" },
+		providerNotice: { reason: "room", window: "weekly", leftPercent: 72 },
+	};
+	const profile = { kind: "credential_reference", reference_id: "one", credential_generation: "gen-1" };
+	const invoke = vi.fn(async () => response(result));
+	const client = createAgentStartClient(invoke);
+	invoke.mockResolvedValueOnce(response({ ...result, providerId: "kimi", executionProfile: profile }));
+	await expect(client.suggestProvider("require_approvals", authority, undefined, "native_cli")).rejects.toThrow();
+	invoke.mockResolvedValueOnce(response({ ...result, model: "gemini-model" }));
+	await expect(client.suggestProvider("require_approvals", authority, undefined, "native_cli")).rejects.toThrow();
+	invoke.mockResolvedValueOnce(response({ ...result, model: "gemini-model", executionProfile: profile }));
+	await expect(client.suggestProvider("require_approvals", authority, undefined, "native_cli")).resolves.toMatchObject({
+		provider: "antigravity", profile,
+	});
+	await expect(client.suggestProvider("require_approvals", authority, undefined, "native_cli")).rejects.toThrow();
+	expect(invoke).toHaveBeenCalledWith("dure_backend_request", expect.objectContaining({
+		operation: "agent_spawn.suggest_provider",
+		route: { kind: "exact", authority },
+		body: { schemaVersion: 1, permissionOverride: "require_approvals",
+			interactionPreference: "native_cli", hasSetupCommand: false },
+	}));
 });

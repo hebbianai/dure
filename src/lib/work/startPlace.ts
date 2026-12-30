@@ -7,9 +7,8 @@ import {
 import { parseAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
 import { chooseCloudPlace, cloudProvider, startCloud } from "./cloudPlace";
-import type { PreparedNewAgent } from "./newAgentAttempt";
 import { chosenCheckout } from "./newAgentCheckout";
-import type { StartNewAgentRequest } from "./newAgentDraft";
+import type { PreparedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 
 const here = (why: StartPlaceWhy): ChosenPlace => ({ kind: "here", why });
 
@@ -72,6 +71,8 @@ export async function placeStart(
 	request: StartNewAgentRequest,
 	prepared: PreparedNewAgent,
 ): Promise<PreparedNewAgent> {
+	// Auto and a manual login from its refusal stay on the computer shown.
+	if (request.autoProvider || request.manualLogin) return prepared;
 	const lasting = onlyIfChosen(request);
 	if (
 		lasting &&
