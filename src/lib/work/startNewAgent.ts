@@ -13,7 +13,7 @@ import {
 } from "./newAgentCheckout";
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace, startCloud } from "./cloudPlace";
 import { placeStart } from "./startPlace";
-import { goOnHere, refusedThere } from "./goOnHere";
+import { goOnHere, otherLogin, refusedThere } from "./goOnHere";
 import { cloudTaskLimit, unknownPlace } from "./startPlaceNotice";
 import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
 import { setAgentName } from "@/lib/ipc/dureAgentManager";
@@ -250,6 +250,8 @@ export const startNewAgent: StartNewAgent = async (asked) => {
 	const request = attempt?.request.requestId === hereKey(asked.requestId)
 		? { ...asked, requestId: attempt.request.requestId }
 		: asked;
+	if (asked.startOn && (!attempt || asked.requestId !== attempt.request.requestId))
+		throw new Error(t("work.new.startPending"));
 	if (attempt && attempt.request.requestId !== request.requestId)
 		throw new Error(t("work.new.startPending"));
 	if (attempt) {
@@ -257,6 +259,11 @@ export const startNewAgent: StartNewAgent = async (asked) => {
 		const status = await statusOf(attempt).catch((cause: unknown) => {
 			throw agentRunTransportError(cause);
 		});
+		if (request.startOn) {
+			const here = await goOnHere(attempt, status, prepareNewAgentStart, request.startOn);
+			if (!here) throw invalidRunReceipt();
+			return sendOnHere(here, attempt, status);
+		}
 		if (missingReceipt(status)) {
 			if (!attempt.uncertain)
 				return unlock(attempt, new Error(t("work.new.notStarted")));
@@ -273,9 +280,9 @@ export const startNewAgent: StartNewAgent = async (asked) => {
 				asRecord(status.result.receipt)?.state === "succeeded" ||
 				asRecord(status.result.receipt)?.state === "prompt_delivery_uncertain"
 			) {
-				const unknown = attempt.prepared.chosenPlace?.kind === "cloud" &&
-					!(await refusedThere(attempt, status).catch(() => undefined));
-				return completeStart(request, attempt.prepared, status, unknown);
+				const refused = await refusedThere(attempt, status).catch(() => undefined);
+				const unknown = attempt.prepared.chosenPlace?.kind === "cloud" && !refused;
+				return completeStart(request, attempt.prepared, status, unknown, otherLogin(attempt, refused));
 			}
 			const here = await goOnHere(attempt, status, prepareNewAgentStart).catch((cause: unknown) => {
 				throw agentRunTransportError(cause);
@@ -374,7 +381,10 @@ function sendOnHere(
 	attempt: NewAgentAttempt,
 	answer: DureBackendResponse,
 ): Promise<StartedNewAgent> {
-	if ("proven" in here) return completeStart(attempt.request, attempt.prepared, answer, false);
+	if ("proven" in here) return completeStart(attempt.request, attempt.prepared, answer, false, here.alternative);
+	if ("released" in here)
+		return completeStart(attempt.request, attempt.prepared, answer, false, undefined, here.released)
+			.catch((cause: unknown) => unlock(attempt, cause));
 	if ("said" in here) throw new Error(here.said);
 	return sendKept(here.next.request, here.next);
 }
@@ -514,6 +524,9 @@ async function completeStart(
 	call: DureBackendResponse,
 	/** Whether Dure chose the cloud and can't tell if it took the task. */
 	unknown = false,
+	alternative?: string,
+	/** What follows the refusal's own sentence. */
+	noted?: string,
 ): Promise<StartedNewAgent> {
 	const cloud = startCloud(request, start.chosenPlace);
 	const receipt = asRecord(call.result.receipt);
@@ -559,8 +572,8 @@ async function completeStart(
 			const step = failedStep(lifecycle.recovery, planned);
 			const sentence = unknown && step.stage === "structured_prompt_delivery"
 				? unknownPlace(request.provider, step.errorCode)
-				: undefined;
-			throw stageFailed(sentence ? { ...step, sentence } : step, details);
+				: noted && [step.sentence, noted].filter(Boolean).join(" ");
+			throw stageFailed(sentence ? { ...step, sentence } : step, { ...details, alternative });
 		}
 		throw new DureAgentRunError(
 			lifecycle.recovery.errorCode ??

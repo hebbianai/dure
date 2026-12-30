@@ -744,11 +744,15 @@ where
         if mutations.is_empty() {
             return Ok(());
         }
-        self.commit(method, params, mutations).await?;
+        // Committing wakes the queue. A start woken by this completion
+        // must see the turn released before it checks for a busy provider.
         if method == "turn/completed" {
             let mut active = self.active_turn.lock().await;
+            self.commit(method, params, mutations).await?;
             active.take();
             self.replies.ended.send_replace(());
+        } else {
+            self.commit(method, params, mutations).await?;
         }
         Ok(())
     }

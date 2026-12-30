@@ -15,7 +15,7 @@ import { useStore } from "@/store";
 import { dismissShownToasts, shownToasts } from "@/test/shownToasts";
 
 import { AgentPanelToolbarFrame } from "@/components/panels/AgentPanelToolbarFrame";
-vi.mock("@/components/agents/useAgentUpdate", () => ({ useAgentRestart: () => ({ restart: {} }) }));
+vi.mock("@/components/agents/useAgentUpdate", () => ({ useAgentRestart: () => ({ restart: {}, state: "waiting" }) }));
 vi.mock("@/components/agents/useFinishAgentRestart", () => ({ useFinishAgentRestart: () => null }));
 vi.mock("@/components/agents/useAgentMenuChoice", () => ({ useAgentMenuChoice: () => ({ profileId: "local", read: {} }) }));
 
@@ -204,7 +204,8 @@ describe("pane action menu", () => {
 	it("offers applicable actions and leaves identifiers in Pane information", () => {
 		const ids = sectionItemIds(buildPaneActionMenuSections(builderArgs()));
 		expect(ids).toEqual(expect.arrayContaining(["pin", "popout", "delegate-task", "fork", "permission-mode",
-			"rehost", "convert-standalone", "pane-info", "delete-agent", "close"]));
+			"convert-standalone", "pane-info", "delete-agent", "close"]));
+		expect(buildPaneActionMenuSections(builderArgs())[0].id).toBe("restart");
 		expect(ids).not.toContain("copy-host-id");
 		expect(ids).not.toContain("copy-pane-id");
 	});
@@ -272,9 +273,11 @@ describe("pane action menu surfaces", () => {
     render(<OpenedDropdown sections={built} />);
     const rows = rowsIn(await screen.findByRole("menu")).map((row) => row?.trim());
     const restart = rows.indexOf(t("agents.restart.action"));
-    expect(restart).toBeGreaterThan(0);
-    expect(rows.slice(restart - 1, restart + 4)).toEqual([
-      "---", t("agents.restart.action"), t("agents.keepAwake.on"), t("agents.followChecks.on"), "---",
+    expect(restart).toBe(0);
+    expect(rows[1]).toBe("---");
+    const awake = rows.indexOf(t("agents.keepAwake.on"));
+    expect(rows.slice(awake - 1, awake + 3)).toEqual([
+      "---", t("agents.keepAwake.on"), t("agents.followChecks.on"), "---",
     ]);
   });
 
@@ -407,7 +410,7 @@ describe("pane action menu surfaces", () => {
     await waitFor(() => expect(openExternalWorkspace).toHaveBeenCalledWith("cursor"));
   });
 
-  it("offers permission-mode relaunch separately from current-build rehost", async () => {
+  it("offers permission-mode relaunch separately from restart", async () => {
     const changePermissionMode = vi.fn();
     const menuSections = buildPaneActionMenuSections({
       agent: {
@@ -458,7 +461,7 @@ describe("pane action menu surfaces", () => {
     );
 
     expect(
-      await screen.findByRole("menuitem", { name: "현재 빌드로 다시 시작" }),
+      await screen.findByRole("menuitem", { name: "다시 시작" }),
     ).toBeTruthy();
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "권한 모드 변경…" }),

@@ -34,7 +34,7 @@ interface CloudProvider {
 	decidable?: true;
 	writerCapability?: string;
 	validId(id: string): boolean;
-	failure(code: string): string | undefined;
+	failure(code: string, detail?: string | null): string | undefined;
 }
 
 const adapters: Partial<Record<Provider, CloudProvider>> = {
@@ -101,10 +101,10 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 				provider: this.reviewIn,
 			});
 		},
-		failure(code) {
+		failure(code, detail) {
 			// Beside a failed turn this code's words are only the next step. A
 			// failed start has no such line, so it keeps the start's own.
-			const failure = code === "cloud_turn_failed" ? undefined : cloudTurnFailure(code);
+			const failure = code === "cloud_turn_failed" ? undefined : cloudTurnFailure(code, detail);
 			if (failure) return resolveText(failure);
 		},
 		environments: {

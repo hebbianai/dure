@@ -515,6 +515,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     file,
     permissionModeBusy,
     pinned,
+    quickCommands: hmuxBinding ? quickCommands.section : undefined,
     ...rehostActions,
     removableWorktree: Boolean(removableWorktree),
     reviewConversation: () => requestManagedRecovery(props.api.id),
@@ -569,7 +570,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     <PaneActionContextMenu
       open={paneContextMenuOpen}
       onOpenChange={(open) => { setPaneContextMenuOpen(open); quickCommands.captureTarget(open); }}
-      sections={hmuxBinding ? [quickCommands.section, ...paneMenuSections] : paneMenuSections}
+      sections={paneMenuSections}
     >
     {/* The header is one row on the opaque glass/header band (design
         2355:50233). The band itself is painted by the tabs-and-actions
@@ -759,7 +760,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
             quickCommands.captureTarget(open);
           }}
           foldedHeader={foldedHeader}
-          sections={hmuxBinding ? [quickCommands.section, ...paneMenuSections] : paneMenuSections}
+          sections={paneMenuSections}
           trigger={
             // Not on the shared tooltip: this element is the dropdown's own
             // trigger, and a wrapper between them would swallow the props the
