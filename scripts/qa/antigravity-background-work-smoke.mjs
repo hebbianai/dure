@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// node scripts/qa/antigravity-background-work-smoke.mjs --bin DIR [--agy FILE] [--cases background,idle] [--hooks-dir DIR]
+// node scripts/qa/antigravity-background-work-smoke.mjs --bin DIR [--agy FILE] [--cases background,idle,rest] [--hooks-dir DIR]
 // DIR for --bin contains dure-control-plane, hmux and hmux-runtime.
 // Drives the real `agy` CLI in a disposable home against a local stand-in
 // Gemini SSE server (no account sign-in or network needed).
@@ -9,6 +9,10 @@
 //     survives, and starts its next turn promptly when a message is sent.
 //   - idle: a turn that ends with nothing left running reports `waiting`,
 //     accumulates semantic idle time, and starts its next turn on a message.
+//   - rest: an idle agent goes to rest and wakes with its conversation intact,
+//     both after a turn and after a resume before its first turn in the new
+//     process (`source: process_lifecycle`, `semanticIdleMs: null`), while
+//     unsent draft text keeps it awake.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -22,14 +26,14 @@ import { parseArgs, promisify } from "node:util";
 
 const execute = promisify(execFile);
 const quoted = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
-const allCases = ["background", "idle"];
+const allCases = ["background", "idle", "rest"];
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
 export function selectedCases(list) {
   if (list === undefined) return allCases;
   const selected = list.split(",").map((mode) => mode.trim()).filter(Boolean);
   assert.ok(selected.length > 0 && selected.every((mode) => allCases.includes(mode)),
-    "Use background, idle, or background,idle");
+    "Use any comma-separated combination of background, idle, rest");
   return selected;
 }
 
@@ -76,14 +80,22 @@ function startStandInGeminiServer(state) {
         .filter((entry) => entry.role === "user")
         .flatMap((entry) => (entry.parts ?? []).filter((p) => typeof p.text === "string").map((p) => p.text));
       const fnResponses = allParts.filter((p) => p.functionResponse);
-      const lastUser = userTexts.at(-1) ?? "";
+      const nonSystemUsers = userTexts.filter(
+        (text) => !text.startsWith("The following is a <SYSTEM_MESSAGE>"),
+      );
+      const lastUser = nonSystemUsers.at(-1) ?? userTexts.at(-1) ?? "";
       const isTitleCall = req.url.includes("flash-lite");
 
       let part;
       if (isTitleCall) {
         part = { text: "QA Session Title" };
       } else {
-        state.modelCalls.push({ ts: Date.now(), fnResponses: fnResponses.length, lastUser: lastUser.slice(0, 160) });
+        state.modelCalls.push({
+          ts: Date.now(),
+          fnResponses: fnResponses.length,
+          lastUser: lastUser.slice(0, 160),
+          userTexts,
+        });
         if (lastUser.includes("Dure inbox message") || lastUser.includes("QA_FOLLOWUP_")) {
           state.followupModelCalls += 1;
           part = { text: "FOLLOWUP_TURN_OK" };
@@ -318,15 +330,17 @@ exec ${quoted(agyBin)} "$@"
     agent = summary.agentId;
     assert.ok(agent);
 
-    const inspectSession = async () => {
-      const { binding, runtimeWorkspaceId } = (await dure("runtime", "get", agent)).result.receipt.authority.authority;
+    const inspectSession = async (preloadedRt) => {
+      const rt = preloadedRt ?? (await dure("runtime", "get", agent)).result;
+      if (rt.state !== "stable") return { rt, binding: null, runtimeWorkspaceId: null, shown: null, screen: [] };
+      const { binding, runtimeWorkspaceId } = rt.receipt.authority.authority;
       const shown = JSON.parse(await command(environment.DURE_HMUX_BIN, [
         "--discovery-root", discovery, "--json", "session", "show", binding.sessionId, "--workspace", runtimeWorkspaceId,
       ]));
       const screen = JSON.parse(await command(environment.DURE_HMUX_BIN, [
         "--discovery-root", discovery, "--json", "read", binding.sessionId, "--workspace", runtimeWorkspaceId, "--lines", "35",
       ])).lines;
-      return { binding, runtimeWorkspaceId, shown, screen };
+      return { rt, binding, runtimeWorkspaceId, shown, screen };
     };
 
     const sessionFence = async (sessionId) => {
@@ -341,10 +355,12 @@ exec ${quoted(agyBin)} "$@"
       : []);
 
     // Complete agy's first-run onboarding wizard in the fresh disposable home if shown.
-    await sleep(1500);
-    for (let step = 0; step < 6; step += 1) {
+    // Wait up to 20s for either the onboarding prompt or the first turn's model call
+    // so slow cold starts do not exit the loop before "Finish setup" appears.
+    for (let step = 0; step < 25 && serverState.modelCalls.length === 0; step += 1) {
+      await sleep(800);
       const snap = await inspectSession();
-      if (snap.shown.agentRuntimeState?.program_status?.message !== "Finish setup") break;
+      if (snap.shown?.agentRuntimeState?.program_status?.message !== "Finish setup") continue;
       const entry = await sessionFence(snap.binding.sessionId);
       const fence = Object.fromEntries(["workspace_id", "session_id", "runner_principal", "runner_instance",
         "channel_epoch", "host_instance_id", "terminal_epoch"].map((key) => [key, entry[key]]));
@@ -362,7 +378,6 @@ exec ${quoted(agyBin)} "$@"
       } else {
         await pressKey("Enter");
       }
-      await sleep(800);
     }
 
     // Wait for the first turn's Stop hook.
@@ -372,14 +387,146 @@ exec ${quoted(agyBin)} "$@"
     const hooksAfterFirstTurn = readHooks();
     const firstStop = hooksAfterFirstTurn.find((hook) => hook.hookEventName === "Stop");
     assert.equal(firstStop.terminationReason, "NO_TOOL_CALL");
-    assert.equal(firstStop.fullyIdle, mode === "idle", `${mode}: unexpected Stop.fullyIdle`);
+    assert.equal(firstStop.fullyIdle, mode !== "background", `${mode}: unexpected Stop.fullyIdle`);
 
     const settled = await inspectSession();
     const state = settled.shown.agentRuntimeState;
     assert.equal(state?.source, "provider_event", `${mode}: expected provider_event state`);
     assert.equal(state?.attention, "none");
 
-    if (mode === "background") {
+    if (mode === "rest") {
+      assert.equal(state.activity, "waiting", `rest: expected waiting (state=${JSON.stringify(state)})`);
+      assert.notEqual(state.background_work, true, "rest: unexpected background_work");
+      assert.equal(state.turn_completed_count, "1", "rest: expected turn_completed_count=1");
+      assert.notEqual(settled.shown.semanticIdleMs, null, "rest: expected semanticIdleMs to start counting");
+
+      const setIdlePolicy = async (policy) => {
+        const current = await call("agent_runtime.idle.inspect", {});
+        return await call("agent_runtime.idle.configure", {
+          expectedRevision: current.policyRevision ?? 0,
+          policy,
+        });
+      };
+
+      // Phase 1: Restart with wakeAfterStop (no unread inbox messages) so agy resumes
+      // `--conversation <id>` with source=process_lifecycle, turns=0, semanticIdleMs=null.
+      await call("agent_runtime.hibernate", {
+        agentId: agent,
+        expectedSourceRevision: settled.rt.receipt.selectionRevision,
+        wakeAfterStop: true,
+      });
+      const resumedSnap = await until(async () => {
+        const snap = await inspectSession();
+        const st = snap.shown?.agentRuntimeState;
+        return st?.source === "process_lifecycle" && st?.program_status?.state === "idle" ? snap : null;
+      }, 25_000, "rest: resumed before-first-report idle state");
+      assert.equal(resumedSnap.shown.agentRuntimeState?.turn_completed_count, "0");
+      assert.equal(resumedSnap.shown.semanticIdleMs, null);
+
+      // Phase 2: Type an unsent draft, enable a 5s idle threshold, and confirm an actual
+      // idle scan pass observes and protects the resumed agent for pending input.
+      const draftText = "draft";
+      const entry = await sessionFence(resumedSnap.binding.sessionId);
+      const fence = Object.fromEntries(["workspace_id", "session_id", "runner_principal", "runner_instance",
+        "channel_epoch", "host_instance_id", "terminal_epoch"].map((key) => [key, entry[key]]));
+      await command(environment.DURE_HMUX_BIN, [
+        "--discovery-root", discovery, "command-input", "--target", resumedSnap.binding.sessionId,
+        "--expected-fence-json", JSON.stringify(fence), "--text", draftText,
+      ]);
+      await until(async () => (await inspectSession()).shown?.controllerInputPending === true,
+        10_000, "rest: controllerInputPending=true after typing draft");
+
+      const configuredForResume = await setIdlePolicy({ mode: "enabled", afterMs: 5000 });
+      const protectedPass = await until(async () => {
+        const idleStatus = await call("agent_runtime.idle.inspect", {});
+        if (idleStatus.policyRevision !== configuredForResume.policyRevision || !idleStatus.observedAtMs) {
+          return null;
+        }
+        const row = idleStatus.agents?.find((item) => item.agentId === agent);
+        return row?.state === "protected" && row?.reasonCode === "hmux_controller_input_pending" ? row : null;
+      }, 30_000, "rest: idle scan pass protecting agent with unsent draft");
+      assert.equal(protectedPass.reasonCode, "hmux_controller_input_pending");
+      const whileDrafting = (await dure("runtime", "get", agent)).result;
+      assert.equal(whileDrafting.state, "stable",
+        `rest: unsent draft must prevent idle rest (got ${JSON.stringify(whileDrafting)})`);
+
+      // Erase the unsent draft and confirm the resumed before-first-turn agent now rests.
+      for (let i = 0; i < draftText.length; i += 1) {
+        await command(environment.DURE_HMUX_BIN, [
+          "--discovery-root", discovery, "command-input", "--target", resumedSnap.binding.sessionId,
+          "--expected-fence-json", JSON.stringify(fence), "--key", "Backspace",
+        ]);
+      }
+      await until(async () => (await inspectSession()).shown?.controllerInputPending === false,
+        10_000, "rest: controllerInputPending=false after erasing draft");
+
+      const firstRest = await until(async () => {
+        const rt = (await dure("runtime", "get", agent)).result;
+        return rt.state === "transitioning" && rt.stage === "source_stopped" ? rt : null;
+      }, 45_000, "rest: automatic idle rest of resumed before-first-turn agy");
+      assert.equal(firstRest.deferredTarget?.state, "waiting", "rest: expected deferredTarget waiting");
+      await setIdlePolicy({ mode: "disabled" });
+
+      // Phase 3: Wake the rested before-first-turn agent via `dure send` and prove Turn 2
+      // receives the Turn 1 conversation context.
+      const send1 = await dure("send", agent, `QA_FOLLOWUP_REST_1_${randomUUID()}`);
+      const deliveryTag1 = send1.receipt?.deliveries?.[0]?.receiptId?.replace(/^delivery-/, "").slice(0, 12);
+      assert.ok(deliveryTag1, `rest: expected Turn 2 delivery receipt (${JSON.stringify(send1)})`);
+      await until(() => serverState.followupModelCalls >= 1, 30_000, "rest: wake and Turn 2 model call");
+      await until(
+        () => readHooks().filter((hook) => hook.hookEventName === "Stop").length >= 2,
+        20_000,
+        "rest: Turn 2 Stop hook",
+      );
+      const turn2Call = serverState.modelCalls.at(-1);
+      assert.ok(
+        turn2Call.userTexts.some((text) => text.includes("Start rest case")),
+        `rest: Turn 2 lost Turn 1 conversation context (${JSON.stringify(turn2Call.userTexts)})`,
+      );
+      assert.ok(
+        turn2Call.userTexts.some((text) => text.includes(deliveryTag1)),
+        `rest: Turn 2 missed its own inbox wake notice (${JSON.stringify(turn2Call.userTexts)})`,
+      );
+      await until(async () => {
+        const snap = await inspectSession();
+        return snap.shown?.agentRuntimeState?.turn_completed_count === "1"
+          && snap.shown?.semanticIdleMs !== null ? snap : null;
+      }, 20_000, "rest: post-turn semantic idle after Turn 2");
+
+      // Phase 4: Re-enable the 5s idle threshold after Turn 2 -> goes to rest automatically
+      // via semantic idle and wakes again with the full multi-turn conversation intact.
+      await setIdlePolicy({ mode: "enabled", afterMs: 5000 });
+      const secondRest = await until(async () => {
+        const rt = (await dure("runtime", "get", agent)).result;
+        return rt.state === "transitioning" && rt.stage === "source_stopped" ? rt : null;
+      }, 45_000, "rest: automatic idle rest after Turn 2");
+      assert.notEqual(secondRest.operationId, firstRest.operationId, "rest: expected a distinct rest operation");
+      assert.equal(secondRest.deferredTarget?.state, "waiting");
+      await setIdlePolicy({ mode: "disabled" });
+
+      const send2 = await dure("send", agent, `QA_FOLLOWUP_REST_2_${randomUUID()}`);
+      const deliveryTag2 = send2.receipt?.deliveries?.[0]?.receiptId?.replace(/^delivery-/, "").slice(0, 12);
+      assert.ok(deliveryTag2, `rest: expected Turn 3 delivery receipt (${JSON.stringify(send2)})`);
+      await until(() => serverState.followupModelCalls >= 2, 30_000, "rest: wake and Turn 3 model call");
+      await until(
+        () => readHooks().filter((hook) => hook.hookEventName === "Stop").length >= 3,
+        20_000,
+        "rest: Turn 3 Stop hook",
+      );
+      const turn3Call = serverState.modelCalls.at(-1);
+      assert.ok(
+        turn3Call.userTexts.some((text) => text.includes("Start rest case")),
+        `rest: Turn 3 lost Turn 1 conversation context (${JSON.stringify(turn3Call.userTexts)})`,
+      );
+      assert.ok(
+        turn3Call.userTexts.some((text) => text.includes(deliveryTag1)),
+        `rest: Turn 3 lost Turn 2 conversation context (${JSON.stringify(turn3Call.userTexts)})`,
+      );
+      assert.ok(
+        turn3Call.userTexts.filter((text) => text.includes("Dure inbox message:")).length >= 2,
+        `rest: Turn 3 missed its second inbox wake notice (${JSON.stringify(turn3Call.userTexts)})`,
+      );
+    } else if (mode === "background") {
       assert.equal(state.activity, "working", "background: Host should project working beside background_work");
       assert.equal(
         state.background_work,
@@ -432,32 +579,34 @@ exec ${quoted(agyBin)} "$@"
       assert.notEqual(settled.shown.semanticIdleMs, null, "idle: expected semanticIdleMs to start counting");
     }
 
-    // Send a durable inbox message and verify the wake triggers immediately and starts the next turn.
-    const marker = `QA_FOLLOWUP_${randomUUID()}`;
-    const sendReply = await dure("send", agent, marker);
-    const wake = sendReply.receipt?.deliveries?.[0]?.wake;
-    assert.equal(
-      wake?.state,
-      "triggered",
-      `${mode}: expected immediate wake, got ${JSON.stringify(wake)} (diagnostic=${JSON.stringify(sendReply.diagnostic)})`,
-    );
+    if (mode !== "rest") {
+      // Send a durable inbox message and verify the wake triggers immediately and starts the next turn.
+      const marker = `QA_FOLLOWUP_${randomUUID()}`;
+      const sendReply = await dure("send", agent, marker);
+      const wake = sendReply.receipt?.deliveries?.[0]?.wake;
+      assert.equal(
+        wake?.state,
+        "triggered",
+        `${mode}: expected immediate wake, got ${JSON.stringify(wake)} (diagnostic=${JSON.stringify(sendReply.diagnostic)})`,
+      );
 
-    await until(() => serverState.followupModelCalls >= 1, 15_000, `${mode}: follow-up turn model call`);
-    await until(
-      () => readHooks().filter((hook) => hook.hookEventName === "Stop").length >= 2,
-      15_000,
-      `${mode}: second Stop hook`,
-    );
-    await sleep(1000);
+      await until(() => serverState.followupModelCalls >= 1, 15_000, `${mode}: follow-up turn model call`);
+      await until(
+        () => readHooks().filter((hook) => hook.hookEventName === "Stop").length >= 2,
+        15_000,
+        `${mode}: second Stop hook`,
+      );
+      await sleep(1000);
 
-    const afterFollowup = await inspectSession();
-    if (mode === "background") {
-      assert.equal(afterFollowup.shown.agentRuntimeState?.background_work, true,
-        "background: background_work must remain true while sleep 60 still runs");
-      assert.equal(afterFollowup.shown.semanticIdleMs, null);
-    } else {
-      assert.equal(afterFollowup.shown.agentRuntimeState?.activity, "waiting");
-      assert.equal(afterFollowup.shown.agentRuntimeState?.turn_completed_count, "2");
+      const afterFollowup = await inspectSession();
+      if (mode === "background") {
+        assert.equal(afterFollowup.shown.agentRuntimeState?.background_work, true,
+          "background: background_work must remain true while sleep 60 still runs");
+        assert.equal(afterFollowup.shown.semanticIdleMs, null);
+      } else {
+        assert.equal(afterFollowup.shown.agentRuntimeState?.activity, "waiting");
+        assert.equal(afterFollowup.shown.agentRuntimeState?.turn_completed_count, "2");
+      }
     }
 
     // Confirm Dure's Antigravity lifecycle hook logged no report failures.

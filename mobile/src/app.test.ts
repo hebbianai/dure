@@ -12,6 +12,7 @@ import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { ConversationEntry } from "./conversationEntryWire";
 import type { HubProbeSession, SessionResolution } from "./ipc";
 import { answered, newFailed, newOffer, newResult } from "../qa/newAgentFixture";
+import type { ProviderMoveAnswer, ProviderMoveInput } from "./providerMoveWire";
 import type { RemoteSession } from "./sessions";
 import { HELP_URL, privacyPolicyUrl } from "./openExternal";
 import { phoneUpdateSource } from "./appStore";
@@ -35,6 +36,8 @@ let pairFromScanError: unknown;
 let pairOfflineError: unknown;
 /** Loses the next account switch's answer, as a dropped relay would. */
 let rejectNextAccountSwitch = false;
+/** The paired computer's answer about another provider (#2857). */
+let providerMoveAnswer: (input: ProviderMoveInput) => Promise<ProviderMoveAnswer>;
 /** Why the computer refuses the next agent setting; undefined applies it. */
 let refuseNextAgentSetting: string | undefined;
 /** Why the computer refuses the next agent removal; undefined removes it. */
@@ -569,6 +572,8 @@ vi.mock("@tauri-apps/api/core", () => ({
           detail: null,
           code: null,
         });
+      case "hub_provider_move":
+        return providerMoveAnswer(args.input as ProviderMoveInput);
       case "hub_session_accounts":
         return Promise.resolve({
           outcome: "listed",
@@ -1091,6 +1096,7 @@ async function openAllSessions(): Promise<HTMLElement> {
 // 그 증상은 이 파일 어디에서도 컴퓨터를 언급하지 않는 시험이 깨지는 모양으로
 // 나타난다.
 beforeEach(() => {
+  invocations.length = 0;
   hubFailures = [];
   hubRows = [];
   hubNewOffered = false;
@@ -1098,6 +1104,7 @@ beforeEach(() => {
   pushActivationChannel = undefined;
   launchTap = undefined;
   rejectNextAccountSwitch = false;
+  providerMoveAnswer = async () => ({ outcome: "refused", code: "unsupported" });
   refuseNextAgentSetting = undefined;
   catalogLagsAgentSetting = false;
   lateCatalog = undefined;
@@ -8720,6 +8727,134 @@ describe("세션 화면의 데스크탑 묶음", () => {
     root.querySelector<HTMLElement>(".session-info")?.click();
     await settle();
     expect(root.querySelector(".session-info")).toBeNull();
+  });
+
+  /** #2857: another provider, asked for with the accounts and drawn with them. */
+  describe("an agent goes on with another provider", () => {
+    const moveOffer = { agent_id: "agent-1", from_provider: "claude", to_provider: "codex", after: "goes_on", logins: [{ account_id: "codex-work", label: "Work", selectable: true }] };
+
+    async function openSheet(presentation: object) {
+      pairedLaptop();
+      hubCatalogSessions = [{
+        ...remoteSession(),
+        session_id: "hub-live",
+        session_name: "배선",
+        workspace_id: "agent-ide",
+        provider_id: "claude",
+        launch_program: null,
+        box_id: "this-laptop",
+        box_label: "맥북",
+        presentation: { kind: "agent", account: { label: "Work" }, ...presentation },
+      }];
+      const root = await openAllSessions();
+      await holdRow([...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) => node.textContent?.includes("배선")));
+      await settle();
+      [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")].find((item) => item.textContent === t("account.action"))?.click();
+      await settle();
+      return root;
+    }
+    const asked = () => invocations.filter((entry) => entry.command === "hub_provider_move").map((entry) => entry.args.input as ProviderMoveInput);
+    const goOn = async (root: HTMLElement) => {
+      root.querySelector<HTMLButtonElement>('[data-move-account="codex-work"]')?.click();
+      await settle();
+      [...root.querySelectorAll<HTMLButtonElement>(".confirm-dialog button")].find((button) => button.textContent === t("move.confirm.action"))?.click();
+      await settle();
+    };
+
+    it("asks a computer that offers no move for nothing", async () => {
+      const root = await openSheet({});
+      expect(root.querySelector(".account-sheet__list")).not.toBeNull();
+      expect(root.querySelector(".account-sheet__move")).toBeNull();
+      expect(asked()).toEqual([]);
+    });
+
+    it("moves after the question, keeps a lost press's name, and reads the new session", async () => {
+      let lost = true;
+      providerMoveAnswer = async (input) => {
+        if (input.kind === "read") return { outcome: "listed", offer: moveOffer };
+        if (lost) {
+          lost = false;
+          throw new Error("response lost");
+        }
+        return { outcome: "moved", provider: "codex", session_id: "hub-next" };
+      };
+      const root = await openSheet({ providerMove: true });
+      root.querySelector<HTMLButtonElement>('[data-move-account="codex-work"]')?.click();
+      await settle();
+      expect(asked().map((input) => input.kind)).toEqual(["read"]);
+      await goOn(root);
+      expect(root.querySelector(".account-sheet__notice--error")?.textContent).toContain("response lost");
+      await goOn(root);
+      const presses = asked().filter((input) => input.kind === "move");
+      expect(presses[0]).toMatchObject({ sessionId: "hub-live", agentId: "agent-1", fromProvider: "claude", toProvider: "codex", accountId: "codex-work" });
+      expect(presses[1].actionId).toBe(presses[0].actionId);
+      expect(root.querySelector(".account-sheet__notice--done")?.textContent).toBe(t("move.moved", { provider: "Codex" }));
+      expect(invocations.filter((entry) => entry.command === "hub_session_accounts").slice(-1)[0]?.args).toMatchObject({ sessionId: "hub-next" });
+      expect(asked().slice(-1)[0]).toEqual({ kind: "read", sessionId: "hub-next" });
+    });
+
+    it("offers no account of the old provider while the new session isn't known", async () => {
+      providerMoveAnswer = async (input) => (input.kind === "read" ? { outcome: "listed", offer: moveOffer } : { outcome: "already_elsewhere", provider: "codex" });
+      const root = await openSheet({ providerMove: true });
+      await goOn(root);
+      expect(root.querySelector(".account-sheet__notice--done")?.textContent).toBe(t("move.alreadyThere", { provider: "Codex" }));
+      expect(root.querySelector(".account-sheet__list")).toBeNull();
+    });
+
+    it("cancels exactly the move that waits", async () => {
+      const waits = { ...moveOffer, waiting: { change_id: "change-7", account_id: "codex-work" } };
+      providerMoveAnswer = async (input) => (input.kind === "cancel" ? { outcome: "cancelled", offer: moveOffer } : { outcome: "listed", offer: waits });
+      const root = await openSheet({ providerMove: true });
+      root.querySelector<HTMLButtonElement>(".account-sheet__move button")?.click();
+      await settle();
+      expect(asked().slice(-1)[0]).toMatchObject({ kind: "cancel", agentId: "agent-1", changeId: "change-7" });
+      expect(root.querySelector('[data-move-account="codex-work"]')).toBeInstanceOf(HTMLButtonElement);
+    });
+
+    it("keeps its place through the question, and goes to the top for a line there", async () => {
+      providerMoveAnswer = async (input) => (input.kind === "read" ? { outcome: "listed", offer: moveOffer } : { outcome: "refused", code: "at_limit" });
+      const root = await openSheet({ providerMove: true });
+      const panel = () => root.querySelector<HTMLElement>(".account-sheet .sheet__panel")!;
+      panel().scrollTop = 240;
+      panel().dispatchEvent(new Event("scroll"));
+      root.querySelector<HTMLButtonElement>('[data-move-account="codex-work"]')?.click();
+      await settle();
+      expect(panel().scrollTop).toBe(240);
+      [...root.querySelectorAll<HTMLButtonElement>(".confirm-dialog button")].find((button) => button.textContent === t("취소"))?.click();
+      await settle();
+      expect(root.querySelector(".confirm-dialog")).toBeNull();
+      expect(panel().scrollTop).toBe(240);
+      await goOn(root);
+      expect(root.querySelector(".account-sheet__notice--error")).not.toBeNull();
+      expect(panel().scrollTop).toBe(0);
+    });
+
+    it("keeps its rows, locked, while it is read again after an account switch", async () => {
+      let answer!: (answer: ProviderMoveAnswer) => void;
+      let reads = 0;
+      providerMoveAnswer = (input) => {
+        reads += input.kind === "read" ? 1 : 0;
+        return reads === 1 ? Promise.resolve({ outcome: "listed", offer: moveOffer }) : new Promise((resolve) => (answer = resolve));
+      };
+      const root = await openSheet({ providerMove: true });
+      root.querySelector<HTMLButtonElement>('[data-account="acct-spare"]')?.click();
+      await settle();
+      [...root.querySelectorAll<HTMLButtonElement>(".confirm-dialog button")].find((button) => button.textContent === t("account.confirm.action"))?.click();
+      await settle();
+      expect(reads).toBe(2);
+      expect(root.querySelector<HTMLButtonElement>('[data-move-account="codex-work"]')?.disabled).toBe(true);
+      answer({ outcome: "listed", offer: { ...moveOffer, held: "other_change", logins: [] } });
+      await settle();
+      expect(root.querySelector(".account-sheet__held")?.textContent).toBe(t("move.held.otherChange", { provider: "Codex" }));
+    });
+
+    it("closes for the folder question that the move waits for", async () => {
+      providerMoveAnswer = async (input) =>
+        input.kind === "read" ? { outcome: "listed", offer: moveOffer } : { outcome: "asks_folder", folder_operation_id: "move-agent-1" };
+      const root = await openSheet({ providerMove: true });
+      await goOn(root);
+      expect(root.querySelector(".account-sheet")).toBeNull();
+    });
   });
 
   /**

@@ -166,6 +166,7 @@ mod capability_wire;
 mod client_link;
 mod client_outbox;
 mod conversation_storage;
+mod macos_local_network;
 mod project_accounts;
 mod replacement;
 mod service_lifecycle;
@@ -1011,7 +1012,11 @@ impl ServiceState {
     ) -> Result<OwnedSemaphorePermit, BackendDispatchError> {
         if !matches!(
             operation,
-            "backend.ping" | "backend.release" | "backend.scope" | "backend.shutdown"
+            "backend.ping"
+                | "backend.release"
+                | "backend.scope"
+                | "backend.shutdown"
+                | macos_local_network::STATUS_OPERATION
         ) && !dure_app::is_durable_agent_observation(operation)
             && !self.is_mutation_authority()
         {
@@ -2044,6 +2049,7 @@ async fn list_sessions(state: &ServiceState, body: SessionsListBody) -> Result<V
     }
     let mut sessions = catalog.sessions;
     session_chat_runtime::attach(state, &mut sessions).await;
+    macos_local_network::attach_host_launch_mode(&mut sessions).await;
     let mut response = json!({
         "schemaVersion": 1,
         "complete": true,
@@ -4624,6 +4630,14 @@ pub(crate) async fn dispatch_authorized(
                 ));
             }
             Ok(json!({ "schemaVersion": 1, "scopeId": state.scope_id }))
+        }
+        macos_local_network::STATUS_OPERATION => {
+            macos_local_network::status(&request.expected.required_capabilities, &request.body)
+                .await
+        }
+        macos_local_network::REQUEST_OPERATION => {
+            macos_local_network::request(&request.expected.required_capabilities, &request.body)
+                .await
         }
         "backend.shutdown" => {
             let body: BackendShutdownBody = serde_json::from_value(request.body.clone())

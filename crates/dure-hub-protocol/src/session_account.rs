@@ -119,7 +119,7 @@ const MAX_KNOWN_UNIX_MS: i64 = 8_640_000_000_000_000;
 
 /// Reads `signed_out` leniently so an unfamiliar or malformed value on one
 /// account counts as absent instead of failing the entire account list.
-fn lenient_signed_out<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn lenient_signed_out<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<AccountSignedOut>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
@@ -145,7 +145,7 @@ fn lenient_signed_out<'de, D: serde::Deserializer<'de>>(
 
 /// Reads an optional epoch millisecond timestamp leniently so an unfamiliar or
 /// malformed value on one account counts as absent instead of failing the list.
-fn lenient_unix_ms<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn lenient_unix_ms<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<i64>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
@@ -156,7 +156,7 @@ fn lenient_unix_ms<'de, D: serde::Deserializer<'de>>(
 
 /// Reads an optional non-empty string leniently so an unfamiliar or malformed
 /// value on one account counts as absent instead of failing the list.
-fn lenient_non_empty_string<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn lenient_non_empty_string<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;

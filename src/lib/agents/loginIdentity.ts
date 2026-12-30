@@ -3,7 +3,7 @@
  * 위치에서 쓰고, 같은 대상은 60초 캐시로 IPC 왕복을 아낀다. 계정 전환/재로그인
  * 반영은 캐시 만료로 충분하다(표시용 정보).
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { create } from "zustand";
 import { accountLoginIdentity, type AccountLoginIdentity } from "@/lib/ipc";
 import type { Provider } from "@/types";
@@ -17,13 +17,18 @@ const cache = new Map<string, { at: number; value: AccountLoginIdentity }>();
  * again, and when a sign-in to it last worked here. */
 const useLogins = create<Readonly<Record<string, { due: number; signedInAtMs?: number }>>>()(() => ({}));
 
-function cacheKey(provider: Provider, dir: string | undefined): string {
+export function loginIdentityKey(provider: Provider, dir: string | undefined): string {
   return `${provider}|${dir ?? ""}`;
+}
+
+function freshCachedIdentity(key: string): AccountLoginIdentity | undefined {
+  const hit = cache.get(key);
+  return hit && Date.now() - hit.at < TTL_MS ? hit.value : undefined;
 }
 
 /** Reads a login anew where it is shown: it may have changed outside Dure. */
 export function rereadLoginIdentity(provider: Provider, dir: string | undefined): void {
-  const key = cacheKey(provider, dir);
+  const key = loginIdentityKey(provider, dir);
   cache.delete(key);
   useLogins.setState((logins) => ({ [key]: { ...logins[key], due: (logins[key]?.due ?? 0) + 1 } }));
 }
@@ -33,7 +38,7 @@ export function rereadLoginIdentity(provider: Provider, dir: string | undefined)
 type SignedInLogin = { provider: Provider; dir?: string; server?: { id: string; referenceId?: string } };
 
 const loginKey = ({ provider, dir, server }: SignedInLogin) =>
-  server ? `${provider}|${JSON.stringify([server.id, server.referenceId])}` : cacheKey(provider, dir);
+  server ? `${provider}|${JSON.stringify([server.id, server.referenceId])}` : loginIdentityKey(provider, dir);
 
 export function noteLoginSignedIn(login: SignedInLogin): void {
   const key = loginKey(login);
@@ -60,33 +65,117 @@ export function useLoginIdentity(
   provider: Provider | undefined,
   dir: string | undefined,
 ): AccountLoginIdentity | null | undefined {
-  const shown = provider && cacheKey(provider, dir);
-  const due = useLogins((logins) => (shown ? logins[shown]?.due : undefined));
-  const [read, setRead] = useState<{ key: string; value: AccountLoginIdentity | null }>();
+  const shown = provider && loginIdentityKey(provider, dir);
+  const due = useLogins((logins) => (shown ? (logins[shown]?.due ?? 0) : 0));
+  const [read, setRead] = useState<{ key: string; due: number; value: AccountLoginIdentity | null }>();
   useEffect(() => {
-    void due;
-    if (!provider) return;
-    const key = cacheKey(provider, dir);
-    const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < TTL_MS) {
-      setRead({ key, value: hit.value });
+    if (!provider || !shown) return;
+    const hit = freshCachedIdentity(shown);
+    if (hit) {
+      setRead({ key: shown, due, value: hit });
       return;
     }
     let stale = false;
+    const startedDue = due;
     accountLoginIdentity(provider, dir)
       .then((value) => {
-        cache.set(key, { at: Date.now(), value });
-        if (!stale) setRead({ key, value });
+        if (stale || (useLogins.getState()[shown]?.due ?? 0) !== startedDue) return;
+        cache.set(shown, { at: Date.now(), value });
+        setRead({ key: shown, due: startedDue, value });
       })
       .catch(() => {
-        // A failed refresh keeps the previous identity for this login.
-        if (!stale) setRead((last) => last?.key === key ? last : { key, value: null });
+        // Keep a prior read from the same epoch; never preserve a pre-invalidation read.
+        if (stale || (useLogins.getState()[shown]?.due ?? 0) !== startedDue) return;
+        setRead((last) =>
+          last?.key === shown && last.due === startedDue
+            ? last
+            : { key: shown, due: startedDue, value: null },
+        );
       });
     return () => {
       stale = true;
     };
-  }, [provider, dir, due]);
+  }, [provider, dir, shown, due]);
   // One being read again stays as it was until then.
   if (!shown) return null;
   return read?.key === shown ? read.value : undefined;
+}
+
+/** Reads login identities for local directories when `enabled` is true, reusing
+ * the shared TTL cache and sign-in timestamps without issuing calls while closed. */
+export function useLoginIdentities(
+  provider: Provider,
+  dirs: readonly (string | undefined)[],
+  enabled: boolean,
+): {
+  identities: ReadonlyMap<string, AccountLoginIdentity | null | undefined>;
+  signedInAt: ReadonlyMap<string, number>;
+} {
+  const dirStamp = dirs.map((dir) => dir ?? "\0").join("\u0001");
+  const entries = useMemo(() => {
+    const seen = new Set<string>();
+    return dirs.flatMap((dir) => {
+      const key = loginIdentityKey(provider, dir);
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [{ key, dir }];
+    });
+  }, [provider, dirStamp]);
+  const loginsStamp = useLogins((logins) =>
+    entries.map(({ key }) => `${logins[key]?.due ?? 0}:${logins[key]?.signedInAtMs ?? ""}`).join(","),
+  );
+  const [reads, setReads] = useState<
+    Readonly<Record<string, { due: number; value: AccountLoginIdentity | null }>>
+  >({});
+
+  useEffect(() => {
+    void loginsStamp;
+    if (!enabled) return;
+    let stale = false;
+    for (const { key, dir } of entries) {
+      const startedDue = useLogins.getState()[key]?.due ?? 0;
+      const hit = freshCachedIdentity(key);
+      if (hit) {
+        setReads((prev) =>
+          prev[key]?.due === startedDue && prev[key]?.value === hit
+            ? prev
+            : { ...prev, [key]: { due: startedDue, value: hit } },
+        );
+        continue;
+      }
+      accountLoginIdentity(provider, dir)
+        .then((value) => {
+          if (stale || (useLogins.getState()[key]?.due ?? 0) !== startedDue) return;
+          cache.set(key, { at: Date.now(), value });
+          setReads((prev) => ({ ...prev, [key]: { due: startedDue, value } }));
+        })
+        .catch(() => {
+          if (stale || (useLogins.getState()[key]?.due ?? 0) !== startedDue) return;
+          setReads((prev) =>
+            prev[key]?.due === startedDue
+              ? prev
+              : { ...prev, [key]: { due: startedDue, value: null } },
+          );
+        });
+    }
+    return () => {
+      stale = true;
+    };
+  }, [provider, entries, loginsStamp, enabled]);
+
+  return useMemo(() => {
+    const identities = new Map<string, AccountLoginIdentity | null | undefined>();
+    const signedInAt = new Map<string, number>();
+    const logins = useLogins.getState();
+    for (const { key } of entries) {
+      const currentDue = logins[key]?.due ?? 0;
+      const retained = reads[key];
+      const retainedValue =
+        retained && retained.due === currentDue ? retained.value : undefined;
+      identities.set(key, freshCachedIdentity(key) ?? retainedValue);
+      const at = logins[key]?.signedInAtMs;
+      if (at !== undefined) signedInAt.set(key, at);
+    }
+    return { identities, signedInAt };
+  }, [entries, reads, loginsStamp]);
 }

@@ -264,7 +264,8 @@
       "macos": [
         "agent_runtime.pr_review.person_answer.v1",
         "apps.relay.v1",
-        "backend.app_answers.v1"
+        "backend.app_answers.v1",
+        "macos_local_network.v1"
       ],
       "linux": [
         "account_usage.collect.claude.v1",

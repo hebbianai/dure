@@ -28,6 +28,8 @@ export interface ConfirmDialogModel {
   readonly description: string;
   /** The verb on the confirming button — 초기화, 재설정. */
   readonly confirmLabel: string;
+  /** What is asked for loses nothing: the button isn't coloured as a danger. */
+  readonly plain?: boolean;
   /** The work is already running; both buttons refuse further presses. */
   readonly busy?: boolean;
 }
@@ -74,7 +76,7 @@ export function renderConfirmDialog(
 
   const confirm = element(
     "button",
-    "confirm-dialog__button confirm-dialog__button--confirm",
+    model.plain ? "confirm-dialog__button" : "confirm-dialog__button confirm-dialog__button--confirm",
     model.confirmLabel,
   );
   confirm.type = "button";

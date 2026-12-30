@@ -80,6 +80,30 @@ fn pr_review_waiting_is_shared_but_answering_requires_desktop_peer_verification(
     }
 }
 
+/// Only macOS backends run under Dure's session starter and can raise macOS's
+/// Local Network prompt (#4060).
+#[test]
+fn macos_local_network_is_advertised_on_macos_only() {
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../../cli/lib/control-plane-build-identity.json"
+    ))
+    .unwrap();
+    let identity = &manifest["identity"];
+    let capability = json!("macos_local_network.v1");
+    assert!(
+        !identity["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&capability)
+    );
+    for os in ["linux", "macos", "windows"] {
+        let offered = identity["platformCapabilities"][os]
+            .as_array()
+            .is_some_and(|caps| caps.contains(&capability));
+        assert_eq!(offered, os == "macos");
+    }
+}
+
 /// Named where the backend can ask the app, and nowhere else.
 #[test]
 fn the_apps_answer_is_asked_for_on_macos_and_linux() {
