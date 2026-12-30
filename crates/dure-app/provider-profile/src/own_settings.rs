@@ -854,8 +854,9 @@ fn with_table<D: Document>(document: &D, table: &str, inside: Vec<(String, D)>) 
     D::table(tables)
 }
 
-/// Identical trust already in the account is not a copy. Recording it as
-/// inherited would revoke it when the home's answer goes.
+/// Trust the account had before the home did is not a copy: recorded as one, it
+/// would go when the home's answer is taken back. With nothing known of the
+/// last launch it may be a copy, and counts as one.
 fn keep_account_trust<D: Document>(
     table: &str,
     home: &D,
@@ -886,7 +887,7 @@ fn keep_account_trust<D: Document>(
         }
         let key = digest(folder.as_bytes());
         let source = &mut from[&table][&key];
-        if last.is_none_or(|last| last[&table][&key][&level] != source[&level])
+        if last.is_some_and(|last| last[&table][&key][&level] != source[&level])
             && let Some(project) = source.as_object_mut()
         {
             project.remove(&level);

@@ -127,12 +127,14 @@ fn a_codex_answer_follows_launches_and_leaves_the_accounts_own_choices_alone() {
         for level in ["trusted", "untrusted"] {
             let root = account(level);
             std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("config.toml"), "# account\n").unwrap();
+            assert_eq!(prepare(level), Ok(false));
             let choice = format!("[projects.{}]\ntrust_level = '{level}'\n", json!(folder));
             std::fs::write(root.join("config.toml"), choice).unwrap();
         }
         let answer = FolderTrustGrant {
             provider: "codex".into(),
-            account: Some("codex-work".into()),
+            account: crate::folder_trust_account("codex", "codex-work"),
             folder: folder.into(),
             answered_on: TrustAnsweredOn::Window,
             phone: None,
@@ -158,7 +160,9 @@ fn a_codex_answer_follows_launches_and_leaves_the_accounts_own_choices_alone() {
         for name in ["work", "spare", "later"] {
             assert_eq!(prepare(name), Ok(false), "{name}");
         }
-        assert_eq!(prepare("trusted"), Ok(true));
+        // Without a file of the person's own, no launch recorded what the
+        // account had, so its trust may be a copy and goes too.
+        assert_eq!(prepare("trusted"), Ok(own_login));
         assert!(prepare("untrusted").is_err());
     }
 }

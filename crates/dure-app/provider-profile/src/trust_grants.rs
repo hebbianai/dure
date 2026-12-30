@@ -55,38 +55,20 @@ pub struct FolderTrustGrant {
     pub at_ms: u64,
 }
 
-/// The record a question about a registered login asks to write. Codex
-/// accounts take their trust from the person's own settings at every launch.
+/// The account a question about a registered login names, which is the one its
+/// answer counts for. None for Codex: its accounts take their trust from the
+/// person's own settings at every launch, so one answer there reaches them all.
 pub fn folder_trust_account(provider: &str, account: &str) -> Option<String> {
     (provider != "codex").then(|| account.to_owned())
 }
 
-/// Records the person's answer and says whether it wrote. Nothing is written
-/// or recorded where the provider wouldn't have asked. `may_answer` is asked
-/// last, under the locks, also where nothing is left to write: a phone may have
-/// been removed while this waited.
+/// Records the person's answer: `grant.folder` is trusted by that provider in
+/// that account and nowhere else, and says whether it wrote. An answer that
+/// names a Codex account stays there: an older backend's card promised no more.
+/// Nothing is written or recorded where the provider wouldn't have asked.
+/// `may_answer` is asked last, under the locks, also where nothing is left to
+/// write: a phone may have been removed while this waited.
 pub fn grant_folder_trust(
-    dure_home: &Path,
-    platform_home: &Path,
-    grant: &FolderTrustGrant,
-    may_answer: impl FnOnce() -> Result<(), String>,
-) -> Result<bool, String> {
-    // An older local backend can still ask about a named Codex account.
-    // Only new answers take the shared scope, never a grant read from disk.
-    let mut answer = std::borrow::Cow::Borrowed(grant);
-    if let Some(account) = &grant.account
-        && folder_trust_account(&grant.provider, account).is_none()
-    {
-        let (record, settings) = grant.target(dure_home, platform_home)?;
-        if !(record.file)(&settings).takes_edits() {
-            return Err("the provider keeps no settings in this account yet".into());
-        }
-        answer.to_mut().account = None;
-    }
-    grant_in_home(dure_home, platform_home, &answer, may_answer)
-}
-
-fn grant_in_home(
     dure_home: &Path,
     platform_home: &Path,
     grant: &FolderTrustGrant,
@@ -222,7 +204,7 @@ pub fn grant_project_trust(
                 phone: None,
                 at_ms,
             };
-            if let Err(why) = grant_in_home(dure_home, platform_home, &grant, &may_answer) {
+            if let Err(why) = grant_folder_trust(dure_home, platform_home, &grant, &may_answer) {
                 refused.push(format!("{}: {why}", record.provider));
             }
         }

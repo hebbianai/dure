@@ -400,12 +400,15 @@ fn an_answer_for_anything_but_the_folder_itself_is_refused() {
 }
 
 #[test]
-fn a_codex_answer_is_recorded_once_in_the_home_accounts_follow() {
+fn a_codex_answer_is_written_in_that_home_and_taken_back() {
     for account in [None, Some("codex-work")] {
         let homes = Homes::new().with_codex();
-        let own = homes.file("", ".codex/config.toml");
-        let work = homes.file("codex-work", "config.toml");
-        let before = std::fs::read(&work).unwrap();
+        let at = |account: Option<&str>| match account {
+            None => homes.file("", ".codex/config.toml"),
+            Some(account) => homes.file(account, "config.toml"),
+        };
+        let other = account.map_or(Some("codex-work"), |_| None);
+        let before = std::fs::read(at(other)).unwrap();
         let root = homes.file(account.unwrap_or_default(), "");
         assert!(crate::takes_folder_trust("codex", &root));
         let answer = homes.answer("codex", account);
@@ -413,25 +416,17 @@ fn a_codex_answer_is_recorded_once_in_the_home_accounts_follow() {
             continue;
         }
         assert_eq!(homes.grant(&answer), Ok(true));
-        let shared = homes.answer("codex", None);
-        let trusted = || crate::workspace_trusted("codex", &homes.home, &homes.folder).unwrap();
+        let trusted = || crate::workspace_trusted("codex", &root, &homes.folder).unwrap();
         assert_eq!(trusted(), Ok(true));
-        assert_eq!(homes.grants(), std::slice::from_ref(&shared));
-        let bytes = || {
-            [
-                own.clone(),
-                work.clone(),
-                homes.dure().join("worktree-trust/antigravity.json"),
-            ]
-            .map(|file| std::fs::read(file).unwrap())
-        };
-        let once = bytes();
-        assert_eq!(once[1], before);
+        assert_eq!(homes.grants(), std::slice::from_ref(&answer));
+        assert_eq!(std::fs::read(at(other)).unwrap(), before);
+        let once = std::fs::read(at(account)).unwrap();
         assert_eq!(homes.grant(&answer), Ok(false));
-        assert_eq!(bytes(), once);
-        homes.take_back(&shared).unwrap();
+        assert_eq!(std::fs::read(at(account)).unwrap(), once);
+        assert_eq!(homes.grants(), std::slice::from_ref(&answer));
+        homes.take_back(&answer).unwrap();
         assert_eq!(trusted(), Ok(false));
-        let left = std::fs::read_to_string(own).unwrap();
+        let left = std::fs::read_to_string(at(account)).unwrap();
         assert_eq!(left.trim_end(), "# mine\nmodel = \"x\"");
     }
 }
