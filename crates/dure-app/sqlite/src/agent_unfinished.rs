@@ -118,17 +118,12 @@ impl SqliteDomainStore {
         interaction_session_id: &AgentInteractionSessionIdV1,
     ) -> Result<AgentChatTurnSummaryV1, DomainStoreErrorV1> {
         let sid = interaction_session_id.as_str();
-        let latest_turn_item_id: Option<String> = sqlx::query_scalar(
-            "SELECT item_id FROM agent_timeline_rows \
-             WHERE interaction_session_id = ?1 \
-               AND body_type = 'lifecycle' \
-               AND lifecycle_state IN ('turn_completed', 'turn_failed', 'turn_canceled', 'turn_started') \
-             ORDER BY created_at_ms DESC, rowid DESC LIMIT 1",
-        )
-        .bind(sid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("agent_chat_turn_summary_latest", error))?;
+        let latest_turn_item_id: Option<String> =
+            sqlx::query_scalar(crate::agent_history_index::LATEST_TURN)
+                .bind(sid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|error| map_sqlx("agent_chat_turn_summary_latest", error))?;
 
         let has_completed_turn: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \

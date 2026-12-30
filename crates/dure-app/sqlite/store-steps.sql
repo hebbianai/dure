@@ -2710,6 +2710,7 @@ CREATE TABLE IF NOT EXISTS agent_history_index (
     timeline_epoch TEXT NOT NULL,
     sequence INTEGER NOT NULL,
     is_boundary INTEGER NOT NULL CHECK (is_boundary IN (0, 1)),
+    turn_at_ms INTEGER,
     PRIMARY KEY (interaction_session_id, timeline_epoch, sequence),
     FOREIGN KEY (interaction_session_id, timeline_epoch, sequence)
         REFERENCES agent_timeline_rows(interaction_session_id, timeline_epoch, sequence) ON DELETE CASCADE

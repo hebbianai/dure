@@ -386,3 +386,52 @@ async fn a_partial_history_index_resumes_and_includes_a_gap_appended_during_the_
     assert_eq!(boundaries().await, partial);
     known_gap(&store).await;
 }
+
+#[tokio::test]
+async fn latest_turn_compares_time_then_rowid_across_batches_epochs_and_the_unindexed_tail() {
+    use crate::agent_history_index::extend;
+
+    let root = TempDir::new().unwrap();
+    let store = moved_into_chat(&root).await;
+    let binding = interaction_binding();
+    let sid = &binding.interaction_session_id;
+    let epoch = binding.timeline_epoch.as_str();
+    let insert = async |era: &str, seq: i64, id: &str, state: &str, time: i64| {
+        sqlx::query(
+            "INSERT INTO agent_timeline_rows
+                (interaction_session_id, timeline_epoch, sequence, item_id, body_json, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, json_object('type','lifecycle','state',?5), ?6)",
+        )
+        .bind(sid.as_str())
+        .bind(era)
+        .bind(seq)
+        .bind(id)
+        .bind(state)
+        .bind(time)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    };
+    let latest = async |expected: &str| {
+        let summary = store.agent_chat_turn_summary(sid).await.unwrap();
+        assert_eq!(summary.latest_turn_item_id.as_deref(), Some(expected));
+        assert!(summary.has_completed_turn);
+    };
+
+    insert(epoch, 1, "first", "turn_completed", 50).await;
+    insert(epoch, 2, "tie", "turn_failed", 50).await;
+    insert(epoch, 3, "later-row", "turn_started", 10).await;
+    insert(epoch, 4, "exit", "session_exited", 100).await;
+    latest("tie").await;
+    assert!(extend(&store.pool, sid, epoch, 4).await.unwrap());
+    latest("tie").await;
+    insert("other", 1, "other-turn", "turn_canceled", 60).await;
+    latest("other-turn").await;
+    assert!(extend(&store.pool, sid, "other", 1).await.unwrap());
+    insert(epoch, 5, "older", "turn_completed", 55).await;
+    latest("other-turn").await;
+    insert(epoch, 6, "new-tie", "turn_started", 60).await;
+    latest("new-tie").await;
+    assert!(extend(&store.pool, sid, epoch, 6).await.unwrap());
+    latest("new-tie").await;
+}
