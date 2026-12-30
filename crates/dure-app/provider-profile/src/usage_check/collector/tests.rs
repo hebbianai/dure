@@ -123,7 +123,7 @@ impl AccountUsageReader for ClaudeShaped {
     }
     type Reading = ClaudeUsageReading;
     type Context = ();
-    type Login = ();
+    type Login = u8;
     type Renewal = ();
 
     fn default_directory(home: &Path) -> PathBuf {
@@ -134,7 +134,9 @@ impl AccountUsageReader for ClaudeShaped {
         Ok(())
     }
 
-    async fn login<'a>(_account: &'a UsageAccount, _directory: &'a Path) {}
+    async fn login<'a>(_account: &'a UsageAccount, _directory: &'a Path) -> u8 {
+        1
+    }
 
     async fn read<'a>(
         _context: &'a (),
@@ -1717,7 +1719,7 @@ fn pace_stays_on_the_host_and_leaves_the_usage_readable_when_malformed() {
     let observe = |at, percent| {
         let mut value = reading(percent);
         value.windows[0].resets_at = Some(100_000);
-        accounts.record_checked(&account, at, Ok(value), Some(()));
+        accounts.record_checked(&account, at, Ok(value), Some(1));
     };
     observe(1, 10.0);
     observe(30_001, 20.0);
@@ -1753,4 +1755,43 @@ fn pace_stays_on_the_host_and_leaves_the_usage_readable_when_malformed() {
     accounts.sync(catalog).1.unwrap();
     observe(60_001, 30.0);
     assert!(accounts.snapshots()[0].pace.is_empty());
+}
+
+#[test]
+fn pace_survives_a_failed_check_only_until_a_different_login_answers() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = in_home::<ClaudeShaped>(root.path());
+    let account = UsageAccount {
+        credential_id: Some("acc-a".into()),
+        directory: Some(root.path().join("claude-a")),
+    };
+    let key = credential_key(account.credential_id.as_deref());
+    accounts
+        .sync(BTreeMap::from([(key, account.clone())]))
+        .1
+        .unwrap();
+    let success = |at, login, percent| {
+        let mut value = reading(percent);
+        value.windows[0].resets_at = Some(100_000);
+        accounts.record_checked(&account, at, Ok(value), Some(login));
+    };
+    let fail = |at| accounts.record_checked(&account, at, Err("unreachable"), Some(1));
+    let pace = || accounts.snapshots().pop().unwrap().pace;
+    success(1, 1, 10.0);
+    fail(10_000);
+    success(30_001, 1, 20.0);
+    let before = pace();
+    assert!(!before.is_empty());
+    fail(30_101);
+    assert_eq!(pace(), before);
+    success(30_201, 1, 21.0);
+    assert_eq!(pace(), before);
+    fail(30_301);
+    success(30_401, 2, 22.0);
+    assert!(pace().is_empty());
+    success(60_401, 2, 30.0);
+    assert!(!pace().is_empty());
+    // Even an unsuccessful read can observe a different login.
+    fail(60_501);
+    assert!(pace().is_empty());
 }

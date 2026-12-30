@@ -109,3 +109,10 @@ fn pace_coalesces_frequent_observations_and_keeps_only_a_day() {
     let points = &histories["a"].windows[&Window::Weekly];
     assert!(points.len() as u64 <= DAY / BUCKET + 2);
 }
+
+#[test]
+fn pace_measures_a_day_between_readings_even_when_read_later() {
+    let first = comparison(Window::Weekly, 1, 30.0, 2 * DAY);
+    let latest = current(DAY, 30.0, 2 * DAY);
+    assert_eq!(first.weekly(latest, (DAY + 600) as i64 * 1000), Some(70.0));
+}

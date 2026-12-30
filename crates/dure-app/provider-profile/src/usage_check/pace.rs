@@ -176,7 +176,7 @@ impl UsageComparison {
         }
         let (minimum, maximum) = key.spans()?;
         let span = current.captured_at - first.captured_at;
-        if span < minimum || now - first.captured_at > maximum {
+        if span < minimum || span > maximum {
             return None;
         }
         let left = (current.resets_at - current.captured_at) as f64;
@@ -220,6 +220,10 @@ pub(super) struct History<L> {
 }
 
 impl<L: PartialEq> History<L> {
+    pub(super) fn belongs_to(&self, login: &L) -> bool {
+        &self.login == login
+    }
+
     pub(super) fn observe(
         histories: &mut BTreeMap<String, Self>,
         key: &str,
@@ -234,7 +238,7 @@ impl<L: PartialEq> History<L> {
         };
         let mut history = histories
             .remove(key)
-            .filter(|old| old.login == login)
+            .filter(|old| old.belongs_to(&login))
             .unwrap_or_else(|| Self {
                 login,
                 windows: BTreeMap::new(),

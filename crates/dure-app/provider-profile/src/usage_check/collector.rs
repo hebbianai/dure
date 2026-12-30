@@ -1078,12 +1078,28 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         if current.directory != account.directory {
             return;
         }
-        let samples = login
-            .as_ref()
-            .zip(result.as_ref().ok())
-            .map(|(login, reading)| R::comparable(login, reading, attempted_at))
-            .unwrap_or_default();
-        let pace = History::observe(&mut inner.histories, &key, login, samples);
+        // The last successful reading and its comparison belong together.
+        // A failed check adds no evidence. A different login, if observed
+        // even during a failure, invalidates the old history immediately.
+        let pace = match result.as_ref() {
+            Ok(reading) => {
+                let samples = login
+                    .as_ref()
+                    .map(|login| R::comparable(login, reading, attempted_at))
+                    .unwrap_or_default();
+                Some(History::observe(&mut inner.histories, &key, login, samples))
+            }
+            Err(_)
+                if login
+                    .as_ref()
+                    .zip(inner.histories.get(&key))
+                    .is_some_and(|(login, history)| !history.belongs_to(login)) =>
+            {
+                inner.histories.remove(&key);
+                Some(UsageComparison::default())
+            }
+            Err(_) => None,
+        };
         let snapshot = inner
             .snapshots
             .entry(key)
@@ -1095,7 +1111,9 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         if let Some(name) = account.profile_directory_name() {
             snapshot.profile_directory_name = Some(name);
         }
-        snapshot.pace = pace;
+        if let Some(pace) = pace {
+            snapshot.pace = pace;
+        }
         apply_check(snapshot, attempted_at, result);
         let _ = self.persist(&inner.snapshots);
     }
