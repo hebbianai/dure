@@ -120,6 +120,7 @@ mod stored_projection;
 mod tool_call_input;
 mod work_claims;
 pub use work_claims::{ClaimRun, ClaimRuntime};
+mod work_levels;
 mod workflow;
 mod workflow_effect_bindings;
 mod workflow_graph;

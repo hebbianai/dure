@@ -532,3 +532,7 @@ VALUES ('agent-worker', 'agent-lead', 0, 'input_required:terminal:1:request-1');
 UPDATE agent_hand_offs SET workers_json = '["agent-4"]' WHERE agent_id = 'agent-1';
 INSERT INTO child_result_terminal_deliveries (outcome_id, message_id, operation_id, part_json, generation, waiting)
 VALUES ('message.child-result.abc', 'message.child-result.abc.1', 'run-1', '{"run":"run-1","outcome_id":"message.child-result.abc","marker":"turn_completed:1","name":"Scout","outcome":"turn_completed","title":"Scout finished","markdown":"Scout finished a turn."}', 1, 1);
+
+-- step 129 -> 130
+INSERT INTO work_levels (singleton, document_json)
+VALUES (1, '{"schemaVersion":1,"revision":1,"levelRevisions":{"easy":0,"medium":0,"hard":1},"levels":{"hard":[{"providerId":"fixture","model":"sample","effort":{"kind":"fixed","value":"high"}}]}}');
