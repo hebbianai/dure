@@ -717,7 +717,7 @@ describe("agent runtime profile switch", () => {
 		expect(replaced.accountId).toBe("account-b");
 	});
 
-	it("follows a Chat agent to the provider the backend moved it to, and never a Terminal agent", () => {
+	it("follows a Chat agent to the provider the backend moved it to", () => {
 		const chat = projectStructuredChatTransition(
 			nativeClaude(),
 			{
@@ -781,10 +781,65 @@ describe("agent runtime profile switch", () => {
 				followsProviderMove: true,
 			}),
 		).not.toThrow();
+	});
 
-		// A Terminal agent never changes provider, into Chat or not.
+	it("follows a Terminal agent to the provider the backend moved it to", () => {
+		const onCodex = {
+			agentId: "agent-1",
+			providerId: "codex" as const,
+			interactionProfile: "native_cli" as const,
+			launchSelection: defaultLaunchSelection,
+			executionProfile: {
+				kind: "credential_reference" as const,
+				reference_id: "codex-login",
+				credential_generation: "codex-login-1",
+			},
+			// Codex names its conversation once its first turn began.
+			providerConversationRef: null,
+			sessionId: "session-codex",
+			workspaceId: "workspace-1",
+			launchIdempotencyKey: "move-to-codex",
+			stopFence: {
+				runnerPrincipal: "runner-2",
+				runnerInstance: "instance-2",
+				channelEpoch: "2",
+				hostInstanceId: "host-2",
+				terminalEpoch: "terminal-2",
+			},
+		};
+		const onCodexOptions = {
+			...localRecoveryOptions(),
+			projectionContext: {
+				...localProjectionContext,
+				agent: { ...localProjectionContext.agent, providerId: "codex" as const },
+			},
+		};
+		const terminal = nativeClaude();
+		for (const moved of [
+			projectRuntimeTransition(terminal, onCodex, "local", project, onCodexOptions),
+			projectRuntimeTransition(terminal, onCodex, "local", project),
+		]) {
+			expect(moved).toMatchObject({
+				id: terminal.id,
+				provider: "codex",
+				sessionId: "session-codex",
+				credentialId: "codex-login",
+				runtimeBinding: { runtime: "hmux_managed_v1", sessionId: "session-codex" },
+			});
+			expect(moved.interactionProfile).toBeUndefined();
+			// Claude's conversation isn't Codex's.
+			expect(moved.conversationId).toBeUndefined();
+		}
+
+		// An agent no backend runs keeps its provider.
 		expect(() =>
-			projectStructuredChatTransition(nativeClaude(), onCodex, "local"),
+			projectRuntimeTransition(
+				{ ...terminal, runtimeBinding: undefined },
+				onCodex,
+				"local",
+				project,
+				onCodexOptions,
+			),
 		).toThrow("client_agent_runtime_transition_conflict");
 	});
 
