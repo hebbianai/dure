@@ -1638,7 +1638,13 @@ async fn concurrent_asks_whether_an_agent_can_move_share_one_version_probe() {
 
 #[tokio::test]
 async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() {
-    for provider in ["claude", "codex"] {
+    // Codex has a shell script for a wrapper, which Windows never starts.
+    let providers: &[&str] = if cfg!(windows) {
+        &["claude"]
+    } else {
+        &["claude", "codex"]
+    };
+    for &provider in providers {
         let (root, destination, mut state, launcher) =
             setup_provider(vec![LaunchOutcome::Succeed], provider).await;
         let fixture = root.path().join("codex-fixture");
