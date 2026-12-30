@@ -486,10 +486,12 @@ pub(super) fn features() -> Vec<&'static str> {
     features
 }
 
-/// Released clients require a boolean even when no choice was stored.
-/// A status request creates the workspace only for a stored `true`.
+/// Whether an older app shows its Channels tab, and which organization the
+/// workspace is and who its person is there, once it was founded. Older apps
+/// require `on`; where it is true they need the workspace too, so it is
+/// founded then. Its features are [`features`]: a client asks for no more.
 async fn status(workspace: &PersonalWorkspace) -> Value {
-    let opened = if workspace.stored_on == Some(true) {
+    let opened = if workspace.on {
         workspace.opened().await.map(Some)
     } else {
         workspace.opened_if_kept().await
@@ -502,7 +504,7 @@ async fn status(workspace: &PersonalWorkspace) -> Value {
         Ok(None) => json!({}),
         Err(error) => json!({ "unavailable": error.to_string() }),
     };
-    personal["on"] = json!(workspace.stored_on.unwrap_or(true));
+    personal["on"] = json!(workspace.on);
     personal["features"] = json!(features());
     json!({ "schemaVersion": 1, "personal": personal, "unsaved": false })
 }

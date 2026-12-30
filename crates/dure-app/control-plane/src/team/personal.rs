@@ -81,8 +81,9 @@ pub(crate) struct PersonalWorkspace {
     /// Closing admission and taking a permit are atomic with respect to
     /// each other. Once closed, only work already in flight can finish.
     work: Arc<tokio::sync::Semaphore>,
-    /// The choice stored by an older backend, if any, for `team.status`.
-    pub(crate) stored_on: Option<bool>,
+    /// Whether an older app shows its Channels tab, as it was last told: only
+    /// `team.status` says it.
+    pub(crate) on: bool,
     /// One step at a time: opening, founding and closing.
     state: tokio::sync::Mutex<Kept>,
 }
@@ -180,7 +181,7 @@ impl PersonalWorkspace {
         home: TeamHome,
         _lock: &HostLock,
         clock: Clock,
-        stored_on: Option<bool>,
+        on: bool,
         waiting: impl Fn(&ResourceId, &Opened) -> SecretState + Send + Sync + 'static,
         on_delete: impl Fn(&ResourceId, u64) + Send + Sync + 'static,
     ) -> Self {
@@ -196,7 +197,7 @@ impl PersonalWorkspace {
             work: Arc::new(tokio::sync::Semaphore::new(
                 tokio::sync::Semaphore::MAX_PERMITS,
             )),
-            stored_on,
+            on,
             state: tokio::sync::Mutex::new(Kept::Open(None)),
         }
     }

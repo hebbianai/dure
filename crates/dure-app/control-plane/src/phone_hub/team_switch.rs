@@ -158,9 +158,10 @@ impl SwitchHome {
         self.say(TRIAL, on)
     }
 
-    /// A missing record leaves the personal workspace on by default.
-    pub(super) fn personal(&self, _lock: &HostLock) -> Option<bool> {
-        self.said(PERSONAL)
+    /// Whether an older app turned the personal workspace on here. Nothing
+    /// writes this any more.
+    pub(super) fn personal(&self, _lock: &HostLock) -> bool {
+        self.said(PERSONAL) == Some(true)
     }
 
     /// Keeps what could not be kept when it was stopped, where it can be now.
@@ -169,18 +170,13 @@ impl SwitchHome {
         unsaved.trial = unsaved.trial && self.offer_trial(lock, false).is_err();
     }
 
-    /// Only a missing record takes the default. Unreadable, copied or
-    /// incompatible records still count as off.
     fn said(&self, name: &str) -> Option<bool> {
-        let bytes = match private_record::read(&self.dure_home.join(name)) {
-            Ok(bytes) => bytes?,
-            Err(_) => return Some(false),
-        };
-        Some(serde_json::from_slice::<Said>(&bytes).is_ok_and(|said| {
-            said.team_switch_version == VERSION
-                && said.on
-                && home_identity(&self.dure_home).is_ok_and(|here| said.home.is(here))
-        }))
+        let bytes = private_record::read(&self.dure_home.join(name)).ok()??;
+        let here = home_identity(&self.dure_home).ok()?;
+        serde_json::from_slice::<Said>(&bytes)
+            .ok()
+            .filter(|said| said.team_switch_version == VERSION && said.home.is(here))
+            .map(|said| said.on)
     }
 
     fn say(&self, name: &str, on: bool) -> Result<(), ControlPlaneError> {

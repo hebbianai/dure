@@ -216,22 +216,8 @@ async fn retired_personal_operations_are_unsupported() {
     }
 }
 
-#[tokio::test]
-async fn a_new_personal_workspace_is_on_across_restarts() {
-    let (_root, state, _, _) = fixture(Vec::new()).await;
-    state.phone_hub.host(Weak::new()).await.unwrap();
-    let empty = status(&state).await;
-    assert_eq!(empty["personal"]["on"], true, "{empty}");
-    assert_eq!(empty["personal"].get("organizationId"), None, "{empty}");
-
-    notes(&state).await;
-    let on = status(&state).await;
-    assert_eq!(on["personal"]["on"], true, "{on}");
-    state.phone_hub.shutdown().await;
-    state.phone_hub.host(Weak::new()).await.unwrap();
-    assert_eq!(status(&state).await["personal"], on["personal"]);
-}
-
+/// A workspace nobody switched is off, and asking founds nothing. One that
+/// an older app switched keeps its choice, also for the next backend.
 #[tokio::test]
 async fn status_preserves_the_stored_choice_without_blocking_messages() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -240,7 +226,6 @@ async fn status_preserves_the_stored_choice_without_blocking_messages() {
     // A request nobody can read is told apart, also by a backend that doesn't host.
     let unread = request(&state, "team.personal_query", json!({ "schemaVersion": 2 })).await;
     assert_eq!(refused(unread), "team_request_invalid");
-    state.phone_hub.seed_personal_choice(false);
     state.phone_hub.host(Weak::new()).await.unwrap();
     let off = status(&state).await;
     assert_eq!(off["personal"]["on"], false, "{off}");

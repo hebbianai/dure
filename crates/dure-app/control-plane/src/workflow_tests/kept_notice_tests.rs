@@ -125,11 +125,10 @@ async fn until(what: &str, mut reached: impl AsyncFnMut() -> bool) {
 
 /// The lead's first check on #2651: a backend on a server, with no phone
 /// paired and no app connected, hosts its personal workspace by itself and
-/// keeps what its agent says. An earlier backend stored the off choice.
+/// keeps what its agent says. Its switch stays off, as nobody turned it on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_with_no_phone_and_no_app_keeps_what_its_agent_says() {
     let (_root, state) = backend().await;
-    state.phone_hub.seed_personal_choice(false);
     let state = Arc::new(state);
     let hub = tokio::spawn(crate::phone_hub::host_when_active(Arc::clone(&state)));
     until("the backend hosts", async || {

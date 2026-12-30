@@ -1990,7 +1990,7 @@ async fn taking_the_first_note_wakes_reply_discovery_after_launch() {
         crate::team::TeamHome::personal_in(root.path()),
         &lock,
         crate::team::system_clock(),
-        Some(false),
+        false,
         |_, _| crate::team::SecretState::Unknown,
         |_, _| {},
     );
