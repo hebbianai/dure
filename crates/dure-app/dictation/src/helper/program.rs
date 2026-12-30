@@ -3,7 +3,6 @@
 //! for the microphone where the system wants that, and hands the sound over
 //! until Dure closes its side. It writes no file and keeps nothing.
 
-use std::io::Read;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -78,19 +77,13 @@ pub fn serve(service: &str, socket: &Path) -> std::io::Result<bool> {
     let (events, happened) = mpsc::channel();
     let open = Arc::new(AtomicBool::new(false));
     std::thread::spawn({
-        let mut from = stream.try_clone()?;
+        let from = stream.try_clone()?;
         let (events, open) = (events.clone(), Arc::clone(&open));
         move || {
             // Dure says nothing: this returns when it closes its side. A word
-            // would be somebody else's, and ends it as well. Retry EINTR so a
-            // signal while waiting for the person's permission answer never
-            // exits the helper early.
-            loop {
-                match from.read(&mut [0u8; 1]) {
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    _ => break,
-                }
-            }
+            // would be somebody else's, and ends it as well. A signal while
+            // waiting for the person's permission answer never ends it early.
+            let _ = wire::closes(&from, None);
             let _ = events.send(Event::Closed);
             // Nobody waits for the person's answer any more.
             if !open.load(Ordering::SeqCst) {
