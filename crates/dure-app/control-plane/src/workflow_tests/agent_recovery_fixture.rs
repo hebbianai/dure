@@ -533,10 +533,6 @@ async fn fail_chat_with_detail(
         .unwrap();
 }
 
-/// Waits for the recovery worker's first input to be accepted. The worker
-/// stops the source, opens the target and sends, which takes well over 3 s on
-/// one busy CPU (#3543), so this waits as long as other converging waits do.
-
 /// Answers the provider's login check from a fixed set of signed-out profile
 /// directories and delegates everything else to the native preparer.
 struct SignedOutProfiles {

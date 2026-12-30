@@ -8,6 +8,9 @@ mod provider_lookup;
 mod quota_group;
 mod recovery_group_identity;
 
+/// Waits for the recovery worker's first input to be accepted. The worker
+/// stops the source, opens the target and sends, which takes well over 3 s on
+/// one busy CPU (#3543), so this waits as long as other converging waits do.
 async fn wait_for_accepted(
     state: &ServiceState,
     commands: &RecoveryCommands,
