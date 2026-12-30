@@ -2284,7 +2284,10 @@ mod tests {
         )
         .unwrap();
         let request: Value = serde_json::from_slice(&wire).unwrap();
-        assert_eq!(request["expected"]["requiredCapabilities"], json!(with_models));
+        assert_eq!(
+            request["expected"]["requiredCapabilities"],
+            json!(with_models)
+        );
         let account_op =
             SupportedOperation::parse(super::ACCOUNT_USAGE_BY_AGENT_OPERATION, &account_body)
                 .unwrap();
