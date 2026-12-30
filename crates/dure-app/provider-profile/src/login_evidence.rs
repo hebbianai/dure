@@ -7,6 +7,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 const TEN_MINUTES: i64 = 10 * 60 * 1000;
+const MODEL_LIST_LIFETIME: i64 = 24 * 60 * 60 * 1000;
 
 fn recent(at: i64, now: i64) -> bool {
     (0..TEN_MINUTES).contains(&now.saturating_sub(at))
@@ -90,6 +91,20 @@ struct Facts {
     asking: Option<Answer>,
     invalidated: bool,
     touched: i64,
+}
+
+impl Facts {
+    /// Only a successful list read starts another day of reuse.
+    fn expire_models(&mut self, now: i64) {
+        if self
+            .models
+            .as_ref()
+            .is_some_and(|(at, _)| now.saturating_sub(*at) >= MODEL_LIST_LIFETIME)
+        {
+            self.models = None;
+            self.hint_only = false;
+        }
+    }
 }
 
 pub struct Login {
@@ -197,6 +212,7 @@ impl Login {
         if facts.invalidated {
             return None;
         }
+        facts.expire_models(now);
         if let Some((at, models)) = &facts.models
             && !facts.hint_only
             && recent(*at, now)
@@ -242,7 +258,8 @@ impl Memory {
     pub fn bind(&self, identity: Identity, now: i64) -> Arc<Login> {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         entries.retain(|entry| {
-            let facts = entry.lock();
+            let mut facts = entry.lock();
+            facts.expire_models(now);
             let expired = facts.touched <= now
                 && !recent(facts.touched, now)
                 && (facts.models.is_none() || !entry.identity.identified())
@@ -486,6 +503,27 @@ mod tests {
         let login = memory.bind(id, 25);
         assert!(!login.confirmed(25));
         assert!(login.models(25, true, std::future::pending()).is_none());
+    }
+
+    #[tokio::test]
+    async fn reads_and_failed_refreshes_cannot_keep_a_list_or_an_idle_entry_forever() {
+        let memory = Memory::default();
+        let id = identity("first");
+        let login = with_models(&memory, id.clone()).await;
+        let expires = 10 + MODEL_LIST_LIFETIME;
+        let active = memory.bind(id.clone(), expires - 1);
+        assert!(active.models(expires - 1, false, async { None }).is_some());
+        tokio::task::yield_now().await;
+        assert!(active.models(expires, false, async { None }).is_none());
+        tokio::task::yield_now().await;
+        assert!(
+            memory
+                .bind(id, expires + TEN_MINUTES)
+                .lock()
+                .models
+                .is_none()
+        );
+        assert!(login.invalidated());
     }
 
     #[tokio::test]
