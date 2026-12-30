@@ -700,3 +700,50 @@ async fn work_levels_follow_the_fresh_service_readings_only_until_prepared() {
     assert_eq!(plan("one").await.unwrap()["receipt"], first["receipt"]);
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn work_levels_report_a_missing_choice_before_a_project_account_restriction() {
+    let (_root, state, _, _) = recovery_pool_fixture(&[], &[], |_, _| false).await;
+    let _project = super::super::child_result_delivery_tests::register_child_project(&state).await;
+    dure_provider_profile::write_project_accounts(
+        &state.home,
+        &dure_app::ProjectAllowedAccountsRecordV1 {
+            schema_version: 1,
+            project_id: dure_app::ProjectIdV1::new("child-result-project").unwrap(),
+            accounts: vec![dure_app::ProjectAllowedAccountV1 {
+                provider_id: ProviderIdV1::new("claude").unwrap(),
+                account_id: "east".into(),
+                provider_identity: None,
+            }],
+            updated_at_ms: now_ms().unwrap(),
+        },
+    )
+    .unwrap();
+    set(&state, "easy", 0, json!([])).await;
+    set(
+        &state,
+        "hard",
+        1,
+        json!([{
+            "providerId":"claude","model":"fixture","effort":{"kind":"fixed","value":"high"}
+        }]),
+    )
+    .await;
+    let empty = start(&state, "empty", json!({"kind":"easy"}));
+    let mut pin = question(&state, json!({"kind":"hard","providerId":"codex"}));
+    pin.body["projectId"] = json!("child-result-project");
+    pin.expected
+        .required_capabilities
+        .push(dure_app::PROJECT_ACCOUNTS_CAPABILITY_V1.into());
+    for (request, services) in [
+        (empty, json!([])),
+        (pin, json!([{"providerId":"codex","reason":"not_listed"}])),
+    ] {
+        let error = dispatch(&state, &request).await.unwrap_err();
+        assert_eq!(error.code, "agent_spawn_no_provider_room");
+        assert_eq!(
+            error.details.unwrap(),
+            json!({"logins":[],"services":services})
+        );
+    }
+}

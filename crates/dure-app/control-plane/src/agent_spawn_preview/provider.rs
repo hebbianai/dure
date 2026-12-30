@@ -184,10 +184,16 @@ async fn select(
     let pool = work::Pool::read(state, &settings, level).await?;
     let mut candidates = Vec::new();
     let mut skipped = None;
-    for provider in state.agent_providers.provider_ids() {
-        if !pool.includes(provider) {
-            continue;
-        }
+    let mut providers = state
+        .agent_providers
+        .provider_ids()
+        .filter(|id| pool.includes(id))
+        .peekable();
+    // A list or provider pin can leave no service before account policy is applied.
+    if level.is_some() && providers.peek().is_none() {
+        return Err(pool.refusal(state, Vec::new(), now).await);
+    }
+    for provider in providers {
         for (profile, account) in allowed_logins(state, provider, project_set, now).await? {
             if !pool.allows(&profile) {
                 continue;
