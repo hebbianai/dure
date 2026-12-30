@@ -1,5 +1,6 @@
 import { durableChatSubmissionsStorage } from "@/lib/agents/chat/agentChatSubmissionStore";
 import { omitRemovedAgentRecords } from "@/lib/agents/removedAgentRecords";
+import { flushClientStorage } from "@/lib/persistence/clientStorage";
 import {
 	type DurableProjectionCleanupCandidates,
 	type DurableProjectionDepartures,
@@ -41,5 +42,8 @@ export async function settleDurableAppState(
 		}),
 		durableChatSubmissionsStorage.flush(),
 	]);
+	await flushClientStorage().catch((error) => {
+		console.warn("[client-storage] best-effort flush failed during settlement", error);
+	});
 	return departures;
 }

@@ -22,6 +22,7 @@
  */
 import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 import { resolveDarkAppearance } from "@/lib/theme/themeAppearance";
+import { BOOT_THEME_STORAGE_KEY } from "./bootThemeHint";
 import { installLogoDotCanvas } from "./logoDotCanvas";
 import {
 	BOOT_SPLASH,
@@ -47,11 +48,14 @@ export interface BootSplashHandle {
 	phase(): BootSplashPhase;
 }
 
-/** The saved theme preference, read the way the store will read it. */
+/** The saved theme preference, read from the tiny boot hint first (<= 6 bytes)
+ * and falling back to legacy `agent-ide` JSON before first migration. */
 export function savedThemePreference(
 	storage: Pick<Storage, "getItem"> | null,
 ): unknown {
 	try {
+		const hint = storage?.getItem(BOOT_THEME_STORAGE_KEY);
+		if (hint === "light" || hint === "dark" || hint === "system") return hint;
 		const raw = storage?.getItem(DURABLE_APP_STORE_NAME);
 		if (!raw) return undefined;
 		const value = JSON.parse(raw) as {

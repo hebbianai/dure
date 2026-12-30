@@ -39,7 +39,7 @@ beforeEach(() => {
 	document.body.innerHTML = '<div id="root"></div>';
 	vi.doMock("./main", () => {
 		mocks.started(localStorage.getItem(DURABLE_APP_STORE_NAME));
-		return {};
+		return { appMainReady: Promise.resolve() };
 	});
 });
 afterEach(() => {

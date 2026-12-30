@@ -1,6 +1,7 @@
 import { emit, emitTo } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { openQaWindow } from "@/lib/ipc/windowFocusQa";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { DURABLE_STORE_REHYDRATED_EVENT } from "@/lib/persistence/durableStoreRehydration";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { qaLog } from "@/lib/qa/qaLog";
@@ -34,7 +35,7 @@ export async function runManagedConversationContinuationProbe(proof: string) {
 		window: label,
 		conversation: useStore.getState().agents[0]?.conversationId,
 		session: useStore.getState().agents[0]?.sessionId,
-		stored: JSON.parse(localStorage.getItem(DURABLE_APP_STORE_NAME) ?? "null")
+		stored: JSON.parse(clientStorage.getItem(DURABLE_APP_STORE_NAME) ?? "null")
 			?.state?.agents[0]?.conversationId,
 	});
 	const report = () => {

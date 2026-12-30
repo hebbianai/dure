@@ -1,3 +1,4 @@
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { notifyCloseIntentCleared } from "@/lib/workspace/layout/closeIntentObservers";
 import {
   exactLayoutRevision,
@@ -78,7 +79,7 @@ function writeDesktopCloseIntent(
   if (new TextEncoder().encode(encoded).byteLength > MAX_INTENT_BYTES) {
     throw new Error("desktop_close_intent_too_large");
   }
-  localStorage.setItem(
+  clientStorage.setItem(
     desktopCloseIntentStorageKey(intent.desktopId),
     encoded,
   );
@@ -116,7 +117,7 @@ export function markDesktopClosePaneProcessed(
 }
 
 export function clearDesktopCloseIntent(desktopId: string): void {
-  localStorage.removeItem(desktopCloseIntentStorageKey(desktopId));
+  clientStorage.removeItem(desktopCloseIntentStorageKey(desktopId));
   notifyCloseIntentCleared(desktopId);
 }
 
@@ -148,7 +149,7 @@ export function readDesktopCloseIntent(
 
 function parseIntent(storageKey: string): DesktopCloseIntentV1 | null {
   try {
-    const encoded = localStorage.getItem(storageKey) ?? "";
+    const encoded = clientStorage.getItem(storageKey) ?? "";
     if (new TextEncoder().encode(encoded).byteLength > MAX_INTENT_BYTES) {
       return null;
     }
@@ -216,10 +217,10 @@ export function replayDesktopCloseIntents(): void {
   try {
     for (
       let index = 0;
-      index < localStorage.length && intents.length < MAX_INTENTS;
+      index < clientStorage.length && intents.length < MAX_INTENTS;
       index += 1
     ) {
-      const key = localStorage.key(index);
+      const key = clientStorage.key(index);
       if (!key?.startsWith(KEY_PREFIX)) continue;
       const intent = parseIntent(key);
       if (intent) intents.push({ key, intent });
@@ -252,7 +253,7 @@ export function replayDesktopCloseIntents(): void {
       }
       // A moved, new, or retargeted pane is a newer desktop generation and
       // must survive. The stale close intent has no further authority.
-      localStorage.removeItem(key);
+      clientStorage.removeItem(key);
     } catch {
       // Keep exact removal authority for a later startup if persistence faults.
     }
