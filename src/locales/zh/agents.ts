@@ -896,7 +896,7 @@ export const agents: Record<string, string> = {
 	"agents.manager.unchanged": "{worker} 仅在列表中移动了位置。结果仍会发送给启动它的智能体。",
 	"agents.manager.update": "{worker} 仅在列表中移动了位置。请更新 {host} 上的 Dure，以便同时更改结果的接收方。",
 	"agents.manager.refusal.startGone": "启动 {worker} 的智能体已结束运行，因此无法将 {worker} 移回该智能体下。结果仍会发送给 {agent}。",
-	"agents.manager.refusal.startGoneWithoutParent": "启动 {worker} 的智能体已结束运行，因此无法将 {worker} 移回该智能体下。",
+	"agents.manager.refusal.startGoneWithoutParent": "启动 {worker} 的智能体已结束运行，因此无法将 {worker} 移回该智能体下。它不会将结果发送给任何人。",
 	"agents.manager.atTopLevel": "{worker} 现已移至顶层。",
 	"agents.manager.atTopLevelWithParent": "{worker} 现已移至顶层。结果仍会发送给 {agent}。",
 	"agents.manager.moveToTopLevel": "移到顶层",

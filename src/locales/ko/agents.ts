@@ -903,7 +903,7 @@ export const agents: Record<string, string> = {
 	"agents.manager.unchanged": "{worker} 에이전트는 목록에서만 옮겨졌습니다. 결과는 계속 이 에이전트를 시작한 에이전트에게 전달됩니다.",
 	"agents.manager.update": "{worker} 에이전트는 목록에서만 옮겨졌습니다. 결과도 함께 옮기려면 {host}의 Dure를 업데이트하세요.",
 	"agents.manager.refusal.startGone": "{worker} 에이전트를 시작한 에이전트가 종료되어 {worker} 에이전트를 그 아래로 다시 옮길 수 없습니다. 결과는 계속 {agent} 에이전트에게 전달됩니다.",
-	"agents.manager.refusal.startGoneWithoutParent": "{worker} 에이전트를 시작한 에이전트가 종료되어 {worker} 에이전트를 그 아래로 다시 옮길 수 없습니다.",
+	"agents.manager.refusal.startGoneWithoutParent": "{worker} 에이전트를 시작한 에이전트가 종료되어 {worker} 에이전트를 그 아래로 다시 옮길 수 없습니다. 결과는 어느 에이전트에게도 전달되지 않습니다.",
 	"agents.manager.atTopLevel": "{worker} 에이전트가 최상위로 이동했습니다.",
 	"agents.manager.atTopLevelWithParent": "{worker} 에이전트가 최상위로 이동했습니다. 결과는 계속 {agent} 에이전트에게 전달됩니다.",
 	"agents.manager.moveToTopLevel": "최상위로 이동",

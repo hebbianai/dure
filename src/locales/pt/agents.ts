@@ -896,7 +896,7 @@ export const agents: Record<string, string> = {
 	"agents.manager.unchanged": "{worker} foi movido apenas na lista. Os resultados continuam sendo enviados para o agente que o iniciou.",
 	"agents.manager.update": "{worker} foi movido apenas na lista. Atualize o Dure em {host} para que os resultados também mudem de destino.",
 	"agents.manager.refusal.startGone": "O agente que iniciou {worker} foi encerrado, então {worker} não pode voltar para ele. Os resultados continuam sendo enviados para {agent}.",
-	"agents.manager.refusal.startGoneWithoutParent": "O agente que iniciou {worker} foi encerrado, então {worker} não pode voltar para ele.",
+	"agents.manager.refusal.startGoneWithoutParent": "O agente que iniciou {worker} foi encerrado, então {worker} não pode voltar para ele. Ele não envia os resultados a ninguém.",
 	"agents.manager.atTopLevel": "{worker} agora está no nível superior.",
 	"agents.manager.atTopLevelWithParent": "{worker} agora está no nível superior. Os resultados continuam sendo enviados para {agent}.",
 	"agents.manager.moveToTopLevel": "Mover para o nível superior",

@@ -118,7 +118,7 @@ describe("chooseAgentManagers", () => {
 
 	const names = { workerName: "Scout", parentName: "Sam", workerId: "worker", parentId: "lead" };
 	it.each([
-		["agent_manager_start_gone", { workerId: "worker", workerName: "Scout" }, ["worker"], "The agent that started Scout has ended, so Scout can't go back to it."],
+		["agent_manager_start_gone", { workerId: "worker", workerName: "Scout" }, ["worker"], "The agent that started Scout has ended, so Scout can't go back to it. It tells nobody of its results."],
 		["agent_manager_start_gone", names, ["worker"], "The agent that started Scout has ended, so Scout can't go back to it. Its results still go to Sam."],
 		["agent_manager_steer_pending", names, ["worker"], "Couldn't move Scout while Sam was receiving a message. Try again."],
 		["agent_manager_steer_pending", names, ["other", "worker"], "Couldn't move 2 agents. Couldn't move Scout while Sam was receiving a message. Try again."],

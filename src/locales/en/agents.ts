@@ -901,7 +901,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.manager.unchanged": "{worker} moved in the list only. Its results still go to the agent that started it.",
 	"agents.manager.update": "{worker} moved in the list only. Update Dure on {host} so its results follow the move.",
 	"agents.manager.refusal.startGone": "The agent that started {worker} has ended, so {worker} can't go back to it. Its results still go to {agent}.",
-	"agents.manager.refusal.startGoneWithoutParent": "The agent that started {worker} has ended, so {worker} can't go back to it.",
+	"agents.manager.refusal.startGoneWithoutParent": "The agent that started {worker} has ended, so {worker} can't go back to it. It tells nobody of its results.",
 	"agents.manager.atTopLevel": "{worker} is at the top level now.",
 	"agents.manager.atTopLevelWithParent": "{worker} is at the top level now. Its results still go to {agent}.",
 	"agents.manager.moveToTopLevel": "Move to top level",

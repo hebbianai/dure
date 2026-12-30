@@ -404,7 +404,7 @@ it("uses the names returned by the backend for each worker", async () => {
 const scout = { workerId: "agent-w1", workerName: "Scout" };
 const current = { ...scout, parentId: "agent-lead", parentName: "Sam" };
 it.each([
-  ["agent_manager_start_gone", scout, "The agent that started Scout has ended, so Scout can't go back to it."],
+  ["agent_manager_start_gone", scout, "The agent that started Scout has ended, so Scout can't go back to it. It tells nobody of its results."],
   ["agent_manager_start_gone", current, "The agent that started Scout has ended, so Scout can't go back to it. Its results still go to Sam."],
   ["agent_manager_steer_pending", current, "Couldn't move Scout while Sam was receiving a message. Try again."],
   ["agent_manager_client_link", scout, "Scout reports to an agent on another computer, so it can't move here."],

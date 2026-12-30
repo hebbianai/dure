@@ -54,7 +54,7 @@ function moveRefusal({ code, parent, worker, host }) {
     case "agent_manager_start_gone":
       if (!worker) return unknown;
       return `The agent that started ${worker} has ended, so ${worker} can't go back to it.` +
-        (parent ? ` Its results still go to ${parent}.` : "");
+        (parent ? ` Its results still go to ${parent}.` : " It tells nobody of its results.");
     case "agent_manager_steer_pending":
       return parent && worker ? `Couldn't move ${worker} while ${parent} was receiving a message. Try again.` : unknown;
     case "agent_manager_client_link":
