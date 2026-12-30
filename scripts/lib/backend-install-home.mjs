@@ -96,7 +96,7 @@ export function homeWithOldInstall(home) {
 const runUnit = String.raw`import os, re, shlex, sys
 with open(sys.argv[1]) as unit:
     command = next(line.removeprefix("ExecStart=") for line in unit if line.startswith("ExecStart="))
-command = command.replace("/proc/uptime", '"$$HOME/uptime"')
+command = command.replace("/proc/uptime", '"$$HOME/bin/computer-uptime"')
 values = {"%s": os.environ["HOME"] + "/bin/login-shell", "%%": "%", "$$": "$", "\\\\": "\\"}
 args = [re.sub(r"[$%\\].?", lambda m: values[m[0]], word) for word in shlex.split(command)]
 os.execv(args[0], args)`;
@@ -112,7 +112,7 @@ function fakeSystemd(home, { system, allowLingering, killUserProcesses }) {
   const bin = join(home, "bin");
   mkdirSync(bin);
   const units = "$HOME/.config/systemd/user";
-  writeFileSync(join(home, "uptime"), "20.50 80.00\n");
+  writeFileSync(join(bin, "computer-uptime"), "20.50 80.00\n");
   // Like fish, this login shell cannot run a POSIX shell loop.
   writeFileSync(
     join(bin, "login-shell"),

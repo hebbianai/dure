@@ -753,7 +753,7 @@ esac
   });
 
   it("begins no further try that could outlast the unit's two minutes", () => {
-    const start = startService(`up=$(cut -d. -f1 "$HOME/uptime"); echo "$((up + 38)).10 80.00" > "$HOME/uptime"
+    const start = startService(`up=$(cut -d. -f1 "$HOME/bin/computer-uptime"); echo "$((up + 38)).10 80.00" > "$HOME/bin/computer-uptime"
     echo "recovering: still starting" >&2; exit 2`);
 
     expect(start.missing).toMatchObject([{ id: "start-at-boot", state: "not_started" }]);
