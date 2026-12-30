@@ -117,6 +117,8 @@ function readWindowsRegular(filePath, maximumBytes, selected) {
  * home it must be in. Gives the path to read it at. */
 function requireTrusted(path, environment) {
   if (!WINDOWS) return path;
+  // Its folders may be links, the file itself may not, as on Unix.
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() !== false) unavailable();
   const inside = pathInClosedHome(path, environment);
   if (inside === undefined) {
     throw new BackendTransportError("backend_transport_trust_outside_home", { details: { context: path } });
