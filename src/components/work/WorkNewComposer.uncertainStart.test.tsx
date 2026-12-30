@@ -12,6 +12,7 @@ import { withCheckout } from "@/lib/work/newAgentCheckout";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { useStore } from "@/store";
 import { WorkNewComposer } from "./WorkNewComposer";
 
 const backend = vi.hoisted(() => ({ start: vi.fn(), status: vi.fn(), route: vi.fn(), choose: vi.fn(), discard: vi.fn() }));
@@ -170,6 +171,8 @@ const proof = { kind: "cloud", refused };
 const button = () => screen.queryByRole("button", { name: "Start on Research" });
 
 async function refusedCloud(place: unknown) {
+	useStore.setState({ accounts: [{ id: "other", name: "Research", provider: "codex", dir: "/accounts/codex-other" }] });
+	onTestFinished(() => useStore.setState({ accounts: [] }));
 	const language = currentLang();
 	setLang("en");
 	onTestFinished(() => setLang(language));
