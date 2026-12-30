@@ -38,7 +38,7 @@ unsafe extern "C" {
     fn CFRunLoopStop(rl: *mut std::ffi::c_void);
 }
 
-/// Dure hands over the key at once, and reads the sound as it comes.
+/// Once a recording starts, Dure reads the sound as it comes.
 const DURE_TIMEOUT: Duration = Duration::from_secs(10);
 
 enum Event {
@@ -63,9 +63,21 @@ impl Listener for Teller {
 /// program for. False when what answers is not Dure's app: then no question is
 /// asked and no device is touched.
 pub fn serve(service: &str, socket: &Path) -> std::io::Result<bool> {
-    let Some(key) = handover::ask(service, is_dure, DURE_TIMEOUT)? else {
+    after_key(service, |key| record(socket, key))
+}
+
+/// Even the permission query belongs to the recording, after the press.
+fn after_key(
+    service: &str,
+    start: impl FnOnce(wire::Key) -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
+    let Some(key) = handover::ask(service, is_dure, crate::MODEL_IDLE)? else {
         return Ok(false);
     };
+    start(key)
+}
+
+fn record(socket: &Path, key: wire::Key) -> std::io::Result<bool> {
     // Only Dure has the key, whoever reads at the other end. But another one
     // there could open the microphone for nobody.
     let stream = UnixStream::connect(socket)?;
@@ -177,4 +189,16 @@ fn allowed() -> bool {
             }
         }
     }
+}
+
+#[test]
+fn a_helper_without_a_key_never_reaches_permission_or_device_access() {
+    let counter = handover::Counter::open().unwrap();
+    let name = counter.name().to_owned();
+    let waiting =
+        std::thread::spawn(move || after_key(&name, |_| panic!("started without a recording key")));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!waiting.is_finished());
+    drop(counter);
+    assert!(!matches!(waiting.join().unwrap(), Ok(true)));
 }

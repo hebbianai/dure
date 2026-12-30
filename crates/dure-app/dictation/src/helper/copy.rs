@@ -9,13 +9,18 @@ use std::path::{Path, PathBuf};
 
 const UNFINISHED: &str = ".next-";
 
-/// The copy of `carried` in `folder`, made or replaced unless the one there
-/// is the same program, and that program's identity. `identify` names a whole,
-/// unchanged program and nothing else, so a changed copy is replaced, never
-/// opened.
+pub enum Placement {
+    ExistingOnly,
+    InstallIfNeeded,
+}
+
+/// The copy of `carried` in `folder` and its identity. Only the recording
+/// request may install or replace it. `identify` names a whole, unchanged
+/// program and nothing else, so a changed copy is never opened.
 pub fn placed(
     carried: &Path,
     folder: &Path,
+    placement: Placement,
     identify: &dyn Fn(&Path) -> Option<String>,
 ) -> io::Result<(PathBuf, String)> {
     let name = carried
@@ -26,6 +31,9 @@ pub fn placed(
     let place = folder.join(name);
     if is_real_directory(&place) && identify(&place).as_deref() == Some(&wanted) {
         return Ok((place, wanted));
+    }
+    if matches!(placement, Placement::ExistingOnly) {
+        return Err(io::ErrorKind::NotFound.into());
     }
     fs::DirBuilder::new()
         .recursive(true)
@@ -94,6 +102,7 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Placement::{ExistingOnly, InstallIfNeeded};
 
     /// Stands in for the signature: the program's bytes, unless marked broken.
     fn identify(path: &Path) -> Option<String> {
@@ -121,7 +130,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let carried = app(root.path(), "one");
         let folder = root.path().join("home/helper");
-        let (place, identity) = placed(&carried, &folder, &identify).unwrap();
+        let (place, identity) = placed(&carried, &folder, InstallIfNeeded, &identify).unwrap();
         assert_eq!(
             (place.clone(), identity.as_str()),
             (folder.join("Helper.app"), "one")
@@ -130,21 +139,36 @@ mod tests {
         assert_eq!(mode(&folder), 0o700);
         assert_eq!(mode(&place.join("Contents/run")), 0o700);
         fs::write(place.join("mark"), "").unwrap();
-        placed(&carried, &folder, &identify).unwrap();
+        placed(&carried, &folder, ExistingOnly, &identify).unwrap();
+        placed(&carried, &folder, InstallIfNeeded, &identify).unwrap();
         assert!(place.join("mark").exists(), "the same copy is left alone");
+    }
+
+    #[test]
+    fn preparation_neither_installs_nor_repairs_the_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("helper");
+        let carried = app(root.path(), "one");
+        assert!(placed(&carried, &folder, ExistingOnly, &identify).is_err());
+        assert!(!folder.exists());
+        let (place, _) = placed(&carried, &folder, InstallIfNeeded, &identify).unwrap();
+        let carried = app(root.path(), "two");
+        assert!(placed(&carried, &folder, ExistingOnly, &identify).is_err());
+        assert_eq!(identify(&place).as_deref(), Some("one"));
     }
 
     #[test]
     fn an_older_and_a_changed_copy_are_replaced_and_leave_nothing() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("helper");
-        let (place, _) = placed(&app(root.path(), "one"), &folder, &identify).unwrap();
+        let install = |text| placed(&app(root.path(), text), &folder, InstallIfNeeded, &identify);
+        let (place, _) = install("one").unwrap();
         fs::create_dir(folder.join(".next-1")).unwrap();
-        placed(&app(root.path(), "two"), &folder, &identify).unwrap();
+        install("two").unwrap();
         assert_eq!(identify(&place).as_deref(), Some("two"));
         assert_eq!(names(&folder), ["Helper.app"]);
         fs::write(place.join("Contents/run"), "broken").unwrap();
-        placed(&app(root.path(), "two"), &folder, &identify).unwrap();
+        install("two").unwrap();
         assert_eq!(identify(&place).as_deref(), Some("two"));
         assert_eq!(names(&folder), ["Helper.app"]);
     }
@@ -156,7 +180,8 @@ mod tests {
         let folder = root.path().join("helper");
         fs::create_dir(&folder).unwrap();
         std::os::unix::fs::symlink(&carried, folder.join("Helper.app")).unwrap();
-        let (place, _) = placed(&carried, &folder, &identify).unwrap();
+        assert!(placed(&carried, &folder, ExistingOnly, &identify).is_err());
+        let (place, _) = placed(&carried, &folder, InstallIfNeeded, &identify).unwrap();
         assert!(is_real_directory(&place));
         assert_eq!(identify(&carried).as_deref(), Some("one"));
     }
@@ -165,7 +190,8 @@ mod tests {
     fn an_app_whose_own_helper_is_changed_places_nothing() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("helper");
-        assert!(placed(&app(root.path(), "broken"), &folder, &identify).is_err());
+        let carried = app(root.path(), "broken");
+        assert!(placed(&carried, &folder, InstallIfNeeded, &identify).is_err());
         assert!(!folder.exists());
     }
 }
