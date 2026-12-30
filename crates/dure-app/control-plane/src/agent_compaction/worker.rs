@@ -30,6 +30,28 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
         after = page.last().cloned();
     }
 
+    // A notification can need a store connection while the running jobs
+    // hold every one. Keep polling those jobs throughout the lookup.
+    let follow = async {
+        loop {
+            match notifications.recv().await {
+                Ok(event) => {
+                    if let Ok(Some(binding)) = state
+                        .agent_conversations
+                        .binding(&event.interaction_session_id)
+                        .await
+                    {
+                        state.compactions.queue_changed(&binding.agent_id);
+                        pending.retry_queue(Some(&binding.agent_id));
+                    }
+                }
+                Err(RecvError::Lagged(_)) => queue_wait::seed(&state).await,
+                Err(RecvError::Closed) => return,
+            }
+        }
+    };
+    tokio::pin!(follow);
+
     // At most one job and one coalesced mark per Agent. A Host can take
     // seconds to answer. Other Agents and the person's view stay free.
     let binding = tokio::sync::Semaphore::new(8);
@@ -37,19 +59,10 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     let mut active = std::collections::BTreeSet::new();
     loop {
         tokio::select! {
+            () = &mut follow => return,
             () = state.compactions.queue_deadline() => {},
-            event = notifications.recv() => match event {
-                Ok(event) => {
-                    if let Ok(Some(binding)) = state.agent_conversations.binding(&event.interaction_session_id).await {
-                        state.compactions.queue_changed(&binding.agent_id);
-                        pending.retry_queue(Some(&binding.agent_id));
-                    }
-                }
-                Err(RecvError::Lagged(_)) => queue_wait::seed(&state).await,
-                Err(RecvError::Closed) => return,
-            },
-            ()=pending.ready.notified()=>{},
-            Some(id)=jobs.next(),if !jobs.is_empty()=>{active.remove(&id);}
+            () = pending.ready.notified() => {},
+            Some(id) = jobs.next(), if !jobs.is_empty() => { active.remove(&id); }
         }
         state.wait_for_mutation_authority().await;
         let mut changes = pending

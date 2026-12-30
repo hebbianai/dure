@@ -49,6 +49,10 @@ impl Stop {
 
 /// Where speech comes from: the microphone in the app, a file in a test.
 pub trait AudioSource: Send {
+    /// While the model stays loaded after a reading, the source may prepare
+    /// its next start. Only start may ask permission or open a device.
+    fn keep_warm(&mut self, _warm: bool) {}
+
     /// Gives up with an error soon after `stop`, where opening waits for a
     /// person.
     fn start(&mut self, stop: &Stop) -> Result<Box<dyn Recording>, DictationError>;

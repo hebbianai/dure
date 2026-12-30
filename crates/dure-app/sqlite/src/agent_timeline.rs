@@ -1305,11 +1305,19 @@ fn fingerprint<T: Serialize>(value: &T) -> Result<String, DomainStoreErrorV1> {
 }
 
 pub(crate) async fn apply_provider_event(
-    pool: &SqlitePool,
+    store: &crate::SqliteDomainStore,
     event: &AgentProviderEventCommitV1,
 ) -> Result<AgentTimelineCommitReceiptV1, DomainStoreErrorV1> {
     event.validate()?;
-    let mut connection = pool
+    if event
+        .mutations
+        .iter()
+        .any(|mutation| matches!(mutation, AgentTimelineMutationV1::SettleHistory { .. }))
+    {
+        crate::agent_history_index::prepare(store, &event.interaction_session_id).await?;
+    }
+    let mut connection = store
+        .pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("apply_agent_provider_event", error))?;
@@ -2075,11 +2083,10 @@ pub(crate) async fn history_hydration_authority_on(
     interaction_session_id: &AgentInteractionSessionIdV1,
 ) -> Result<AgentHistoryHydrationAuthorityV1, DomainStoreErrorV1> {
     let binding = required_binding(connection, interaction_session_id).await?;
-    let has_boundary = has_history_boundary(connection, &binding).await?;
     let disposition = if binding.provider_conversation_ref.is_none() {
         if binding.history_complete {
             AgentHistoryHydrationDispositionV1::Complete
-        } else if has_boundary {
+        } else if has_history_boundary(connection, &binding).await? {
             AgentHistoryHydrationDispositionV1::KnownGap
         } else {
             return Err(identity_conflict(
@@ -2088,9 +2095,10 @@ pub(crate) async fn history_hydration_authority_on(
                 "an incomplete timeline has no provider conversation authority",
             ));
         }
-    } else if has_boundary || has_canonical_history_content(connection, &binding).await? {
-        // Older history is never inserted ahead of what the timeline holds,
-        // but another runtime may have continued the conversation since.
+    } else if has_canonical_history_content(connection, &binding).await? {
+        // A boundary is itself canonical content. Older history is never
+        // inserted ahead of what the timeline holds, but another runtime
+        // may have continued the conversation since.
         AgentHistoryHydrationDispositionV1::Continuable
     } else if binding.history_complete {
         AgentHistoryHydrationDispositionV1::Complete
@@ -2577,27 +2585,13 @@ async fn has_history_boundary(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
 ) -> Result<bool, DomainStoreErrorV1> {
-    sqlx::query_scalar::<_, i64>(
-        r#"
-        SELECT EXISTS (
-            SELECT 1 FROM agent_timeline_rows
-            WHERE interaction_session_id = ?1
-              AND timeline_epoch = ?2
-              AND CASE
-                    WHEN json_valid(body_json) = 1
-                        THEN json_extract(body_json, '$.type') = 'history_boundary'
-                    ELSE 0
-                  END = 1
-            LIMIT 1
-        )
-        "#,
-    )
-    .bind(binding.interaction_session_id.as_str())
-    .bind(binding.timeline_epoch.as_str())
-    .fetch_one(&mut *connection)
-    .await
-    .map(|found| found > 0)
-    .map_err(|error| map_sqlx("agent_history_hydration_authority", error))
+    sqlx::query(crate::agent_history_index::BOUNDARIES)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map(|row| row.is_some())
+        .map_err(|error| map_sqlx("agent_history_hydration_authority", error))
 }
 
 /// Settles the history a runtime reconciled through its own events: complete
@@ -2630,23 +2624,12 @@ async fn omits_provider_history(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
 ) -> Result<bool, DomainStoreErrorV1> {
-    let boundaries = sqlx::query_scalar::<_, String>(
-        r#"
-        SELECT body_json FROM agent_timeline_rows
-        WHERE interaction_session_id = ?1
-          AND timeline_epoch = ?2
-          AND CASE
-                WHEN json_valid(body_json) = 1
-                    THEN json_extract(body_json, '$.type') = 'history_boundary'
-                ELSE 0
-              END = 1
-        "#,
-    )
-    .bind(binding.interaction_session_id.as_str())
-    .bind(binding.timeline_epoch.as_str())
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("settle_agent_history", error))?;
+    let boundaries = sqlx::query_scalar::<_, String>(crate::agent_history_index::BOUNDARIES)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("settle_agent_history", error))?;
     for source in boundaries {
         let body: AgentTimelineItemBodyV1 = decode("agent_timeline_rows.body_json", &source)?;
         if body.omits_provider_history() {

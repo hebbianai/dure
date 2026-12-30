@@ -2703,3 +2703,15 @@ CREATE TABLE IF NOT EXISTS agent_spawn_work_levels (
     selection_json TEXT NOT NULL,
     FOREIGN KEY (operation_id, plan_sequence) REFERENCES agent_spawn_events(operation_id, sequence) ON DELETE CASCADE
 );
+
+-- step 131 -> 132 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_history_index (
+    interaction_session_id TEXT NOT NULL,
+    timeline_epoch TEXT NOT NULL,
+    sequence INTEGER NOT NULL,
+    is_boundary INTEGER NOT NULL CHECK (is_boundary IN (0, 1)),
+    turn_at_ms INTEGER,
+    PRIMARY KEY (interaction_session_id, timeline_epoch, sequence),
+    FOREIGN KEY (interaction_session_id, timeline_epoch, sequence)
+        REFERENCES agent_timeline_rows(interaction_session_id, timeline_epoch, sequence) ON DELETE CASCADE
+) WITHOUT ROWID;

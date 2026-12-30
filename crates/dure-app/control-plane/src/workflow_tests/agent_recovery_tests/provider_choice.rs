@@ -2,7 +2,7 @@ use super::*;
 
 const CAPABILITY: &str = "agent_spawn.provider_choice.v1";
 
-fn readings(home: &Path, now: i64, first: i64, second: i64) {
+pub(super) fn readings(home: &Path, now: i64, first: i64, second: i64) {
     let at = now - 10;
     let reset = now + 24 * 3600;
     fs::write(
@@ -30,18 +30,10 @@ fn readings(home: &Path, now: i64, first: i64, second: i64) {
     .unwrap();
 }
 
-#[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
-async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_start() {
-    let now = now_ms().unwrap() / 1000;
-    let (_root, mut state, runtime, _) =
-        recovery_pool_fixture(&["east", "unselected"], &[], |state, home| {
-            logins_signed_in(state, home);
-            readings(home, now, 10, 80);
-            false
-        })
-        .await;
-    let state = Arc::get_mut(&mut state).unwrap();
+pub(super) async fn allow_claude_and_codex(
+    state: &mut ServiceState,
+    runtime: &Arc<RecoveryRuntime>,
+) -> ProviderRecoveryPolicyPutV1 {
     state.agent_providers = Arc::new(
         provider_extension::test_local_agent_provider_registry_with_chat(&["codex", "claude"]),
     );
@@ -76,7 +68,7 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
         "personal-west",
         "claude_max",
     );
-    let mut policy = ProviderRecoveryPolicyPutV1 {
+    let policy = ProviderRecoveryPolicyPutV1 {
         schema_version: 1,
         provider_id: profile.provider_id.clone(),
         expected_revision: 0,
@@ -96,6 +88,23 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
         .put_provider_recovery_policy(&policy, now_ms().unwrap())
         .await
         .unwrap();
+    policy
+}
+
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_start() {
+    let now = now_ms().unwrap() / 1000;
+    let (_root, mut state, runtime, _) =
+        recovery_pool_fixture(&["east", "unselected"], &[], |state, home| {
+            logins_signed_in(state, home);
+            readings(home, now, 10, 80);
+            false
+        })
+        .await;
+    let state = Arc::get_mut(&mut state).unwrap();
+    let mut policy = allow_claude_and_codex(state, &runtime).await;
+    let home = state.descriptor.database_path.parent().unwrap();
     let _repo = super::super::child_result_delivery_tests::register_child_project(state).await;
     let start = |key: &str| {
         let mut wire = orchestration_backend_request(state, "start", "", Value::Null);

@@ -103,10 +103,12 @@ impl StructuredProviderRuntime for RecoveryRuntime {
         _: &'a ProviderIdV1,
         _: &'a AgentExecutionProfileV1,
     ) -> StructuredProviderRuntimeFuture<'a, Option<Vec<Value>>> {
-        if matches!(*self.login_probe.lock().unwrap(), Some(Probe::SignedOut)) {
-            return Box::pin(async { Err(crate::codex_structured_connection::signed_out()) });
-        }
-        Box::pin(async { Ok(None) })
+        let answer = match self.login_probe.lock().unwrap().as_ref() {
+            Some(Probe::SignedOut) => Err(crate::codex_structured_connection::signed_out()),
+            Some(Probe::Catalog(rows)) => Ok(Some(rows.clone())),
+            _ => Ok(None),
+        };
+        Box::pin(async move { answer })
     }
 
     fn open(
@@ -640,6 +642,7 @@ pub(crate) fn logins_signed_in(state: &mut ServiceState, home: &Path) {
 #[derive(Clone)]
 enum Probe {
     SignedOut,
+    Catalog(Vec<Value>),
     #[cfg(unix)]
     Slow(std::path::PathBuf),
 }
@@ -650,6 +653,7 @@ impl Probe {
         within: std::time::Duration,
     ) -> Result<bool, StructuredProviderRuntimeErrorV1> {
         match (self, within) {
+            (Self::Catalog(_), _) => Ok(true),
             (Self::SignedOut, _) => Err(crate::codex_structured_connection::signed_out()),
             #[cfg(unix)]
             (Self::Slow(executable), within) => {

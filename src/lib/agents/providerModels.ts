@@ -5,6 +5,7 @@ import {
 	modelRuntimeShortfall,
 	modelRuntimeShortfallText,
 } from "@/lib/agents/providerModelRequirements";
+import { parseWorkLevelCatalog, type WorkLevelCatalog } from "./workLevelSuggestions";
 import { t } from "@/lib/i18n";
 import { dureBackendRefused } from "@/lib/ipc/dureBackend";
 import { PROVIDERS, type Provider } from "@/types";
@@ -95,6 +96,7 @@ export function catalogAllowsSignIn(
 /** One backend's answer to `provider_catalog.read`. */
 export interface ObservedProviderCatalogV1 {
 	readonly models: readonly ObservedProviderModelV1[];
+	readonly workLevels?: WorkLevelCatalog;
 	/** The provider-program version the backend's Chat runtime runs, when it
 	 * pins one apart from the installed CLI that reported `models`. */
 	readonly chatRuntimeVersion?: string;
@@ -106,9 +108,8 @@ export function parseProviderCatalog(
 	const models = parseProviderModels(result.models);
 	if (!models) return null;
 	const chatRuntimeVersion = exactRuntimeVersion(result.chatRuntimeVersion);
-	return chatRuntimeVersion === undefined
-		? { models }
-		: { models, chatRuntimeVersion };
+	const workLevels = parseWorkLevelCatalog(result.workLevels);
+	return { models, ...(chatRuntimeVersion && { chatRuntimeVersion }), ...(workLevels && { workLevels }) };
 }
 
 export function parseProviderModels(

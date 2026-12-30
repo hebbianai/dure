@@ -37,6 +37,7 @@ mod agent_dispatch_stop;
 mod agent_goals;
 mod agent_hand_offs;
 pub use agent_hand_offs::{HandOff, HandOffRequest};
+mod agent_history_index;
 mod agent_kept_awake;
 mod agent_last_starts;
 mod agent_lifecycle;
@@ -156,6 +157,9 @@ pub use orchestration::{
 #[derive(Clone)]
 pub struct SqliteDomainStore {
     pool: SqlitePool,
+    // Let only one history batch compete for the write lock. Other Chats
+    // wait here without taking the connections needed by incoming requests.
+    history_writer: std::sync::Arc<tokio::sync::Mutex<()>>,
     path: PathBuf,
     schema_info: StoreSchemaInfoV1,
     /// Waits between `BEGIN IMMEDIATE` attempts that found the write lock held
@@ -211,6 +215,7 @@ impl SqliteDomainStore {
         }
         Ok(Self {
             pool,
+            history_writer: Default::default(),
             path,
             schema_info,
             busy_retry_delays: schema::BEGIN_IMMEDIATE_RETRY_DELAYS,
@@ -894,7 +899,7 @@ impl AgentTimelineStore for SqliteDomainStore {
         &'a self,
         event: &'a dure_app::AgentProviderEventCommitV1,
     ) -> DomainStoreFuture<'a, dure_app::AgentTimelineCommitReceiptV1> {
-        Box::pin(agent_timeline::apply_provider_event(&self.pool, event))
+        Box::pin(agent_timeline::apply_provider_event(self, event))
     }
 
     fn record_agent_provider_gap<'a>(

@@ -357,6 +357,7 @@ describe("listDureBackendProfiles", () => {
 		takesFolderAnswers: true,
 		offersProviderChoice: true,
 		storesWorkLevels: true,
+		offersWorkLevelChoice: true,
 	};
 
 	it("reads what each profile's backend lacks of what the app asks for", async () => {
@@ -365,6 +366,20 @@ describe("listDureBackendProfiles", () => {
 			profiles: [entry],
 		});
 		await expect(listDureBackendProfiles()).resolves.toEqual([entry]);
+	});
+
+	it("requires the start capability in addition to a compatible Auto host", async () => {
+		vi.mocked(invoke).mockResolvedValueOnce({
+			schemaVersion: 1,
+			profiles: [
+				{ ...entry, offersWorkLevelChoice: undefined },
+				{ ...entry, id: "second", protocolSupported: false },
+				{ ...entry, id: "third", offersProviderChoice: false },
+			],
+		});
+		const profiles = await listDureBackendProfiles();
+		expect(profiles.map((profile) => profile.offersWorkLevelChoice)).toEqual([undefined, undefined, undefined]);
+		expect(profiles[0].storesWorkLevels).toBe(true);
 	});
 
 	it.each([undefined, false, "true"])("requires a compatible profile and explicit work level storage, received %s", async (flag) => {

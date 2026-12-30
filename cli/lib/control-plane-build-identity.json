@@ -152,6 +152,7 @@
       "agent_spawn.started_by_agent.v1",
       "agent_spawn.suggest_provider.v1",
       "agent_spawn.unattended.v1",
+      "agent_spawn.work_level.v1",
       "backend.connection.persistent",
       "backend.subscription.alive.v1",
       "backend.release.v1",
