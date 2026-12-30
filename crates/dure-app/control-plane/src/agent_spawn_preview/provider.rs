@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
 use crate::provider_login_observation::ProviderLoginObservationV1;
+use crate::provider_model_catalog::work::offers;
 use crate::{BackendDispatchError, ServiceState, agent_spawn_api, provider_model_catalog};
 
 pub(crate) mod lookup;
@@ -740,36 +741,6 @@ fn included_room(
             "resetsAtMs":display.and_then(|(_, reset)| reset)
         }),
     ))
-}
-
-fn offers(catalog: &Value, model: Option<&str>, effort: Option<&str>, chat: bool) -> bool {
-    catalog["models"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|row| {
-            model.map_or_else(|| row["isDefault"] == true, |id| row["value"] == id)
-                && effort.is_none_or(|level| {
-                    row["supportedEffortLevels"]
-                        .as_array()
-                        .is_some_and(|levels| levels.iter().any(|v| v == level))
-                })
-                && (!chat
-                    || row["minimumRuntimeVersion"].is_null()
-                    || version(&catalog["chatRuntimeVersion"])
-                        .zip(version(&row["minimumRuntimeVersion"]))
-                        .is_some_and(|(actual, minimum)| actual >= minimum))
-        })
-}
-
-fn version(value: &Value) -> Option<[u64; 3]> {
-    let mut parts = value.as_str()?.split('.');
-    let version = [
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-    ];
-    parts.next().is_none().then_some(version)
 }
 
 #[cfg(test)]
