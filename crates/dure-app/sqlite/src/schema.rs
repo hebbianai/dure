@@ -2324,6 +2324,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::orchestration::message_progress::CREATE_OPENED_INTERACTION_INDEX,
     crate::orchestration::message_progress::CREATE_DELIVERY_EVENT_CURSOR_INDEX,
     crate::work_levels::CREATE_WORK_LEVELS,
+    crate::work_levels::CREATE_START_CHOICES,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4653,6 +4654,18 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     130,
                     &[crate::work_levels::CREATE_WORK_LEVELS],
                     "migrate_v129_to_v130",
+                )
+                .await?;
+            }
+            130 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    130,
+                    131,
+                    &[crate::work_levels::CREATE_START_CHOICES],
+                    "migrate_v130_to_v131",
                 )
                 .await?;
             }

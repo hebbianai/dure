@@ -321,6 +321,10 @@ const READS: &[(&str, Read)] = &[
         read::<crate::work_claims::OtherIssues>,
     ),
     (
+        "agent_spawn_work_levels.selection_json",
+        read::<dure_app::WorkLevelStartV1>,
+    ),
+    (
         "workflow_definition_receipts.result_json",
         definition_receipt,
     ),

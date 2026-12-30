@@ -536,3 +536,7 @@ VALUES ('message.child-result.abc', 'message.child-result.abc.1', 'run-1', '{"ru
 -- step 129 -> 130
 INSERT INTO work_levels (singleton, document_json)
 VALUES (1, '{"schemaVersion":1,"revision":1,"levelRevisions":{"easy":0,"medium":0,"hard":1},"levels":{"hard":[{"providerId":"fixture","model":"sample","effort":{"kind":"fixed","value":"high"}}]}}');
+
+-- step 130 -> 131
+INSERT INTO agent_spawn_work_levels (operation_id, plan_sequence, selection_json)
+VALUES ('spawn-1', 1, '{"request":{"kind":"hard"},"levelRevision":1,"effortReason":"fixed"}');

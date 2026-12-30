@@ -408,12 +408,15 @@ async fn preview_inner(
     // rejection the store reports carries only the static spawn code.
     let mut provider_failure = None;
     let appended = store
-        .append_agent_spawn_plan_resolving_provider_defaults_with_start_folder(
+        .append_agent_spawn_plan_with_options(
             draft,
             event_id,
             recorded_at_ms,
             start.is_some_and(|start| start.started_by_agent),
-            start_folder,
+            dure_app_sqlite::AgentSpawnOptions {
+                start_folder,
+                work_level: None,
+            },
             |plan| {
                 let plan = if plan.request.permission_mode
                     == ProviderPermissionModeV1::SkipPermissions
