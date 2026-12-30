@@ -195,8 +195,6 @@ export function normalizeClaimPaths(patterns, { root, prefix }, platform = proce
   return normalized;
 }
 
-const releaseCommand = ({ holder, issue }) =>
-  dureCommandLine(["claim", "--release", holder, ...(issue ? ["--issue", issue] : [])]);
 const issueLabel = (issue) => /^\d+$/u.test(issue) ? `#${issue}` : issue;
 
 function describeClaim(record) {
@@ -226,7 +224,7 @@ function formatOverlaps(overlaps) {
   return lines;
 }
 
-function formatClaimReceipt(receipt, nowMs = Date.now()) {
+function formatClaimReceipt(receipt, releaseCommand, nowMs = Date.now()) {
   const claim = receipt.claim.claim;
   const lines = [
     `${receipt.recorded ? "Claimed" : "Checked (not recorded)"} for ${claim.holder} in ${repositoryDisplay(claim.repository)}.`,
@@ -346,7 +344,7 @@ async function releaseClaim(request, { repository, root }, { named, defaultHolde
   return { ...await release(previous.claim.holder, more ? previous.claim.issue : undefined), viaCheckout: true };
 }
 
-function formatRelease({ holder, issue, released, releasedClaims, viaCheckout, checkoutClaims, incomplete }, repository) {
+function formatRelease({ holder, issue, released, releasedClaims, viaCheckout, checkoutClaims, incomplete }, repository, releaseCommand) {
   const where = repositoryDisplay(repository);
   if (released) {
     const what = releasedClaims ? `claims of ${releasedClaims.map(describeClaim).join(", ")}` : `claim of ${describeClaim(released)}`;
@@ -436,6 +434,12 @@ export async function runClaimCommand(
     });
     if (backend.error) throw backend.error;
     const request = (name, payload) => requestClaim({ backend, requestBackend }, name, payload);
+    const releaseCommand = ({ holder, issue }) => dureCommandLine([
+      "claim", "--release", holder,
+      ...(issue ? ["--issue", issue] : []),
+      ...(parsed.repo !== undefined ? ["--repo", parsed.repo] : []),
+      ...(parsed.backend !== undefined || backend.profile.default === false ? ["--backend", backend.profile.id] : []),
+    ]);
     if (parsed.action === "release") {
       const outcome = await releaseClaim(request, checkout, {
         named: parsed.holder, defaultHolder: sessionId ?? callerClaim(environment)?.agentId,
@@ -450,7 +454,7 @@ export async function runClaimCommand(
               ...(outcome.releasedClaims ? { releasedClaims: outcome.releasedClaims } : {}),
               ...(outcome.checkoutClaims.length > 0 ? { checkoutClaims: outcome.checkoutClaims } : {}),
             })
-          : formatRelease(outcome, checkout.repository),
+          : formatRelease(outcome, checkout.repository, releaseCommand),
       );
       return 0;
     }
@@ -466,7 +470,7 @@ export async function runClaimCommand(
       if (!parsed.json) output(formatClaimList(result, nowMs));
       return 0;
     }
-    if (!parsed.json) output(formatClaimReceipt(result, nowMs));
+    if (!parsed.json) output(formatClaimReceipt(result, releaseCommand, nowMs));
     return result.overlaps.length > 0 ? CLAIM_OVERLAP_EXIT_CODE : 0;
   } catch (error) {
     const report = backendRequestErrorReport(error, backend?.profile);

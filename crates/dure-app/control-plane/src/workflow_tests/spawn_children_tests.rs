@@ -33,7 +33,7 @@ fn parent_session() -> Value {
 }
 
 /// The one child's Run in the parent's listing.
-async fn listed_child(state: &ServiceState) -> Value {
+pub(super) async fn listed_child(state: &ServiceState) -> Value {
     let listed = children(state, parent_session()).await.unwrap();
     assert_eq!(listed["runs"].as_array().unwrap().len(), 1);
     listed["runs"][0].clone()

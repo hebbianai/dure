@@ -2,7 +2,7 @@ mod compaction;
 mod endings;
 mod late_inputs;
 mod login_wait;
-mod stops;
+pub(super) mod stops;
 mod terminal_requests;
 
 use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
@@ -1401,6 +1401,7 @@ async fn a_chat_child_whose_session_ended_is_reported_once_and_keeps_reporting()
 #[derive(Default)]
 pub(super) struct RecordingCommands {
     pub(super) answers: StdMutex<Option<Vec<serde_json::Value>>>,
+    pub(super) on_stop: StdMutex<Option<AgentProviderCommandFuture<'static>>>,
     inputs: StdMutex<Vec<String>>,
     steers: StdMutex<Vec<String>>,
     /// The client message IDs of the steers it took, in order.
@@ -1435,6 +1436,14 @@ impl RecordingCommands {
 }
 
 impl AgentProviderCommands for RecordingCommands {
+    fn stop_client(&self) -> AgentProviderCommandFuture<'_> {
+        self.on_stop
+            .lock()
+            .unwrap()
+            .take()
+            .expect("unexpected cloud stop")
+    }
+
     fn start_turn<'a>(
         &'a self,
         _: &'a AgentInteractionBindingV1,

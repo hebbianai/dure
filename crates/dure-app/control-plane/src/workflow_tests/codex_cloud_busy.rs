@@ -78,12 +78,16 @@ struct Cloud {
 
 impl Cloud {
     async fn new() -> Self {
-        let (root, mut state, _, _) = backend().await;
+        let (root, state, _, _) = backend().await;
+        Self::launch(root, state, Value::Null).await
+    }
+
+    async fn launch(root: TempDir, mut state: ServiceState, parent: Value) -> Self {
         let repo = register_child_project(&state).await;
         let service = install_codex_chat(&root, &mut state, CLIENT);
         let child = apply_registered_child(
             &state,
-            json!({"worktree":{"kind":"cloud"},"interactionPreference":null}),
+            json!({"worktree":{"kind":"cloud"},"interactionPreference":null,"parent":parent}),
             Some("First"),
         )
         .await;
@@ -1367,3 +1371,4 @@ async fn a_person_can_withdraw_a_claim_before_the_restarted_backend_attaches() {
 }
 
 mod phone_list;
+mod stops;

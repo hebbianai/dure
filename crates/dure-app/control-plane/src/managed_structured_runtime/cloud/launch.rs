@@ -292,11 +292,12 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
                 .with_detail(Some("Remote stop is unconfirmed.".into()))
                 .retaining_source());
         }
-        self.runtime_registry
+        let retired = self
+            .runtime_registry
             .retire(&binding.interaction_session_id, &binding.runtime)
             .map_err(|_| stop_failed())?;
         drop(stopping);
         self.remove_empty_slot(binding, &slot).await;
-        Ok(StructuredStop::new(ManagedStopOutcome::Stopped, None))
+        Ok(StructuredStop::cloud(retired))
     }
 }
