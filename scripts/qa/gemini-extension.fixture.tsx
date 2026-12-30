@@ -33,7 +33,6 @@ const agent = managedAgentFixture({
 });
 useStore.setState({
 	installedAgents: ["gemini"], sshHosts: [host], accounts: [], agents: [agent],
-	uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" },
 });
 
 const bridge = (window as unknown as {

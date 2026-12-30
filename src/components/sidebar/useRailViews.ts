@@ -3,7 +3,6 @@
 // and writes explicit pin/hide marks. ActivityRail only renders what this returns.
 import { useMemo } from "react";
 import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
-import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { usePluginsEnabled } from "@/lib/plugins/usePluginPermissionWorkspace";
@@ -77,14 +76,13 @@ export function useRailViews({
 }): RailViewsProjection {
 	const marks = useStore((state) => state.uiPrefs.railViews);
 	const shownPlugins = usePluginViewsShown(pluginContainers);
-	const mode = useInterfaceMode();
 	const channels = useChannelsTabShown();
 	const main = isMainWindow();
 	const available = (id: RailViewId) => {
 		const view = railView(id);
 		return (
 			view !== undefined &&
-			railViewAvailable(view, { mode, teamSpace: channels, mainWindow: main })
+			railViewAvailable(view, { teamSpace: channels, mainWindow: main })
 		);
 	};
 	return {

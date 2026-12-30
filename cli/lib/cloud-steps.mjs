@@ -10,6 +10,13 @@ export function taskLimit(alternative) {
   return TASK_LIMIT + (isDureDomainIdV1(alternative) ? ` Login “${alternative}” has room.` : "");
 }
 
+export function cloudStartRefused(detail, alternative, suppliedKey) {
+  const reason = "Codex Cloud didn't start this task." + (detail ? ` Codex said: “${detail}”` : "");
+  const login = isDureDomainIdV1(alternative)
+    ? ` Login “${alternative}” has room. To start it there, run the same command with --account ${alternative}.` : "";
+  return reason + login + (suppliedKey ? " Use a new --idempotency-key." : "");
+}
+
 const CLOUDS = {
   codex: { name: "Codex Cloud", company: "OpenAI", page: "Codex" },
   claude: { name: "Claude's cloud", company: "Anthropic", page: "https://claude.ai/code" },
@@ -51,10 +58,13 @@ export function cloudStep(code, executionProfile, backend) {
 
 /** The same for a recorded Run. One whose agent didn't launch goes on with its
  * key. A refused first message isn't sent again, so that work needs a new Run. */
-export function cloudStepGuidance({ receipt, source }) {
+export function cloudStepGuidance({ receipt, source, cloudRefusal }) {
   const { recovery, plan } = receipt ?? {};
   const request = plan?.request;
   if (request?.worktree?.kind !== "cloud") return null;
+  if (recovery?.error_code === "cloud_start_refused") {
+    return cloudStartRefused(recovery.error_detail, cloudRefusal?.alternative, cloudRefusal?.suppliedKey);
+  }
   if (recovery?.error_code === "cloud_task_limit") {
     return recovery.error_detail ? "This task limit is separate from weekly usage." : TASK_LIMIT;
   }

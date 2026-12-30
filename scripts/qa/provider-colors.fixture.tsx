@@ -29,7 +29,6 @@ const agents = PROVIDER_IDS.map((provider) => managedAgentFixture({
 useStore.setState({
 	agents,
 	projects: [{ id: "colours", name: "Dure", path: "/fixture/dure", kind: "local", isRepo: true }],
-	uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" },
 });
 useWorkConversationStore.setState({ all: true });
 useAgentAttention.setState({

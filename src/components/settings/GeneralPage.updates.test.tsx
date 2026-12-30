@@ -69,8 +69,8 @@ describe("General app updates", () => {
 		setLang("ko");
 	});
 
-	it("shows the running app version in Basic-only and confirms current only after a manual check", async () => {
-		vi.stubEnv("VITE_DURE_INTERFACE_MODE_POLICY", "basic-only");
+	it("shows the running app version and confirms current only after a manual check", async () => {
+
 		const pending = deferred<null>();
 		mocks.check.mockReturnValue(pending.promise);
 		await act(async () => {

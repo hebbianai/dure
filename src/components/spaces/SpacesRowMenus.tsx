@@ -151,6 +151,7 @@ export function OpenSpaceRowMenu({
 	terminalCount,
 	promotionEligibleCount,
 	promotionDeferredCount,
+	promotionBusy,
 	menuHandlers,
 }: {
 	space: SpaceRowView;
@@ -159,6 +160,7 @@ export function OpenSpaceRowMenu({
 	terminalCount: number;
 	promotionEligibleCount: number;
 	promotionDeferredCount: number;
+	promotionBusy: boolean;
 	menuHandlers: SpaceMenuHandlers;
 }) {
 	const accounts = useSpaceMenuAccounts(space.agentId ? null : space.provider);
@@ -179,6 +181,7 @@ export function OpenSpaceRowMenu({
 				hasProvider: Boolean(space.provider),
 				accounts,
 				managedPromotion: space.managedPromotion,
+				managedPromotionBusy: promotionBusy,
 				managedPromotionEligibleCount: promotionEligibleCount,
 				managedPromotionDeferredCount: promotionDeferredCount,
 			}),
@@ -193,6 +196,7 @@ export function OpenSpaceRowMenu({
 			space.kind,
 			space.provider,
 			space.managedPromotion,
+			promotionBusy,
 			promotionEligibleCount,
 			promotionDeferredCount,
 			accounts,

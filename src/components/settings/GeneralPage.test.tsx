@@ -28,36 +28,14 @@ afterEach(() => {
 
 describe("GeneralPage", () => {
 
-  it("lets public builds select Beta, persist it, and return to Basic", () => {
-    vi.stubEnv("PROD", true);
-    useStore.setState({ uiPrefs: { ...DEFAULT_UI_PREFS } });
-    const agents = useStore.getState().agents;
-    const view = render(<GeneralSettings />);
-    const basic = () => screen.getByRole("radio", { name: t("settings.general.interfaceMode.basic") });
-    const beta = () => screen.getByRole("radio", { name: t("settings.general.interfaceMode.pro") });
-    expect(basic().getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("radio", { name: t("settings.general.defaultAgentPane.chat") })).toBeTruthy();
-    fireEvent.click(beta());
-    expect(useStore.getState().uiPrefs.interfaceMode).toBe("pro");
-    const roundTrip = normalizePersistedState(JSON.parse(JSON.stringify(persistedSlice(useStore.getState()))));
-    expect(roundTrip.uiPrefs.interfaceMode).toBe("pro");
-    view.unmount();
-    useStore.setState({ uiPrefs: roundTrip.uiPrefs });
+  it("offers the default pane choice without an interface selector", () => {
     render(<GeneralSettings />);
-    expect(beta().getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByText(/Interface mode|인터페이스 모드/)).toBeNull();
     expect(screen.getByRole("radio", { name: t("settings.general.defaultAgentPane.chat") })).toBeTruthy();
-    fireEvent.click(basic());
-    expect(useStore.getState().uiPrefs.interfaceMode).toBe("basic");
-    expect(screen.getByRole("radio", { name: t("settings.general.defaultAgentPane.chat") })).toBeTruthy();
-    expect(useStore.getState().agents).toBe(agents);
   });
 
-  it.each([
-    ["basic", false],
-    ["pro", true],
-  ] as const)("lets the %s interface choose new Agent panes and persists the choice without changing existing agents", (interfaceMode, production) => {
+  it.each([true, false])("persists pane choices without changing existing agents (production %s)", (production) => {
     vi.stubEnv("PROD", production);
-    useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, interfaceMode } }));
     const agents = useStore.getState().agents;
     const view = render(<GeneralSettings />);
     const chat = () => screen.getByRole("radio", { name: t("settings.general.defaultAgentPane.chat") });
@@ -75,11 +53,11 @@ describe("GeneralPage", () => {
     expect(useStore.getState().uiPrefs.defaultAgentPane).toBe("chat");
   });
 
-  it("keeps the pane choice in a Basic-only build", () => {
-    vi.stubEnv("VITE_DURE_INTERFACE_MODE_POLICY", "basic-only");
-    useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, interfaceMode: "pro", defaultAgentPane: "terminal" } }));
+  it("keeps the pane choice when Terminal was saved", () => {
+
+    useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, defaultAgentPane: "terminal" } }));
     render(<GeneralSettings />);
-    expect(screen.queryByRole("radio", { name: t("settings.general.interfaceMode.pro") })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /^Beta$|^베타$/ })).toBeNull();
     expect(screen.getByRole("radio", { name: t("common.terminal") }).getAttribute("aria-checked")).toBe("true");
   });
 
@@ -116,18 +94,17 @@ describe("GeneralPage", () => {
     });
   });
 
-  it("hides only the mode selector in Basic-only and preserves hidden-control restore", () => {
-    vi.stubEnv("VITE_DURE_INTERFACE_MODE_POLICY", "basic-only");
+  it("preserves hidden-control restore", () => {
+
     useStore.setState((state) => ({
       uiPrefs: {
         ...state.uiPrefs,
-        interfaceMode: "pro" as const,
         hiddenToolbarControls: ["launch-model"],
       },
     }));
     render(<GeneralSettings />);
 
-    expect(screen.queryByText(t("settings.general.interfaceMode.title"))).toBeNull();
+    expect(screen.queryByText(/Interface mode|인터페이스 모드/)).toBeNull();
     expect(screen.getByText(t("settings.general.hiddenControls.title"))).toBeTruthy();
     const restore = screen.getByRole("button", {
       name: t("settings.general.hiddenControls.restore"),

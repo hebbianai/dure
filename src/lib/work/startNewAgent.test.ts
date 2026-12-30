@@ -1,3 +1,4 @@
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { t } from "@/lib/i18n";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
@@ -10,6 +11,7 @@ import type { NewAgentCheckout } from "./newAgentDraft";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	startNewAgent,
+	prepareNewAgentStart,
 	NewAgentNotStarted,
 	suggestNewAgentName,
 	type StartNewAgentRequest,
@@ -144,6 +146,17 @@ beforeEach(() => {
 	});
 	fixture.listAgent.mockResolvedValue(true);
 	fixture.request.mockResolvedValue(response());
+});
+
+it("checks the launcher platform before preparing a new start, without blocking unknown servers", async () => {
+	setDesktopPlatform("windows");
+	const local = request({ provider: "antigravity" });
+	await expect(prepareNewAgentStart(local)).rejects.toThrow(t("work.new.noTurnEndOnWindows"));
+	expect(fixture.route).not.toHaveBeenCalled();
+	fixture.route.mockResolvedValue(testDureBackendRouteAuthority("lab", "one", "server"));
+	await expect(prepareNewAgentStart({ ...local, hostId: "server" })).resolves.toMatchObject({
+		route: expect.objectContaining({ profileId: "server" }),
+	});
 });
 
 it("sends the place chosen for this project, and none for the usual worktree", async () => {
@@ -312,6 +325,17 @@ describe("New's account preview", () => {
 					if (step === "status") return known;
 					return { workspaceDisposition: "preserve", spawnOperationId, status: step === "preview" ? "planned" : ends ? "workspace_preserved" : "source_retained" };
 				});
+			});
+
+			it("quotes an unknown refusal and goes on here once when Dure chose the cloud", async () => {
+				const sent = asked();
+				const code = "cloud_start_refused";
+				const answer = { ...refusal, refused: { ...refusal.refused, code, detail: "Not today", alternative: "work" } };
+				backend(sent, [{ ...cloud, executionProfile: home }, answer, answer], failed(sent, code));
+				const started = await startNewAgent(sent);
+				expect(started.cloud).toBeUndefined();
+				expect(started.placeNotice?.place).toMatchObject({ kind: "here", why: { code, detail: "Not today" } });
+				expect(steps.filter((step) => step === "apply")).toHaveLength(1);
 			});
 
 			it("keeps a named login at its task limit and starts nothing else", async () => {

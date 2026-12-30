@@ -1600,6 +1600,29 @@ describe("managed Agent one-shot rehost", () => {
 		);
 	});
 
+	it("checks for a successor only on the backend that owns the runtime action", async () => {
+		const local = managedAgent();
+		const remote = managedAgent({
+			runtimeBinding: {
+				...managedBindingFixture(), source: "ssh", hostId: "server",
+				backendProfileId: "server", createIdempotencyKey: "create", commandBridgeNonce: "nonce",
+			},
+		});
+		useStore.setState({ agents: [local, remote] });
+		await reconcileManagedAgentRehost(remote.id, undefined, "server");
+		expect(mocks.resolveManagedRehost).not.toHaveBeenCalled();
+		expect(mocks.reconcileRecovery).not.toHaveBeenCalled();
+	});
+
+	it("projects a local successor only onto its source backend", async () => {
+		const payload = await preparedRehostPayload();
+		const other = managedAgent({ runtimeBinding: managedBindingFixture({ backendProfileId: "other" }) });
+		useStore.setState({ agents: [other, managedAgent()] });
+		expect(applyCommittedManagedAgentRehostProjection(payload)).toBe(true);
+		expect(useStore.getState().agents[0]).toBe(other);
+		expect(useStore.getState().agents[1].sessionId).toBe("session-new");
+	});
+
 	it("converges a drifted third runtime identity onto the committed successor", async () => {
 		// An active backend commit converges its drifted local projection.
 		const payload = await preparedRehostPayload();

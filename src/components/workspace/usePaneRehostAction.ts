@@ -17,7 +17,6 @@ import { clearRestartToast, sayRestart } from "@/lib/agents/agentRestartToast";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
 import { agentUpdateStateValue } from "@/lib/agents/agentUpdate";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
-import { agentPaneRowText } from "@/lib/agents/agentUpdateText";
 import { addAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import {
 	isConversationHeldElsewhere,
@@ -53,8 +52,6 @@ export interface PaneRehostAction {
 	/** 이 pane에 재호스트 경로가 하나라도 있는가 — 메뉴 항목의 존재 조건. */
 	rehostAvailable: boolean;
 	rehostBusy: boolean;
-	/** "Update to <release>" for a local agent, else Rehost on current build. */
-	rehostLabel: string;
 	rehostToCurrentBuild: () => void;
 	refreshConversation: (() => void) | undefined;
 	refreshDisabled: boolean;
@@ -144,7 +141,7 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 
 	const executeRehost = useCallback(
 		async (
-			action: "rehost" | "refresh" = "rehost",
+			action: "rehost" | "refresh" | "direct" = "rehost",
 			diagnostics?: ManagedCreateDiagnostics,
 			reportRefresh?: (outcome: PaneActionExecution["outcome"] | "fallback") => void,
 		): Promise<PaneActionExecution> => {
@@ -176,7 +173,7 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 				if (!restart) reportRefresh?.("applied");
 				return { outcome: "applied" };
 			}
-			if (handoff) {
+			if (action === "rehost" && handoff) {
 				// The run is the only sender of the restart: the agent still runs
 				// the old release when this answers.
 				return {
@@ -226,20 +223,9 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 	);
 
 	const runFromUi = useCallback(
-		async (action: "rehost" | "refresh") => {
-			let restarting = action === "rehost" || !!restart;
+		async (action: "refresh" | "direct") => {
+			let restarting = action !== "refresh" || !!restart;
 			try {
-				if (action === "rehost" && handoff) {
-					// What the run's row says when it takes the agent.
-					const handed = addAgentUpdate(handoff, agentUpdateBackend);
-					showToast(
-						handed.kind === "waiting"
-							? agentPaneRowText(handoff, handed)
-							: t("agents.update.betweenTurns"),
-						{ paneId: api.id },
-					);
-					return;
-				}
 				if (action === "refresh") {
 					const refreshed = await executeRehost(action, undefined, (outcome) => {
 						if (outcome === "fallback") {
@@ -261,7 +247,7 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 				}
 				await executeRehost(action);
 				if (agent) clearRestartToast(agent.id);
-				showToast(t("workspace.rehost.success"), { paneId: api.id });
+				showToast(t(agent ? "workspace.refresh.success" : "workspace.rehost.success"), { paneId: api.id });
 			} catch (error) {
 				// Refresh already has an exact conversation target. A failed launch
 				// does not invalidate that choice or request another history picker.
@@ -273,22 +259,35 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 				else showErrorToast(message, { paneId: api.id });
 			}
 		},
-		[agent, api.id, executeRehost, handoff, restart],
+		[agent, api.id, executeRehost, restart],
 	);
 
 	const rehostAvailable =
 		Boolean(localPaneRehost) ||
 		Boolean(buildRehostSource) ||
 		Boolean(updateCandidate);
+	const agentKey = agent && agentRuntimePaneActionOwnerKey(agent);
+	// The menu can use the SSH workflow directly even if the named rehost
+	// action must report the update run's handoff.
+	const immediate = refreshAvailable
+		? "refresh" as const
+		: buildRehostSource ? "rehost" as const : undefined;
+	const menuRestart = agentKey && immediate && !restart ? {
+		agentKey,
+		immediate,
+		missingId: !conversationId,
+		run: () => void runFromUi(immediate === "refresh" ? "refresh" : "direct"),
+	} : undefined;
 	usePaneActions(
 		agent
-			? agentRuntimePaneActionOwnerKey(agent)
+			? agentKey
 			: hmuxBinding ? JSON.stringify([
 				terminalRuntimePresentationOwnerKey(hmuxBinding),
 				hmuxPaneConversationId(hmuxBinding),
 			]) : undefined,
 		(restart || rehostAvailable || handoff || refreshAvailable) && !rehostBusy ? {
 			paneId: api.id,
+			restart: menuRestart,
 			actions: {
 				...(!restart && (rehostAvailable || handoff)
 					? {
@@ -334,16 +333,13 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 						}
 					: {}),
 			},
-		} : undefined,
+		} : menuRestart ? { paneId: api.id, restart: menuRestart, actions: {} } : undefined,
 	);
 
 	return {
 		rehostAvailable: !restart && rehostAvailable,
 		rehostBusy,
-		rehostLabel: updateCandidate
-			? t("agents.update.paneAction", { version: updateCandidate.toVersion })
-			: t("workspace.rehost.action"),
-		rehostToCurrentBuild: () => void runFromUi("rehost"),
+		rehostToCurrentBuild: () => void runFromUi("direct"),
 		refreshConversation: restart || refreshAvailable
 			? () => void runFromUi("refresh")
 			: undefined,

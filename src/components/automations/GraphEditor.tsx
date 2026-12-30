@@ -30,6 +30,7 @@ import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Segmented } from "@/components/ui/segmented";
+import { launchPlatform } from "@/lib/agents/providerCatalog";
 import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import type {
 	ActionContract,
@@ -40,7 +41,7 @@ import {
 	appendNode,
 	dailyReviewWorkflow,
 	emptyWorkflow,
-	shutdownProvider,
+	unavailableProvider,
 	workflowDraft,
 } from "@/lib/automations/graphEditing";
 import {
@@ -58,7 +59,6 @@ interface GraphEditorProps {
 	scheduleClient: ScheduleClient;
 	authority: DureBackendRouteAuthorityV1;
 	workflowId?: string;
-	pro: boolean;
 	onSaved: () => void;
 	onClose: () => void;
 }
@@ -114,7 +114,6 @@ function GraphEditorReady({
 	scheduleClient,
 	authority,
 	workflow,
-	pro,
 	onSaved,
 	onClose,
 }: {
@@ -122,7 +121,6 @@ function GraphEditorReady({
 	scheduleClient: ScheduleClient;
 	authority: DureBackendRouteAuthorityV1;
 	workflow?: WorkflowRecord;
-	pro: boolean;
 	onSaved: () => void;
 	onClose: () => void;
 }) {
@@ -134,7 +132,7 @@ function GraphEditorReady({
 		workflow ? workflowDraft(workflow) : emptyWorkflow(),
 	);
 	const [draft, setDraft] = useState(initial);
-	const [tab, setTab] = useState<"editor" | "runs">(pro ? "editor" : "runs");
+	const [tab, setTab] = useState<"editor" | "runs">("editor");
 	const [selected, setSelected] = useState<string | undefined>(
 		initial.definition.nodes[0]?.nodeId,
 	);
@@ -146,7 +144,10 @@ function GraphEditorReady({
 	const [projectError, setProjectError] = useState(false);
 	const [catalogError, setCatalogError] = useState<string>();
 	const [validationError, setValidationError] = useState<string>();
-	const error = catalogError ?? providerShutdownMessage(shutdownProvider(draft.definition)) ?? validationError;
+	const unavailable = unavailableProvider(draft.definition, launchPlatform(authority.target.source === "ssh"));
+	const error = catalogError ?? (unavailable
+		? providerShutdownMessage(unavailable) ?? t("work.new.noTurnEndOnWindows")
+		: validationError);
 	const [confirmClose, setConfirmClose] = useState(false);
 	const [testRunId, setTestRunId] = useState<string>();
 	const action = useAutomationAction(graphErrorMessage);
@@ -158,7 +159,7 @@ function GraphEditorReady({
 		JSON.stringify(saved ? workflowDraft(saved) : initial);
 	useUnsentText(dirty);
 	const locked = action.busy || action.retryable;
-	const editable = pro && !locked && !loading;
+	const editable = !locked && !loading;
 	const valid =
 		!validating &&
 		issues.length === 0 &&
@@ -329,37 +330,33 @@ function GraphEditorReady({
 								{t("automations.graph.pause")}
 							</Button>
 						)}
-						{pro && (
-							<>
-								<Button
-									size="sm"
-									variant="outline"
-									disabled={
-										!editable || !draft.name.trim() || (!dirty && !!saved)
-									}
-									onClick={save}
-								>
-									<Save />
-									{t("automations.graph.saveDraft")}
-								</Button>
-								<Button
-									size="sm"
-									variant="outline"
-									disabled={!editable || !saved || dirty || !valid}
-									onClick={testRun}
-								>
-									<Play />
-									{t("automations.testRun")}
-								</Button>
-								<Button
-									size="sm"
-									disabled={!editable || !saved || dirty || !valid}
-									onClick={() => change("activate")}
-								>
-									{t("automations.graph.activate")}
-								</Button>
-							</>
-						)}
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={
+								!editable || !draft.name.trim() || (!dirty && !!saved)
+							}
+							onClick={save}
+						>
+							<Save />
+							{t("automations.graph.saveDraft")}
+						</Button>
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={!editable || !saved || dirty || !valid}
+							onClick={testRun}
+						>
+							<Play />
+							{t("automations.testRun")}
+						</Button>
+						<Button
+							size="sm"
+							disabled={!editable || !saved || dirty || !valid}
+							onClick={() => change("activate")}
+						>
+							{t("automations.graph.activate")}
+						</Button>
 					</div>
 				</div>
 				{(error || action.error) && (

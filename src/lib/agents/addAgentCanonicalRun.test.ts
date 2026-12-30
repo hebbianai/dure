@@ -404,7 +404,7 @@ describe("prepared canonical Add Agent action", () => {
 		expect(run.mock.calls[0]?.[0]).not.toHaveProperty("interactionPreference");
 	});
 
-	it("carries the basic-mode PTY pin onto the wire request", async () => {
+	it("carries the Terminal preference onto the wire request", async () => {
 		run.mockClear();
 		const prepared = await prepareCanonicalAddAgentRun({
 			project: {
@@ -414,8 +414,8 @@ describe("prepared canonical Add Agent action", () => {
 				kind: "local",
 				isRepo: true,
 			},
-			actionId: "add-dialog-action-basic-1",
-			agentName: "fix-basic",
+			actionId: "add-dialog-action-terminal-1",
+			agentName: "fix-terminal",
 			provider: "claude",
 			accountId: null,
 			useWorktree: false,

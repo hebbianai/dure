@@ -60,7 +60,7 @@ describe("defaultLaunchDirectory", () => {
 });
 
 describe("providerLaunchRows", () => {
-	it("설치된 provider가 먼저 오고, 각 그룹 안은 카탈로그 순서다", () => {
+	it("puts installed providers first and preserves catalog order in each group", () => {
 		const rows = providerLaunchRows({
 			available: ["claude", "codex", "kimi"],
 			installed: ["kimi"],

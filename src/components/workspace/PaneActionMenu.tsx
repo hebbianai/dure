@@ -59,6 +59,7 @@ export interface PaneActionMenuGroup {
 }
 
 interface PaneActionMenuSubmenu {
+  content?: (dropdown: boolean) => ReactNode;
   id: string;
   label: string;
   icon?: ReactNode;
@@ -72,6 +73,8 @@ interface PaneActionMenuSubmenu {
 export type PaneHeaderFold = "split" | "narrow";
 
 export interface PaneActionMenuSection {
+  /** Mounted with the open menu so agent actions can read live state. */
+  extra?: (dropdown: boolean, select: MenuItemsProps["selectItem"]) => ReactNode;
   id: string;
   /**
    * 이 표면에서는 섹션을 그리지 않는다.
@@ -99,9 +102,11 @@ function isSubmenu(
   return "groups" in item;
 }
 
+type MenuSelection = Pick<PaneActionMenuItem, "disabled" | "deferUntilClosed" | "onSelect">;
+
 function useMenuSelection() {
   const deferredAction = useRef<(() => void) | undefined>(undefined);
-  function selectItem(item: PaneActionMenuItem) {
+  function selectItem(item: MenuSelection) {
     if (item.disabled) return;
     if (item.deferUntilClosed) {
       deferredAction.current = item.onSelect;
@@ -126,7 +131,7 @@ function ItemLabel({ item }: { item: PaneActionMenuItem }) {
       <span className="min-w-0 flex-1 text-xs">
         <span className="block truncate">{item.label}</span>
         {item.detail && (
-          <span className="block truncate text-[10px] leading-tight text-muted-foreground">
+          <span className="block whitespace-normal text-[10px] leading-tight text-muted-foreground">
             {item.detail}
           </span>
         )}
@@ -182,7 +187,7 @@ function visibleSections(
 
 interface MenuItemsProps {
   sections: PaneActionMenuSection[];
-  selectItem: (item: PaneActionMenuItem) => void;
+  selectItem: (item: MenuSelection) => void;
   /** The header's button groups folded away now (see foldedIntoMenu). */
   foldedHeader?: ReadonlySet<PaneHeaderFold>;
 }
@@ -220,7 +225,7 @@ function SubmenuContent({
       ))}
     </div>
   );
-  const groups = item.groups.map(renderGroup);
+  const groups = item.content?.(!context) ?? item.groups.map(renderGroup);
   return (
     <Content
       className={cn(
@@ -247,7 +252,7 @@ function SubmenuContent({
 function DropdownItems({ sections, selectItem, foldedHeader }: MenuItemsProps) {
   return visibleSections(sections, "dropdown", foldedHeader).map((section, sectionIndex) => (
     <div key={section.id} role="presentation">
-      {sectionIndex > 0 && <DropdownMenuSeparator />}
+      {sectionIndex > 0 && <DropdownMenuSeparator className="only:hidden" />}
       {section.items.map((item) =>
         isSubmenu(item) ? (
           <DropdownMenuSub key={item.id}>
@@ -273,6 +278,7 @@ function DropdownItems({ sections, selectItem, foldedHeader }: MenuItemsProps) {
           </DropdownMenuItem>
         ),
       )}
+      {section.extra?.(true, selectItem)}
     </div>
   ));
 }
@@ -280,7 +286,7 @@ function DropdownItems({ sections, selectItem, foldedHeader }: MenuItemsProps) {
 function ContextItems({ sections, selectItem }: MenuItemsProps) {
   return visibleSections(sections, "context").map((section, sectionIndex) => (
     <div key={section.id} role="presentation">
-      {sectionIndex > 0 && <ContextMenuSeparator />}
+      {sectionIndex > 0 && <ContextMenuSeparator className="only:hidden" />}
       {section.items.map((item) =>
         isSubmenu(item) ? (
           <ContextMenuSub key={item.id}>
@@ -306,6 +312,7 @@ function ContextItems({ sections, selectItem }: MenuItemsProps) {
           </ContextMenuItem>
         ),
       )}
+      {section.extra?.(false, selectItem)}
     </div>
   ));
 }
@@ -331,7 +338,7 @@ export function PaneActionDropdown({
       <DropdownMenuContent
         align="end"
         collisionPadding={8}
-        className="w-56"
+        className="w-max min-w-56 max-w-[min(21rem,calc(100vw-1rem))] overflow-y-auto"
         onCloseAutoFocus={onCloseAutoFocus}
       >
         <DropdownItems

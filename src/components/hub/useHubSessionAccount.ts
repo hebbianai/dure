@@ -24,58 +24,27 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { createHubSessionAccountAnswerer } from "@/lib/hub/sessionAccountBridge";
+import { sessionAccountReadPorts } from "@/lib/hub/sessionAccountReadPorts";
 import type { HubSessionAccountDispatch } from "@/lib/hub/sessionAccountWire";
-import { usageRecent } from "@/lib/ipc";
-import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
-import {
-	readProjectAccounts,
-	runWithManualMoveOverride,
-} from "@/lib/ipc/dureProjectAccounts";
+import { runWithManualMoveOverride } from "@/lib/ipc/dureProjectAccounts";
 import { hubSessionAccountResult } from "@/lib/ipc/system";
 import { getManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
-import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
-import { refreshWhenBehind } from "@/lib/usage/accountReadingsBehind";
 import { isMainWindow } from "@/lib/workspace/window/windows";
-import { useStore } from "@/store";
 
 export function useHubSessionAccount(): void {
 	useEffect(() => {
 		if (!isMainWindow()) return;
 		const answer = createHubSessionAccountAnswerer({
-			agentForSession: (sessionId) =>
-				useStore
-					.getState()
-					.agents.find(
-						(agent) =>
-							paneHmuxSessionId({ kind: "agent" }, agent) === sessionId,
-					),
-			agentById: (agentId) =>
-				useStore.getState().agents.find((agent) => agent.id === agentId),
-			accounts: () => useStore.getState().accounts,
-			projects: () => useStore.getState().projects,
-			// The window the desktop selector reads when it opens. Readings
-			// behind the check's schedule are checked again, as when the
-			// desktop selector opens; the phone's next reading shows them.
-			usage: (provider) => {
-				void refreshWhenBehind(provider).catch(() => {});
-				return usageRecent(5);
-			},
-			registry: (backendProfileId, provider, observeLogins) =>
-				createAccountRecoveryClient(backendProfileId).get(
-					provider,
-					undefined,
-					{ observeLogins },
-				),
-			projectAccounts: readProjectAccounts,
+			...sessionAccountReadPorts,
 			authorizeManualMove: (backendProfileId, agentId, target, run) =>
 				runWithManualMoveOverride(backendProfileId, agentId, target, run, {
 					replace: false,
 				}),
-			switchAccount: (agentId, targetCredentialId, projectAccountsOverride) =>
-				agentCredentialPort(agentId).switch(targetCredentialId, {
+			switchAccount: ({ agentId, backendProfileId }, targetCredentialId, projectAccountsOverride) =>
+				agentCredentialPort(agentId, backendProfileId).switch(targetCredentialId, {
 					...(projectAccountsOverride ? { projectAccountsOverride } : {}),
 				}),
-			keepAccount: (agentId) => agentCredentialPort(agentId).cancelPending(),
+			keepAccount: ({ agentId, backendProfileId }) => agentCredentialPort(agentId, backendProfileId).cancelPending(),
 			switching: getManagedCredentialSwitchTransition,
 			report: hubSessionAccountResult,
 		});

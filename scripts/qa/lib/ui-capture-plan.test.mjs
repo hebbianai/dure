@@ -13,12 +13,44 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
-  it("shows removal pauses after setup in both modes, languages and themes", () => {
+  it("shows a refused cloud start in Work New in both languages and themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-new"]);
+    for (const scene of ["cloud-refused", "cloud-refused-long-ko"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
+  it("shows removal pauses after setup in both languages and themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["backend-setup-paused"]);
     for (const lang of ["en", "ko"]) {
-      for (const state of ["pro-one", "pro-many", "basic-one", "basic-many"]) {
+      for (const state of ["one", "many"]) {
         const scene = `setup-paused-${state}-${lang}`;
         for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
+  it("captures the single interface in both languages and themes", () => {
+    const fixture = UI_CAPTURE_FIXTURES["one-interface"];
+    const views = uiCaptureViews(fixture);
+    for (const lang of ["en", "ko"]) {
+      expect(fixture.viewportForScene(`narrow-${lang}`)).toEqual(fixture.viewportForScene(`menu-${lang}`));
+    }
+    for (const scene of [
+      "toolbar", "narrow", "menu", "new", "other", "windows", "title", "more", "schedule",
+      "environment", "terminal", "appearance", "general", "goal", "empty-goal", "goal-menu", "work-goal-menu",
+    ]) {
+      for (const lang of ["en", "ko"]) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene: `${scene}-${lang}`, theme });
+      }
+    }
+  });
+
+  it("captures each restart decision in both languages and themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["pane-restart"]);
+    for (const state of ["rest", "working", "ssh", "turn", "background", "older", "terminal"]) {
+      for (const lang of ["en", "ko"]) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene: "restart-" + state + "-" + lang, theme });
       }
     }
   });

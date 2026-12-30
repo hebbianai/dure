@@ -387,9 +387,9 @@ describe("a status card whose agent is gone", () => {
 			},
 		});
 		render(<Card activity="working" authoritativeExit={false} />);
-		await act(async () => button("common.refresh")?.click());
+		await act(async () => button("agents.restart.action")?.click());
 		expect(screen.getByText(/store busy/)).toBeTruthy();
-		expect(button("common.refresh")).toBeTruthy();
+		expect(button("agents.restart.action")).toBeTruthy();
 		unregister();
 	});
 
@@ -416,7 +416,7 @@ describe("a status card whose agent is gone", () => {
 		expect(screen.getByRole("status").textContent).toContain(
 			t("sessions.recovery.reconnecting"),
 		);
-		expect(button("common.refresh")).toBeTruthy();
+		expect(button("agents.restart.action")).toBeTruthy();
 		expect(usualHint()).toBeNull();
 		expect(covers()).toEqual([]);
 

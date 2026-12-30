@@ -19,7 +19,6 @@ function startingRail(mainWindow: boolean) {
 		(view) =>
 			railViewPlace(railViewRule(view, mainWindow), undefined, {
 				available: railViewAvailable(view, {
-					mode: "pro",
 					teamSpace: true,
 					mainWindow,
 				}),
@@ -61,24 +60,24 @@ describe("where a view can open", () => {
 		if (!found) throw new Error(`no view ${id}`);
 		return found;
 	}
-	const pro = { mode: "pro", teamSpace: true, mainWindow: true } as const;
+	const host = { teamSpace: true, mainWindow: true } as const;
 
-	it("folds Automations in Basic and keeps the views without a tier", () => {
-		expect(railViewOpens(view("automations"), { ...pro, mode: "basic" })).toBe(false);
-		expect(railViewOpens(view("files"), { ...pro, mode: "basic" })).toBe(true);
-		expect(railViewOpens(view("automations"), pro)).toBe(true);
+	it("opens Automations and Files with or without Teams", () => {
+		expect(railViewOpens(view("automations"), { ...host, teamSpace: false })).toBe(true);
+		expect(railViewOpens(view("files"), { ...host, teamSpace: false })).toBe(true);
+		expect(railViewOpens(view("automations"), host)).toBe(true);
 	});
 
 	it("opens Channels only while the team space shows", () => {
-		expect(railViewOpens(view("channels"), { ...pro, teamSpace: false })).toBe(false);
-		expect(railViewOpens(view("channels"), pro)).toBe(true);
+		expect(railViewOpens(view("channels"), { ...host, teamSpace: false })).toBe(false);
+		expect(railViewOpens(view("channels"), host)).toBe(true);
 	});
 
 	it("keeps Work's icon to the main window while Work opens anywhere", () => {
-		const other = { ...pro, mainWindow: false };
+		const other = { ...host, mainWindow: false };
 		expect(railViewOpens(view("work"), other)).toBe(true);
 		expect(railViewAvailable(view("work"), other)).toBe(false);
-		expect(railViewAvailable(view("work"), pro)).toBe(true);
+		expect(railViewAvailable(view("work"), host)).toBe(true);
 	});
 
 	it("names no view for a plugin's tab", () => {
@@ -86,10 +85,10 @@ describe("where a view can open", () => {
 	});
 
 	it("shows Spaces for a saved view that cannot open here, and any other tab as saved", () => {
-		expect(railViewShownTab("automations", { ...pro, mode: "basic" })).toBe("spaces");
-		expect(railViewShownTab("channels", { ...pro, teamSpace: false })).toBe("spaces");
-		expect(railViewShownTab("automations", pro)).toBe("automations");
-		expect(railViewShownTab("plugin", { ...pro, mode: "basic" })).toBe("plugin");
+		expect(railViewShownTab("automations", { ...host, teamSpace: false })).toBe("automations");
+		expect(railViewShownTab("channels", { ...host, teamSpace: false })).toBe("spaces");
+		expect(railViewShownTab("automations", host)).toBe("automations");
+		expect(railViewShownTab("plugin", { ...host, teamSpace: false })).toBe("plugin");
 	});
 });
 

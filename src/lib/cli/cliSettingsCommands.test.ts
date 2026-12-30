@@ -43,7 +43,7 @@ describe("CLI settings authority", () => {
 	it("reads the same Agent pane preference without changing settings", async () => {
 		const { dependencies, run } = fixture();
 		expect(await run({}, "agent.launch-preference")).toEqual({ ok: true, schemaVersion: 1, interactionPreference: null });
-		dependencies.setPrefs({ interfaceMode: "basic", defaultAgentPane: "terminal" });
+		dependencies.setPrefs({ defaultAgentPane: "terminal" });
 		dependencies.setPrefs.mockClear();
 		expect(await run({}, "agent.launch-preference")).toEqual({ ok: true, schemaVersion: 1, interactionPreference: "native_cli" });
 		dependencies.setPrefs({ defaultAgentPane: "chat" });

@@ -1269,6 +1269,8 @@ export const en: Record<string, string> = {
   "agents.chat.cloudContactLost.check": "Check the thread in Codex before asking again.",
   "work.cloud.install": "Install {provider} CLI {version} or later to run on {name}.",
   "work.cloud.update": "Update {provider} CLI to {version} or later to run on {name}.",
+  "work.cloud.startRefused": "Codex Cloud didn't start this task.",
+  "work.cloud.startRefusedWithMessage": "Codex Cloud didn't start this task. Codex said: “{message}”",
   "work.cloud.taskLimit": "Codex Cloud can't take more tasks from this account right now.",
   "work.cloud.loginWithRoom": "Account “{account}” has room.",
   "work.cloud.notResumable": "This agent cannot resume without its cloud thread ID. Check the thread in {provider}.",

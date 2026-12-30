@@ -21,7 +21,9 @@
  * The phone sends that press confirmed, as it sends every press, and asks
  * its person nothing first. It restarts nothing only because a switch always
  * gives the agent a new session: a Cancel that arrives after the switch was
- * made names a session that is gone and is answered `session_missing`. A
+ * made names a session that is gone and is answered `session_missing`. The
+ * phone takes a replacement session only with its matching list, so a Cancel
+ * from the old list can never be addressed to the new session. A
  * switch that kept its session ID would turn that late Cancel into a switch
  * back that nobody confirmed, so that may not change without a look here.
  *
@@ -55,6 +57,7 @@
  */
 
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import type { AgentRuntimeTarget } from "@/lib/agents/agentRuntimeTransitionTarget";
 import {
 	isSharingNotAgreed,
 	isSwitchNotFailed,
@@ -92,10 +95,6 @@ import {
 import type { Agent } from "@/types";
 
 export interface SessionAccountPorts extends SessionAccountReadPorts {
-	/** The agent whose hmux session the phone named, by the catalog's id. */
-	readonly agentForSession: (sessionId: string) => Agent | undefined;
-	/** The same agent after a transition, which may have replaced its session. */
-	readonly agentById: (agentId: string) => Agent | undefined;
 	/** Authorizes one exact account switch outside a project's allowed accounts
 	 * from the main window (local one-time permit or remote app-key signature,
 	 * never replacing another computer's key) and runs `run(override)`. */
@@ -107,13 +106,13 @@ export interface SessionAccountPorts extends SessionAccountReadPorts {
 	) => Promise<T>;
 	/** The selector's transition. */
 	readonly switchAccount: (
-		agentId: string,
+		target: AgentRuntimeTarget,
 		targetCredentialId: string | null,
 		projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1,
 	) => Promise<AgentCredentialTransitionResult>;
 	/** Takes the account switch that waits for the agent's rest out of what
 	 * waits, and leaves the rest waiting. */
-	readonly keepAccount: (agentId: string) => Promise<unknown>;
+	readonly keepAccount: (target: AgentRuntimeTarget) => Promise<unknown>;
 	/** Whether this window is making or changing a switch for the agent right
 	 * now. One that is past its stop lands whatever is taken back meanwhile. */
 	readonly switching: (agentId: string) => boolean;
@@ -141,7 +140,7 @@ type Settled =
 
 /** One press being (or already) carried out. */
 interface Press {
-	readonly agentId: string;
+	readonly target: AgentRuntimeTarget;
 	readonly settled: Promise<Settled>;
 }
 
@@ -154,9 +153,9 @@ function refused(detail: string, code: string): HubSessionAccountReply {
  * call it failed. */
 function underWay(
 	detail: string,
-	accounts: HubSessionAccountReply["accounts"],
+	listed: Pick<HubSessionAccountReply, "accounts" | "sessionId">,
 ): HubSessionAccountReply {
-	return { outcome: "in_progress", accounts, detail, code: "still_switching" };
+	return { outcome: "in_progress", ...listed, detail, code: "still_switching" };
 }
 
 function errorText(error: unknown): string {
@@ -253,7 +252,7 @@ export function createHubSessionAccountAnswerer(
 ): (dispatch: HubSessionAccountDispatch) => Promise<void> {
 	const presses = new Map<string, Press>();
 	const now = ports.now ?? Date.now;
-	const { projectOf, readRegistry, remoteBackendOf, poolOf, choices, watch } =
+	const { targetOf, projectOf, readRegistry, remoteBackendOf, poolOf, choices, watch } =
 		createSessionAccountReads(ports, now, ports.authorizeManualMove !== undefined);
 
 	/** The refusal for a remote backend that did not say which logins it has. */
@@ -275,30 +274,28 @@ export function createHubSessionAccountAnswerer(
 		}
 	}
 
-	/** Answer from a press. The agent is read again by id: the switch may have
-	 * replaced the session the phone named. */
+	/** The window may still show the old session. Both fields must describe
+	 * the same record, even if it changes while the registry answers. */
+	async function list(agent: Agent | undefined, until: number) {
+		const accounts = await choices(agent, until);
+		if (!accounts) return undefined;
+		const sessionId = agent && ports.sessionIdOf(agent);
+		return { accounts, ...(sessionId && { sessionId }) };
+	}
+
 	async function answer(
 		press: Press,
 		until: number,
 	): Promise<HubSessionAccountReply> {
 		const settled = await watch(press.settled, until);
-		const agent = ports.agentById(press.agentId);
-		if (!settled) {
-			return {
-				outcome: "in_progress",
-				accounts: (await choices(agent, until)) ?? [],
-				detail: t("sessions.hubAccountSwitch.stillSwitching"),
-				code: "still_switching",
-			};
-		}
-		if (settled.kind === "refused")
+		if (settled?.kind === "refused")
 			return refused(settled.detail, settled.code);
-		if (settled.kind === "under_way")
-			return underWay(settled.detail, (await choices(agent, until)) ?? []);
-		return {
-			outcome: settled.kind,
-			accounts: (await choices(agent, until)) ?? [],
-		};
+		const listed = (await list(ports.agentById(press.target), until)) ?? { accounts: [] };
+		if (!settled || settled.kind === "under_way") {
+			const detail = settled?.detail ?? t("sessions.hubAccountSwitch.stillSwitching");
+			return underWay(detail, listed);
+		}
+		return { outcome: settled.kind, ...listed };
 	}
 
 	async function decide(
@@ -321,11 +318,12 @@ export function createHubSessionAccountAnswerer(
 			return refused(t("sessions.hubAccountSwitch.unsupported"), "unsupported");
 		}
 		if (!request) {
-			const accounts = await choices(agent, until);
-			return accounts
-				? { outcome: "listed", accounts }
+			const listed = await list(agent, until);
+			return listed
+				? { outcome: "listed", ...listed }
 				: unreadLogins(agent);
 		}
+		const owner = targetOf(agent);
 		// Only a remote backend's registry says which logins a switch takes.
 		const pool = poolOf(
 			agent,
@@ -334,6 +332,9 @@ export function createHubSessionAccountAnswerer(
 				: await readRegistry(agent, until, false),
 		);
 		if (!pool) return unreadLogins(agent);
+		// A retry can arrive while the first press reads a remote registry.
+		const raced = presses.get(request.action_id);
+		if (raced) return answer(raced, until);
 		const target = sessionAccountChoices(agent, pool).find(
 			(choice) => choice.accountId === request.account_id,
 		);
@@ -353,9 +354,9 @@ export function createHubSessionAccountAnswerer(
 				const waits = (choice: SessionAccountChoiceReply) => choice.pending;
 				const making = ports.switching(agent.id);
 				if (!making && sessionAccountChoices(agent, pool).some(waits)) {
-					await ports.keepAccount(agent.id);
+					await ports.keepAccount(owner);
 				}
-				const kept = ports.agentById(agent.id);
+				const kept = ports.agentById(owner);
 				const listed = kept ? sessionAccountChoices(kept, pool) : [];
 				// A switch that still waits, or one made meanwhile, is one this
 				// computer is making or changing right now.
@@ -371,7 +372,7 @@ export function createHubSessionAccountAnswerer(
 						};
 			};
 			const press: Press = {
-				agentId: agent.id,
+				target: owner,
 				settled: stay().catch(failure),
 			};
 			remember(request.action_id, press);
@@ -415,8 +416,6 @@ export function createHubSessionAccountAnswerer(
 				const stale = staleSettled();
 				return refused(stale.detail, stale.code);
 			}
-			const raced = presses.get(request.action_id);
-			if (raced) return answer(raced, until);
 			const readProjectAccounts = ports.projectAccounts;
 			const authorize = ports.authorizeManualMove;
 			const projectId = agent.projectId;
@@ -453,7 +452,7 @@ export function createHubSessionAccountAnswerer(
 				}
 				// The person confirmed this for the agent's project of then.
 				if (
-					ports.agentById(agent.id)?.projectId !== projectId ||
+					ports.agentById(owner)?.projectId !== projectId ||
 					!fresh?.restricted ||
 					fresh.keptLogins?.some(
 						(a) =>
@@ -476,7 +475,7 @@ export function createHubSessionAccountAnswerer(
 							accountId: request.account_id ?? PROVIDER_DEFAULT_ACCOUNT_ID,
 						},
 						(override) =>
-							ports.switchAccount(agent.id, request.account_id, override),
+							ports.switchAccount(owner, request.account_id, override),
 					);
 					return {
 						kind: result.kind === "scheduled" ? "scheduled" : "switched",
@@ -489,7 +488,7 @@ export function createHubSessionAccountAnswerer(
 			// arriving during that read joins this press instead of minting a
 			// second permit (#4643 Step B).
 			const press: Press = {
-				agentId: agent.id,
+				target: owner,
 				settled: runConfirmed(),
 			};
 			remember(request.action_id, press);
@@ -501,8 +500,8 @@ export function createHubSessionAccountAnswerer(
 			return answer(press, until);
 		}
 		const press: Press = {
-			agentId: agent.id,
-			settled: ports.switchAccount(agent.id, request.account_id).then(
+			target: owner,
+			settled: ports.switchAccount(owner, request.account_id).then(
 				(result): Settled => ({
 					kind: result.kind === "scheduled" ? "scheduled" : "switched",
 				}),
@@ -523,7 +522,7 @@ export function createHubSessionAccountAnswerer(
 			reply =
 				settled.kind === "refused"
 					? refused(settled.detail, settled.code)
-					: underWay(settled.detail, []);
+					: underWay(settled.detail, { accounts: [] });
 		}
 		await ports.report(dispatch.request_id, reply);
 	};

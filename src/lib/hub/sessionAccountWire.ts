@@ -107,6 +107,8 @@ type HubSessionAccountOutcome =
 /** What this computer sends back. Matches `HubSessionAccountReply` in `hub/commands.rs`. */
 export interface HubSessionAccountReply {
 	outcome: HubSessionAccountOutcome;
+	/** The session of the agent whose accounts are listed here. */
+	sessionId?: string;
 	accounts: SessionAccountChoiceReply[];
 	detail?: string;
 	code?: string;

@@ -30,6 +30,7 @@ import {
 } from "@/components/files/FileDropArea";
 import { useDraftAttachmentPictures } from "@/components/files/useDraftAttachmentPictures";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { canLaunchProvider, launchPlatform } from "@/lib/agents/providerCatalog";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -164,11 +165,14 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		? state.firstLocalChatNoticeKey
 		: undefined;
 	const runProviderInstall = useWorkProviderInstall(state.activeSpaceId);
-	const installedProviders = state.installed ?? [];
+	const platform = launchPlatform(Boolean(state.choices.hostId || state.choices.cloud));
+	const unsupported = !canLaunchProvider(state.choices.provider, platform);
+	const installedProviders = (state.installed ?? []).filter(id => canLaunchProvider(id, platform));
 	const installedJustFinished =
 		installed?.provider === state.choices.provider &&
 		installed.hostId === state.choices.hostId;
 	const showMissingLocalProviderBanner =
+		!unsupported &&
 		Boolean(state.installedDetected) &&
 		!state.choices.hostId &&
 		!cloud &&
@@ -187,7 +191,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 					(!state.providers || state.providers.includes(provider)),
 			)
 		: [];
-	const problem =
+	const problem = unsupported ? t("work.new.noTurnEndOnWindows") :
 		cloudProblem(
 			state.choices.provider,
 			state.choices.cloud,
@@ -313,13 +317,14 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		setError(message);
 		setInstalled(undefined);
 	});
-	const cannotStart = terminal.waiting
+	// A start that has no answer yet can always be asked about again.
+	const cannotStart = (unsupported && !state.attempt) || (terminal.waiting
 		? terminal.disabled
 		: Boolean(state.backendSetup) ||
-			(!state.attempt && (state.checkingBackend || Boolean(problem) || blocked || state.environments?.loading));
+			(!state.attempt && (state.checkingBackend || Boolean(problem) || blocked || state.environments?.loading)));
 	const queueAction = useWorkNewQueueAction(state, {
 		hostName, queue, queueSupported, onQueued, pickingFolderRef, mountedRef, inputRef: input,
-		hide: Boolean(cloud || terminal.waiting),
+		hide: Boolean(unsupported || cloud || terminal.waiting),
 		disabled: Boolean(problem || attachments.pending || folderOpen || pickingFolder),
 		hasDraftContent: Boolean(shown.body.trim() || shown.files.length),
 		sending: draft.sending,
@@ -589,6 +594,10 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 							terminal={terminal}
 							state={state}
 							cause={cause}
+							onStartOn={(startOn) => {
+								const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
+								if (state.attempt && !current.sending) void sendAttempt({ ...state.attempt, startOn }, false);
+							}}
 							failure={failureDetails && error ? { text: error, details: failureDetails } : undefined}
 							onInstalled={() => {
 								setCause(undefined);

@@ -298,7 +298,13 @@ function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed
 
 export async function collectAgentRun(options = {}) {
   const start = (chosen) => withLaunchNamesakes(chosen, startAgentRun);
-  if (options.placeChoice?.destination.kind !== "cloud") return start(options);
+  if (options.placeChoice?.destination.kind !== "cloud") {
+    const result = await start(options);
+    if (result.report.receipt?.recovery?.error_code === "cloud_start_refused") {
+      await (await import("./run-cloud-refused.mjs")).adviseCloudStart(options, result.report);
+    }
+    return result;
+  }
   return (await import("./run-cloud-refused.mjs")).startWhereTaken(options, start);
 }
 

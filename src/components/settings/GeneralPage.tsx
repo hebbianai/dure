@@ -12,17 +12,15 @@ import {
   hiddenAgentToolbarControlDescriptors,
   withAgentToolbarControlRestored,
 } from "@/lib/workspace/pane/agentToolbarControls";
-import { agentSpawnInteractionPreference, resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
+import { agentSpawnInteractionPreference } from "@/lib/agents/agentSpawnInteractionPreference";
 import { useGeneralPageState } from "./useGeneralPageState";
 import type { UiPrefs } from "@/store";
 
 export function InterfaceSettings() {
   const { ui, setUi, language, setLanguage } = useGeneralPageState();
-  const interfaceMode = resolveEffectiveInterfaceMode(ui.interfaceMode);
   const hiddenControls = hiddenAgentToolbarControlDescriptors({
     hiddenToolbarControls: ui.hiddenToolbarControls,
   });
-  const showInterfaceSection = interfaceMode.selectable || hiddenControls.length > 0;
 
   return (
     <>
@@ -42,56 +40,37 @@ export function InterfaceSettings() {
         </SettingRow>
       </SettingsSection>
       <DictationModelSection />
-      {showInterfaceSection && (
+      {hiddenControls.length > 0 && (
         <SettingsSection label={t("settings.general.section.interface")}>
-          {interfaceMode.selectable && (
-            <SettingRow
-              title={t("settings.general.interfaceMode.title")}
-              desc={t("settings.general.interfaceMode.desc")}
-              align="center"
-            >
-              <Segmented
-                variant="pills"
-                value={interfaceMode.mode}
-                onChange={(v) => setUi({ interfaceMode: v })}
-                options={[
-                  { value: "basic", label: t("settings.general.interfaceMode.basic") },
-                  { value: "pro", label: t("settings.general.interfaceMode.pro") },
-                ]}
-              />
-            </SettingRow>
-          )}
-          {hiddenControls.length > 0 && (
-            <SettingRow
-              title={t("settings.general.hiddenControls.title")}
-              desc={t("settings.general.hiddenControls.desc")}
-            >
-              <div className="flex flex-col items-end gap-1">
-                {hiddenControls.map((control) => (
-                  <div key={control.id} className="flex items-center gap-2">
-                    <span className="text-xs text-muted-foreground">
-                      {t(control.labelKey)}
-                    </span>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      onClick={() =>
-                        setUi({
-                          hiddenToolbarControls: withAgentToolbarControlRestored(
-                            ui.hiddenToolbarControls,
-                            control.id,
-                          ),
-                        })
-                      }
-                    >
-                      {t("settings.general.hiddenControls.restore")}
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            </SettingRow>
-          )}
+          <SettingRow
+            title={t("settings.general.hiddenControls.title")}
+            desc={t("settings.general.hiddenControls.desc")}
+          >
+            <div className="flex flex-col items-end gap-1">
+              {hiddenControls.map((control) => (
+                <div key={control.id} className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    {t(control.labelKey)}
+                  </span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() =>
+                      setUi({
+                        hiddenToolbarControls: withAgentToolbarControlRestored(
+                          ui.hiddenToolbarControls,
+                          control.id,
+                        ),
+                      })
+                    }
+                  >
+                    {t("settings.general.hiddenControls.restore")}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </SettingRow>
         </SettingsSection>
       )}
 

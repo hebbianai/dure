@@ -45,7 +45,6 @@ beforeEach(() => {
 		uiPrefs: {
 			...DEFAULT_UI_PREFS,
 			terminalLineHeight: 1.25,
-			interfaceMode: "pro",
 		},
 	});
 });
@@ -675,8 +674,7 @@ describe("DesktopBar Space tab tooltips", () => {
 });
 
 describe("DesktopBar terminal typography controls", () => {
-	it.each(["basic", "pro"] as const)("adjusts font size in %s mode", (interfaceMode) => {
-		useStore.setState({ uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode } });
+	it("adjusts font size", () => {
 		render(<DesktopBar />);
 
 		expect(

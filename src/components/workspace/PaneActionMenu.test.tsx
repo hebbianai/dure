@@ -14,6 +14,11 @@ import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { dismissShownToasts, shownToasts } from "@/test/shownToasts";
 
+import { AgentPanelToolbarFrame } from "@/components/panels/AgentPanelToolbarFrame";
+vi.mock("@/components/agents/useAgentUpdate", () => ({ useAgentRestart: () => ({ restart: {}, state: "waiting" }) }));
+vi.mock("@/components/agents/useFinishAgentRestart", () => ({ useFinishAgentRestart: () => null }));
+vi.mock("@/components/agents/useAgentMenuChoice", () => ({ useAgentMenuChoice: () => ({ profileId: "local", read: {} }) }));
+
 const dialog = vi.hoisted(() => ({ message: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => dialog);
 
@@ -115,7 +120,7 @@ describe("a folded header hands its split buttons to the ⋯ menu", () => {
   });
 });
 
-function builderArgs(overrides: Record<string, unknown> = {}) {
+function builderArgs(overrides: Record<string, unknown> = {}): Parameters<typeof buildPaneActionMenuSections>[0] {
 	return {
 		agent: {
 			id: "agent-1",
@@ -132,13 +137,11 @@ function builderArgs(overrides: Record<string, unknown> = {}) {
 		conversionBusy: false,
 		conversionTarget: "standalone",
 		convertSession: () => {},
-		copyIdentifier: () => {},
 		delegateTask: vi.fn(),
 		desktopId: "space-1",
 		desktopKind: undefined,
 		hide: undefined,
 		history: undefined,
-		hostId: "local",
 		newAgent: () => {},
 		openAgentRename: undefined,
 		openPaneInfo: () => {},
@@ -175,7 +178,7 @@ const sshHostFixture = (id: string, name: string) => ({
 });
 
 /** 우클릭 메뉴를 열고 분할 서브트리거 하나를 펼친다. */
-async function openSplitSubmenu(args: never, name: string) {
+async function openSplitSubmenu(args: Parameters<typeof buildPaneActionMenuSections>[0], name: string) {
 	const { container } = render(
 		<PaneActionContextMenu sections={buildPaneActionMenuSections(args)}>
 			<div data-testid="chrome">pane</div>
@@ -197,41 +200,37 @@ function sectionItemIds(
 	return sections.flatMap((section) => section.items.map((item) => item.id));
 }
 
-describe("pane action menu basic-mode folding", () => {
-	it("folds plumbing/orchestration entries and keeps journey + safety paths", () => {
-		const FOLDED = [
-			"copy-host-id",
-			"copy-pane-id",
-			"pin",
-			"popout",
-			"delegate-task",
-			"fork",
-			"permission-mode",
-			"rehost",
-			"convert-standalone",
-		];
-		// Pro shows every folded candidate — keeps the absence checks honest.
-		const proIds = sectionItemIds(
-			buildPaneActionMenuSections(builderArgs()),
-		);
-		for (const folded of FOLDED) {
-			expect(proIds).toContain(folded);
-		}
+describe("pane action menu", () => {
+	it("offers applicable actions and leaves identifiers in Pane information", () => {
+		const ids = sectionItemIds(buildPaneActionMenuSections(builderArgs()));
+		expect(ids).toEqual(expect.arrayContaining(["pin", "popout", "delegate-task", "fork", "permission-mode",
+			"convert-standalone", "pane-info", "delete-agent", "close"]));
+		expect(buildPaneActionMenuSections(builderArgs())[0].id).toBe("restart");
+		expect(ids).not.toContain("copy-host-id");
+		expect(ids).not.toContain("copy-pane-id");
+	});
 
-		const basicSections = buildPaneActionMenuSections(
-			builderArgs({ basicInterface: true }),
+	it("includes every toolbar context action, including the fork choices", async () => {
+		const args = builderArgs({ openAgentRename: vi.fn() });
+		const { container } = render(
+			<AgentPanelToolbarFrame agent={args.agent!} hmux presentFork={vi.fn()}>
+				<span>Toolbar</span>
+			</AgentPanelToolbarFrame>,
 		);
-		// The menu's own entries; header buttons it carries once folded are
-		// the header's controls, not menu entries.
-		const ids = sectionItemIds(
-			basicSections.filter((section) => !section.foldedIntoMenu),
-		);
-		for (const folded of FOLDED) {
-			expect(ids).not.toContain(folded);
-		}
-		for (const kept of ["pane-info", "delete-agent", "close"]) {
-			expect(ids).toContain(kept);
-		}
+		const bar = container.querySelector("[data-agent-panel-toolbar]")!;
+		expect(bar.hasAttribute("title")).toBe(false);
+		fireEvent.contextMenu(bar);
+		const labels = (menu: HTMLElement) => Array.from(menu.querySelectorAll("[role=menuitem]"), item => item.textContent?.trim());
+		const toolbar = labels(await screen.findByRole("menu"));
+		expect(toolbar).toEqual(expect.arrayContaining([t("agents.restart.action"), t("agents.keepAwake.on"), t("agents.followChecks.on"), t("common.agentRename.menu")]));
+		cleanup();
+		render(<OpenedDropdown sections={buildPaneActionMenuSections(args)} />);
+		const pane = labels(await screen.findByRole("menu"));
+		const trigger = screen.getByRole("menuitem", { name: t("common.conversationFork") });
+		trigger.focus();
+		fireEvent.keyDown(trigger, { key: "ArrowRight" });
+		await waitFor(() => expect(screen.getAllByRole("menu")).toHaveLength(2));
+		expect([...pane, ...labels(screen.getAllByRole("menu")[1])]).toEqual(expect.arrayContaining(toolbar));
 	});
 
 	it("carries the header's pin and maximize once a narrow header folds them", () => {
@@ -245,12 +244,6 @@ describe("pane action menu basic-mode folding", () => {
 			buildPaneActionMenuSections(builderArgs({ maximize, ...overrides })).find(
 				(section) => section.foldedIntoMenu === "narrow",
 			);
-		// Basic mode leaves pin to the header, so the fold carries it.
-		expect(narrow({ basicInterface: true })?.items.map((item) => item.id)).toEqual([
-			"maximize",
-			"pin",
-		]);
-		// Pro mode lists pin as a pane action already.
 		expect(narrow({})?.items.map((item) => item.id)).toEqual(["maximize"]);
 		expect(narrow({})?.hiddenOn).toBe("context");
 	});
@@ -258,14 +251,14 @@ describe("pane action menu basic-mode folding", () => {
 	it("keeps pin while pinned and the popout return path in a popout window", () => {
 		const pinnedIds = sectionItemIds(
 			buildPaneActionMenuSections(
-				builderArgs({ basicInterface: true, pinned: true }),
+				builderArgs({ pinned: true }),
 			),
 		);
 		expect(pinnedIds).toContain("pin");
 
 		const popoutIds = sectionItemIds(
 			buildPaneActionMenuSections(
-				builderArgs({ basicInterface: true, desktopKind: "popout" }),
+				builderArgs({ desktopKind: "popout" }),
 			),
 		);
 		expect(popoutIds).toContain("popout");
@@ -273,6 +266,29 @@ describe("pane action menu basic-mode folding", () => {
 });
 
 describe("pane action menu surfaces", () => {
+  it("separates agent actions immediately after the pane group", async () => {
+    const built = buildPaneActionMenuSections(builderArgs());
+    const pane = built.findIndex((section) => section.id === "pane");
+    expect(built[pane + 1].id).toBe("agent");
+    render(<OpenedDropdown sections={built} />);
+    const rows = rowsIn(await screen.findByRole("menu")).map((row) => row?.trim());
+    const restart = rows.indexOf(t("agents.restart.action"));
+    expect(restart).toBe(0);
+    expect(rows[1]).toBe("---");
+    const awake = rows.indexOf(t("agents.keepAwake.on"));
+    expect(rows.slice(awake - 1, awake + 3)).toEqual([
+      "---", t("agents.keepAwake.on"), t("agents.followChecks.on"), "---",
+    ]);
+  });
+
+  it("omits the agent group and its divider on a pane without an agent", async () => {
+    const built = buildPaneActionMenuSections(builderArgs({ agent: undefined }));
+    expect(built.some((section) => section.id === "agent")).toBe(false);
+    render(<OpenedDropdown sections={built} />);
+    const rows = rowsIn(await screen.findByRole("menu"));
+    expect(rows.join("|")).not.toContain("---|---");
+  });
+
   it("copies a bounded transcript from the pane dropdown submenu", async () => {
     const copyTranscript = vi.fn();
     const menuSections = buildPaneActionMenuSections(
@@ -285,9 +301,9 @@ describe("pane action menu surfaces", () => {
     expect(
       paneItemIds.slice(
         paneItemIds.indexOf("pane-info"),
-        paneItemIds.indexOf("copy-host-id") + 1,
+        paneItemIds.indexOf("pin"),
       ),
-    ).toEqual(["pane-info", "copy-transcript", "copy-host-id"]);
+    ).toEqual(["pane-info", "copy-transcript"]);
     render(
       <OpenedDropdown sections={menuSections} />,
     );
@@ -328,7 +344,6 @@ describe("pane action menu surfaces", () => {
       conversionBusy: false,
       conversionTarget: undefined,
       convertSession: () => {},
-      copyIdentifier: () => {},
       delegateTask: undefined,
       desktopId: "space-1",
       desktopKind: undefined,
@@ -357,7 +372,6 @@ describe("pane action menu surfaces", () => {
       ],
       hide: undefined,
       history: undefined,
-      hostId: "local",
       newAgent: () => {},
       openAgentRename: undefined,
       openExternalWorkspace,
@@ -396,7 +410,7 @@ describe("pane action menu surfaces", () => {
     await waitFor(() => expect(openExternalWorkspace).toHaveBeenCalledWith("cursor"));
   });
 
-  it("offers permission-mode relaunch separately from current-build rehost", async () => {
+  it("offers permission-mode relaunch separately from restart", async () => {
     const changePermissionMode = vi.fn();
     const menuSections = buildPaneActionMenuSections({
       agent: {
@@ -414,13 +428,11 @@ describe("pane action menu surfaces", () => {
       conversionBusy: false,
       conversionTarget: undefined,
       convertSession: () => {},
-      copyIdentifier: () => {},
       delegateTask: undefined,
       desktopId: "desktop-1",
       desktopKind: undefined,
       hide: undefined,
       history: undefined,
-      hostId: "local",
       newAgent: () => {},
       openAgentRename: undefined,
       openPaneInfo: () => {},
@@ -449,7 +461,7 @@ describe("pane action menu surfaces", () => {
     );
 
     expect(
-      await screen.findByRole("menuitem", { name: "현재 빌드로 다시 시작" }),
+      await screen.findByRole("menuitem", { name: "다시 시작" }),
     ).toBeTruthy();
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "권한 모드 변경…" }),
@@ -483,13 +495,11 @@ describe("pane action menu surfaces", () => {
       conversionBusy: false,
       conversionTarget: undefined,
       convertSession: () => {},
-      copyIdentifier: () => {},
       delegateTask: delegate,
       desktopId: "desktop-1",
       desktopKind: undefined,
       hide: undefined,
       history: undefined,
-      hostId: undefined,
       newAgent: () => {},
       openAgentRename: undefined,
       openPaneInfo: () => {},

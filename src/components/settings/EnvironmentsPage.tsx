@@ -5,7 +5,6 @@ import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
-import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import {
 	connectWorkspaceEnvironment,
 	WorkspaceEnvironmentConnectError,
@@ -26,7 +25,6 @@ import { useEnvironmentsPageState } from "./useEnvironmentsPageState";
 export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 	const { desktopId } = useEnvironmentsPageState();
 	const { snapshot, error: loadError, refresh } = useWorkspaceEnvironments();
-	const pro = useInterfaceMode() === "pro" && Boolean(snapshot?.proAvailable);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const [connectFailure, setConnectFailure] = useState<{
@@ -84,11 +82,6 @@ export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 				title={t("environments.title")}
 				desc={t("environments.description")}
 			/>
-			{!pro && (
-				<p className="text-xs text-muted-foreground">
-					{t("environments.proRequired")}
-				</p>
-			)}
 			<div>
 				<Button
 					type="button"
@@ -109,85 +102,100 @@ export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 				</p>
 			)}
 			<div className="flex flex-col divide-y divide-border">
-				{snapshot?.environments.map((environment) => (
-					<section key={environment.id} className="flex flex-col gap-2 py-4">
-						<div className="flex items-center justify-between gap-3">
-							<span className="text-sm font-medium">{environment.name}</span>
-							<span className="text-xs text-muted-foreground" role="status">
-								{t(`environments.status.${environment.status}`)}
-							</span>
-						</div>
-						<p
-							className="truncate text-xs text-muted-foreground"
-							title={environment.projectPath}
-						>
-							{environment.recipeName} · {environment.projectPath}
-						</p>
-						{environment.error && (
-							<ErrorText>
-								{t("environments.providerFailed")}{" "}
-								<code>{environment.error}</code>
-							</ErrorText>
-						)}
-						{connectFailure?.id === environment.id && (
-							<SshFailure
-								error={connectFailure.message}
-								hostId={connectFailure.hostId}
-								onRetry={() => void connect(environment)}
-								busy={busy}
-								leaveDialog={onClose}
-								className="max-w-none"
-							>
-								<ErrorText>{t("environments.failed")}</ErrorText>
-							</SshFailure>
-						)}
-						{confirm?.environment.id === environment.id ? (
-							<InlineConfirmRow
-								question={t(
-									confirm.operation === "destroy"
-										? "environments.destroyConfirm"
-										: "environments.suspendConfirm",
-								)}
-								confirmLabel={t(`environments.${confirm.operation}`)}
-								busy={busy}
-								onCancel={() => setConfirm(null)}
-								onConfirm={() =>
-									void perform(confirm.environment, confirm.operation)
-								}
-							/>
-						) : (
-							<div className="flex flex-wrap gap-2">
-								{environment.status === "running" && (
-									<Button
-										type="button"
-										size="sm"
-										variant="glass"
-										disabled={busy}
-										onClick={() => void connect(environment)}
-									>
-										{t("environments.open")}
-									</Button>
-								)}
-								{environmentActions(environment, pro).map((operation) => (
-									<Button
-										key={operation}
-										type="button"
-										size="sm"
-										variant={operation === "destroy" ? "destructive" : "ghost"}
-										disabled={busy}
-										onClick={() =>
-											operation === "resume"
-												? void perform(environment, operation)
-												: setConfirm({ environment, operation })
-										}
-									>
-										{t(`environments.${operation}`)}
-									</Button>
-								))}
+				{snapshot?.environments.map((environment) => {
+					const actions = environmentActions(
+						environment,
+						snapshot.resumeAvailable,
+					);
+					return (
+						<section key={environment.id} className="flex flex-col gap-2 py-4">
+							<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+								<span className="text-sm font-medium">{environment.name}</span>
+								<span className="text-xs text-muted-foreground" role="status">
+									{t(`environments.status.${environment.status}`)}
+								</span>
+								{environment.status === "suspended" &&
+									actions.includes("resume") && (
+										<p className="w-full text-end text-xs text-muted-foreground">
+											{t("environments.resumeCost")}
+										</p>
+									)}
 							</div>
-						)}
-					</section>
-				))}
+							<p
+								className="truncate text-xs text-muted-foreground"
+								title={environment.projectPath}
+							>
+								{environment.recipeName} · {environment.projectPath}
+							</p>
+							{environment.error && (
+								<ErrorText>
+									{t("environments.providerFailed")}{" "}
+									<code>{environment.error}</code>
+								</ErrorText>
+							)}
+							{connectFailure?.id === environment.id && (
+								<SshFailure
+									error={connectFailure.message}
+									hostId={connectFailure.hostId}
+									onRetry={() => void connect(environment)}
+									busy={busy}
+									leaveDialog={onClose}
+									className="max-w-none"
+								>
+									<ErrorText>{t("environments.failed")}</ErrorText>
+								</SshFailure>
+							)}
+							{confirm?.environment.id === environment.id ? (
+								<InlineConfirmRow
+									question={t(
+										confirm.operation === "destroy"
+											? "environments.destroyConfirm"
+											: "environments.suspendConfirm",
+									)}
+									confirmLabel={t(`environments.${confirm.operation}`)}
+									busy={busy}
+									onCancel={() => setConfirm(null)}
+									onConfirm={() =>
+										void perform(confirm.environment, confirm.operation)
+									}
+								/>
+							) : (
+								<div className="flex flex-wrap gap-2">
+									{environment.status === "running" && (
+										<Button
+											type="button"
+											size="sm"
+											variant="glass"
+											disabled={busy}
+											onClick={() => void connect(environment)}
+										>
+											{t("environments.open")}
+										</Button>
+									)}
+									{actions.map((operation) => (
+										<Button
+											key={operation}
+											data-setting={t(`environments.${operation}`)}
+											type="button"
+											size="sm"
+											variant={
+												operation === "destroy" ? "destructive" : "ghost"
+											}
+											disabled={busy}
+											onClick={() =>
+												operation === "resume"
+													? void perform(environment, operation)
+													: setConfirm({ environment, operation })
+											}
+										>
+											{t(`environments.${operation}`)}
+										</Button>
+									))}
+								</div>
+							)}
+						</section>
+					);
+				})}
 			</div>
 			{project?.sshHostId && desktopId && (
 				<WorktreeAgentDialog

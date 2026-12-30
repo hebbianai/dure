@@ -55,6 +55,8 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
     let home = state.descriptor.database_path.parent().unwrap();
     let dir = home.join("accounts/claude-west");
     dure_private_files::create_private_directory(&dir).unwrap();
+    // A managed login, unlike the system default, needs its own stored credential.
+    crate::private_record::write_bytes(&dir.join(".credentials.json"), b"{}").unwrap();
     let profile = state
         .credential_profiles
         .register(
@@ -306,6 +308,59 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
 }
 
+#[tokio::test]
+async fn provider_choice_asks_for_the_default_login_even_without_a_stored_credential() {
+    let (_root, mut state, runtime, _) = recovery_pool_fixture(&["east"], &[], |state, home| {
+        state.credential_profiles = Arc::new(
+            provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
+                home.into(),
+                state.store.clone(),
+                Arc::new(Checks {
+                    missing: Some("codex"),
+                    slow: None,
+                    paid: false,
+                    status: Some(true),
+                }),
+            ),
+        );
+        false
+    })
+    .await;
+    let state = Arc::get_mut(&mut state).unwrap();
+    state.agent_providers =
+        Arc::new(provider_extension::test_local_agent_provider_registry_with_chat(&["claude"]));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(ProviderIdV1::new("claude").unwrap(), runtime.clone())
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    let _repo = super::super::child_result_delivery_tests::register_child_project(state).await;
+    let mut wire = orchestration_backend_request(state, "start", "", Value::Null);
+    wire.operation = "agent_spawn.suggest_provider".into();
+    wire.expected.required_capabilities = vec!["agent_spawn.suggest_provider.v1".into()];
+    wire.body = json!({"schemaVersion":1});
+    let suggestion = dispatch(state, &wire).await.unwrap();
+    assert_eq!(suggestion["providerId"], "claude");
+    assert_eq!(
+        suggestion["executionProfile"],
+        json!({"kind":"provider_default"})
+    );
+    assert_eq!(suggestion["providerNotice"]["reason"], "only_login");
+
+    wire.operation = crate::agent_start::OPERATION.into();
+    wire.expected.required_capabilities =
+        vec![crate::agent_start::CAPABILITY.into(), CAPABILITY.into()];
+    wire.body = json!({"schemaVersion":1,"idempotencyKey":"default","note":"Compare options",
+        "providerId":"auto","place":{"kind":"project","projectId":"child-result-project"},
+        "worktree":{"kind":"project_root"},"prepareOnly":true});
+    let start = dispatch(state, &wire).await.unwrap();
+    let request = &start["receipt"]["plan"]["request"];
+    assert_eq!(request["providerId"], "claude");
+    assert_eq!(request["executionProfile"], suggestion["executionProfile"]);
+    assert_eq!(start["providerNotice"]["reason"], "only_login");
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+}
+
 /// Synthetic sign-in checks never prepare a login or run a provider.
 struct Checks {
     missing: Option<&'static str>,
@@ -350,6 +405,25 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for Ch
             });
         }
         login
+    }
+
+    fn stored_login<'a>(
+        &'a self,
+        provider: &'a ProviderIdV1,
+        _: &'a ProviderStateEnvironment,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = crate::provider_login_observation::StoredLoginV1>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            crate::provider_login_observation::StoredLoginV1 {
+                present: (provider.as_str() == "claude").then_some(false),
+                ..Default::default()
+            }
+        })
     }
 
     fn login_signed_in<'a>(
@@ -432,7 +506,11 @@ async fn provider_choice_reports_a_cutoff_and_only_preserves_the_sole_ordinary_l
         let answer = crate::provider_model_catalog::CATALOG_FAILURE
             .scope(failure, dispatch(state, &wire))
             .await;
-        if paid || matches!(key, "signed-out" | "wrong-home") {
+        if paid {
+            assert_eq!(answer.unwrap_err().code, "agent_spawn_provider_checking");
+            continue;
+        }
+        if matches!(key, "signed-out" | "wrong-home") {
             assert_eq!(answer.unwrap_err().code, "agent_spawn_no_provider_room");
             continue;
         }

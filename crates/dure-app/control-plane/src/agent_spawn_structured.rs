@@ -101,9 +101,16 @@ fn failure_with_detail(
     code: impl Into<String>,
     detail: Option<String>,
 ) -> StructuredAgentLaunchFailure {
+    let code = code.into();
+    // Diagnostics already cleaned and bounded the line that the client quotes.
+    let detail = if code == "cloud_start_refused" {
+        detail.filter(|line| !line.is_empty())
+    } else {
+        detail.as_deref().and_then(bounded_detail)
+    };
     StructuredAgentLaunchFailure {
-        code: code.into(),
-        detail: detail.as_deref().and_then(bounded_detail),
+        code,
+        detail,
         never_sent: false,
     }
 }
