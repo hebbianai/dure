@@ -296,7 +296,7 @@ fn open(place: &Path, service: &str, socket: &Path) -> io::Result<()> {
 
 /// The first caller that `trusts` accepts. Any other is hung up on. What comes
 /// from it counts only when it is sealed under the key.
-fn accept(
+pub(super) fn accept(
     listener: &UnixListener,
     trusts: impl Fn(&AuditToken) -> bool,
     stop: &Stop,
