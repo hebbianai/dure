@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
+import { LIBRARY_PARTS, testsInPart, workflowPrefixes } from "./lib/control-plane-tests.mjs";
 import { describe, expect, it } from "vitest";
-import { buildSteps, sliceOf, sortPrograms, testCommands } from "./app-core-tests.mjs";
+import { buildSteps, sliceOf, sortPrograms, testCommands, windowsCommands } from "./app-core-tests.mjs";
 
 const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -28,9 +29,11 @@ describe("app core test programs", () => {
   it("come from the package scripts, whose doc tests Cargo runs while it builds", () => {
     const steps = (set) => testCommands(scripts, set).map(buildSteps);
     const build = ["--no-run", "--message-format", "json-render-diagnostics"];
-    expect(steps("library")).toEqual([
-      { programs: ["test", "--locked", "--manifest-path", "crates/dure-app/Cargo.toml", "-p", "dure-control-plane", "--lib", ...build] },
-    ]);
+    for (const part of ["service", "workflow"]) {
+      expect(steps(part)).toEqual([
+        { programs: ["test", "--locked", "--manifest-path", "crates/dure-app/Cargo.toml", "-p", "dure-control-plane", "--lib", "--features", `test-${part}`, ...build] },
+      ]);
+    }
     const [programs, docs] = steps("programs");
     // The shell's quotes are no part of the argument.
     expect(programs.programs.slice(-7)).toEqual(["dev", "--bins", "--test", "*", ...build]);
@@ -55,5 +58,31 @@ describe("app core test programs", () => {
       tests: [{ path: "/t/deps/b-2", directory: "/r/b" }, { path: "/t/deps/z-1", directory: "/r/a" }],
       started: ["/t/backend"],
     });
+  });
+});
+
+describe("control plane library parts", () => {
+  it("runs each shared, marked and unmarked test once, including a new module and nested ignores", () => {
+    const shared = ["service::unit", "workflow_tests::future::test", "workflow_tests::agent_recovery_tests_more::test"];
+    const service = ["workflow_tests::project_move_tests::source_busy::test"];
+    const workflow = ["workflow_tests::agent_recovery_tests::nested::ignored", "workflow_tests::agent_manager_move_tests::test"];
+    const lists = { service: [...service, ...shared], workflow: [...workflow, ...shared] };
+    expect(LIBRARY_PARTS.flatMap((part) => testsInPart(lists[part], part))).toEqual([...service, ...shared, ...workflow]);
+    expect(testsInPart([workflow[0]], "workflow")).toEqual([workflow[0]]);
+    expect(workflowPrefixes()).toContain("workflow_tests::new_agent_tests::");
+  });
+
+  it("keeps Windows partitions, packages and name filters, and runs programs only once", () => {
+    const packages = ["dure-control-plane", "dure-provider-runtime", "dure-provider-profile", "dure-provider-adapter", "dure-app"];
+    const args = ["--partition", "slice:1/3", "a_test"];
+    const [first, second] = windowsCommands(["--lib", "--bins", ...args]);
+    expect(first).toEqual(["nextest", "run", "--locked", "--manifest-path", "crates/dure-app/Cargo.toml",
+      ...packages.flatMap((name) => ["-p", name]), "--features", "dure-control-plane/test-service", "--lib", "--bins", ...args]);
+    expect(second.slice(0, -args.length)).toEqual(["nextest", "run", "--locked", "--manifest-path", "crates/dure-app/Cargo.toml",
+      "-p", "dure-control-plane", "--lib", "--features", "test-workflow", "-E", `test(/^(?:${workflowPrefixes().join("|")})/)`]);
+    expect(second.slice(-args.length)).toEqual(args);
+    const programs = ["--cargo-profile", "dev", "--test", "*"];
+    expect(windowsCommands(programs)).toEqual([[...first.slice(0, first.indexOf("--features")), ...programs]]);
+    expect(scripts["app:windows:test"]).toContain("--example fixture_script && node scripts/app-core-tests.mjs windows");
   });
 });
