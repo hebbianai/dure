@@ -77,3 +77,47 @@ async fn work_levels_catalog_keeps_defaults_separate_from_saved_lists_and_checks
         .await;
     assert_eq!(state.store.work_levels(None).await.unwrap(), saved);
 }
+
+async fn catalog_for_own_login(provider: &str) -> Value {
+    let (_root, state, _, _) = recovery_pool_fixture(&["east"], &[], |state, home| {
+        logins_signed_in(state, home);
+        false
+    })
+    .await;
+    let mut request = orchestration_backend_request(&state, "catalog", "", Value::Null);
+    request.operation = "provider_catalog.read".into();
+    request.expected.required_capabilities = vec!["provider_catalog.read".into()];
+    request.body = json!({"schemaVersion":1,"providerId":provider});
+    let catalog = json!({"schemaVersion":1,"models":[
+        {"value":"claude-opus-5-6","supportedEffortLevels":["high","xhigh"]}
+    ]});
+    let answer = crate::provider_model_catalog::TEST_CATALOG
+        .scope(catalog.clone(), dispatch(&state, &request))
+        .await
+        .unwrap();
+    assert_eq!(answer["models"], catalog["models"]);
+    answer["workLevels"].clone()
+}
+
+#[tokio::test]
+async fn work_levels_catalog_grok_has_no_sign_in_check() {
+    assert_eq!(
+        catalog_for_own_login("grok").await,
+        json!({"state":"unavailable","reason":"unconfirmed"})
+    );
+}
+
+#[tokio::test]
+async fn work_levels_catalog_antigravity_needs_a_selected_account() {
+    assert_eq!(
+        catalog_for_own_login("antigravity").await,
+        json!({"state":"unavailable","reason":"unconfirmed"})
+    );
+}
+
+#[tokio::test]
+async fn work_levels_catalog_needs_no_account_id_to_describe_the_providers_own_models() {
+    let levels = catalog_for_own_login("claude").await;
+    assert_eq!(levels["state"], "ready");
+    assert_eq!(levels["levels"]["medium"][0]["model"], "claude-opus-5-6");
+}
