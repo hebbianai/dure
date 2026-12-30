@@ -325,6 +325,11 @@ pub(crate) async fn invoke(
             if let Some(logins) = logins {
                 result["logins"] = json!(logins);
             }
+            let keeps =
+                crate::project_accounts::keeps_for_provider(&state.home, &request.provider_id)?;
+            if !keeps.is_empty() {
+                result["accountKeeps"] = json!(keeps);
+            }
             Ok(result)
         }
         "provider_recovery.put" => {
@@ -485,6 +490,21 @@ pub(crate) async fn invoke(
             }
             if let Some(held) = held {
                 result["held"] = json!(held);
+                if held == dure_app::AgentRecoveryHoldV1::ProjectAccounts
+                    && let Some(id) = attempt_id.as_deref()
+                    && let Ok(Some(attempt)) = state.store.agent_recovery(id).await
+                    && let Some(error) = crate::project_accounts::held_keep(
+                        state,
+                        &attempt,
+                        now_ms().unwrap_or_default(),
+                    )
+                    .await
+                {
+                    result["heldMessage"] = json!(error.message);
+                    if let Some(details) = error.details {
+                        result["heldDetail"] = details;
+                    }
+                }
             } else if state
                 .native_limits
                 .held_for_text()
@@ -555,7 +575,7 @@ pub(crate) async fn invoke(
                 )
                 .await
                 .ok()
-                .and_then(|(_, policy)| policy)
+                .and_then(|(set, policy)| policy.filter(|_| set.is_restricted()))
             } else {
                 None
             };
@@ -641,7 +661,20 @@ pub(crate) async fn invoke(
                         base
                     };
                     if let Some(reason) = reason {
-                        rows.push(json!({ "agentId": wait.agent_id, "held": reason }));
+                        let mut row = json!({ "agentId": wait.agent_id, "held": reason });
+                        if reason == dure_app::AgentRecoveryHoldV1::ProjectAccounts
+                            && let Ok(Some(attempt)) =
+                                state.store.agent_recovery(&wait.attempt_id).await
+                            && let Some(error) =
+                                crate::project_accounts::held_keep(state, &attempt, observed_at_ms)
+                                    .await
+                        {
+                            row["heldMessage"] = json!(error.message);
+                            if let Some(details) = error.details {
+                                row["accountKeep"] = details;
+                            }
+                        }
+                        rows.push(row);
                     }
                 }
                 rows

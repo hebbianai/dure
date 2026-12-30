@@ -53,6 +53,9 @@ const PROJECT_ACCOUNTS_CANNOT_MOVE = {
 };
 const cannotMoveReason = (failure, move) => {
   const code = failure.remoteCode ?? failure.code;
+  if (code === "project_accounts_not_allowed" && failure.message?.includes(" is kept for ")) {
+    return failure.message;
+  }
   return PROJECT_ACCOUNTS_CANNOT_MOVE[code]?.(move) ??
     CANNOT_MOVE[agentProjectMoveRefusal(code)]?.({ ...move,
       ...moveBackgroundDetails(failure), commands: moveBackgroundCommands(failure) });

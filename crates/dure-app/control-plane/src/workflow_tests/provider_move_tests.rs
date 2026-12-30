@@ -1721,3 +1721,25 @@ pub(crate) async fn try_answer(
 pub(crate) async fn answer(state: &ServiceState, question: &Value, outcome: &str) -> Value {
     try_answer(state, question, outcome).await.unwrap()["receipt"]["status"].clone()
 }
+
+mod project_accounts_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn keep_excludes_the_only_other_provider_login() {
+        let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        make_fixture_mutation_authority(&mut fixture.state);
+        stopped_at_a_limit_with_codex_allowed(&fixture, None, Vec::new()).await;
+        crate::project_accounts::keep_for(
+            &fixture.state.home,
+            "codex",
+            fixture.codex_login.reference_id().unwrap(),
+            "notes",
+        );
+        let state = Arc::new(fixture.state);
+        crate::agent_recovery::advance(&state, &agent())
+            .await
+            .unwrap();
+        assert_eq!(selected_provider(&state).await, "claude");
+    }
+}

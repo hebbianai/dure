@@ -600,6 +600,15 @@ pub(super) fn schedule_progress(operation: &str, declared: &[String]) -> Option<
     .then_some(PROGRESS)
 }
 
+/// Which account keep stopped a scheduled run (#3734), beside the other forms
+/// of these reads. An older backend omits it.
+pub(super) fn schedule_account_keep(operation: &str, declared: &[String]) -> Option<&'static str> {
+    const KEEPS: &str = "account_keeps.v1";
+    (matches!(operation, "schedule.occurrences" | "schedule.inspect")
+        && declared.iter().any(|name| name == KEEPS))
+    .then_some(KEEPS)
+}
+
 /// Removal-paused state is independent of the target and runtime forms of
 /// `schedule.list` (#5213). Older backends omit it.
 pub(super) fn schedule_removal_pause(operation: &str, declared: &[String]) -> Option<&'static str> {
@@ -1358,6 +1367,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_run_names_its_account_keep_where_the_backend_knows_keeps() {
+        let keeps = "account_keeps.v1";
+        let declared = [keeps.to_owned()];
+        for operation in ["schedule.occurrences", "schedule.inspect"] {
+            let named = super::schedule_account_keep(operation, &declared);
+            assert_eq!(named, Some(keeps));
+            assert_eq!(super::schedule_account_keep(operation, &[]), None);
+        }
+        let listed = super::schedule_account_keep("schedule.list", &declared);
+        assert_eq!(listed, None);
+    }
+
     #[cfg(unix)]
     #[test]
     fn schedule_removal_pause_is_optional_and_adds_to_the_read_capabilities() {
@@ -2056,6 +2078,15 @@ mod tests {
         assert!(
             super::window_may_send("project_accounts.clear", Some("server"), true, false).is_err()
         );
+        assert_eq!(
+            operation_capability("account_keeps.list"),
+            Some("account_keeps.v1")
+        );
+        assert_eq!(
+            operation_capability("account_keeps.set"),
+            Some("account_keeps.signed.v1")
+        );
+        assert!(super::window_may_send("account_keeps.set", Some("server"), true, false).is_err());
         // suggest_provider only requires project_accounts.v1 when projectId is sent.
         assert_eq!(
             super::operation_body_capability(

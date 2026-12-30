@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
+use dure_app::{AccountKeepRecordV1, KeepRefusal};
 use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentSignedOutSwitchV1, AgentSpawnJournalStore as _,
     AgentSpawnParentAgentV1, AgentSpawnParentV1, DomainStore as _, DomainStoreErrorV1,
@@ -29,6 +30,7 @@ use dure_phone_hub::signed_answers::{
     SignedManualMoveTarget, SignedProjectAccount, project_accounts_clear_bytes,
     project_accounts_manual_move_bytes, project_accounts_set_bytes,
 };
+use dure_provider_profile::project_accounts::{list_account_keeps, write_account_keep};
 use dure_provider_profile::{
     ManualMovePermitTargetV1, ProjectAccountsStorageErrorV1, clear_project_accounts,
     has_any_project_accounts, list_project_accounts, read_project_accounts,
@@ -43,6 +45,8 @@ use crate::phone_hub::signed_answers::{SignedAppCodes, SignedAppProof, verify_si
 use crate::provider_credential_profile::ProviderCredentialProfileRegistry;
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
+pub(crate) const KEEP_LIST: &str = "account_keeps.list";
+pub(crate) const KEEP_SET: &str = "account_keeps.set";
 pub(crate) const GET: &str = "project_accounts.get";
 pub(crate) const LIST: &str = "project_accounts.list";
 pub(crate) const SET: &str = "project_accounts.set";
@@ -59,6 +63,10 @@ const SIGNED_CODES: SignedAppCodes = SignedAppCodes {
     expired: "project_accounts_answer_expired",
     used: "project_accounts_answer_used",
     terminal: true,
+};
+const KEEP_SIGNED_CODES: SignedAppCodes = SignedAppCodes {
+    last_file: "account-keeps-last.json",
+    ..SIGNED_CODES
 };
 const MANUAL_MOVE_SIGNED_CODES: SignedAppCodes = SignedAppCodes {
     last_file: "project-accounts-moves-last.json",
@@ -249,13 +257,42 @@ pub(crate) fn read_record_for_project(
     read_record_for_project_in(&state.home, project_id)
 }
 
+fn unreadable_keeps(error: ProjectAccountsStorageErrorV1) -> BackendDispatchError {
+    BackendDispatchError::retry_same(
+        PROJECT_ACCOUNTS_UNREADABLE_CODE_V1,
+        &format!("Cannot read account keeps: {error}. Try again."),
+    )
+}
+
+fn with_keeps(
+    home: &Path,
+    project: Option<&ProjectIdV1>,
+    set: EffectiveAccountSetV1,
+) -> Result<EffectiveAccountSetV1, BackendDispatchError> {
+    let (records, damaged) = list_account_keeps(home).map_err(unreadable_keeps)?;
+    Ok(set.with_keeps(
+        project,
+        records,
+        damaged.into_iter().map(|entry| entry.file_name).collect(),
+    ))
+}
+
+pub(crate) fn effective_set_in(
+    home: &Path,
+    project: Option<&ProjectIdV1>,
+) -> Result<EffectiveAccountSetV1, BackendDispatchError> {
+    let record = project
+        .map(|id| read_record_for_project_in(home, id))
+        .transpose()?
+        .flatten();
+    with_keeps(home, project, EffectiveAccountSetV1::from_record(record))
+}
+
 pub(crate) fn effective_set_for_project(
     state: &ServiceState,
     project_id: &ProjectIdV1,
 ) -> Result<EffectiveAccountSetV1, BackendDispatchError> {
-    Ok(EffectiveAccountSetV1::from_record(read_record_for_project(
-        state, project_id,
-    )?))
+    effective_set_in(&state.home, Some(project_id))
 }
 
 async fn project_id_for_agent_in(
@@ -300,6 +337,7 @@ async fn effective_set_for_agent_projects_within(
         return Ok((EffectiveAccountSetV1::Unrestricted, BTreeSet::new()));
     }
     let mut set = EffectiveAccountSetV1::Unrestricted;
+    let mut working_project = None;
     let mut visited = BTreeSet::new();
     let mut seen_projects = BTreeSet::new();
     let mut current = Some(agent_id.clone());
@@ -320,6 +358,9 @@ async fn effective_set_for_agent_projects_within(
         }
         hops += 1;
         let workspace_project = project_id_for_agent_in(store, &id).await?;
+        if &id == agent_id {
+            working_project = workspace_project.clone();
+        }
         if let Some(project_id) = &workspace_project
             && seen_projects.insert(project_id.clone())
         {
@@ -331,6 +372,9 @@ async fn effective_set_for_agent_projects_within(
             .await
             .map_err(store_err)?
         {
+            if &id == agent_id && working_project.is_none() {
+                working_project = Some(receipt.plan.request.project_id.clone());
+            }
             if workspace_project.is_none()
                 && seen_projects.insert(receipt.plan.request.project_id.clone())
             {
@@ -348,7 +392,10 @@ async fn effective_set_for_agent_projects_within(
             };
         }
     }
-    Ok((set, seen_projects))
+    Ok((
+        with_keeps(home, working_project.as_ref(), set)?,
+        seen_projects,
+    ))
 }
 
 pub(crate) async fn effective_set_for_agent(
@@ -373,7 +420,7 @@ pub(crate) async fn effective_set_for_start_optional_project(
     }
     let target_set = match project_id {
         Some(project_id) => effective_set_for_project(state, project_id)?,
-        None => EffectiveAccountSetV1::Unrestricted,
+        None => effective_set_in(&state.home, None)?,
     };
     let parent_id = match parent_agent {
         Some(parent) => Some(parent.agent_id.clone()),
@@ -461,6 +508,37 @@ pub(crate) async fn observe_identities(
     .await
 }
 
+pub(crate) async fn keep_error(
+    state: &ServiceState,
+    provider: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+    reason: KeepRefusal<'_>,
+) -> BackendDispatchError {
+    let name = crate::agent_recovery::display_account_name(state, provider, login).await;
+    match reason {
+        KeepRefusal::Unreadable => BackendDispatchError::retry_same(
+            PROJECT_ACCOUNTS_UNREADABLE_CODE_V1,
+            &format!("Cannot read the projects {name} is kept for. Try again."),
+        ),
+        KeepRefusal::KeptFor(projects) => {
+            let catalog = crate::projects_catalog(state).await.ok();
+            // A project's ID says nothing to a person: only names go out.
+            let names: Vec<_> = projects
+                .iter()
+                .filter_map(|id| catalog.as_ref()?.project(id.as_str()))
+                .map(|p| p.projection().display_name.clone())
+                .collect();
+            if names.is_empty() {
+                return BackendDispatchError::terminal(PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1)
+                    .with_message(&format!("Dure can't name the projects that keep {name}."));
+            }
+            BackendDispatchError::terminal(PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1)
+                .with_message(&format!("{name} is kept for {}.", names.join(", ")))
+                .with_details(json!({"account":name,"keptFor":names}))
+        }
+    }
+}
+
 pub(crate) async fn check_account_start(
     state: &ServiceState,
     set: &EffectiveAccountSetV1,
@@ -469,7 +547,7 @@ pub(crate) async fn check_account_start(
     observed_at_ms: i64,
     cross_project_helper: bool,
 ) -> Result<(), BackendDispatchError> {
-    if !set.is_restricted() {
+    if !set.needs_check() {
         return Ok(());
     }
     let registered = state
@@ -484,6 +562,9 @@ pub(crate) async fn check_account_start(
         })?;
     let identities =
         observe_identities(state, provider_id, &registered, &[login], observed_at_ms).await;
+    if let Some(reason) = set.keep_refusal(provider_id, login, &registered, &identities) {
+        return Err(keep_error(state, provider_id, login, reason).await);
+    }
     match decide_account_start(set, provider_id, login, &registered, &identities) {
         ProjectAccountDecisionV1::Allowed => Ok(()),
         ProjectAccountDecisionV1::OutsideProjectSet => {
@@ -492,14 +573,20 @@ pub(crate) async fn check_account_start(
     }
 }
 
+/// `switching` is false where the Agent goes on with the account it has: a
+/// keep never refuses that, a project's set does.
 pub(crate) async fn check_agent_account_switch(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     provider_id: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
+    switching: bool,
 ) -> Result<(), BackendDispatchError> {
-    let set = effective_set_for_agent(state, agent_id).await?;
-    if !set.is_restricted() {
+    let mut set = effective_set_for_agent(state, agent_id).await?;
+    if !switching {
+        set = set.without_keeps();
+    }
+    if !set.needs_check() {
         return Ok(());
     }
     let now = now_ms().map_err(|_| "agent_runtime_clock_unavailable")?;
@@ -515,7 +602,7 @@ pub(crate) fn attempt_permitted_by(
     if !attempt.permitted_by(policy) {
         return false;
     }
-    if project_set.is_restricted()
+    if project_set.needs_check()
         && let Some(target) = attempt.target()
         && target.profile.provider_id != policy.provider_id
     {
@@ -552,7 +639,10 @@ pub(crate) async fn recovery_hold_for_attempt(
     else {
         return base_hold;
     };
-    if !set.is_restricted() {
+    if !set.needs_check() {
+        return base_hold;
+    }
+    if !set.is_restricted() && base_hold.is_some() {
         return base_hold;
     }
     let policy = effective_policy.filter(|p| p.enabled)?;
@@ -561,11 +651,69 @@ pub(crate) async fn recovery_hold_for_attempt(
         || !policy
             .goes_on_with(attempt.source_interaction_profile())
             .is_empty();
+    if !set.is_restricted() {
+        return if !has_other && held_keep(state, attempt, observed_at_ms).await.is_some() {
+            Some(dure_app::AgentRecoveryHoldV1::ProjectAccounts)
+        } else {
+            base_hold
+        };
+    }
     if !has_other || !attempt.other_organization_targets().is_empty() {
         Some(dure_app::AgentRecoveryHoldV1::ProjectAccounts)
     } else {
         None
     }
+}
+
+/// Explain a held move from the same policy and identities used for selection.
+pub(crate) async fn held_keep(
+    state: &ServiceState,
+    attempt: &dure_app::AgentRecoveryAttemptV1,
+    now: i64,
+) -> Option<BackendDispatchError> {
+    let set = effective_set_for_agent(state, attempt.agent_id())
+        .await
+        .ok()?;
+    if !matches!(set, EffectiveAccountSetV1::WithKeeps { .. }) {
+        return None;
+    }
+    let provider = attempt.provider_id();
+    let global = state
+        .store
+        .provider_recovery_policy(provider)
+        .await
+        .ok()??;
+    let mut candidates = global.accounts.clone();
+    if set.is_restricted() {
+        let allowed = EffectiveAccountSetV1::Restricted(set.restrictions()?.to_vec());
+        candidates = build_effective_policy(state, &allowed, &global, now)
+            .await
+            .ok()?
+            .accounts;
+    }
+    candidates.extend(
+        state
+            .store
+            .go_on_accounts(&global, attempt.source_interaction_profile())
+            .await
+            .ok()?
+            .into_iter()
+            .flatten(),
+    );
+    for account in candidates {
+        let (provider, login) = (&account.profile.provider_id, account.execution_profile());
+        if provider == attempt.provider_id() && account.profile.is_login(&attempt.source_login()) {
+            continue;
+        }
+        let Ok(registered) = state.store.provider_credential_profiles(provider).await else {
+            continue;
+        };
+        let identities = observe_identities(state, provider, &registered, &[&login], now).await;
+        if let Some(reason) = set.keep_refusal(provider, &login, &registered, &identities) {
+            return Some(keep_error(state, provider, &login, reason).await);
+        }
+    }
+    None
 }
 
 /// Single owner for signed-out automatic switches across `provider_recovery_api`,
@@ -620,10 +768,13 @@ pub(crate) async fn signed_out_switches_on(
         )
         .await
         {
-            Ok((set, Some(effective))) if set.is_restricted() => {
+            Ok((set, Some(effective))) if set.needs_check() => {
+                if !set.is_restricted() {
+                    policies.filtered_agents.insert(agent_id.clone());
+                }
                 policies.overrides.insert(agent_id, effective);
             }
-            Ok((set, None)) if set.is_restricted() => {
+            Ok((set, None)) if set.needs_check() => {
                 policies.blocked_agents.insert(agent_id);
             }
             Ok(_) => {}
@@ -646,7 +797,7 @@ async fn effective_recovery_policy_for_agent_in(
     observed_at_ms: i64,
 ) -> Result<(EffectiveAccountSetV1, Option<ProviderRecoveryPolicyV1>), BackendDispatchError> {
     let (set, _) = effective_set_for_agent_projects(home, store, agent_id).await?;
-    if !set.is_restricted() {
+    if !set.needs_check() {
         return Ok((set, None));
     }
     let Some(global_policy) = store
@@ -691,7 +842,7 @@ async fn build_effective_policy_in(
     global_policy: &ProviderRecoveryPolicyV1,
     observed_at_ms: i64,
 ) -> Result<ProviderRecoveryPolicyV1, BackendDispatchError> {
-    if !set.is_restricted() {
+    if !set.needs_check() {
         return Ok(global_policy.clone());
     }
     let provider_id = &global_policy.provider_id;
@@ -743,6 +894,35 @@ async fn build_effective_policy_in(
             },
         )
         .collect();
+    // Expand provider choices before filtering so a later expansion cannot
+    // reintroduce a kept login. Only a project set can replace the list.
+    let mut expanded;
+    let global_policy = if set.is_restricted() {
+        global_policy
+    } else {
+        expanded = global_policy.clone();
+        expanded.go_on_with = store
+            .go_on_accounts(
+                global_policy,
+                dure_app::AgentInteractionProfileV1::StructuredProtocol,
+            )
+            .await
+            .map_err(store_err)?
+            .into_iter()
+            .flatten()
+            .collect();
+        expanded.terminals_go_on_with = store
+            .go_on_accounts(
+                global_policy,
+                dure_app::AgentInteractionProfileV1::NativeCli,
+            )
+            .await
+            .map_err(store_err)?
+            .into_iter()
+            .flatten()
+            .collect();
+        &expanded
+    };
     Ok(effective_recovery_policy(
         set,
         global_policy,
@@ -833,7 +1013,7 @@ pub(crate) async fn check_project_move(
 ) -> Result<(), BackendDispatchError> {
     let old_set = effective_set_for_agent(state, agent_id).await?;
     let new_set = effective_set_for_project(state, target_project_id)?;
-    if !old_set.is_restricted() && !new_set.is_restricted() {
+    if !old_set.needs_check() && !new_set.needs_check() {
         return Ok(());
     }
     let mut providers = BTreeSet::from([current_provider.clone()]);
@@ -858,6 +1038,14 @@ pub(crate) async fn check_project_move(
         let ids = observe_identities(state, &provider, &reg, &extra, observed_at_ms).await;
         registered_by_provider.insert(provider.clone(), reg);
         identities_by_provider.insert(provider, ids);
+    }
+    if let Some(reason) = new_set.keep_refusal(
+        current_provider,
+        current_login,
+        &registered_by_provider[current_provider],
+        &identities_by_provider[current_provider],
+    ) {
+        return Err(keep_error(state, current_provider, current_login, reason).await);
     }
     match project_move_allowed_without_person(
         &old_set,
@@ -943,7 +1131,7 @@ async fn outside_agents(
     set: &EffectiveAccountSetV1,
     observed_at_ms: i64,
 ) -> Result<Vec<Value>, BackendDispatchError> {
-    if !set.is_restricted() {
+    if !set.needs_check() {
         return Ok(Vec::new());
     }
     let selections = state
@@ -981,7 +1169,11 @@ async fn outside_agents(
 pub(crate) async fn get(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
     let GetBody { project_id, .. } = parse(body, |b: &GetBody| b.schema_version)?;
     let record = read_record_for_project(state, &project_id)?;
-    let set = EffectiveAccountSetV1::from_record(record.clone());
+    let set = with_keeps(
+        &state.home,
+        Some(&project_id),
+        EffectiveAccountSetV1::from_record(record.clone()),
+    )?;
     let outside = outside_agents(state, &project_id, &set, now_ms().unwrap_or(0)).await?;
     let mut response = json!({
         "schemaVersion": PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
@@ -990,8 +1182,82 @@ pub(crate) async fn get(state: &ServiceState, body: &Value) -> Result<Value, Bac
         "accounts": record.as_ref().map(|r| r.accounts.as_slice()).unwrap_or(&[]),
         "outsideAgents": outside,
     });
-    if let Some(record) = record {
+    if let Some(record) = &record {
         response["updatedAtMs"] = json!(record.updated_at_ms);
+    }
+    if matches!(set, EffectiveAccountSetV1::WithKeeps { .. }) {
+        // One observation per provider for both the project editor and the phone.
+        // The phone's outside-set confirmation cannot authorize a keep.
+        let mut kept_logins = Vec::new();
+        let mut kept_entries = Vec::new();
+        let now = now_ms().unwrap_or_default();
+        let entries = record.as_ref().map_or(&[][..], |r| r.accounts.as_slice());
+        let providers: BTreeSet<_> = state
+            .agent_providers
+            .provider_ids()
+            .chain(entries.iter().map(|entry| &entry.provider_id))
+            .collect();
+        for provider in providers {
+            let registered = state
+                .store
+                .provider_credential_profiles(provider)
+                .await
+                .map_err(store_err)?;
+            let ids = observe_identities(state, provider, &registered, &[], now).await;
+            let mut logins: BTreeMap<_, _> = registered
+                .iter()
+                .map(|p| (p.reference_id.as_str(), p.execution_profile()))
+                .collect();
+            logins.insert(
+                PROVIDER_DEFAULT_ACCOUNT_ID_V1,
+                AgentExecutionProfileV1::ProviderDefault,
+            );
+            // An account the backend hasn't registered yet can be kept too.
+            if let EffectiveAccountSetV1::WithKeeps { excluded, .. } = &set {
+                for keep in excluded
+                    .iter()
+                    .filter(|r| &r.account.provider_id == provider)
+                {
+                    let id = keep.account.account_id.as_str();
+                    logins.entry(id).or_insert_with(|| {
+                        AgentExecutionProfileV1::CredentialReference {
+                            reference_id: id.to_owned(),
+                            credential_generation: None,
+                        }
+                    });
+                }
+            }
+            for (&id, login) in &logins {
+                if set
+                    .keep_refusal(provider, login, &registered, &ids)
+                    .is_some()
+                {
+                    kept_logins.push(json!({"providerId":provider,"accountId":id}));
+                }
+            }
+            for entry in entries.iter().filter(|e| &e.provider_id == provider) {
+                let removed = AgentExecutionProfileV1::CredentialReference {
+                    reference_id: entry.account_id.clone(),
+                    credential_generation: None,
+                };
+                let login = logins.get(entry.account_id.as_str()).unwrap_or(&removed);
+                if let Some(reason) = set.keep_refusal(provider, login, &registered, &ids) {
+                    let projects = match reason {
+                        KeepRefusal::KeptFor(p) => p,
+                        KeepRefusal::Unreadable => &[],
+                    };
+                    kept_entries.push(json!({
+                        "providerId":provider,"accountId":entry.account_id,"keptFor":projects
+                    }));
+                }
+            }
+        }
+        if !kept_logins.is_empty() {
+            response["keptLogins"] = json!(kept_logins);
+        }
+        if !kept_entries.is_empty() {
+            response["keptAccounts"] = json!(kept_entries);
+        }
     }
     Ok(response)
 }
@@ -1065,7 +1331,11 @@ pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, Bac
         other => not_written_msg(other.to_string()),
     })?;
     crate::agent_recovery::other_reset::settings_changed(state);
-    let set = EffectiveAccountSetV1::from_record(Some(record.clone()));
+    let set = with_keeps(
+        &state.home,
+        Some(&project_id),
+        EffectiveAccountSetV1::from_record(Some(record.clone())),
+    );
     let mut response = json!({
         "schemaVersion": PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
         "projectId": record.project_id,
@@ -1075,8 +1345,9 @@ pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, Bac
     });
     // The set is already written and in force; if reading open agents fails,
     // still return the written set and omit `outsideAgents`.
-    if let Ok(outside) =
-        outside_agents(state, &project_id, &set, now_ms().unwrap_or(updated_at_ms)).await
+    if let Ok(set) = set
+        && let Ok(outside) =
+            outside_agents(state, &project_id, &set, now_ms().unwrap_or(updated_at_ms)).await
     {
         response["outsideAgents"] = json!(outside);
     }
@@ -1103,4 +1374,189 @@ pub(crate) async fn clear(
         "restricted": false,
         "cleared": cleared,
     }))
+}
+
+/// Puts a project called `id` into the catalog, so a keep can name it.
+#[cfg(test)]
+pub(crate) fn name_project(state: &ServiceState, id: &str) {
+    let folder = state.projects_catalog_path.parent().unwrap().join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let root = dunce::canonicalize(&folder).unwrap();
+    crate::project_catalog::register_project(
+        &state.projects_catalog_path,
+        id.into(),
+        id.into(),
+        root.to_str().unwrap().into(),
+    )
+    .unwrap();
+}
+
+#[cfg(test)]
+pub(crate) fn keep_for(home: &Path, provider: &str, id: &str, project: &str) -> std::path::PathBuf {
+    use sha2::{Digest as _, Sha256};
+    let dir = home.join("account-keeps");
+    dure_private_files::create_private_folders(&dir).unwrap();
+    let hash = Sha256::digest(format!("{provider}\0{id}"));
+    let path = dir.join(format!("{hash:x}.json"));
+    crate::private_record::write(
+        &path,
+        &json!({
+            "schemaVersion":1, "account":{"providerId":provider,"accountId":id},
+            "projectIds":[project], "updatedAtMs":1
+        }),
+    )
+    .unwrap();
+    path
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KeepBody {
+    schema_version: u16,
+    account: ProjectAllowedAccountV1,
+    project_ids: Vec<ProjectIdV1>,
+    signed: SignedAppProof,
+}
+
+pub(crate) async fn set_keep(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let KeepBody {
+        schema_version,
+        account,
+        project_ids,
+        signed,
+    } = parse(body, |b: &KeepBody| b.schema_version)?;
+    let record = AccountKeepRecordV1 {
+        schema_version,
+        account,
+        project_ids,
+        updated_at_ms: i64::try_from(signed.at_ms).map_err(|_| INVALID.to_owned())?,
+    };
+    record.validate().map_err(|_| INVALID.to_owned())?;
+    let slot = SignedProjectAccount {
+        provider_id: record.account.provider_id.as_str(),
+        account_id: &record.account.account_id,
+        provider_identity: record.account.provider_identity.as_deref(),
+    };
+    let projects: Vec<_> = record.project_ids.iter().map(ProjectIdV1::as_str).collect();
+    let bytes = dure_phone_hub::signed_answers::account_keep_bytes(
+        &state.scope_id,
+        slot,
+        &projects,
+        signed.at_ms,
+    );
+    let _one = state.folder_questions.signed.lock().await;
+    let answer = verify_signed_app(
+        &state.home,
+        &signed,
+        &bytes,
+        &KEEP_SIGNED_CODES,
+        not_written_msg,
+    )?;
+    answer.count(&signed, not_written_msg)?;
+    write_account_keep(&state.home, &record).map_err(|e| not_written_msg(e.to_string()))?;
+    crate::agent_recovery::other_reset::settings_changed(state);
+    Ok(json!({"schemaVersion":1}))
+}
+
+pub(crate) fn keeps_for_provider(
+    home: &Path,
+    provider: &ProviderIdV1,
+) -> Result<Vec<Value>, BackendDispatchError> {
+    let (records, _) = list_account_keeps(home).map_err(unreadable_keeps)?;
+    Ok(records
+        .into_iter()
+        .filter(|r| r.account.provider_id == *provider)
+        .map(|r| json!({"accountId":r.account.account_id,"projectIds":r.project_ids}))
+        .collect())
+}
+
+pub(crate) async fn list_keeps(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let _: ListBody = parse(body, |b: &ListBody| b.schema_version)?;
+    let (records, damaged) = list_account_keeps(&state.home).map_err(unreadable_keeps)?;
+    let now = now_ms().unwrap_or_default();
+    // Use the same observed identities for side effects in the editor: another
+    // slot signed into this account is affected too.
+    let mut observed = BTreeMap::new();
+    for provider in state.agent_providers.provider_ids() {
+        let reg = state
+            .store
+            .provider_credential_profiles(provider)
+            .await
+            .map_err(store_err)?;
+        let ids = observe_identities(state, provider, &reg, &[], now).await;
+        observed.insert(provider.clone(), (reg, ids));
+    }
+    // A damaged record can't say whose it is, but its file is named for it.
+    let unreadable: Vec<_> = damaged
+        .into_iter()
+        .map(|entry| {
+            let account = observed.iter().find_map(|(provider, (registered, _))| {
+                std::iter::once(PROVIDER_DEFAULT_ACCOUNT_ID_V1)
+                    .chain(registered.iter().map(|p| p.reference_id.as_str()))
+                    .find(|id| dure_app::account_keep_filename(provider, id) == entry.file_name)
+                    .map(|id| json!({"providerId":provider,"accountId":id}))
+            });
+            let mut value = json!({"fileName":entry.file_name,"error":entry.error});
+            if let Some(account) = account {
+                value["account"] = account;
+            }
+            value
+        })
+        .collect();
+    let usage = |project: &ProjectIdV1,
+                 name: &str,
+                 provider: &ProviderIdV1,
+                 login: &AgentExecutionProfileV1| {
+        let id = login
+            .reference_id()
+            .unwrap_or(PROVIDER_DEFAULT_ACCOUNT_ID_V1);
+        let identity = observed
+            .get(provider)
+            .and_then(|(reg, ids)| ids.account_for_login(login, reg));
+        json!({"projectId":project,"name":name,"providerId":provider,"accountId":id,"providerIdentity":identity})
+    };
+    let mut schedules = Vec::new();
+    let mut agents = Vec::new();
+    for schedule in state.store.enabled_schedules().await.map_err(store_err)? {
+        if let Some(t) = schedule.target.run_template() {
+            schedules.push(usage(
+                &t.project_id,
+                &schedule.name,
+                &t.provider_id,
+                &t.execution_profile,
+            ));
+        }
+    }
+    let projects: BTreeSet<_> = state
+        .store
+        .workspace_resolution_snapshot()
+        .await
+        .map_err(store_err)?
+        .into_iter()
+        .map(|w| w.project_id)
+        .collect();
+    for project in projects {
+        for (name, sel) in state
+            .store
+            .open_project_agent_selections(&project)
+            .await
+            .map_err(store_err)?
+        {
+            agents.push(usage(
+                &project,
+                &name,
+                &sel.provider_id,
+                &sel.execution_profile,
+            ));
+        }
+    }
+    Ok(
+        json!({"schemaVersion":1,"records":records,"unreadable":unreadable,"agents":agents,"schedules":schedules}),
+    )
 }
