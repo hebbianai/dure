@@ -13,8 +13,9 @@ use super::*;
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_runtime_transition_apply::deferred::HibernateBodyV1;
 use crate::agent_runtime_transition_apply::deferred::idle::{
-    FOLDER_GONE, IdleRule, Look, WAITS_FOR_ANSWER, attempt_interval, conversation_position,
-    lock_restable_source, refuse_what_recovery_continues, rest,
+    FOLDER_GONE, IdleRule, Look, ScheduledRefusalObservation, WAITS_FOR_ANSWER, attempt_interval,
+    conversation_position, lock_restable_source, refuse_what_recovery_continues, rest_with_repeat,
+    retained_reason_of,
 };
 use crate::agent_runtime_transition_apply::source_background_work::{
     pending_scheduled_prompts, refuse_busy_structured_source,
@@ -99,10 +100,12 @@ pub(crate) async fn look(
     }
     // A refusal that repeats is asked again less often (#2554).
     let position = conversation_position(&page);
-    if !state
-        .runtime_idle
-        .scheduled_try_due(agent_id, &position, now)
-    {
+    if !state.runtime_idle.scheduled_try_due(
+        agent_id,
+        &position,
+        &binding.runtime.runtime_generation,
+        now,
+    ) {
         return held(
             &state
                 .runtime_idle
@@ -117,10 +120,13 @@ pub(crate) async fn look(
         let work = digest(prompts.iter().map(|prompt| prompt.id.as_str()));
         state.runtime_idle.record_scheduled_refusal(
             agent_id,
-            SCHEDULED_PROMPTS_REASON,
-            work,
-            position,
-            &binding.runtime.runtime_generation,
+            ScheduledRefusalObservation {
+                reason_code: SCHEDULED_PROMPTS_REASON,
+                stored_retained_reason: None,
+                work,
+                position,
+                runtime_generation: &binding.runtime.runtime_generation,
+            },
             now,
         );
         return held(SCHEDULED_PROMPTS_REASON);
@@ -155,8 +161,13 @@ pub(crate) async fn look(
         .map(|_| Look::Rests(idle))
         .map_err(|error| error.code);
     }
+    let prior_retained_reason = state.runtime_idle.scheduled_retained_reason(
+        agent_id,
+        &position,
+        &binding.runtime.runtime_generation,
+    );
     // The structured stop refuses a source that became busy after this read.
-    match rest(
+    match rest_with_repeat(
         state,
         &attempt,
         HibernateBodyV1 {
@@ -170,6 +181,7 @@ pub(crate) async fn look(
             ended_conversation: None,
             expected_idle: None,
         },
+        prior_retained_reason.as_deref(),
     )
     .await
     {
@@ -189,10 +201,13 @@ pub(crate) async fn look(
                 .unwrap_or_default();
             state.runtime_idle.record_scheduled_refusal(
                 agent_id,
-                reason,
-                work,
-                position,
-                &binding.runtime.runtime_generation,
+                ScheduledRefusalObservation {
+                    reason_code: reason,
+                    stored_retained_reason: retained_reason_of(&error),
+                    work,
+                    position,
+                    runtime_generation: &binding.runtime.runtime_generation,
+                },
                 now,
             );
             held(reason)

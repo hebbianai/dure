@@ -908,6 +908,7 @@ async fn drive_observed(
                 super::agent_runtime_remove_apply::finish_locked(state, &close)
                     .await
                     .map_err(|_| ())?;
+                hold_ended_chat(state, agent_id).await;
                 return Ok(RecoveryStep::Complete);
             }
             match super::agent_runtime_close_apply::drive_locked(state, &close).await {
@@ -926,14 +927,14 @@ async fn drive_observed(
                 .await
                 .map_err(|_| ())?;
             let parked = transition.state == AgentRuntimeTransitionStateV1::RepairRequired;
-            if parked
-                && matches!(
-                    super::agent_runtime_transition_apply::retry_parked_chat(state, &transition)
-                        .await,
-                    Ok(true)
-                )
-            {
-                return Ok(RecoveryStep::Continue);
+            if parked {
+                match super::agent_runtime_transition_apply::retry_parked_chat(state, &transition)
+                    .await
+                {
+                    Ok(true) => return Ok(RecoveryStep::Continue),
+                    Ok(false) => {}
+                    Err(_) => return Err(()),
+                }
             }
             match super::agent_runtime_transition_apply::drive_locked(state, transition, cause)
                 .await
@@ -943,9 +944,13 @@ async fn drive_observed(
                 // Observe a newly parked target with its published failure
                 // and exact replacement authority before deciding a retry.
                 Ok(TransitionDriveOutcome::RepairRequired) if !parked => Ok(RecoveryStep::Continue),
-                Ok(TransitionDriveOutcome::RepairRequired)
-                | Ok(TransitionDriveOutcome::Deferred)
-                | Ok(TransitionDriveOutcome::Superseded) => Ok(RecoveryStep::Complete),
+                Ok(TransitionDriveOutcome::RepairRequired) => {
+                    hold_ended_chat(state, agent_id).await;
+                    Ok(RecoveryStep::Complete)
+                }
+                Ok(TransitionDriveOutcome::Deferred) | Ok(TransitionDriveOutcome::Superseded) => {
+                    Ok(RecoveryStep::Complete)
+                }
                 Err(_) => Err(()),
             }
         }
@@ -1032,6 +1037,17 @@ async fn drive_observed(
             ) => Ok(RecoveryStep::Complete),
             _ => Err(()),
         },
+    }
+}
+
+/// Keeps an ended or permanently parked Chat from waking runtime recovery
+/// every `UNRECOVERED_RUNTIME_HOLD` (5 minutes): only an explicit Resume or a
+/// replacement that rotates the binding tries it again.
+async fn hold_ended_chat(state: &ServiceState, agent_id: &AgentIdV1) {
+    if let Ok(Some(binding)) = state.store.agent_interaction_for_agent(agent_id).await {
+        state
+            .stable_runtime_requests
+            .hold(agent_id, binding.runtime, Retry::Resume);
     }
 }
 
@@ -1137,5 +1153,20 @@ mod tests {
         assert!(requests.ask(&agent, None));
         requests.answer(&agent, Instant::now(), None);
         assert!(requests.ask(&agent, Some(&runtime("runtime-1"))));
+
+        // A closed or permanently parked Chat held with Retry::Resume never
+        // schedules another 5-minute retry on the same runtime until explicit
+        // Resume or a rotated runtime generation.
+        requests.hold(&agent, runtime("runtime-1"), Retry::Resume);
+        requests.answer(&agent, Instant::now(), Some(runtime("runtime-1")));
+        assert!(!requests.ask(&agent, Some(&runtime("runtime-1"))));
+        tokio::time::advance(UNRECOVERED_RUNTIME_HOLD * 10).await;
+        assert!(requests.due().is_empty());
+        assert!(requests.ask(&agent, Some(&runtime("runtime-2"))));
+        requests.answer(&agent, Instant::now(), None);
+        requests.hold(&agent, runtime("runtime-2"), Retry::Resume);
+        assert!(!requests.ask(&agent, Some(&runtime("runtime-2"))));
+        requests.resumed(&agent);
+        assert!(requests.ask(&agent, Some(&runtime("runtime-2"))));
     }
 }
