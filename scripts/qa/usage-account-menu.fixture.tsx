@@ -242,7 +242,7 @@ async function render() {
 		</main>,
 	);
 
-	if (mode === "open" || mode === "other-sources") {
+	if (mode === "open") {
 		const openMenu = () => {
 			const trigger = root.querySelector<HTMLButtonElement>(
 				'button[aria-haspopup="menu"]',
@@ -253,24 +253,12 @@ async function render() {
 			);
 			return true;
 		};
-		const expandOther = () => {
-			const toggle = document.querySelector<HTMLElement>(
-				'[data-slot="usage-account-other-sources-toggle"]',
-			);
-			if (!toggle || toggle.getAttribute("aria-expanded") === "true") {
-				return Boolean(toggle);
-			}
-			toggle.click();
-			return true;
-		};
 		const observer = new MutationObserver(() => {
 			if (!document.querySelector('[role="menu"]')) {
 				openMenu();
 				return;
 			}
-			if (mode === "other-sources") {
-				if (expandOther()) observer.disconnect();
-			} else if (
+			if (
 				document.querySelectorAll('[data-slot="claude-subscription-usage"]')
 					.length >= 4
 			) {

@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Circle } from "lucide-react";
+import { ChevronDown, Circle } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Button } from "@/components/ui/button";
@@ -73,7 +73,6 @@ export function UsageAccountMenu({
 	const activeId = useStore((state) => state.activeAccounts[provider]);
 	const setActiveAccount = useStore((state) => state.setActiveAccount);
 	const [menuOpen, setMenuOpen] = useState(false);
-	const [showOtherSources, setShowOtherSources] = useState(false);
 
 	const providerAccounts = useMemo(
 		() => accounts.filter((account) => account.provider === provider),
@@ -160,12 +159,7 @@ export function UsageAccountMenu({
 	return (
 		<div className="flex min-w-0 flex-col gap-0.5">
 			{scopeLabel}
-			<DropdownMenu
-				onOpenChange={(open) => {
-					setMenuOpen(open);
-					if (!open) setShowOtherSources(false);
-				}}
-			>
+			<DropdownMenu onOpenChange={setMenuOpen}>
 				<DropdownMenuTrigger asChild>
 					<Button
 						type="button"
@@ -236,42 +230,27 @@ export function UsageAccountMenu({
 					{model.alternateSources.length > 0 && (
 						<>
 							{model.selectable.length > 0 && <DropdownMenuSeparator />}
-							<DropdownMenuItem
-								data-slot="usage-account-other-sources-toggle"
-								aria-expanded={showOtherSources}
-								onSelect={(event) => {
-									event.preventDefault();
-									setShowOtherSources((open) => !open);
-								}}
-								className="justify-between gap-2 px-2 py-1.5 text-meta text-muted-foreground"
+							<DropdownMenuLabel
+								data-slot="usage-account-other-logins-heading"
+								className="px-2 py-1 text-meta font-normal text-muted-foreground"
 							>
-								<span>
-									{model.alternateSources.length === 1
-										? t("usage.account.otherSource")
-										: t("usage.account.otherSources", { count: model.alternateSources.length })}
-								</span>
-								{showOtherSources ? (
-									<ChevronDown aria-hidden="true" className="size-3 shrink-0" />
-								) : (
-									<ChevronRight aria-hidden="true" className="size-3 shrink-0" />
-								)}
-							</DropdownMenuItem>
-							{showOtherSources &&
-								model.alternateSources.map((row) => {
-									const limit = accountLimit?.(row) ?? null;
-									return (
-										<DropdownMenuItem
-											key={row.key}
-											aria-label={rowAriaLabel(provider, row)}
-											aria-description={accountMenuLimitDescription(limit) || undefined}
-											data-slot={`${provider}-subscription-usage-alternate`}
-											onSelect={() => setActiveAccount(provider, row.id)}
-											className="pl-6 pr-2"
-										>
-											<AccountMenuLabel label={row.label} secondary={row.secondary} limit={limit} />
-										</DropdownMenuItem>
-									);
-								})}
+								{t("usage.account.otherLogins")}
+							</DropdownMenuLabel>
+							{model.alternateSources.map((row) => {
+								const limit = accountLimit?.(row) ?? null;
+								return (
+									<DropdownMenuItem
+										key={row.key}
+										aria-label={rowAriaLabel(provider, row)}
+										aria-description={accountMenuLimitDescription(limit) || undefined}
+										data-slot={`${provider}-subscription-usage-alternate`}
+										onSelect={() => setActiveAccount(provider, row.id)}
+										className="pl-6 pr-2"
+									>
+										<AccountMenuLabel label={row.label} secondary={row.secondary} limit={limit} />
+									</DropdownMenuItem>
+								);
+							})}
 						</>
 					)}
 					{model.signedOut.length > 0 && (

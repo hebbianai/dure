@@ -153,13 +153,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "usage-account-menu": {
     page: "scripts/qa/usage-account-menu.fixture.html",
     viewport: { width: 420, height: 640 },
-    scenes: ["popover-en", "popover-ko", "open-en", "open-ko", "other-sources-en", "other-sources-ko"],
-    about: "Desktop title-bar provider usage popover and account menu with local scope note, same-email workspaces, active alias, unknown identity, full limit warning, alternate source disclosure and signed-out sign-in row",
+    scenes: ["popover-en", "popover-ko", "open-en", "open-ko"],
+    about: "Desktop title-bar provider usage popover and account menu with local scope note, same-email workspaces, active alias, unknown identity, full limit warning, Other logins heading and signed-out sign-in row",
   },
   "usage-account-menu-narrow": {
     page: "scripts/qa/usage-account-menu.fixture.html",
     viewport: { width: 320, height: 680 },
-    scenes: ["open-en", "open-ko", "other-sources-en", "other-sources-ko"],
+    scenes: ["open-en", "open-ko"],
     about: "Desktop title-bar provider usage account menu in a narrow layout",
   },
   mail: {

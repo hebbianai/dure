@@ -1997,13 +1997,16 @@ describe("UsageBadge", () => {
 				?.textContent,
 		).toBe("work-alias");
 
-		// The confirmed System login source merged into work-alias remains reachable via Other login source.
-		const otherToggle = screen.getByRole("menuitem", {
-			name: t("usage.account.otherSource"),
-		});
-		expect(otherToggle.getAttribute("aria-expanded")).toBe("false");
-		fireEvent.click(otherToggle);
-		expect(otherToggle.getAttribute("aria-expanded")).toBe("true");
+		// The confirmed System login source merged into work-alias is visible directly under "Other logins"
+		// (no fold hiding its full limit) and the menu remains scrollable so the last sign-in stays reachable.
+		expect(
+			screen.getByText(t("usage.account.otherLogins")),
+		).toBeTruthy();
+		const menuContent = signedOutRow.closest('[data-slot="dropdown-menu-content"]');
+		expect(menuContent?.className).toContain("overflow-y-auto");
+		expect(menuContent?.className).toContain(
+			"max-h-(--radix-dropdown-menu-content-available-height)",
+		);
 		const altSystemRow = screen.getByRole("menuitem", {
 			name: `Claude Code alex@example.com · ${t("agents.account.defaultCli")}`,
 		});
