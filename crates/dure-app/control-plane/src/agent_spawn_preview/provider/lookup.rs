@@ -222,7 +222,9 @@ impl Source {
                     .max(detail.since_ms);
                 renewed.is_none() || check >= renewed
             })
-            || stored.present == Some(false)
+            // A managed home clears inherited credentials. The system
+            // default can still authenticate without a stored login.
+            || (stored.present == Some(false) && self.profile.reference_id().is_some())
         {
             self.credentials
                 .lookup
