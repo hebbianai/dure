@@ -837,6 +837,12 @@ impl AutoRoomKey {
 fn auto_room_cache_expiry(outcome: &Result<(), QueuedStartWaitReasonV1>, now_ms: i64) -> i64 {
     let default_expiry = now_ms.saturating_add(PROBE_CACHE_TTL_MS);
     match outcome {
+        // Events can wake the queue every two seconds. Keep the answer
+        // through those wakes, but let the next normal tick try again.
+        Err(QueuedStartWaitReasonV1::StartBlocked {
+            code,
+            from_launch: false,
+        }) if code == crate::PROVIDER_CHECKING_CODE => now_ms.saturating_add(10_000),
         Err(QueuedStartWaitReasonV1::UsageLimit {
             resets_at_ms: Some(reset),
             ..
@@ -2092,8 +2098,10 @@ async fn update_probe_cache_after_failure<H: QueuedStartHost>(
     reason: &QueuedStartWaitReasonV1,
     observed_at_ms: i64,
 ) {
-    if code == "agent_spawn_no_provider_room"
-        && let Ok(core) = QueuedStartCoreV1::parse(&item.request.start_body)
+    if matches!(
+        code,
+        "agent_spawn_no_provider_room" | crate::PROVIDER_CHECKING_CODE
+    ) && let Ok(core) = QueuedStartCoreV1::parse(&item.request.start_body)
         && core.provider_id.as_str() == "auto"
         && let Ok(place) = host.lookup_place(&item.request.start_body).await
     {
@@ -2602,6 +2610,18 @@ pub fn parse_auto_room_error(
     details: Option<&Value>,
     model: Option<String>,
 ) -> QueuedStartWaitReasonV1 {
+    // A reset or signed-out login in a partial answer says nothing
+    // about the unfinished checks. Only this read can map a deadline
+    // to checking. An uncertain launch must never be retried here.
+    if matches!(
+        code.as_str(),
+        crate::PROVIDER_CHECKING_CODE | "backend_request_deadline_exceeded"
+    ) {
+        return QueuedStartWaitReasonV1::StartBlocked {
+            code: crate::PROVIDER_CHECKING_CODE.into(),
+            from_launch: false,
+        };
+    }
     let next_room_at_ms = details.and_then(|d| d["nextRoomAtMs"].as_i64());
     let logins = details
         .and_then(|d| d["logins"].as_array())
@@ -2838,6 +2858,51 @@ mod tests {
             QueuedStartCoreV1::parse(&huge).err(),
             Some(QueuedStartParseError::TooLarge)
         );
+    }
+
+    #[test]
+    fn checking_precedes_partial_reset_or_sign_out_only_before_launch() {
+        let details = json!({"logins":[
+            {"providerId":"claude","reason":"limit"},
+            {"providerId":"codex","reason":"unconfirmed"}
+        ], "nextRoomAtMs":500_000});
+        let waiting = QueuedStartWaitReasonV1::StartBlocked {
+            code: "agent_spawn_provider_checking".into(),
+            from_launch: false,
+        };
+        assert!(waiting.allows_start_now());
+        assert_eq!(auto_room_cache_expiry(&Err(waiting.clone()), 2000), 12_000);
+        for code in [
+            "agent_spawn_provider_checking",
+            "backend_request_deadline_exceeded",
+        ] {
+            assert_eq!(
+                parse_auto_room_error(code.into(), Some(&details), None),
+                waiting
+            );
+            assert_eq!(
+                parse_auto_room_error(
+                    code.into(),
+                    Some(&json!({"logins":[
+                        {"providerId":"claude","reason":"signed_out"}
+                    ]})),
+                    None
+                ),
+                waiting
+            );
+        }
+        let prepare = |code| {
+            classify_queued_start_error("auto", None, None, code, Some(&details), false, "declined")
+        };
+        assert_eq!(prepare("agent_spawn_provider_checking"), waiting);
+        assert!(prepare("backend_request_deadline_exceeded").is_from_launch());
+        assert!(matches!(
+            prepare("agent_spawn_no_provider_room"),
+            QueuedStartWaitReasonV1::UsageLimit {
+                resets_at_ms: Some(500_000),
+                ..
+            }
+        ));
     }
 
     #[test]
