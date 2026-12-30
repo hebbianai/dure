@@ -676,7 +676,7 @@ fn moved_target_notice(
         AgentInteractionProfileV1::NativeCli => {
             rest = within(ended, ENDED_BYTES) + &within(left, LEFT_BYTES);
             handover::Whole::Terminal {
-                room: dure_app::MAX_WORKFLOW_HANDOFF_BYTES_V1 - rest.len(),
+                room: dure_app::MAX_WORKFLOW_HANDOFF_BYTES_V1 - rest.len() - APART.len(),
                 rests,
             }
         }
@@ -703,12 +703,15 @@ fn moved_target_notice(
     }
 }
 
+/// What stands between the rest and the line that says to wait.
+const APART: &str = "\n\n";
+
 /// `told` with `rest`, which never comes after the line that tells the new
 /// provider to wait: it speaks of scripts to look at.
 fn with_rest(told: String, rest: &str) -> String {
     match told.strip_suffix(handover::WAITS) {
         Some(before) if !rest.is_empty() => {
-            format!("{before}{}\n\n{}", rest.trim_start(), handover::WAITS)
+            format!("{before}{}{APART}{}", rest.trim_start(), handover::WAITS)
         }
         _ => told + rest,
     }
@@ -1150,6 +1153,10 @@ mod tests {
             with_rest(format!("Its work.\n\n{}", handover::WAITS), left),
             format!("Its work.\n\nDure could not check.\n\n{}", handover::WAITS)
         );
+        // A text that fills its room still fits the prompt.
+        let full = format!("Its work.\n\n{}", handover::WAITS);
+        let room = full.len() + left.len() + APART.len();
+        assert!(with_rest(full, left).len() <= room);
         assert_eq!(
             with_rest("Go on.".to_owned(), left),
             "Go on. Dure could not check."
