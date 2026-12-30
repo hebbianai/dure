@@ -207,7 +207,7 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		titleMenu();
 		await choose("Codex work");
 		const dialog = await screen.findByRole("dialog");
-		expect(within(dialog).getByText(t("agents.move.stopAndGoOn", { provider: "Codex" }))).toBeTruthy();
+		expect(within(dialog).getByText(t("agents.move.ask", { provider: "Codex" }))).toBeTruthy();
 		fireEvent.click(within(dialog).getByRole("button", { name: t("common.cancel") }));
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 		expect(calls.move).toHaveBeenCalledOnce();
@@ -218,7 +218,7 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		calls.move.mockRejectedValueOnce(busyAt(7));
 		titleMenu();
 		await choose("Codex work");
-		fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: t("agents.move.stopAndGoOnAction", { provider: "Codex" }) }));
+		fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: t("agents.move.stopNow") }));
 		await waitFor(() => expect(calls.move).toHaveBeenCalledTimes(2));
 		expect(calls.move).toHaveBeenLastCalledWith("codex-work", { targetProviderId: "codex", stopAtRevision: 7 });
 		expect(screen.queryByRole("dialog")).toBeNull();
@@ -247,7 +247,7 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		await choose("Codex work");
 		fireEvent.click(await screen.findByRole("button", { name: t("agents.move.whenIdle") }));
 		await waitFor(() => expect(calls.move).toHaveBeenCalledTimes(2));
-		const stop = await screen.findByRole("button", { name: t("agents.move.stopAndGoOnAction", { provider: "Codex" }) });
+		const stop = await screen.findByRole("button", { name: t("agents.move.stopNow") });
 		expect(screen.queryByRole("button", { name: t("agents.move.whenIdle") })).toBeNull();
 		fireEvent.click(stop);
 		await waitFor(() =>
@@ -275,7 +275,7 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		expect(calls.move).toHaveBeenCalledOnce();
 		expect(calls.authorize).not.toHaveBeenCalled();
 		fireEvent.click(within(question).getByRole("button", { name: goOnThere }));
-		const stop = await screen.findByRole("button", { name: t("agents.move.stopAndGoOnAction", { provider: "Codex" }) });
+		const stop = await screen.findByRole("button", { name: t("agents.move.stopNow") });
 		expect(calls.authorize).toHaveBeenLastCalledWith("project_accounts_allow_manual_move", {
 			agentId: "chatty",
 			target: { kind: "account", providerId: "codex", accountId: "codex-work" },

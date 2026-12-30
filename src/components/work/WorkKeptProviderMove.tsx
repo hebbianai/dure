@@ -32,7 +32,7 @@ export function WorkKeptProviderMove({ agent }: { agent: Agent }) {
 	if (change.cause !== undefined) {
 		return (
 			<div data-slot="work-kept-provider-move" className="flex flex-col items-start gap-1.5 py-1">
-				<ErrorText title={change.cause}>
+				<ErrorText className="text-status-warn" title={change.cause}>
 					{t("agents.move.ended", { provider, reason: waitingMoveEnded(change.moveTo.provider, change.cause) })}
 				</ErrorText>
 				<Button type="button" variant="outline" size="xs" disabled={busy} onClick={remove}>

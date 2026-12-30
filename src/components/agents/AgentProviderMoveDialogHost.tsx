@@ -34,18 +34,19 @@ export function AgentProviderMoveDialogHost() {
 	};
 	const provider = PROVIDERS[move.provider].label;
 	const account = move.accountName;
+	const agentName = agent ? agentDisplayName(agent) : move.agentId;
 	const words = {
 		stop: {
-			title: t("agents.move.stopAndGoOn", { provider }),
-			body: t("agents.runtime.discardSourceDescription"),
-			confirm: t("agents.move.stopAndGoOnAction", { provider }),
+			title: t("agents.move.ask", { provider }),
+			body: t("agents.move.stopNowDiscards", { agent: agentName }),
+			confirm: t("agents.move.stopNow"),
 		},
 		outsideProject: {
 			title: t("agents.chat.recovery.goOnWith", { provider }),
 			body: t("agents.projectAccounts.switchConfirm", {
 				account,
 				project: project?.name ?? agent?.projectId ?? "",
-				agent: agent ? agentDisplayName(agent) : move.agentId,
+				agent: agentName,
 			}),
 			confirm: t("agents.projectAccounts.goOnWithButton", { provider, account }),
 		},
@@ -61,7 +62,7 @@ export function AgentProviderMoveDialogHost() {
 				<DialogHeader>
 					<DialogTitle>{words.title}</DialogTitle>
 					<DialogDescription>
-						<KeepWhole text={words.body} name={asks === "otherApp" ? server : undefined} />
+						<KeepWhole text={words.body} name={asks === "otherApp" ? server : asks === "stop" ? agentName : undefined} />
 					</DialogDescription>
 				</DialogHeader>
 				{asks === "stop" && mayWait ? (
