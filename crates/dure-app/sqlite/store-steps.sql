@@ -2695,3 +2695,11 @@ CREATE TABLE IF NOT EXISTS work_levels (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     document_json TEXT NOT NULL
 );
+
+-- step 130 -> 131 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_spawn_work_levels (
+    operation_id TEXT PRIMARY KEY NOT NULL,
+    plan_sequence INTEGER NOT NULL DEFAULT 1 CHECK (plan_sequence = 1),
+    selection_json TEXT NOT NULL,
+    FOREIGN KEY (operation_id, plan_sequence) REFERENCES agent_spawn_events(operation_id, sequence) ON DELETE CASCADE
+);

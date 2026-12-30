@@ -151,3 +151,41 @@ pub enum WorkLevelWriteV1 {
     Saved(WorkLevelsV1),
     Conflict(WorkLevelsV1),
 }
+
+/// The optional, host-bound part of a new start or suggestion. The caller
+/// can narrow a list but cannot supply it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkLevelRequestV1 {
+    pub kind: WorkLevelV1,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<ProviderIdV1>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_profile: Option<crate::AgentExecutionProfileV1>,
+}
+
+impl WorkLevelRequestV1 {
+    pub fn valid(&self) -> bool {
+        self.provider_id
+            .as_ref()
+            .is_none_or(|provider| provider.as_str() != "auto")
+            && self.execution_profile.as_ref().is_none_or(|profile| {
+                self.provider_id.is_some()
+                    && profile.validate().is_ok()
+                    && profile.unclaimed_reference_id().is_none()
+            })
+    }
+}
+
+/// Stored beside the concrete plan, never inside its strict wire format.
+/// A replay compares the original inputs before consulting any newer lists.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkLevelStartV1 {
+    pub request: WorkLevelRequestV1,
+    pub explicit_effort: Option<AgentSpawnEffortSelectionV1>,
+    pub level_revision: u64,
+    pub effort_reason: String,
+}

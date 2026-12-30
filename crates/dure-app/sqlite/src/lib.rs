@@ -131,7 +131,7 @@ pub use agent_names::AgentOriginV1;
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
 pub use agent_runtime_close::{RestingTurn, StopRequester};
 pub use agent_runtime_transition::AgentRuntimeStateSnapshotV1;
-pub use agent_spawn::{AgentSpawnListing, RecentAgentStart, RunParentage};
+pub use agent_spawn::{AgentSpawnListing, AgentSpawnOptions, RecentAgentStart, RunParentage};
 pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
 pub use open_steps::{OnOpenStep, OpenStep};
 pub use session_agents::sole_lead;
@@ -406,24 +406,24 @@ impl SqliteDomainStore {
     where
         F: FnOnce(AgentSpawnPlanV1) -> Result<AgentSpawnPlanV1, DomainStoreErrorV1>,
     {
-        self.append_agent_spawn_plan_resolving_provider_defaults_with_start_folder(
+        self.append_agent_spawn_plan_with_options(
             draft,
             event_id,
             recorded_at_ms,
             started_by_agent,
-            None,
+            AgentSpawnOptions::default(),
             admit,
         )
         .await
     }
 
-    pub async fn append_agent_spawn_plan_resolving_provider_defaults_with_start_folder<F>(
+    pub async fn append_agent_spawn_plan_with_options<F>(
         &self,
         draft: AgentSpawnPlanIntentDraftV1,
         event_id: OperationEventIdV1,
         recorded_at_ms: i64,
         started_by_agent: bool,
-        start_folder: Option<&str>,
+        options: AgentSpawnOptions<'_>,
         admit: F,
     ) -> Result<AgentSpawnJournalReceiptV1, DomainStoreErrorV1>
     where
@@ -435,7 +435,7 @@ impl SqliteDomainStore {
             event_id,
             recorded_at_ms,
             started_by_agent,
-            start_folder,
+            options,
             admit,
         )
         .await

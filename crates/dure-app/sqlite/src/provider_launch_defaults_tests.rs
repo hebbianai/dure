@@ -573,6 +573,92 @@ async fn the_planned_event_keeps_agent_origin_outside_the_version_one_plan() {
 /// A Run launches with the features its plan resolved, however often its
 /// apply retries and whatever a person turned on or off since.
 #[tokio::test]
+async fn work_level_stays_with_the_first_event_across_receipt_repair() {
+    use super::AgentSpawnOptions;
+    use dure_app::WorkLevelStartV1;
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("plans.sqlite3");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let choice: WorkLevelStartV1 = serde_json::from_value(json!({
+        "request":{"kind":"medium", "levelRevision":0, "providerId":"codex",
+            "executionProfile":{"kind":"provider_default"}},
+        "explicitEffort":"high", "levelRevision":0, "effortReason":"override"
+    }))
+    .unwrap();
+    let edit = |level, rev| {
+        serde_json::from_value(json!({
+            "schemaVersion":1, "level":level, "expectedRevision":rev,
+            "change":{"kind":"set","choices":[]}
+        }))
+        .unwrap()
+    };
+    store.edit_work_level(&edit("easy", 0)).await.unwrap();
+    let draft = |key: &str| {
+        let mut draft = spawn_draft(key);
+        draft.request.model = Some(serde_json::from_value(json!("example-model")).unwrap());
+        draft.request.effort = choice.explicit_effort.clone();
+        draft
+    };
+    let plan = |key: &str| {
+        store.append_agent_spawn_plan_with_options(
+            draft(key),
+            OperationEventIdV1::new(format!("event-{key}")).unwrap(),
+            9,
+            false,
+            AgentSpawnOptions {
+                start_folder: None,
+                work_level: Some(&choice),
+            },
+            Ok,
+        )
+    };
+    // An edit to another level must not block admission.
+    let receipt = plan("first").await.unwrap();
+    let id = &receipt.operation_id;
+    assert_eq!(
+        store.recorded_work_level(id).await.unwrap().as_ref(),
+        Some(&choice)
+    );
+    let before = serde_json::to_value(&receipt).unwrap();
+    assert!(before["plan"]["request"].get("workLevel").is_none());
+
+    store.edit_work_level(&edit("medium", 1)).await.unwrap();
+    assert!(matches!(
+        plan("stale").await,
+        Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected { .. })
+    ));
+    assert!(
+        store
+            .agent_spawn_receipt_by_idempotency_key("stale")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .recorded_work_level(&draft("stale").operation_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    sqlx::query("DELETE FROM agent_spawn_receipts")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(store.rebuild_agent_spawn_receipts().await.unwrap(), 1);
+    let reopened = SqliteDomainStore::open(&path).await.unwrap();
+    let rebuilt = reopened.agent_spawn_receipt(id).await.unwrap().unwrap();
+    assert_eq!(serde_json::to_value(rebuilt).unwrap(), before);
+    assert_eq!(
+        reopened.recorded_work_level(id).await.unwrap(),
+        Some(choice)
+    );
+}
+
+#[tokio::test]
 async fn launch_features_are_frozen_beside_the_spawn_plan() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
