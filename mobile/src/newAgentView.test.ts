@@ -1117,7 +1117,7 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 
 	it.each([
 		["en", "Codex Cloud didn't start this task. Codex said: “<b>Not today</b>”"],
-		["ko", "Codex Cloud에서 이 작업을 시작하지 못했어요. Codex가 보낸 메시지: “<b>Not today</b>”"],
+		["ko", "Codex Cloud에서 이 작업을 시작하지 못했습니다. Codex가 보낸 메시지: “<b>Not today</b>”"],
 	] as const)("quotes an unknown refusal as text in %s", async (language, expected) => {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
 		const code = "cloud_start_refused";
