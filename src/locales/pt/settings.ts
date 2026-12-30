@@ -555,7 +555,7 @@ export const settings: Record<string, string> = {
 	"environments.destroy": "Destruir",
 	"environments.destroyConfirm": "Destruir este ambiente e todos os arquivos? As sessões serão encerradas.",
 	"environments.suspendConfirm": "Suspender este ambiente? As sessões serão desconectadas.",
-	"environments.resumeCost": "O provedor pode cobrar pela retomada.",
+	"environments.resumeCost": "Ao retomar, o ambiente volta a funcionar e o provedor pode cobrar pelo tempo de uso.",
 	"environments.empty": "Nenhum ambiente.",
 	"environments.failed": "Não foi possível concluir a solicitação. Atualize para verificar o ambiente antes de tentar novamente.",
 	"environments.providerFailed": "A operação do provedor falhou. Consulte os registros privados da receita e destrua o ambiente se não precisar mais dele.",

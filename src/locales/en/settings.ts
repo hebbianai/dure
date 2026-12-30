@@ -561,7 +561,7 @@ export const settingsEnglishTranslations = {
 	"environments.destroy": "Destroy",
 	"environments.destroyConfirm": "Destroy this environment and all its files? Running sessions will stop.",
 	"environments.suspendConfirm": "Suspend this environment? Running sessions will disconnect.",
-	"environments.resumeCost": "Resuming may cost money at the provider.",
+	"environments.resumeCost": "Resuming starts it again, and its provider may charge for the time it runs.",
 	"environments.empty": "No environments yet.",
 	"environments.failed": "Could not complete the request. Refresh to check the environment before trying again.",
 	"environments.providerFailed": "The provider operation failed. Inspect your recipe’s private logs; destroy the environment if it is no longer needed.",

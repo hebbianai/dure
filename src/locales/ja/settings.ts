@@ -555,7 +555,7 @@ export const settings: Record<string, string> = {
 	"environments.destroy": "削除",
 	"environments.destroyConfirm": "環境とすべてのファイルを削除しますか？実行中のセッションは終了します。",
 	"environments.suspendConfirm": "環境を一時停止しますか？セッションの接続が切断されます。",
-	"environments.resumeCost": "再開するとプロバイダーから料金を請求される場合があります。",
+	"environments.resumeCost": "再開すると環境が再び起動し、稼働時間に応じてプロバイダーから料金を請求される場合があります。",
 	"environments.empty": "環境はまだありません。",
 	"environments.failed": "リクエストを完了できませんでした。更新して環境を確認してから再試行してください。",
 	"environments.providerFailed": "プロバイダーの操作が失敗しました。レシピの非公開ログを確認し、不要な環境を削除してください。",

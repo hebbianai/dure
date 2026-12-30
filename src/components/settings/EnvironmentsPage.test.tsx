@@ -5,6 +5,7 @@ import {
 	render,
 	screen,
 	waitFor,
+	within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
@@ -27,7 +28,7 @@ vi.mock("@/lib/environments/useWorkspaceEnvironments", () => ({
 		snapshot: {
 			authority: "local",
 			resumeAvailable: mocks.resumeAvailable,
-			environments: ["suspended", "running"].map((status) => ({
+			environments: ["suspended", "running", "failed"].map((status) => ({
 				id: status,
 				name: status,
 				status,
@@ -39,12 +40,19 @@ vi.mock("@/lib/environments/useWorkspaceEnvironments", () => ({
 }));
 
 afterEach(cleanup);
-it("shows one cost note beside a resumable VM and resumes in one click", async () => {
+it("shows a muted cost note only under the suspended status and resumes in one click", async () => {
 	mocks.resumeAvailable = true;
 	render(<EnvironmentsPage onClose={vi.fn()} />);
-	expect(screen.getAllByText(t("environments.resumeCost"))).toHaveLength(1);
+	const note = screen.getByText(t("environments.resumeCost"));
+	const status = screen.getByText(t("environments.status.suspended"));
+	expect(status.nextElementSibling).toBe(note);
+	expect(note.classList.contains("text-muted-foreground")).toBe(true);
+	expect(note.childElementCount).toBe(0);
+	// A failed VM can also offer Resume, without the suspended VM's note.
+	const resume = { name: t("environments.resume") };
+	expect(screen.getAllByRole("button", resume)).toHaveLength(2);
 	fireEvent.click(
-		screen.getByRole("button", { name: t("environments.resume") }),
+		within(status.closest("section")!).getByRole("button", resume),
 	);
 	expect(mocks.transition).toHaveBeenCalledExactlyOnceWith(
 		expect.objectContaining({ id: "suspended" }),
@@ -66,5 +74,5 @@ it("honors the backend capability without hiding suspend or destroy", () => {
 	).toBeTruthy();
 	expect(
 		screen.getAllByRole("button", { name: t("environments.destroy") }),
-	).toHaveLength(2);
+	).toHaveLength(3);
 });

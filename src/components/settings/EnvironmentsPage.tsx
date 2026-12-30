@@ -109,11 +109,17 @@ export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 					);
 					return (
 						<section key={environment.id} className="flex flex-col gap-2 py-4">
-							<div className="flex items-center justify-between gap-3">
+							<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
 								<span className="text-sm font-medium">{environment.name}</span>
 								<span className="text-xs text-muted-foreground" role="status">
 									{t(`environments.status.${environment.status}`)}
 								</span>
+								{environment.status === "suspended" &&
+									actions.includes("resume") && (
+										<p className="w-full text-end text-xs text-muted-foreground">
+											{t("environments.resumeCost")}
+										</p>
+									)}
 							</div>
 							<p
 								className="truncate text-xs text-muted-foreground"
@@ -138,11 +144,6 @@ export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 								>
 									<ErrorText>{t("environments.failed")}</ErrorText>
 								</SshFailure>
-							)}
-							{actions.includes("resume") && (
-								<p className="text-xs text-muted-foreground">
-									{t("environments.resumeCost")}
-								</p>
 							)}
 							{confirm?.environment.id === environment.id ? (
 								<InlineConfirmRow

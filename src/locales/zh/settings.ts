@@ -555,7 +555,7 @@ export const settings: Record<string, string> = {
 	"environments.destroy": "销毁",
 	"environments.destroyConfirm": "销毁此环境及其所有文件？运行中的会话将停止。",
 	"environments.suspendConfirm": "暂停此环境？运行中的会话将断开连接。",
-	"environments.resumeCost": "恢复运行可能会产生服务商费用。",
+	"environments.resumeCost": "恢复后，环境将重新运行，服务商可能会按运行时长收费。",
 	"environments.empty": "暂无环境。",
 	"environments.failed": "无法完成请求。请刷新以检查环境，然后重试。",
 	"environments.providerFailed": "提供商操作失败。请检查配方的私有日志，不再需要时销毁环境。",

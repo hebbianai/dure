@@ -558,7 +558,7 @@ export const settings: Record<string, string> = {
 	"environments.destroy": "삭제",
 	"environments.destroyConfirm": "환경과 모든 파일을 삭제할까요? 실행 중인 세션이 종료됩니다.",
 	"environments.suspendConfirm": "환경을 일시 중지할까요? 실행 중인 세션의 연결이 끊깁니다.",
-	"environments.resumeCost": "재개하면 제공업체에서 비용이 발생할 수 있습니다.",
+	"environments.resumeCost": "재개하면 다시 실행되며, 실행되는 동안 제공업체 요금이 부과될 수 있습니다.",
 	"environments.empty": "아직 환경이 없습니다.",
 	"environments.failed": "요청을 완료하지 못했습니다. 새로고침으로 환경을 확인한 뒤 다시 시도하세요.",
 	"environments.providerFailed": "환경 작업이 실패했습니다. 레시피의 비공개 로그를 확인하고, 필요 없는 환경은 삭제하세요.",

@@ -555,7 +555,7 @@ export const settings: Record<string, string> = {
 	"environments.destroy": "Détruire",
 	"environments.destroyConfirm": "Détruire cet environnement et tous ses fichiers ? Les sessions seront arrêtées.",
 	"environments.suspendConfirm": "Suspendre cet environnement ? Les sessions seront déconnectées.",
-	"environments.resumeCost": "Le fournisseur peut facturer la reprise.",
+	"environments.resumeCost": "La reprise relance l’environnement. Le fournisseur peut facturer la durée de fonctionnement.",
 	"environments.empty": "Aucun environnement.",
 	"environments.failed": "La demande a échoué. Actualisez pour vérifier l’environnement avant de réessayer.",
 	"environments.providerFailed": "L’opération du fournisseur a échoué. Consultez les journaux privés de la recette et détruisez l’environnement s’il est inutile.",
