@@ -37,8 +37,8 @@
  * - `asks-approval`: the agent asks for an approval the phone answers, above
  *   the box (#3113); `asks-terminal`: one only its terminal answers;
  *   `asks-question`: it waits for the person's answer; `asks-options`: a one-choice
- *   question the phone answers (#2011); `asks-answered`: its
- *   computer took the answer and the agent works again.
+ *   question the phone answers (#2011); `asks-resume`: how to resume a long conversation;
+ *   `asks-answered`: its computer took the answer and the agent works again.
  * - `asks-failed`: the agent's last turn failed (#4290) on a lost connection,
  *   which the phone can send again; `asks-failed-refused`: that did not go;
  *   `asks-failed-signin`: on a sign-in; `asks-failed-limit`: on a usage
@@ -269,6 +269,13 @@ const suggestions = () => {
 	];
 };
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	"asks-resume": () => {
+		const korean = document.documentElement.lang === "ko";
+		return [
+			me(20, korean ? "두 창에서 동시에 로그인하면 오류가 나요. 확인해 주세요." : "Login fails with two windows open. Can you take a look?"),
+			agent(3, korean ? "오류를 재현했습니다. 두 창이 동시에 토큰을 갱신하는지 확인하고 있습니다." : "I reproduced the error. I'm checking whether both windows refresh the token at once."),
+		];
+	},
 	suggestions,
 	"suggestions-long": suggestions,
 	"suggestions-sent": suggestions,
@@ -585,6 +592,7 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-terminal": ["blocked", false],
 	"asks-question": ["input", true],
 	"asks-options": ["input", true],
+	"asks-resume": ["input", true],
 	"asks-answered": ["working", true],
 	"asks-failed": ["error", true],
 	"asks-failed-refused": ["error", true],
@@ -667,7 +675,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 	box_id: "this-laptop",
 	box_label: computer,
 	approval_answer: answers,
-	...(scene === "asks-options" ? { question_answer: true } : {}),
+	...(scene === "asks-options" || scene === "asks-resume" ? { question_answer: true } : {}),
 	presentation: {
 		displayState: displayState as never,
 		...(failedTurn && { turnFailure: { reason: failedTurn.reason, error: failedTurn.error } }),
@@ -718,7 +726,8 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		...(modelWait ? { modelChangeWaits: modelWait } : {}),
 		...(scene === "go-on-untold" ? { goOnUntold: true as const } : {}),
 		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),
-		question: {
+		...(scene === "asks-resume" ? { terminalDialog: true as const, resumeChoice: "resume-7" } : {}),
+		question: scene === "asks-resume" ? undefined : {
 			attentionId: "attention-2",
 			request: {
 				questions: [{ question: "Which fix should I make?", options: [{ label: "Keep the old tokens for a week" }, { label: "Sign everyone out once" }], otherAnswer: true }],

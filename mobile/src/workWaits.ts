@@ -46,7 +46,7 @@ import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import type { ModelOfferPress } from "./modelOfferPresses";
 import { createRequestPresses, type RequestPresses } from "./requestPress";
-import { drawParts, partsNaming, type TextPart } from "./textParts";
+import { drawParts, partsAround, type TextPart } from "./textParts";
 import "./agentChatView.css";
 import "./workWaits.css";
 
@@ -233,10 +233,7 @@ export function stoppedAtLimit({ status, failure, view }: NeedsYouCard, nowMs = 
 /** What the row says its agent waits for, where it has no words of its own:
  * an answer, an error, a limit, an exit. */
 export function waitParts(card: NeedsYouCard): readonly TextPart[] {
-	if (card.resumeChoice)
-		return partsNaming(card.view.row.title, (agent) =>
-			t("home.resumeChoice.body", { agent, provider: PROVIDERS.claude.label }),
-		);
+	if (card.resumeChoice) return partsAround("home.resumeChoice.question", "provider", PROVIDERS.claude.label);
 	const said = terminalWaitText(card);
 	if (said !== undefined) return [{ text: said }];
 	if (card.status.kind === "error") {
@@ -593,7 +590,7 @@ function renderResumeChoice(
 	wireCardOpen(item, open);
 	const ask = element("p", "needs-you__ask");
 	ask.append(...drawParts(waitParts(card)));
-	item.append(head, ask);
+	item.append(head, ask, element("p", "needs-you__elsewhere", t("home.resumeChoice.effect")));
 	const answer = answers[key];
 	if (answer?.problem) {
 		const problem = element("p", "needs-you__problem", t(answer.problem));

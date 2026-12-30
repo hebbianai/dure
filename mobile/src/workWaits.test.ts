@@ -949,8 +949,9 @@ describe("what waits on the Work list", () => {
 		const card = document.querySelector<HTMLElement>('[data-needs-you="docs"]')!;
 		expect(card).not.toBeNull();
 		expect(card.querySelector(".needs-you__ask")?.textContent).toBe(
-			t("home.resumeChoice.body", { agent: "Agent docs", provider: PROVIDERS.claude.label }),
+			t("home.resumeChoice.question", { provider: PROVIDERS.claude.label }),
 		);
+		expect(card.querySelector(".needs-you__elsewhere")?.textContent).toBe(t("home.resumeChoice.effect"));
 		expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
 			t("home.resumeChoice.terminal"),
 		]);
@@ -1424,7 +1425,17 @@ describe("answering from home", () => {
 			expect(card()).toBeNull();
 		});
 
-		it("opens the terminal without a second answer when the Host refuses the summary", async () => {
+		it("keeps a refused phone on the card and says how to allow answers", async () => {
+			native.hubAgentQuestionAnswer.mockResolvedValue({ state: "refused", code: "phone_not_allowed" });
+			dispose = startApp(root);
+			await settle();
+			press(t("home.resumeChoice.summary"));
+			await settle();
+			expect(native.attachHubSession).not.toHaveBeenCalled();
+			expect(card()?.querySelector(".needs-you__problem")?.textContent).toBe(t("answer.phoneNotAllowed"));
+		});
+
+		it("opens the terminal without a second answer when the menu or cursor moved", async () => {
 			native.hubAgentQuestionAnswer.mockResolvedValue({ state: "refused", code: "attention_changed" });
 			native.attachHubSession.mockReturnValueOnce(new Promise(() => {}));
 			dispose = startApp(root);

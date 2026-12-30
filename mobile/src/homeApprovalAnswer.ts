@@ -72,7 +72,7 @@ export async function answerHomeApproval(
 	let next: ApprovalAnswer | undefined;
 	try {
 		const result = await send(port.gate(), key, source.hubId, target, session.terminal_epoch, attentionId);
-		if (card.resumeChoice && result?.state === "refused") port.openTerminal();
+		if (card.resumeChoice && result?.state === "refused" && result.code === "attention_changed") port.openTerminal();
 		const problem = result && approvalAnswerProblem(result);
 		if (problem) next = { attentionId, state: "failed", problem };
 		else if (result) next = { attentionId, state: "sent" };
