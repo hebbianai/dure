@@ -246,6 +246,8 @@ pub(crate) fn plain_path(path: &Path) -> PathBuf {
         .to_str()
         .and_then(|path| path.strip_prefix(r"\\?\UNC\"))
         .map(|share| PathBuf::from(format!(r"\\{share}")))
+        // Longer ones only Windows' long form can name, for most programs.
+        .filter(|plain| plain.as_os_str().len() < 260)
         .filter(|plain| std::fs::canonicalize(plain).is_ok_and(|same| same == path));
     shared.unwrap_or_else(|| dunce::simplified(path).to_path_buf())
 }

@@ -320,11 +320,15 @@ pub(crate) fn passed_over_default_key(home: &Path) -> Option<DureBackendTranspor
 }
 
 pub(crate) fn login_failure(key_file: bool, profile_id: &str, host_id: Option<&str>) -> String {
+    let named = std::env::var_os("SSH_AUTH_SOCK");
     let advice = if key_file {
         "The server rejected the selected key. Check Key file for this Host and the server's authorized keys."
-    } else if agent_runs(std::env::var_os("SSH_AUTH_SOCK").as_deref()) {
+    } else if agent_runs(named.as_deref()) {
         "The server accepted no key. Dure tried the ssh-agent and the default keys in ~/.ssh. \
          Choose Key file for this Host, or use ssh-add to load a key with a passphrase."
+    } else if cfg!(windows) && named.is_some() {
+        "SSH_AUTH_SOCK names a key agent that Windows' ssh can't reach, and the server accepted none of the default keys in ~/.ssh. \
+         Choose Key file for this Host, or unset SSH_AUTH_SOCK, so that ssh asks Windows' OpenSSH Authentication Agent service."
     } else if cfg!(windows) {
         "No ssh-agent is running here, and the server accepted none of the default keys in ~/.ssh. \
          Choose Key file for this Host, or start Windows' OpenSSH Authentication Agent service and load a key using ssh-add."

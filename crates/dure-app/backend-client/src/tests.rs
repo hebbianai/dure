@@ -1499,12 +1499,13 @@ async fn a_server_with_another_key_is_told_apart_from_a_lost_connection() {
             error.details,
             (status == 255).then(|| json!({"serverKey": "refused"}))
         );
-        // Nothing reached the server, so an answer sent there isn't in doubt.
+        // A program that the server's shell starts can say the same, so an
+        // answer sent there stays in doubt.
         let selected = ssh_selected(ProfileEndpoint::UnixSocket {
             path: "/srv/dure/backend/control-plane.sock".into(),
         });
         let unconfirmed = error.unconfirmed_ssh_answer(&selected, "agent_runtime.native.answer");
-        assert_eq!(unconfirmed.is_none(), status == 255);
+        assert_eq!(unconfirmed.unwrap().message, error.message);
     }
 }
 
