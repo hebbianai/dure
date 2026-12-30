@@ -325,7 +325,7 @@
     "@codemirror/view": "^6.44.2",
     "@floating-ui/dom": "^1.8.0",
     "@fontsource-variable/geist": "^5.3.1",
-    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^6.0.0",
     "@lezer/highlight": "^1.2.5",
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-virtual": "3.14.12",
