@@ -70,7 +70,13 @@ export function WorkNewRecovery({
 				<div role="status" className="pb-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
 					<FailureLine text={<QuickDispatchFailureText text={failure.text} />} details={failure.details} />
 					{onStartOn && isDureDomainIdV1(other) && (
-						<Button type="button" size="xs" variant="ghost" onClick={() => onStartOn(other)}>
+						<Button
+							type="button"
+							size="xs"
+							variant="outline"
+							className="mt-1.5 h-auto min-h-6 max-w-full whitespace-normal text-left"
+							onClick={() => onStartOn(other)}
+						>
 							{t("work.cloud.startOn", { account: launchAccountName(other, "codex", state.accounts) ?? other })}
 						</Button>
 					)}
