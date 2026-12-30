@@ -1727,14 +1727,14 @@ describe("public CI workflow wiring", () => {
     // The job builds the tests, staging first, in a step of its own, so the
     // step that runs them builds nothing and a hung test fails at its short
     // limit, not at the job's. Staging again would rerun tauri-build.
-    expect(packageScripts["desktop:verify:ci:build"].split(" && ")).toEqual([
+    expect(packageScripts["desktop:verify:ci:compile"].split(" && ")).toEqual([
       stage,
       ...tests.map((command) => command.replace(/^cargo test /, "cargo test --no-run ")),
     ]);
     expect(packageScripts["desktop:verify:ci"].split(" && ")).toEqual(tests);
     const { desktop } = workflow.jobs;
     const run = desktop.steps.findIndex((step) => step.run === "pnpm desktop:verify:ci");
-    expect(desktop.steps[run - 1].run).toBe("pnpm desktop:verify:ci:build");
+    expect(desktop.steps[run - 1].run).toBe("pnpm desktop:verify:ci:compile");
     expect(desktop.steps[run - 1]["timeout-minutes"]).toBeUndefined();
     expect(desktop.steps[run]["timeout-minutes"]).toBeLessThanOrEqual(desktop["timeout-minutes"] / 3);
   });
@@ -1742,7 +1742,7 @@ describe("public CI workflow wiring", () => {
   it("stands in for both Hmux programs in the desktop job, and fails once a check ran one", () => {
     const { steps } = workflow.jobs.desktop;
     const standIn = steps.findIndex((step) => step.id === "stand-in");
-    const build = steps.findIndex((step) => step.run === "pnpm desktop:verify:ci:build");
+    const build = steps.findIndex((step) => step.run === "pnpm desktop:verify:ci:compile");
     const gate = steps.findIndex((step) => step.run === "pnpm desktop:verify:ci");
     const check = steps.findIndex((step) => step.name === "Check that no check ran the stand-in");
     expect([standIn, build, check]).toEqual([gate - 2, gate - 1, gate + 1]);

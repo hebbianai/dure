@@ -1189,7 +1189,7 @@ jobs:
       - name: Build the desktop app's tests
         # It also stages the mobile runtime, which tauri-build copies into the
         # app: the tests' step stages nothing, so Cargo builds nothing again.
-        run: pnpm desktop:verify:ci:build
+        run: pnpm desktop:verify:ci:compile
       - name: Verify the desktop app
         # The tests take under four minutes; a hung one fails here at ten, not
         # at the job's limit (12-29: two runs on main held it for 30 each).
