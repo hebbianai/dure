@@ -308,21 +308,17 @@ pub(crate) async fn waits(state: &ServiceState, agent_id: &AgentIdV1) -> Result<
     }
 }
 
-/// Whether a move that is to take the place of the Agent's waiting change
-/// `change_id` waits for an answer. The caller holds its lock.
-pub(crate) async fn takes_place_of(
+/// Whether a move its person chose waits for their answer. The choice the
+/// Agent keeps is older then, as a later one ends the question. The caller
+/// holds its lock.
+pub(crate) async fn chosen_by_the_person(
     state: &ServiceState,
     agent_id: &AgentIdV1,
-    change_id: &str,
 ) -> Result<bool, String> {
-    let Some(waiting) = waiting(state, agent_id).await? else {
-        return Ok(false);
-    };
-    let replaced = waiting
-        .wait
-        .as_ref()
-        .and_then(|wait| wait.replaces.as_deref());
-    Ok(replaced == Some(change_id) && waiting.stands(state).await?)
+    match waiting(state, agent_id).await? {
+        Some(waiting) if waiting.recovery.is_none() => waiting.stands(state).await,
+        _ => Ok(false),
+    }
 }
 
 async fn waiting(

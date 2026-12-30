@@ -14,6 +14,7 @@ use dure_app::{
 
 use super::admission::TargetActivation;
 use super::request_replay::{Applied, apply_marked};
+use crate::provider_credential_profile::ProviderCredentialProfileErrorV1;
 
 const INVALID: &str = "agent_runtime_transition_request_invalid";
 const CONFLICT: &str = "agent_runtime_transition_conflict";
@@ -230,17 +231,22 @@ fn waits_on(reason: &str) -> bool {
 /// answered, or a change made meanwhile, says nothing of it: the change
 /// waits for the next look instead of ending for good.
 pub(super) fn refuses_target(refusal: &crate::BackendDispatchError) -> bool {
-    ![
+    !unreadable(&refusal.code) && !waits_on(refusal_reason(refusal))
+}
+
+/// Whether `code` says that something couldn't be read, or changed meanwhile.
+fn unreadable(code: &str) -> bool {
+    [
         "agent_runtime_transition_store_failed",
         "agent_runtime_clock_unavailable",
         // What the checks of a move to another provider read (#2857).
         "agent_spawn_store_busy",
         "agent_spawn_store_failed",
         dure_app::PROJECT_ACCOUNTS_UNREADABLE_CODE_V1,
+        ProviderCredentialProfileErrorV1::StoreFailed.code(),
         CONFLICT,
     ]
-    .contains(&refusal.code.as_str())
-        && !waits_on(refusal_reason(refusal))
+    .contains(&code)
 }
 
 /// Only an account, a model, an effort and a move to another provider may
@@ -547,7 +553,7 @@ async fn holds(
 pub(crate) struct AskedV1 {
     /// The waiting change this request was built on, which it replaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) replaces: Option<String>,
+    replaces: Option<String>,
     /// How long the change may wait: a day when left out, never more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     within_ms: Option<i64>,
@@ -1091,10 +1097,8 @@ async fn look_locked(
     }
     // Its person chose a move in its place, which waits for their answer about
     // a folder: this one would take the Agent where they no longer want it.
-    if Box::pin(crate::folder_questions::moves::takes_place_of(
-        state,
-        agent_id,
-        &change.change_id,
+    if Box::pin(crate::folder_questions::moves::chosen_by_the_person(
+        state, agent_id,
     ))
     .await?
     {
@@ -1145,6 +1149,7 @@ async fn look_locked(
     }
     let body = match body_over(state, &source, &change).await {
         Ok(body) => body,
+        Err(cause) if unreadable(&cause) => return Ok(Tried::Waits),
         Err(cause) => return end(state, &change, &cause).await,
     };
     let in_terminal = without_the_move(&source, &change, &body);
