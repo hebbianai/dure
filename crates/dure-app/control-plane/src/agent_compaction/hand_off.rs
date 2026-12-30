@@ -483,8 +483,117 @@ pub(super) async fn recent(
     let to = AgentIdV1::new(to).map_err(|_| invalid())?;
     let hand = dure_hub_protocol::agent_context::HandOff {
         name: name(state, &to).await?,
-        work,
+        work: first_sentence(&work).to_owned(),
         workers: (workers > 0).then_some(workers),
     };
     Ok(Some((to, hand, at + WINDOW)))
+}
+
+/// Shorten on read so previously stored first lines look the same on both clients.
+fn first_sentence(work: &str) -> &str {
+    let line = work.split(['\r', '\n']).next().unwrap_or_default();
+    for (at, mark) in line.match_indices(['.', '!', '?', '。', '！', '？']) {
+        let end = at + mark.len();
+        // Interior dots in versions and file names have no following space.
+        if !line[end..].starts_with(char::is_whitespace) {
+            continue;
+        }
+        if mark == "." {
+            let before = &line[..at];
+            let word = before
+                .rsplit(char::is_whitespace)
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches(['(', '[', '"']);
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            if ["e.g", "i.e", "etc"]
+                .iter()
+                .any(|abbr| word.eq_ignore_ascii_case(abbr))
+                || word.rsplit_once('#').is_some_and(|(_, id)| digits(id))
+                || digits(before.trim_start())
+            {
+                continue;
+            }
+        }
+        return &line[..end];
+    }
+    line
+}
+
+#[tokio::test]
+async fn desktop_and_phone_quote_the_first_sentence_of_stored_hand_offs() {
+    let (_root, state, _, _) = crate::service_fixture::fixture(vec![]).await;
+    let now = now_ms().unwrap();
+    let to = AgentIdV1::new("sam").unwrap();
+    let cases = [
+        ("Review the tests. Then run them.", "Review the tests."),
+        ("Try again! Then stop.", "Try again!"),
+        ("Is it ready? Check twice.", "Is it ready?"),
+        (
+            "테스트를 확인하세요. 결과를 알려 주세요.",
+            "테스트를 확인하세요.",
+        ),
+        ("确认。 继续。", "确认。"),
+        ("注意！ 続けて。", "注意！"),
+        ("完了？ 次へ。", "完了？"),
+        ("Use e.g. Rust. Next.", "Use e.g. Rust."),
+        ("Test i.e. verify it. Next.", "Test i.e. verify it."),
+        (
+            "Fix typos etc. before release. Next.",
+            "Fix typos etc. before release.",
+        ),
+        ("Check v1.2 now. Next.", "Check v1.2 now."),
+        (
+            "Check #12. before #13. today. Next.",
+            "Check #12. before #13. today.",
+        ),
+        ("Edit src/foo.test.ts. Next.", "Edit src/foo.test.ts."),
+        ("1. Check the change. Next.", "1. Check the change."),
+        ("First line\r\nSecond line.", "First line"),
+        ("No sentence ending", "No sentence ending"),
+    ];
+    let mut quotes = Vec::new();
+    for (index, (brief, _)) in cases.iter().enumerate() {
+        let id = AgentIdV1::new(format!("parent-{index}")).unwrap();
+        let request = HandOffRequest {
+            key: "key",
+            fingerprint: "brief",
+            conversation: "chat",
+            episode: None,
+            lookup_only: false,
+            reuse: None,
+            now,
+        };
+        state
+            .store
+            .reserve_hand_off(&id, request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            state
+                .store
+                .complete_hand_off(&id, "key", &to, brief, "[]", now)
+                .await
+                .unwrap()
+        );
+
+        let mut desktop = json!({});
+        show(&state, &id, now, &mut desktop).await.unwrap();
+        let (phone, _) = super::phone::reading(&state, &id).await.unwrap();
+        let work = phone.unwrap().hand_off.unwrap().work;
+        assert_eq!(desktop["load"]["handOff"]["work"], work);
+        assert_eq!(
+            state
+                .store
+                .recent_hand_off(&id, 0)
+                .await
+                .unwrap()
+                .unwrap()
+                .1,
+            *brief
+        );
+        quotes.push(work);
+    }
+    assert_eq!(quotes, cases.map(|(_, expected)| expected));
 }

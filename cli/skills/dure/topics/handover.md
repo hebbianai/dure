@@ -16,8 +16,8 @@ person and project allow it. Otherwise keep going. For example:
 dure run --hand-off "Review the tests in crates/x for #4890 and tell me what fails"
 ```
 
-The first line appears in your conversation. Put details and limits on the
-following lines, without secrets. Add `--issue 4890` to reuse an idle worker
+The hand-over line quotes the first sentence, up to the first line break.
+Put details and limits below it. Leave out secrets. Add `--issue 4890` to reuse an idle worker
 who reports to you and holds that claim. Add `--reporter NAME` for each
 agent reporting on that part. To move workers too, add `--with CHILD...`
 after the brief (up to 32). Their results and open questions follow the

@@ -317,7 +317,7 @@ function HandOffLine({
 	});
 	return (
 		<WaitBar tone="quiet" slot="agent-hand-off" indented={indented}>
-			<span className="min-w-0 [overflow-wrap:anywhere]">
+			<span className="line-clamp-3 min-w-0 [overflow-wrap:anywhere]">
 				{before}
 				<Button
 					variant="link"
