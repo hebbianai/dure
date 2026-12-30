@@ -1087,7 +1087,7 @@ export const settingsEnglishTranslations = {
 	"settings.providers.capability.group.run": "Run",
 	"settings.providers.capability.group.setup": "Setup",
 	"settings.accounts.separationUnsupported": "This provider does not support account separation, so this device's system login is used as-is.",
-	"settings.accounts.oneSignInOnWindows": "On Windows, only Codex can have more than one account for now. Other agents use this computer's sign-in.",
+	"settings.accounts.oneSignInOnWindows": "On Windows, only Codex and Claude can have more than one account for now. Other agents use this computer's sign-in.",
 	"settings.accounts.rename": "Rename",
 	"settings.accounts.nameTaken": "Another {provider} account is already called {name}.",
 	"settings.accounts.renameFailed": "The account keeps its old name: Dure's backend couldn't save the new one. Try again.",

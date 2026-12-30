@@ -1081,7 +1081,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.capability.group.run": "実行",
 	"settings.providers.capability.group.setup": "セットアップ",
 	"settings.accounts.separationUnsupported": "このプロバイダーはアカウント分離に対応していないため、この端末のシステムログインをそのまま使用します。",
-	"settings.accounts.oneSignInOnWindows": "Windows では、複数のアカウントを使えるのは今のところ Codex だけです。ほかのエージェントはこのコンピューターのログインを使います。",
+	"settings.accounts.oneSignInOnWindows": "Windows では、複数のアカウントを使えるのは今のところ Codex と Claude だけです。ほかのエージェントはこのコンピューターのログインを使います。",
 	"settings.accounts.rename": "名前を変更",
 	"settings.accounts.nameTaken": "別の {provider} アカウントがすでに「{name}」という名前です。",
 	"settings.accounts.renameFailed": "アカウントは元の名前のままです。Dure のバックエンドが新しい名前を保存できませんでした。もう一度お試しください。",

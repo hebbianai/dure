@@ -392,7 +392,7 @@ describe("agent spawn query contract", () => {
   it("explains the Windows sign-in limit in both text and JSON when a backend refuses a start", () => {
     const remoteCode = "credential_multiple_accounts_unsupported";
     const error = { code: "backend_transport_remote_error", remoteCode, message: "the backend rejected the request" };
-    const message = "On Windows, only Codex can have more than one account for now. Other agents use this computer's sign-in. " +
+    const message = "On Windows, only Codex and Claude can have more than one account for now. Other agents use this computer's sign-in. " +
       "Run the command again without --account.";
     expect(accountRefusal(remoteCode, error.message)?.message).toBe(message);
     expect(spawnUnavailableText(error)).toBe(`Dure agent spawn unavailable: ${remoteCode}\n${message}`);

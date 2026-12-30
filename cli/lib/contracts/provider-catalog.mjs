@@ -31,6 +31,7 @@ export const PROVIDERS = {
     configEnv: "CLAUDE_CONFIG_DIR",
     accountUrl: "https://claude.ai/settings/account",
     credentialFiles: [".credentials.json"],
+    accountsOnWindows: true,
     core: true,
     basic: true,
     workflowDelegate: true,
