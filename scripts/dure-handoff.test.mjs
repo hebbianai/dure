@@ -203,6 +203,12 @@ describe("dure run --hand-off", () => {
     expect(requestBackend.mock.calls[1][1].body).toMatchObject({ reuse: "agent-worker" });
   });
 
+  it("names the reason a backend can't be used", async () => {
+    const error = Object.assign(new Error("the Hmux discovery root must be an existing absolute directory"),
+      { code: "local_backend_hmux_discovery_root_invalid" });
+    await expect(planHandOff({ ...input, backend: { error }, caller: undefined, requestBackend })).rejects.toBe(error);
+  });
+
   it("keeps workers on a hand-off that starts now", () => {
     expect(parseLaunchArgs("run", ["--now", "--hand-off", "Review", "--with", "W"]).opts)
       .toMatchObject({ now: true, handOff: true, workers: ["W"], rest: ["Review"] });
