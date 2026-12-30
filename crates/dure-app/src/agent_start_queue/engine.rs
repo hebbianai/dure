@@ -683,11 +683,15 @@ impl QueuedStartCoreV1 {
         }
         let core: Self =
             serde_json::from_value(value.clone()).map_err(|_| QueuedStartParseError::Invalid)?;
+        // Preparation checks for the keys themselves, including null values.
+        let automatic = core.provider_id.as_str() == "auto";
+        if automatic && (obj.contains_key("executionProfile") || obj.contains_key("accountChoice"))
+        {
+            return Err(QueuedStartParseError::Invalid);
+        }
         if obj.contains_key("workLevel")
-            && (core.provider_id.as_str() != "auto"
+            && (!automatic
                 || obj.contains_key("model")
-                || obj.contains_key("executionProfile")
-                || obj.contains_key("accountChoice")
                 || !core
                     .work_level
                     .as_ref()
@@ -2936,13 +2940,19 @@ mod tests {
                 "executionProfile": {"kind": "provider_default"}}
         });
         assert!(QueuedStartCoreV1::parse(&start).is_ok());
-        let accepted = ["model", "executionProfile", "accountChoice"].map(|field| {
-            start[field] = Value::Null;
-            let allowed = QueuedStartCoreV1::parse(&start).is_ok();
-            start.as_object_mut().unwrap().remove(field);
-            allowed
-        });
-        assert_eq!(accepted, [false; 3]);
+        for field in ["model", "executionProfile", "accountChoice"] {
+            let mut invalid = start.clone();
+            invalid[field] = Value::Null;
+            assert!(QueuedStartCoreV1::parse(&invalid).is_err(), "{field}");
+        }
+        start.as_object_mut().unwrap().remove("workLevel");
+        start["model"] = Value::Null;
+        assert!(QueuedStartCoreV1::parse(&start).is_ok());
+        for field in ["executionProfile", "accountChoice"] {
+            let mut invalid = start.clone();
+            invalid[field] = Value::Null;
+            assert!(QueuedStartCoreV1::parse(&invalid).is_err(), "{field}");
+        }
     }
 
     #[test]
