@@ -224,7 +224,7 @@ async fn a_conversation_from_a_subfolder_is_asked_about_that_folder() {
         super::conversation_resume_tests::ClaudeProject::new(on._root.path(), &mut on.state).await;
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
-    let started = project.root.join("packages/app");
+    let started = project.root.join("packages").join("app");
     project.started_in(&started);
     let planned = call(state, "agent_spawn.preview", project.request("subfolder")).await;
     let plan = planned.unwrap()["receipt"]["plan"].clone();

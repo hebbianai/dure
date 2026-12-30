@@ -23,7 +23,8 @@ use super::claude_file_lock::ClaudeFileLock;
 use super::left_undone::{self, LeftUndone};
 use super::{
     FaultInjection, FileGeneration, OverlayTransaction, ProfileLock, atomic_replace_regular_file,
-    lock_profile, lock_profile_until, require_owned_real_directory, typed_error,
+    changeable_by_others, lock_profile, lock_profile_until, platform::close_directory,
+    require_owned_real_directory, typed_error,
 };
 use dure_private_files::{Entry, open_without_following};
 use records::{
@@ -472,7 +473,8 @@ fn read_source(id: String, path: PathBuf) -> Result<Source, String> {
 }
 
 /// The home's file and each account's, in the order their locks are taken. A
-/// folder that is not a real one of the user's is left out.
+/// folder that is not a real one of the user's, or that others may change, is
+/// left out.
 fn places(
     home: &Path,
     account_root: &Path,
@@ -506,7 +508,9 @@ fn places(
             continue;
         }
         let path = entry.path();
-        if let Err(error) = require_owned_real_directory(&path, "profile") {
+        if let Err(error) = require_owned_real_directory(&path, "profile")
+            .and_then(|_| close_directory(&path, "profile directory"))
+        {
             left_out.push(error);
             continue;
         }
@@ -550,7 +554,7 @@ fn read_sources<T>(
     let mut sources = Vec::new();
     entries.retain(|entry| {
         let place = place(entry);
-        match read_source(place.id.clone(), place.path.clone()) {
+        match read_source(place.id.clone(), place.path.clone()).and_then(only_the_users) {
             Ok(source) => {
                 sources.push(source);
                 true
@@ -562,6 +566,20 @@ fn read_sources<T>(
         }
     });
     sources
+}
+
+/// Servers that a file names start in every account, so nobody else may write it.
+fn only_the_users(source: Source) -> Result<Source, String> {
+    if source
+        .version
+        .is_some_and(FileGeneration::others_may_change)
+    {
+        return Err(changeable_by_others(&format!(
+            "{STATE_FILE} of {}",
+            source.id
+        )));
+    }
+    Ok(source)
 }
 
 fn version(path: &Path, code: &str) -> Result<Option<FileGeneration>, String> {
@@ -841,6 +859,7 @@ pub(super) fn converge(
     fail_after: Option<usize>,
 ) -> Result<(), String> {
     let account_root = require_owned_real_directory(account_root, "account root")?;
+    close_directory(&account_root, "account root")?;
     let current_profile = current_profile
         .map(|path| {
             let profile = require_owned_real_directory(path, "current profile")?;

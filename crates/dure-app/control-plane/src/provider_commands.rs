@@ -208,14 +208,14 @@ mod provider_credential_profile_tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn windows_refuses_a_claude_registration_before_looking_for_the_folder() {
+    async fn windows_refuses_an_antigravity_registration_before_looking_for_the_folder() {
         let (_root, state, _, _) = crate::service_fixture::fixture(Vec::new()).await;
         let operation = "provider_credential_profile.register";
         let request = crate::service_fixture::test_request(
             &state,
             operation,
             &[operation],
-            registration("claude"),
+            registration("antigravity"),
         );
         let error = super::dispatch(&state, &serde_json::from_value(request).unwrap())
             .await

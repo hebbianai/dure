@@ -3940,6 +3940,10 @@ mod tests {
 
     /// Another account of the person's has its own record.
     #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "only Codex and Claude can have several accounts yet (#1954)"
+    )]
     async fn a_new_worktree_takes_on_the_repositorys_trust_in_another_account_too() {
         let root = tempfile::tempdir().unwrap();
         let home = dunce::canonicalize(root.path()).unwrap();

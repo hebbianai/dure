@@ -88,6 +88,13 @@ pub(super) fn close_sign_in(credential: &Path, label: &str) -> Result<(), String
     })
 }
 
+/// Closes a folder of accounts, as each start on one of them does: what is read
+/// in it can start programs in the person's other accounts.
+pub(super) fn close_directory(path: &Path, label: &str) -> Result<(), String> {
+    restrict_mode(path, 0o700)
+        .map_err(|error| not_secured("credential_directory_untrusted", label, path, &error))
+}
+
 /// Closes the folder of accounts, `account` in it and its sign-in, or says which
 /// of them other accounts may change, before a program is started on them that
 /// isn't a launch.
@@ -100,8 +107,7 @@ pub(super) fn close_account(
         ("account root", account_root),
         ("profile directory", account),
     ] {
-        restrict_mode(path, 0o700)
-            .map_err(|error| not_secured("credential_directory_untrusted", label, path, &error))?;
+        close_directory(path, label)?;
     }
     close_sign_in(
         &account.join(policy.credential_file_name),
@@ -273,6 +279,10 @@ impl FileGeneration {
     }
 
     pub(super) fn access(self) -> Access {
+        self.others_may_write
+    }
+
+    pub(super) fn others_may_change(self) -> bool {
         self.others_may_write
     }
 

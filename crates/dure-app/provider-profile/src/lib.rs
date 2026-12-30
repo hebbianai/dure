@@ -2513,7 +2513,7 @@ pub fn prepare_provider_default_profile_state(
     dure_home: &Path,
     platform_home: &Path,
 ) {
-    if cfg!(unix) && provider == "claude" {
+    if provider == "claude" {
         converge_default_claude_state(platform_home, &dure_home.join("accounts"));
     }
 }

@@ -12,9 +12,10 @@ mod tests {
     fn windows_profile_preparation_reports_a_terminal_account_refusal() {
         let root = crate::fixture_files::private_root();
         let home = root.path().to_path_buf();
-        let folder = home.join("accounts/claude-work");
+        let folder = home.join("accounts/antigravity-work");
         let preparer = NativeProviderCredentialProfileLaunchPreparer::new(home.clone(), Some(home));
-        let Err(failure) = preparer.prepare(&ProviderIdV1::new("claude").unwrap(), &folder) else {
+        let Err(failure) = preparer.prepare(&ProviderIdV1::new("antigravity").unwrap(), &folder)
+        else {
             panic!("a second account was prepared");
         };
         let refused =

@@ -909,7 +909,7 @@ async fn a_restart_retry_keeps_its_admitted_subfolder_when_the_folder_disappears
     )
     .await;
     let parent = dunce::canonicalize(destination.path()).unwrap();
-    let subfolder = parent.join("packages/app");
+    let subfolder = parent.join("packages").join("app");
     fs::create_dir_all(&subfolder).unwrap();
     let projects = root.path().join(".claude/projects");
     fs::remove_dir_all(projects.join("original-project")).unwrap();
@@ -991,7 +991,7 @@ async fn setup_sleeping_claude_subfolder_agent(
     all_outcomes.extend(outcomes);
     let (root, destination, mut state, launcher) = setup_provider(all_outcomes, "claude").await;
     let parent = dunce::canonicalize(destination.path()).unwrap();
-    let subfolder = parent.join("packages/app");
+    let subfolder = parent.join("packages").join("app");
     fs::create_dir_all(&subfolder).unwrap();
     let projects = root.path().join(".claude/projects");
     fs::remove_dir_all(projects.join("original-project")).unwrap();
@@ -1676,8 +1676,20 @@ async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() 
         apply(&state, plan).await.unwrap();
         let requests = launcher.requests();
         assert_eq!(requests.len(), 1);
-        let output = std::process::Command::new(&requests[0].provider_executable)
-            .args(&requests[0].provider_arguments)
+        let (program, arguments) = (
+            requests[0].provider_executable.as_str(),
+            requests[0].provider_arguments.as_slice(),
+        );
+        // The backend's own program stands first there, which this one isn't.
+        #[cfg(windows)]
+        let launch = dure_provider_adapter::managed_environment::WindowsLaunch::from_command(
+            program, arguments,
+        )
+        .unwrap();
+        #[cfg(windows)]
+        let (program, arguments) = (launch.program, launch.arguments);
+        let output = std::process::Command::new(program)
+            .args(arguments)
             .output()
             .unwrap();
         assert!(

@@ -326,6 +326,10 @@ async fn a_kept_message_wakes_a_resting_agent_and_is_given_to_it() {
 /// An Antigravity agent is woken like any other; whether its new process takes
 /// the Message yet is the Host's to say. Nothing wakes a Cursor agent.
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "only Codex and Claude can have several accounts yet (#1954)"
+)]
 async fn a_kept_message_wakes_an_antigravity_agent_and_no_cursor_agent() {
     let rested_agy = rested("antigravity").await;
     let refused = rested_agy

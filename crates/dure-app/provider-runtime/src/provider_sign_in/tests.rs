@@ -684,15 +684,16 @@ async fn a_sign_in_puts_a_shared_link_back_in_place_of_an_empty_folder() {
             .file_type()
             .is_symlink()
     );
-    fs::remove_file(&shared).unwrap();
+    dure_private_files::unlink_folder(&shared).unwrap();
     fs::create_dir(&shared).unwrap();
     profiles
         .prepare_sign_in_directory(&claude, &name(&claude, "claude-work"))
         .unwrap();
-    assert_eq!(fs::read_link(&shared).unwrap(), home.join(".claude/agents"));
+    let own = home.join(".claude/agents");
+    assert!(dure_private_files::folder_link_leads_to(&shared, &own).unwrap());
 
     // Private data at the same location still blocks preparation.
-    fs::remove_file(&shared).unwrap();
+    dure_private_files::unlink_folder(&shared).unwrap();
     fs::create_dir(&shared).unwrap();
     fs::write(shared.join("own"), b"keep").unwrap();
     let refused = profiles

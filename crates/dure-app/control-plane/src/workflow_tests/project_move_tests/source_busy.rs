@@ -1462,6 +1462,10 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
 /// No message can wake a Cursor terminal, so one that a person started stays
 /// awake (#3928). An Antigravity terminal rests.
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "only Codex and Claude can have several accounts yet (#1954)"
+)]
 async fn an_idle_terminal_that_no_message_wakes_stays_awake() {
     use agent_runtime_transition_apply::deferred::idle::{IdleRule, Look, look_at_terminal};
     for provider in ["cursor", "antigravity"] {

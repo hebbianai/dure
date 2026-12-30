@@ -6557,6 +6557,10 @@ async fn first_setup_keeps_chat_when_moving_to_a_terminal() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "only Codex and Claude can have several accounts yet (#1954)"
+)]
 async fn first_setup_allows_chat_recovery_on_an_unfinished_login() {
     let (_root, state, runtime, agent) = recovery_pool_fixture_on(
         "antigravity",
@@ -6650,6 +6654,10 @@ async fn first_setup_on_the_default_login_allows_chat_resume() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "only Codex and Claude can have several accounts yet (#1954)"
+)]
 async fn first_setup_excludes_even_the_login_with_the_most_room() {
     let now = now_ms().unwrap();
     let (_root, state, _, _) = recovery_pool_fixture_on("antigravity", None, &["new", "ready"], &[], |state, home| {

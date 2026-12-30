@@ -145,12 +145,12 @@ fn claude_keeps_a_folder_with_forward_slashes() {
 }
 
 #[test]
-fn a_default_login_needs_no_account_folder_and_a_second_of_claude_is_refused_before_creation() {
+fn a_default_login_needs_no_account_folder_and_a_second_one_is_refused_before_creation() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().to_str().unwrap();
     let app = root.path().join(".dure");
     let refused = "credential_multiple_accounts_unsupported: Only Codex and Claude can have several accounts on Windows yet.";
-    for provider in ["claude", "antigravity", "kimi"] {
+    for provider in ["antigravity", "kimi"] {
         prepare_managed_provider_profile(provider, home, None, None).unwrap();
         assert_eq!(
             create_account_profile_directory(provider, home, "second").unwrap_err(),
@@ -180,34 +180,34 @@ fn an_existing_profile_is_readable_and_refusing_to_change_it_leaves_it_intact() 
     let root = tempfile::tempdir().unwrap();
     let home = root.path();
     let app = home.join(".dure");
-    let account = app.join("accounts/claude-work");
+    let account = app.join("accounts/antigravity-work");
     std::fs::create_dir_all(&account).unwrap();
-    let login = account.join(".credentials.json");
+    let login = account.join("login.json");
     std::fs::write(&login, "unchanged").unwrap();
     let directory = account.to_str().unwrap();
     assert_eq!(
-        resolve_account_profile_directory("claude", home.to_str().unwrap(), "work", directory),
+        resolve_account_profile_directory("antigravity", home.to_str().unwrap(), "work", directory),
         Ok(dunce::canonicalize(&account).unwrap())
     );
-    let refused = platform::multiple_accounts_of("claude").unwrap_err();
+    let refused = platform::multiple_accounts_of("antigravity").unwrap_err();
     assert_eq!(
-        prepare_provider_profile_launch("claude", &app, home, &account, None).err(),
+        prepare_provider_profile_launch("antigravity", &app, home, &account, None).err(),
         Some(refused.clone())
     );
     assert_eq!(
-        check_provider_profile_links("claude", home, &account),
+        check_provider_profile_links("antigravity", home, &account),
         Err(refused.clone())
     );
     assert_eq!(
-        read_profile_credential("claude", home.to_str().unwrap(), directory),
+        read_profile_credential("antigravity", home.to_str().unwrap(), directory),
         Err(refused.clone())
     );
     assert_eq!(
-        remove_account_profile_directory_at_app_root("claude", &app, "claude-work"),
+        remove_account_profile_directory_at_app_root("antigravity", &app, "antigravity-work"),
         Err(refused.clone())
     );
     assert_eq!(
-        conversation_sharing::check_shareable("claude", home, &[&account], None)
+        conversation_sharing::check_shareable("antigravity", home, &[&account], None)
             .unwrap_err()
             .check,
         refused
@@ -238,44 +238,113 @@ fn a_providers_drive_path_and_its_verbatim_spelling_identify_the_same_workspace(
     assert_eq!(codex_trust::workspace_trusted(&codex, &canonical), Ok(true));
 }
 
-/// A leftover account must never turn a default launch into a settings
-/// merge. Neither the home nor the account may gain a lock or a manifest.
-#[test]
-fn a_default_claude_launch_leaves_an_existing_account_alone() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path();
-    let accounts = home.join(".dure/accounts");
-    let account = accounts.join("claude-work");
+/// A home, and an account of Claude's in it that has a server of its own.
+fn claude_account() -> (TrustRoot, PathBuf, PathBuf) {
+    let root = TrustRoot::new().unwrap();
+    let home = root.path().to_path_buf();
+    let account = home.join(".dure/accounts/claude-work");
     std::fs::create_dir_all(&account).unwrap();
-    let own = home.join(".claude.json");
-    let other = account.join(".claude.json");
-    let source = r#"{"mcpServers":{"private":{"command":"work"}}}"#;
-    std::fs::write(&own, "{}").unwrap();
-    std::fs::write(&other, source).unwrap();
-    let launch =
-        prepare_managed_provider_profile("claude", home.to_str().unwrap(), None, None).unwrap();
-    assert_eq!(
-        launch,
-        provider_default_state_environment("claude").unwrap()
-    );
-    assert_eq!(std::fs::read_to_string(&own).unwrap(), "{}");
-    assert_eq!(std::fs::read_to_string(&other).unwrap(), source);
-    assert_eq!(std::fs::read_dir(accounts).unwrap().count(), 1);
-    assert_eq!(std::fs::read_dir(account).unwrap().count(), 1);
+    for (folder, server) in [(&home, "own"), (&account, "work")] {
+        let state = serde_json::json!({"mcpServers": {server: {"command": server}}});
+        std::fs::write(folder.join(".claude.json"), state.to_string()).unwrap();
+    }
+    (root, home, account)
+}
+
+/// The servers in the `.claude.json` of `folder`.
+fn servers(folder: &Path) -> Vec<String> {
+    let state = std::fs::read(folder.join(".claude.json")).unwrap();
+    let state: serde_json::Value = serde_json::from_slice(&state).unwrap();
+    state["mcpServers"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect()
+}
+
+fn start_on_the_own_login(home: &Path) {
+    prepare_managed_provider_profile("claude", home.to_str().unwrap(), None, None).unwrap();
+}
+
+/// Others could read this account's folder. Nobody can after a start that
+/// shares its servers.
+#[test]
+fn a_claude_launch_on_the_own_login_shares_servers_with_an_account_and_closes_it() {
+    let (_root, home, account) = claude_account();
+    others(&home.join(".dure/accounts"), Some("R"));
+    assert!(!owner_only(&account));
+    start_on_the_own_login(&home);
+    for folder in [&home, &account] {
+        assert_eq!(servers(folder), ["own", "work"]);
+    }
+    for path in [
+        account.parent().unwrap(),
+        &account,
+        &account.join(".claude.json"),
+        &home.join(".claude.json"),
+    ] {
+        assert!(owner_only(path), "{}", path.display());
+    }
+}
+
+/// A server starts a program, so none comes from a file that somebody else may
+/// have written, and the other accounts go on sharing.
+#[test]
+fn a_claude_account_others_may_change_shares_no_server() {
+    let (_root, home, account) = claude_account();
+    let state = account.join(".claude.json");
+    let third = account.with_file_name("claude-third");
+    dure_private_files::create_private_directory(&third).unwrap();
+    std::fs::write(third.join(".claude.json"), "{}").unwrap();
+    others(&account, Some("M"));
+    start_on_the_own_login(&home);
+    assert_eq!(servers(&home), ["own"]);
+    assert_eq!(servers(&third), ["own"]);
+    assert_eq!(servers(&account), ["work"]);
+
+    // Only the file is still open to them.
+    others(&account, None);
+    others(&state, Some("M"));
+    start_on_the_own_login(&home);
+    assert_eq!(servers(&home), ["own"]);
+    assert_eq!(servers(&account), ["work"]);
+
+    others(&state, None);
+    start_on_the_own_login(&home);
+    for folder in [&home, &third, &account] {
+        assert_eq!(servers(folder), ["own", "work"]);
+    }
+}
+
+/// The same holds for the folder all accounts lie in and for the person's own
+/// file.
+#[test]
+fn claudes_servers_stay_where_they_are_beside_a_place_others_may_change() {
+    let (_root, home, account) = claude_account();
+    let accounts = home.join(".dure/accounts");
+    others(&accounts, Some("M"));
+    start_on_the_own_login(&home);
+    assert_eq!(servers(&home), ["own"]);
+    others(&accounts, None);
+    others(&home.join(".claude.json"), Some("M"));
+    start_on_the_own_login(&home);
+    assert_eq!(servers(&home), ["own"]);
+    assert_eq!(servers(&account), ["work"]);
 }
 
 #[test]
 fn a_registered_environment_is_refused_even_when_the_profile_is_readable() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().to_str().unwrap();
-    let account = root.path().join(".dure/accounts/claude-work");
+    let account = root.path().join(".dure/accounts/antigravity-work");
     std::fs::create_dir_all(&account).unwrap();
     let directory = account.to_str().unwrap();
-    assert!(resolve_account_profile_directory("claude", home, "work", directory).is_ok());
+    assert!(resolve_account_profile_directory("antigravity", home, "work", directory).is_ok());
     assert_eq!(
-        managed_provider_state_environment("claude", home, Some("work"), Some(directory))
+        managed_provider_state_environment("antigravity", home, Some("work"), Some(directory))
             .unwrap_err(),
-        platform::multiple_accounts_of("claude").unwrap_err()
+        platform::multiple_accounts_of("antigravity").unwrap_err()
     );
     assert_eq!(std::fs::read_dir(account).unwrap().count(), 0);
 }
@@ -287,25 +356,20 @@ fn trusting_a_project_leaves_an_account_that_cannot_start_as_it_is() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path();
     let app = home.join(".dure");
-    let account = app.join("accounts/claude-work");
-    std::fs::create_dir_all(&account).unwrap();
-    std::fs::create_dir(app.join("accounts/codex-work")).unwrap();
+    let account = app.join("accounts/antigravity-work");
+    std::fs::create_dir_all(app.join("accounts/codex-work")).unwrap();
     let folder = home.join("workspace");
     std::fs::create_dir(&folder).unwrap();
-    for directory in [home, &account] {
-        std::fs::write(directory.join(".claude.json"), "{}").unwrap();
+    let settings = |root: &Path| root.join(".gemini/antigravity-cli/settings.json");
+    for root in [home, &account] {
+        std::fs::create_dir_all(settings(root).parent().unwrap()).unwrap();
+        std::fs::write(settings(root), "{}").unwrap();
     }
     assert_eq!(trust_project(&app, home, &folder), Ok(()));
     let own: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(home.join(".claude.json")).unwrap()).unwrap();
-    let projects = own["projects"].as_object().unwrap();
-    assert!(
-        projects
-            .values()
-            .all(|project| project["hasTrustDialogAccepted"] == true)
-    );
-    assert!(!projects.is_empty());
-    assert_eq!(std::fs::read(account.join(".claude.json")).unwrap(), b"{}");
+        serde_json::from_slice(&std::fs::read(settings(home)).unwrap()).unwrap();
+    assert_eq!(own["trustedWorkspaces"].as_array().unwrap().len(), 1);
+    assert_eq!(std::fs::read(settings(&account)).unwrap(), b"{}");
     for (folder, left) in [(&account, 1), (&app.join("accounts/codex-work"), 0)] {
         assert_eq!(std::fs::read_dir(folder).unwrap().count(), left);
     }
@@ -316,13 +380,13 @@ fn a_registered_grant_is_refused_before_the_ledger_is_created() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path();
     let app = home.join(".dure");
-    let account = app.join("accounts/claude-work");
-    std::fs::create_dir_all(&account).unwrap();
-    let settings = account.join(".claude.json");
+    let account = app.join("accounts/antigravity-work");
+    let settings = account.join(".gemini/antigravity-cli/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(&settings, "{}").unwrap();
     let grant = FolderTrustGrant {
-        provider: "claude".into(),
-        account: Some("claude-work".into()),
+        provider: "antigravity".into(),
+        account: Some("antigravity-work".into()),
         folder: home.to_str().unwrap().into(),
         answered_on: TrustAnsweredOn::Window,
         phone: None,
@@ -330,7 +394,7 @@ fn a_registered_grant_is_refused_before_the_ledger_is_created() {
     };
     assert_eq!(
         grant_folder_trust(&app, home, &grant, || Ok(())),
-        platform::multiple_accounts_of("claude").map(|()| false)
+        platform::multiple_accounts_of("antigravity").map(|()| false)
     );
     assert_eq!(std::fs::read(&settings).unwrap(), b"{}");
     assert_eq!(std::fs::read_dir(&app).unwrap().count(), 1);
