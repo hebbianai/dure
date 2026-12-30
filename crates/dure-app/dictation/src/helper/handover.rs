@@ -199,10 +199,9 @@ impl Counter {
         &self,
         key: &Key,
         trusts: impl Fn(&AuditToken) -> bool,
-        timeout: Duration,
+        until: Instant,
         stop: &Stop,
     ) -> io::Result<()> {
-        let until = Instant::now() + timeout;
         loop {
             if stop.stopped() {
                 return Err(io::ErrorKind::Interrupted.into());
@@ -221,6 +220,10 @@ impl Counter {
             if stop.stopped() {
                 asked.destroy();
                 return Err(io::ErrorKind::Interrupted.into());
+            }
+            if Instant::now() >= until {
+                asked.destroy();
+                return Err(io::ErrorKind::TimedOut.into());
             }
             let mut answer = Message::new(
                 ANSWER,
@@ -311,7 +314,12 @@ mod tests {
         let counter = Counter::open().unwrap();
         let name = counter.name().to_string();
         let asking = std::thread::spawn(move || ask(&name, dure, Duration::from_millis(500)));
-        let handed = counter.hand_over(&KEY, asker, Duration::from_millis(500), &Stop::default());
+        let handed = counter.hand_over(
+            &KEY,
+            asker,
+            Instant::now() + Duration::from_millis(500),
+            &Stop::default(),
+        );
         (handed, asking.join().unwrap())
     }
 
@@ -375,7 +383,7 @@ mod tests {
                 stop.stop();
                 true
             },
-            SOON,
+            Instant::now() + SOON,
             &stop,
         );
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);

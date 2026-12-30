@@ -13,7 +13,7 @@ use hmux_local_platform::local_peer_identity::socket_peer_audit_token;
 
 use super::handover::Counter;
 use super::wire::Key;
-use super::{copy::placed, recording::try_follow};
+use super::{copy::placed, recording::follow_with_fault_sink};
 use crate::{AudioSource, DictationError, FaultSink, Recording, Stop};
 
 /// A helper that has not connected by now will not.
@@ -123,6 +123,7 @@ fn failed(error: io::Error) -> DictationError {
 /// unload. The launch thread owns neither. The helper can queue its request
 /// here, but only a press can answer it.
 struct Meeting {
+    launched: Instant,
     counter: Counter,
     listener: UnixListener,
     _directory: tempfile::TempDir,
@@ -147,6 +148,7 @@ impl Meeting {
         listener.set_nonblocking(true)?;
         let counter = Counter::open()?;
         let name = counter.name().to_owned();
+        let launched = Instant::now();
         let (send, opened) = mpsc::channel();
         std::thread::Builder::new()
             .name("dictation-launch".into())
@@ -154,6 +156,7 @@ impl Meeting {
                 let _ = send.send(launch(&name, &socket));
             })?;
         Ok(Self {
+            launched,
             counter,
             listener,
             _directory: meeting,
@@ -161,13 +164,19 @@ impl Meeting {
         })
     }
 
-    fn join(
+    fn grant(
         self,
         stop: &Stop,
         trusts: &impl Fn(&AuditToken) -> bool,
         timeout: Duration,
-    ) -> io::Result<(UnixStream, Key)> {
+    ) -> io::Result<(Self, Key)> {
+        // The helper starts its own idle clock when it asks. Discard a
+        // launch too old to allow the whole handover, even if the model's
+        // idle timer (which starts after transcription) has not fired yet.
         let until = Instant::now() + timeout;
+        if until >= self.launched + crate::MODEL_IDLE {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         loop {
             let left = remaining(until, stop)?;
             match self
@@ -183,10 +192,8 @@ impl Meeting {
         }
         let mut key = Key::default();
         getrandom::fill(&mut key).map_err(io::Error::other)?;
-        self.counter
-            .hand_over(&key, trusts, remaining(until, stop)?, stop)?;
-        let stream = accept(&self.listener, trusts, until, stop)?;
-        Ok((stream, key))
+        self.counter.hand_over(&key, trusts, until, stop)?;
+        Ok((self, key))
     }
 }
 
@@ -206,28 +213,23 @@ fn record(
     fresh: impl FnOnce() -> io::Result<Meeting>,
     on_fault: Option<FaultSink>,
 ) -> Result<Box<dyn Recording>, DictationError> {
-    let follow = |(stream, key): (UnixStream, Key)| {
-        let ends = stream.try_clone().map_err(failed)?;
-        stop.on_stop(move || {
-            let _ = ends.shutdown(Shutdown::Both);
-        });
-        try_follow(stream, &key, on_fault.clone())
+    // A successful handover commits to this helper. It may already have
+    // connected and opened the device by the time we accept the socket.
+    let ready = prepared.and_then(|meeting| meeting.grant(stop, &trusts, PREPARED_TIMEOUT).ok());
+    let (meeting, key) = match ready {
+        Some(ready) => ready,
+        None if stop.stopped() => return Err(DictationError::NotRecording),
+        None => fresh()
+            .and_then(|meeting| meeting.grant(stop, &trusts, CONNECT_TIMEOUT))
+            .map_err(failed)?,
     };
-    // Only a failed rendezvous or a peer that left without answering can
-    // retry. A permission decision or device error is always final.
-    if let Some(meeting) = prepared
-        && let Ok(pair) = meeting.join(stop, &trusts, PREPARED_TIMEOUT)
-        && let Some(recording) = follow(pair)?
-    {
-        return Ok(recording);
-    }
-    if stop.stopped() {
-        return Err(DictationError::NotRecording);
-    }
-    let pair = fresh()
-        .and_then(|meeting| meeting.join(stop, &trusts, CONNECT_TIMEOUT))
-        .map_err(failed)?;
-    follow(pair)?.ok_or_else(|| failed(io::ErrorKind::UnexpectedEof.into()))
+    let stream = accept(&meeting.listener, trusts, stop).map_err(failed)?;
+    drop(meeting);
+    let ends = stream.try_clone().map_err(failed)?;
+    stop.on_stop(move || {
+        let _ = ends.shutdown(Shutdown::Both);
+    });
+    follow_with_fault_sink(stream, &key, on_fault)
 }
 
 impl AudioSource for HelperMicrophone {
@@ -286,9 +288,9 @@ fn open(place: &Path, service: &str, socket: &Path) -> io::Result<()> {
 fn accept(
     listener: &UnixListener,
     trusts: impl Fn(&AuditToken) -> bool,
-    deadline: Instant,
     stop: &Stop,
 ) -> io::Result<UnixStream> {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
     loop {
         remaining(deadline, stop)?;
         match listener.accept() {
@@ -321,7 +323,7 @@ mod tests {
     }
 
     // The test peer uses the real handover and socket but no permission or device APIs.
-    fn synthetic(reply: Option<Said>) -> io::Result<Meeting> {
+    fn synthetic(reply: Said, delay: Duration) -> io::Result<Meeting> {
         Meeting::begin(move |service, socket| {
             let name = service.to_owned();
             let path = socket.to_owned();
@@ -329,14 +331,13 @@ mod tests {
                 let Ok(Some(key)) = ask(&name, here, CONNECT_TIMEOUT) else {
                     return;
                 };
+                std::thread::sleep(delay);
                 let Ok(peer) = UnixStream::connect(path) else {
                     return;
                 };
-                if let Some(reply) = reply {
-                    let mut tell = Teller::new(&peer, &key);
-                    if tell.tell(&reply).is_ok() && matches!(reply, Said::Opened(_)) {
-                        let _ = tell.tell(&Said::Sound(vec![0.25; 320]));
-                    }
+                let mut tell = Teller::new(&peer, &key);
+                if tell.tell(&reply).is_ok() && matches!(reply, Said::Opened(_)) {
+                    let _ = tell.tell(&Said::Sound(vec![0.25; 320]));
                 }
             });
             Ok(())
@@ -344,10 +345,13 @@ mod tests {
     }
 
     fn working() -> io::Result<Meeting> {
-        synthetic(Some(Said::Opened(Format {
-            channels: 1,
-            sample_rate: 16_000,
-        })))
+        synthetic(
+            Said::Opened(Format {
+                channels: 1,
+                sample_rate: 16_000,
+            }),
+            Duration::ZERO,
+        )
     }
 
     #[test]
@@ -365,11 +369,34 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_silent_or_departed_helper_gets_one_fresh_start() {
+    fn a_slow_connection_after_handover_cannot_start_a_second_helper() {
+        let meeting = synthetic(
+            Said::Opened(Format {
+                channels: 1,
+                sample_rate: 16_000,
+            }),
+            PREPARED_TIMEOUT + Duration::from_millis(50),
+        )
+        .unwrap();
+        let recording = record(
+            Some(meeting),
+            &Stop::default(),
+            here,
+            || panic!("second grant"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(recording.drain().unwrap().samples, [0.25; 320]);
+    }
+
+    #[test]
+    fn a_failed_or_silent_helper_gets_one_fresh_start() {
+        let mut expired = working().unwrap();
+        expired.launched -= crate::MODEL_IDLE;
         for meeting in [
+            expired,
             Meeting::begin(|_, _| Err(io::ErrorKind::NotFound.into())).unwrap(),
             Meeting::begin(|_, _| Ok(())).unwrap(),
-            synthetic(None).unwrap(),
         ] {
             let recording = record(Some(meeting), &Stop::default(), here, working, None).unwrap();
             assert_eq!(recording.drain().unwrap().samples, [0.25; 320]);
@@ -389,7 +416,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(recording.drain().unwrap().samples, [0.25; 320]);
-        let refusal = synthetic(Some(Said::NotAllowed)).unwrap();
+        let refusal = synthetic(Said::NotAllowed, Duration::ZERO).unwrap();
         assert_eq!(
             record(
                 Some(refusal),
