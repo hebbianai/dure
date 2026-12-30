@@ -41,12 +41,11 @@ import { mailSupported } from "@/lib/ipc/mailConnections";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { t } from "@/lib/i18n";
 import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settingsNavigation";
-import { betaSetting, type PageId, settingsNavigationGroups } from "./settingsNav";
+import { showSchedules } from "@/lib/automations/showSchedules";
+import { type PageId, settingsNavigationGroups } from "./settingsNav";
 import { useSettingsAccounts } from "./useAccountsPageState";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
-import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
-import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import { useBackendsPageShown } from "@/components/settings/useBackendsPageState";
 import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
 import { useTeamSpace } from "@/components/team/TeamSpaceRoot";
@@ -148,7 +147,6 @@ export function SettingsDialog({
   const accounts = useSettingsAccounts();
   // Search finds the Grok Build switch only while the page has it.
   const usage = useAccountUsageReport("grok", query !== "");
-  const mode = useInterfaceMode();
   const nav = useMemo(
     () => settingsNavigationGroups(mac, team, backends, providers, accounts, usage, apps),
     [mac, apps, team, backends, providers, accounts, usage],
@@ -163,6 +161,11 @@ export function SettingsDialog({
 
   // Only a committed result opens a panel. Typing must not trigger scans or pairing.
   function choose(item: typeof items[number]) {
+    if (item.target === "general" && item.label === t("automations.title")) {
+      onClose();
+      showSchedules();
+      return;
+    }
     show(item.target
       ? { route: item.target, label: item.label, part: item.part, provider: item.provider }
       : { route: item.id, focusPage: searching });
@@ -197,8 +200,9 @@ export function SettingsDialog({
       : route === "providers" ? installed?.querySelector<HTMLElement>("[data-provider-details]")
       : part === "rule" ? scope.querySelector<HTMLElement>('[data-slot="account-recovery-settings"]')
       : part ? scope.querySelector<HTMLElement>(`[data-part="${part}"]`) : null;
-    const row = label && !agent && Array.from(scope.querySelectorAll<HTMLElement>("[data-setting], [aria-label]"))
+    const findRow = () => Array.from(scope.querySelectorAll<HTMLElement>("[data-setting], [aria-label]"))
       .find(el => el.dataset.setting === label || el.getAttribute("aria-label") === label);
+    const row = label && !agent && findRow();
     const target = agent || row || installed || section?.querySelector<HTMLElement>(":scope > summary") || section;
     for (let ancestor = target; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
       if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
@@ -208,6 +212,20 @@ export function SettingsDialog({
       const focus = target ?? root;
       if (focus.tabIndex < 0) focus.tabIndex = -1;
       focus.focus({ preventScroll: true });
+      // VM actions arrive with the server's reply. Follow the search only
+      // while focus is still waiting on the section.
+      if (route === "environments" && section && !row) {
+        const observer = new MutationObserver(() => {
+          if (document.activeElement !== section) return observer.disconnect();
+          const action = findRow();
+          if (!action) return;
+          observer.disconnect();
+          action.scrollIntoView?.({ block: "center" });
+          action.focus({ preventScroll: true });
+        });
+        observer.observe(section, { childList: true, subtree: true });
+        return () => observer.disconnect();
+      }
     }
   }, [destination, page, label, route, root]);
 
@@ -365,16 +383,6 @@ export function SettingsDialog({
               data-slot="settings-dialog-scroll-page"
               className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-5 pt-2 pb-11 [mask-image:linear-gradient(to_bottom,transparent_0,black_16px)] sm:mr-3 sm:pt-4 sm:pr-6 sm:pl-9"
             >
-              {label && mode === "basic" && betaSetting(label) && (
-                <div data-setting={label} className="flex items-center justify-between gap-3 text-sm">
-                  {t("settings.nav.beta", { label })}
-                  {resolveEffectiveInterfaceMode(mode).selectable && (
-                    <Button variant="outline" size="sm" onClick={() => show({ route: "general", label: t("settings.general.interfaceMode.title") })}>
-                      {t("settings.general.interfaceMode.title")}
-                    </Button>
-                  )}
-                </div>
-              )}
               {page === "agents" && (
                 <>
                   <PageTitle title={t("common.agent")} />

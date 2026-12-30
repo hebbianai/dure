@@ -241,7 +241,6 @@ describe("NativeSearchDialog", () => {
 			canUndoPaneMove: true,
 			hasNextUp: true,
 			devBuild: true,
-			proInterface: true,
 			views: [],
 			shownView: null,
 			sshHosts: [],

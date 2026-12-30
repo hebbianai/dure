@@ -356,9 +356,10 @@ const INSTALL_STEPS = Object.freeze([
  * can't keep or can't digest fails the step: a copy sent from the client would
  * need the same room and the same host.
  *
- * The client says nothing until it is asked, so while curl runs a second
- * process reads its end of stdin: it wakes only when the client is gone, and
- * ends curl, and with it the step. It is ended before the step reports, so the
+ * The client says nothing but empty lines until it is asked
+ * (`keepAnswersComing`), so while curl runs a second process reads its end of
+ * stdin: it gets past them only when the client is gone, and ends curl, and
+ * with it the step. It is ended before the step reports, so the
  * answer is left for `approve`. Both are ended with KILL, which a process that
  * has only just started can't miss. The step runs in a subshell without the
  * lock's descriptor, so the lock is the script's own and goes with it.
@@ -375,7 +376,7 @@ const DOWNLOAD_STEPS = Object.freeze([
       'failed() { echo "$1"; exit 1; }',
       'for program in curl sha256sum b2sum od head; do command -v "$program" >/dev/null || cannot "it has no $program"; done',
       `{ curl -q --silent --show-error --fail --location --max-redirs 5 --proto "=https" --proto-redir "=https" --connect-timeout 15 --speed-limit 10000 --speed-time 30 --max-time ${HOST_DOWNLOAD_SECONDS} --url "$4" </dev/null 2>"$staging/said" 3<&- & curl=$!`,
-      '{ read -r gone || :; kill -9 "$curl"; } <&3 >/dev/null & watch=$!',
+      '{ while read -r gone; do :; done; kill -9 "$curl"; } <&3 >/dev/null & watch=$!',
       "ended=0",
       'wait "$curl" || ended=$?',
       'kill -9 "$watch" || :',
@@ -397,7 +398,7 @@ const DOWNLOAD_STEPS = Object.freeze([
   {
     name: "approve",
     rollsBack: false,
-    commands: ["read -r answer", '[ "$answer" = "$1" ]'],
+    commands: ['while read -r answer && [ -z "$answer" ]; do :; done', '[ "$answer" = "$1" ]'],
   },
   {
     name: "extract",

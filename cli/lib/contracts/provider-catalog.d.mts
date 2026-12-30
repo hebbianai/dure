@@ -142,9 +142,10 @@ export interface ProviderSpec {
   logo?: string;
   /** 설치 감지와 무관하게 항상 메뉴에 노출 (앱의 기본 에이전트). */
   core?: boolean;
-  /** Explicit Basic rollout approval. Missing approval keeps a provider in Pro.
-   * Promote only after recording behavioral qualification on its work issue. */
-  basic?: boolean;
+  /** Listed before the installed and additional agents in New. */
+  featured?: boolean;
+  /** The POSIX launcher's plugin is the only source of turn-end events. */
+  turnEndRequiresPosixPlugin?: boolean;
   /** Executable discovery alone is ambiguous, so installation requires the
    * provider preflight to report readiness as well. */
   installationProbeRequiresReady?: boolean;

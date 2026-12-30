@@ -38,7 +38,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Titled, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { resolveLang, t } from "@/lib/i18n";
-import { useEffectiveSidebarTab } from "@/components/workspace/useInterfaceMode";
+import { useEffectiveSidebarTab } from "@/components/sidebar/useEffectiveSidebarTab";
 import { useNeedsPerson, useWorkNeedsPerson } from "@/components/agents/useNeedsPerson";
 import {
 	pluginLocalizedText,

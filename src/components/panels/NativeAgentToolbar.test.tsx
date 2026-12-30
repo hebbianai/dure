@@ -141,7 +141,6 @@ beforeEach(() => {
 	useStore.setState((state) => ({
 		uiPrefs: {
 			...state.uiPrefs,
-			interfaceMode: "pro" as const,
 			hiddenToolbarControls: [],
 		},
 		agents: [agent],
@@ -164,12 +163,12 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("NativeAgentToolbar surfaces", () => {
-	it("renders every catalog control in the pane", () => {
+	it("leaves project move to the pane menu", () => {
 		expect(renderedControls(completeRuntime("pane"))).toEqual(
 			offeredOn("pane"),
 		);
 		expect(offeredOn("pane")).toEqual(
-			AGENT_TOOLBAR_CONTROLS.map((control) => control.id).sort(),
+			AGENT_TOOLBAR_CONTROLS.map((control) => control.id).filter(id => id !== "project-move").sort(),
 		);
 	});
 

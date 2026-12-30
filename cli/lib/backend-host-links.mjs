@@ -109,6 +109,7 @@ export function readBackendHostLinkCatalog(root) {
   const source = readBackendSshCatalog(
     join(root, BACKEND_HOST_LINKS_FILE),
     MAX_BACKEND_HOST_LINKS_BYTES,
+    { DURE_HOME: root },
   );
   return { source, links: source === null ? new Map() : parseBackendHostLinks(source) };
 }

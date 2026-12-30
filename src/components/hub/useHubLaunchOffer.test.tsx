@@ -4,6 +4,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useHubLaunchOffer } from "@/components/hub/useHubLaunchOffer";
 import { useStore } from "@/store";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import type { Project, Space, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({ isMainWindow: vi.fn(() => true) }));
@@ -18,7 +19,6 @@ function project(id: string, name: string): Project {
 beforeEach(() => {
 	mocks.isMainWindow.mockReturnValue(true);
 	useStore.setState({
-		uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" },
 		desktops: [{ id: "s1", name: "Main" }] as Space[],
 		projects: [project("p1", "HebbianIDE")],
 		sshHosts: [],
@@ -146,19 +146,26 @@ describe("useHubLaunchOffer", () => {
 	});
 });
 
-it("replaces the phone catalog when Basic hides an installed Pro provider", () => {
+it("sends all active agents in launch order with their installation facts", () => {
 	useStore.setState({ installedAgents: ["gemini"] });
 	const send = vi.fn();
 	renderHook(() => useHubLaunchOffer(send));
-	expect(send.mock.lastCall?.[1]).toContainEqual(
-		expect.objectContaining({ id: "gemini" }),
-	);
-	act(() =>
-		useStore.setState({
-			uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "basic" },
-		}),
-	);
-	expect(
-		send.mock.lastCall?.[1].map((kind: { id: string }) => kind.id),
-	).toEqual(["claude", "codex", "kimi", "antigravity"]);
+	const kinds = send.mock.lastCall?.[1];
+	expect(kinds.slice(0, 5).map((kind: { id: string }) => kind.id)).toEqual(["claude", "codex", "kimi", "antigravity", "gemini"]);
+	expect(kinds).toContainEqual(expect.objectContaining({ id: "gemini", installed: true }));
+	expect(kinds).toContainEqual(expect.objectContaining({ id: "qwen-code", installed: false }));
+	expect(kinds).not.toContainEqual(expect.objectContaining({ id: "codebuff" }));
+});
+
+it.each([
+	["windows", false],
+	["macos", true],
+] as const)("on %s, tells the phone whether this computer can start an installed Antigravity", (platform, startable) => {
+	setDesktopPlatform(platform);
+	useStore.setState({ installedAgents: ["claude", "antigravity"] });
+	const send = vi.fn();
+	renderHook(() => useHubLaunchOffer(send));
+	const kinds = send.mock.lastCall?.[1];
+	expect(kinds).toContainEqual(expect.objectContaining({ id: "claude", installed: true }));
+	expect(kinds).toContainEqual(expect.objectContaining({ id: "antigravity", installed: startable }));
 });

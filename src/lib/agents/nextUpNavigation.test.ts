@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
 		agents: [] as { id: string; name: string }[],
 		layouts: {} as Record<string, unknown>,
 		sessionAgentRuntimeState: {} as Record<string, unknown>,
-		uiPrefs: {} as { interfaceMode?: string },
 		spaces: [{ id: "space-a" }, { id: "space-b" }],
 	},
 }));
@@ -111,17 +110,13 @@ describe("openWaitingAgent (#3113)", () => {
 		useFailedStarts.setState(useFailedStarts.getInitialState(), true);
 	});
 
-	it.each([
-		["pro", "automations"],
-		["basic", "work"],
-	])("goes to a schedule that waits, where %s has Automations (#3460)", (interfaceMode, tab) => {
+	it("opens Automations for a waiting schedule (#3460)", () => {
 		useWindowSidebarStore.setState({ tab: "work" });
-		mocks.storeState.uiPrefs = { interfaceMode };
 		useFailedStarts.getState().questionsChanged(
 			new Map([["run", { scheduleId: "nightly", name: "Nightly", provider: "codex", sinceMs: 1 }]]),
 		);
 		expect(openWaitingAgent("run")).toBe(true);
-		expect(useWindowSidebarStore.getState().tab).toBe(tab);
+		expect(useWindowSidebarStore.getState().tab).toBe("automations");
 		useFailedStarts.setState(useFailedStarts.getInitialState(), true);
 	});
 });
@@ -214,7 +209,6 @@ describe("goToNextUp", () => {
 	});
 
 	it("goes on past a schedule that waits, which takes no focus (#3460)", () => {
-		mocks.storeState.uiPrefs = { interfaceMode: "pro" };
 		useWindowSidebarStore.setState({ tab: "work" });
 		useFailedStarts.getState().questionsChanged(
 			new Map([["run", { scheduleId: "nightly", name: "Nightly", provider: "codex", sinceMs: 1 }]]),

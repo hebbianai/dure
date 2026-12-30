@@ -8,7 +8,6 @@ export const spaces: Record<string, string> = {
 	"spaces.projectInfo.sshHost": "SSH 主机",
 	"spaces.locations.removeConfirm": "要从列表中移除项目“{name}”吗？",
 	"spaces.locations.openFolderFailed": "无法打开 '{path}'：{e}",
-	"spaces.managed.keepsRunning": "关闭或重新启动 Dure 后，会话仍会继续运行。",
 	"spaces.locations.addSshHost": "添加 SSH 主机…",
 	"spaces.managed.convertPartialFailure": "已将 {converted} 个会话转换为托管会话，{failed} 个保持不变。首个错误：{error}",
 	"spaces.desktop.moveTo": "移动到 {name}",

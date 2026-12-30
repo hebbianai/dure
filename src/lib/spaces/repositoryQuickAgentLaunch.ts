@@ -21,7 +21,7 @@ export interface RepositoryQuickAgentInput {
 	accounts: readonly AccountProfile[];
 	/** Globally active account for this provider, if any. */
 	activeAccountId?: string;
-	/** The shared preference resolver pins Terminal unless Pro opts into Chat. */
+	/** Only an explicit Terminal preference pins the new pane to Terminal. */
 	interactionPreference?: "native_cli";
 }
 

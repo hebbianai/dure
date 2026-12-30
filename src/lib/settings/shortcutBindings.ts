@@ -139,15 +139,32 @@ export function chordToLabels(
 const KEY_ALIASES: Record<string, string> = { "=": "+", _: "-", "?": "/" };
 const SHIFT_INSENSITIVE = new Set(["+", "-"]);
 
-/** 키보드 이벤트 → KeyChord. 수정 키만 눌린 상태는 조합이 아니므로 null. */
-export function chordFromEvent(event: {
+interface ShortcutKeyEvent {
   key: string;
+  /** The physical key, where the caller knows it. */
+  code?: string;
   metaKey: boolean;
   ctrlKey: boolean;
   shiftKey: boolean;
   altKey: boolean;
-}): KeyChord | null {
-  const raw = event.key.toLowerCase();
+}
+
+/** The letter of a key pressed with ⌥ on macOS, where `key` is the character
+ * ⌥ types ("ı" for ⌥⇧B, "Dead" for ⌥E). Other desktops keep the letter with
+ * Alt, and there AltGr reads as Ctrl+Alt while somebody types "@". */
+function letterUnderOption(event: ShortcutKeyEvent): string | undefined {
+  if (!event.altKey || /^[a-z]$/i.test(event.key) || detectDesktopPlatform() !== "macos")
+    return undefined;
+  return /^Key([A-Z])$/.exec(event.code ?? "")?.[1].toLowerCase();
+}
+
+/** 키보드 이벤트 → KeyChord. 수정 키만 눌린 상태는 조합이 아니므로 null. */
+export function chordFromEvent(event: ShortcutKeyEvent): KeyChord | null {
+  return chordOfKey(event, letterUnderOption(event) ?? event.key);
+}
+
+function chordOfKey(event: ShortcutKeyEvent, pressed: string): KeyChord | null {
+  const raw = pressed.toLowerCase();
   if (raw === "meta" || raw === "control" || raw === "shift" || raw === "alt") return null;
   // ⌘⇧T처럼 shift가 걸리면 event.key가 대문자로 오는데, 소문자로 정규화해
   // 저장·비교 양쪽이 같은 표현을 쓰게 한다.
@@ -184,10 +201,12 @@ export function isShortcutCaptureActive(): boolean {
 /** 이 이벤트가 해당 조합인가. 앱 전역 핸들러의 유일한 판정 경로다. */
 export function matchesChord(
   chord: KeyChord | null,
-  event: { key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean },
+  event: ShortcutKeyEvent,
 ): boolean {
   if (captureActive) return false;
-  return chordEquals(chord, chordFromEvent(event));
+  // Settings used to store the character ⌥ types on macOS; such a saved
+  // chord still answers to its key.
+  return chordEquals(chord, chordFromEvent(event)) || chordEquals(chord, chordOfKey(event, event.key));
 }
 
 /**

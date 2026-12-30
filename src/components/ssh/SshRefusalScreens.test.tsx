@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 	connect: vi.fn(),
 }));
 vi.mock("@/lib/ipc/dureWorkspaceEnvironment", () => ({
-	listEnvironments: async () => ({ proAvailable: true, environments: [ENVIRONMENT] }),
+	listEnvironments: async () => ({ resumeAvailable: true, environments: [ENVIRONMENT] }),
 }));
 vi.mock("@/lib/environments/connectWorkspaceEnvironment", async (original) => ({
 	...(await original<typeof import("@/lib/environments/connectWorkspaceEnvironment")>()),

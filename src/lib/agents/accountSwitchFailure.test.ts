@@ -129,6 +129,23 @@ describe("why an account switch did not happen (#2046)", () => {
 		});
 	});
 
+	it("inspects a parked switch only on the requested backend", async () => {
+		const other = { ...agent, runtimeBinding: managedBindingFixture({ backendProfileId: "other" }) };
+		useStore.setState({ agents: [other, agent] });
+		const client = vi.fn(() => ({ inspect }));
+		inspect.mockResolvedValueOnce({ state: "stable" });
+		await accountSwitchFailure(agent.id, "work", refused("agent_runtime_repair_required"), client as never, "local");
+		expect(client).toHaveBeenCalledExactlyOnceWith({ profileId: "local" });
+	});
+
+	it("does not name the other backend's agent in a conversation conflict", async () => {
+		const other = { ...agent, conversationId: "elsewhere", runtimeBinding: managedBindingFixture({ backendProfileId: "other" }) };
+		useStore.setState({ agents: [agent, other] });
+		const failure = await accountSwitchFailure(agent.id, "work", refused("account_conversations_conflict", { conversationId: "elsewhere" }),
+			(() => ({ inspect })) as never, "local");
+		expect(accountSwitchFailureSentence(failure)).toBe(unchanged(t("agents.accountSharing.failed.conflictOther", { account: "Work" })));
+	});
+
 	it("says in its own sentence how much room is needed and how much is free", async () => {
 		const numbers = { neededBytes: 3_400_000_000, freeBytes: 1_200_000_000 };
 		expect(

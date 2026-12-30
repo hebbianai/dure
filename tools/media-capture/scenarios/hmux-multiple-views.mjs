@@ -130,7 +130,6 @@ export function createHmuxMultipleViewsScenario({
     description:
       "Observe isolated Codex and Claude sessions together, hand Codex to a dynamically created real Tauri window, then open its actual diff.",
     clock,
-    interfaceMode: "pro",
     windowChrome: { platform: "macos", fullscreen: false },
     viewport: { width: 1_920, height: 1_080, deviceScaleFactor: 1 },
     terminalRequired: true,

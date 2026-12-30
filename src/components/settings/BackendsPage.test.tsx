@@ -1060,16 +1060,13 @@ describe("BackendsPage with SSH Hosts", () => {
 	});
 
 	it.each([
-		["pro", 1, "1 schedule from before is paused."],
-		["pro", 3, "3 schedules from before are paused."],
-		["basic", 1, "1 schedule from before is paused."],
-		["basic", 3, "3 schedules from before are paused."],
-		["pro", 0, null],
-		["basic", 0, null],
+		[1, "1 schedule from before is paused."],
+		[3, "3 schedules from before are paused."],
+		[0, null],
 	] as const)(
-		"shows a %s state row with one button after the message line for %i removal-paused schedules",
-		async (interfaceMode, count, text) => {
-			useStore.setState({ uiPrefs: { ...originalUiPrefs, interfaceMode } });
+		"shows a state row with one button after the message line for %i removal-paused schedules",
+		async (count, text) => {
+			useStore.setState({ uiPrefs: { ...originalUiPrefs } });
 			const authority = testDureBackendRouteAuthority(
 				"backend-build",
 				"g1",

@@ -8,7 +8,6 @@ export const spaces: Record<string, string> = {
 	"spaces.projectInfo.sshHost": "Host SSH",
 	"spaces.locations.removeConfirm": "Remover o projeto \"{name}\" da lista?",
 	"spaces.locations.openFolderFailed": "Não foi possível abrir '{path}': {e}",
-	"spaces.managed.keepsRunning": "A sessão continua em execução quando você fecha ou reinicia o Dure.",
 	"spaces.locations.addSshHost": "Adicionar host SSH…",
 	"spaces.managed.convertPartialFailure": "{converted} sessões foram convertidas para gerenciada e {failed} permaneceram inalteradas. Primeiro erro: {error}",
 	"spaces.desktop.moveTo": "Mover para {name}",

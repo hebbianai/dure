@@ -186,7 +186,6 @@ describe("AutomationEditor", () => {
 					client={client}
 					authority={authority}
 					schedule={existing}
-					pro
 					onSaved={onSaved}
 					onClose={vi.fn()}
 				/>,
@@ -239,7 +238,6 @@ describe("AutomationEditor", () => {
 					client={client}
 					authority={authority}
 					schedule={sends}
-					pro
 					onSaved={onSaved}
 					onClose={vi.fn()}
 				/>,
@@ -318,7 +316,6 @@ describe("AutomationEditor", () => {
 					authority={authority}
 					schedule={paused}
 					note={{ kind: "agent_gone" }}
-					pro
 					onSaved={onSaved}
 					onClose={vi.fn()}
 				/>,
@@ -423,7 +420,6 @@ describe("AutomationEditor", () => {
 					client={client}
 					authority={authority}
 					schedule={paused}
-					pro
 					onSaved={vi.fn()}
 					onClose={vi.fn()}
 				/>,
@@ -493,8 +489,9 @@ describe("AutomationEditor", () => {
 		const { client } = fixture({ runs: [run] });
 		render(
 			<AutomationEditor client={client} authority={authority} schedule={existing}
-				pro={false} onSaved={vi.fn()} onClose={vi.fn()} />,
+				onSaved={vi.fn()} onClose={vi.fn()} />,
 		);
+		fireEvent.click(screen.getByText(t("automations.runs")));
 	}
 
 	it("shows the original error code under a failed start with a generic blocker", async () => {
@@ -531,11 +528,11 @@ describe("AutomationEditor", () => {
 				authority={authority}
 				schedule={existing}
 				note={{ kind: "automatic", reason: "sign_in", atMs: 5 }}
-				pro={false}
 				onSaved={vi.fn()}
 				onClose={vi.fn()}
 			/>,
 		);
+		fireEvent.click(screen.getByText(t("automations.runs")));
 		await screen.findByText(t("automations.noRuns"));
 		expect(screen.getByText(t("automations.active"))).toBeTruthy();
 		expect(screen.queryByRole("button", { name: t("agents.chat.recovery.manageAccounts") })).toBeNull();
@@ -551,11 +548,11 @@ describe("AutomationEditor", () => {
 				client={client}
 				authority={authority}
 				schedule={existing}
-				pro={false}
 				onSaved={vi.fn()}
 				onClose={vi.fn()}
 			/>,
 		);
+		fireEvent.click(screen.getByText(t("automations.runs")));
 		const accounts = { name: t("agents.chat.recovery.manageAccounts") };
 		await screen.findByRole("heading", { name: "Usage limit reached" });
 		expect(screen.getByRole("button", { name: /Usage limit reached/ })).toBeTruthy();
@@ -578,7 +575,6 @@ describe("AutomationEditor", () => {
 					authority={authority}
 					schedule={{ ...existing, enabled: false, autoPause }}
 					note={{ kind: "automatic", ...autoPause }}
-					pro
 					onSaved={onSaved}
 					onClose={vi.fn()}
 				/>,
@@ -607,7 +603,6 @@ describe("AutomationEditor", () => {
 				authority={authority}
 				schedule={{ ...existing, enabled: false, autoPause: { reason: "folder_trust", atMs: 1 } }}
 				note={{ kind: "not_trusted" }}
-				pro
 				onSaved={onSaved}
 				onClose={vi.fn()}
 			/>,
@@ -628,11 +623,11 @@ describe("AutomationEditor", () => {
 				authority={authority}
 				schedule={{ ...existing, enabled: false, autoPause }}
 				note={{ kind: "automatic", ...autoPause }}
-				pro={false}
 				onSaved={vi.fn()}
 				onClose={vi.fn()}
 			/>,
 		);
+		fireEvent.click(screen.getByText(t("automations.runs")));
 		expect(screen.getByText(/Dure paused/)).toBeTruthy();
 		await screen.findByText(t("automations.noRuns"));
 		const accounts = { name: t("agents.chat.recovery.manageAccounts") };
@@ -654,7 +649,6 @@ describe("AutomationEditor", () => {
 				client={client}
 				authority={authority}
 				schedule={{ ...existing, enabled: false }}
-				pro={false}
 				onSaved={onSaved}
 				onClose={vi.fn()}
 			/>,
@@ -685,7 +679,6 @@ describe("AutomationEditor", () => {
 				client={client}
 				authority={authority}
 				schedule={existing}
-				pro
 				onSaved={onSaved}
 				onClose={vi.fn()}
 			/>,
@@ -719,7 +712,7 @@ describe("AutomationEditor", () => {
 		try {
 			useStore.setState({ skipPermissions: { ...skipPermissions, cline: true }, providerLaunchDefaultsProfileId: commandApproval === null ? null : authority.profileId,
 				providerLaunchDefaultsBackend: commandApproval === null ? null : { ...authority.backend, commandApproval } });
-			render(<AutomationEditor client={client} authority={authority} schedule={schedule} pro onSaved={vi.fn()} onClose={vi.fn()} />);
+			render(<AutomationEditor client={client} authority={authority} schedule={schedule} onSaved={vi.fn()} onClose={vi.fn()} />);
 			fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
 			const mode = await screen.findByLabelText(t("automations.permissions"));
 			expect(mode.textContent).toContain(t("automations.defaultPermissions"));
@@ -740,7 +733,7 @@ describe("AutomationEditor", () => {
 			...providerDefault,
 			runTemplate: { ...providerDefault.runTemplate, providerId: "goose", permissionMode: "skip_permissions" },
 		};
-		render(<AutomationEditor client={client} authority={authority} schedule={schedule} pro onSaved={vi.fn()} onClose={vi.fn()} />);
+		render(<AutomationEditor client={client} authority={authority} schedule={schedule} onSaved={vi.fn()} onClose={vi.fn()} />);
 		fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
 		const mode = await screen.findByLabelText(t("automations.permissions"));
 		expect(mode.textContent).toContain(t("automations.skipPermissions"));
@@ -753,7 +746,7 @@ describe("AutomationEditor", () => {
 	it.each(["goose", "kiro"])("offers only provider rules and inheritance for a saved %s schedule", async (providerId) => {
 		const { client } = fixture();
 		const schedule = { ...providerDefault, runTemplate: { ...providerDefault.runTemplate, providerId } };
-		render(<AutomationEditor client={client} authority={authority} schedule={schedule} pro onSaved={vi.fn()} onClose={vi.fn()} />);
+		render(<AutomationEditor client={client} authority={authority} schedule={schedule} onSaved={vi.fn()} onClose={vi.fn()} />);
 		fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
 		openSelect(await screen.findByLabelText(t("automations.permissions")));
 		expect(screen.getByRole("option", { name: "Provider rules" })).toBeTruthy();
@@ -768,7 +761,6 @@ describe("AutomationEditor", () => {
 				client={client}
 				authority={authority}
 				schedule={providerDefault}
-				pro
 				onSaved={onSaved}
 				onClose={vi.fn()}
 			/>,
@@ -831,7 +823,6 @@ describe("AutomationEditor", () => {
 				client={client}
 				authority={authority}
 				schedule={existing}
-				pro
 				onSaved={onSaved}
 				onClose={vi.fn()}
 			/>,
@@ -867,7 +858,7 @@ describe("AutomationEditor", () => {
 			...providerDefault,
 			runTemplate: { ...providerDefault.runTemplate, providerId: "codebuff" },
 		};
-		render(<AutomationEditor client={client} authority={authority} schedule={schedule} pro onSaved={vi.fn()} onClose={vi.fn()} />);
+		render(<AutomationEditor client={client} authority={authority} schedule={schedule} onSaved={vi.fn()} onClose={vi.fn()} />);
 		fireEvent.click(screen.getByRole("button", { name: /Agent/ }));
 		await screen.findByLabelText("Model");
 		expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
@@ -886,7 +877,6 @@ describe("AutomationEditor", () => {
 				client={client}
 				authority={authority}
 				schedule={providerDefault}
-				pro
 				onSaved={onSaved}
 				onClose={vi.fn()}
 			/>,
@@ -914,7 +904,7 @@ describe("AutomationEditor", () => {
 		});
 	});
 
-	it("keeps results and pause available in Basic without exposing creation or manual runs", async () => {
+	it("offers editing, manual runs, results and pause together", async () => {
 		const { client, invokeCommand } = fixture();
 		const onSaved = vi.fn();
 		render(
@@ -922,14 +912,14 @@ describe("AutomationEditor", () => {
 				client={client}
 				authority={authority}
 				schedule={existing}
-				pro={false}
 				onSaved={onSaved}
 				onClose={vi.fn()}
 			/>,
 		);
+		fireEvent.click(screen.getByText(t("automations.runs")));
 		await screen.findByText("No runs yet");
-		expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
-		expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Run" })).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Save" })).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Pause schedule" }));
 		await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
 		expect(
@@ -951,7 +941,6 @@ describe("AutomationEditor", () => {
 				client={client}
 				authority={authority}
 				schedule={existing}
-				pro
 				onSaved={vi.fn()}
 				onClose={onClose}
 			/>,
@@ -974,7 +963,6 @@ describe("AutomationEditor", () => {
 				client={client}
 				authority={authority}
 				schedule={existing}
-				pro
 				onSaved={vi.fn()}
 				onClose={vi.fn()}
 			/>,

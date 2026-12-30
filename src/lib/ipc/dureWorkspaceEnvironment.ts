@@ -12,7 +12,7 @@ import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
 export interface EnvironmentSnapshot {
 	authority: DureBackendRouteAuthorityV1;
-	proAvailable: boolean;
+	resumeAvailable: boolean;
 	environments: WorkspaceEnvironment[];
 }
 function invalid(): never {
@@ -66,7 +66,7 @@ export async function listEnvironments(): Promise<EnvironmentSnapshot> {
 		invalid();
 	return {
 		authority: routeAuthority,
-		proAvailable: result.proAvailable,
+		resumeAvailable: result.proAvailable,
 		environments,
 	};
 }

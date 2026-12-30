@@ -128,7 +128,7 @@ describe("AgentLaunchSelectionControls", () => {
 		expect(screen.queryByRole("option", { name: t("agents.chat.permissionSkip") })).toBeNull();
 	});
 
-	it("shows Model and Effort in Basic, and a pill the person hides stays hidden", async () => {
+	it("shows Model, Effort and Permissions, and a pill the person hides stays hidden", async () => {
 		const previousPrefs = useStore.getState().uiPrefs;
 		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" });
 		function Toolbar() {
@@ -141,12 +141,12 @@ describe("AgentLaunchSelectionControls", () => {
 		const pill = (key: string) => screen.queryByRole("combobox", { name: t(key) });
 		try {
 			useStore.setState({
-				uiPrefs: { ...previousPrefs, interfaceMode: "basic", hiddenToolbarControls: [] },
+				uiPrefs: { ...previousPrefs, hiddenToolbarControls: [] },
 			});
 			render(<Toolbar />);
 			expect(pill("agents.chat.modelLabel")).toBeTruthy();
 			expect(pill("agents.chat.effortLabel")).toBeTruthy();
-			expect(pill("agents.chat.permissionLabel")).toBeNull();
+			expect(pill("agents.chat.permissionLabel")).toBeTruthy();
 
 			fireEvent.contextMenu(pill("agents.chat.modelLabel") as HTMLElement);
 			fireEvent.click(screen.getByRole("menuitem", {
@@ -155,9 +155,11 @@ describe("AgentLaunchSelectionControls", () => {
 			await waitFor(() => expect(pill("agents.chat.modelLabel")).toBeNull());
 			expect(useStore.getState().uiPrefs.hiddenToolbarControls).toEqual(["launch-model"]);
 			expect(pill("agents.chat.effortLabel")).toBeTruthy();
-			act(() => useStore.setState((state) => ({
-				uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" },
-			})));
+			fireEvent.contextMenu(pill("agents.chat.permissionLabel") as HTMLElement);
+			fireEvent.click(screen.getByRole("menuitem", {
+				name: t("panels.agent.toolbar.hideControl", { label: t("agents.chat.permissionLabel") }),
+			}));
+			await waitFor(() => expect(pill("agents.chat.permissionLabel")).toBeNull());
 			expect(pill("agents.chat.modelLabel")).toBeNull();
 		} finally {
 			cleanup();
@@ -165,7 +167,7 @@ describe("AgentLaunchSelectionControls", () => {
 		}
 	});
 
-	it("keeps loaded Skip approvals hidden in Basic without changing permissions", () => {
+	it("reveals hidden Skip approvals without changing permissions", () => {
 		const previousPrefs = useStore.getState().uiPrefs;
 		const launch = launchView({
 			loaded: true,
@@ -185,19 +187,11 @@ describe("AgentLaunchSelectionControls", () => {
 		}
 		try {
 			useStore.setState({
-				uiPrefs: { ...previousPrefs, interfaceMode: "basic" },
+				uiPrefs: { ...previousPrefs, hiddenToolbarControls: ["launch-permissions"] },
 			});
 			render(<Toolbar />);
 			const permissionButton = { name: t("agents.chat.permissionLabel") };
-			expect(screen.queryByRole("combobox", permissionButton)).toBeNull();
-			act(() => useStore.setState({
-				uiPrefs: { ...previousPrefs, interfaceMode: "pro" },
-			}));
 			expect(screen.getByRole("combobox", permissionButton)).toBeTruthy();
-			act(() => useStore.setState({
-				uiPrefs: { ...previousPrefs, interfaceMode: "basic" },
-			}));
-			expect(screen.queryByRole("combobox", permissionButton)).toBeNull();
 			expect(launch.permissionMode).toBe("skip_permissions");
 			expect(launch.switchSelection).not.toHaveBeenCalled();
 		} finally {

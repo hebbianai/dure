@@ -315,7 +315,7 @@ describe("Spaces row runtime subscriptions", () => {
 		expect(hook.result.current[0]?.title).toBe("Current task");
 	});
 
-	it("offers conversion for an idle standalone agent in one project only in Pro mode", () => {
+	it("offers conversion for an idle standalone agent in one project", () => {
 		seed();
 		const binding = hmuxStandaloneBinding("terminal-session", "workspace-1");
 		useStore.setState({
@@ -348,7 +348,6 @@ describe("Spaces row runtime subscriptions", () => {
 			useStore.getState().setSessionCwd(sessionId, "/repo/terminal");
 			useStore.getState().setSessionAgentRuntimeState(sessionId, runtime("none"));
 		}
-		useStore.getState().setUiPrefs({ interfaceMode: "pro" });
 		const hook = renderHook(() => useSpaces());
 		const promotion = (key: string) =>
 			hook.result.current.find((row) => row.key === key)?.managedPromotion;
@@ -356,7 +355,5 @@ describe("Spaces row runtime subscriptions", () => {
 		// A remote standalone shell is never promoted to a local managed session.
 		expect(promotion("term:remote")).toBe("hidden");
 
-		act(() => useStore.getState().setUiPrefs({ interfaceMode: "basic" }));
-		expect(promotion("term:one")).toBe("hidden");
 	});
 });

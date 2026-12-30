@@ -43,8 +43,8 @@ function conversationView(
 	return { offered, live };
 }
 
-/** One authority for the pane's View menu and the view it presents, in Basic
- * and Pro alike. The Conversation never switches the runtime. */
+/** One authority for the pane's View menu and the view it presents.
+ * The Conversation never switches the runtime. */
 export function nativeConversationViewAvailability(
 	agent: Agent,
 	runtime: HmuxAgentRuntimeState | undefined,
