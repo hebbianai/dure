@@ -208,3 +208,100 @@ async fn a_replay_gap_keeps_a_settled_history_incomplete() {
     assert!(!receipt.timeline_changed);
     assert!(!tail(&store).await.binding.history_complete);
 }
+
+#[tokio::test]
+async fn hydration_and_settling_seek_boundaries_in_the_current_epoch_after_upgrade() {
+    use crate::agent_timeline::HISTORY_BOUNDARIES;
+    use sqlx::Row;
+
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("boundaries.sqlite");
+    let binding = AgentInteractionBindingV1 {
+        provider_conversation_ref: None,
+        history_complete: false,
+        ..interaction_binding()
+    };
+    let sid = &binding.interaction_session_id;
+    let store = provision_with_binding(&path, binding.clone()).await;
+    sqlx::raw_sql(
+        "DROP INDEX agent_timeline_rows_history_boundary;
+         UPDATE store_metadata SET schema_version = 131;",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    let insert = async |store: &SqliteDomainStore, epoch: &str, seq: i64, body: &str| {
+        sqlx::query(
+            "INSERT INTO agent_timeline_rows
+                (interaction_session_id, timeline_epoch, sequence, item_id, body_json, created_at_ms)
+             VALUES (?1, ?2, ?3, ?2 || '-' || ?3, ?4, 100)",
+        )
+        .bind(sid.as_str())
+        .bind(epoch)
+        .bind(seq)
+        .bind(body)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    };
+    let epoch = binding.timeline_epoch.as_str();
+    let gap = history_boundary_item(PROVIDER_HISTORY_TRUNCATED_BOUNDARY_V1, 1);
+    insert(
+        &store,
+        "earlier",
+        1,
+        &serde_json::to_string(&gap.body).unwrap(),
+    )
+    .await;
+    insert(&store, epoch, 1, "{").await;
+    store.close().await;
+
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {HISTORY_BOUNDARIES}"
+    )))
+    .bind(sid.as_str())
+    .bind(epoch)
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+    let seek = "INDEX agent_timeline_rows_history_boundary \
+                (interaction_session_id=? AND timeline_epoch=?)";
+    assert!(
+        details.iter().any(|step| step.contains(seek)),
+        "{details:?}"
+    );
+
+    insert(&store, epoch, 2, "{").await;
+    assert!(matches!(
+        store.agent_history_hydration_authority(sid).await,
+        Err(DomainStoreErrorV1::IdentityConflict { .. })
+    ));
+    commit(&store, 1, vec![settle()]).await;
+    assert!(
+        store
+            .agent_interaction(sid)
+            .await
+            .unwrap()
+            .unwrap()
+            .history_complete
+    );
+
+    commit(
+        &store,
+        2,
+        vec![
+            boundary(PROVIDER_COMPACTION_HISTORY_BOUNDARY_V1),
+            boundary(PROVIDER_HISTORY_TRUNCATED_BOUNDARY_V1),
+            settle(),
+        ],
+    )
+    .await;
+    let authority = store.agent_history_hydration_authority(sid).await.unwrap();
+    assert!(!authority.binding.history_complete);
+    assert_eq!(
+        authority.disposition,
+        AgentHistoryHydrationDispositionV1::KnownGap
+    );
+}
