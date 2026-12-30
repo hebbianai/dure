@@ -106,12 +106,15 @@ export function useProviderSuggestion(
 	}, [key, target, host, project, permission, interaction, preparing]);
 	const latest = key && answer?.key === key ? answer : undefined;
 	const checkingProfile = !!(target && !host && wantAuto && (!current || current.missingSince !== undefined));
+	const retryProfile = wantAuto && current && !current.supported && !current.older && !checkingProfile
+		? () => setSupport(undefined) : undefined;
 	const pending = checkingProfile || (enabled && !latest);
 	// An explicit Auto pick cannot silently turn into a direct start when
 	// the person moves this draft to an older host.
 	const unavailable = open && choices.autoProvider === true && !supported && !pending;
 	return {
 		supported,
+		...(retryProfile ? { retryProfile } : {}),
 		...(checkingProfile ? { checkingProfile: true } : {}),
 		...(current?.older ? { older: true } : {}),
 		afterSetup: () => setSetupRevision((value) => value + 1),

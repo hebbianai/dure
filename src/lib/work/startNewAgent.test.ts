@@ -189,7 +189,9 @@ describe("New's account preview", () => {
 	function planned(sent: StartNewAgentRequest, executionProfile: typeof work | { kind: "provider_default" }, accountNotice?: unknown) {
 		const call = response({ plan: {
 			...response().result.receipt.plan,
-			request: { agentName: "review-3", providerId: sent.provider, idempotencyKey: sent.requestId, executionProfile, worktree: sent.cloud },
+			...(sent.manualLogin ? { providerLaunchDefaults: { permissionOverride: "require_approvals" } } : {}),
+			request: { agentName: "review-3", providerId: sent.provider, idempotencyKey: sent.requestId, executionProfile,
+				worktree: sent.cloud, ...(sent.manualLogin ? { permissionMode: "default" } : {}) },
 			...(sent.cloud ? { launch: { interactionProfile: "structured_protocol" } } : {}),
 		} });
 		return { ...call, result: { ...call.result, accountNotice } };
@@ -1628,9 +1630,37 @@ describe("Work Auto", () => {
 		},
 	);
 
+	it("recovers a lost preparation recorded before restart without sending on reload", async () => {
+		const start = automatic();
+		const ready = selection(start.requestId);
+		fixture.request.mockRejectedValueOnce(new Error("lost"));
+		await expect(startNewAgent(start)).rejects.toThrow();
+		const saved = readNewAgentAttempt()!.request;
+		const successor = testDureBackendRouteAuthority("backend-1", "generation-2");
+		fixture.route.mockResolvedValue(successor);
+		const reply = { ...ready, backend: successor.backend, routeAuthority: successor };
+		fixture.status.mockImplementation(async (_key, authority) => {
+			if (authority.backend.generation === "generation-1") throw new DureBackendRequestError(
+				"backend_route_changed", "Restarted", { kind: "authority_changed" },
+			);
+			return { ...reply, result: { schemaVersion: 1, receipt: {
+				...ready.result.receipt, state: "applying", recovery: { kind: "continue" },
+			} } };
+		});
+		await expect(startNewAgent({ ...saved, checkOnly: true })).rejects.toThrow();
+		expect(fixture.request).toHaveBeenCalledOnce();
+		fixture.request.mockResolvedValueOnce({ ...reply, result: { ...ready.result, providerNotice: notice } })
+			.mockResolvedValueOnce(reply);
+		await expect(startNewAgent(saved)).resolves.toMatchObject({ agentId: "agent-1" });
+		expect(fixture.request.mock.calls.slice(1).map(([, body, target]) => [
+			target.authority, body.idempotencyKey, body.providerId, body.prepareOnly,
+		])).toEqual([[successor, start.requestId, "auto", true], [successor, start.requestId, "claude", undefined]]);
+		expect(fixture.open).toHaveBeenCalledOnce();
+	});
+
 	for (const how of ["Auto", "manualLogin"]) {
-		it.each(["missing", "unfinished", "other backend", "other target", "other generation", "uncertain"])(
-			"checks a saved %s receipt after restart, applying only on explicit retry (" + how + ")", async (scenario) => {
+		it.each(["missing", "unfinished", "other backend", "other target", "two restarts", "empty generation", "wrong mode", "uncertain"])(
+			`checks a saved %s receipt after restart, applying only on explicit retry (${how})`, async (scenario) => {
 				const start = how === "Auto" ? automatic() : request({
 					provider: "claude", accountId: profile.reference_id, accountChoice: "fixed", permission: "require_approvals",
 					manualLogin: { ...profile, kind: "credential_reference" },
@@ -1644,19 +1674,20 @@ describe("Work Auto", () => {
 				const stored = readNewAgentAttempt()!;
 				expect(stored.prepared.body.providerId).toBe("claude");
 				const successor = testDureBackendRouteAuthority(
-					scenario === "other backend" ? "other" : "backend-1", "generation-2",
+					scenario === "other backend" ? "other" : "backend-1", scenario === "two restarts" ? "generation-3" : "generation-2",
 					scenario === "other target" ? "other" : undefined,
 				);
 				fixture.route.mockResolvedValue(successor);
 				const plan = ready.result.receipt.plan;
+				const recorded = scenario === "two restarts" || scenario === "empty generation"
+					? { ...plan, authority: { ...plan.authority, backendGeneration: scenario === "two restarts" ? "generation-2" : "" } }
+					: scenario === "wrong mode" ? { ...plan, request: { ...plan.request, permissionMode: "skip_permissions" } } : plan;
 				const fromSuccessor = (call: ReturnType<typeof response>) =>
 					({ ...call, backend: successor.backend, routeAuthority: successor });
 				const status = scenario === "missing" ? {
 					backend: successor.backend, routeAuthority: successor, result: { schemaVersion: 1, receipt: null },
 				} : fromSuccessor(response({
-					plan: scenario === "other generation" ? { ...plan, authority: {
-						...plan.authority, backendGeneration: "unrelated",
-					} } : plan,
+					plan: recorded,
 					...(scenario === "uncertain" ? { state: "prompt_delivery_uncertain",
 						recovery: { kind: "do_not_replay_prompt", error_code: "agent_spawn_prompt_unanswered" } } : {
 						state: "retry_required", recovery: { kind: "retry_required",
@@ -1682,10 +1713,10 @@ describe("Work Auto", () => {
 				fixture.request.mockResolvedValue(fromSuccessor(response({
 					plan: scenario === "missing" ? { ...plan, authority: {
 						...plan.authority, backendGeneration: successor.backend.generation,
-					} } : plan,
+					} } : recorded,
 				})));
 				const retry = startNewAgent(stored.request);
-				if (scenario !== "missing" && scenario !== "unfinished") {
+				if (scenario !== "missing" && scenario !== "unfinished" && scenario !== "two restarts") {
 					await expect(retry).rejects.toThrow();
 					expect(fixture.request).toHaveBeenCalledTimes(2);
 					expect(readNewAgentAttempt()!.prepared.route).toEqual(route);

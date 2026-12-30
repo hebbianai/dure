@@ -302,6 +302,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		files: draft.files,
 		submitTarget: state.attempt?.requestId ?? JSON.stringify(launchIntent(state.choices)),
 		refusedBy: failed ?? state.auto?.error,
+		retryProfile: state.auto?.retryProfile,
 		profile: state.auto?.checkingProfile ? "checking" : state.auto?.older ? "older"
 			: state.auto?.enabled ? "ready" : undefined,
 		submit: (manual, picked) => void submit(manual, picked),
@@ -326,11 +327,11 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		? terminal.disabled
 		: state.attempt
 			? Boolean(state.backendSetup)
-			: (!unfinished && state.auto?.missing) || Boolean(refusal) || unavailable || (state.auto?.pending && !state.auto.enabled && !state.auto.checkingProfile));
+			: (!unfinished && state.auto?.missing && !state.auto.retryProfile) || Boolean(refusal) || unavailable || (state.auto?.pending && !state.auto.enabled && !state.auto.checkingProfile));
 	const queueAction = useWorkNewQueueAction(state, {
 		hostName, queue, queueSupported, onQueued, pickingFolderRef, mountedRef, inputRef: input,
 		hide: Boolean(unsupported || cloud || terminal.waiting),
-		disabled: Boolean(state.auto?.missing || (state.auto?.pending && !state.auto.enabled) || problem || attachments.pending || folderOpen || pickingFolder),
+		disabled: Boolean(state.auto?.missing || state.auto?.retryProfile || (state.auto?.pending && !state.auto.enabled) || problem || attachments.pending || folderOpen || pickingFolder),
 		hasDraftContent: Boolean(shown.body.trim() || shown.files.length),
 		sending: draft.sending,
 		onFailure: (cause, failedFor, message) => { setCause(cause); setFailedFor(failedFor && { ...state.choices, ...failedFor }); setError(message); if (cause === undefined) setInstalled(undefined); },

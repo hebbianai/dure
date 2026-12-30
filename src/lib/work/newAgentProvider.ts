@@ -4,7 +4,7 @@ import {
 	parseAgentExecutionProfileV1, sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { invalidRunReceipt } from "@/lib/ipc/dureAgentRun";
-import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
+import { isDureDomainIdV1, isDureWireTokenV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import type { PreparedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 
@@ -18,40 +18,37 @@ const modes = new Map([
 	["bypass_approvals", "skip_permissions"],
 ]);
 
-export function verifyProviderAuthority(
-	start: PreparedNewAgent, plan: Record<string, unknown> | undefined, current: string,
-) {
-	const authority = asRecord(plan?.authority);
-	const creator = start.route.backend;
-	if (authority?.backendId !== creator.id ||
-		(authority.backendGeneration !== creator.generation && authority.backendGeneration !== current))
-		throw invalidRunReceipt();
-}
-
-/** Check both the prepared plan and the receipt before trusting its choice.
- * The displayed suggestion is never a credential or a start instruction. */
-export function verifyAutoPlan(
+/** A replay retains the generation that wrote the plan, even across several
+ * restarts. The transport separately checks the exact live route. */
+export function verifyProviderPlan(
 	start: PreparedNewAgent,
 	plan: Record<string, unknown> | undefined,
-	current = start.route.backend.generation,
 ) {
-	verifyProviderAuthority(start, plan, current);
 	const { body } = start;
+	const authority = asRecord(plan?.authority);
 	const request = asRecord(plan?.request);
 	const login = parseAgentExecutionProfileV1(request?.executionProfile);
 	const permission = body.permissionOverride;
 	if (!request || !isDureDomainIdV1(plan?.agentId) ||
+		authority?.backendId !== start.route.backend.id || !isDureWireTokenV1(authority.backendGeneration) ||
 		request.idempotencyKey !== body.idempotencyKey ||
 		request.interactionPreference !== body.interactionPreference ||
 		(body.interactionPreference === "native_cli" && asRecord(plan?.launch)?.interactionProfile !== "native_cli") ||
-		!validAutomaticSelection(request.providerId, login, request.model, body.model as string | undefined) ||
 		!login || (login.kind === "credential_reference" && !login.credential_generation) ||
 		typeof permission !== "string" || !modes.has(permission) ||
 		asRecord(plan?.providerLaunchDefaults)?.permissionOverride !== permission ||
 		request.permissionMode !== modes.get(permission) ||
 		request.effort !== body.effort ||
-		(body.providerId !== "auto" && (request.providerId !== body.providerId ||
+		(body.providerId !== "auto" && (request.providerId !== body.providerId || request.model !== body.model ||
 			!body.executionProfile || !sameAgentExecutionProfileV1(login, body.executionProfile))))
+		throw invalidRunReceipt();
+	return { request, login };
+}
+
+/** The displayed suggestion is never a credential or a start instruction. */
+export function verifyAutoPlan(start: PreparedNewAgent, plan: Record<string, unknown> | undefined) {
+	const { request, login } = verifyProviderPlan(start, plan);
+	if (!validAutomaticSelection(request.providerId, login, request.model, start.body.model as string | undefined))
 		throw invalidRunReceipt();
 	return { provider: request.providerId, login, model: request.model };
 }

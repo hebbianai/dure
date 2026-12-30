@@ -13,12 +13,13 @@ export type ManualLogin = NonNullable<ReturnType<typeof manualLogin>>;
 /** A deferred Send belongs to the same draft choices, and a manual
  * account button also belongs to the refusal that offered it. */
 export function useWorkNewAttachments({
-	files, submitTarget, refusedBy, submit, onError, profile,
+	files, submitTarget, refusedBy, submit, onError, profile, retryProfile,
 }: {
 	files: readonly TeamDraftFile[];
 	submitTarget: string;
 	refusedBy: unknown;
 	submit: (manual?: ManualLogin, picked?: ProviderPick) => void;
+	retryProfile?: () => void;
 	profile?: "checking" | "ready" | "older";
 	onError: (message: string) => void;
 }) {
@@ -76,7 +77,7 @@ export function useWorkNewAttachments({
 		if (!active) return;
 		const { open, choices } = useWorkNewStore.getState();
 		if (!open || deferred.current?.choices !== choices) return release(false);
-		if (profile === "older") setStopped({ choices, older: true });
+		if (profile === "older" || !profile) setStopped({ choices, older: profile === "older" });
 		if (profile !== "checking" || !attachments.submitHeld() || active.target !== submitTarget)
 			release(profile === "ready" && active.target === submitTarget);
 	});
@@ -109,11 +110,12 @@ export function useWorkNewAttachments({
 		deferSubmit(manual?: ManualLogin) {
 			if (deferred.current?.profile) return true;
 			setStopped(undefined);
-			if (!manual && profile === "checking") {
+			if (!manual && (profile === "checking" || retryProfile)) {
 				const finish = attachments.holdSubmit();
 				if (finish) {
 					deferred.current = { choices: useWorkNewStore.getState().choices, refusedBy, profile: { finish, target: submitTarget } };
 					setWaiting(true);
+					retryProfile?.();
 				}
 				return true;
 			}

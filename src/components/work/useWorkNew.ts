@@ -121,7 +121,8 @@ export function useWorkNew(observe = true) {
 		: awaitingPlace ? { ...suggestion, pending: true } : suggestion;
 	// Keep the draft's intent stable while this computer answers.
 	// Only a positive capability can release a held Send.
-	const choices: NewAgentChoices = auto.enabled || (!state.attempt && auto.checkingProfile)
+	const awaitingAuto = auto.checkingProfile || !!auto.retryProfile;
+	const choices: NewAgentChoices = auto.enabled || (!state.attempt && awaitingAuto)
 		? { ...automatic, autoProvider: true, provider: auto.pick?.provider ?? saved.provider, accountId: null }
 		: state.attempt?.autoProvider
 			? { ...state.attempt, permission: autoPermission(state.attempt.permission) }
@@ -131,7 +132,7 @@ export function useWorkNew(observe = true) {
 	// person explicitly chose one, picked a server/cloud, or started sending.
 	useEffect(() => {
 		if (
-			auto.pending || auto.enabled ||
+			auto.pending || auto.enabled || awaitingAuto ||
 			!state.open ||
 			!state.choices ||
 			state.choices.autoProvider !== undefined ||
@@ -155,7 +156,7 @@ export function useWorkNew(observe = true) {
 			selectedAccount(provider, state.choices.hostId),
 		);
 	}, [
-		auto.pending, auto.enabled,
+		auto.pending, auto.enabled, awaitingAuto,
 		state.open,
 		state.choices,
 		state.attempt,
@@ -350,7 +351,7 @@ export function useWorkNew(observe = true) {
 			const namedCloud = patch.cloud || patch.cloudIfPossible;
 			if (patch.provider || (patch.accountId !== undefined && patch.hostId === undefined) || patch.model || patch.effort || namedCloud) {
 				patch = { ...patch, autoProvider: false };
-				if (auto.enabled || auto.checkingProfile || saved.autoProvider) patch = {
+				if (auto.enabled || awaitingAuto || saved.autoProvider) patch = {
 					provider: choices.provider, accountId: selectedAccount(choices.provider, choices.hostId),
 					...patch, permission: namedCloud
 						? patch.permission ?? choices.permission
@@ -360,7 +361,7 @@ export function useWorkNew(observe = true) {
 			if (patch.hostId !== undefined && patch.hostId !== saved.hostId && wantsAuto)
 				patch = { ...patch, permission: patch.permission ?? choices.permission };
 			const { provider, hostId } = { ...choices, ...patch };
-			const brings = (!!patch.provider && (provider !== saved.provider || auto.enabled || auto.checkingProfile)) || hostId !== saved.hostId;
+			const brings = (!!patch.provider && (provider !== saved.provider || auto.enabled || awaitingAuto)) || hostId !== saved.hostId;
 			state.change(brings ? { ...patch, accountId: selectedAccount(provider, hostId), accountChoice: "app_selected" } : patch);
 		},
 		show(prefill?: QuickDispatchPrefill) {

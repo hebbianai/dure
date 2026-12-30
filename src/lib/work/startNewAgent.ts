@@ -1,5 +1,5 @@
 import { PROVIDER_CHOICE, prepareWithProviderCheck, providerCheckIncomplete } from "../../../cli/lib/contracts/launch-provider.mjs";
-import { acceptLaunchProvider, autoPermission, verifyAutoPlan, verifyProviderAuthority } from "./newAgentProvider";
+import { acceptLaunchProvider, autoPermission, verifyAutoPlan, verifyProviderPlan } from "./newAgentProvider";
 import { canLaunchProvider, launchPlatform } from "@/lib/agents/providerCatalog";
 import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { UNPICKED_ACCOUNT_CHOICES, accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
@@ -214,9 +214,9 @@ async function statusOf(attempt: NewAgentAttempt) {
 			throw cause;
 		if (attempt.request.autoProvider || attempt.request.manualLogin) {
 			const status = await read(route);
-			// The successor can recover the files of a missing preparation.
-			// Keep a possible apply pinned to the original plan in storage.
-			if (awaitingProvider(attempt) && missingReceipt(status))
+			// Only a preparation was sent. Recover its files or ask for
+			// its recorded plan on this verified route on explicit retry.
+			if (awaitingProvider(attempt))
 				attempt.prepared = { ...attempt.prepared, route };
 			return status;
 		}
@@ -360,13 +360,10 @@ function verifyProviderStatus({ request, prepared }: NewAgentAttempt, status: Du
 	const plan = asRecord(receipt?.plan);
 	if (!lifecycle || receipt?.schemaVersion !== 1 || !plan ||
 		lifecycle.state === "manual_intervention_required") throw invalidRunReceipt();
-	if (request.autoProvider) verifyAutoPlan(prepared, plan, status.routeAuthority.backend.generation);
+	if (request.autoProvider) verifyAutoPlan(prepared, plan);
 	else {
-		verifyProviderAuthority(prepared, plan, status.routeAuthority.backend.generation);
-		const target = asRecord(plan.request);
-		const login = parseAgentExecutionProfileV1(target?.executionProfile);
-		if (!login || !request.manualLogin || !sameAgentExecutionProfileV1(login, request.manualLogin) ||
-			target?.idempotencyKey !== request.requestId || target.providerId !== request.provider) throw invalidRunReceipt();
+		const { login } = verifyProviderPlan(prepared, plan);
+		if (!request.manualLogin || !sameAgentExecutionProfileV1(login, request.manualLogin)) throw invalidRunReceipt();
 	}
 }
 
@@ -541,6 +538,7 @@ async function sendStart(attempt: NewAgentAttempt, check?: ProviderCheck): Promi
 			}
 		}
 		if (preview) {
+			if (request.manualLogin) verifyProviderPlan(prepared, asRecord(asRecord(preview.result.receipt)?.plan));
 			attempt.prepared = acceptLaunchAccount(prepared, preview.result, choice, request.cloud);
 			if (attempt.prepared.accountNotice) await keepNewAgentAttempt(attempt);
 		}
@@ -615,9 +613,8 @@ async function completeStart(
 	const plan = asRecord(receipt?.plan);
 	const planned = asRecord(plan?.request);
 	const login = parseAgentExecutionProfileV1(planned?.executionProfile);
-	const generation = call.routeAuthority.backend.generation;
-	const automatic = request.autoProvider ? verifyAutoPlan(start, plan, generation) : undefined;
-	if (request.manualLogin) verifyProviderAuthority(start, plan, generation);
+	const automatic = request.autoProvider ? verifyAutoPlan(start, plan) : undefined;
+	if (request.manualLogin) verifyProviderPlan(start, plan);
 	const note = keptNote(call.result);
 	const place = placeOf(call.result.place, start.body.place);
 	const recovery = asRecord(receipt?.recovery);

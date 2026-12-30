@@ -227,3 +227,18 @@ it("distinguishes the first profile read from a supported suggestion and an olde
 	expect(result.current.checkingProfile).toBeFalsy();
 	expect(api.suggest).not.toHaveBeenCalled();
 });
+
+it("waits for a deliberate retry after the local profile is missing twice", async () => {
+	api.profiles.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+	api.suggest.mockResolvedValue({ provider: "claude" });
+	const { result } = renderHook(() => useProviderSuggestion(true, "local", choice, true));
+	await act(async () => {});
+	await act(async () => dureBackendAnswers.note("local", Date.now() + 1));
+	expect(api.profiles).toHaveBeenCalledTimes(2);
+	expect(api.suggest).not.toHaveBeenCalled();
+	expect(result.current.retryProfile).toBeTypeOf("function");
+	await act(async () => result.current.retryProfile?.());
+	expect(result.current.pick?.provider).toBe("claude");
+	expect(api.profiles).toHaveBeenCalledTimes(3);
+	expect(result.current.retryProfile).toBeUndefined();
+});
