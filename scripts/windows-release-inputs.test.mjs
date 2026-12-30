@@ -213,6 +213,19 @@ describe("the Windows build of a release", () => {
     expect(new Set(runners)).toEqual(new Set(["ubuntu-24.04", "windows-2025"]));
   });
 
+  it("carries the list of the programs for SSH hosts, and requires it of the installed app", () => {
+    const steps = ({ steps }) => steps.map(({ run }) => run ?? "").join("\n");
+    expect(steps(release.jobs.inputs)).toMatch(/hmux-remote\.tar\.gz/);
+    expect(release.jobs.installer.with["published-host-tools"]).toBe(true);
+    // A nightly build belongs to no release that has the programs.
+    expect(build.on.workflow_call.inputs["published-host-tools"].default).toBe(false);
+    expect(workflow("windows-desktop.yml").jobs.installer.with).not.toHaveProperty("published-host-tools");
+    const asked = "${{ inputs.published-host-tools }}";
+    const [packs] = build.jobs.build.steps.filter(({ env }) => env?.PUBLISHED_HOST_TOOLS === asked);
+    expect(packs.run).toMatch(/host-tools\.mjs pack\n[^]*tauri\.host-tools\.conf\.json/);
+    expect(build.jobs.smoke.steps.at(-1).env.PUBLISHED_HOST_TOOLS).toBe(asked);
+  });
+
   it("publishes nothing: it can read, holds no secret, and keeps its files for 3 days", () => {
     for (const { permissions, jobs } of [release, build]) {
       expect(permissions).toEqual({ contents: "read" });

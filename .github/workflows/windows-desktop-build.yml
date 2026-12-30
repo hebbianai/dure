@@ -23,6 +23,13 @@ on:
         required: false
         default: false
         type: boolean
+      published-host-tools:
+        description: >-
+          The commit is a release's, which published the programs for SSH hosts:
+          carry their list only. The supply holds them as hmux-remote.tar.gz.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -68,7 +75,18 @@ jobs:
         env:
           DURE_CHECKOUT_HELPER_ARTIFACT_ROOT: ${{ runner.temp }}/windows-desktop-supply/checkout-helper
           HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ runner.temp }}/windows-desktop-supply/ghostty-proof
-        run: corepack pnpm app:windows:build
+          PUBLISHED_HOST_TOOLS: ${{ inputs.published-host-tools }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $listed = @()
+          if ($env:PUBLISHED_HOST_TOOLS -eq "true") {
+            tar -xzf (Join-Path $env:RUNNER_TEMP "windows-desktop-supply\hmux-remote.tar.gz") -C src-tauri/resources/hmux-remote
+            corepack pnpm git-checkout:remote:stage
+            node scripts/host-tools.mjs pack
+            $listed = "--config", "src-tauri/tauri.host-tools.conf.json"
+          }
+          corepack pnpm app:windows:build @listed
       - name: Collect the installer
         shell: pwsh
         run: |
@@ -147,6 +165,8 @@ jobs:
           path: ${{ runner.temp }}/windows-installer
       - name: Install, use and uninstall the app
         timeout-minutes: 15
+        env:
+          PUBLISHED_HOST_TOOLS: ${{ inputs.published-host-tools }}
         run: node scripts/qa/windows-desktop-smoke.mjs "${{ runner.temp }}/windows-installer"
 
   update:

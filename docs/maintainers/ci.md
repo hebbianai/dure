@@ -278,8 +278,10 @@ smoke, and those tests and lint.
 [Windows release build](../../.github/workflows/windows-release.yml) runs the same
 build and smokes for every release once its Release run has succeeded, from the
 release's own commit. The release doesn't wait for it, and it takes no Mac: the
-checkout helpers come from the release's Linux supply, and the terminal core
-proof from the newest nightly Windows build with the same recipe. It publishes
+programs for SSH hosts come from the release's Linux supply, and the terminal core
+proof from the newest nightly Windows build with the same recipe. The app lists
+those programs and downloads them from the release, as on macOS and Linux; a
+nightly build has no list, so it can't set up a terminal on a new host. It publishes
 nothing; its installer is unsigned and kept for 3 days. A failure opens an issue.
 A release run that made a draft of a branch, which is never published, gets no
 build.
