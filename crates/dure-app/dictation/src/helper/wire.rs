@@ -131,9 +131,9 @@ impl<R: Read> Hearer<R> {
 /// the socket asleep, about once in a few thousand on a busy Mac. The next read
 /// sees it, so this reads in short steps. It sets the socket's read timeout.
 pub fn closes(socket: &UnixStream, within: Option<Duration>) -> bool {
-    if socket.set_read_timeout(Some(CLOSE_STEP)).is_err() {
-        return false;
-    }
+    // macOS refuses a timeout once the other end has gone; a read then ends
+    // at once.
+    let _ = socket.set_read_timeout(Some(CLOSE_STEP));
     let started = Instant::now();
     let mut socket = socket;
     loop {
@@ -271,6 +271,10 @@ mod tests {
         });
         assert!(closes(&helper, Some(Duration::from_secs(10))));
         closing.join().unwrap();
+
+        let (dure, helper) = UnixStream::pair().unwrap();
+        drop(dure);
+        assert!(closes(&helper, Some(Duration::from_secs(10))));
 
         let (mut dure, helper) = UnixStream::pair().unwrap();
         dure.write_all(&[1]).unwrap();
