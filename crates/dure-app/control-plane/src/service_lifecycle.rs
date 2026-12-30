@@ -513,6 +513,8 @@ async fn serve_hub(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     // The checks below ask for folders that nobody else may open.
     #[cfg(windows)]
     let left_open = closed_home::prepare(&options.home);
+    #[cfg(windows)]
+    let dure_home = options.home.clone();
     // Before anything else, so that a crash while preparing leaves its line.
     // The very first start has no folder for it yet.
     let has_folder = backend_root.is_dir();
@@ -553,11 +555,15 @@ async fn serve_hub(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     // What a Dure process that ended left of its backend connections.
     let _ = std::thread::Builder::new()
         .name("ssh-folders".into())
-        .spawn(|| match dure_backend_client::remove_left_ssh_folders() {
-            0 => {}
-            count => crate::backend_log::record(crate::backend_log::event::ssh_folders_removed(
-                crate::backend_log::event::Count::of(count),
-            )),
+        .spawn(move || {
+            let count = dure_backend_client::remove_left_ssh_folders();
+            #[cfg(windows)]
+            let count = count + dure_backend_client::remove_ssh_folders_left_in(&dure_home);
+            if count > 0 {
+                crate::backend_log::record(crate::backend_log::event::ssh_folders_removed(
+                    crate::backend_log::event::Count::of(count),
+                ));
+            }
         });
     let descriptor = &prepared.runtime.state.descriptor;
     start.enter(StartStep::RecordRun);

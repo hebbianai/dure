@@ -120,11 +120,26 @@ impl DureBackendTransportError {
         }
     }
 
+    /// This computer's `ssh` wouldn't use the profile's key file, and `why` says
+    /// which file that is.
+    #[cfg(windows)]
+    pub(crate) fn refused_key(code: &str, why: &str) -> Self {
+        Self::with_details(code, why, Some(serde_json::json!({ "keyFile": "refused" })))
+    }
+
+    fn of_key_file(&self) -> bool {
+        self.details
+            .as_ref()
+            .is_some_and(|details| details.get("keyFile").is_some())
+    }
+
     /// The message for a log, a phone or another computer: of a route, only
-    /// that it failed.
+    /// that it failed, and of a key file, not which.
     pub fn message_without_route(&self) -> &str {
         if self.of_route() {
             "the route to the backend's server failed"
+        } else if self.of_key_file() {
+            "ssh doesn't use the profile's key file"
         } else {
             &self.message
         }
@@ -191,6 +206,14 @@ mod tests {
                 failure(code)
             );
         }
+    }
+
+    #[test]
+    fn a_refused_key_file_is_named_only_at_this_computer() {
+        let details = Some(json!({ "keyFile": "refused" }));
+        let error = DureBackendTransportError::with_details("code", "C:/keys/work", details);
+        assert_eq!(error.message(), "C:/keys/work");
+        assert!(!error.message_without_route().contains("keys"));
     }
 
     #[test]

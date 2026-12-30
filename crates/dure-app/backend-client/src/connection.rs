@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 
 use dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1;
+use hebbian_bounded_process::without_console_window;
 use serde_json::json;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -123,6 +124,16 @@ async fn ssh_ended(
             Ok(Some(Ok(true)))
         )
     {
+        #[cfg(windows)]
+        if materials.identity_file().is_none()
+            && let Some(passed_over) = ssh::passed_over_default_key()
+        {
+            return DureBackendTransportError::with_details(
+                "backend_transport_ssh_failed",
+                &passed_over.message,
+                Some(json!({ "login": "denied", "keyFile": "refused" })),
+            );
+        }
         return DureBackendTransportError::with_details(
             "backend_transport_ssh_failed",
             &ssh::login_failure(
@@ -373,7 +384,6 @@ async fn spawn_ssh(
             "the selected backend endpoint is unsupported",
         ));
     };
-    ssh::servers_supported()?;
     let references = selected.ssh_references.as_ref().ok_or_else(|| {
         DureBackendTransportError::new(
             "backend_transport_reference_unavailable",
@@ -404,10 +414,16 @@ async fn spawn_ssh(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut process = command.spawn().map_err(|_| {
+    without_console_window(command.as_std_mut());
+    let mut process = command.spawn().map_err(|error| {
+        let missing = cfg!(windows) && error.kind() == std::io::ErrorKind::NotFound;
         DureBackendTransportError::new(
             "backend_transport_ssh_unavailable",
-            "the SSH backend transport could not be started",
+            if missing {
+                "Windows' OpenSSH Client is missing; add it in Settings > System > Optional features, then try again"
+            } else {
+                "the SSH backend transport could not be started"
+            },
         )
     })?;
     let mut stderr = JoinSet::new();
