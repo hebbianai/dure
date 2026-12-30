@@ -127,9 +127,7 @@ function FontSizeControl() {
 
 function PersistenceIndicator() {
   const [status, setStatus] = useState(persistenceStatus);
-  // Only a failed save shows, in every mode: it is a data-loss signal. The
-  // quiet confirmations (saving, saved) that pro mode used to keep came off
-  // 2026-09-10 (owner call) — normal execution stays quiet.
+  // Only failed saves need attention.
   useEffect(() => subscribePersistenceStatus(setStatus), []);
   if (status.phase !== "error") return null;
   const title = t("common.saveFailed", {

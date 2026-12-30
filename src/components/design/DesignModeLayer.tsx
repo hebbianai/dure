@@ -5,7 +5,8 @@
 // 열어 짚는 것(B단계)은 모든 사용자용이고 그 캡처도 이 카드로 돌아온다. 예전에는
 // App이 이 레이어를 dev에서만 마운트해, 프로덕션에서는 창이 떠도 캡처가 갈 곳이
 // 없었다 — 설계 문서(design-mode.md)가 B단계를 "프로덕션 포함"으로 적어 둔 것과
-// 어긋났다. 주소 입력 다이얼로그와 ⌥⇧B는 PinpointButton이 소유한다.
+// 어긋났다.
+// PinpointLauncher owns the browser dialog and its catalog shortcut.
 import { useEffect, useState } from "react";
 import { DesignModeCaptureCard } from "@/components/design/DesignModeCaptureCard";
 import { subscribeDesignModeCaptures } from "@/lib/design/designModeCaptureEvents";

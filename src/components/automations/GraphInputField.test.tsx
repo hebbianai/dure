@@ -3,6 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { dailyReviewWorkflow } from "@/lib/automations/graphEditing";
 import { t } from "@/lib/i18n";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { chooseSelectValue, openSelect } from "@/test/select";
 import { GraphInputField } from "./GraphInputField";
 
@@ -15,11 +16,23 @@ function permissions() {
 	const node = definition.nodes[1];
 	const onChange = vi.fn();
 	const field = (commandApproval: boolean | null = true, inheritsBypass = false) => (
-		<GraphInputField commandApproval={commandApproval} inheritsBypass={inheritsBypass} field="permissionMode" spec={{ valueType: "string", required: false, acceptsOutput: false }}
+		<GraphInputField profileId="local" commandApproval={commandApproval} inheritsBypass={inheritsBypass} field="permissionMode" spec={{ valueType: "string", required: false, acceptsOutput: false }}
 			node={node} definition={definition} catalog={[]} projects={[]} onChange={onChange} onSelect={vi.fn()} />
 	);
 	return { node, field, onChange };
 }
+
+it.each(["local", "server"])("uses the launch platform for graph choices on %s", (profileId) => {
+	setDesktopPlatform("windows");
+	const { definition } = dailyReviewWorkflow(
+		{ name: "Review", collect: "Changes", review: "Review", prompt: "Review" }, "UTC", "project",
+	);
+	render(<GraphInputField profileId={profileId} commandApproval inheritsBypass={false} field="providerId"
+		spec={{ valueType: "string", required: true, acceptsOutput: false }}
+		node={definition.nodes[1]} definition={definition} catalog={[]} projects={[]} onChange={vi.fn()} onSelect={vi.fn()} />);
+	openSelect(screen.getByRole("combobox"));
+	expect(!!screen.queryByRole("option", { name: "Antigravity" })).toBe(profileId === "server");
+});
 
 it("shows only the selected computer's active approval hint", () => {
 	const { node, field } = permissions();

@@ -413,10 +413,6 @@ async function findRehostMenuItem() {
 beforeEach(() => {
   useAgentHostBuildStore.setState({ backends: {} });
   clearTestPaneHealth();
-  // Default to Pro for promotion and other advanced controls.
-  useStore.setState((state) => ({
-    uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
-  }));
   workspaceRuntimeMocks.desktopId = undefined;
   paneSplitMocks.openTerminalPanel.mockClear();
   paneSplitMocks.openSplitLauncherPanel.mockClear();
@@ -681,12 +677,9 @@ describe("PaneChrome", () => {
     );
   });
 
-  it.each(["basic", "pro"] as const)(
-    "opens the Hmux agent large-session view in %s mode",
-    (interfaceMode) => {
-      useStore.setState((state) => ({
-        uiPrefs: { ...state.uiPrefs, interfaceMode },
-      }));
+  it(
+    "opens the Hmux agent large-session view",
+    () => {
       const binding = hmuxManagedBinding("session-1", "workspace-1");
       const agent = makeAgent({
         id: "large-session",
@@ -1066,14 +1059,7 @@ describe("PaneChrome", () => {
     expect(
       await screen.findByRole("menuitem", { name: "최근 작업" }),
     ).toBeTruthy();
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Host ID 복사" }),
-    );
-    await waitFor(() =>
-      expect(clipboardMocks.writeText).toHaveBeenCalledWith("local"),
-    );
-
-    openPaneMenu();
+    expect(screen.queryByRole("menuitem", { name: "Host ID 복사" })).toBeNull();
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "Pane 정보…" }),
     );
@@ -1189,7 +1175,6 @@ describe("PaneChrome", () => {
     expect(dropdownLabels).toEqual([
       "Pane 제목 변경…",
       "Pane 정보…",
-      "Pane ID 복사",
       "Pane 고정",
       "닫기",
     ]);
@@ -1235,24 +1220,17 @@ describe("PaneChrome", () => {
     expect(outsideAction).toHaveBeenCalledOnce();
   });
 
-  it("copies the host ID and pane ID from the pane menu", async () => {
+  it("copies the host ID and pane ID only from Pane information", async () => {
     renderPane("ssh:copy-pane", {
       binding: legacySshBinding("session-copy-id", "ssh-host-id"),
       cwd: "/repo",
     });
 
     openPaneMenu();
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Host ID 복사" }),
-    );
-    await waitFor(() =>
-      expect(clipboardMocks.writeText).toHaveBeenCalledWith("ssh-host-id"),
-    );
-
-    openPaneMenu();
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Pane ID 복사" }),
-    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Pane 정보…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Host ID 복사" }));
+    await waitFor(() => expect(clipboardMocks.writeText).toHaveBeenCalledWith("ssh-host-id"));
+    fireEvent.click(screen.getByRole("button", { name: "Pane ID 복사" }));
     await waitFor(() =>
       expect(clipboardMocks.writeText).toHaveBeenLastCalledWith("ssh:copy-pane"),
     );
@@ -1705,7 +1683,7 @@ describe("PaneChrome", () => {
     ).toBeTruthy();
   });
 
-  it("shows a direct managed promotion action for an idle standalone Codex pane", () => {
+  it("shows a menu-only managed promotion action for an idle standalone Codex pane", async () => {
     const workspaceId = "ws-1";
     const sessionId = "standalone-codex";
     useStore.setState({
@@ -1720,11 +1698,12 @@ describe("PaneChrome", () => {
       binding: hmuxStandaloneBinding(sessionId, workspaceId),
     });
 
-    const action = screen.getByLabelText("관리 세션으로 전환");
-    expect(action).not.toHaveProperty("disabled", true);
+    expect(screen.queryByLabelText("관리 세션으로 전환")).toBeNull();
+    openPaneMenu();
+    expect((await screen.findByRole("menuitem", { name: "관리 세션으로 전환" })).hasAttribute("data-disabled")).toBe(false);
   });
 
-  it("offers the managed promotion on a terminal backed by the canonical managed shell", () => {
+  it("offers the managed promotion on a terminal backed by the canonical managed shell", async () => {
     const sessionId = "managed-shell-codex";
     useStore.setState({
       projects: [localProject("project-1", "repo", "/repo")],
@@ -1738,10 +1717,8 @@ describe("PaneChrome", () => {
       binding: hmuxManagedBinding(sessionId, "dure-local-shells-v1"),
     });
 
-    expect(screen.getByLabelText("관리 세션으로 전환")).not.toHaveProperty(
-      "disabled",
-      true,
-    );
+    openPaneMenu();
+    expect((await screen.findByRole("menuitem", { name: "관리 세션으로 전환" })).hasAttribute("data-disabled")).toBe(false);
   });
 
   it("says that a terminal ended, and nothing while it runs", () => {
@@ -1759,7 +1736,7 @@ describe("PaneChrome", () => {
     expect(screen.getByText(t("common.exited"))).toBeTruthy();
   });
 
-  it("never offers local promotion on a remote standalone shell", () => {
+  it("never offers local promotion on a remote standalone shell", async () => {
     const sessionId = "remote-codex";
     useStore.setState({
       projects: [localProject("project-1", "repo", "/repo")],
@@ -1773,10 +1750,12 @@ describe("PaneChrome", () => {
       binding: remoteHmuxStandaloneBinding(sessionId, "ws-remote", "host-1", "nonce-1"),
     });
 
-    expect(screen.queryByLabelText("관리 세션으로 전환")).toBeNull();
+    openPaneMenu();
+    await screen.findByRole("menu");
+    expect(screen.queryByRole("menuitem", { name: "관리 세션으로 전환" })).toBeNull();
   });
 
-  it("explains why a working standalone Codex pane cannot be promoted yet", () => {
+  it("explains why a working standalone Codex pane cannot be promoted yet", async () => {
     const workspaceId = "ws-1";
     const sessionId = "standalone-working";
     useStore.setState({
@@ -1791,11 +1770,10 @@ describe("PaneChrome", () => {
       binding: hmuxStandaloneBinding(sessionId, workspaceId),
     });
 
-    expect(
-      screen.getByLabelText(
-        "에이전트가 작업을 마치면 관리 세션으로 전환할 수 있습니다.",
-      ),
-    ).toHaveProperty("disabled", true);
+    openPaneMenu();
+    const item = await screen.findByRole("menuitem", { name: /관리 세션으로 전환/ });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.textContent).toContain("에이전트가 작업을 마치면 관리 세션으로 전환할 수 있습니다.");
   });
 
   function managedMetadata(
@@ -1831,16 +1809,11 @@ describe("PaneChrome", () => {
     expect(screen.queryByRole("menuitem", { name: /버전으로 업데이트/ })).toBeNull();
   });
 
-  it.each([
-    ["basic", "context"], ["pro", "context"],
-    ["basic", "dropdown"], ["pro", "dropdown"],
-  ] as const)(
-    "refreshes the exact conversation on a new Host from the %s pane %s menu",
-    async (interfaceMode, surface) => {
+  it.each(["context", "dropdown"] as const)(
+    "refreshes the exact conversation on a new Host from the pane %s menu",
+    async (surface) => {
       const agent = localRehostAgent(hmuxManagedBinding("refresh-old", "ws-refresh"));
-      useStore.setState((state) => ({
-        agents: [agent], uiPrefs: { ...state.uiPrefs, interfaceMode },
-      }));
+      useStore.setState({ agents: [agent] });
       const { container } = renderAgentPane(agent);
       if (surface === "context") {
         fireEvent.contextMenu(container.querySelector(".pane-chrome") as HTMLElement);

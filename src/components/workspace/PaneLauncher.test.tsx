@@ -9,10 +9,12 @@ import {
 } from "@testing-library/react";
 import { type DockviewApi, DockviewReact } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { providerFreshManagedCmd } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import type { PaneSplitPaneParams } from "@/lib/workspace/pane/paneSplitTarget";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 
 const mocks = vi.hoisted(() => ({
 	terminal: vi.fn(),
@@ -341,7 +343,9 @@ describe("split pane launcher", () => {
 		);
 	});
 	it("preserves the inherited SSH host for both terminal and agent selection", async () => {
+		setDesktopPlatform("windows");
 		useStore.setState({
+			installedAgents: ["claude", "codex", "antigravity"],
 			sshHosts: [
 				{
 					id: "ssh-1",
@@ -354,6 +358,11 @@ describe("split pane launcher", () => {
 			],
 		});
 		const { api } = mount({ hostId: "ssh-1", cwd: "/srv/repo" });
+		expect(
+			screen.getByRole("button", {
+				name: providerFreshManagedCmd("antigravity", "default"),
+			}),
+		).toBeTruthy();
 		expect(
 			screen.queryByRole("button", { name: t("common.location") }),
 		).toBeNull();

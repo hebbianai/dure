@@ -1,3 +1,4 @@
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import type { Project } from "@/types";
@@ -505,7 +506,7 @@ describe("runQuickDispatch", () => {
 			projects: [project],
 			agents: [],
 			accounts: [],
-			uiPrefs: { interfaceMode: "basic", defaultAgentPane: "terminal" },
+			uiPrefs: { defaultAgentPane: "terminal" },
 		});
 		await runQuickDispatch(intent, deps as never);
 		const call = deps.runCanonical.mock.calls[0]?.[0];
@@ -514,7 +515,7 @@ describe("runQuickDispatch", () => {
 		expect(call.setupCommand).toContain("pnpm install");
 	});
 
-	it.each([undefined, { interfaceMode: "basic" }, { interfaceMode: "pro" }, { interfaceMode: "basic", defaultAgentPane: "chat" }])(
+	it.each([undefined, {}, { defaultAgentPane: "chat" }])(
 		"leaves the Chat default unpinned with the existing Chat setup path (uiPrefs %o)",
 		async (uiPrefs) => {
 			const deps = makeDeps();
@@ -1037,4 +1038,12 @@ describe("SSH dispatch pipeline", () => {
   expect(deps.runCanonical).not.toHaveBeenCalled();
   expect(deps.runRemote).toHaveBeenCalledOnce();
  });
+});
+
+it("refuses a new local dispatch without Windows turn-end support before preparing it", async () => {
+	setDesktopPlatform("windows");
+	const deps = makeDeps();
+	await runQuickDispatch({ ...intent, providerId: "antigravity" }, deps as never);
+	expect(outcome(deps)).toEqual({ done: 0, failed: 1 });
+	expect(deps.prepareCanonical).not.toHaveBeenCalled();
 });

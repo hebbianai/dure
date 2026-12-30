@@ -171,10 +171,7 @@ describe("a failed turn's actions", () => {
 				return this.hasAttribute("data-index") ? 32 : 600;
 			},
 		);
-		useStore.setState((state) => ({
-			chatDrafts: {},
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" },
-		}));
+		useStore.setState({ chatDrafts: {} });
 		mocks.checkForAppUpdatesInSettings.mockClear();
 	});
 

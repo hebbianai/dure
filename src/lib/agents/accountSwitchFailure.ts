@@ -4,6 +4,8 @@
 // its large window, a waiting switch and the phone all say the same.
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { findTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { credentialAccountName } from "@/lib/agents/agentLaunchCredential";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -570,6 +572,7 @@ export async function accountSwitchFailure(
 	targetCredentialId: string | null,
 	error: unknown,
 	client: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
+	backendProfileId?: string,
 ): Promise<unknown> {
 	// A switch the backend still drives after its error neither changed
 	// nothing nor needs another try (#2662).
@@ -666,7 +669,7 @@ export async function accountSwitchFailure(
 		return error;
 	}
 	const { agents, projects } = useStore.getState();
-	const agent = agents.find(({ id }) => id === agentId);
+	const agent = findTargetAgent({ agentId, backendProfileId });
 	const profileId =
 		agent &&
 		agentRuntimeTransitionBackendProfileId(
@@ -684,7 +687,10 @@ export async function accountSwitchFailure(
 			? reason(code, {
 					details: error.details,
 					account: accountName(targetCredentialId),
-					holderOf: holderIn(agents, agent),
+					holderOf: holderIn(
+						agents.filter((other) => agentTargetBackendProfileId(other, projects) === profileId),
+						agent,
+					),
 				})
 			: (repair?.check &&
 					parkedCheckWords(repair.check, {

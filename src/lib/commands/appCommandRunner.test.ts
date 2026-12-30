@@ -125,23 +125,22 @@ describe("readAppCommandContext Spaces", () => {
 
 	it("lists the views this window can open, from the rail's one list", () => {
 		useStore.setState({
-			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "basic" },
+			uiPrefs: { ...DEFAULT_UI_PREFS },
 		});
-		const basic = keys(readAppCommandContext(NO_TEAM));
-		// Basic folds Automations; Channels waits for the team space.
+		const withoutTeam = keys(readAppCommandContext(NO_TEAM));
 		// Retired SSH, Sessions, and Plugins tabs are no longer offered as sidebar views.
-		expect(basic).not.toContain("automations");
-		expect(basic).not.toContain("channels");
-		expect(basic).not.toContain("ssh");
-		expect(basic).not.toContain("recovery");
-		expect(basic).not.toContain("extension");
-		expect(basic).toContain("files");
+		expect(withoutTeam).toContain("automations");
+		expect(withoutTeam).not.toContain("channels");
+		expect(withoutTeam).not.toContain("ssh");
+		expect(withoutTeam).not.toContain("recovery");
+		expect(withoutTeam).not.toContain("extension");
+		expect(withoutTeam).toContain("files");
 		useStore.setState({
-			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "pro" },
+			uiPrefs: { ...DEFAULT_UI_PREFS },
 		});
-		const pro = keys(readAppCommandContext({ teamSpace: true, pluginViews: [] }));
-		expect(pro).toEqual(expect.arrayContaining(["automations", "channels"]));
-		expect(pro).not.toContain("extension");
+		const withTeam = keys(readAppCommandContext({ teamSpace: true, pluginViews: [] }));
+		expect(withTeam).toEqual(expect.arrayContaining(["automations", "channels"]));
+		expect(withTeam).not.toContain("extension");
 	});
 
 	it("lists the plugin views the person can see after the rail's, by name", () => {
@@ -165,13 +164,11 @@ describe("readAppCommandContext Spaces", () => {
 
 	it("names the view the window shows, not a saved one it cannot open", () => {
 		useStore.setState({
-			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "basic" },
+			uiPrefs: { ...DEFAULT_UI_PREFS },
 		});
-		useWindowSidebarStore.getState().showTab("automations");
-		// Basic shows Spaces for it, as the rail and the panel do; the saved
-		// tab stays for when Beta returns.
+		useWindowSidebarStore.getState().showTab("channels");
 		expect(readAppCommandContext(NO_TEAM).shownView).toBe("spaces");
-		expect(useWindowSidebarStore.getState().tab).toBe("automations");
+		expect(useWindowSidebarStore.getState().tab).toBe("channels");
 	});
 
 	it("lists registered SSH hosts for per-host terminal commands", () => {

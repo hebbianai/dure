@@ -11,6 +11,8 @@ import {
 	signedInOnlyRegistry,
 } from "@/lib/agents/agentAccountChoices";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
+import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import type { AgentRuntimeTarget } from "@/lib/agents/agentRuntimeTransitionTarget";
 import type { AccountChoices } from "@/lib/agents/registeredLoginAccounts";
 import {
 	projectAccountsSetTag,
@@ -24,6 +26,10 @@ import type { ProjectAccountsGetResultV1 } from "@/lib/ipc/dureProjectAccounts";
 import type { AccountProfile, Agent, Project, Provider } from "@/types";
 
 export interface SessionAccountReadPorts {
+	readonly agentForSession: (sessionId: string) => Agent | undefined;
+	readonly sessionIdOf: (agent: Agent) => string | undefined;
+	/** The same agent even after its session changes. */
+	readonly agentById: (target: AgentRuntimeTarget) => Agent | undefined;
 	readonly accounts: () => readonly AccountProfile[];
 	/** The projects whose hosts name the backend a session runs on. */
 	readonly projects: () => readonly Project[];
@@ -63,6 +69,10 @@ export function createSessionAccountReads(
 	now: () => number,
 	canConfirmOutsideProject: boolean,
 ) {
+	function targetOf(agent: Agent): AgentRuntimeTarget {
+		return { agentId: agent.id, backendProfileId: agentTargetBackendProfileId(agent, ports.projects()) };
+	}
+
 	function projectOf(agent: Agent) {
 		return ports
 			.projects()
@@ -188,5 +198,5 @@ export function createSessionAccountReads(
 		}
 	}
 
-	return { projectOf, readRegistry, remoteBackendOf, poolOf, read, choices, watch };
+	return { targetOf, projectOf, readRegistry, remoteBackendOf, poolOf, read, choices, watch };
 }

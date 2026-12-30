@@ -8,7 +8,6 @@ export const spaces: Record<string, string> = {
 	"spaces.projectInfo.sshHost": "SSH ホスト",
 	"spaces.locations.removeConfirm": "「{name}」のプロジェクトを一覧から削除しますか？",
 	"spaces.locations.openFolderFailed": "'{path}' を開けませんでした: {e}",
-	"spaces.managed.keepsRunning": "Dure を閉じたり再起動したりしても、セッションは実行を続けます。",
 	"spaces.locations.addSshHost": "SSH ホストを追加…",
 	"spaces.managed.convertPartialFailure": "{converted} 個のセッションを管理セッションに変換し、{failed} 個は既存の状態のまま残しました。最初のエラー: {error}",
 	"spaces.desktop.moveTo": "{name} に移動",

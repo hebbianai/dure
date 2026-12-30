@@ -61,7 +61,7 @@ useStore.setState((state) => ({
 	projects: [project], agents: [], accounts: [], activeAccounts: {}, sshHosts: [],
 	installedAgents: ["claude", "codex"], activeSpaceId: "guide-space",
 	spaces: [{ id: "guide-space", name: "Guide" }],
-	uiPrefs: { ...state.uiPrefs, interfaceMode: "basic", defaultProvider: "claude" },
+	uiPrefs: { ...state.uiPrefs, defaultProvider: "claude" },
 	ensureProjectForPath: async () => project,
 }));
 fixtureWindow.__DURE_PROVIDER_GUIDE__ = {

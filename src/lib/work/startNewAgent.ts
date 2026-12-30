@@ -1,3 +1,4 @@
+import { canLaunchProvider, launchPlatform } from "@/lib/agents/providerCatalog";
 import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { UNPICKED_ACCOUNT_CHOICES, accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
 import { describeLaunchAccount, launchAccountName } from "./launchAccountNotice";
@@ -83,6 +84,8 @@ const savedFiles = new Map<
 export async function prepareNewAgentStart(
 	request: StartNewAgentRequest,
 ): Promise<PreparedNewAgent> {
+	if (!canLaunchProvider(request.provider, launchPlatform(Boolean(request.hostId || request.cloud))))
+		throw new Error(t("work.new.noTurnEndOnWindows"));
 	if (request.cloud && !cloudWriter(request.provider))
 		throw new Error(t("work.new.backendRequired"));
 	const problem = cloudProblem(

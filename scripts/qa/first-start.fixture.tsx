@@ -94,7 +94,7 @@ await useStore.persist.rehydrate();
 useStore.setState(state => ({ projects: [], agents: [], sshHosts: [],
  accounts: [{ id: "codex-personal", name: "Personal", provider: "codex", dir: "/qa/accounts/codex-personal" }],
  installedAgents: ["codex"], activeAccounts: { codex: "codex-personal" },
- uiPrefs: { ...state.uiPrefs, defaultProvider: "codex", onboardingDismissed: false, firstStartHintsSeen: [], interfaceMode: "pro" },
+ uiPrefs: { ...state.uiPrefs, defaultProvider: "codex", onboardingDismissed: false, firstStartHintsSeen: [] },
 }));
 useWindowSidebarStore.setState({ tab: scene === "new" || scene === "minimum" ? "spaces" : "work", open: true, width: scene === "minimum" ? 207 : 300 });
 useWorkNewStore.setState({ open: scene === "empty", choices: { projectId: null, hostId: null, provider: "codex", accountId: "codex-personal", model: null, effort: null, permission: "inherit", name: null, reportsTo: null } });

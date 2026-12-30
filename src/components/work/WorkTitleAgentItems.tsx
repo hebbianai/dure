@@ -2,6 +2,7 @@ import { History } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { type AgentConversationList, AgentConversationItems } from "@/components/agents/AgentConversationControls";
 import { AgentProjectMoveItem } from "@/components/agents/AgentProjectMove";
+import { AgentMenuEntry } from "@/components/agents/AgentMenuEntry";
 import {
 	DropdownMenuSub,
 	DropdownMenuSubContent,
@@ -32,6 +33,7 @@ export function WorkTitleAgentItems({ agent, history }: { agent: Agent; history:
 					</DropdownMenuSubContent>
 				</DropdownMenuSub>
 			)}
+			<AgentMenuEntry menuId={`work:${agent.id}`} action="goal" />
 			{offersAgentProjectMove(agent) && (
 				<AgentProjectMoveItem
 					agentId={agent.id}
