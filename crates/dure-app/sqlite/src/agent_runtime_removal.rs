@@ -344,7 +344,8 @@ pub(crate) async fn forget_links_on(
             completed_at_ms,
         )
         .await?;
-        crate::child_result_notices::detach_on(connection, &run, None, completed_at_ms).await?;
+        crate::child_result_notices::detach_on(connection, &run, None, completed_at_ms, true)
+            .await?;
     }
     // An ended worker still needs its active route for its stop and any
     // in-flight deliveries. Release that route when its recipient leaves.

@@ -1,4 +1,7 @@
 //! Exercise moves with the same live inboxes as child delivery.
+#[path = "steer_tests.rs"]
+mod steer_tests;
+
 use super::child_result_delivery_tests::{
     BusyLead, apply_registered_child, chat_coordinator, manage_coordinator, parent_reads_inbox,
     register_child_project, report_child, spawn_registered_child,
@@ -1310,16 +1313,23 @@ async fn unread_unfinished_notice_follows_the_worker() {
 }
 
 async fn moved_to_busy_chat(state: &ServiceState) -> (Value, BusyLead, AgentSpawnJournalReceiptV1) {
+    move_from_terminal(state, false).await
+}
+
+async fn move_from_terminal(
+    state: &ServiceState,
+    by_session: bool,
+) -> (Value, BusyLead, AgentSpawnJournalReceiptV1) {
+    use super::child_result_delivery_tests::{PARENT_SESSION, PARENT_WORKSPACE};
     let (context, _) = prepare_exact_session_run(state).await;
     let original = manage_coordinator(state).await;
     let busy = BusyLead::start(state, &["later"]).await;
-    let worker = spawn_registered_child(
-        state,
-        json!({
-            "agentName":"first", "parentAgent":{"agentId":original}
-        }),
-    )
-    .await;
+    let fields = if by_session {
+        json!({"agentName":"first","parent":{"sessionId":PARENT_SESSION,"workspaceId":PARENT_WORKSPACE}})
+    } else {
+        json!({"agentName":"first","parentAgent":{"agentId":original}})
+    };
+    let worker = spawn_registered_child(state, fields).await;
     change(
         state,
         &worker.plan.agent_id,

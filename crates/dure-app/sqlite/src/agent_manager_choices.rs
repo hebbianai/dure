@@ -275,6 +275,7 @@ impl SqliteDomainStore {
                     .as_ref()
                     .map(|parent| (&movement.child, parent)),
                 record.updated_at_ms,
+                false,
             )
             .await?
             {

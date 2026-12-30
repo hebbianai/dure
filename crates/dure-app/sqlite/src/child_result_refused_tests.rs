@@ -342,7 +342,7 @@ async fn child_move_waits_for_the_queued_steer_receipt() {
     let (store, prepared, _) = drained(&root).await;
     let run = OperationIdV1::new("work-5").unwrap();
     let mut tx = store.pool.begin().await.unwrap();
-    let result = crate::child_result_notices::detach_on(&mut tx, &run, None, 201).await;
+    let result = crate::child_result_notices::detach_on(&mut tx, &run, None, 201, false).await;
     assert!(
         result.is_err(),
         "a pending provider receipt must fence the move"
@@ -350,7 +350,7 @@ async fn child_move_waits_for_the_queued_steer_receipt() {
     tx.rollback().await.unwrap();
     refuse(&store, &prepared).await;
     let mut tx = store.pool.begin().await.unwrap();
-    crate::child_result_notices::detach_on(&mut tx, &run, None, 205)
+    crate::child_result_notices::detach_on(&mut tx, &run, None, 205, false)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -378,4 +378,54 @@ async fn child_move_fences_old_writes_even_if_the_part_did_not_change() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_late_refusal_does_not_queue_a_detached_notice() {
+    let root = TempDir::new().unwrap();
+    let (store, prepared, _) = drained(&root).await;
+    // The removed conversation no longer holds this worker's part.
+    let run = OperationIdV1::new("work-5").unwrap();
+    let mut tx = store.pool.begin().await.unwrap();
+    crate::child_result_notices::detach_on(&mut tx, &run, None, 200, true)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    sqlx::query(
+        "INSERT INTO agent_notice_parents(agent_id,parent_id) VALUES('agent-work-5','next')",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    refuse(&store, &prepared).await;
+    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+}
+
+#[tokio::test]
+async fn moving_one_refused_part_keeps_the_sibling_in_the_queue() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("child-refused.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_notice("child-results-refused", "Both finished.");
+    store.enqueue_agent_turn(&input, None).await.unwrap();
+    let parts = ["work-5", "work-6"].map(|run| notice(run, Some(input.client_message_id.as_str())));
+    store.put_child_result_notices(&parts).await.unwrap();
+    let prepared = store
+        .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    refuse(&store, &prepared).await;
+    let mut tx = store.pool.begin().await.unwrap();
+    crate::child_result_notices::detach_on(&mut tx, &parts[0].operation_id, None, 205, false)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let queued = tail(&store).await.queued_inputs.inputs;
+    assert_eq!(queued.len(), 1);
+    assert!(queued[0].preview.contains("work-6"));
+    assert!(!queued[0].preview.contains("work-5"));
 }

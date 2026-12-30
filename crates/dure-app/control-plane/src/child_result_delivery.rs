@@ -1388,6 +1388,13 @@ async fn deliver_outcome(
             let Some(_delivery) = child.committing(state).await? else {
                 return Ok(None);
             };
+            if question {
+                state
+                    .store
+                    .supersede_child_steer(operation_id, &observed.marker)
+                    .await
+                    .map_err(crate::orchestration_store_error)?;
+            }
             if let (AgentInbox::Session(session), Some((record, delivery))) = (&inbox, pending) {
                 if record.is_settled_message()
                     && !state
@@ -2633,23 +2640,14 @@ pub(crate) fn client_entry_id(
 }
 
 fn outcome_digest(operation_id: &OperationIdV1, parent: &ChildParent, marker: &str) -> String {
-    let mut hash = Sha256::new();
-    let mut part = |value: &str| {
-        hash.update((value.len() as u64).to_be_bytes());
-        hash.update(value.as_bytes());
+    let (parent, workspace) = match parent {
+        ChildParent::Session(session) => (
+            session.session_id.as_str(),
+            Some(session.workspace_id.as_str()),
+        ),
+        ChildParent::Agent { agent_id, .. } => (agent_id.as_str(), None),
     };
-    part(operation_id.as_str());
-    match parent {
-        ChildParent::Session(session) => {
-            part(&session.session_id);
-            part(&session.workspace_id);
-        }
-        // The Agent alone names the parent: a Session recorded beside it
-        // doesn't change the IDs a parent Agent's outcomes had.
-        ChildParent::Agent { agent_id, .. } => part(agent_id.as_str()),
-    }
-    part(marker);
-    short_hex(&hash.finalize())
+    dure_app::child_result_digest(operation_id, parent, workspace, marker)
 }
 
 /// What a child whose provider has not got past its start waits on, where its

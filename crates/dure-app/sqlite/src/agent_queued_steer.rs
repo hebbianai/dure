@@ -1826,7 +1826,16 @@ async fn keep_notice_on(
     let input = &queued.client_message_id;
     match notice.kind {
         AgentNoticeKindV1::ChildResults => {
-            crate::child_result_refused::requeue_on(connection, session, first, input, at_ms).await
+            crate::child_result_refused::requeue_on(connection, session, first, input, at_ms)
+                .await?;
+            crate::child_result_notices::refresh_input_on(
+                connection,
+                session,
+                input,
+                Some((first, notice)),
+                at_ms,
+            )
+            .await
         }
         AgentNoticeKindV1::RemoteMessage
         | AgentNoticeKindV1::AccountMove

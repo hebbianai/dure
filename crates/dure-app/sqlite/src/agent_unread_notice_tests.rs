@@ -244,6 +244,13 @@ async fn a_notice_that_joined_a_cut_turn_waits_again_behind_the_message_that_beg
 async fn cut_child_results(
     root: &TempDir,
 ) -> (SqliteDomainStore, AgentTurnEffectReceiptV1, AgentNoticeV1) {
+    cut_with_move(root, false).await
+}
+
+async fn cut_with_move(
+    root: &TempDir,
+    moved: bool,
+) -> (SqliteDomainStore, AgentTurnEffectReceiptV1, AgentNoticeV1) {
     let store = provision(&root.path().join("unread-child-results.sqlite")).await;
     let input = notice_input("child-results-1", "The child finished.");
     store.enqueue_agent_turn(&input, None).await.unwrap();
@@ -264,6 +271,25 @@ async fn cut_child_results(
         .unwrap()
         .expect("the notice begins a turn");
     acknowledge(&store, 1, "child-results-1").await;
+    if moved {
+        let mut tx = store.pool.begin().await.unwrap();
+        crate::child_result_notices::detach_on(
+            &mut tx,
+            &dure_app::OperationIdV1::new("work-5").unwrap(),
+            None,
+            130,
+            false,
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_notice_parents(agent_id,parent_id) VALUES('agent-work-5','next')",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
     host_records(&store, 1, 1, exited(KILLED)).await;
     store
         .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
@@ -722,4 +748,11 @@ async fn a_long_conversation_is_not_read_whole_for_its_handovers() {
             "{steps:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn cut_turn_does_not_return_a_moved_result_to_the_old_parent() {
+    let root = TempDir::new().unwrap();
+    let (store, _, _) = cut_with_move(&root, true).await;
+    assert!(waiting(&store).await.is_empty());
 }

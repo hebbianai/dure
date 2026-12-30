@@ -1432,6 +1432,10 @@ impl RecordingCommands {
         *self.steer_refusal.lock().unwrap() = Some(code);
     }
 
+    pub(super) fn read_steers(&self) {
+        self.steer_ids.lock().unwrap().clear();
+    }
+
     pub(super) fn drop_steers_on_stop(&self) {
         self.drops_steers.store(true, Ordering::SeqCst);
     }
@@ -4002,7 +4006,7 @@ async fn a_v7_reader_reads_a_lead_with_notices_exactly_as_before_and_a_v8_reader
 }
 
 /// Where the person pressed Stop.
-enum StopFrom {
+pub(super) enum StopFrom {
     /// The desktop or the CLI, over the backend's connection.
     Connection,
     /// The phone, through the hub's chat.
@@ -4019,7 +4023,7 @@ async fn a_notice_claude_dropped_when_the_person_stopped_the_turn_on_the_phone_w
     a_dropped_notice_waits_again(StopFrom::Phone).await;
 }
 
-async fn interrupt_lead(
+pub(super) async fn interrupt_lead(
     state: &Arc<ServiceState>,
     binding: &AgentInteractionBindingV1,
     stop: StopFrom,

@@ -1,4 +1,4 @@
-//! Terminal child deliveries follow a move only until their first inbox read.
+//! Unread terminal messages and dropped Chat inputs follow the current parent.
 use super::*;
 use dure_app::{ChildOutcomeV1, ChildResultSummaryPart, OperationIdV1};
 
@@ -35,7 +35,86 @@ fn transaction_error(e: StoreError) -> DomainStoreErrorV1 {
     map_orchestration_store("terminal_child_transfer", e)
 }
 
+/// Reuse the ordinary transfer retry and its generation fence. The original
+/// parent determines the outcome ID, even after several changes of recipient.
+pub(crate) async fn transfer_chat_on(
+    connection: &mut SqliteConnection,
+    run: &OperationIdV1,
+    pending: &dure_app::ChildResultPendingNoticeV1,
+) -> Result<(), DomainStoreErrorV1> {
+    // Questions are sent from the current request, never from a snapshot.
+    if matches!(
+        pending.outcome,
+        ChildOutcomeV1::InputRequired
+            | ChildOutcomeV1::ApprovalRequired
+            | ChildOutcomeV1::DialogOpen
+            | ChildOutcomeV1::HeldPrompts
+    ) {
+        return Ok(());
+    }
+    let Some(receipt) = crate::agent_spawn::validated_receipt_by_operation(connection, run).await?
+    else {
+        return Ok(());
+    };
+    let request = &receipt.plan.request;
+    let (parent, workspace) = match (&request.parent_agent, &request.parent) {
+        (Some(agent), _) => (agent.agent_id.as_str(), None),
+        (_, Some(session)) => (
+            session.session_id.as_str(),
+            Some(session.workspace_id.as_str()),
+        ),
+        _ => return Ok(()),
+    };
+    let digest = dure_app::child_result_digest(run, parent, workspace, &pending.marker);
+    let part = TerminalPart {
+        run: run.clone(),
+        outcome_id: format!("message.child-result.{digest}"),
+        marker: pending.marker.clone(),
+        outcome: Some(pending.outcome),
+        name: pending.name.clone(),
+        title: format!("{} {}", pending.name, pending.outcome.phrase()),
+        markdown: pending.markdown.clone(),
+    };
+    let data = serde_json::to_string(&part).map_err(|e| serialization("terminal part", e))?;
+    sqlx::query(
+        "INSERT INTO child_result_terminal_deliveries
+        (outcome_id,message_id,operation_id,part_json,generation,waiting)
+        VALUES (?1,?1 || '.1',?2,?3,1,1)
+        ON CONFLICT(outcome_id) DO UPDATE SET waiting=1,generation=generation+1,
+        message_id=outcome_id || '.' || (generation+1),operation_id=excluded.operation_id,
+        part_json=excluded.part_json WHERE waiting=0",
+    )
+    .bind(&part.outcome_id)
+    .bind(run.as_str())
+    .bind(data)
+    .execute(&mut *connection)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
+
+// A newer terminal outcome supersedes the last Chat steer just as a
+// newer Chat part would. A later Stop cannot revive it.
+const SUPERSEDE_STEER: &str =
+    "UPDATE child_result_notices SET record_json=json_remove(record_json,'$.heardPart')
+     WHERE operation_id=?1 AND json_extract(record_json,'$.heardPart.marker')<>?2";
+
 impl crate::SqliteDomainStore {
+    /// A terminal request has its own live Message, without a transfer row.
+    pub async fn supersede_child_steer(
+        &self,
+        run: &OperationIdV1,
+        marker: &str,
+    ) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query(SUPERSEDE_STEER)
+            .bind(run.as_str())
+            .bind(marker)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
     /// Persist the parts before opening the Message. Only a delivery row,
     /// never this link alone, proves the inbox took it.
     pub async fn link_child_message(
@@ -47,6 +126,14 @@ impl crate::SqliteDomainStore {
             .begin_immediate_with_retry("link_child_message")
             .await?;
         for part in parts {
+            if part.outcome.is_some() {
+                sqlx::query(SUPERSEDE_STEER)
+                    .bind(part.run.as_str())
+                    .bind(&part.marker)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+            }
             let data =
                 serde_json::to_string(part).map_err(|e| serialization("terminal part", e))?;
             sqlx::query("INSERT INTO child_result_terminal_deliveries (outcome_id,message_id,operation_id,part_json)

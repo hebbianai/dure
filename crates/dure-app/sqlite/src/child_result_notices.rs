@@ -143,8 +143,13 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("write_child_result_notices", error))?;
         let mut parts = Vec::new();
         for mut part in conversation_on(&mut tx, conversation).await? {
-            if part.unhear(dropped) && current_on(&mut tx, &part).await? {
-                parts.push(part);
+            if part.unhear(dropped) {
+                if current_on(&mut tx, &part).await? {
+                    parts.push(part);
+                } else {
+                    transfer_on(&mut tx, &mut part).await?;
+                    put_on(&mut tx, &[part]).await?;
+                }
             }
         }
         put_on(&mut tx, &parts).await?;
@@ -169,14 +174,51 @@ async fn current_on(
     else {
         return Ok(true);
     };
-    sqlx::query_scalar("SELECT NOT EXISTS(
-        SELECT 1 FROM agent_interaction_sessions AS s
-        WHERE s.interaction_session_id=?1 AND s.agent_id<>coalesce(
-        (SELECT parent_id FROM agent_notice_parents WHERE agent_id=?2 AND active=1),
-        (SELECT json_extract(receipt_json,'$.plan.request.parentAgent.agentId') FROM agent_spawn_receipts WHERE operation_id=?3),
-        s.agent_id))")
-        .bind(part.interaction_session_id.as_str()).bind(child.as_str()).bind(part.operation_id.as_str())
-        .fetch_one(&mut *connection).await.map_err(|e|map_sqlx("check_child_recipient",e))
+    let (owner, parent, session): (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT s.agent_id, coalesce(m.parent_id,
+             json_extract(r.receipt_json,'$.plan.request.parentAgent.agentId')),
+             json_extract(r.receipt_json,'$.plan.request.parent')
+         FROM agent_interaction_sessions s
+         LEFT JOIN agent_notice_parents m ON m.agent_id=?2 AND m.active=1
+         LEFT JOIN agent_spawn_receipts r ON r.operation_id=?3
+         WHERE s.interaction_session_id=?1",
+    )
+    .bind(part.interaction_session_id.as_str())
+    .bind(child.as_str())
+    .bind(part.operation_id.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|e| map_sqlx("check_child_recipient", e))?;
+    if let Some(parent) = parent {
+        return Ok(owner == parent);
+    }
+    // Older Runs can name only a Session. Use the same owner as delivery
+    // when a move back (or removal) has released the last override.
+    let Some(session) = session else {
+        return Ok(true);
+    };
+    let session =
+        serde_json::from_str(&session).map_err(|e| serialization("child parent session", e))?;
+    let recorded = crate::session_agents::recorded_agents(connection, &[session]).await?;
+    Ok(
+        crate::session_agents::sole_lead(recorded.iter().map(|(_, id)| id), Some(child))
+            .is_some_and(|lead| lead.as_str() == owner),
+    )
+}
+
+async fn transfer_on(
+    connection: &mut SqliteConnection,
+    part: &mut ChildResultNoticeV1,
+) -> Result<(), DomainStoreErrorV1> {
+    if let Some(pending) = part.pending.take() {
+        crate::orchestration::child_transfers::transfer_chat_on(
+            connection,
+            &part.operation_id,
+            &pending,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Detach just this Run from the old queue. A turn taking the same input
@@ -186,6 +228,7 @@ pub(crate) async fn detach_on(
     run: &OperationIdV1,
     previous: Option<(&dure_app::AgentIdV1, &dure_app::AgentIdV1)>,
     now: i64,
+    removing: bool,
 ) -> Result<Option<AgentInteractionSessionIdV1>, DomainStoreErrorV1> {
     let Some(mut part) = part_on(connection, run).await? else {
         return Ok(None);
@@ -205,6 +248,16 @@ pub(crate) async fn detach_on(
         {
             use dure_app::AgentTurnEffectStateV1 as Effect;
             match effect.state {
+                // A stopped parent being removed will never attach to settle
+                // this claim. A queued steer may already have been taken.
+                Effect::Prepared if removing => {
+                    if part.pending.is_none() {
+                        part.unhear(std::slice::from_ref(&input));
+                        if let Some(pending) = &mut part.pending {
+                            pending.input_id = input.clone();
+                        }
+                    }
+                }
                 Effect::Prepared => {
                     return Err(crate::error::identity_conflict(
                         "child_steer",
@@ -237,9 +290,13 @@ pub(crate) async fn detach_on(
             }
         }
     }
-    let pending = part.pending.take();
-    // A dropped steer cannot requeue an earlier recipient's part.
-    part.heard_part = None;
+    let pending = part.pending.as_ref().map(|p| p.input_id.clone());
+    // Keep the input identity of an accepted steer until a newer outcome
+    // replaces it. Stop can still report that this input went unread.
+    if pending.is_some() {
+        part.heard_part = None;
+        transfer_on(connection, &mut part).await?;
+    }
     if let Some(marker) = part.heard.as_deref()
         && (marker.starts_with("input_required:") || marker.starts_with("approval_required:"))
     {
@@ -255,18 +312,90 @@ pub(crate) async fn detach_on(
             .await
             .map_err(|e| map_sqlx("keep_question_receipt", e))?;
         }
+        part.heard_part = None;
         part.heard.clone_from(&part.heard_turn);
     }
     put_on(connection, &[part]).await?;
     let Some(pending) = pending else {
         return Ok(None);
     };
-    let input = &pending.input_id;
-    if held_by_on(connection, &session, input).await?.is_empty()
-        && let Some(row) = crate::agent_queue::receipt_on(connection, &session, input).await?
+    refresh_input_on(connection, &session, &pending, None, now).await?;
+    Ok(Some(session))
+}
+
+/// A refused steer or a cut turn waits under a second ID. Its saved
+/// timeline text is immutable, so splitting it must restore the remaining
+/// parts as a live notice before the old queue can be read again.
+pub(crate) async fn refresh_input_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    input: &AgentClientMessageIdV1,
+    original: Option<(&AgentClientMessageIdV1, &AgentNoticeV1)>,
+    now: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    if dure_app::refused_steer_original_id(input.as_str()).is_some() {
+        let mut remaining = Vec::new();
+        let mut here = BTreeSet::new();
+        for mut part in conversation_on(connection, session).await? {
+            let Some(held) = part.pending.iter().chain(&part.heard_part).find(|held| {
+                &held.input_id == input || original.is_some_and(|(id, _)| &held.input_id == id)
+            }) else {
+                continue;
+            };
+            let current = current_on(connection, &part).await?;
+            if current && let Some(child) = &held.agent_id {
+                here.insert(child.clone());
+            }
+            let id = held.input_id.clone();
+            if !part.unhear(&[id]) {
+                continue;
+            }
+            if current {
+                if let Some(pending) = &mut part.pending {
+                    pending.input_id = input.clone();
+                }
+                remaining.push(part);
+            } else {
+                transfer_on(connection, &mut part).await?;
+                put_on(connection, &[part]).await?;
+            }
+        }
+        // A removed parent can get a late refusal after its part left.
+        // Leave an intact fallback frozen, as it was at dispatch.
+        if let Some((_, notice)) = original {
+            let mut detached = false;
+            for child in notice.parts.iter().filter_map(|p| p.agent_id.as_ref()) {
+                if here.contains(child) {
+                    continue;
+                }
+                // Older inputs can have only the timeline text. Without a
+                // Run or a route, no move could have taken their part.
+                if sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(
+                       SELECT 1 FROM agent_notice_parents WHERE agent_id=?1 AND active=1
+                       UNION ALL
+                       SELECT 1 FROM agent_spawn_receipts WHERE planned_agent_id=?1)",
+                )
+                .bind(child.as_str())
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|error| map_sqlx("check_detached_child_notice", error))?
+                {
+                    detached = true;
+                    break;
+                }
+            }
+            if !detached {
+                return Ok(());
+            }
+        }
+        put_on(connection, &remaining).await?;
+    }
+    if held_by_on(connection, session, input).await?.is_empty()
+        && let Some(row) = crate::agent_queue::receipt_on(connection, session, input).await?
         && row.state == dure_app::AgentQueuedTurnStateV1::Queued
     {
-        let binding = crate::agent_timeline::required_binding(connection, &session).await?;
+        let binding = crate::agent_timeline::required_binding(connection, session).await?;
         crate::agent_queue::record_state_on(
             connection,
             &binding,
@@ -276,7 +405,7 @@ pub(crate) async fn detach_on(
         )
         .await?;
     }
-    Ok(Some(session))
+    Ok(())
 }
 
 async fn part_on(
