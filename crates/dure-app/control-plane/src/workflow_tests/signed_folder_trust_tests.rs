@@ -149,6 +149,10 @@ async fn one_signed_codex_answer_starts_both_logins_in_their_own_profiles() {
             let mut answer = body(operation, &on.folder, sealed(1, &bytes, at));
             answer["providerId"] = json!("codex");
             call(state, GIVE, answer).await.unwrap();
+            // Until it goes on it is the same question, so Trust can be
+            // pressed again when going on failed.
+            let again = questions(state).await.remove(0);
+            assert_eq!(again.get("account"), Some(&Value::Null));
             settle(state, &question, "go_on").await.unwrap()
         } else {
             started

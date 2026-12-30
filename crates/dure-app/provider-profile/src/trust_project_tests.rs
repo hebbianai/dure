@@ -126,8 +126,8 @@ fn a_codex_answer_follows_launches_and_leaves_the_accounts_own_choices_alone() {
     }
     choose("trusted", "trusted");
     choose("untrusted", "untrusted");
-    let named = || folder_trust_account(&homes.home, "codex", "codex-work", &homes.project);
-    assert_eq!(named(), None);
+    let shared = || shared_trust(&homes.home, "codex", &homes.project);
+    assert_eq!(shared(), Some(false));
     let answer = FolderTrustGrant {
         provider: "codex".into(),
         account: None,
@@ -141,8 +141,7 @@ fn a_codex_answer_follows_launches_and_leaves_the_accounts_own_choices_alone() {
     let once = std::fs::read(&config).unwrap();
     assert_eq!(grant(), Ok(false));
     assert_eq!(std::fs::read(&config).unwrap(), once);
-    // A login that still asks needs an entry of its own.
-    assert_eq!(named().as_deref(), Some("codex-work"));
+    assert_eq!(shared(), Some(true));
     // Twice, as the second launch knows what the first one wrote.
     for name in ["work", "spare", "later", "trusted"].repeat(2) {
         assert_eq!(prepare(name), Ok(true), "{name}");
@@ -163,9 +162,9 @@ fn a_codex_answer_follows_launches_and_leaves_the_accounts_own_choices_alone() {
 #[test]
 fn without_codex_settings_of_the_persons_own_an_answer_names_its_account() {
     let homes = Homes::new();
-    let named = |provider| folder_trust_account(&homes.home, provider, "work", &homes.project);
     for provider in ["codex", "claude", "antigravity"] {
-        assert_eq!(named(provider).as_deref(), Some("work"), "{provider}");
+        let shared = shared_trust(&homes.home, provider, &homes.project);
+        assert_eq!(shared, None, "{provider}");
     }
     assert!(!homes.home.join(".codex").exists());
 }

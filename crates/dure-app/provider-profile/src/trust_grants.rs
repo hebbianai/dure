@@ -55,20 +55,14 @@ pub struct FolderTrustGrant {
     pub at_ms: u64,
 }
 
-/// The account a question about a registered login names, which is the one its
-/// answer counts for. None where one answer reaches every account: Codex's take
-/// their trust from the person's own settings at each launch. That needs a file
-/// there that takes the answer and doesn't trust the folder yet.
-pub fn folder_trust_account(
-    platform_home: &Path,
-    provider: &str,
-    account: &str,
-    folder: &Path,
-) -> Option<String> {
-    let shared = provider == "codex"
-        && takes_folder_trust(provider, platform_home)
-        && crate::workspace_trusted(provider, platform_home, folder) == Some(Ok(false));
-    (!shared).then(|| account.to_owned())
+/// Whether the person's own login trusts `folder`, where an answer there reaches
+/// every account: Codex's take their trust from it at each launch. None where an
+/// answer is for one account, or where their own settings can't take it.
+pub fn shared_trust(platform_home: &Path, provider: &str, folder: &Path) -> Option<bool> {
+    if provider != "codex" || !takes_folder_trust(provider, platform_home) {
+        return None;
+    }
+    crate::workspace_trusted(provider, platform_home, folder)?.ok()
 }
 
 /// Records the person's answer: `grant.folder` is trusted by that provider in

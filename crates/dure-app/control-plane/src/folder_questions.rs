@@ -467,7 +467,12 @@ async fn account(
         .ok_or(AccountGone)?;
     Ok(state
         .credential_profiles
-        .folder_trust_account(&request.provider_id, name, folder)
+        .folder_trust_account(
+            &request.provider_id,
+            &request.execution_profile,
+            name,
+            folder,
+        )
         .await)
 }
 

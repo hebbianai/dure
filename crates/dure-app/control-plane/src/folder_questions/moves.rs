@@ -425,8 +425,11 @@ async fn account(
     waiting: &WaitingMove,
     folder: &str,
 ) -> Result<Option<Option<String>>, String> {
-    let (Some(name), Some(provider)) = (registered(state, waiting).await?, waiting.provider())
-    else {
+    let (Some(name), Some(provider), Some(login)) = (
+        registered(state, waiting).await?,
+        waiting.provider(),
+        &waiting.body.target_execution_profile,
+    ) else {
         return Ok(None);
     };
     let Some(name) = name else {
@@ -434,7 +437,9 @@ async fn account(
     };
     let profiles = &state.credential_profiles;
     Ok(Some(
-        profiles.folder_trust_account(provider, &name, folder).await,
+        profiles
+            .folder_trust_account(provider, login, &name, folder)
+            .await,
     ))
 }
 
