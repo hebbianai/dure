@@ -67,10 +67,7 @@ pub(super) async fn choose(
             .recorded_work_level(&receipt.operation_id)
             .await
             .map_err(crate::agent_spawn_support::store_error)?;
-        if saved.as_ref().map(|record| &record.request) != level.as_ref()
-            || saved
-                .as_ref()
-                .is_some_and(|record| record.explicit_effort != request.effort)
+        if !dure_app::same_work_level_start(saved.as_ref(), level.as_ref(), request.effort.as_ref())
         {
             return Err("agent_spawn_idempotency_conflict".into());
         }

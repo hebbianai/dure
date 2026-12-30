@@ -46,10 +46,26 @@ async fn fail_first_worktree_stage(
         }
     }
 }
-#[tokio::test]
-async fn work_level_queue_checks_the_current_list_before_planning_and_recovers_the_same_choice() {
+
+const QUEUE_CAPS: [&str; 4] = [
+    dure_app::AGENT_START_QUEUE_CAPABILITY,
+    PROVIDER,
+    CAP,
+    dure_app::QUEUED_WORK_LEVEL_CAPABILITY,
+];
+const MODEL: &str = "claude-opus-5-6";
+
+fn enqueue(direct: &BackendRequest) -> BackendRequest {
+    let mut queued = direct.clone();
+    queued.operation = dure_app::AGENT_START_QUEUE_ENQUEUE_OPERATION.into();
+    queued.body = json!({"schemaVersion":1,"idempotencyKey":direct.body["idempotencyKey"],"start":direct.body});
+    queued.expected.required_capabilities = QUEUE_CAPS.into_iter().map(String::from).collect();
+    queued
+}
+
+async fn queue_fixture() -> (TempDir, Arc<ServiceState>, TempDir, Value) {
     let now = now_ms().unwrap() / 1000;
-    let (_root, mut state, _, _) = recovery_pool_fixture_on(
+    let (root, mut owner, _, _) = recovery_pool_fixture_on(
         "claude",
         None,
         &["east", "west"],
@@ -73,30 +89,93 @@ async fn work_level_queue_checks_the_current_list_before_planning_and_recovers_t
     )
     .await;
     use crate::service_fixture::{FakeLauncher, LaunchOutcome};
-    let state = Arc::get_mut(&mut state).unwrap();
+    let state = Arc::get_mut(&mut owner).unwrap();
     state.credential_aware_workflow_launcher =
         Arc::new(FakeLauncher::new([LaunchOutcome::Fail("fixture_stopped")]));
     state.agent_providers =
         Arc::new(provider_extension::test_local_agent_provider_registry_with_chat(&["claude"]));
-    let _project =
+    let project =
         crate::workflow_tests::child_result_delivery_tests::register_child_project(state).await;
 
-    let model = "claude-opus-5-6";
-    let catalog = json!({"schemaVersion":1,"models":[{"value":model,"supportedEffortLevels":["high","xhigh"]}]});
+    state
+        .start_queue
+        .tracker
+        .set_load_override(Some(dure_app::ObservedComputerLoad {
+            logical_cores: Some(8),
+            physical_memory_bytes: Some(16 << 30),
+            load_level: "normal",
+            memory_level: "normal",
+            is_busy: false,
+        }));
+
+    let catalog = json!({"schemaVersion":1,"models":[{"value":MODEL,"supportedEffortLevels":["high","xhigh"]}]});
     warm_catalogs(state, &catalog).await;
+    (root, owner, project, catalog)
+}
+
+// Linked-account preparation requires profile links (#1954).
+#[cfg(not(windows))]
+#[tokio::test]
+async fn work_level_queue_continues_a_direct_plan_after_the_list_changes() {
+    let (_root, owner, _project, catalog) = queue_fixture().await;
+    let state = owner.as_ref();
+    let check = async {
+        set(
+            state,
+            "medium",
+            0,
+            json!([{"providerId":"claude","model":MODEL,
+            "effort":{"kind":"fixed","value":"high"}}]),
+        )
+        .await;
+        let direct = start(
+            state,
+            "first-direct",
+            json!({"kind":"medium","providerId":"claude","levelRevision":1}),
+        );
+        let prepared = dispatch(state, &direct).await.unwrap();
+        let first: dure_app::AgentSpawnJournalReceiptV1 =
+            serde_json::from_value(prepared["receipt"].clone()).unwrap();
+        let item = dispatch(state, &enqueue(&direct)).await.unwrap();
+        let id = dure_app::QueueItemIdV1::new(item["item"]["queueId"].as_str().unwrap()).unwrap();
+        let Some(dure_app::QueuedStartEntryV1::Ready(waiting)) =
+            state.store.queued_agent_start(&id).await.unwrap()
+        else {
+            panic!("missing direct plan in queue")
+        };
+        assert!(
+            waiting.request.start_body["workLevel"]
+                .get("levelRevision")
+                .is_none()
+        );
+        set(state, "medium", 1, json!([])).await;
+        crate::agent_start_queue::tick(state, now_ms().unwrap())
+            .await
+            .unwrap();
+        // The stopped test launcher can only be reached after the same plan
+        // has advanced. A revision conflict would leave it at Planned.
+        let after = state
+            .store
+            .agent_spawn_receipt_by_idempotency_key("first-direct")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.plan, first.plan);
+        assert!(after.last_sequence > first.last_sequence);
+    };
+    crate::provider_model_catalog::TEST_CATALOG
+        .scope(catalog, check)
+        .await;
+}
+
+#[tokio::test]
+async fn work_level_queue_checks_the_current_list_before_planning_and_recovers_the_same_choice() {
+    let (_root, owner, _project, catalog) = queue_fixture().await;
+    let state = owner.as_ref();
     let level = json!({"kind":"medium","levelRevision":0,"providerId":"claude"});
     let mut direct = start(state, "queue-planned", level);
-    let mut queued = start(state, "queue-planned", Value::Null);
-    queued.operation = dure_app::AGENT_START_QUEUE_ENQUEUE_OPERATION.into();
-    queued.body = json!({"schemaVersion":1,"idempotencyKey":"queue-planned","start":direct.body});
-    let caps = [
-        dure_app::AGENT_START_QUEUE_CAPABILITY,
-        PROVIDER,
-        CAP,
-        dure_app::QUEUED_WORK_LEVEL_CAPABILITY,
-    ];
-    queued.expected.required_capabilities = caps.into_iter().map(String::from).collect();
-    for drop in caps {
+    let queued = enqueue(&direct);
+    for drop in QUEUE_CAPS {
         let mut missing = queued.clone();
         missing
             .expected
@@ -108,9 +187,19 @@ async fn work_level_queue_checks_the_current_list_before_planning_and_recovers_t
         );
     }
     let check = async {
+        for field in ["model", "executionProfile", "accountChoice"] {
+            let mut invalid = queued.clone();
+            invalid.body["start"][field] = Value::Null;
+            assert_eq!(
+                dispatch(state, &invalid).await.unwrap_err().code,
+                "agent_spawn_request_invalid",
+                "{field}"
+            );
+            assert!(state.store.queued_agent_starts().await.unwrap().is_empty());
+        }
         let item = dispatch(state, &queued).await.unwrap();
         assert!(item["item"]["queueId"].is_string());
-        let choice = json!({"providerId":"claude","model":model,"effort":{"kind":"auto","low":"high","high":"xhigh"}});
+        let choice = json!({"providerId":"claude","model":MODEL,"effort":{"kind":"auto","low":"high","high":"xhigh"}});
         let mut edit = orchestration_backend_request(state, "edit", "", Value::Null);
         edit.operation = crate::work_levels::PUT.into();
         edit.expected.required_capabilities = vec![crate::work_levels::CAPABILITY.into()];
@@ -159,11 +248,15 @@ async fn work_level_queue_checks_the_current_list_before_planning_and_recovers_t
         let receipt = serde_json::from_value(prepared["receipt"].clone()).unwrap();
         let apply = dure_app::queued_start_apply_body(saved, "queue-planned", &receipt);
         assert_eq!(apply["effort"], "high");
-        assert_eq!(apply["model"], model);
+        assert_eq!(apply["model"], MODEL);
         assert_eq!(apply["providerId"], "claude");
         assert!(apply.get("workLevel").is_none());
         set(state, "medium", 1, json!([])).await;
+        // A direct retry may carry the original preview even though the queue
+        // has prepared from a later list and recorded a different revision.
+        direct.body["workLevel"]["levelRevision"] = json!(0);
         let replay = dispatch(state, &direct).await.unwrap();
+        assert_eq!(replay["providerNotice"]["workLevel"]["levelRevision"], 1);
         assert_eq!(prepared["receipt"], replay["receipt"]);
         for change in [
             json!({"workLevel":{"kind":"easy"}}),
@@ -191,16 +284,6 @@ async fn work_level_queue_checks_the_current_list_before_planning_and_recovers_t
             "agent_spawn_idempotency_conflict"
         );
         fail_first_worktree_stage(state, &receipt).await;
-        state
-            .start_queue
-            .tracker
-            .set_load_override(Some(dure_app::ObservedComputerLoad {
-                logical_cores: Some(8),
-                physical_memory_bytes: Some(16 << 30),
-                load_level: "normal",
-                memory_level: "normal",
-                is_busy: false,
-            }));
         // The previous plan cannot supply a model to the second attempt.
         // Both an empty list and an unsupported effort wait for an edit.
         let check_wait = async || {

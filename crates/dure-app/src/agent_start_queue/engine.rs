@@ -685,7 +685,9 @@ impl QueuedStartCoreV1 {
             serde_json::from_value(value.clone()).map_err(|_| QueuedStartParseError::Invalid)?;
         if obj.contains_key("workLevel")
             && (core.provider_id.as_str() != "auto"
-                || core.model.is_some()
+                || obj.contains_key("model")
+                || obj.contains_key("executionProfile")
+                || obj.contains_key("accountChoice")
                 || !core
                     .work_level
                     .as_ref()
@@ -1550,16 +1552,11 @@ async fn check_queued_replay<H: QueuedStartHost>(
         .recorded_work_level(&existing.operation_id)
         .await
         .map_err(|e| host.map_error(QueueError::from_store(e)))?;
-    let same_level = match (&core.work_level, saved) {
-        (None, None) => true,
-        (Some(level), Some(saved)) => {
-            level.kind == saved.request.kind
-                && level.provider_id == saved.request.provider_id
-                && level.execution_profile == saved.request.execution_profile
-                && core.effort == saved.explicit_effort
-        }
-        _ => false,
-    };
+    let same_level = crate::same_work_level_start(
+        saved.as_ref(),
+        core.work_level.as_ref(),
+        core.effort.as_ref(),
+    );
     if !same_provider || !same_prompt || !same_level {
         return Err(host.map_error(QueueError::IdempotencyConflict));
     }
@@ -2929,6 +2926,23 @@ mod tests {
         let apply =
             classify_queued_start_error("auto", None, None, conflict, None, false, "declined");
         assert!(apply.is_held_launch_failure(1));
+    }
+
+    #[test]
+    fn work_level_queue_rejects_even_null_top_level_choices() {
+        let mut start = json!({
+            "schemaVersion": 1, "idempotencyKey": "kind-key", "note": "Make a list",
+            "providerId": "auto", "workLevel": {"kind": "medium", "providerId": "codex",
+                "executionProfile": {"kind": "provider_default"}}
+        });
+        assert!(QueuedStartCoreV1::parse(&start).is_ok());
+        let accepted = ["model", "executionProfile", "accountChoice"].map(|field| {
+            start[field] = Value::Null;
+            let allowed = QueuedStartCoreV1::parse(&start).is_ok();
+            start.as_object_mut().unwrap().remove(field);
+            allowed
+        });
+        assert_eq!(accepted, [false; 3]);
     }
 
     #[test]

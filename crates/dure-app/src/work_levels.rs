@@ -189,3 +189,22 @@ pub struct WorkLevelStartV1 {
     pub level_revision: u64,
     pub effort_reason: String,
 }
+
+/// A preview revision protects admission. The queue drops it while waiting,
+/// so a retry across direct and queued starts compares only caller choices.
+pub fn same_work_level_start(
+    recorded: Option<&WorkLevelStartV1>,
+    requested: Option<&WorkLevelRequestV1>,
+    effort: Option<&AgentSpawnEffortSelectionV1>,
+) -> bool {
+    match (recorded, requested) {
+        (None, None) => true,
+        (Some(saved), Some(level)) => {
+            level.kind == saved.request.kind
+                && level.provider_id == saved.request.provider_id
+                && level.execution_profile == saved.request.execution_profile
+                && effort == saved.explicit_effort.as_ref()
+        }
+        _ => false,
+    }
+}
