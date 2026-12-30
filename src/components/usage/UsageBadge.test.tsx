@@ -63,7 +63,10 @@ vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null 
 
 import { ProviderUsageDetail } from "@/components/usage/ProviderUsageDetail";
 import { UsageBadge } from "@/components/usage/UsageBadge";
-import { rereadLoginIdentity } from "@/lib/agents/loginIdentity";
+import {
+	clearLoginIdentityCache,
+	rereadLoginIdentity,
+} from "@/lib/agents/loginIdentity";
 import { agentAccount } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import {
@@ -2241,5 +2244,68 @@ describe("UsageBadge", () => {
 				name: `Codex 로그인 · ${t("agents.account.defaultCli")}`,
 			}),
 		).toBeTruthy();
+	});
+
+	it("updates the trigger to the refreshed activeIdentity after signing in while the menu is closed, even if a later refresh fails", async () => {
+		const dir = "/accounts/claude-resignin-active";
+		mockUsage({});
+		accountLoginIdentityMock.mockImplementation(
+			(_providerId: string, requested?: string) =>
+				Promise.resolve(
+					requested === dir
+						? {
+								status: "unauthenticated",
+								email: "old@example.com",
+								plan: null,
+							}
+						: { status: "authenticated", email: "sys@example.com", plan: null },
+				),
+		);
+		useStore.setState({
+			accounts: [{ id: "acc-resignin", provider: "claude", name: "resignin", dir }],
+			activeAccounts: { claude: "acc-resignin" },
+		});
+
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
+		expect(await screen.findByText("old@example.com")).toBeTruthy();
+
+		// Open menu so useLoginIdentities retains the pre-sign-in snapshot, then click Sign in (menu closes).
+		await openAccountMenu("Claude");
+		const signInItem = await screen.findByRole("menuitem", {
+			name: "Claude Code 로그인 · resignin",
+		});
+		fireEvent.click(signInItem);
+		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+		// Sign-in finishes: parent useLoginIdentity refreshes to the new login while the menu remains closed.
+		accountLoginIdentityMock.mockImplementation(
+			(_providerId: string, requested?: string) =>
+				Promise.resolve(
+					requested === dir
+						? {
+								status: "authenticated",
+								email: "new@example.com",
+								plan: "Pro",
+							}
+						: { status: "authenticated", email: "sys@example.com", plan: null },
+				),
+		);
+		act(() => clearLoginIdentityCache("claude", dir));
+
+		await waitFor(() => expect(screen.getByText("new@example.com")).toBeTruthy());
+		expect(screen.getByText("Pro")).toBeTruthy();
+		expect(screen.queryByText("old@example.com")).toBeNull();
+
+		// If a subsequent invalidation refresh fails, the old snapshot never returns to mask activeIdentity.
+		accountLoginIdentityMock.mockImplementation(
+			(_providerId: string, requested?: string) =>
+				requested === dir
+					? Promise.reject(new Error("read failed"))
+					: Promise.resolve({ status: "authenticated", email: "sys@example.com", plan: null }),
+		);
+		act(() => clearLoginIdentityCache("claude", dir));
+		await waitFor(() => expect(screen.getByText("resignin")).toBeTruthy());
+		expect(screen.queryByText("old@example.com")).toBeNull();
 	});
 });

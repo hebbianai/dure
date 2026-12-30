@@ -121,4 +121,55 @@ describe("loginIdentity response reversal", () => {
 		expect(next.result.current.identities.get(key)?.status).toBe("authenticated");
 		expect(readIdentity).toHaveBeenCalledTimes(2);
 	});
+
+	it("discards persisted reads after invalidation while closed and on failed refresh", async () => {
+		const dir = "/accounts/claude-invalidation-closed";
+		const dirs = [dir];
+		const key = loginIdentityKey("claude", dir);
+		readIdentity.mockResolvedValueOnce({
+			status: "unauthenticated",
+			email: "old@example.com",
+			plan: null,
+		});
+
+		const multi = renderHook(
+			({ enabled }) => useLoginIdentities("claude", dirs, enabled),
+			{ initialProps: { enabled: true } },
+		);
+		await waitFor(() =>
+			expect(multi.result.current.identities.get(key)).toEqual({
+				status: "unauthenticated",
+				email: "old@example.com",
+				plan: null,
+			}),
+		);
+
+		// Menu closes, then sign-in invalidates the cache while useLoginIdentities is disabled.
+		multi.rerender({ enabled: false });
+		act(() => clearLoginIdentityCache("claude", dir));
+		expect(multi.result.current.identities.get(key)).toBeUndefined();
+
+		// A failed refresh after invalidation yields null instead of reviving the pre-sign-in snapshot.
+		readIdentity.mockRejectedValueOnce(new Error("read failed"));
+		multi.rerender({ enabled: true });
+		await waitFor(() =>
+			expect(multi.result.current.identities.get(key)).toBeNull(),
+		);
+
+		// Single-login hook also drops pre-invalidation identity if the post-sign-in read fails.
+		const singleDir = "/accounts/claude-invalidation-single-fail";
+		readIdentity
+			.mockResolvedValueOnce({
+				status: "unauthenticated",
+				email: "stale@example.com",
+				plan: null,
+			})
+			.mockRejectedValueOnce(new Error("read failed"));
+		const single = renderHook(() => useLoginIdentity("claude", singleDir));
+		await waitFor(() =>
+			expect(single.result.current?.email).toBe("stale@example.com"),
+		);
+		act(() => clearLoginIdentityCache("claude", singleDir));
+		await waitFor(() => expect(single.result.current).toBeNull());
+	});
 });

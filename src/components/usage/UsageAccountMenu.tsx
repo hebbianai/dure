@@ -93,8 +93,8 @@ export function UsageAccountMenu({
 			accounts: providerAccounts,
 			systemLabel,
 			identityFor: (dir) => {
-				const cached = identities.get(loginIdentityKey(provider, dir));
-				return cached !== undefined ? cached : dir === activeDir ? activeIdentity : undefined;
+				if (dir === activeDir && activeIdentity !== undefined) return activeIdentity;
+				return identities.get(loginIdentityKey(provider, dir));
 			},
 			signedInAtFor: (dir) => signedInAt.get(loginIdentityKey(provider, dir)),
 			registry: known?.registry,

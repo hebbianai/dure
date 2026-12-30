@@ -66,28 +66,31 @@ export function useLoginIdentity(
   dir: string | undefined,
 ): AccountLoginIdentity | null | undefined {
   const shown = provider && loginIdentityKey(provider, dir);
-  const due = useLogins((logins) => (shown ? logins[shown]?.due : undefined));
-  const [read, setRead] = useState<{ key: string; value: AccountLoginIdentity | null }>();
+  const due = useLogins((logins) => (shown ? (logins[shown]?.due ?? 0) : 0));
+  const [read, setRead] = useState<{ key: string; due: number; value: AccountLoginIdentity | null }>();
   useEffect(() => {
-    void due;
     if (!provider || !shown) return;
     const hit = freshCachedIdentity(shown);
     if (hit) {
-      setRead({ key: shown, value: hit });
+      setRead({ key: shown, due, value: hit });
       return;
     }
     let stale = false;
-    const startedDue = useLogins.getState()[shown]?.due ?? 0;
+    const startedDue = due;
     accountLoginIdentity(provider, dir)
       .then((value) => {
         if (stale || (useLogins.getState()[shown]?.due ?? 0) !== startedDue) return;
         cache.set(shown, { at: Date.now(), value });
-        setRead({ key: shown, value });
+        setRead({ key: shown, due: startedDue, value });
       })
       .catch(() => {
-        // A failed refresh keeps the previous identity for this login.
+        // Keep a prior read from the same epoch; never preserve a pre-invalidation read.
         if (stale || (useLogins.getState()[shown]?.due ?? 0) !== startedDue) return;
-        setRead((last) => last?.key === shown ? last : { key: shown, value: null });
+        setRead((last) =>
+          last?.key === shown && last.due === startedDue
+            ? last
+            : { key: shown, due: startedDue, value: null },
+        );
       });
     return () => {
       stale = true;
@@ -121,28 +124,38 @@ export function useLoginIdentities(
   const loginsStamp = useLogins((logins) =>
     entries.map(({ key }) => `${logins[key]?.due ?? 0}:${logins[key]?.signedInAtMs ?? ""}`).join(","),
   );
-  const [reads, setReads] = useState<Readonly<Record<string, AccountLoginIdentity | null>>>({});
+  const [reads, setReads] = useState<
+    Readonly<Record<string, { due: number; value: AccountLoginIdentity | null }>>
+  >({});
 
   useEffect(() => {
     void loginsStamp;
     if (!enabled) return;
     let stale = false;
     for (const { key, dir } of entries) {
+      const startedDue = useLogins.getState()[key]?.due ?? 0;
       const hit = freshCachedIdentity(key);
       if (hit) {
-        setReads((prev) => (prev[key] === hit ? prev : { ...prev, [key]: hit }));
+        setReads((prev) =>
+          prev[key]?.due === startedDue && prev[key]?.value === hit
+            ? prev
+            : { ...prev, [key]: { due: startedDue, value: hit } },
+        );
         continue;
       }
-      const startedDue = useLogins.getState()[key]?.due ?? 0;
       accountLoginIdentity(provider, dir)
         .then((value) => {
           if (stale || (useLogins.getState()[key]?.due ?? 0) !== startedDue) return;
           cache.set(key, { at: Date.now(), value });
-          setReads((prev) => ({ ...prev, [key]: value }));
+          setReads((prev) => ({ ...prev, [key]: { due: startedDue, value } }));
         })
         .catch(() => {
           if (stale || (useLogins.getState()[key]?.due ?? 0) !== startedDue) return;
-          setReads((prev) => (key in prev ? prev : { ...prev, [key]: null }));
+          setReads((prev) =>
+            prev[key]?.due === startedDue
+              ? prev
+              : { ...prev, [key]: { due: startedDue, value: null } },
+          );
         });
     }
     return () => {
@@ -155,7 +168,11 @@ export function useLoginIdentities(
     const signedInAt = new Map<string, number>();
     const logins = useLogins.getState();
     for (const { key } of entries) {
-      identities.set(key, freshCachedIdentity(key) ?? (key in reads ? reads[key] : undefined));
+      const currentDue = logins[key]?.due ?? 0;
+      const retained = reads[key];
+      const retainedValue =
+        retained && retained.due === currentDue ? retained.value : undefined;
+      identities.set(key, freshCachedIdentity(key) ?? retainedValue);
       const at = logins[key]?.signedInAtMs;
       if (at !== undefined) signedInAt.set(key, at);
     }
