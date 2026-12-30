@@ -567,20 +567,20 @@ function parseProjectionContext(
 ): DureAgentRuntimeProjectionContextV1 {
 	if (!provider(context.agent.providerId)) throw contractError();
 	const movement = context.workspaceMove;
+	// The provider it ran on when it changed projects: another than the
+	// agent's own once it went on with that one (#2857).
 	const structured = movement?.sourceStructuredBinding;
-	if (structured && structured.providerId !== context.agent.providerId)
-		throw contractError();
+	const movedOn = structured?.providerId;
+	if (movedOn !== undefined && !provider(movedOn)) throw contractError();
 	return {
 		...context,
 		workspaceMove: movement
 			? {
 					...movement,
-					sourceStructuredBinding: structured
-						? {
-								...structured,
-								providerId: context.agent.providerId,
-							}
-						: undefined,
+					sourceStructuredBinding:
+						structured && movedOn
+							? { ...structured, providerId: movedOn }
+							: undefined,
 				}
 			: undefined,
 		agent: {
