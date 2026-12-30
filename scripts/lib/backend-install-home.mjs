@@ -91,10 +91,12 @@ export function homeWithOldInstall(home) {
 }
 
 // The subset of systemd's ExecStart syntax used here. Split the arguments
-// before expanding the login shell, and reject any unescaped specifiers.
+// before expanding the login shell, and reject any unescaped specifiers. The
+// home's own uptime stands in for the computer's.
 const runUnit = String.raw`import os, re, shlex, sys
 with open(sys.argv[1]) as unit:
     command = next(line.removeprefix("ExecStart=") for line in unit if line.startswith("ExecStart="))
+command = command.replace("/proc/uptime", '"$$HOME/uptime"')
 values = {"%s": os.environ["HOME"] + "/bin/login-shell", "%%": "%", "$$": "$", "\\\\": "\\"}
 args = [re.sub(r"[$%\\].?", lambda m: values[m[0]], word) for word in shlex.split(command)]
 os.execv(args[0], args)`;
@@ -110,10 +112,7 @@ function fakeSystemd(home, { system, allowLingering, killUserProcesses }) {
   const bin = join(home, "bin");
   mkdirSync(bin);
   const units = "$HOME/.config/systemd/user";
-  // macOS has no GNU timeout. Run the command without the Linux time limit.
-  if (process.platform === "darwin") {
-    writeFileSync(join(bin, "timeout"), '#!/bin/sh\nshift 5\nexec "$@"\n', { mode: 0o755 });
-  }
+  writeFileSync(join(home, "uptime"), "20.50 80.00\n");
   // Like fish, this login shell cannot run a POSIX shell loop.
   writeFileSync(
     join(bin, "login-shell"),

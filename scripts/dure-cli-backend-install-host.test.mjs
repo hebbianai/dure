@@ -729,7 +729,7 @@ esac
 
   it("waits within the same service start while the backend is recovering", () => {
     const start = startService(`case $(wc -l < "$HOME/activate-tries" | tr -d ' ') in
-      1) echo "recovering: starting" >&2; exit 2 ;;
+      1) echo "Welcome from the login profile"; echo "recovering: starting" >&2; exit 2 ;;
       2) printf '\\033[31mrecovering: switching\\033[0m\\n' >&2; exit 2 ;;
       *) echo "Backend local is ready." ;;
     esac`);
@@ -750,6 +750,14 @@ esac
 
     expect(start.missing).toMatchObject([{ id: "start-at-boot", state: "not_started" }]);
     expect(start).toMatchObject({ calls: 3, rests: "3\n3\n", status: 2, log: "recovering: still starting\n" });
+  });
+
+  it("begins no further try that could outlast the unit's two minutes", () => {
+    const start = startService(`up=$(cut -d. -f1 "$HOME/uptime"); echo "$((up + 38)).10 80.00" > "$HOME/uptime"
+    echo "recovering: still starting" >&2; exit 2`);
+
+    expect(start.missing).toMatchObject([{ id: "start-at-boot", state: "not_started" }]);
+    expect(start).toMatchObject({ calls: 2, rests: "3\n", status: 2 });
   });
 
   it("enables a user service that systemd starts without a login", () => {
