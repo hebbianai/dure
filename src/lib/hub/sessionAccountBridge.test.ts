@@ -861,6 +861,34 @@ describe("createHubSessionAccountAnswerer", () => {
 		});
 	});
 
+	it.each([
+		["has no set", false, []],
+		["has the account in its set", true, ["acct-work", "acct-spare"]],
+		["has a set without the account", true, ["acct-work"]],
+	])("marks an account kept for others, without a confirmation, when the project %s", async (_name, restricted, allowed) => {
+		const { answer, replies } = harness({
+			projects: () => [
+				{ id: "project-1", name: "cedar", path: "/work/cedar", kind: "local" } as Project,
+			],
+			projectAccounts: async () => ({
+				projectId: "project-1",
+				restricted,
+				accounts: allowed.map((accountId) => ({ providerId: "claude", accountId })),
+				outsideAgents: [],
+				keptLogins: ["acct-spare", "acct-work"].map((accountId) => ({ providerId: "claude", accountId })),
+			}),
+			authorizeManualMove: async (_backend, _agent, _target, run) =>
+				run({ kind: "local_permit", token: "never" }),
+		});
+		await answer(read);
+		const spare = replies[0].accounts.find((choice) => choice.accountId === "acct-spare");
+		expect(spare?.outsideProject).toBe("cedar");
+		expect(spare?.outsideProjectConfirm).toBeUndefined();
+		const own = replies[0].accounts.find((choice) => choice.current);
+		expect(own).toMatchObject({ accountId: "acct-work" });
+		expect(own?.outsideProject).toBeUndefined();
+	});
+
 	it("marks choices outside the project's allowed accounts and uses dedicated refusal codes (#4643)", async () => {
 		const { answer, replies } = harness({
 			projects: () => [

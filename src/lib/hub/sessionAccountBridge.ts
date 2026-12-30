@@ -363,12 +363,13 @@ export function createHubSessionAccountAnswerer(
 		const read = ports
 			.projectAccounts(backendProfileId, agent.projectId)
 			.then((res) =>
-				res?.restricted
+				res?.restricted || (res?.keptLogins && project?.name)
 					? {
 							projectId: res.projectId,
 							projectName,
-							restricted: true as const,
+							restricted: res.restricted,
 							accounts: res.accounts,
+							keptLogins: res.keptLogins,
 							setTag: projectAccountsSetTag(res),
 							canConfirmOutsideProject: ports.authorizeManualMove !== undefined,
 						}

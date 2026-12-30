@@ -17,7 +17,7 @@ import type { FolderBrowserOutcome } from "./ipc";
 import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
 import { accountName, inherit, permissionLabel, type RunSetting, runChoices } from "./newAgentChoices";
 import { cloudBlocked, cloudTrouble, draftCloud, mayBeThere } from "./newAgentCloud";
-import { accountSheetNote, placeSelectionPatch, projectAccountsStartBlock, reconcileDraftAccount } from "./newAgentProjectAccounts";
+import { accountSheetNotes, placeSelectionPatch, projectAccountsStartBlock, reconcileDraftAccount } from "./newAgentProjectAccounts";
 import { newAgentRefusal, type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
 import {
 	askStatus,
@@ -782,8 +782,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		} else {
 			for (const { label, change, reload, description } of runChoices(active, offer, defaulted("providerId"), kept.draft.place))
 				choose(label, () => selected(change, reload), description);
-			const note = active === "account" ? accountSheetNote(kept.draft, offer, defaulted("providerId"), computer()?.label ?? "", placeLabel()) : undefined;
-			if (note) panel.append(element("p", "new-agent__note", note));
+			const notes = active === "account" ? accountSheetNotes(kept.draft, offer, defaulted("providerId"), computer()?.label ?? "", placeLabel()) : [];
+			for (const note of notes) panel.append(element("p", "new-agent__note", note));
 		}
 		if (offer?.truncated)
 			panel.append(element("p", "new-agent__truncated", t("new.truncated")));

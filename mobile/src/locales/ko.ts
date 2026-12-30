@@ -122,6 +122,8 @@ export const ko: Record<string, string> = {
   "new.projectAccounts.onlyThese": "{project} 프로젝트는 이 계정들만 씁니다.",
   "new.projectAccounts.noAccount": "{project} 프로젝트에 {provider} 계정이 없습니다. {computer}의 Dure에서 설정 → 에이전트로 가서 고르세요.",
   "new.projectAccounts.unreadable": "{computer}의 Dure가 {project} 프로젝트의 계정 목록을 읽지 못해 에이전트를 시작할 수 없습니다. 그 컴퓨터의 설정 → 에이전트에서 다시 고르세요.",
+  "new.projectAccounts.noAccountHere": "쓸 수 있는 {provider} 계정이 없습니다. {computer}의 Dure에서 설정 → 에이전트로 가서 고르세요.",
+  "new.projectAccounts.unreadableHere": "{computer}의 Dure가 쓸 수 있는 계정을 읽지 못해 에이전트를 시작할 수 없습니다. 그 컴퓨터의 설정 → 에이전트에서 확인하세요.",
   "new.projectAccounts.notAllowed": "{account} 계정은 {project} 프로젝트의 계정이 아닙니다. 다른 계정을 고르세요.",
   "new.cloud.ifPossible": "가능하면 {cloud}",
   "new.cloud.otherwise": "안 되면 {computer}",

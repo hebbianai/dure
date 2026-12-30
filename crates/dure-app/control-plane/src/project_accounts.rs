@@ -522,15 +522,16 @@ pub(crate) async fn keep_error(
         ),
         KeepRefusal::KeptFor(projects) => {
             let catalog = crate::projects_catalog(state).await.ok();
+            // A project's ID says nothing to a person: only names go out.
             let names: Vec<_> = projects
                 .iter()
-                .map(|id| {
-                    catalog
-                        .as_ref()
-                        .and_then(|c| c.project(id.as_str()))
-                        .map_or_else(|| id.to_string(), |p| p.projection().display_name.clone())
-                })
+                .filter_map(|id| catalog.as_ref()?.project(id.as_str()))
+                .map(|p| p.projection().display_name.clone())
                 .collect();
+            if names.is_empty() {
+                return BackendDispatchError::terminal(PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1)
+                    .with_message(&format!("Dure can't name the projects that keep {name}."));
+            }
             BackendDispatchError::terminal(PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1)
                 .with_message(&format!("{name} is kept for {}.", names.join(", ")))
                 .with_details(json!({"account":name,"keptFor":names}))
@@ -1216,6 +1217,21 @@ pub(crate) async fn get(state: &ServiceState, body: &Value) -> Result<Value, Bac
                 PROVIDER_DEFAULT_ACCOUNT_ID_V1,
                 AgentExecutionProfileV1::ProviderDefault,
             );
+            // An account the backend hasn't registered yet can be kept too.
+            if let EffectiveAccountSetV1::WithKeeps { excluded, .. } = &set {
+                for keep in excluded
+                    .iter()
+                    .filter(|r| &r.account.provider_id == provider)
+                {
+                    let id = keep.account.account_id.as_str();
+                    logins.entry(id).or_insert_with(|| {
+                        AgentExecutionProfileV1::CredentialReference {
+                            reference_id: id.to_owned(),
+                            credential_generation: None,
+                        }
+                    });
+                }
+            }
             for (&id, login) in &logins {
                 if set
                     .keep_refusal(provider, login, &registered, &ids)

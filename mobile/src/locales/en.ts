@@ -122,6 +122,8 @@ export const en: Record<string, string> = {
   "new.projectAccounts.onlyThese": "{project} uses only these accounts.",
   "new.projectAccounts.noAccount": "{project} has no account for {provider}. Choose one in Dure on {computer}, under Settings → Agents.",
   "new.projectAccounts.unreadable": "Dure on {computer} can't read {project}'s accounts, so no agent can start there. Choose them again on that computer, under Settings → Agents.",
+  "new.projectAccounts.noAccountHere": "There is no account for {provider} here. Choose one in Dure on {computer}, under Settings → Agents.",
+  "new.projectAccounts.unreadableHere": "Dure on {computer} can't read which accounts may be used, so no agent can start here. Check them on that computer, under Settings → Agents.",
   "new.projectAccounts.notAllowed": "{account} isn't one of {project}'s accounts. Choose another account.",
   "new.cloud.ifPossible": "{cloud} if possible",
   "new.cloud.otherwise": "Otherwise {computer}",

@@ -239,6 +239,8 @@ export interface SessionAccountReadings {
 		readonly projectName: string;
 		readonly restricted: boolean;
 		readonly accounts: readonly ProjectAllowedAccountV1[];
+		/** The logins kept for other projects, also where this one has no set. */
+		readonly keptLogins?: readonly ProjectAllowedAccountV1[];
 		readonly setTag?: string;
 		/** True when this main window can mint/sign a one-time permit for a
 		 * confirmed phone switch outside the set (#4643 Step B). */
@@ -334,7 +336,23 @@ export function sessionAccountChoices(
 				outsideProject = restriction.projectName.trim();
 			}
 		}
+		const current = choice.id === currentId;
+		const pending = pendingId !== undefined && choice.id === pendingId;
+		// Only the computer can ask the question a kept account needs, so it is
+		// marked without a confirmation. The agent's own account stays as it is.
+		const kept =
+			!current &&
+			!pending &&
+			restriction?.keptLogins?.some(
+				(login) =>
+					login.providerId === agent.provider &&
+					(login.accountId === DEFAULT_ACCOUNT_ID
+						? choice.id === null
+						: pool.choiceOf(login.accountId) === choice.id),
+			) === true;
+		if (kept) outsideProject ??= restriction?.projectName.trim() || undefined;
 		const outsideProjectConfirm =
+			!kept &&
 			outsideProject !== undefined &&
 			restriction?.canConfirmOutsideProject === true &&
 			agent.id &&
@@ -360,8 +378,8 @@ export function sessionAccountChoices(
 					}
 				: {}),
 			...(choice.unnamed ? { unnamed: true as const } : {}),
-			current: choice.id === currentId,
-			pending: pendingId !== undefined && choice.id === pendingId,
+			current,
+			pending,
 			...wireUsage(meter),
 			...(ran && choice.id !== null ? { agentRan: ran.has(choice.id) } : {}),
 			...(signedOut ? { signedOut } : {}),

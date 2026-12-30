@@ -117,6 +117,9 @@ export interface NewOffer {
 		{
 			allowed?: string[];
 			unreadable?: boolean;
+			/** False: no set of its own, only accounts others keep are missing. */
+			restricted?: boolean;
+			/** The accounts missing for a keep, with the names of its projects. */
 			keptAccounts?: { accountId: string; keptFor: string[] }[];
 		}
 	>;
