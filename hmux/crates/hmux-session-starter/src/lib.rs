@@ -15,6 +15,8 @@
 #[cfg(target_os = "macos")]
 pub mod caller;
 #[cfg(target_os = "macos")]
+pub mod client;
+#[cfg(target_os = "macos")]
 pub mod desk;
 pub mod order;
 #[cfg(target_os = "macos")]

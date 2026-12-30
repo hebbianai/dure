@@ -33,9 +33,7 @@ hebbian-process-sampler = { path = "../../../crates/hebbian-process-sampler" }
 libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-dure-code-signature = { path = "../../../crates/dure-app/code-signature" }
 hmux-session-starter = { path = "../hmux-session-starter" }
-mach2 = "0.7"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

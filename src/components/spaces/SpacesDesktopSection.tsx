@@ -1,4 +1,3 @@
-import type { SpaceAgentStart } from "./DesktopAddMenuButton";
 import type { ReactNode } from "react";
 import { SpacesGroupHeader } from "@/components/spaces/SpacesGroupHeader";
 import {
@@ -16,7 +15,7 @@ import { getDragState } from "@/lib/workspace/pane/paneDragState";
 import { canDropPaneOnSpace } from "@/lib/spaces/spacesPaneTabDrop";
 import type { Desktop } from "@/types";
 
-export interface SpacesDesktopSectionProps extends SpaceAgentStart {
+export interface SpacesDesktopSectionProps {
 	desktop: Desktop;
 	attentionCount: number;
 	programStatusCount?: number;
@@ -41,8 +40,6 @@ export function SpacesDesktopSection({
 	canClose,
 	isDropTarget,
 	onActivate,
-	sshFolder,
-	onAddAgent,
 	onAddTerminal,
 	onDragEnterSection,
 	onDragLeaveSection,
@@ -97,8 +94,6 @@ export function SpacesDesktopSection({
 				canClose={canClose}
 				isDropTarget={isDropTarget}
 				onActivate={onActivate}
-				sshFolder={sshFolder}
-				onAddAgent={onAddAgent}
 				onAddTerminal={onAddTerminal}
 				collapsed={fold.collapsed}
 				onToggleCollapsed={fold.onToggle}

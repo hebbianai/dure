@@ -34,7 +34,6 @@ import { groupSpacePanes } from "@/lib/spaces/spacesHierarchy";
 import { DesktopAddMenuButton } from "@/components/spaces/DesktopAddMenuButton";
 import { LocationManagerDialog } from "@/components/spaces/LocationManagerDialog";
 import { useSpacesPaneState } from "./useSpacesPaneState";
-import { useRepositoryQuickAdd } from "./useRepositoryQuickAdd";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { useSidebarScrollMemory } from "@/components/sidebar/useSidebarScrollMemory";
 import { useDiffReviewCapabilities } from "@/components/scm/useDiffReviewCapabilities";
@@ -72,7 +71,6 @@ export function SpacesPane() {
   const setQuery = useSpacesPaneUi((state) => state.setQuery);
   const [locationManagerOpen, setLocationManagerOpen] = useState(false);
   const { pickLocalFolder } = useLocationAdd();
-  const { onAddRepositoryAgent } = useRepositoryQuickAdd();
   const normalizedQuery = normalizeSpacesQuery(query);
   const collapsed = useSpacesCollapsedGroups((state) => state.collapsed);
   const hierarchy = useMemo(
@@ -247,8 +245,6 @@ export function SpacesPane() {
             {activeDesktop && (
               <DesktopAddMenuButton
                 desktop={activeDesktop}
-                sshFolder={hierarchy.sshFolders.get(activeDesktop.id)}
-                onAddAgent={onAddRepositoryAgent}
                 onAddTerminal={onAddTerminal}
                 triggerClassName=""
               />
@@ -273,8 +269,6 @@ export function SpacesPane() {
               canClose={canCloseDesktop}
               isDropTarget={dropTargetKey === desktop.id}
               onActivate={onActivateDesktop}
-              sshFolder={hierarchy.sshFolders.get(desktop.id)}
-              onAddAgent={onAddRepositoryAgent}
               onAddTerminal={onAddTerminal}
               onDragEnterSection={setDropTargetKey}
               onDragLeaveSection={onDragLeaveSection}

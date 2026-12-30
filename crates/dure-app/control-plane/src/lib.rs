@@ -107,6 +107,7 @@ mod inbox_wake_policy;
 mod installation_identity;
 mod interaction_wake;
 pub mod macos_starter_cleanup;
+pub mod macos_starter_launch;
 // Hmux's own tests of the reporter use the rest of it.
 #[cfg(all(test, unix))]
 #[allow(dead_code)]
