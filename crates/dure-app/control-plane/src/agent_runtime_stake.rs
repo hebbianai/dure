@@ -98,7 +98,7 @@ pub(crate) async fn manages(
         let (receipts, next) = run_page(
             &state.store,
             after.as_ref(),
-            AgentSpawnListing::ChildrenOfAgent(manager),
+            AgentSpawnListing::StartedByAgent(manager),
         )
         .await?;
         started.extend(receipts.into_iter().map(|receipt| receipt.plan.agent_id));

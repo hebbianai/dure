@@ -22,7 +22,8 @@
 //!   the launch named only while the program says `idle` or `done`
 //!   (`TerminalReplay::rests_before_its_first_report`);
 //! - before that report it admits a fenced stop only while the program says
-//!   `idle` (`TerminalReplay::is_stop_boundary`);
+//!   `idle`, or a resumed open review was freed as `done` before any input
+//!   (`TerminalReplay::is_stop_boundary`);
 //! - the person's bare Enter while the program reports `blocked` answers that
 //!   dialog, as does a key the dialog surely took
 //!   (`TerminalReplay::dialog_awaits_its_answer`), and the program reporting
@@ -299,6 +300,9 @@ impl ProgramStatus {
                         changed(records, report);
                     }
                     Some(ProgramStatusCommand::Clear { id }) => {
+                        if id == RecordId::root() {
+                            open_reviews.clear_resumed_review();
+                        }
                         let clear = records.clear(&id);
                         changed(records, clear);
                     }
@@ -316,6 +320,7 @@ impl ProgramStatus {
             }
             OscScanEvent::Osc { .. } => {}
             OscScanEvent::FullReset => {
+                open_reviews.clear_resumed_review();
                 let cleared = records.clear_all();
                 changed(records, cleared);
             }
@@ -569,6 +574,9 @@ impl ProgramStatus {
     /// was removed is no longer open.
     pub(super) fn agent_started(&mut self, now: Instant, observed: Option<AgentProvider>) -> bool {
         let removed = self.records.keep_for_starting_agent(now, observed);
+        if self.records.root_state() != Some(ProgramStatusState::Done) {
+            self.open_reviews.clear_resumed_review();
+        }
         // A dialog that closes here was an earlier command's, not one the
         // agent closed.
         let _ = follow_blocked(&self.records, &mut self.open_dialog, now);

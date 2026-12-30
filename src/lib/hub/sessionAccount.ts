@@ -231,6 +231,8 @@ export interface SessionAccountReadings {
 	/** Observed provider+org identity of the provider's system default login,
 	 * when known from `provider_recovery.get`. */
 	readonly defaultProviderIdentity?: string;
+	/** The agent runs on another provider: none of these logins is its own. */
+	readonly ofAnotherProvider?: boolean;
 	/** The session's project's allowed account set, when restricted on the
 	 * hosting backend. Unreadable records are omitted so no account is marked
 	 * outside without knowing its set. */
@@ -239,6 +241,8 @@ export interface SessionAccountReadings {
 		readonly projectName: string;
 		readonly restricted: boolean;
 		readonly accounts: readonly ProjectAllowedAccountV1[];
+		/** The logins kept for other projects, also where this one has no set. */
+		readonly keptLogins?: readonly ProjectAllowedAccountV1[];
 		readonly setTag?: string;
 		/** True when this main window can mint/sign a one-time permit for a
 		 * confirmed phone switch outside the set (#4643 Step B). */
@@ -275,8 +279,9 @@ export function sessionAccountChoices(
 	// not list marks no row: unknown is not the default, so a press on the
 	// default is a real switch, never "already current" (#3901).
 	const reference = agentCredentialReferenceId(agent);
-	const currentId =
-		reference === undefined
+	const currentId = readings.ofAnotherProvider
+		? undefined
+		: reference === undefined
 			? null
 			: (choiceIn(pool, reference)?.id ?? reference);
 	const pendingTarget = pendingAccountTarget(agent);
@@ -307,7 +312,11 @@ export function sessionAccountChoices(
 		const signedOut =
 			choice.reading?.signedIn === false
 				? wireSignedOut(choice.reading.signedOut ?? localLoginUsage?.signedOut)
-				: undefined;
+				: // No registry reads the default login: this computer's last check
+					// does. Only a move that would leave the agent there goes by it.
+					readings.ofAnotherProvider && choice.id === null && localLoginUsage?.signedOut
+					? wireSignedOut(localLoginUsage.signedOut)
+					: undefined;
 		const loginExpiresAtMs =
 			!signedOut && choice.reading?.loginExpiresAtMs != null
 				? choice.reading.loginExpiresAtMs
@@ -334,7 +343,23 @@ export function sessionAccountChoices(
 				outsideProject = restriction.projectName.trim();
 			}
 		}
+		const current = choice.id === currentId;
+		const pending = pendingId !== undefined && choice.id === pendingId;
+		// Only the computer can ask the question a kept account needs, so it is
+		// marked without a confirmation. The agent's own account stays as it is.
+		const kept =
+			!current &&
+			!pending &&
+			restriction?.keptLogins?.some(
+				(login) =>
+					login.providerId === agent.provider &&
+					(login.accountId === DEFAULT_ACCOUNT_ID
+						? choice.id === null
+						: pool.choiceOf(login.accountId) === choice.id),
+			) === true;
+		if (kept) outsideProject ??= restriction?.projectName.trim() || undefined;
 		const outsideProjectConfirm =
+			!kept &&
 			outsideProject !== undefined &&
 			restriction?.canConfirmOutsideProject === true &&
 			agent.id &&
@@ -360,8 +385,8 @@ export function sessionAccountChoices(
 					}
 				: {}),
 			...(choice.unnamed ? { unnamed: true as const } : {}),
-			current: choice.id === currentId,
-			pending: pendingId !== undefined && choice.id === pendingId,
+			current,
+			pending,
 			...wireUsage(meter),
 			...(ran && choice.id !== null ? { agentRan: ran.has(choice.id) } : {}),
 			...(signedOut ? { signedOut } : {}),

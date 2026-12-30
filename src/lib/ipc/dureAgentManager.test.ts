@@ -20,6 +20,17 @@ const missing = (capability: string) => ({
 const lead = { sessionId: "s-lead", workspaceId: "ws", leadAgentId: "lead" };
 
 describe("readAgentManagerLinks", () => {
+	it("reads an override separately from the starting parent and listing", async () => {
+		const invoke = vi.fn().mockResolvedValue(answer({
+			schemaVersion: 1,
+			links: [{agentId: "worker", runParent: lead, managerChoice: {topLevel: true}}],
+			noticeParents: {worker: "new-lead"},
+			unread: [],
+		}));
+		const {links} = await readAgentManagerLinks({profileId}, ["worker"], invoke);
+		expect(links.get("worker")).toMatchObject({runParent: lead, noticeParentId:"new-lead"});
+	});
+
 	it("reads each Agent's Run parent and recorded choice", async () => {
 		const invokeCommand = vi.fn().mockResolvedValue(
 			answer({
@@ -168,6 +179,81 @@ describe("readAgentManagerLinks", () => {
 });
 
 describe("chooseAgentManager", () => {
+	it("distinguishes a client parent from a worker without a Run parent", async () => {
+		for (const managerChoice of [
+			{ agentId: "lead" },
+			{ topLevel: true },
+			{ runParent: true },
+		] as const) {
+			const invoke = vi.fn().mockResolvedValue(
+				answer({
+					schemaVersion: 1,
+					managerChoice,
+					agents: [{ agentId: "worker", changed: true }],
+					unchangedResults: ["worker"],
+				}),
+			);
+			const result = await chooseAgentManager(
+				"local",
+				["worker"],
+				managerChoice,
+				false,
+				invoke,
+			);
+			expect(result?.get("worker")).toBe("unchanged");
+		}
+	});
+
+	it("keeps the recipient for each list-only move and quiet return", async () => {
+		const managerChoice = { runParent: true } as const;
+		const invoke = vi.fn().mockResolvedValue(answer({
+			schemaVersion: 1, managerChoice,
+			agents: ["linked", "quiet"].map((agentId) => ({ agentId, changed: true })),
+			unchangedResults: ["linked"], leadsNotTold: ["quiet"],
+			noticeParents: { linked: "remote", quiet: "lead" }, names: { lead: "Sam" },
+		}));
+		const result = await chooseAgentManager("local", ["linked", "quiet"], managerChoice, false, invoke);
+		expect(result?.get("linked")).toEqual({ reason: "unchanged", agentId: "remote" });
+		expect(result?.get("quiet")).toEqual({ reason: "quiet", agentId: "lead", name: "Sam" });
+	});
+
+	it("reports disabled notices separately from listing-only moves", async () => {
+		const managerChoice = { agentId: "lead" };
+		const invoke = vi
+			.fn()
+			.mockResolvedValue(
+				answer({
+					schemaVersion: 1,
+					managerChoice,
+					agents: [{ agentId: "worker", changed: true }],
+					leadsNotTold: ["worker"],
+				}),
+			);
+		expect(
+			(
+				await chooseAgentManager(
+					profileId,
+					["worker"],
+					managerChoice,
+					false,
+					invoke,
+				)
+			)?.get("worker"),
+		).toBe("quiet");
+	});
+	it("reads the retained notice recipient from a confirmed top-level move", async () => {
+		const invoke = vi.fn().mockResolvedValue(answer({
+			schemaVersion: 1,
+			managerChoice: { topLevel: true },
+			agents: [{ agentId: "worker", changed: true }, { agentId: "quiet", changed: true }],
+			noticeParents: { worker: "new-lead" },
+			names: { "new-lead": "Sam" },
+			leadsNotTold: ["quiet"],
+		}));
+		const heardBy = await chooseAgentManager(profileId, ["worker", "quiet"], { topLevel: true }, false, invoke);
+		expect(heardBy).toEqual(new Map([["worker", { agentId: "new-lead", name: "Sam" }]]));
+	});
+
 	it("records a choice and checks the receipt names every Agent in order", async () => {
 		const invokeCommand = vi.fn().mockResolvedValue(
 			answer({
@@ -189,6 +275,7 @@ describe("chooseAgentManager", () => {
 		expect(invokeCommand.mock.calls[0][1]).toMatchObject({
 			operation: "agent_manager.choose",
 			body: {
+				caller: null,
 				schemaVersion: 1,
 				agentIds: ["worker-1", "worker-2"],
 				managerChoice: { agentId: "lead" },
@@ -277,7 +364,7 @@ describe("chooseAgentManager", () => {
 
 	it("tells only this computer's backend that a server's Agent goes under one here", async () => {
 		const f = backends(() => undefined);
-		await chooseAgentManager(
+		const answer = await chooseAgentManager(
 			"build-box",
 			["worker"],
 			under,
@@ -285,6 +372,44 @@ describe("chooseAgentManager", () => {
 			f.invokeCommand,
 		);
 		expect(f.asked).toEqual([["local", { ...letGo, managerChoice: under }]]);
+		expect(answer?.get("worker")).toBe("unchanged");
+	});
+
+	it("retries only missing notice support as a listing move", async () => {
+		const f = backends(
+			(body) => "caller" in body && missing("agent_manager.notices.v1"),
+		);
+		const result = await chooseAgentManager(
+			"local",
+			["worker"],
+			under,
+			false,
+			f.invokeCommand,
+		);
+		expect(result?.get("worker")).toBe("update");
+		expect(f.asked).toHaveLength(2);
+		expect(f.asked[1]).toEqual([
+			"local",
+			{ schemaVersion: 1, agentIds: ["worker"], managerChoice: under },
+		]);
+	});
+
+	it("reports a listing without a Run parent", async () => {
+		const invoke = vi
+			.fn()
+			.mockResolvedValue(
+				answer({
+					schemaVersion: 1,
+					managerChoice: under,
+					agents: [{ agentId: "worker", changed: true }],
+					listingOnly: ["worker"],
+				}),
+			);
+		expect(
+			(
+				await chooseAgentManager(profileId, ["worker"], under, false, invoke)
+			)?.get("worker"),
+		).toBe("unsent");
 	});
 
 	it("has this computer let go of a server's Agent that goes anywhere else", async () => {
@@ -304,13 +429,13 @@ describe("chooseAgentManager", () => {
 		};
 		const onServer = (managerChoice: AgentManagerChoiceV1) => [
 			"build-box",
-			{ schemaVersion: 1, agentIds: ["worker"], managerChoice },
+			{ schemaVersion: 1, agentIds: ["worker"], managerChoice, caller: null },
 		];
 		const here = ["local", letGo];
 		const top = { topLevel: true } as const;
 		const there = { agentId: "lead-there" };
 		const back = { runParent: true } as const;
-		// Out from under any, it doesn't wait for a server that is away.
+		// Top level and back must release the local listing first.
 		const away = (body: Record<string, unknown>) =>
 			!body.profileId && missing("x");
 		for (const choice of [top, back]) {

@@ -29,7 +29,7 @@ export function AccountMenuLabel({
 		: (limit?.lines ?? []);
 	return (
 		<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-			<span className="flex min-w-0 items-baseline gap-1.5">
+			<span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
 				<Titled title={label}>
 					<span
 						data-slot="account-menu-label"
@@ -41,7 +41,7 @@ export function AccountMenuLabel({
 				{secondary && (
 					<span
 						data-slot="account-menu-secondary"
-						className="shrink-0 font-mono text-meta text-muted-foreground"
+						className="min-w-0 max-w-full shrink-0 font-mono text-meta text-muted-foreground"
 					>
 						{secondary}
 					</span>

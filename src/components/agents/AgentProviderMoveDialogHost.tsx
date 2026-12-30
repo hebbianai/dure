@@ -2,12 +2,14 @@ import {
 	Dialog,
 	DialogContent,
 	DialogDescription,
+	DialogFooter,
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { useServerName } from "@/components/agents/useFolderQuestionNames";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { KeepWhole } from "@/components/common/KeepWhole";
+import { ConfirmationButton } from "@/components/ui/button";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import {
 	closeAgentProviderMoveQuestion,
@@ -25,21 +27,27 @@ export function AgentProviderMoveDialogHost() {
 	const { agent, project, profileId } = providerMovePlace(question?.move.agentId ?? "");
 	const server = useServerName(profileId === "local" ? undefined : profileId) ?? profileId;
 	if (!question) return null;
-	const { move, asks, agrees } = question;
+	const { move, asks, agrees, mayWait } = question;
+	const go = (agreed: typeof agrees) => {
+		closeAgentProviderMoveQuestion();
+		void moveAgentToProvider(move, agreed);
+	};
 	const provider = PROVIDERS[move.provider].label;
 	const account = move.accountName;
+	const agentName = agent ? agentDisplayName(agent) : move.agentId;
 	const words = {
 		stop: {
-			title: t("agents.move.stopAndGoOn", { provider }),
-			body: t("agents.runtime.discardSourceDescription"),
-			confirm: t("agents.move.stopAndGoOnAction", { provider }),
+			title: t("agents.move.ask", { provider }),
+			body: t("agents.move.stopNowDiscards", { agent: agentName }),
+			confirm: t("agents.move.stopNow"),
 		},
 		outsideProject: {
 			title: t("agents.chat.recovery.goOnWith", { provider }),
-			body: t("agents.projectAccounts.switchConfirm", {
+			body: t(agrees.keptFor ? "settings.accountKeep.move" : "agents.projectAccounts.switchConfirm", {
+				projects: agrees.keptFor ?? "",
 				account,
 				project: project?.name ?? agent?.projectId ?? "",
-				agent: agent ? agentDisplayName(agent) : move.agentId,
+				agent: agentName,
 			}),
 			confirm: t("agents.projectAccounts.goOnWithButton", { provider, account }),
 		},
@@ -55,19 +63,30 @@ export function AgentProviderMoveDialogHost() {
 				<DialogHeader>
 					<DialogTitle>{words.title}</DialogTitle>
 					<DialogDescription>
-						<KeepWhole text={words.body} name={asks === "otherApp" ? server : undefined} />
+						<KeepWhole text={words.body} name={asks === "otherApp" ? server : asks === "stop" ? agentName : undefined} />
 					</DialogDescription>
 				</DialogHeader>
-				<DialogActionFooter
-					onCancel={closeAgentProviderMoveQuestion}
-					confirmLabel={words.confirm}
-					wholeLabel
-					variant={asks === "stop" ? "destructive" : "default"}
-					onConfirm={() => {
-						closeAgentProviderMoveQuestion();
-						void moveAgentToProvider(move, agrees);
-					}}
-				/>
+				{asks === "stop" && mayWait ? (
+					<DialogFooter className="sm:flex-wrap">
+						<ConfirmationButton variant="glass" onClick={closeAgentProviderMoveQuestion}>
+							{t("common.cancel")}
+						</ConfirmationButton>
+						<ConfirmationButton variant="destructive" onClick={() => go(agrees)}>
+							{words.confirm}
+						</ConfirmationButton>
+						<ConfirmationButton onClick={() => go({ whenIdle: true })}>
+							{t("agents.move.whenIdle")}
+						</ConfirmationButton>
+					</DialogFooter>
+				) : (
+					<DialogActionFooter
+						onCancel={closeAgentProviderMoveQuestion}
+						confirmLabel={words.confirm}
+						wholeLabel
+						variant={asks === "stop" ? "destructive" : "default"}
+						onConfirm={() => go(agrees)}
+					/>
+				)}
 			</DialogContent>
 		</Dialog>
 	);

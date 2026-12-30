@@ -14,6 +14,7 @@ use dure_app::{
     ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
     provider_credential_environment_policy_v1,
 };
+use dure_provider_profile::login_evidence::ModelOwner;
 use hmux_client::ProviderStateEnvironment;
 use serde::Deserialize;
 
@@ -1283,6 +1284,7 @@ where
                     provider: provider.clone(),
                     profile: profile.clone(),
                     account: seen.account.clone(),
+                    model_owner: seen.group_identity.clone().map(ModelOwner::AccountGroup),
                     paid: seen.pay_by_use,
                     written: sign_in.written_at_ms,
                 },
@@ -2439,7 +2441,7 @@ where
         // Without the registered accounts, aliases of grouped logins or
         // project-set accounts cannot be recognized; fail the look rather than
         // poisoning the attempt or risking a cross-boundary move.
-        if !read_registered && (!policy.groups.is_empty() || project_set.is_restricted()) {
+        if !read_registered && (!policy.groups.is_empty() || project_set.needs_check()) {
             return Err("agent_recovery_store_failed");
         }
         // A source that names its account ID alone may run another login than
@@ -2458,7 +2460,7 @@ where
         if matching.is_some() && !source_login.allows_alternative(source) {
             return Ok(pool);
         }
-        let mut identities = if project_set.is_restricted() && policy.groups.is_empty() {
+        let mut identities = if project_set.needs_check() {
             self.observe_all_provider_identities(provider_id, &registered, observed_at_ms)
                 .await
         } else {
@@ -2467,7 +2469,7 @@ where
         };
         let mut source_identities = if same_provider {
             dure_app::ProviderRecoveryAccountIdentitiesV1::default()
-        } else if project_set.is_restricted() && source_policy.groups.is_empty() {
+        } else if project_set.needs_check() {
             self.observe_all_provider_identities(
                 source_provider,
                 &source_registered,
@@ -2484,10 +2486,10 @@ where
             .await
         };
         if same_provider {
-            if !policy.groups.is_empty() || project_set.is_restricted() {
+            if !policy.groups.is_empty() || project_set.needs_check() {
                 identities.insert_login(source, source_login.group_identity.as_deref());
             }
-        } else if !source_policy.groups.is_empty() || project_set.is_restricted() {
+        } else if !source_policy.groups.is_empty() || project_set.needs_check() {
             source_identities.insert_login(source, source_login.group_identity.as_deref());
         }
         let mut eligible = Vec::with_capacity(policy.accounts.len());
@@ -2542,7 +2544,7 @@ where
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
-            if (!policy.groups.is_empty() || project_set.is_restricted())
+            if (!policy.groups.is_empty() || project_set.needs_check())
                 && let Some(observed_account) =
                     login.as_ref().and_then(|l| l.group_identity.as_ref())
             {
@@ -2712,13 +2714,13 @@ where
         }))
     }
 
-    /// Observe the same credential stores as the account listing. Only
-    /// their presence and write times can enter the suggestion cache.
+    /// Match the usage reader's set of managed login files by name. A
+    /// renewal may rewrite the same files. Never read their contents.
     pub async fn suggestion_stamp(
         &self,
         provider: &ProviderIdV1,
         profile: &AgentExecutionProfileV1,
-    ) -> Result<StoredLoginV1, ProviderCredentialProfileErrorV1> {
+    ) -> Result<(StoredLoginV1, Option<ModelOwner>), ProviderCredentialProfileErrorV1> {
         let resolved = self.inspect_launch_profile(provider, profile).await?;
         if let (Some(invocation), Some(login)) = (
             dure_app::provider_account_invocation_v1(provider.as_str()),
@@ -2727,20 +2729,31 @@ where
             let files = invocation
                 .login_files(login.directory())
                 .map_err(|_| ProviderCredentialProfileErrorV1::StaleGeneration)?;
-            return Ok(StoredLoginV1 {
-                present: invocation.holds_login(login.directory()).ok(),
+            let stored = StoredLoginV1 {
+                present: Some(invocation.has_login_files(&files)),
                 written_at_ms: files
                     .iter()
                     .filter_map(|path| file_written_at_ms(path))
                     .max(),
                 covers_every_store: true,
+            };
+            let owner = (stored.present == Some(true)).then(|| {
+                ModelOwner::ManagedFiles(
+                    files
+                        .iter()
+                        .filter_map(|path| path.file_name().map(Into::into))
+                        .collect(),
+                )
             });
+            return Ok((stored, owner));
         }
         let environment = native_provider_state_environment(provider, resolved.as_ref())?;
-        Ok(self
-            .launch_preparer
-            .stored_login(provider, &environment)
-            .await)
+        Ok((
+            self.launch_preparer
+                .stored_login(provider, &environment)
+                .await,
+            None,
+        ))
     }
 
     /// Check the launch environment without preparing or copying any profile.

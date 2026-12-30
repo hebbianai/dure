@@ -869,8 +869,49 @@ async fn replace_runtime_on(
         && current.provider_conversation_ref.is_some()
         && crate::agent_queue::context::held(connection, &current.interaction_session_id, true)
             .await?;
+    // The Agent's own provider takes over the Chat another one had (#2857): it
+    // goes back after a move that could not settle, or it moved in a terminal
+    // since and opens as a Chat again.
+    let moving =
+        crate::agent_runtime_transition::active_transition_on(connection, &current.agent_id)
+            .await?
+            .map(|moving| moving.intent);
+    let from_terminal = moving.as_ref().is_some_and(|moving| {
+        matches!(
+            moving.source_authority,
+            dure_app::AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+        )
+    });
+    let own = moving.filter(|moving| {
+        replacement
+            .target_provider_id
+            .as_ref()
+            .is_some_and(|provider| {
+                *provider != current.provider_id && moving.source.provider_id == *provider
+            })
+    });
+    if replacement.target_provider_id.is_some()
+        && replacement.provider_conversation_ref.is_some()
+        && own.is_none()
+    {
+        return Err(identity_conflict(
+            "agent_interaction_runtime",
+            replacement.interaction_session_id.as_str(),
+            "another provider starts a new provider conversation",
+        ));
+    }
+    // This timeline holds the conversation it goes back to, and the other
+    // provider added nothing to it. A terminal's conversation is not in here.
+    let goes_back = own.filter(|_| !from_terminal);
+    if let Some(moving) = &goes_back {
+        let at_ms = replacement.replaced_at_ms;
+        let source = &moving.source.provider_id;
+        crate::agent_queue::withdraw_handover_on(connection, &current, source, at_ms).await?;
+    }
     let target_timeline_epoch = if handover {
         current.new_timeline_epoch(&replacement.target, "")?
+    } else if goes_back.is_some() {
+        current.timeline_epoch.clone()
     } else {
         current.replacement_timeline_epoch(
             replacement.provider_conversation_ref.as_deref(),
@@ -878,7 +919,9 @@ async fn replace_runtime_on(
         )?
     };
     let opens_timeline = target_timeline_epoch != current.timeline_epoch;
-    if opens_timeline && !handover {
+    // An Agent in a terminal has no queue: what waits was sent during the switch
+    // to this Chat, and it runs here (#1365).
+    if opens_timeline && !handover && !from_terminal {
         crate::agent_queue::cancel_pending_on(connection, &current, replacement.replaced_at_ms)
             .await?;
     }
@@ -927,8 +970,8 @@ async fn replace_runtime_on(
     keep_streamed_text_on(connection, &current, replacement.replaced_at_ms).await?;
     let cut = converge_open_turns_on(connection, &current, replacement.replaced_at_ms).await?;
     // A conversation that goes on is given back the messages its provider
-    // never read (#3633). One that resumes another conversation had its queue
-    // canceled above: a prompt written for one is never sent into another.
+    // never read (#3633). One that resumes another conversation is not: a prompt
+    // written for one is never sent into another.
     // One turn runs at a time, whose start a runtime may write again: where
     // the turns of several messages stood open, none is read as unread. Nor
     // is any where the person had asked a turn to stop.
@@ -1363,6 +1406,7 @@ async fn apply_provider_event_on(
         ));
     }
 
+    let mut exited = false;
     let mut timeline_changed = false;
     let mut pending_changed = false;
     let mut live_text_changed = false;
@@ -1407,6 +1451,14 @@ async fn apply_provider_event_on(
                 }
                 let appended = append_item_on(connection, &binding, item).await?;
                 timeline_changed |= appended;
+                exited |= appended
+                    && matches!(
+                        &item.body,
+                        AgentTimelineItemBodyV1::Lifecycle {
+                            state: AgentTimelineLifecycleStateV1::SessionExited,
+                            ..
+                        }
+                    );
                 if appended
                     && is_terminal_turn_lifecycle(&item.body)
                     && let Some(turn_id) = &item.turn_id
@@ -1518,6 +1570,15 @@ async fn apply_provider_event_on(
                 .await?;
             }
         }
+    }
+
+    // The provider's last event can arrive after the stop committed.
+    if exited
+        && crate::agent_runtime_close::effective_close_for_agent_on(connection, &binding.agent_id)
+            .await?
+            .is_some_and(|close| close.state == dure_app::AgentRuntimeCloseStateV1::Stopped)
+    {
+        crate::child_result_notices::stopped_on(connection, &binding).await?;
     }
 
     sqlx::query(

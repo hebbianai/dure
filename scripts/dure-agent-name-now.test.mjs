@@ -31,6 +31,7 @@ import { runOf, runtimeOf, sendBackend } from "./fixtures/send-backend.mjs";
 
 const NAME_CAPS = [
   "agent_manager.v1",
+  "agent_manager.notices.v1",
   "agent_manager.servers.v1",
   "agent_name.v1",
   "agent_spawn.list",

@@ -59,6 +59,10 @@ describe("Run account selection on the backend registry", () => {
     expect(requestBackend).toHaveBeenCalledWith(backend.profile,{operation:"provider_recovery.get",
       requiredCapabilities:["account_recovery.v1"],body:{schemaVersion:1,providerId:"codex"}},backend.transportOptions);
   });
+  it("names the backend's own failure instead of asking for a connected app", async () => {
+    const error=Object.assign(new Error("the Hmux discovery root is missing"),{code:"local_backend_hmux_discovery_root_invalid"});
+    await expect(resolveAgentRunAccount({providerId:"codex",account:"Work",backend:{error},requestBackend})).rejects.toBe(error);
+  });
   it("launches a registered account without a connected app", async () => {
     expect(await resolveAgentRunAccount({providerId:"codex",account:"recovery-ref",backend,requestBackend}))
       .toMatchObject({reference_id:"recovery-ref",credential_generation:"generation-2"});

@@ -150,11 +150,15 @@ impl<'a> CutTurnMessages<'a> {
     fn read(rows: &'a [AgentTimelineRowV1], failure: &AgentTimelineItemIdV1) -> Option<Self> {
         let end = rows.iter().position(|row| &row.item.item_id == failure)?;
         let prompt = rows[end].item.client_message_id.as_ref()?;
+        Self::from_start(&rows[..end], prompt)
+    }
+
+    fn from_start(rows: &'a [AgentTimelineRowV1], prompt: &AgentClientMessageIdV1) -> Option<Self> {
         // The store writes a turn's start before its message, under that
         // message's ID. A start its runtime repeats comes after it, and may
         // follow a steered message: the walk back from the failure that
         // `failed_turn_only_message` makes would end there.
-        let start = rows[..end].iter().position(|row| {
+        let start = rows.iter().position(|row| {
             row.item.client_message_id.as_ref() == Some(prompt)
                 && matches!(
                     row.item.body,
@@ -169,7 +173,7 @@ impl<'a> CutTurnMessages<'a> {
             ended: false,
             dropped: BTreeSet::new(),
         };
-        for row in &rows[start + 1..end] {
+        for row in &rows[start + 1..] {
             match &row.item.body {
                 body if input_given_again(body) => {
                     turn.messages
@@ -242,7 +246,21 @@ pub fn cut_turn_unread_messages<'a>(
     rows: &'a [AgentTimelineRowV1],
     failure: &AgentTimelineItemIdV1,
 ) -> Vec<&'a AgentClientMessageIdV1> {
-    let Some(turn) = CutTurnMessages::read(rows, failure).filter(|turn| turn.ended) else {
+    unread_messages(CutTurnMessages::read(rows, failure))
+}
+
+/// An agent stop can leave the last turn open indefinitely. Its rows
+/// start at the open turn's start and have no replacement failure row.
+#[must_use]
+pub fn stopped_turn_unread_messages(rows: &[AgentTimelineRowV1]) -> Vec<&AgentClientMessageIdV1> {
+    let turn = rows
+        .first()
+        .and_then(|row| CutTurnMessages::from_start(rows, row.item.client_message_id.as_ref()?));
+    unread_messages(turn)
+}
+
+fn unread_messages(turn: Option<CutTurnMessages<'_>>) -> Vec<&AgentClientMessageIdV1> {
+    let Some(turn) = turn.filter(|turn| turn.ended) else {
         return Vec::new();
     };
     let unread = turn.messages.iter().map(|(id, _)| *id);
@@ -465,6 +483,21 @@ mod tests {
             Some(r#"{"code":1,"signal":null}"#),
         )]);
         assert_eq!(unread(&rows), ["message-1"]);
+    }
+
+    #[test]
+    fn a_stopped_turn_needs_the_same_evidence_before_a_runtime_replacement() {
+        let rows = steered(
+            cut_turn(vec![person("also run clippy"), provider_ended()]),
+            2,
+            "message-2",
+        );
+        let (cut, open) = rows.split_last().unwrap();
+        assert_eq!(
+            stopped_turn_unread_messages(open),
+            cut_turn_unread_messages(&rows, &cut.item.item_id)
+        );
+        assert!(stopped_turn_unread_messages(&open[..open.len() - 1]).is_empty());
     }
 
     #[test]

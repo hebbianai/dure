@@ -30,6 +30,67 @@ const QUESTION_DIALOG_PROVIDER: &str = r#"stty raw -echo
 /// The name of that dialog.
 const QUESTION_DIALOG_NAME: &str = "answer: Which database? (PostgreSQL · SQLite)";
 
+#[test]
+fn a_resume_choice_takes_one_enter_for_the_summary() {
+    let script = r#"stty raw -echo
+        while [ ! -e "$1.open" ]; do sleep 0.02; done
+        printf '\033[2J\033[H  ❯ 1. Resume from summary (instant, recommended)\r\n'
+        printf "    2. Resume full session as-is\r\n    3. Don't ask again\r\n\r\n"
+        printf '  enter to confirm · esc to cancel\033]7501;state=blocked:app=claude-code\007'
+        dd bs=1 count=1 2>/dev/null > "$1"
+        printf '\033[2J\033[H\033]7501;state=idle:app=claude-code\007RESUMED'
+        exec sleep 120"#;
+    let label = "resume-choice";
+    let fixture = UnixAgentPromptFixture::with_launch(
+        label,
+        script,
+        std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
+        "claude",
+        |request| request,
+    );
+    fixture.report_waiting_with_identity(None);
+    fs::write(fixture.marker("open"), b"").unwrap();
+    let deadline = Instant::now() + STATE_WAIT;
+    let id = loop {
+        if let Some(id) = fixture.projected_attention_id() {
+            break id;
+        }
+        assert!(Instant::now() < deadline, "the menu never raised a wait");
+        thread::sleep(Duration::from_millis(50));
+    };
+    let pick = |option: &str, admitted: bool| {
+        TerminalSurfaceAttachment::answer_local_question(
+            &LocalSessionCatalog::new(&fixture.discovery_root),
+            &fixture.expected_fence,
+            &id,
+            "Resume this long conversation?",
+            option,
+            &[("1", "Digit1"), ("2", "Digit2")],
+            Duration::from_secs(3),
+            || admitted,
+        )
+        .map(drop)
+        .map_err(|error| error.code().to_owned())
+    };
+    let summary = "Resume from summary";
+    assert_eq!(
+        pick("Resume full session as-is", true),
+        Err("hmux_attention_response_changed".into())
+    );
+    assert_eq!(
+        pick(summary, false),
+        Err("hmux_attention_response_not_admitted".into())
+    );
+    pick(summary, true).unwrap();
+    wait_for_screen_text(fixture.created.session(), &["RESUMED"]);
+    assert_eq!(fs::read(&fixture.received_prompt).unwrap(), b"\r");
+    assert_eq!(
+        pick(summary, true),
+        Err("hmux_attention_response_changed".into())
+    );
+    fixture.stop(label);
+}
+
 /// A managed agent that waits at the dialog of its question.
 fn awaiting_question(name: &str) -> (UnixAgentPromptFixture, String) {
     let fixture = UnixAgentPromptFixture::with_provider_script(name, QUESTION_DIALOG_PROVIDER);

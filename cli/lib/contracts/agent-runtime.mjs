@@ -127,6 +127,13 @@ export function parseAgentRuntimeAtRest(value) {
     picked[part] = { id: pick.id };
   }
   if (choice.interactionProfile !== undefined) picked.interactionProfile = choice.interactionProfile;
+  // A move to another provider, on one of its logins (#2857), stands alone.
+  if (choice.moveTo !== undefined) {
+    const { providerId, account } = record(choice.moveTo) ? choice.moveTo : {};
+    if (Object.keys(picked).length > 0 || !text(providerId) || !record(account) ||
+        !(account.id === null || text(account.id))) return undefined;
+    picked.moveTo = { providerId, account: { id: account.id } };
+  }
   if (Object.keys(picked).length === 0) return undefined;
   return {
     changeId: value.changeId,
@@ -531,17 +538,18 @@ function validProjectionContext(context, agentId) {
     isDureDomainIdV1(agent.workspaceId) && workspace.workspaceId === agent.workspaceId &&
     isDureDomainIdV1(workspace.projectId) && project.projectId === workspace.projectId &&
     path(workspace.rootPath) && path(project.rootPath) &&
-    (context.workspaceMove === undefined || validWorkspaceMove(context.workspaceMove, agentId, agent.providerId));
+    (context.workspaceMove === undefined || validWorkspaceMove(context.workspaceMove, agentId));
 }
 
-function validWorkspaceMove(move, agentId, providerId) {
+function validWorkspaceMove(move, agentId) {
   if (!record(move) || !(isDureDomainIdV1(move.operationId) &&
     Number.isSafeInteger(move.committedSelectionRevision) && move.committedSelectionRevision > 1 &&
     typeof move.sourceRootPath === "string" && move.sourceRootPath.length > 0)) return false;
   const structured = move.sourceStructuredBinding;
   if (structured !== undefined) {
+    // The provider it had then, which may not be the agent's any more (#2857).
     return move.sourceAuthority === undefined && record(structured) &&
-      structured.agentId === agentId && structured.providerId === providerId &&
+      structured.agentId === agentId && isDureDomainIdV1(structured.providerId) &&
       isDureDomainIdV1(structured.interactionSessionId) &&
       typeof structured.providerConversationRef === "string" && structured.providerConversationRef.length > 0;
   }
@@ -607,6 +615,10 @@ export const AGENT_RUNTIME_AT_REST_CAPABILITY = "agent_runtime.transition.at_res
 /** What a backend lists when a change it keeps can tell its agent to go on
  * from its limit once the change applied (#4621). */
 export const AGENT_RUNTIME_AT_REST_GOES_ON_CAPABILITY = "agent_runtime.transition.at_rest.goes_on.v1";
+
+/** What a backend lists when it keeps a move to another provider for its
+ * Agent's rest (#2857). */
+export const AGENT_RUNTIME_MOVE_WHEN_IDLE_CAPABILITY = "agent_runtime.transition.provider_move.when_idle.v1";
 
 /** What `source` launches with, a waiting change's model and effort laid over
  * it: the launch selection of a request that carries that choice on. */

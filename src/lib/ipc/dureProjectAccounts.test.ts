@@ -8,6 +8,8 @@ import {
 	isProjectAccountsNoKey,
 	isProjectAccountsNotAllowed,
 	listProjectAccounts,
+	listAccountKeeps,
+	saveAccountKeep,
 	PROJECT_ACCOUNTS_CAPABILITY,
 	PROJECT_ACCOUNTS_MOVE_WIDENS_CODE,
 	PROJECT_ACCOUNTS_NO_KEY_CODE,
@@ -42,6 +44,30 @@ function capabilityMissing(capability: string) {
 describe("dureProjectAccounts", () => {
 	beforeEach(() => {
 		tauri.invoke.mockReset();
+	});
+
+	it("hides keeps on older hosts and sends revocations through the same main-window commands", async () => {
+		const invoke = vi
+			.fn()
+			.mockRejectedValue(capabilityMissing("account_keeps.v1"));
+		expect(await listAccountKeeps("local", invoke)).toBeNull();
+		const account = {
+			providerId: "claude",
+			accountId: "work",
+			providerIdentity: "u",
+		};
+		await saveAccountKeep("local", account, ["notes"]);
+		expect(tauri.invoke).toHaveBeenCalledWith("account_keep_set", {
+			account,
+			projectIds: ["notes"],
+		});
+		await saveAccountKeep("ssh", account, [], true);
+		expect(tauri.invoke).toHaveBeenCalledWith("server_account_keep_set", {
+			profileId: "ssh",
+			account,
+			projectIds: [],
+			replace: true,
+		});
 	});
 
 	it("returns null from readProjectAccounts and listProjectAccounts when capability is missing", async () => {

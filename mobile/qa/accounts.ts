@@ -6,7 +6,8 @@
  *
  * `&state=waits|cancelling|stayed` (#3902): a switch to the home account that
  * waits until the session is idle, the sheet while a press on that account
- * takes the switch back, and what it says once that is done.
+ * takes the switch back, and what it says once that is done. The states of
+ * another provider are `providerMoveFixture.ts`'s.
  */
 import "../src/styles.css";
 import { accountPress, refusalText } from "../src/accountSwitch";
@@ -14,6 +15,7 @@ import { renderAccountSheet } from "../src/accountSwitchView";
 import type { SessionAccountChoice, SessionAccountOutcome } from "../src/sessionAccountWire";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
+import { providerMoveState } from "./providerMoveFixture";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
@@ -188,7 +190,7 @@ const isClaude =
 	state === "outsideProjectNotAllowed";
 document.querySelector("#root")?.replaceChildren(
 	renderAccountSheet(
-		{
+		providerMoveState(state, "MacBook Pro") ?? {
 			session: isClaude ? "claude-review" : "agy-review",
 			computer: "MacBook Pro",
 			provider: isClaude ? "claude" : "antigravity",
@@ -207,6 +209,6 @@ document.querySelector("#root")?.replaceChildren(
 				}),
 			},
 		},
-		{ dismiss: nothing, reload: nothing, choose: nothing, cancelSwitch: nothing, confirm: nothing, cancelConfirm: nothing },
+		{ dismiss: nothing, reload: nothing, choose: nothing, cancelSwitch: nothing, confirm: nothing, cancelConfirm: nothing, chooseMove: nothing, confirmMove: nothing, cancelMove: nothing, reloadMove: nothing },
 	),
 );

@@ -20,6 +20,7 @@ import {
 	type DureBackendRouteAuthorityV1,
 } from "@/lib/ipc/dureBackendRoute";
 import { asRecord, nonEmptyString } from "@/lib/payloadGuards";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { inDurableTurn } from "@/lib/persistence/durableWriteCoordinator";
 import { PROVIDERS } from "@/types";
 import type { StartNewAgentRequest } from "./newAgentDraft";
@@ -86,7 +87,7 @@ export function acceptLaunchAccount(
 /** Only a submitted request is kept. File bytes already belong to the saved
  * backend files; this record keeps their exact paths and display metadata. */
 export function readNewAgentAttempt(
-	storage: AttemptStorage = localStorage,
+	storage: AttemptStorage = clientStorage,
 ): NewAgentAttempt | null {
 	try {
 		const raw = storage.getItem(KEY);
@@ -193,7 +194,7 @@ export function readNewAgentAttempt(
 
 export const keepNewAgentAttempt = inDurableTurn(
 	KEY,
-	(attempt: NewAgentAttempt, storage: AttemptStorage = localStorage) => {
+	(attempt: NewAgentAttempt, storage: AttemptStorage = clientStorage) => {
 		const previous = readNewAgentAttempt(storage);
 		const { requestId } = attempt.request;
 		// A task that the cloud refused goes on here in the same place.
@@ -220,7 +221,7 @@ export const keepNewAgentAttempt = inDurableTurn(
 
 export const forgetNewAgentAttempt = inDurableTurn(
 	KEY,
-	(requestId: string, storage: AttemptStorage = localStorage) => {
+	(requestId: string, storage: AttemptStorage = clientStorage) => {
 		if (readNewAgentAttempt(storage)?.request.requestId !== requestId) return;
 		storage.removeItem(KEY);
 		if (storage.getItem(KEY) !== null)

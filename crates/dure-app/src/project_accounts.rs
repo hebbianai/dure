@@ -22,6 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::{
     AgentExecutionProfileV1, CrossProviderMoveSideV1, PROVIDER_DEFAULT_ACCOUNT_ID_V1, ProjectIdV1,
@@ -158,6 +159,47 @@ pub fn provider_reports_account_identity(provider_id: &ProviderIdV1) -> bool {
     matches!(provider_id.as_str(), "claude" | "codex")
 }
 
+pub const ACCOUNT_KEEPS_CAPABILITY_V1: &str = "account_keeps.v1";
+pub const ACCOUNT_KEEPS_SIGNED_CAPABILITY_V1: &str = "account_keeps.signed.v1";
+
+/// The slot is durable even while its login or a named project is absent.
+/// An empty list is a request to remove the file and is invalid on disk.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountKeepRecordV1 {
+    pub schema_version: u16,
+    pub account: ProjectAllowedAccountV1,
+    pub project_ids: Vec<ProjectIdV1>,
+    pub updated_at_ms: i64,
+}
+
+impl AccountKeepRecordV1 {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        self.account.validate()?;
+        if self.schema_version != PROJECT_ACCOUNTS_SCHEMA_VERSION_V1
+            || self.updated_at_ms < 0
+            || self.project_ids.len() > 256
+            || self.project_ids.iter().collect::<BTreeSet<_>>().len() != self.project_ids.len()
+        {
+            return Err("invalid_account_keep");
+        }
+        Ok(())
+    }
+}
+
+/// The filename is also the only remaining authority when a record is damaged.
+#[must_use]
+pub fn account_keep_filename(provider: &ProviderIdV1, id: &str) -> String {
+    let hash = Sha256::digest(format!("{}\0{id}", provider.as_str()));
+    format!("{hash:x}.json")
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeepRefusal<'a> {
+    KeptFor(&'a [ProjectIdV1]),
+    Unreadable,
+}
+
 /// Effective account boundary for a project, agent, or start.
 ///
 /// - `Unrestricted`: no project account set applies (recovery groups and
@@ -171,6 +213,12 @@ pub enum EffectiveAccountSetV1 {
     #[default]
     Unrestricted,
     Restricted(Vec<Vec<ProjectAllowedAccountV1>>),
+    /// Only the working project's exclusions. Inherited sets never carry a parent's keeps.
+    WithKeeps {
+        sets: Vec<Vec<ProjectAllowedAccountV1>>,
+        excluded: Vec<AccountKeepRecordV1>,
+        unreadable: Vec<String>,
+    },
 }
 
 impl EffectiveAccountSetV1 {
@@ -189,45 +237,121 @@ impl EffectiveAccountSetV1 {
 
     #[must_use]
     pub fn is_restricted(&self) -> bool {
-        matches!(self, Self::Restricted(_))
+        self.restrictions().is_some()
     }
 
-    /// Whether any constituent restriction is explicitly empty (allowing zero
-    /// accounts regardless of what logins exist).
+    #[must_use]
+    pub fn needs_check(&self) -> bool {
+        !matches!(self, Self::Unrestricted)
+    }
+
     #[must_use]
     pub fn has_empty_restriction(&self) -> bool {
-        match self {
-            Self::Unrestricted => false,
-            Self::Restricted(sets) => sets.iter().any(Vec::is_empty),
-        }
+        self.restrictions()
+            .is_some_and(|sets| sets.iter().any(Vec::is_empty))
     }
 
-    /// Intersects two effective sets (used for cross-project helper starts).
-    /// Equal constituent lists are kept once so a helper in its parent's own
-    /// project does not count the same set twice.
+    /// Inherit only the parent's sets. The right hand side owns the work.
     #[must_use]
-    pub fn intersect(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Unrestricted, other) => other,
-            (other, Self::Unrestricted) => other,
-            (Self::Restricted(mut left), Self::Restricted(right)) => {
-                for list in right {
-                    if !left.contains(&list) {
-                        left.push(list);
-                    }
-                }
-                Self::Restricted(left)
+    pub fn intersect(&self, mut target: Self) -> Self {
+        let Some(parent) = self.restrictions() else {
+            return target;
+        };
+        if matches!(target, Self::Unrestricted) {
+            return Self::Restricted(parent.to_vec());
+        }
+        let (Self::Restricted(sets) | Self::WithKeeps { sets, .. }) = &mut target else {
+            unreachable!()
+        };
+        for entries in parent {
+            if !sets.contains(entries) {
+                sets.push(entries.clone());
             }
         }
+        target
     }
 
-    /// Constituent account lists when restricted.
     #[must_use]
     pub fn restrictions(&self) -> Option<&[Vec<ProjectAllowedAccountV1>]> {
         match self {
             Self::Unrestricted => None,
-            Self::Restricted(sets) => Some(sets.as_slice()),
+            Self::WithKeeps { sets, .. } if sets.is_empty() => None,
+            Self::Restricted(sets) | Self::WithKeeps { sets, .. } => Some(sets),
         }
+    }
+
+    #[must_use]
+    pub fn with_keeps(
+        self,
+        project: Option<&ProjectIdV1>,
+        mut excluded: Vec<AccountKeepRecordV1>,
+        unreadable: Vec<String>,
+    ) -> Self {
+        excluded.retain(|record| project.is_none_or(|p| !record.project_ids.contains(p)));
+        if excluded.is_empty() && unreadable.is_empty() {
+            return self;
+        }
+        Self::WithKeeps {
+            sets: self.restrictions().unwrap_or_default().to_vec(),
+            excluded,
+            unreadable,
+        }
+    }
+
+    /// The project's own set alone, for an Agent that stays on its account.
+    #[must_use]
+    pub fn without_keeps(self) -> Self {
+        match self {
+            Self::WithKeeps { sets, .. } if sets.is_empty() => Self::Unrestricted,
+            Self::WithKeeps { sets, .. } => Self::Restricted(sets),
+            other => other,
+        }
+    }
+
+    /// A keep denies by slot OR identity. A slot can change logins, and the
+    /// original login can reappear in a different slot. Never match two unknowns.
+    #[must_use]
+    pub fn keep_refusal(
+        &self,
+        provider: &ProviderIdV1,
+        login: &AgentExecutionProfileV1,
+        registered: &[ProviderCredentialProfileV1],
+        identities: &ProviderRecoveryAccountIdentitiesV1,
+    ) -> Option<KeepRefusal<'_>> {
+        let Self::WithKeeps {
+            excluded,
+            unreadable,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let observed = identities.account_for_login(login, registered);
+        let login_id = login
+            .reference_id()
+            .unwrap_or(PROVIDER_DEFAULT_ACCOUNT_ID_V1);
+        let matches_slot = |id: &str| {
+            id == login_id || observed.is_some_and(|v| identities.account_of(id) == Some(v))
+        };
+        if !unreadable.is_empty() {
+            let damaged = |id: &str| unreadable.contains(&account_keep_filename(provider, id));
+            if damaged(login_id)
+                || std::iter::once(PROVIDER_DEFAULT_ACCOUNT_ID_V1)
+                    .chain(registered.iter().map(|p| p.reference_id.as_str()))
+                    .any(|id| matches_slot(id) && damaged(id))
+            {
+                return Some(KeepRefusal::Unreadable);
+            }
+        }
+        excluded
+            .iter()
+            .find(|r| {
+                &r.account.provider_id == provider
+                    && (matches_slot(&r.account.account_id)
+                        || observed
+                            .is_some_and(|v| r.account.provider_identity.as_deref() == Some(v)))
+            })
+            .map(|r| KeepRefusal::KeptFor(&r.project_ids))
     }
 
     /// Whether `login` on `provider_id` is allowed by every constituent set.
@@ -239,7 +363,13 @@ impl EffectiveAccountSetV1 {
         registered: &[ProviderCredentialProfileV1],
         identities: &ProviderRecoveryAccountIdentitiesV1,
     ) -> bool {
-        let Self::Restricted(sets) = self else {
+        if self
+            .keep_refusal(provider_id, login, registered, identities)
+            .is_some()
+        {
+            return false;
+        }
+        let Some(sets) = self.restrictions() else {
             return true;
         };
         if sets.is_empty() {
@@ -446,6 +576,19 @@ pub fn decide_account_move(request: AccountMoveBoundaryRequestV1<'_>) -> Account
         cross_provider_move_boundary(request.source, request.target)
     };
     match boundary {
+        RecoveryMoveBoundaryV1::Allowed
+            if request
+                .set
+                .keep_refusal(
+                    request.target_provider,
+                    request.target.login.login,
+                    request.target.registered,
+                    request.target.identities,
+                )
+                .is_some() =>
+        {
+            AccountMoveBoundaryV1::OutsideProjectSet
+        }
         RecoveryMoveBoundaryV1::Allowed => AccountMoveBoundaryV1::Allowed,
         RecoveryMoveBoundaryV1::OutsideGroup => AccountMoveBoundaryV1::OutsideGroup,
         RecoveryMoveBoundaryV1::OtherOrganization => AccountMoveBoundaryV1::OtherOrganization,
@@ -528,7 +671,32 @@ pub fn effective_recovery_policy(
     go_on_providers: &[GoOnProviderInputsV1<'_>],
 ) -> ProviderRecoveryPolicyV1 {
     if !set.is_restricted() {
-        return global_policy.clone();
+        let mut policy = global_policy.clone();
+        if set.needs_check() {
+            // Retain the original generations, order and both providers' boundaries.
+            policy.accounts.retain(|a| {
+                set.allows_login(
+                    &policy.provider_id,
+                    &a.execution_profile(),
+                    registered,
+                    identities,
+                )
+            });
+            for list in [&mut policy.go_on_with, &mut policy.terminals_go_on_with] {
+                list.retain(|a| {
+                    go_on_providers.iter().any(|other| {
+                        *other.provider_id == a.profile.provider_id
+                            && set.allows_login(
+                                other.provider_id,
+                                &a.execution_profile(),
+                                other.registered,
+                                other.identities,
+                            )
+                    })
+                });
+            }
+        }
+        return policy;
     }
     let accounts = allowed_recovery_accounts(
         set,
@@ -578,6 +746,16 @@ pub fn allowed_recovery_accounts(
     identities: &ProviderRecoveryAccountIdentitiesV1,
 ) -> Vec<ProviderRecoveryAccountV1> {
     let mut result = Vec::new();
+    if !set.is_restricted() {
+        return preferred
+            .iter()
+            .filter(|a| {
+                a.profile.provider_id == *provider_id
+                    && set.allows_login(provider_id, &a.execution_profile(), registered, identities)
+            })
+            .cloned()
+            .collect();
+    }
     let mut seen_generations = BTreeSet::new();
     for account in preferred {
         if account.profile.provider_id != *provider_id {
@@ -691,13 +869,10 @@ fn is_subset_of(
     registered_by_provider: &BTreeMap<ProviderIdV1, Vec<ProviderCredentialProfileV1>>,
     identities_by_provider: &BTreeMap<ProviderIdV1, ProviderRecoveryAccountIdentitiesV1>,
 ) -> bool {
-    match (candidate, superset) {
-        (_, EffectiveAccountSetV1::Unrestricted) => true,
-        (EffectiveAccountSetV1::Unrestricted, EffectiveAccountSetV1::Restricted(_)) => false,
-        (
-            EffectiveAccountSetV1::Restricted(cand_sets),
-            EffectiveAccountSetV1::Restricted(sup_sets),
-        ) => {
+    match (candidate.restrictions(), superset.restrictions()) {
+        (_, None) => true,
+        (None, Some(_)) => false,
+        (Some(cand_sets), Some(sup_sets)) => {
             if cand_sets.iter().any(Vec::is_empty) {
                 return true;
             }
@@ -1100,6 +1275,78 @@ mod tests {
         let org_b = org("org-b", ProviderOrganizationKindV1::Company);
         let org_p = org("org-p", ProviderOrganizationKindV1::Personal);
 
+        let keep = |account| AccountKeepRecordV1 {
+            schema_version: 1,
+            account,
+            project_ids: vec![ProjectIdV1::new("notes").unwrap()],
+            updated_at_ms: 1,
+        };
+        let mut keeps = vec![
+            keep(entry("codex", "cx-p", None)),
+            keep(entry("claude", "personal", None)),
+        ];
+        let narrowed = EffectiveAccountSetV1::default().with_keeps(None, keeps.clone(), vec![]);
+        let inputs = [GoOnProviderInputsV1 {
+            provider_id: &codex,
+            registered: &codex_reg,
+            identities: &codex_ids,
+            names: &[],
+        }];
+        let filtered = effective_recovery_policy(
+            &narrowed,
+            &global_policy,
+            &claude_reg,
+            &[],
+            &claude_ids,
+            &inputs,
+        );
+        assert_eq!(filtered.groups, global_policy.groups);
+        assert!(filtered.accounts.is_empty());
+        assert!(filtered.go_on_with.is_empty());
+        assert!(filtered.terminals_go_on_with.is_empty());
+        assert!(filtered.continue_after_reset);
+        keeps.push(keep(entry("claude", "co-b", None)));
+        let limited = set.clone().with_keeps(None, keeps, vec![]);
+        let effective = effective_recovery_policy(
+            &limited,
+            &global_policy,
+            &claude_reg,
+            &[],
+            &claude_ids,
+            &inputs,
+        );
+        assert_eq!(effective.accounts.len(), 1);
+        assert_eq!(effective.accounts[0].profile, co_a);
+        let check = |policy| {
+            decide_account_move(AccountMoveBoundaryRequestV1 {
+                set: &narrowed,
+                source_provider: &claude,
+                target_provider: &claude,
+                source: CrossProviderMoveSideV1 {
+                    policy,
+                    registered: &claude_reg,
+                    identities: &claude_ids,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &co_a.execution_profile(),
+                        organization: Some(&org_a),
+                    },
+                },
+                target: CrossProviderMoveSideV1 {
+                    policy,
+                    registered: &claude_reg,
+                    identities: &claude_ids,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &co_b.execution_profile(),
+                        organization: Some(&org_b),
+                    },
+                },
+            })
+        };
+        assert_eq!(
+            check(Some(&global_policy)),
+            AccountMoveBoundaryV1::OutsideGroup
+        );
+        assert_eq!(check(None), AccountMoveBoundaryV1::OtherOrganization);
         // Move co-a -> co-b (different orgs, not grouped globally) ALLOWED by set!
         assert_eq!(
             decide_account_move(AccountMoveBoundaryRequestV1 {
@@ -1321,5 +1568,81 @@ mod tests {
             ),
             ProjectMoveCheckV1::Allowed
         );
+    }
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+    #[test]
+    fn keep_matches_slot_or_identity_and_intersects_lists_without_granting_access() {
+        let provider = ProviderIdV1::new("claude").unwrap();
+        let project = ProjectIdV1::new("notes").unwrap();
+        let account = |id: &str, identity: &str| ProjectAllowedAccountV1 {
+            provider_id: provider.clone(),
+            account_id: id.into(),
+            provider_identity: Some(identity.into()),
+        };
+        let keep = |account, project_ids| AccountKeepRecordV1 {
+            schema_version: 1,
+            account,
+            project_ids,
+            updated_at_ms: 0,
+        };
+        let first = keep(account("slot", "original"), vec![project.clone()]);
+        let second = keep(
+            account("alias", "original"),
+            vec![ProjectIdV1::new("cedar").unwrap()],
+        );
+        let mut ids = ProviderRecoveryAccountIdentitiesV1::default();
+        let mut registered = Vec::new();
+        for (id, identity) in [
+            ("slot", "new"),
+            ("alias", "original"),
+            ("other", "original"),
+            ("unknown", ""),
+        ] {
+            registered.push(ProviderCredentialProfileV1 {
+                schema_version: 1,
+                provider_id: provider.clone(),
+                reference_id: id.into(),
+                credential_generation: id.into(),
+            });
+            if !identity.is_empty() {
+                ids.insert_profile(id, id, identity);
+            }
+        }
+        let allowed = |set: &EffectiveAccountSetV1| {
+            registered
+                .iter()
+                .map(|a| set.allows_login(&provider, &a.execution_profile(), &registered, &ids))
+                .collect::<Vec<_>>()
+        };
+        let set = EffectiveAccountSetV1::default().with_keeps(None, vec![first.clone()], vec![]);
+        assert!(!set.is_restricted());
+        assert_eq!(allowed(&set), [false, false, false, true]);
+        // A credential generation alone cannot identify the provider account.
+        let mut unknown = registered[3].clone();
+        unknown
+            .credential_generation
+            .clone_from(&registered[0].credential_generation);
+        assert!(set.allows_login(
+            &provider,
+            &unknown.execution_profile(),
+            &registered,
+            &ProviderRecoveryAccountIdentitiesV1::default(),
+        ));
+        let set = EffectiveAccountSetV1::default().with_keeps(
+            Some(&project),
+            vec![first.clone(), second],
+            vec![],
+        );
+        assert_eq!(allowed(&set), [true, false, false, true]);
+        let set = EffectiveAccountSetV1::restricted(vec![]).with_keeps(
+            Some(&project),
+            vec![first],
+            vec![],
+        );
+        assert_eq!(allowed(&set), [false; 4]);
     }
 }

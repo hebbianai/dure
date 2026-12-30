@@ -11,6 +11,8 @@ use hmux_client::{TerminalAgentPromptError, TerminalAgentPromptReceipt};
 
 const CONVERSATION: &str = "conversation-resumed";
 const IDLE: &str = "\x1b]7501;state=idle:app=antigravity\x07";
+/// "Approve plan", as agy reports an artifact review left open on resume.
+const REVIEW: &str = "\x1b]7501;state=blocked:kind=permission:app=antigravity:title=R2FyZGVuIE5vdGVz:msg=QXBwcm92ZSBwbGFu\x07";
 /// "Sign in required", as agy reports it.
 const SIGN_IN: &str =
     "\x1b]7501;state=blocked:kind=auth:app=antigravity:msg=U2lnbiBpbiByZXF1aXJlZA==\x07";
@@ -454,6 +456,113 @@ fn it_may_be_stopped_once_the_program_says_that_it_is_idle() {
             Ok(ManagedStopOutcome::Stopped | ManagedStopOutcome::AlreadyExited)
         ),
         "the Host kept an idle agent"
+    );
+}
+
+/// A resumed Antigravity agent whose previous turn left an artifact note
+/// (`Approve plan`) stays protected until the resumed-turn report frees it,
+/// and then admits a quiescence-fenced stop too.
+#[test]
+fn it_may_be_stopped_once_a_resumed_open_review_is_freed() {
+    let label = "before-first-report-resumed-review-stop";
+    let resumed = Resumed::start(label);
+    let stops = |attempt: &str| {
+        let observer = LocalSessionObserver::connect(
+            &LocalSessionCatalog::new(&resumed.fixture.discovery_root),
+            &SessionSelector::new(
+                &resumed.fixture.expected_fence.session_id,
+                Some(resumed.fixture.expected_fence.workspace_id.clone()),
+            ),
+            ObserverAttachOptions::default(),
+        )
+        .unwrap();
+        let snapshot = &observer.attachment().initial_snapshot;
+        let runtime = snapshot.agent_runtime_state.as_ref().unwrap();
+        let seen = ManagedStopQuiescenceFence::new(
+            runtime.terminal_epoch.clone(),
+            runtime.revision.parse().unwrap(),
+            snapshot.sequence_through.parse().unwrap(),
+        )
+        .unwrap();
+        observer.detach().unwrap();
+        ManagedSessionStopper::new(&resumed.fixture.runtime, &resumed.fixture.cwd)
+            .with_discovery_root(&resumed.fixture.discovery_root)
+            .stop(
+                exact_managed_stop_request(
+                    format!("{label}-{attempt}"),
+                    resumed.fixture.created.session().descriptor(),
+                )
+                .with_expected_quiescence(seen)
+                .unwrap(),
+            )
+            .map(|stopped| stopped.outcome())
+            .map_err(|error| error.code().to_string())
+    };
+    resumed.shows(REVIEW);
+    assert_eq!(
+        stops("blocked-review"),
+        Err("hmux_managed_stop_refused".to_string()),
+        "an unfreed Approve plan review must stay protected"
+    );
+
+    let request = serde_json::json!({
+        "schema": "hmux-managed-agent-state-report-v1",
+        "schemaVersion": 1,
+        "expectedFence": resumed.fixture.expected_fence,
+        "report": {
+            "request_id": "resumed-note-turn",
+            "identity_only": false,
+            "activity": "waiting",
+            "attention": "none",
+            "turn_completed": false,
+            "turn_completion_id": "turn-before-resume",
+        },
+    });
+    let mut broker = std::process::Command::new(&resumed.fixture.runtime)
+        .args(["--no-autostart", "internal-hmux-managed-agent-state-report"])
+        .env("HMUX_DISCOVERY_ROOT", &resumed.fixture.discovery_root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    hmux_runtime_contract::write_json_frame(&mut broker.stdin.take().unwrap(), &request).unwrap();
+    let output = broker.wait_with_output().unwrap();
+    assert!(
+        output.status.success() && output.stdout.len() >= 4,
+        "resumed-turn broker report failed (status={:?}, stderr={})",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout[4..]).unwrap()["state"],
+        "completed"
+    );
+
+    let deadline = Instant::now() + STATE_WAIT;
+    loop {
+        let runtime = resumed.runtime().unwrap();
+        if runtime.program_status.as_ref().is_some_and(|status| {
+            status.state == hmux_host::local_protocol::ProgramStatusState::Done
+        }) {
+            assert_eq!(
+                runtime.source,
+                hmux_client::AgentRuntimeStateSource::ProcessLifecycle
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "resumed review was not freed: {runtime:?}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    assert!(
+        matches!(
+            stops("freed-review"),
+            Ok(ManagedStopOutcome::Stopped | ManagedStopOutcome::AlreadyExited)
+        ),
+        "the Host kept an agent whose resumed open review was freed"
     );
 }
 

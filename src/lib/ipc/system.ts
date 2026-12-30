@@ -18,6 +18,7 @@ import type { HubAgentSettingReply } from "@/lib/hub/agentSettingWire";
 import type { HubFileDiffReply, RemoteFileDiff } from "@/lib/hub/fileDiffBridge";
 import type { HubGitStatusReply, RemoteGitStatus } from "@/lib/hub/gitStatusBridge";
 import type { AgentKind, LaunchTarget } from "@/lib/hub/launchOfferWire";
+import type { HubProviderMoveReply } from "@/lib/hub/providerMoveWire";
 import type { HubSessionAccountReply } from "@/lib/hub/sessionAccountWire";
 import type { SidebarLayout } from "@/lib/hub/sidebarLayout";
 import type { HubStartAgentReply } from "@/lib/hub/startAgentBridge";
@@ -736,6 +737,13 @@ export const hubSessionAccountResult = (
 	requestId: string,
 	result: HubSessionAccountReply,
 ) => invoke<boolean>("hub_session_account_result", { requestId, result });
+
+/** The answer to a phone that lets an agent go on with another provider. An
+ * unknown `requestId` returns false, as for [`hubSessionAccountResult`]. */
+export const hubProviderMoveResult = (
+	requestId: string,
+	result: HubProviderMoveReply,
+) => invoke<boolean>("hub_provider_move_result", { requestId, result });
 
 /** The answer to a phone's agent setting. An unknown `requestId` returns
  * false, as for [`hubSessionAccountResult`]. */

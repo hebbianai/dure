@@ -2173,7 +2173,6 @@ async fn mentioned_with_provider(provider: &'static str) -> Mentioned {
         .await
         .unwrap();
     state.phone_hub.host(Weak::new()).await.unwrap();
-    switch(&state, true).await;
     let notes = notes(&state).await;
     let agent = add(&state, AGENT, &notes).await;
     Mentioned {

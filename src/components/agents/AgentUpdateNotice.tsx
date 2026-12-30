@@ -76,8 +76,8 @@ export type AgentUpdateCard =
 			kind: "automatic";
 			version: string | null;
 			line: string;
-			/** The agents the run left to the person, once only those are left;
-			 * null while it goes on. */
+			/** Agents still on the older release. Empty when only a resumed
+			 * terminal waits for the person, null while the run goes on. */
 			left: readonly AgentUpdateCandidate[] | null;
 	  }
 	| {
@@ -178,16 +178,21 @@ function offerBody(card: Extract<AgentUpdateCard, { kind: "offer" }>) {
 }
 
 /** Says on a Mac that macOS may stop those of `agents`, a card's, that run on
- * it from reaching other computers on the local network until they restart: it
- * goes by the app process that started them, which the update ended, and may
- * not ask (#4060). */
+ * it directly (not under Dure's session starter) from reaching other computers
+ * on the local network until they restart: macOS goes by the app process that
+ * started them, which the update ended, and may not ask (#4060). */
 function LocalNetworkLine({
 	agents,
 }: {
 	agents: readonly AgentUpdateCandidate[];
 }) {
-	if (!isMacPlatform() || agents.every((agent) => agent.hostId !== undefined))
-		return null;
+	if (!isMacPlatform()) return null;
+	const affected = agents.filter(
+		(agent) =>
+			agent.hostId === undefined &&
+			agent.hostLaunchMode !== "launchd_starter",
+	);
+	if (affected.length === 0) return null;
 	return (
 		<p className="mt-2 text-sm text-muted-foreground">
 			{t(
@@ -215,9 +220,11 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 						? card.version === null
 							? t("agents.update.autoCardTitleReleases")
 							: t("agents.update.autoCardTitle", { version: card.version })
-						: card.left.length === 1
-							? t("agents.update.cardTitleOne")
-							: t("agents.update.cardTitleMany", { count: card.left.length })
+						: card.left.length === 0
+							? t("agents.update.title")
+							: card.left.length === 1
+								? t("agents.update.cardTitleOne")
+								: t("agents.update.cardTitleMany", { count: card.left.length })
 				}
 				line={card.line}
 				left={card.left ?? []}

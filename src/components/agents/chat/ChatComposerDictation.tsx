@@ -1,6 +1,7 @@
 import { Mic, Square } from "lucide-react";
-import { useHeldFor } from "@/components/agents/chat/useHeldFor";
+import { useEffect, useRef } from "react";
 import type { Dictation } from "@/components/agents/chat/useDictation";
+import { useHeldFor } from "@/components/agents/chat/useHeldFor";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
@@ -12,6 +13,32 @@ import { t } from "@/lib/i18n";
 import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 import { formatShortcutTooltip } from "@/lib/settings/shortcutBindings";
 import { cn } from "@/lib/utils";
+import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
+
+/** Capture keeps the release coming to this button even outside the window.
+ * Its target is then always the button, so hit-test the actual pointer. */
+function watchPress(button: HTMLButtonElement, id: number, resolve: (inside: boolean) => void) {
+	const doc = button.ownerDocument;
+	const controller = new AbortController();
+	const options = { signal: controller.signal };
+	const end = (inside: boolean) => {
+		controller.abort();
+		resolve(inside);
+	};
+	const cancel = () => end(false);
+	const check = (event: PointerEvent) => {
+		if (event.pointerId !== id) return;
+		if (event.type === "pointercancel" || event.type === "lostpointercapture") cancel();
+		else if (!button.contains(doc.elementFromPoint(event.clientX, event.clientY))) cancel();
+		else if (event.type === "pointerup") end(event.button === 0);
+	};
+	for (const type of ["pointermove", "pointerup", "pointercancel", "lostpointercapture"] as const) {
+		button.addEventListener(type, check, options);
+	}
+	doc.defaultView?.addEventListener("blur", cancel, options);
+	doc.addEventListener("visibilitychange", cancel, options);
+	return cancel;
+}
 
 /** The composer's microphone: press to dictate, press again to put what was
  * said into the draft. While it listens it wears a ring as wide as the voice
@@ -19,6 +46,9 @@ import { cn } from "@/lib/utils";
  * lost. */
 export function ChatComposerDictationButton({ dictation }: { dictation: Dictation }) {
 	const keys = useShortcutKeys("toggle-dictation");
+	const cancelPress = useRef<() => void>(undefined);
+	const clickAction = useRef<"start" | "stop" | "ignore">(undefined);
+	useEffect(() => () => cancelPress.current?.(), []);
 	if (!dictation.available) return null;
 	const { open } = dictation;
 	const listening = dictation.phase === "listening";
@@ -31,13 +61,33 @@ export function ChatComposerDictationButton({ dictation }: { dictation: Dictatio
 			aria-label={label}
 			pressed={open}
 			disabled={!dictation.canToggle}
+			onPointerDown={(event) => {
+				const button = event.currentTarget;
+				clickAction.current = "ignore";
+				if (event.defaultPrevented || button.ownerDocument.hidden || (event.ctrlKey && isMacPlatform())) return;
+				const { startOnPress } = dictation;
+				if (!startOnPress || event.pointerType !== "mouse" || !event.isPrimary || event.button !== 0 ||
+					event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) {
+					clickAction.current = open ? "stop" : "start";
+					return;
+				}
+				button.setPointerCapture(event.pointerId);
+				startOnPress(new Promise((resolve) => {
+					cancelPress.current = watchPress(button, event.pointerId, resolve);
+				}));
+			}}
 			// The cursor stays in the draft: Escape and Enter are for it, and the
 			// words land there.
 			onMouseDown={(event) => {
 				event.preventDefault();
 				event.currentTarget.form?.querySelector("textarea")?.focus();
 			}}
-			onClick={dictation.toggle}
+			onClick={(event) => {
+				// Never turn a stop into a new start if Escape got there first.
+				// Keyboard and assistive clicks don't need a matching press.
+				if (event.detail && clickAction.current && clickAction.current !== (open ? "stop" : "start")) return;
+				dictation.toggle();
+			}}
 			className={cn("size-7 rounded-full", open && "text-foreground")}
 			style={
 				listening

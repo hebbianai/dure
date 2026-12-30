@@ -292,7 +292,13 @@ impl CodexCloud {
         } else {
             (intent.input.clone(), None)
         };
-        let mut child = match command.spawn() {
+        #[cfg(unix)]
+        let started = command.spawn();
+        #[cfg(windows)]
+        let started = hebbian_bounded_process::console_interrupt::spawn_receiving_ctrl_c(|flags| {
+            command.creation_flags(flags).spawn()
+        });
+        let mut child = match started {
             Ok(child) => child,
             Err(_) => {
                 if begins {
@@ -463,25 +469,51 @@ impl CodexCloud {
             let pid = running
                 .child
                 .id()
-                .and_then(|id| i32::try_from(id).ok())
                 .ok_or_else(|| protocol_error("Codex CLI has exited."))?;
-            // SAFETY: the slot owns this unreaped child and excludes wait until
-            // the signal is sent. Never signal a process discovered by name.
-            #[cfg(unix)]
-            let interrupted = unsafe { libc::kill(pid, libc::SIGINT) } == 0;
-            // Windows can only end it, which would lose the turn's answer.
-            #[cfg(windows)]
-            let interrupted = {
-                let _ = pid;
-                false
-            };
-            if !interrupted {
+            // The slot owns this unreaped child and excludes wait until the
+            // signal is sent. Never signal a process discovered by name.
+            // A client that has ended takes no Ctrl+C on Windows. Its turn goes
+            // on until the branch is here, and that is stopped as well.
+            if !send_ctrl_c(pid).await && !matches!(running.child.try_wait(), Ok(Some(_))) {
                 return Err(protocol_error("Codex CLI did not receive the interrupt."));
             }
             running.interrupted = true;
         }
         Ok(())
     }
+}
+
+/// Asks the client to cancel its turn, which it answers with the turn's end.
+/// `process` is a child whose end nobody has read yet.
+#[cfg(unix)]
+async fn send_ctrl_c(process: u32) -> bool {
+    let Ok(process) = i32::try_from(process) else {
+        return false;
+    };
+    // SAFETY: the ID stays this child's own until its end is read.
+    unsafe { libc::kill(process, libc::SIGINT) == 0 }
+}
+
+#[cfg(windows)]
+async fn send_ctrl_c(process: u32) -> bool {
+    let Ok(program) = std::env::current_exe() else {
+        return false;
+    };
+    let mut sender = Command::new(program);
+    #[cfg(not(test))]
+    sender.args([crate::SEND_CTRL_C, &process.to_string()]);
+    #[cfg(test)]
+    tests::send_ctrl_c_with(&mut sender, process);
+    hebbian_bounded_process::console_interrupt::sends_ctrl_c(sender.as_std_mut());
+    sender
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    matches!(
+        timeout(Duration::from_secs(10), sender.status()).await,
+        Ok(Ok(status)) if status.success()
+    )
 }
 
 fn unconfirmed() -> CommandError {

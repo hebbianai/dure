@@ -1,3 +1,8 @@
+import {
+	clientStorage,
+	flushClientStorage,
+	isNativeClientStorageActive,
+} from "./clientStorage";
 import { DURABLE_APP_STORE_NAME } from "./durableAppStoreName";
 import {
 	type DurableWriteCoordinator,
@@ -19,7 +24,7 @@ const transferRunOptions = { failureScope: transferFailureScope };
 
 /** Reads under the existing writer lock without repairing or rewriting the source. */
 export function exportWorktreePresentation(
-	storage: Pick<TransferStorage, "getItem"> = localStorage,
+	storage: Pick<TransferStorage, "getItem"> = clientStorage,
 	coordinator: DurableWriteCoordinator = durableWriteCoordinator,
 ): Promise<string> {
 	return coordinator.run(
@@ -38,7 +43,7 @@ export async function importFirstWorktreePresentation(
 	identity: WorktreePresentationIdentity,
 	readEnvelope: () => Promise<unknown>,
 	maxStoreVersion: number,
-	storage: TransferStorage = localStorage,
+	storage: TransferStorage = clientStorage,
 	coordinator: DurableWriteCoordinator = durableWriteCoordinator,
 ): Promise<"imported" | "existing" | "consumed"> {
 	return coordinator.run(
@@ -56,6 +61,9 @@ export async function importFirstWorktreePresentation(
 				throw new Error("worktree_presentation_version_unsupported");
 			}
 			storage.setItem(DURABLE_APP_STORE_NAME, envelope.serializedValue);
+			if (storage === clientStorage && isNativeClientStorageActive()) {
+				await flushClientStorage(DURABLE_APP_STORE_NAME);
+			}
 			return "imported";
 		},
 		transferRunOptions,

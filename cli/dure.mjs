@@ -660,9 +660,9 @@ async function cmdDiagnostics(opts) {
   const identity = inspectCliIdentity(cliInvocation);
   const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
   const hmuxInspection = await inspectHmuxCompatibility();
-  const { hub, refusals } = await inspectLocalHub(opts.rest, fail);
+  const { hub, refusals, backendIdentity } = await inspectLocalHub(opts.rest, fail);
   const runtimeIdentity = inspectRuntimeIdentity({
-    home: homedir(),
+    home: homedir(), ...backendIdentity,
     appProcessId: ["running", "listener_failed"].includes(app.state) ? app.processId : null,
     sessionProcessId: process.pid,
     responsibleProcessId: readResponsibleProcessId(process.pid),
@@ -1947,7 +1947,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   process.stdout.write(await runAnswer(report, {
     presentation, registration, json: opts.json, backend, hmuxCommand: hmuxCommand(),
   }));
-  process.exitCode = report.handOff && report.handOff.state !== "handed" ? 1 : runCommandExitCode(runExitCode, presentation);
+  process.exitCode = report.handOff && (report.handOff.state !== "handed" || report.handOff.failedWorkers?.length) ? 1 : runCommandExitCode(runExitCode, presentation);
 }
 
 const WORKFLOW_DELEGATE_FIELDS = Object.freeze([

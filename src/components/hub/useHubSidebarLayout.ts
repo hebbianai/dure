@@ -30,7 +30,8 @@
  */
 
 import { createChatCompactionTimes } from "@/lib/agents/structuredAgentRuntime";
-import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { agentBackendProfileId, agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { phoneProviderMoveTarget } from "@/lib/agents/providerMove";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { readerMessageUnanswered } from "@/lib/team/recentConversations";
 import { agentNow, createReportedFailures } from "@/lib/work/agentNow";
@@ -319,6 +320,14 @@ export function useHubSidebarLayoutForSpaces(
 		[recoveryWaits, recoveryFaults, recoveryLimits, runtimeStates, chatLimits, modelOffers, untoldAgents, scheduleNotices, dismissedNotices, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
+	/** Whether a phone may let the agent go on with another provider. */
+	const movesOf = useMemo(
+		() => (agent: Agent) => ({
+			providerMove: phoneProviderMoveTarget(agent, agentManagerBackendProfileId(agent), profiles) !== undefined,
+		}),
+		[profiles],
+	);
+
 	/** The session's account line. */
 	const accountOf = useMemo(
 		() => (agent: Agent) =>
@@ -399,6 +408,7 @@ export function useHubSidebarLayoutForSpaces(
 					notificationsMuted: agentNotificationsMuted(agent),
 					titleGiven: agentNameGiven(agent, agents, continued),
 					...pinOf(agent),
+					...movesOf(agent),
 					...recoveryOf(agent),
 					...readOf(agent),
 					hostWait: hostWaitOf(runtimeStates[agent.sessionId]),
@@ -407,7 +417,7 @@ export function useHubSidebarLayoutForSpaces(
 		});
 		// `titleRevision` is not read; it is what makes a newly published live
 		// title re-run this and reach the phone.
-	}, [agents, accountOf, projectIndex, sshHostNameById, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, stateOf, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
+	}, [agents, accountOf, projectIndex, sshHostNameById, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, stateOf, sessionActivity, runtimeStates, relations, shells, movesOf, recoveryOf, readOf, continued, listedUnder, pinOf]);
 
 	// 브랜치는 space 자체의 값이 아니라 그 space 가 붙어 있는 에이전트의 값이라,
 	// 표를 만들기 직전에 얹는다.
@@ -431,6 +441,7 @@ export function useHubSidebarLayoutForSpaces(
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					question: agent && pendingQuestion(runtimeStates[agent.sessionId]),
 					titleGiven: space.titleGiven || (agent && agentNameGiven(agent, agents, continued)),
+					...(agent && movesOf(agent)),
 					...(agent && recoveryOf(agent)),
 					...(agent && readOf(agent)),
 					hostWait: agent && hostWaitOf(runtimeStates[agent.sessionId]),
@@ -438,7 +449,7 @@ export function useHubSidebarLayoutForSpaces(
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		});
-	}, [spaces, agents, stateOf, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
+	}, [spaces, agents, stateOf, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, movesOf, recoveryOf, readOf, continued, listedUnder, pinOf]);
 
 	useEffect(() => {
 		// Only the main window sends. A popout desktop window renders App too,

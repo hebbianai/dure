@@ -23,6 +23,7 @@ fn change(request: &str) -> AgentRuntimeAtRestChangeV1 {
             // The provider's own default, chosen: not the same as no choice.
             effort: Some(AgentRuntimeAtRestPickV1 { id: None }),
             interaction_profile: None,
+            move_to: None,
         },
         shares_conversations: true,
         goes_on_from: Some("terminal-1:attention-1".into()),
@@ -232,6 +233,46 @@ async fn schema_ninety_eight_gains_the_move_into_chat() {
         .await
         .unwrap();
     assert_eq!(held(&migrated).await, Some(moves.change));
+}
+
+/// A store from the step before gains the column, and the change it kept stays
+/// with its provider. A move to another one is kept whole; read without its
+/// column, as an older build reads it, the row holds no change (#2857).
+#[tokio::test]
+async fn schema_one_hundred_twenty_seven_gains_the_move_to_another_provider() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    for statement in [
+        "ALTER TABLE agent_runtime_at_rest_changes DROP COLUMN move_to_json",
+        "UPDATE store_metadata SET schema_version = 127",
+    ] {
+        sqlx::query(statement).execute(&store.pool).await.unwrap();
+    }
+    store.close().await;
+
+    let migrated = SqliteDomainStore::open(database_path(&root)).await.unwrap();
+    assert_eq!(held(&migrated).await, Some(change("first")));
+    let mut moves = put("second", Some(&change("first")));
+    moves.change.choice = AgentRuntimeAtRestChoiceV1::moving_to(
+        ProviderIdV1::new("codex").unwrap(),
+        &AgentExecutionProfileV1::ProviderDefault,
+    );
+    migrated
+        .put_agent_runtime_at_rest_change(&moves)
+        .await
+        .unwrap();
+    assert_eq!(held(&migrated).await, Some(moves.change.clone()));
+
+    sqlx::query("UPDATE agent_runtime_at_rest_changes SET move_to_json = NULL")
+        .execute(&migrated.pool)
+        .await
+        .unwrap();
+    let agent_id = AgentIdV1::new("agent-1").unwrap();
+    let row = migrated.agent_runtime_at_rest_row(&agent_id).await.unwrap();
+    assert!(
+        matches!(&row, Some(AgentRuntimeAtRestRowV1::Unread { change_id, .. }) if *change_id == moves.change.change_id),
+        "{row:?}"
+    );
 }
 
 /// The move into Chat is kept beside what else its person chose, or alone.
@@ -897,8 +938,8 @@ async fn keeping_the_login_a_try_was_moving_from_ends_its_change() {
 }
 
 /// Each sample of the answer of a request that waits, as store-rows.sql
-/// holds it: one from before a change could hold the move into Chat, and one
-/// that holds it.
+/// holds it: one from before a change could hold the move into Chat, one that
+/// holds it, and one that moves to another provider.
 #[test]
 fn the_sample_stored_answers_are_ones_this_build_reads() {
     let moves = include_str!("../../store-rows.sql")
@@ -914,10 +955,14 @@ fn the_sample_stored_answers_are_ones_this_build_reads() {
                 panic!("not the answer of a request that waits: {sample}");
             };
             change.validate().unwrap();
-            change.choice.interaction_profile.is_some()
+            let choice = change.choice;
+            (
+                choice.interaction_profile.is_some(),
+                choice.move_to.is_some(),
+            )
         })
         .collect::<Vec<_>>();
-    assert_eq!(moves, [false, true]);
+    assert_eq!(moves, [(false, false), (true, false), (false, true)]);
 }
 
 /// A row this build can't read, as a newer build writes one that changes

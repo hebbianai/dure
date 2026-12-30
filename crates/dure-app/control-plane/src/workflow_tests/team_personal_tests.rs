@@ -92,11 +92,6 @@ async fn status(state: &ServiceState) -> Value {
     request(state, "team.status", body).await.unwrap()
 }
 
-pub(super) async fn switch(state: &ServiceState, on: bool) -> Value {
-    let body = json!({ "schemaVersion": 1, "on": on });
-    request(state, "team.personal_switch", body).await.unwrap()
-}
-
 /// A command, as the person's, or as the agent `agent`'s process says it
 /// runs as.
 pub(super) async fn command(
@@ -126,8 +121,9 @@ pub(super) async fn query(
 /// The backend, hosting, with its person's workspace on.
 pub(super) async fn turned_on() -> (TempDir, ServiceState) {
     let (root, state, _, _) = fixture(Vec::new()).await;
+    state.phone_hub.seed_personal_choice(true);
     state.phone_hub.host(Weak::new()).await.unwrap();
-    assert_eq!(switch(&state, true).await["personal"]["on"], true);
+    assert_eq!(status(&state).await["personal"]["on"], true);
     (root, state)
 }
 
@@ -200,12 +196,30 @@ fn feature_missing(feature: &str) -> Value {
     json!({ "refused": "feature_missing", "why": { "feature": feature } })
 }
 
-/// Its switch says only whether the old Channels tab shows (#2651): off,
-/// nothing is written until the workspace is used, and turned off, what it
-/// holds can still be read and written. On, it is founded, and kept so for
-/// the next backend.
 #[tokio::test]
-async fn the_switch_says_only_whether_the_channels_tab_shows() {
+async fn retired_personal_operations_are_unsupported() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    for (operation, body) in [
+        ("team.personal_agents", json!({ "schemaVersion": 1 })),
+        (
+            "team.personal_switch",
+            json!({ "schemaVersion": 1, "on": false }),
+        ),
+    ] {
+        let answer = request(&state, operation, body).await;
+        assert_eq!(
+            refused(answer),
+            "backend_operation_unsupported",
+            "{operation}"
+        );
+    }
+}
+
+/// A workspace nobody switched is off, and asking founds nothing. One that
+/// an older app switched keeps its choice, also for the next backend.
+#[tokio::test]
+async fn status_preserves_the_stored_choice_without_blocking_messages() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let unhosted = request(&state, "team.status", json!({ "schemaVersion": 1 })).await;
     assert_eq!(refused(unhosted), "team_not_hosted");
@@ -228,7 +242,10 @@ async fn the_switch_says_only_whether_the_channels_tab_shows() {
     let place = state.home.join("team").join("personal");
     assert!(!place.exists(), "{}", place.display());
 
-    let on = switch(&state, true).await;
+    state.phone_hub.shutdown().await;
+    state.phone_hub.seed_personal_choice(true);
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    let on = status(&state).await;
     let organization = on["personal"]["organizationId"].clone();
     assert!(organization.is_string(), "{on}");
     assert!(on["personal"]["person"].is_string(), "{on}");
@@ -239,9 +256,15 @@ async fn the_switch_says_only_whether_the_channels_tab_shows() {
     let kept = status(&state).await;
     assert_eq!(kept["personal"], on["personal"], "the same workspace, on");
 
-    let off = switch(&state, false).await;
+    state.phone_hub.shutdown().await;
+    state.phone_hub.seed_personal_choice(false);
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    let off = status(&state).await;
     assert_eq!(off["personal"]["on"], false, "{off}");
     assert_eq!(off["personal"]["organizationId"], organization, "{off}");
+    state.phone_hub.shutdown().await;
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    assert_eq!(status(&state).await, off, "the same workspace, off");
     let posted = command(&state, None, &post(&conversation, "hi", "c-1"))
         .await
         .unwrap();
@@ -693,46 +716,13 @@ async fn a_window_hears_at_once_of_what_is_logged() {
     );
 }
 
-/// Which of this backend's agents are in the workspace, asked by their ids
-/// here or by their principals there: each once, and nobody else. Only the
-/// person's windows ask, and only so much at once.
 #[tokio::test]
-async fn the_workspace_says_which_of_this_backends_agents_are_in() {
+async fn a_personal_watch_refuses_an_agent_claim() {
     let (_root, state) = turned_on().await;
     known_agent(&state, "agent-lead", "project-one").await;
-    known_agent(&state, "agent-docs", "project-one").await;
     let conversation = notes(&state).await;
-    let lead = add(&state, "agent-lead", &conversation).await;
-    let person = status(&state).await["personal"]["person"].clone();
-
-    let asked = json!({
-        "schemaVersion": 1,
-        "agents": ["agent-lead", "agent-docs", "agent-gone"],
-        "principals": [lead, person],
-    });
-    let found = request(&state, "team.personal_agents", asked)
-        .await
-        .unwrap();
-    assert_eq!(
-        found["agents"],
-        json!([{ "agentId": "agent-lead", "principal": lead }])
-    );
-
-    let many: Vec<String> = (0..513).map(|index| format!("agent-{index}")).collect();
-    let too_many = json!({ "schemaVersion": 1, "agents": many });
-    let refused_many = request(&state, "team.personal_agents", too_many).await;
-    assert_eq!(refused(refused_many), "team_request_invalid");
-    for (operation, body) in [
-        (
-            "team.personal_agents",
-            json!({ "schemaVersion": 1, "agent": { "agentId": "agent-lead" } }),
-        ),
-        (
-            "team.personal_watch",
-            json!({ "schemaVersion": 1, "limit": 1, "agent": { "agentId": "agent-lead" } }),
-        ),
-    ] {
-        let answer = request(&state, operation, body).await;
-        assert_eq!(refused(answer), "team_request_invalid", "{operation}");
-    }
+    add(&state, "agent-lead", &conversation).await;
+    let body = json!({ "schemaVersion": 1, "limit": 1, "agent": { "agentId": "agent-lead" } });
+    let answer = request(&state, "team.personal_watch", body).await;
+    assert_eq!(refused(answer), "team_request_invalid");
 }

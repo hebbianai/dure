@@ -379,11 +379,12 @@ export function SettingsDialog({
                 <>
                   <PageTitle title={t("common.agent")} />
                   <AgentSettings />
-                  <AccountsPage embedded target={destination} />
                   <ProjectAccountsSection
                     targetProject={destination.projectAccountsProject}
                     targetServer={destination.server}
-                  />
+                  >
+                    <AccountsPage embedded target={destination} />
+                  </ProjectAccountsSection>
                   <ProjectReaderSection readerProject={destination.readerProject} />
                   <Disclosure label={t("settings.trustedFolders.title")} data-part="trusted" open={trusted} onOpenChange={setTrusted}
                     summaryClassName="text-sm">{trusted && <TrustedFolders />}</Disclosure>

@@ -218,15 +218,17 @@ impl ProviderAccountInvocationV1 {
     /// (such as agy's unified token and unified-session pair, #2645), every
     /// required file must be present.
     pub fn holds_login(&self, account: &Path) -> std::io::Result<bool> {
-        let files = self.login_files(account)?;
-        if self.required_login_files.is_empty() {
-            return Ok(!files.is_empty());
-        }
-        Ok(self.required_login_files.iter().all(|required| {
-            files
-                .iter()
-                .any(|path| path.file_name().and_then(|name| name.to_str()) == Some(*required))
-        }))
+        Ok(self.has_login_files(&self.login_files(account)?))
+    }
+
+    /// Check the same snapshot when a caller also needs the files' metadata.
+    pub fn has_login_files(&self, files: &[PathBuf]) -> bool {
+        !files.is_empty()
+            && self.required_login_files.iter().all(|required| {
+                files
+                    .iter()
+                    .any(|path| path.file_name().and_then(|name| name.to_str()) == Some(*required))
+            })
     }
 
     /// The login files the provider has written in `account`, sorted. Only

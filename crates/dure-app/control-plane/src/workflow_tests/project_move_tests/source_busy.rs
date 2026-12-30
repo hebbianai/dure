@@ -1459,6 +1459,170 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
     assert!(active_switch(&state).await.is_some());
 }
 
+/// A repeated `source_retained` idle rest backs off exponentially, does not
+/// append another `source_retained` row or duplicate `source_kept` log entry
+/// when retried for the same reason, and starts fresh after a new turn.
+#[tokio::test]
+async fn repeated_idle_source_retained_backs_off_without_storing_duplicate_rows() {
+    use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
+    use std::time::Duration;
+
+    let (_root, _destination, mut state, _launcher) =
+        setup_provider(Vec::new(), "antigravity").await;
+    make_fixture_mutation_authority(&mut state);
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let idle_after = Duration::from_secs(1);
+
+    let write_flaky_hmux = |state: &mut ServiceState,
+                            revision: &str,
+                            output_seq: &str,
+                            turns: &str,
+                            counter_name: &str| {
+        let make_source = |conversation: &str| {
+            source_inspection(
+                "antigravity",
+                "ready",
+                Some(json!({
+                    "output_seq": output_seq,
+                    "created_unix_ms": "1",
+                    "semanticIdleMs": "120000",
+                    "capabilities": [hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY],
+                    "controllerInputPending": false,
+                    "agentRuntimeState": {
+                        "terminal_epoch": "coordinator-terminal",
+                        "revision": revision,
+                        "observed_through_output_seq": output_seq,
+                        "lifecycle": "running",
+                        "activity": "waiting",
+                        "attention": "none",
+                        "attention_id": null,
+                        "source": "provider_event",
+                        "turn_completed_count": turns
+                    },
+                    "providerConversationIdentity": {
+                        "session_id": "coordinator-session",
+                        "workspace_id": "coordinator-workspace",
+                        "runner_principal": "coordinator-runner",
+                        "runner_instance": "coordinator-instance",
+                        "channel_epoch": "1",
+                        "host_instance_id": "coordinator-host",
+                        "terminal_epoch": "coordinator-terminal",
+                        "revision": "1",
+                        "observed_through_output_seq": output_seq,
+                        "provider_id": "antigravity",
+                        "conversation_id": conversation,
+                        "source": "provider_event"
+                    }
+                })),
+            )
+        };
+        let capture_source = make_source(CONVERSATION);
+        let mismatch_source = make_source("other-conversation");
+        let counter = state.hmux_identity.discovery_root.join(counter_name);
+        let _ = fs::remove_file(&counter);
+        // Calls 1 (capture) and 2 (admission) observe the matching conversation;
+        // call 3 (inside stop_source) sees a mismatched conversation and keeps
+        // the source with KeptCause::NotAsPlanned (`session_not_as_planned`).
+        write_fixture_executable(
+            &state.hmux_identity.executable_path,
+            format!(
+                "#!/bin/sh\n\
+                 n=0\n\
+                 if [ -f \"{counter}\" ]; then n=$(cat \"{counter}\"); fi\n\
+                 n=$((n + 1))\n\
+                 printf '%s' \"$n\" > \"{counter}\"\n\
+                 if [ \"$n\" -ge 3 ]; then printf '%s' '{mismatch_source}'; else printf '%s' '{capture_source}'; fi\n",
+                counter = counter.display(),
+            ),
+        );
+        state.stop_patience = UNKNOWN_STOP_PATIENCE;
+        state.hmux_identity = resolve_hmux_toolchain_identity(
+            &state.hmux_identity.executable_path,
+            &state.hmux_identity.runtime_executable_path,
+            &state.hmux_identity.discovery_root,
+        )
+        .unwrap();
+    };
+
+    let retained_rows = |state: &ServiceState| {
+        let store = state.store.clone();
+        async move {
+            let (rows, _) = store.recent_agent_runtime_transitions().await.unwrap();
+            rows.into_iter()
+                .filter(|row| row.state == AgentRuntimeTransitionStateV1::SourceRetained)
+                .count()
+        }
+    };
+
+    let _ = crate::backend_log::take_recorded();
+    write_flaky_hmux(&mut state, "3", "9", "1", "count-1");
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("agent_runtime_source_retained".to_owned())
+    );
+    assert_eq!(retained_rows(&state).await, 1);
+    let kept_logs = crate::backend_log::take_recorded()
+        .into_iter()
+        .filter(|event| event.name() == "source_kept")
+        .count();
+    assert_eq!(kept_logs, 1, "first refusal logs source_kept once");
+
+    // Immediate retry within the 1s backoff is skipped without touching SQLite.
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("agent_runtime_source_retained".to_owned())
+    );
+    assert_eq!(retained_rows(&state).await, 1);
+
+    // Wait out the 1s backoff and bump output_seq so the retry forms a brand-new
+    // attempt ID while keeping the same observed terminal stamp.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    write_flaky_hmux(&mut state, "3", "10", "1", "count-2");
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("agent_runtime_source_retained".to_owned())
+    );
+    assert_eq!(
+        retained_rows(&state).await,
+        1,
+        "a repeated identical refusal must discard its admitted row instead of storing another"
+    );
+    let duplicate_kept_logs = crate::backend_log::take_recorded()
+        .into_iter()
+        .filter(|event| event.name() == "source_kept")
+        .count();
+    assert_eq!(
+        duplicate_kept_logs, 0,
+        "a repeated identical refusal must not log source_kept again"
+    );
+
+    // Backoff doubled to 2s: another 1.1s wait is still held back (no 3rd call).
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    write_flaky_hmux(&mut state, "3", "11", "1", "count-3");
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("agent_runtime_source_retained".to_owned())
+    );
+    assert_eq!(
+        fs::read_to_string(state.hmux_identity.discovery_root.join("count-3")).unwrap(),
+        "1",
+        "only capture inspected the session while backed off; stop_source was not called"
+    );
+
+    // A new turn (revision 4, turn_completed_count 2) resets backoff and starts
+    // fresh immediately without waiting out the 2s hold.
+    write_flaky_hmux(&mut state, "4", "12", "2", "count-4");
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("agent_runtime_source_retained".to_owned())
+    );
+    assert_eq!(
+        retained_rows(&state).await,
+        2,
+        "after a new turn, a fresh refusal records a new row"
+    );
+}
+
 /// No message can wake a Cursor terminal, so one that a person started stays
 /// awake (#3928). An Antigravity terminal rests.
 #[tokio::test]
@@ -1491,6 +1655,192 @@ async fn an_idle_terminal_that_no_message_wakes_stays_awake() {
             // The fixture's Host never confirms the stop the rest asked for.
             assert!(stopped.is_some(), "it goes to rest: {look:?}");
         }
+    }
+}
+
+/// A resumed Antigravity terminal reports `process_lifecycle` with `idle` (or a
+/// freed `Approve plan` open review) and `semanticIdleMs: null` until its first
+/// turn in the new process (#5377). The idle coordinator tracks its quiet time
+/// on that state and rests it once `after` elapses, while output changes,
+/// unsent text, background/scheduled work, active turns, unfreed reviews, plain
+/// `done`, or a held first prompt keep it awake.
+#[tokio::test]
+async fn a_resumed_antigravity_agent_rests_before_its_first_report_unless_busy_or_drafting() {
+    use agent_runtime_transition_apply::deferred::idle::{IdleRule, Look, look_at_terminal};
+    use std::time::Duration;
+
+    let write_before_first_report = |state: &mut ServiceState,
+                                     output_seq: &str,
+                                     pending: bool,
+                                     runtime_overrides: Value| {
+        let mut agent_state = json!({
+            "terminal_epoch": "coordinator-terminal",
+            "revision": "2",
+            "observed_through_output_seq": output_seq,
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "attention_id": null,
+            "source": "process_lifecycle",
+            "turn_completed_count": "0",
+            "program_status": { "state": "idle", "app": "antigravity" },
+        });
+        agent_state
+            .as_object_mut()
+            .unwrap()
+            .extend(runtime_overrides.as_object().unwrap().clone());
+        let source = source_inspection(
+            "antigravity",
+            "ready",
+            Some(json!({
+                "output_seq": output_seq,
+                "created_unix_ms": "1",
+                "semanticIdleMs": null,
+                "capabilities": [hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY],
+                "controllerInputPending": pending,
+                "agentRuntimeState": agent_state,
+                "providerConversationIdentity": {
+                    "session_id": "coordinator-session",
+                    "workspace_id": "coordinator-workspace",
+                    "runner_principal": "coordinator-runner",
+                    "runner_instance": "coordinator-instance",
+                    "channel_epoch": "1",
+                    "host_instance_id": "coordinator-host",
+                    "terminal_epoch": "coordinator-terminal",
+                    "revision": "1",
+                    "observed_through_output_seq": output_seq,
+                    "provider_id": "antigravity",
+                    "conversation_id": CONVERSATION,
+                    "source": "launch_request"
+                }
+            })),
+        );
+        write_session_inspections(state, &source, &Value::Null);
+        state.stop_patience = UNKNOWN_STOP_PATIENCE;
+        state.hmux_identity = resolve_hmux_toolchain_identity(
+            &state.hmux_identity.executable_path,
+            &state.hmux_identity.runtime_executable_path,
+            &state.hmux_identity.discovery_root,
+        )
+        .unwrap();
+    };
+
+    let rule = IdleRule {
+        after: Duration::from_millis(120),
+        revision: 1,
+        scheduled: false,
+    };
+
+    for (label, status) in [
+        ("idle", json!({ "state": "idle", "app": "antigravity" })),
+        (
+            "freed open review",
+            json!({ "state": "done", "app": "antigravity", "message": "Approve plan" }),
+        ),
+    ] {
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(Vec::new(), "antigravity").await;
+        make_fixture_mutation_authority(&mut state);
+        let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+
+        write_before_first_report(&mut state, "5", false, json!({ "program_status": status }));
+        let first = look_at_terminal(&state, &agent_id, rule).await;
+        assert!(
+            matches!(first, Ok(Look::Idle(_))),
+            "{label}: first observation must start the clock without resting early: {first:?}"
+        );
+        assert_eq!(active_switch(&state).await, None);
+
+        // Output advancing before `after` elapses resets the quiet clock:
+        // sleeping 70ms before and 70ms after (140ms total > 120ms `after`)
+        // must still not rest because only 70ms elapsed on `output_seq = "6"`.
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        write_before_first_report(&mut state, "6", false, json!({ "program_status": status }));
+        let reset = look_at_terminal(&state, &agent_id, rule).await;
+        assert!(
+            matches!(reset, Ok(Look::Idle(elapsed)) if elapsed < Duration::from_millis(50)),
+            "{label}: output change must reset the before-first-report clock: {reset:?}"
+        );
+        assert_eq!(active_switch(&state).await, None);
+
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        let still_waiting = look_at_terminal(&state, &agent_id, rule).await;
+        assert!(
+            matches!(still_waiting, Ok(Look::Idle(_))),
+            "{label}: total elapsed exceeds after, but reset clock must keep waiting: {still_waiting:?}"
+        );
+        assert_eq!(active_switch(&state).await, None);
+
+        // Staying quiet past `after` on `output_seq = "6"` admits the rest.
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        let _ = look_at_terminal(&state, &agent_id, rule).await;
+        assert!(
+            active_switch(&state).await.is_some(),
+            "{label}: resumed Antigravity agent must go to rest after staying quiet"
+        );
+    }
+
+    // Invariant: unsent text, active work, background/scheduled prompts, plain
+    // `done`, unfreed reviews, or held first prompts are never put to rest.
+    for (label, pending, overrides, expected_err) in [
+        (
+            "unsent draft",
+            true,
+            json!({}),
+            "hmux_controller_input_pending",
+        ),
+        (
+            "working turn",
+            false,
+            json!({ "activity": "working" }),
+            "hmux_agent_runtime_not_quiescent",
+        ),
+        (
+            "background work",
+            false,
+            json!({ "background_work": true }),
+            "hmux_agent_runtime_not_quiescent",
+        ),
+        (
+            "scheduled prompts",
+            false,
+            json!({ "background_work": true, "scheduled_only": true }),
+            "hmux_agent_runtime_not_quiescent",
+        ),
+        (
+            "plain done",
+            false,
+            json!({ "program_status": { "state": "done", "app": "antigravity" } }),
+            "hmux_semantic_idle_observation_unavailable",
+        ),
+        (
+            "unfreed review",
+            false,
+            json!({
+                "program_status": {
+                    "state": "blocked",
+                    "blocked_kind": "permission",
+                    "app": "antigravity",
+                    "message": "Approve plan"
+                }
+            }),
+            "hmux_semantic_idle_observation_unavailable",
+        ),
+        (
+            "held first prompt",
+            false,
+            json!({ "fresh_prompt": { "state": "held" } }),
+            "hmux_semantic_idle_observation_unavailable",
+        ),
+    ] {
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(Vec::new(), "antigravity").await;
+        make_fixture_mutation_authority(&mut state);
+        let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+        write_before_first_report(&mut state, "5", pending, overrides);
+        let look = look_at_terminal(&state, &agent_id, rule).await;
+        assert_eq!(look, Err(expected_err.to_owned()), "{label}");
+        assert_eq!(active_switch(&state).await, None, "{label}");
     }
 }
 

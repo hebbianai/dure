@@ -6774,3 +6774,131 @@ async fn schedule_prune_keeps_a_sleeping_blocked_chat_waiting_for_a_reset() {
     put_to_rest(&state, &agent, "sleep").await;
     assert_eq!(cleanup(&state).await["reason"], "working");
 }
+
+mod project_accounts_tests {
+    use super::*;
+    use crate::project_accounts::keep_for;
+
+    #[tokio::test]
+    async fn keep_excludes_the_only_destination_but_reset_on_the_current_account_still_runs() {
+        let reset = now_ms().unwrap() - 5 * 60 * 1000;
+        let (_root, state, runtime, agent) =
+            recovery_pool_fixture_with(&["home"], &[], |_, _| false, Some(reset)).await;
+        keep_for(&state.home, "codex", "home", "notes");
+        keep_for(&state.home, "codex", "default", "notes");
+        let source = state
+            .store
+            .agent_interaction_for_agent(&agent)
+            .await
+            .unwrap()
+            .unwrap();
+        crate::agent_recovery::advance(&state, &agent)
+            .await
+            .unwrap();
+        assert_eq!(selected_reference(&state, &agent).await, "default");
+        let inputs = runtime.commands.inputs.lock().unwrap();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].runtime, source.runtime);
+        assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn keep_blocks_a_move_at_the_limit_and_names_the_reason_without_stopping_the_agent() {
+        let reset = now_ms().unwrap() + 60 * 60 * 1000;
+        let (_root, state, runtime, agent) =
+            recovery_pool_fixture_with(&["home"], &[], |_, _| false, Some(reset)).await;
+        keep_for(&state.home, "codex", "home", "notes");
+        let held = crate::agent_recovery::advance(&state, &agent)
+            .await
+            .unwrap();
+        assert!(matches!(
+            held,
+            crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(_)
+        ));
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+        assert_eq!(selected_reference(&state, &agent).await, "default");
+        // Also when Dure knows no project of the keep, it says what holds it.
+        for (named, message) in [
+            (
+                false,
+                "Dure can't name the projects that keep Shared account home.",
+            ),
+            (true, "Shared account home is kept for notes."),
+        ] {
+            if named {
+                crate::project_accounts::name_project(&state, "notes");
+            }
+            let read = request_over_test_connection(
+                Arc::clone(&state),
+                "agent_recovery.read",
+                "account_recovery.v1",
+                json!({"schemaVersion":1,"agentId":agent}),
+            )
+            .await;
+            assert_eq!(read["result"]["held"], "project_accounts", "{read}");
+            assert_eq!(read["result"]["heldMessage"], message, "{read}");
+            assert_eq!(read["result"].get("heldDetail").is_some(), named, "{read}");
+        }
+    }
+
+    #[tokio::test]
+    async fn keep_on_current_account_still_allows_automatic_departure() {
+        let (_root, state, runtime, agent) =
+            recovery_pool_fixture(&["home"], &[], |_, _| false).await;
+        keep_for(&state.home, "codex", "default", "notes");
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+        crate::agent_recovery::advance(&state, &agent)
+            .await
+            .unwrap();
+        assert_eq!(selected_reference(&state, &agent).await, "home");
+        let set = crate::project_accounts::effective_set_for_agent(&state, &agent)
+            .await
+            .unwrap();
+        assert!(
+            crate::project_accounts::check_account_start(
+                &state,
+                &set,
+                &ProviderIdV1::new("codex").unwrap(),
+                &AgentExecutionProfileV1::ProviderDefault,
+                now_ms().unwrap(),
+                false
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn keep_revokes_a_phone_limit_offer_before_it_can_move_anyone() {
+        let now = now_ms().unwrap() / 1000;
+        let (_root, state, runtime, agent) =
+            recovery_pool_fixture(&["home"], &[], |state, home| {
+                logins_signed_in(state, home);
+                let usage = |id: Option<&str>, used: f64| {
+                    json!({
+                        "credentialId":id, "capturedAt":now-10, "attemptedAt":now-10, "error":null,
+                        "rateLimits":[{"limitId":"codex","usedPercent":used,"resetsAt":now+600}]
+                    })
+                };
+                fs::write(
+                    home.join("codex-usage-snapshots.json"),
+                    json!({
+                        "schemaVersion":1,"snapshots":[usage(None,100.),usage(Some("home"),1.)]
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+                false
+            })
+            .await;
+        let moves = &state.limit_moves;
+        moves.remember(&agent, &AgentExecutionProfileV1::ProviderDefault);
+        moves
+            .observe_failed_chats(&state, std::slice::from_ref(&agent))
+            .await;
+        assert_eq!(moves.list(&state, now_ms().unwrap()).await.len(), 1);
+        keep_for(&state.home, "codex", "home", "notes");
+        assert!(moves.list(&state, now_ms().unwrap()).await.is_empty());
+        assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+    }
+}

@@ -4,6 +4,7 @@
 //! `native_account_recovery_tests`.
 
 use super::*;
+use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::provider_credential_profile::{
     NativeProviderCredentialProfileLaunchPreparer, ProviderCredentialLaunchFailureV1,
     ProviderCredentialProfileLaunchPreparer, ProviderCredentialProfileRegistry,
@@ -11,7 +12,7 @@ use crate::provider_credential_profile::{
 };
 use crate::provider_login_observation::{ProviderLoginObservationV1, StoredLoginV1};
 use crate::structured_provider_runtime::{
-    StructuredProviderOpenRequestV1, StructuredProviderRuntime,
+    SourceDriver, StructuredProviderOpenRequestV1, StructuredProviderRuntime,
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
     StructuredProviderRuntimeFuture, StructuredProviderRuntimeRegistry, StructuredStop,
     StructuredStopFuture,
@@ -37,8 +38,14 @@ pub(crate) struct ChatRuntime {
     pub(crate) opens: StdMutex<Vec<StructuredProviderOpenRequestV1>>,
     /// Fails its next start once the conversation is its own.
     pub(crate) fail_once_published: AtomicBool,
+    /// That failure proves that nothing of the start runs.
+    pub(crate) fails_with_proof: AtomicBool,
+    /// Stops of what a failed start may have left.
+    pub(crate) unrecorded_stops: AtomicUsize,
     /// This host has no program of the provider.
     missing: AtomicBool,
+    /// What its program runs now, where a test says.
+    pub(crate) activity: StdMutex<Option<AgentActivityEvidence>>,
 }
 
 impl ChatRuntime {
@@ -49,7 +56,10 @@ impl ChatRuntime {
             stops: AtomicUsize::new(0),
             opens: StdMutex::new(Vec::new()),
             fail_once_published: AtomicBool::new(false),
+            fails_with_proof: AtomicBool::new(false),
+            unrecorded_stops: AtomicUsize::new(0),
             missing: AtomicBool::new(false),
+            activity: StdMutex::new(None),
         })
     }
 
@@ -63,6 +73,7 @@ impl ChatRuntime {
     async fn go_on(
         &self,
         request: StructuredProviderOpenRequestV1,
+        transition: &AgentRuntimeTransitionRecordV1,
     ) -> Result<AgentInteractionBindingV1, StructuredProviderRuntimeErrorV1> {
         // Each start is a runtime of its own.
         let start = {
@@ -85,6 +96,19 @@ impl ChatRuntime {
         {
             existing
         } else {
+            // A real runtime takes over the Chat its transition names alone.
+            let named = match &transition.replacement_authority {
+                Some(AgentRuntimeReplacementAuthorityV1(authority)) => authority,
+                None => &transition.intent.source_authority,
+            };
+            if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = named
+                && *binding != existing
+            {
+                return Err(StructuredProviderRuntimeErrorV1::new(
+                    StructuredProviderRuntimeErrorKindV1::RuntimeConflict,
+                    "fixture_chat_conflict",
+                ));
+            }
             self.store
                 .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
                     schema_version: 1,
@@ -105,7 +129,15 @@ impl ChatRuntime {
                 .map_err(|_| Self::unavailable())?
         };
         if self.fail_once_published.swap(false, Ordering::SeqCst) {
-            return Err(Self::unavailable());
+            return Err(if self.fails_with_proof.load(Ordering::SeqCst) {
+                StructuredProviderRuntimeErrorV1::new(
+                    StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired,
+                    "fixture_chat_start_failed",
+                )
+                .with_failed_binding(target)
+            } else {
+                Self::unavailable()
+            });
         }
         Ok(target)
     }
@@ -120,6 +152,26 @@ impl StructuredProviderRuntime for ChatRuntime {
             return Err(Self::unavailable());
         }
         Ok(())
+    }
+    fn source_activity<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, Option<AgentActivityEvidence>> {
+        let activity = *self.activity.lock().unwrap();
+        Box::pin(async move { Ok(activity) })
+    }
+    fn source_driver<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, SourceDriver> {
+        let runs = self.activity.lock().unwrap().is_some();
+        Box::pin(async move {
+            Ok(if runs {
+                SourceDriver::Running
+            } else {
+                SourceDriver::Unknown
+            })
+        })
     }
     fn open(
         &self,
@@ -137,10 +189,10 @@ impl StructuredProviderRuntime for ChatRuntime {
     fn open_replacement<'a>(
         &'a self,
         request: StructuredProviderOpenRequestV1,
-        _: &'a AgentRuntimeTransitionRecordV1,
+        transition: &'a AgentRuntimeTransitionRecordV1,
         _: hmux_client::ProviderStateEnvironment,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
-        Box::pin(self.go_on(request))
+        Box::pin(self.go_on(request, transition))
     }
     fn stop_replacement_source<'a>(
         &'a self,
@@ -157,6 +209,21 @@ impl StructuredProviderRuntime for ChatRuntime {
     }
     fn stop_current<'a>(&'a self, _: &'a AgentInteractionBindingV1) -> StructuredStopFuture<'a> {
         Box::pin(async { Ok(StructuredStop::fixture()) })
+    }
+    fn stop_unrecorded<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        self.unrecorded_stops.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            // It finds the program by the Chat the agent has now.
+            let agent = &binding.agent_id;
+            let current = self.store.agent_interaction_for_agent(agent).await;
+            match current.unwrap() {
+                Some(current) if current.provider_id.as_str() == self.provider => Ok(()),
+                _ => Err(Self::unavailable()),
+            }
+        })
     }
 }
 
@@ -963,13 +1030,7 @@ async fn at_a_limit_a_chat_goes_on_with_the_provider_its_person_allowed() {
 }
 
 pub(crate) async fn sql(state: &ServiceState, statement: &'static str) {
-    let pool = sqlx::SqlitePool::connect_with(
-        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
-    )
-    .await
-    .unwrap();
-    sqlx::query(statement).execute(&pool).await.unwrap();
-    pool.close().await;
+    crate::service_fixture::sql(&state.store, statement).await;
 }
 
 /// Another provider that can't take the agent takes nothing from it: it
@@ -1675,4 +1736,26 @@ pub(crate) async fn try_answer(
 
 pub(crate) async fn answer(state: &ServiceState, question: &Value, outcome: &str) -> Value {
     try_answer(state, question, outcome).await.unwrap()["receipt"]["status"].clone()
+}
+
+mod project_accounts_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn keep_excludes_the_only_other_provider_login() {
+        let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        make_fixture_mutation_authority(&mut fixture.state);
+        stopped_at_a_limit_with_codex_allowed(&fixture, None, Vec::new()).await;
+        crate::project_accounts::keep_for(
+            &fixture.state.home,
+            "codex",
+            fixture.codex_login.reference_id().unwrap(),
+            "notes",
+        );
+        let state = Arc::new(fixture.state);
+        crate::agent_recovery::advance(&state, &agent())
+            .await
+            .unwrap();
+        assert_eq!(selected_provider(&state).await, "claude");
+    }
 }

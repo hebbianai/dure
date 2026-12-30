@@ -1,6 +1,10 @@
 export {};
 
 async function bootstrap(): Promise<void> {
+	const { bootstrapClientStorage } = await import(
+		"@/lib/persistence/clientStorage"
+	);
+	await bootstrapClientStorage();
 	const { worktreeReleaseProfile } = await import(
 		"@/lib/platform/worktreeReleaseProfile"
 	);
@@ -32,7 +36,8 @@ async function bootstrap(): Promise<void> {
 		);
 		await completeWorktreePresentation();
 	}
-	await import("./main");
+	const main = await import("./main");
+	await main.appMainReady;
 }
 
 void bootstrap().catch(async (error: unknown) => {

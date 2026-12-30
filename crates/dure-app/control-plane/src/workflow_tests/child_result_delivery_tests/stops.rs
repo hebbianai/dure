@@ -38,7 +38,7 @@ pub(super) async fn stop(state: &ServiceState, agent: &AgentIdV1) {
         .unwrap();
 }
 
-pub(super) async fn finish_chat_turn(
+pub(in crate::workflow_tests) async fn finish_chat_turn(
     state: &mut ServiceState,
     agent: &AgentIdV1,
 ) -> ChatConversation {

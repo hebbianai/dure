@@ -108,6 +108,7 @@ import { useFleetHmuxCurrency } from "@/components/hub/useFleetHmuxCurrency";
 import { useHubResume } from "@/components/hub/useHubResume";
 import { useHubLaunchOffer } from "@/components/hub/useHubLaunchOffer";
 import { useHubStartAgent } from "@/components/hub/useHubStartAgent";
+import { useHubProviderMove } from "@/components/hub/useHubProviderMove";
 import { useHubSessionAccount } from "@/components/hub/useHubSessionAccount";
 import { useHubAgentRemove } from "@/components/hub/useHubAgentRemove";
 import { useHubAgentSetting } from "@/components/hub/useHubAgentSetting";
@@ -192,6 +193,7 @@ export default function App() {
   useHubLaunchOffer(hubPublishLaunchOffer);
   useHubStartAgent();
   useHubSessionAccount();
+  useHubProviderMove();
   useHubAgentSetting();
   useHubAgentRemove();
   useFleetHmuxCurrency();

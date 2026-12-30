@@ -3,6 +3,7 @@
 // updates (~80 bytes) never serialize or rewrite the full workspace state.
 // Increments commit transactionally as coalesced deltas on top of the durable
 // counter values so concurrent windows never lose or regress increments.
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 import {
 	createReferenceAwareLocalStorage,
@@ -23,11 +24,7 @@ type AppStatsDelta = Partial<
 >;
 
 function defaultStorage(): Pick<Storage, "getItem"> | undefined {
-	try {
-		return typeof localStorage === "undefined" ? undefined : localStorage;
-	} catch {
-		return undefined;
-	}
+	return clientStorage;
 }
 
 function finiteNonNegative(value: unknown, fallback: number): number {

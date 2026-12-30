@@ -695,6 +695,71 @@ describe("Update agents after each update", () => {
 		expect(screen.queryByRole("button", { name: t("common.close") })).toBeNull();
 	});
 
+	it.each(["terminal_dialog", "start_held", undefined] as const)(
+		"counts a resumed terminal waiting for input (%s) until answered, without restarting again",
+		async (inputReason) => {
+			seed(["Builder"]);
+			useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });
+			const resumed = { sessionId: "resumed", terminalEpoch: "new" };
+			vi.mocked(agentUpdateBackend.update).mockImplementation(async () => {
+				const agent = useStore.getState().agents[0]!;
+				useStore.setState({
+					agents: [{
+						...agent,
+						sessionId: resumed.sessionId,
+						runtimeBinding: managedBindingFixture({ sessionId: resumed.sessionId }),
+					}],
+				});
+				restarted(0);
+				return { kind: "updated", resumed };
+			});
+			renderAutomatic();
+			await screen.findByText(t("agents.update.settings.done"));
+
+			const dialog = {
+				terminalEpoch: "new",
+				lifecycle: "running",
+				activity: "waiting",
+				attention: "input_required",
+				inputReason,
+				turnCompletedCount: "0",
+				revision: "2",
+				observedThroughOutputSeq: "3",
+				source: "process_lifecycle",
+			} as const;
+			act(() => useStore.setState({ sessionAgentRuntimeState: { resumed: dialog } }));
+			expect(screen.queryByText(t("agents.update.settings.done"))).toBeNull();
+			const progress = sentences([
+				t("agents.update.settings.progress", { updated: 0, total: 1 }),
+				t("agents.update.settings.forYouOne"),
+			]);
+			expect(screen.getAllByText(progress)).toHaveLength(2);
+			expect(screen.queryByText(t("agents.update.cardTitleOne"))).toBeNull();
+			act(() => openAgentUpdate());
+			expect(await screen.findByText(t("agents.update.state.attention"))).toBeTruthy();
+			expect(screen.queryByText(t("agents.update.waitLine"))).toBeNull();
+			act(() => useStore.setState({
+				sessionAgentRuntimeState: {
+					resumed: { ...dialog, attention: "none", inputReason: undefined, revision: "3" },
+				},
+			}));
+			expect(screen.getByText(t("agents.update.state.updated"))).toBeTruthy();
+			for (const later of [
+				// A task can ask an unstructured question during its first turn.
+				{ source: "provider_event" as const, inputReason: undefined },
+				{ turnCompletedCount: "1" },
+				{ terminalEpoch: "other" },
+				{ inputReason: "held_prompts" as const },
+			]) {
+				act(() => useStore.setState({
+					sessionAgentRuntimeState: { resumed: { ...dialog, ...later } },
+				}));
+				expect(screen.getByText(t("agents.update.state.updated"))).toBeTruthy();
+			}
+			expect(agentUpdateBackend.update).toHaveBeenCalledTimes(1);
+		},
+	);
+
 	it("leaves an agent with scheduled tasks to the person, and Update now restarts it", async () => {
 		seed(["Builder"]);
 		useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });
@@ -763,6 +828,30 @@ describe("Update agents after each update", () => {
 		expect(
 			await screen.findByText(t("agents.update.cardLocalNetworkOne")),
 		).toBeTruthy();
+	});
+
+	it("omits the local-network line on a Mac when the agent left to the person runs under launchd_starter (#4060)", async () => {
+		setDesktopPlatform("macos");
+		seed(["Builder"]);
+		seedAgentHostBuild(useStore.getState().agents[0]!, {
+			kind: "running",
+			release: "0.2.142",
+			hostLaunchMode: "launchd_starter",
+		});
+		useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });
+		vi.mocked(agentUpdateBackend.update).mockResolvedValueOnce({
+			kind: "waiting",
+			reason: "scheduled_tasks",
+			message: "",
+		});
+		renderAutomatic();
+
+		expect(
+			await screen.findByRole("heading", {
+				name: t("agents.update.cardTitleOne"),
+			}),
+		).toBeTruthy();
+		expect(screen.queryByText(t("agents.update.cardLocalNetworkOne"))).toBeNull();
 	});
 
 	it("starts only once this computer's backend is known to wait for scheduled tasks", async () => {
@@ -1007,6 +1096,47 @@ describe("Update agents for agents on servers", () => {
 		).toBeTruthy();
 
 		act(() => seedAgentHostBuild(builder, "0.2.153"));
+		expect(
+			within(await card(1)).queryByText(t("agents.update.cardLocalNetworkOne")),
+		).toBeNull();
+	});
+
+	it("omits the local-network line on a Mac when every local agent runs under launchd_starter, and keeps it if any runs directly (#4060)", async () => {
+		setDesktopPlatform("macos");
+		seed(["Starter", "Legacy"]);
+		const [starterAgent, legacyAgent] = useStore.getState().agents;
+		seedAgentHostBuild(starterAgent!, {
+			kind: "running",
+			release: "0.2.142",
+			hostLaunchMode: "launchd_starter",
+		});
+		seedAgentHostBuild(legacyAgent!, {
+			kind: "running",
+			release: "0.2.142",
+			hostLaunchMode: "launchd_starter",
+		});
+		renderCorner();
+
+		expect(
+			within(await card(2)).queryByText(t("agents.update.cardLocalNetworkMany")),
+		).toBeNull();
+		expect(
+			screen.queryByText(t("agents.update.cardLocalNetworkOne")),
+		).toBeNull();
+
+		// One local agent still runs without the starter: show the line.
+		act(() =>
+			seedAgentHostBuild(legacyAgent!, {
+				kind: "running",
+				release: "0.2.142",
+			}),
+		);
+		expect(
+			within(await card(2)).getByText(t("agents.update.cardLocalNetworkMany")),
+		).toBeTruthy();
+
+		// Update the legacy agent so only the starter agent remains: omit again.
+		act(() => seedAgentHostBuild(legacyAgent!, "0.2.150"));
 		expect(
 			within(await card(1)).queryByText(t("agents.update.cardLocalNetworkOne")),
 		).toBeNull();

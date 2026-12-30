@@ -21,7 +21,7 @@
 //
 // And a Chat at rest that Codex can go on with, from Work's menus: `menu-title`
 // and `menu-row` with the logins open, `menu-plan` where Plan keeps it from going, `menu-stop` with the question before
-// a move stops its work, and `menu-project` before it leaves the project's accounts. Each takes `-narrow` and `-ko`.
+// a move stops its work, `menu-wait` where it can also wait until the turn ends, and `menu-project` before it leaves the project's accounts. Each takes `-narrow` and `-ko`.
 import { createRoot } from "react-dom/client";
 import { AgentProviderMoveDialogHost } from "@/components/agents/AgentProviderMoveDialogHost";
 import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
@@ -251,10 +251,10 @@ if (menu) {
 			},
 		},
 	});
-	if (menu === "stop" || menu === "project") {
+	if (menu === "stop" || menu === "wait" || menu === "project") {
 		const move = { agentId: agent.id, backendProfileId: "local", provider: target, credentialId: "codex-work", accountName: "Work" };
 		useAgentProviderMoveQuestion.setState({
-			question: { move, asks: menu === "stop" ? "stop" : "outsideProject", agrees: {} },
+			question: { move, asks: menu === "project" ? "outsideProject" : "stop", agrees: {}, mayWait: menu === "wait" },
 		});
 	} else if (menu !== "row")
 		openLogins(

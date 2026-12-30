@@ -1,6 +1,11 @@
 // "Accounts for each project" section in Settings › Agents (#4643, #3734).
 // One row per project: this computer first, then each remote server.
 // Only Dure's main window may edit or clear a project's accounts.
+import {
+	AccountKeepRow,
+	AccountKeepsProvider,
+	ProjectAccountOption,
+} from "./AccountKeepRow";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { useHeldAnswers } from "@/components/common/useHeldAnswers";
@@ -23,16 +28,23 @@ import {
 	DEFAULT_ACCOUNT_ID,
 	formatOutsideAgentsList,
 	initialSelectedProjectAccountKeys,
+	keptProjectNames,
+	sameKeptAccount,
 	removedEntryKey,
 	savedEntryMatchesAccount,
 	type SelectableProjectAccount,
 	summarizeProjectAccounts,
 } from "@/lib/settings/projectAccountsModel";
-import { refusalDetails, unpinnedServerLine } from "@/lib/settings/serverPhones";
+import {
+	refusalDetails,
+	unpinnedServerLine,
+} from "@/lib/settings/serverPhones";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { PROVIDERS, type Provider } from "@/types";
 
 export interface ProjectAccountsSectionProps {
+	readonly children?: React.ReactNode;
+	readonly onKeep?: ReturnType<typeof useProjectAccountsSettings>["keep"];
 	readonly targetProject?: string;
 	readonly targetServer?: string;
 	/** Optional overrides for tests and visual fixtures. */
@@ -55,6 +67,8 @@ export interface ProjectAccountsSectionProps {
 }
 
 export function ProjectAccountsSection({
+	children,
+	onKeep,
 	targetProject,
 	targetServer,
 	places: providedPlaces,
@@ -70,62 +84,105 @@ export function ProjectAccountsSection({
 	const save = providedSave ?? live.save;
 	const clear = providedClear ?? live.clear;
 	const canEdit = mainWindow ?? isMainWindow();
+	const keep = onKeep ?? live.keep;
 	const shownPlaces = places.filter((place) => place.projects.length > 0);
-	if (shownPlaces.length === 0) return null;
 
 	return (
-		<SettingsSection
-			label={t("settings.projectAccounts.title")}
-			className="@container gap-4"
-			data-part="projectAccounts"
-		>
-			<p className="text-xs text-muted-foreground">
-				{t("settings.projectAccounts.description")}
-			</p>
-			{!canEdit && (
-				<p className="text-xs text-muted-foreground">
-					{t("settings.projectAccounts.mainWindowOnly")}
-				</p>
-			)}
-			{shownPlaces.map((place) => (
-				<section
-					key={place.profileId}
-					className="flex flex-col gap-3"
-					data-slot="project-accounts-place"
+		<>
+			<AccountKeepsProvider places={places} canEdit={canEdit} onKeep={keep}>
+				{children}
+			</AccountKeepsProvider>
+			{shownPlaces.length > 0 && (
+				<SettingsSection
+					label={t("settings.projectAccounts.title")}
+					className="@container gap-4"
+					data-part="projectAccounts"
 				>
-					{shownPlaces.length > 1 && (
-						<h4 className="text-xs font-medium break-words text-muted-foreground">
-							{place.server?.name ?? t("common.backend.thisComputer")}
-						</h4>
+					<p className="text-xs text-muted-foreground">
+						{t("settings.projectAccounts.description")}
+					</p>
+					{!canEdit && (
+						<p className="text-xs text-muted-foreground">
+							{t("settings.projectAccounts.mainWindowOnly")}
+						</p>
 					)}
-					{place.projects.map((project) => (
-						<ProjectAccountsRow
-							key={`${place.profileId}:${project.projectId}`}
-							place={place}
-							project={project}
-							canEdit={canEdit}
-							targeted={
-								Boolean(targetProject) &&
-								(project.projectId === targetProject ||
-									project.projectName === targetProject) &&
-								(!targetServer || targetServer === place.profileId)
-							}
-							initialEditing={project.projectId === initialEditingProjectId}
-							initialOtherApp={project.projectId === initialOtherAppProjectId}
-							initialEmptyConfirm={
-								project.projectId === initialEmptyConfirmProjectId
-							}
-							onSave={(accounts, replace) =>
-								save(place.profileId, project.projectId, accounts, replace)
-							}
-							onClear={(replace) =>
-								clear(place.profileId, project.projectId, replace)
-							}
-						/>
+					{shownPlaces.map((place) => (
+						<section
+							key={place.profileId}
+							className="flex flex-col gap-3"
+							data-slot="project-accounts-place"
+						>
+							{shownPlaces.length > 1 && (
+								<h4 className="text-xs font-medium break-words text-muted-foreground">
+									{place.server?.name ?? t("common.backend.thisComputer")}
+								</h4>
+							)}
+							{!children &&
+								place.keeps &&
+								place.availableAccounts.map((account) => (
+									<AccountKeepRow
+										key={accountEntryKey(account.providerId, account.accountId)}
+										account={account}
+										place={place}
+										canEdit={canEdit}
+										onKeep={keep}
+									/>
+								))}
+							{place.keeps?.records
+								.filter(
+									(r) =>
+										!place.availableAccounts.some(
+											(a) =>
+												a.providerId === r.account.providerId &&
+												a.accountId === r.account.accountId,
+										),
+								)
+								.map(({ account }) => (
+									<AccountKeepRow
+										key={accountEntryKey(account.providerId, account.accountId)}
+										account={{
+											...account,
+											label: t("settings.projectAccounts.removedTag", {
+												name: account.accountId,
+											}),
+										}}
+										place={place}
+										canEdit={canEdit}
+										onKeep={keep}
+									/>
+								))}
+							{place.projects.map((project) => (
+								<ProjectAccountsRow
+									key={`${place.profileId}:${project.projectId}`}
+									place={place}
+									project={project}
+									canEdit={canEdit}
+									targeted={
+										Boolean(targetProject) &&
+										(project.projectId === targetProject ||
+											project.projectName === targetProject) &&
+										(!targetServer || targetServer === place.profileId)
+									}
+									initialEditing={project.projectId === initialEditingProjectId}
+									initialOtherApp={
+										project.projectId === initialOtherAppProjectId
+									}
+									initialEmptyConfirm={
+										project.projectId === initialEmptyConfirmProjectId
+									}
+									onSave={(accounts, replace) =>
+										save(place.profileId, project.projectId, accounts, replace)
+									}
+									onClear={(replace) =>
+										clear(place.profileId, project.projectId, replace)
+									}
+								/>
+							))}
+						</section>
 					))}
-				</section>
-			))}
-		</SettingsSection>
+				</SettingsSection>
+			)}
+		</>
 	);
 }
 
@@ -171,9 +228,9 @@ function ProjectAccountsRow({
 	const [confirmingEmpty, setConfirmingEmpty] = useState(
 		Boolean(initialEmptyConfirm),
 	);
-	const [otherAppAction, setOtherAppAction] = useState<
-		"save" | "clear" | null
-	>(initialOtherApp ? "save" : null);
+	const [otherAppAction, setOtherAppAction] = useState<"save" | "clear" | null>(
+		initialOtherApp ? "save" : null,
+	);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const { answers, pressHandlers } = useHeldAnswers(
@@ -347,7 +404,9 @@ function ProjectAccountsRow({
 							size="xs"
 							variant="outline"
 							disabled={busy}
-							onClick={() => openEditor(project.unreadable || project.restricted)}
+							onClick={() =>
+								openEditor(project.unreadable || project.restricted)
+							}
 						>
 							{t("settings.projectAccounts.change")}
 						</Button>
@@ -398,6 +457,29 @@ function ProjectAccountsRow({
 				</p>
 			)}
 
+			{place.keeps?.records
+				.filter(
+					(record) =>
+						!record.projectIds.includes(project.projectId) &&
+						project.accounts.some((a) => sameKeptAccount(a, record.account)),
+				)
+				.map((record) => (
+					<p
+						key={accountEntryKey(
+							record.account.providerId,
+							record.account.accountId,
+						)}
+						className="text-xs text-status-warn"
+					>
+						{t("settings.accountKeep.refusal", {
+							account: resolveAccountLabel(
+								record.account.providerId,
+								record.account.accountId,
+							),
+							projects: keptProjectNames(record.projectIds, place.projects),
+						})}
+					</p>
+				))}
 			{outsideAgentsLine && (
 				<p
 					data-slot="project-accounts-outside-agents"
@@ -451,23 +533,19 @@ function ProjectAccountsRow({
 											account.accountId,
 										);
 										return (
-											<label
+											<ProjectAccountOption
 												key={key}
-												className="flex cursor-pointer flex-wrap items-baseline gap-2 text-xs"
+												checked={selected.has(key)}
+												disabled={busy}
+												onChange={() => toggleAccount(key)}
 											>
-												<input
-													type="checkbox"
-													checked={selected.has(key)}
-													disabled={busy}
-													onChange={() => toggleAccount(key)}
-												/>
 												<span>{account.label}</span>
 												{account.status && (
 													<span className="text-status-warn">
 														{account.status.text}
 													</span>
 												)}
-											</label>
+											</ProjectAccountOption>
 										);
 									})}
 								</div>
@@ -480,23 +558,20 @@ function ProjectAccountsRow({
 											PROVIDERS[saved.providerId as Provider]?.label ??
 											saved.providerId;
 										return (
-											<label
+											<ProjectAccountOption
+												removed
 												key={key}
-												className="flex cursor-pointer flex-wrap items-baseline gap-2 text-xs text-status-warn"
+												checked={selected.has(key)}
+												disabled={busy}
+												onChange={() => toggleAccount(key)}
 											>
-												<input
-													type="checkbox"
-													checked={selected.has(key)}
-													disabled={busy}
-													onChange={() => toggleAccount(key)}
-												/>
 												<span>
 													{providerLabel}:{" "}
 													{t("settings.projectAccounts.removedTag", {
 														name: saved.accountId,
 													})}
 												</span>
-											</label>
+											</ProjectAccountOption>
 										);
 									})}
 								</div>

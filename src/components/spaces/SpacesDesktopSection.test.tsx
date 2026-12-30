@@ -16,7 +16,6 @@ function section(desktop: Desktop) {
 			canClose
 			isDropTarget={false}
 			onActivate={vi.fn()}
-			onAddAgent={vi.fn()}
 			onAddTerminal={vi.fn()}
 			onDragEnterSection={vi.fn()}
 			onDragLeaveSection={vi.fn()}

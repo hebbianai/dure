@@ -543,31 +543,7 @@ describe("SpacesPane row of a hidden agent pane", () => {
 });
 
 describe("SpacesPane add menu of a Space", () => {
-	it("uses the selected SSH pane in a saved Space even when search hides that pane", async () => {
-		seedStore();
-		const host = { id: "dev", name: "Dev", user: "dev", auth: "auto", host: "dev.test", port: 22 } as const;
-		useStore.setState({
-			sshHosts: [host],
-			layouts: { "desk-2": {
-				activeGroup: "g",
-				grid: { root: { type: "leaf", data: { id: "g", views: ["other", "shell"], activeView: "shell" } } },
-				panels: {
-					other: { contentComponent: "terminal", params: { cwd: "/local", sessionId: "other" } },
-					shell: { contentComponent: "ssh", params: { hostId: host.id, cwd: "/repo", sessionId: "shell" } },
-				},
-			} },
-		});
-		invoke.mockImplementation(async (command) => {
-			if (command === "dure_backend_profiles") return { schemaVersion: 1, profiles: [] };
-			throw new Error(command);
-		});
-		render(<SpacesPane />);
-		fireEvent.change(screen.getByRole("searchbox"), { target: { value: "/local" } });
-		fireEvent.keyDown(screen.getByRole("button", { name: t("spaces.desktop.addTo", { name: "Two" }) }), { key: "Enter" });
-		expect(await screen.findByRole("menuitem", { name: t("common.startNewAgent") })).toBeTruthy();
-	});
-
-	it.each(["configured", "unreadable"])("does not offer a start for a server with a %s catalog", async (kind) => {
+	it("offers no agent start on a server without a Dure backend, where New in Work does", async () => {
 		seedStore();
 		const host = { id: "dev", name: "Dev", user: "dev", auth: "auto", host: "dev.test", port: 22 } as const;
 		useStore.setState({
@@ -576,20 +552,13 @@ describe("SpacesPane add menu of a Space", () => {
 				contentComponent: "ssh", params: { hostId: host.id, cwd: "/repo", sessionId: "shell" },
 			} } } },
 		});
-		invoke.mockImplementation(async (command) => {
-			if (command !== "dure_backend_profiles") throw new Error("offline");
-			if (kind === "unreadable") throw new Error("unreadable");
-			return { schemaVersion: 1, profiles: [{
-				id: "different-id", kind: "ssh", default: false, protocolSupported: true, missingCapabilities: [],
-				target: { source: "ssh", hostId: "different-id", appHostId: host.id,
-					remote: { host: host.host, port: host.port, user: host.user } },
-			}] };
-		});
 		render(<SpacesPane />);
 		fireEvent.keyDown(screen.getByRole("button", { name: t("spaces.desktop.addTo", { name: "Two" }) }), { key: "Enter" });
 		await screen.findByRole("menu");
-		expect(invoke).toHaveBeenCalledWith("dure_backend_profiles");
-		expect(screen.getAllByRole("menuitem")).toHaveLength(3);
+		expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(
+			[t("common.openTerminal"), t("common.openBrowser"), t("panels.mobile.title")],
+		);
+		expect(invoke).not.toHaveBeenCalledWith("dure_backend_profiles");
 	});
 
 	it("searches panes only, even when an agent without a pane needs attention", () => {

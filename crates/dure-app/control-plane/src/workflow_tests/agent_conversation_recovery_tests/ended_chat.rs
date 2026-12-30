@@ -242,3 +242,80 @@ async fn an_ended_chat_whose_stop_fails_once_still_stays_ended() {
     assert!(!backend_start_restores(&Arc::new(state), &binding, &runtime).await);
     assert!(!runtime.fail_next_stop.load(Ordering::SeqCst));
 }
+
+#[tokio::test]
+async fn a_stopped_held_chat_delivers_its_queued_message_once_after_resume() {
+    let (root, mut state, binding, runtime) = ended_chat().await;
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "codex",
+        root.path().join("codex-fixture").to_str().unwrap(),
+        true,
+    ));
+    let state = Arc::new(state);
+    queue_input(&state, &binding, "deliver once after resume").await;
+
+    crate::agent_runtime_close_apply::apply(
+        &state,
+        "stop-held-chat",
+        crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: dure_app::AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+            agent_id: binding.agent_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let loops = spawn_conversation_loops(&state);
+    // Simulate a recovery ask against the stopped Chat: recovery inspects it,
+    // leaves it stopped, and holds it with Retry::Resume instead of looping.
+    crate::agent_runtime_recovery::request_stable(&state, &binding.agent_id).await;
+    eventually(async || {
+        state
+            .stable_runtime_requests
+            .left_without_provider(&binding)
+    })
+    .await
+    .expect("recovery did not hold the stopped Chat");
+    crate::agent_runtime_recovery::request_stable(&state, &binding.agent_id).await;
+    assert!(
+        !state.stable_runtime_requests.has_pending(&binding.agent_id),
+        "a held stopped Chat must not re-schedule recovery asks"
+    );
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 0);
+    assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+
+    // The person resumes the stopped Chat: the queued message is delivered once
+    // without a second press.
+    crate::agent_runtime_transition_apply::apply(
+        &state,
+        "resume-held-chat",
+        crate::agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            schema_version: dure_app::AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            agent_id: binding.agent_id.clone(),
+            expected_source_revision: Some(1),
+            expected_operation_id: None,
+            expected_journal_revision: None,
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            only_if_ended: false,
+            share_conversations: false,
+            target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
+            target_launch_selection: None,
+            target_provider_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the queued message was not delivered after resume");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(
+        *runtime.commands.inputs.lock().unwrap(),
+        vec!["deliver once after resume".to_owned()]
+    );
+    for task in loops {
+        task.abort();
+    }
+}

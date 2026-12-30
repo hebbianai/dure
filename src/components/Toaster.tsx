@@ -18,8 +18,10 @@ import {
   useLowDiskOffer,
 } from "@/components/scm/LowDiskSpaceNotice";
 import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
+import { LocalNetworkNotice } from "@/components/settings/LocalNetworkNotice";
 import { SignInExpiryNotice } from "@/components/settings/SignInExpiryNotice";
 import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
+import { useLocalNetworkNotice } from "@/lib/settings/useLocalNetworkNotice";
 import { useSignInExpiryNotice } from "@/lib/usage/useSignInExpiryNotice";
 import { useOnboardingPending } from "@/components/panels/useOnboardingPanelState";
 import { EarlierProjectsCorner } from "@/components/ssh/EarlierProjectsCard";
@@ -214,6 +216,8 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const lowDisk = mainWindow && lowDiskOffer !== null;
   const signInExpiryNotice = useSignInExpiryNotice(mainWindow);
   const signInExpiry = mainWindow && signInExpiryNotice !== null;
+  const localNetworkNotice = useLocalNetworkNotice(mainWindow);
+  const localNetwork = mainWindow && localNetworkNotice !== null;
   // Disk pressure, older agents and ending sign-ins can affect work in progress.
   // The optional telemetry question can wait until the person puts them away.
   const visible = useDocumentVisible();
@@ -314,7 +318,13 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
           )}
         </div>
       )}
-      {mainWindow && <TelemetryNotice hidden={held || !!reminder} />}
+      {mainWindow ? (
+        <LocalNetworkNotice
+          notice={localNetworkNotice}
+          hidden={held || !!reminder}
+        />
+      ) : null}
+      {mainWindow && <TelemetryNotice hidden={held || !!reminder || localNetwork} />}
       {brief ? <BriefToasts className="fixed inset-x-0 bottom-4" /> : null}
     </>
   );

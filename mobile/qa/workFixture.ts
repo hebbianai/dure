@@ -49,6 +49,7 @@ interface Agent {
 	/** The agent ended, stopped or rested without a result (#4859). */
 	readonly unfinished?: NonNullable<HubProbeSession["presentation"]>["unfinished"];
 	readonly resumeSession?: boolean;
+	readonly resumeChoice?: boolean;
 	readonly detail?: string;
 	/** An approval the computer carried, answered from the phone or not. */
 	readonly approval?: { readonly tool: string; readonly summary: string; readonly answer: boolean };
@@ -277,7 +278,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 		box_id: "this-laptop",
 		box_label: COMPUTERS[agent.hub],
 		...(agent.approval?.answer ? { approval_answer: true } : {}),
-		...(question ? { question_answer: true } : {}),
+		...(question || agent.resumeChoice ? { question_answer: true } : {}),
 		...(agent.crashed
 			? {
 					failure: {
@@ -297,6 +298,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			activityAt: now - agent.minutes * MINUTE,
 			...(agent.settled ? { settledAtMs: now - agent.minutes * MINUTE } : {}),
 			displayState: agent.state,
+			...(agent.resumeChoice ? { terminalDialog: true, resumeChoice: "attention-9" } : {}),
 			...(agent.turnFailure && { turnFailure: agent.turnFailure }),
 			...(agent.atLimit ? { atLimit: true } : {}),
 			...(agent.workingMinutes ? { workingSinceMs: now - agent.workingMinutes * MINUTE } : {}),

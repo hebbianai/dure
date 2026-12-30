@@ -71,6 +71,11 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 ureq = { version = "3.5", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Moves `dure-control-plane serve` under Dure's pre-signed macOS session starter
+# via launchd (#4060).
+hmux-session-starter = { path = "../../../hmux/crates/hmux-session-starter" }
+# Reads this process's Mach audit token when verifying starter ownership (#4060).
+mach2 = "0.7"
 # The login keychain, which keeps the consent key (#1799).
 security-framework = "3"
 
@@ -88,6 +93,3 @@ dure-phone-hub = { path = "../phone-hub", features = ["test-support"] }
 dure-backend-client = { path = "../backend-client", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "sqlite-unlock-notify"] }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-mach2 = "0.7"

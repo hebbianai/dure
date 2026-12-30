@@ -130,7 +130,7 @@ async fn will_stay(
         .ok()?;
     let model = selected.model.as_ref().map(|m| m.as_str());
     let terminal = selected.interaction_profile == AgentInteractionProfileV1::NativeCli;
-    let project_key = if project_set.is_restricted() {
+    let project_key = if project_set.needs_check() {
         crate::project_accounts::project_id_for_agent(state, &selected.agent_id)
             .await
             .ok()
@@ -150,7 +150,7 @@ async fn will_stay(
     }
     let policy = match effective_policy {
         Some(policy) => policy,
-        None if project_set.is_restricted() => return Some(true),
+        None if project_set.needs_check() => return Some(true),
         None => state
             .store
             .provider_recovery_policy(provider)
@@ -263,7 +263,12 @@ impl Notice {
         }
     }
 
-    async fn deliver(&self, state: &ServiceState, id: &str) -> bool {
+    async fn deliver(
+        &self,
+        state: &ServiceState,
+        id: &str,
+        routes: &crate::run_links::NoticeParents,
+    ) -> bool {
         let Ok(Some(inbox)) = AgentInbox::of(state, &self.lead).await else {
             return false;
         };
@@ -276,6 +281,9 @@ impl Notice {
         let Ok(name) = account_name(&state.store, &self.provider, &self.login).await else {
             return false;
         };
+        let Some(_delivery) = routes.try_delivery(state).await else {
+            return false;
+        };
         inbox.deliver(state, self.message(id, name)).await.is_ok()
     }
 }
@@ -284,13 +292,16 @@ pub(crate) async fn check(state: &ServiceState, now: i64) {
     if state.run_links.refresh(state).await.is_err() {
         return;
     }
+    let Ok(routes) = crate::run_links::NoticeParents::read(&state.store).await else {
+        return;
+    };
     let parents: BTreeMap<_, _> = state
         .run_links
         .since(0)
         .0
         .into_iter()
         .filter_map(|link| {
-            let LinkedParent::Here(parent) = link.parent else {
+            let LinkedParent::Here(parent) = routes.current(&link.agent_id, &link.parent) else {
                 return None;
             };
             Some((link.agent_id, parent))
@@ -390,7 +401,7 @@ pub(crate) async fn check(state: &ServiceState, now: i64) {
                 )
             }
         };
-        if notice.deliver(state, &message_id).await {
+        if notice.deliver(state, &message_id, &routes).await {
             sent.insert(id, until);
         }
     }

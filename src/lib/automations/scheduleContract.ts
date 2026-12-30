@@ -1,3 +1,4 @@
+import { accountKeptText } from "@/lib/agents/accountKeep";
 import { ACTIVE_PROVIDER_IDS, PROVIDERS, scheduledShutdownProvider } from "@/lib/agents/providerCatalog";
 import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import {
@@ -78,6 +79,7 @@ export type AgentPromptDraft = Extract<
 >;
 
 export interface ScheduleOccurrence {
+	accountKeep?: { account: string; keptFor: string[] };
 	blockedReason?: string;
 	runtime?: ScheduleRuntime;
 	schemaVersion: 2;
@@ -220,6 +222,7 @@ export function parseSchedule(value: unknown): AutomationSchedule {
 
 export function parseOccurrence(value: unknown): ScheduleOccurrence {
 	const record = asRecord(value);
+	const keep = asRecord(record?.accountKeep);
 	const trigger = asRecord(record?.trigger);
 	const run = record?.run === undefined ? undefined : asRecord(record.run);
 	if (
@@ -238,6 +241,11 @@ export function parseOccurrence(value: unknown): ScheduleOccurrence {
 		!["pending", "started", "failed"].includes(String(record.launchState)) ||
 		(record.agentId !== undefined && !text(record.agentId)) ||
 		(record.operationId !== undefined && !text(record.operationId)) ||
+		(record.accountKeep !== undefined &&
+			(!text(keep?.account) ||
+				!Array.isArray(keep?.keptFor) ||
+				!keep.keptFor.length ||
+				!keep.keptFor.every(text))) ||
 		(record.errorCode !== undefined && !text(record.errorCode)) ||
 		(record.launchState === "started" &&
 			(!text(record.operationId) || record.errorCode !== undefined)) ||
@@ -318,13 +326,18 @@ function promptStatus({ launchState, errorCode, runtime }: ScheduleOccurrence): 
 /** Whether the run's status already says in words why it didn't start, or
  * why its prompt was not sent. */
 export function saysWhyNotStarted({
+	accountKeep,
 	launchState,
 	errorCode,
 	agentId,
 	blockedReason,
 }: ScheduleOccurrence): boolean {
 	if (launchState !== "failed" || !errorCode) return false;
-	if (providerShutdownMessage(scheduledShutdownProvider(errorCode))) return true;
+	if (
+		accountKeep ||
+		providerShutdownMessage(scheduledShutdownProvider(errorCode))
+	)
+		return true;
 	const said = agentId === undefined ? START_FAILURES : PROMPT_FAILURES;
 	if (typeof said[errorCode] === "string") return true;
 	// A previous folder hold does not explain a failure after it was released.
@@ -411,6 +424,11 @@ export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 	if (occurrence.agentId !== undefined) return promptStatus(occurrence);
 	if (occurrence.run?.completed) return t("automations.reportReceived");
 	if (occurrence.run?.blockedBy) return t("automations.awaitingDecision");
+	if (occurrence.accountKeep)
+		return accountKeptText(
+			occurrence.accountKeep.account,
+			occurrence.accountKeep.keptFor,
+		);
 	const { launchState, errorCode, blockedReason } = occurrence;
 	const ended = providerShutdownMessage(scheduledShutdownProvider(errorCode));
 	if (ended) return ended;

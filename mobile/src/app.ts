@@ -55,9 +55,8 @@ import { newActionId } from "./actionId";
 import { createNewAgentView, opensOnNew } from "./newAgentView";
 import { NEW_CAPABILITY } from "./newAgent";
 import type { PersonalTalk } from "./personalCommands";
-import { accountHub, accountPress, refusalText, resolveAccountSwitchAnswer, retryKeepsPress } from "./accountSwitch";
-import { type AccountSheet, renderAccountSheet } from "./accountSwitchView";
-import type { SessionAccountChoice } from "./sessionAccountWire";
+import { createAccountSheetFlow } from "./accountSheetFlow";
+import type { AccountSheet } from "./accountSwitchView";
 import { type AgentSettingAction, agentSettingMenuItems, executeAgentSetting } from "./agentSettings";
 import { type RemoveConfirmState, createAgentRemover, removeAgentMenuItem } from "./agentRemove";
 import { describePairingError, pairedNotice } from "./pairingCopy";
@@ -1501,7 +1500,7 @@ export function startApp(root: HTMLElement): () => void {
         if (sheet) view.append(sheet);
       }
       if (state.accountSheet) {
-        const sheet = accountSheetView(state.accountSheet);
+        const sheet = accountSheet.view(state.accountSheet);
         if (sheet) view.append(sheet);
       }
     }
@@ -2106,116 +2105,14 @@ export function startApp(root: HTMLElement): () => void {
     setState({ rowInfo: { ...state.rowInfo, copied: true }, banner: undefined });
   }
 
-  /**
-   * The account sheet (#287). Unlike the info sheet it does not close when
-   * the row leaves the listing: a switch can replace the session, and the
-   * person still has to read what happened. It closes when the computer is
-   * forgotten, since nothing on it could be acted on any more.
-   */
-  function accountSheetView(open: AccountSheet): HTMLElement | undefined {
-    const hub = state.hubs.find((candidate) => candidate.id === open.hubId);
-    if (!hub) {
-      queueMicrotask(() => setState({ accountSheet: undefined }));
-      return undefined;
-    }
-    const close = nativeBack.bind(() => setState({ accountSheet: undefined }));
-    const confirming = open.stage.kind === "ready" && open.stage.confirm !== undefined;
-    const cancelConfirm = () =>
-      updateAccountSheet(open, (sheet) =>
-        sheet.stage.kind === "ready" ? { ...sheet, stage: { ...sheet.stage, confirm: undefined } } : sheet);
-    // The confirmation is on top, so the back gesture dismisses it first.
-    if (confirming) nativeBack.bind(cancelConfirm);
-    return renderAccountSheet(
-      { session: open.title, computer: hubTitle(hub), provider: open.provider, stage: open.stage },
-      {
-        dismiss: close,
-        reload: () => void loadSessionAccounts(open),
-        choose: (choice) =>
-          updateAccountSheet(open, (sheet) =>
-            sheet.stage.kind === "ready" && sheet.stage.switching === undefined
-              ? { ...sheet, stage: { ...sheet.stage, confirm: choice } }
-              : sheet),
-        cancelConfirm,
-        cancelSwitch: (choice) => void switchSessionAccount(open, choice),
-        confirm: () => void switchSessionAccount(open),
-      },
-    );
-  }
-
-  function currentAccountSheet(open: AccountSheet): AccountSheet | undefined {
-    const sheet = state.accountSheet;
-    return sheet?.hubId === open.hubId && sheet.rowKey === open.rowKey ? sheet : undefined;
-  }
-
-  function updateAccountSheet(open: AccountSheet, next: (sheet: AccountSheet) => AccountSheet): void {
-    const sheet = currentAccountSheet(open);
-    if (sheet) setState({ accountSheet: next(sheet) });
-  }
-
-  /** Opens a session's account switch, or nothing where no computer offers it. */
-  function accountSwitch(row: UnifiedRow, routes = routesForRow(homeListing(), row.key, sessionOrigin(row.source))): (() => void) | undefined {
-    const route = accountHub(routes);
-    return route && (() => {
-      const open: AccountSheet = { rowKey: row.key, sessionId: row.sessionId, hubId: route.hub.hubId, title: row.title, projectName: row.project || undefined, provider: route.session.provider_id, stage: { kind: "loading" } };
-      setState({ rowMenu: undefined, accountSheet: open });
-      void loadSessionAccounts(open);
-    });
-  }
-
-  async function loadSessionAccounts(open: AccountSheet): Promise<void> {
-    if (!currentAccountSheet(open)) return;
-    if (open.stage.kind !== "loading") updateAccountSheet(open, (sheet) => ({ ...sheet, stage: { kind: "loading" } }));
-    try {
-      const answer = await ipc.hubSessionAccounts(open.hubId, open.sessionId);
-      updateAccountSheet(open, (sheet) => ({
-        ...sheet,
-        stage: answer.outcome === "refused"
-          ? { kind: "failed", message: refusalText(answer.code, answer.detail) }
-          : { kind: "ready", accounts: answer.accounts },
-      }));
-    } catch (error) {
-      updateAccountSheet(open, (sheet) => ({ ...sheet, stage: { kind: "failed", message: describeError(error) } }));
-    }
-  }
-
-  /**
-   * Send the confirmed switch, or the press that takes a waiting one back, and draw the computer's answer.
-   *
-   * The press is named and stored before it is sent. A lost answer leaves the
-   * list as it was with the error said, and pressing the same account again
-   * reaches the computer under the same name.
-   */
-  async function switchSessionAccount(open: AccountSheet, pressed?: SessionAccountChoice): Promise<void> {
-    const sheet = currentAccountSheet(open);
-    if (sheet?.stage.kind !== "ready") return;
-    const target = pressed ?? sheet.stage.confirm;
-    if (!target) return;
-    const hub = state.hubs.find((candidate) => candidate.id === sheet.hubId);
-    const { accountId, key, confirmOutsideProject, notice } = accountPress(sheet.stage.accounts, target, { computer: hub ? hubTitle(hub) : undefined, project: sheet.projectName });
-    const actionId = sheet.press?.keep === true && sheet.press.key === key
-      ? sheet.press.actionId
-      : newActionId();
-    const accounts = sheet.stage.accounts;
-    setState({
-      accountSheet: {
-        ...sheet,
-        press: { key, actionId, keep: true },
-        stage: { kind: "ready", accounts, switching: target },
-      },
-    });
-    try {
-      const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sheet.sessionId, actionId, accountId, confirmOutsideProject);
-      const next = await resolveAccountSwitchAnswer({ answer, accounts, accountId, confirmOutsideProject, notice, reloadAccounts: () => ipc.hubSessionAccounts(sheet.hubId, sheet.sessionId) });
-      updateAccountSheet(open, (current) => ({ ...current, press: { key, actionId, keep: retryKeepsPress(answer) }, stage: { kind: "ready", ...next } }));
-      // The row's account line comes from the catalog; ask for it again.
-      if (answer.outcome !== "refused") void readHubs({ fresh: true });
-    } catch (error) {
-      updateAccountSheet(open, (current) => ({
-        ...current,
-        stage: { kind: "ready", accounts, notice: { tone: "error", text: describeError(error) } },
-      }));
-    }
-  }
+  /** The account sheet (#287): its flow is `accountSheetFlow.ts`. */
+  const accountSheet = createAccountSheetFlow({
+    current: () => state.accountSheet,
+    show: (sheet) => setState({ accountSheet: sheet, ...(state.accountSheet ? {} : { rowMenu: undefined }) }),
+    hubs: () => state.hubs, bindBack: nativeBack.bind, refresh: () => readHubs({ fresh: true }),
+    showFolderQuestion: (hubId, operationId) => void showFolderQuestion(hubId, operationId, { root: view, hubs: () => Object.values(state.hubSessions), read: () => readHubs({ fresh: true }), shown: () => !disposed && toList(state.screen) }),
+  });
+  const accountSwitch = (row: UnifiedRow, routes = routesForRow(homeListing(), row.key, sessionOrigin(row.source))) => accountSheet.offer(row, routes);
 
   const changeAgentSetting = (action: AgentSettingAction) => executeAgentSetting(action, {
     apply: ipc.hubSetAgentSetting, describeError, report, refresh: () => readHubs({ fresh: true }),
@@ -3765,14 +3662,14 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Answers a Needs you card, past its own approval sheet. */
   async function answerHomeCard(card: NeedsYouCard, picked: HomeAnswer): Promise<void> {
+    const here = trackScreen("session");
     const landed = await answerHomeApproval(card, picked, {
       answers: () => state.homeApprovals,
       update: (homeApprovals) => !disposed && setState({ homeApprovals }),
-      gate: homeGate,
+      gate: homeGate, openTerminal: () => here() && openFromTalk(card.view.row.source, "terminal"),
     });
     if (landed && !disposed) void readHubs({ fresh: true });
   }
-
   /** The chat of this session screen, created on first use and kept across renders. */
   function chatFor(screenState: Extract<Screen, { kind: "terminal" }>): ChatController | undefined {
     const key = chatKeyOf(screenState);

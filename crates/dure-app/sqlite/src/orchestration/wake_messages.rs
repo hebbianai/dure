@@ -349,6 +349,57 @@ fn corrupt_wake() -> DomainStoreErrorV1 {
     )
 }
 
+/// An unread prompt is still open, but another parent now handles it.
+/// The even revision lets the same prompt reopen on a return trip.
+pub(super) async fn transfer_questions_on(
+    connection: &mut SqliteConnection,
+    run: &dure_app::OperationIdV1,
+    next: &str,
+    now: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let rows = sqlx::query_as::<_, (String, String, String, String)>(CHILD_REQUESTS)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|e| map_sqlx("transfer_questions", e))?;
+    let key = format!(
+        "{}{}",
+        agent_orchestration::domain::CHILD_REQUEST_KEY_PREFIX,
+        run
+    );
+    for (_, receipt, _, source) in rows {
+        let Ok(record) = serde_json::from_str::<InteractionRecord>(&source) else {
+            continue;
+        };
+        if record.is_settled_message()
+            || record
+                .common()
+                .sender
+                .as_ref()
+                .and_then(|s| s.replace_key.as_ref())
+                != Some(&key)
+        {
+            continue;
+        }
+        let receipt: DeliveryReceipt = decode_domain(receipt, "question receipt")?;
+        let authority = &record.common().target.authority;
+        let changed = async {
+            let mut snapshot =
+                load_state(connection, authority, Scope::Delivery(&receipt.receipt_id)).await?;
+            let text = format!("{next} handles it now.");
+            if snapshot
+                .state
+                .settle_unread_message(&record, text.clone(), text, now)?
+            {
+                persist_state(connection, authority, &snapshot).await?;
+            }
+            Ok::<_, StoreError>(())
+        }
+        .await;
+        changed.map_err(|e| map_orchestration_store("transfer_questions", e))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use sqlx::AssertSqlSafe;

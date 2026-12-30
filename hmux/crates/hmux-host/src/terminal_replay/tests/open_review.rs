@@ -369,6 +369,10 @@ fn a_resumed_note_is_free() {
             replay.is_semantically_quiescent(),
             idle.is_semantically_quiescent()
         );
+        assert!(
+            replay.is_stop_boundary(),
+            "a resumed note freed before any input must be a stop boundary"
+        );
         // Nobody who waits for a finished turn hears of one, and nobody
         // hears the turn's name.
         assert_eq!(state.turn_completed_count, 0);
@@ -382,7 +386,76 @@ fn a_resumed_open_plan_stays_blocked() {
     let mut replay = launched();
     replay.ingest_output(REVIEW).unwrap();
     assert!(holds_guarded_writes(&replay));
+    assert!(!replay.is_stop_boundary());
     assert_eq!(shows(&mut replay), AT_A_DIALOG);
+}
+
+/// Only the resumed open review freed before input is a stop boundary; a plain
+/// `done`, a key press, a draft edit, or a later status keeps the terminal.
+#[test]
+fn a_resumed_note_stop_boundary_ends_on_input_or_new_status() {
+    let freed = || {
+        let mut replay = launched();
+        names_resumed_turn(&mut replay);
+        replay.ingest_output(REVIEW).unwrap();
+        settled(&mut replay);
+        assert!(replay.is_stop_boundary());
+        replay
+    };
+
+    let mut plain_done = launched();
+    plain_done
+        .ingest_output(b"\x1b]7501;state=done:app=antigravity\x07")
+        .unwrap();
+    settled(&mut plain_done);
+    assert!(!plain_done.is_stop_boundary());
+
+    let mut after_plain_done = freed();
+    after_plain_done
+        .ingest_output(b"\x1b]7501;state=done:app=antigravity\x07")
+        .unwrap();
+    assert!(!after_plain_done.is_stop_boundary());
+
+    let mut after_dialog = freed();
+    after_dialog.ingest_output(DIALOG).unwrap();
+    assert!(!after_dialog.is_stop_boundary());
+
+    let mut after_working = freed();
+    after_working.ingest_output(WORKING).unwrap();
+    assert!(!after_working.is_stop_boundary());
+
+    let mut after_key = freed();
+    after_key.record_controller_input();
+    assert!(!after_key.is_stop_boundary());
+
+    let mut after_draft = freed();
+    after_draft
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("wait"),
+            super::super::agent_runtime::ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    assert!(!after_draft.is_stop_boundary());
+    // Erasing the draft clears pending input, but `resumed_review_freed`
+    // stays cleared so the terminal is still not a stop boundary.
+    after_draft
+        .record_controller_draft_edit(
+            ControllerDraftEdit::Erased(4),
+            super::super::agent_runtime::ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    assert!(!after_draft.has_pending_controller_input());
+    assert!(!after_draft.is_stop_boundary());
+
+    let mut after_enter = freed();
+    enters(&mut after_enter);
+    assert!(!after_enter.is_stop_boundary());
+
+    let mut after_clear = freed();
+    after_clear
+        .ingest_output(b"\x1b]7501;state=clear\x07")
+        .unwrap();
+    assert!(!after_clear.is_stop_boundary());
 }
 
 /// Its word is on what the resume itself shows: once, before any input and

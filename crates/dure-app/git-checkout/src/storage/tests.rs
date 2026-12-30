@@ -516,7 +516,35 @@ fn stopping_after_the_status_pass_offers_all_worktrees_without_labels_or_sizes()
 
 #[test]
 fn completed_build_output_walk_is_kept_when_another_walk_stops() {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::thread::ThreadId;
+    use std::time::Duration;
+
+    /// The walks that asked `stopped()` on threads of their own and still run.
+    #[derive(Default)]
+    struct Walks {
+        going: Mutex<HashSet<ThreadId>>,
+        ended: Condvar,
+    }
+    /// One walk's thread: noted until the thread ends.
+    struct Walk {
+        walks: Arc<Walks>,
+        thread: ThreadId,
+        asked: usize,
+    }
+    impl Drop for Walk {
+        fn drop(&mut self) {
+            let mut going = self.walks.going.lock().unwrap_or_else(|e| e.into_inner());
+            going.remove(&self.thread);
+            self.walks.ended.notify_all();
+        }
+    }
+    thread_local! {
+        static WALK: RefCell<Option<Walk>> = const { RefCell::new(None) };
+    }
 
     let repository = Repository::new();
     fs::write(repository.root.join(".gitignore"), "target/\n.env\n").unwrap();
@@ -546,43 +574,65 @@ fn completed_build_output_walk_is_kept_when_another_walk_stops() {
         "Signature: 8a477f597d28d172789f06886806bc55\n",
     )
     .unwrap();
-    for index in 0..40 {
-        fs::write(
-            second_target.join(format!("blob-{index}.bin")),
-            vec![2_u8; 256],
-        )
-        .unwrap();
+    // A walk asks `stopped()` before each folder: the larger one asks hundreds
+    // of times.
+    for index in 0..400 {
+        let folder = second_target.join(format!("part-{index}"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("blob.bin"), vec![2_u8; 256]).unwrap();
     }
 
-    // Stop midway through Phase 2b: enough checks for Phase 1 + one worktree's
-    // small walk, then trip `stopped()` before the larger walk finishes.
+    // The larger walk, once it has asked a hundred times, waits for every
+    // other walk to end and is then stopped: the first worktree's walk and its
+    // check are complete, the larger walk is not. Never at a count of all the
+    // asks: the walks run on threads, and the measure waits for a lock that
+    // other tests take, asking `stopped()` while it waits.
     let listing = list_checkouts(&repository.root, &[]).unwrap();
-    let mut kept_completed = false;
-    for limit in 1..120usize {
-        let calls = AtomicUsize::new(0);
-        let tripped = AtomicBool::new(false);
-        let storage = listing
-            .measure_reclaim(|| {
-                if calls.fetch_add(1, Ordering::Relaxed) >= limit {
+    let walks = Arc::new(Walks::default());
+    let test_thread = std::thread::current().id();
+    let tripped = AtomicBool::new(false);
+    let storage = listing
+        .measure_reclaim(|| {
+            let thread = std::thread::current().id();
+            if thread != test_thread {
+                let asked = WALK.with(|walk| {
+                    let mut walk = walk.borrow_mut();
+                    let walk = walk.get_or_insert_with(|| {
+                        walks.going.lock().unwrap().insert(thread);
+                        Walk {
+                            walks: Arc::clone(&walks),
+                            thread,
+                            asked: 0,
+                        }
+                    });
+                    walk.asked += 1;
+                    walk.asked
+                });
+                if asked == 100 {
+                    let going = walks.going.lock().unwrap();
+                    let _ = walks
+                        .ended
+                        .wait_timeout_while(going, Duration::from_secs(30), |going| {
+                            going.iter().any(|other| *other != thread)
+                        })
+                        .unwrap();
                     tripped.store(true, Ordering::Relaxed);
-                    true
-                } else {
-                    false
                 }
-            })
-            .unwrap();
-        if tripped.load(Ordering::Relaxed)
-            && storage
-                .checkouts
-                .iter()
-                .any(|entry| !entry.reclaimable_build_outputs.is_empty())
-        {
-            kept_completed = true;
-            break;
-        }
-    }
+            }
+            tripped.load(Ordering::Relaxed)
+        })
+        .unwrap();
     assert!(
-        kept_completed,
+        tripped.load(Ordering::Relaxed),
+        "the larger walk asked fewer than a hundred times"
+    );
+    let kept = storage
+        .checkouts
+        .iter()
+        .filter(|entry| !entry.reclaimable_build_outputs.is_empty())
+        .count();
+    assert_eq!(
+        kept, 1,
         "a worktree that completed its build-output walk must keep its reclaimable_build_outputs even when stopped() trips before the batch joins"
     );
 }

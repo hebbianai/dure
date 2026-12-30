@@ -12,6 +12,7 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
 
 use crate::SqliteDomainStore;
+use crate::agent_recovery::UNFINISHED;
 use crate::agent_runtime_close::{
     EFFECTIVE_CLOSE, close_owner_on, effective_close_for_agent_on,
     ensure_runtime_successor_source_on, ensure_transition_source_on, transition_follows_close_on,
@@ -453,6 +454,18 @@ pub(crate) async fn supersede(
             Some(end) => successor.ending_at_rest(Some(end)),
             None => successor,
         };
+        // A target in another folder is known by the failed transition alone.
+        let successor = if current.intent.workspace_move.is_none()
+            && let Some(chat) = crate::agent_timeline::binding_for_agent_on(
+                &mut connection,
+                &current.intent.source.agent_id,
+            )
+            .await?
+        {
+            successor.replacing_current_chat(&chat)
+        } else {
+            successor
+        };
         let selected = selection_on(&mut connection, &current.intent.source.agent_id).await?;
         if selected.as_ref() != Some(&current.intent.source) {
             return Err(identity_conflict(
@@ -563,6 +576,47 @@ pub(crate) async fn active_transition(
         .await
         .map_err(|error| map_sqlx("read_active_agent_runtime_transition", error))?;
     active_transition_on(&mut connection, agent_id).await
+}
+
+pub(crate) async fn discard_admitted(
+    pool: &SqlitePool,
+    operation_id: &OperationIdV1,
+    expected_journal_revision: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| map_sqlx("discard_admitted_agent_runtime_transition", error))?;
+    begin_immediate(&mut connection, "discard_admitted_agent_runtime_transition").await?;
+    let result = async {
+        let deleted = sqlx::query(AssertSqlSafe(format!(
+            "DELETE FROM agent_runtime_transitions \
+             WHERE operation_id = ?1 AND state = 'admitted' AND journal_revision = ?2 \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM agent_runtime_transition_requests AS req \
+                   WHERE req.agent_id = agent_runtime_transitions.agent_id \
+                     AND json_extract(req.outcome_json, '$.operationId') = agent_runtime_transitions.operation_id \
+               ) \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM agent_recoveries AS r \
+                   WHERE r.agent_id = agent_runtime_transitions.agent_id \
+                     AND {UNFINISHED} \
+               )"
+        )))
+        .bind(operation_id.as_str())
+        .bind(expected_journal_revision)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("discard_admitted_agent_runtime_transition", error))?;
+        Ok(deleted.rows_affected() == 1)
+    }
+    .await;
+    finish_transaction(
+        &mut connection,
+        "discard_admitted_agent_runtime_transition",
+        result,
+    )
+    .await
 }
 
 async fn require_agent_provider(

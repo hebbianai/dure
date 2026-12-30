@@ -80,7 +80,15 @@ pub(crate) async fn reading(
             compact: job.compact,
         });
     let offer = line.is_some() && handover.is_none() && !waiting;
-    let load = (line.is_some() || handover.is_some()).then_some(AgentLoad {
+    let recent =
+        hand_off::recent(state, id, now_ms().map_err(|_| "backend_clock_invalid")?).await?;
+    let until = recent.as_ref().map_or(
+        until,
+        |(_, _, end)| if until > 0 { until.min(*end) } else { *end },
+    );
+    let hand_off = recent.map(|(_, hand, _)| hand);
+    let load = (line.is_some() || handover.is_some() || hand_off.is_some()).then_some(AgentLoad {
+        hand_off,
         line,
         handover,
         can_handover: offer,

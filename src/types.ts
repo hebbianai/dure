@@ -255,6 +255,7 @@ export interface Agent {
   /** Its Run parent is told nothing of it, so its requests are the
    * person's at once. */
   leadNotTold?: true;
+  noticeParentId?: string;
   /** Immutable launch/worktree slug. User-visible rename uses displayName. */
   name: string;
   /** The name somebody gave the agent, as this app shows it; never changes

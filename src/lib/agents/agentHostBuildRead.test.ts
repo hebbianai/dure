@@ -331,4 +331,31 @@ describe("Update agents reads its agents' Hosts from their backend", () => {
 
 		expect(older([after])).toEqual([]);
 	});
+
+	it("carries hostLaunchMode launchd_starter from sessions.list onto older-agent candidates (#4060)", async () => {
+		const started = agent("starter", "Starter");
+		const direct = agent("direct", "Direct");
+		useStore.setState({ agents: [started, direct], projects: [project] });
+		await readAgentHostBuilds(
+			"local",
+			backend([
+				{
+					...row("session-starter", "healthy", "0.2.150+abc"),
+					hostLaunchMode: "launchd_starter",
+				},
+				{
+					...row("session-direct", "healthy", "0.2.150+abc"),
+					hostLaunchMode: "direct",
+				},
+			]).request,
+		);
+
+		const candidates = older([started, direct]);
+		expect(candidates.find((c) => c.agentId === "starter")?.hostLaunchMode).toBe(
+			"launchd_starter",
+		);
+		expect(
+			candidates.find((c) => c.agentId === "direct")?.hostLaunchMode,
+		).toBeUndefined();
+	});
 });

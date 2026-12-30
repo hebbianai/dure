@@ -191,6 +191,7 @@ async fn requeue_dropped(state: &ServiceState, interrupt: &serde_json::Value) {
         return;
     }
     let requeued = async {
+        let _delivery = state.agent_manager_lock.read().await;
         let waiting = state
             .store
             .unhear_child_result_notices(&conversation, &dropped)
@@ -335,6 +336,30 @@ impl<'a> Notice<'a> {
             heard_turn,
             outcome,
         } = update;
+        // A move detached this Run from another conversation. Adopt its
+        // heard history under the same compare-and-swap as a queued update.
+        if !self.recorded.contains_key(&operation_id)
+            && let Some(old) = self
+                .state
+                .store
+                .child_result_notice(&operation_id)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_notice_store_failed"))?
+        {
+            if old.pending.is_some()
+                || old.interaction_session_id == self.binding.interaction_session_id
+            {
+                return Err("child_result_notice_moved_on".into());
+            }
+            self.recorded.insert(operation_id.clone(), old.clone());
+            self.parts.insert(
+                operation_id.clone(),
+                ChildResultNoticeV1 {
+                    interaction_session_id: self.binding.interaction_session_id.clone(),
+                    ..old
+                },
+            );
+        }
         let known = self.parts.get(&operation_id);
         if known.is_none() && self.recorded.contains_key(&operation_id) {
             return Ok(());
@@ -634,6 +659,18 @@ impl<'a> Notice<'a> {
     /// backend, or in its terminal before it moved into Chat. What it left
     /// unread there it hears here.
     async fn delivered_alone(&self, outcome: &NoticeOutcome) -> Result<bool, BackendDispatchError> {
+        if matches!(
+            outcome.outcome,
+            dure_app::ChildOutcomeV1::InputRequired | dure_app::ChildOutcomeV1::ApprovalRequired
+        ) && self
+            .state
+            .store
+            .question_heard(&outcome.agent_id, &self.binding.agent_id, &outcome.marker)
+            .await
+            .map_err(|_| BackendDispatchError::from("child_result_notice_store_failed"))?
+        {
+            return Ok(true);
+        }
         if let Ok(id) = AgentClientMessageIdV1::new(&outcome.earlier_input_id)
             && self.input_state(&id).await? != InputState::Undelivered
         {

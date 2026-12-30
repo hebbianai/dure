@@ -297,6 +297,7 @@ interface RecoveryGroupAccountStatus {
  * `agent_recovery.read`: refused targets (`"{C} isn't in a group with {A}."`)
  * and what each account in the Agent's own group needs. */
 export interface RecoveryHeldDetail {
+	readonly keptFor?: readonly string[];
 	readonly account: string;
 	readonly refused: readonly RecoveryRefusedTarget[];
 	readonly groupAccounts: readonly RecoveryGroupAccountStatus[];
@@ -436,6 +437,18 @@ export function parseRecoveryHeldDetail(
 				});
 			}
 		}
+	}
+	if (
+		Array.isArray(detail.keptFor) &&
+		detail.keptFor.length &&
+		detail.keptFor.every(nonEmptyString)
+	) {
+		return {
+			account: detail.account,
+			keptFor: detail.keptFor,
+			refused,
+			groupAccounts,
+		};
 	}
 	if (refused.length === 0 && groupAccounts.length === 0) return null;
 	return { account: detail.account, refused, groupAccounts };

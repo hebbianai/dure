@@ -16,6 +16,7 @@ interface Handover {
 }
 
 export interface AgentLoad {
+  readonly hand_off?: { name: string; work: string; workers?: number };
   readonly line?: LongLine;
   readonly can_handover: boolean;
   readonly can_compact: boolean;
@@ -53,9 +54,16 @@ export function readAgentLoad(event: unknown, previous?: AgentLoad): AgentLoad |
   if (!object(load)) return undefined;
   const { line, can_handover, can_compact, handover: status } = load;
   if (typeof can_handover !== "boolean" || typeof can_compact !== "boolean") return undefined;
-  if (!longLine(line) && !handover(status)) return undefined;
+  const hand = load.hand_off;
+  const handed = object(hand) && typeof hand.name === "string" && typeof hand.work === "string" &&
+    hand.name.trim() && hand.work.trim() && !/[\r\n]/.test(hand.name + hand.work)
+    ? { name: hand.name, work: hand.work,
+      ...(typeof hand.workers === "number" && Number.isInteger(hand.workers) && hand.workers > 0 && hand.workers <= 32
+        ? { workers: hand.workers } : {}) } : undefined;
+  if (!longLine(line) && !handover(status) && !handed) return undefined;
   return {
     can_handover, can_compact,
+    ...(handed ? { hand_off: handed } : {}),
     ...(longLine(line) ? { line } : {}),
     ...(handover(status) ? { handover: status } : {}),
   };

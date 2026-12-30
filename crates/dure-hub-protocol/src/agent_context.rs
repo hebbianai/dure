@@ -12,6 +12,16 @@ pub struct AgentLoad {
     pub can_compact: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover: Option<Handover>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_off: Option<HandOff>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandOff {
+    pub name: String,
+    pub work: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workers: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,3 +116,16 @@ const DOCUMENT: Document = Document {
     version: 1,
     unreadable: "Could not read the agent context answer",
 };
+
+#[test]
+fn child_hand_off_count_survives_the_watch_and_is_optional() {
+    for workers in [None, Some(3)] {
+        let mut load = serde_json::json!({"can_handover":false,"can_compact":false,
+            "hand_off":{"name":"Sam","work":"Review the tests"}});
+        if let Some(n) = workers {
+            load["hand_off"]["workers"] = serde_json::json!(n);
+        }
+        let read: AgentLoad = serde_json::from_value(load.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), load);
+    }
+}

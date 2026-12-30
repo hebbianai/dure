@@ -119,6 +119,49 @@ fn grace_over(grace_started: Option<Instant>, now: Instant) -> bool {
 }
 
 impl TerminalReplay {
+    /// The numbered option selected in the live resume menu (#5384). The
+    /// explanation wraps with the pane. Only the options and footer at the
+    /// bottom distinguish the menu from the conversation above it.
+    pub(super) fn resume_choice(&self) -> Option<u8> {
+        if self.current_agent_provider().or(self.launch_provider) != Some(AgentProvider::Claude)
+            || self.output_stopped
+            || self.recovered_history_boundary.is_some()
+            || self.synchronized_update.is_open()
+        {
+            return None;
+        }
+        let screen = self.screen_contents();
+        let mut lines = screen
+            .lines()
+            .rev()
+            .map(str::trim)
+            .filter(|line| !line.is_empty());
+        if lines.next()? != "enter to confirm · esc to cancel" {
+            return None;
+        }
+        let mut selected = None;
+        for (number, label) in [
+            (3, "3. Don't ask again"),
+            (2, "2. Resume full session as-is"),
+            (1, "1. Resume from summary"),
+        ] {
+            let mut line = lines.next()?;
+            if let Some(option) = line.strip_prefix("❯ ") {
+                if selected.replace(number).is_some() {
+                    return None;
+                }
+                line = option;
+            }
+            let suffix = line.strip_prefix(label)?;
+            if !(suffix.is_empty()
+                || number == 1 && suffix.starts_with(" (") && suffix.ends_with(')'))
+            {
+                return None;
+            }
+        }
+        selected
+    }
+
     /// Whether text and Enter written now would answer something other than
     /// the prompt: a dialog (`terminal_dialog_open`) or a menu the program
     /// drew (`menu_open`). Writes the Host admits for a sender do not go out:

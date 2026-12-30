@@ -4,7 +4,8 @@
 // running step; `about` shows the agent's details and actions, and
 // `about-kept`, `about-kept-all`, `about-kept-failed` and
 // `about-kept-all-failed` a change kept for the working agent until it rests
-// (its model; its model, effort and account; either one not applied); `team` shows a
+// (its model; its model, effort and account; either one not applied),
+// and `about-move` and `about-move-failed` a move to another provider kept so; `team` shows a
 // lead agent's Team tab with one row per job (Waits for you, In progress, and
 // Finished folded), and its scenes across computers
 // (work-side.fixture-servers.ts); `files` shows the Files tab; `file-preview`
@@ -89,12 +90,14 @@ const childOfLead = (
 const tokenMigration = childOfLead("agent-token-migration", "token-migration", "claude", "agent/token-migration");
 const isAbout = scene.startsWith("about");
 const keptAll = scene.startsWith("about-kept-all");
-/** The change About keeps for the working agent, in the `about-kept` scenes. */
-const keptChange: AgentRuntimeAtRestV1 | undefined = scene.startsWith("about-kept")
+const keptMove = scene.startsWith("about-move");
+/** The change About keeps for the working agent, in the `about-kept` and
+ * `about-move` scenes. */
+const keptChange: AgentRuntimeAtRestV1 | undefined = keptMove || scene.startsWith("about-kept")
 	? {
 			changeId: "kept-login-fix-1",
 			askedRevision: 1,
-			choice: {
+			choice: keptMove ? { moveTo: { providerId: "codex", account: { id: "codex-work" } } } : {
 				model: { id: "claude-sonnet-4-6" },
 				...(keptAll
 					? { effort: { id: "medium" }, account: { id: "acc-personal" } }
@@ -102,7 +105,7 @@ const keptChange: AgentRuntimeAtRestV1 | undefined = scene.startsWith("about-kep
 			},
 			askedAtMs: NOW - 30_000,
 			deadlineMs: NOW - 30_000 + 24 * 60 * 60 * 1000,
-			...(scene.endsWith("-failed") ? { cause: "deadline_passed" } : {}),
+			...(scene.includes("-failed") ? { cause: "deadline_passed" } : {}),
 		}
 	: undefined;
 const loginFix: Agent = {

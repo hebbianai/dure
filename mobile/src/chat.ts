@@ -252,6 +252,7 @@ export function attentionNotice(runtime: AgentRuntimeState | undefined): Attenti
   switch (wait?.reason) {
     case "held_prompts":
       return { kind: "held_prompts", count: wait.count };
+    case "resume_choice":
     case "terminal_dialog":
       return { kind: "dialog" };
     case "first_run_prompt":

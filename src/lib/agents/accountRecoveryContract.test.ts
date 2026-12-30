@@ -233,3 +233,17 @@ describe("backend account recovery wire contract", () => {
 		expect(parseRecoveryHeldDetail("bad")).toBeNull();
 	});
 });
+
+it("keeps the projects that held a recovery move beside the old refusal code", () => {
+	expect(
+		parseRecoveryHeldDetail({ account: "Work", keptFor: ["notes", "cedar"] }),
+	).toEqual({
+		account: "Work",
+		keptFor: ["notes", "cedar"],
+		refused: [],
+		groupAccounts: [],
+	});
+	expect(
+		parseRecoveryHeldDetail({ account: "Work", keptFor: [null] }),
+	).toBeNull();
+});

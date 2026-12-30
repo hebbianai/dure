@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { SpacesPane } from "@/components/spaces/SpacesPane";
 import { Workspace } from "@/components/workspace/Workspace";
 import { hmux, homeDir } from "@/lib/ipc";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { qaLog } from "@/lib/qa/qaLog";
 import {
 	currentSpacesRowDrag,
@@ -168,7 +169,7 @@ export function SpacesPaneMoveQaRoot() {
 					.sort();
 			const savedIds = (space: string) => {
 				const saved = JSON.parse(
-					localStorage.getItem(DURABLE_APP_STORE_NAME) ?? "null",
+					clientStorage.getItem(DURABLE_APP_STORE_NAME) ?? "null",
 				);
 				return Object.keys(saved?.state?.layouts?.[space]?.panels ?? {}).sort();
 			};

@@ -311,7 +311,7 @@ where
         .await
     }
 
-    async fn open_replacement_runtime(
+    pub(crate) async fn open_replacement_runtime(
         &self,
         request: StructuredProviderOpenRequestV1,
         transition: &AgentRuntimeTransitionRecordV1,
@@ -353,21 +353,11 @@ where
             .map_err(|_| unavailable())?;
         let binding = match &transition.intent.source_authority {
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+                let binding = transition.left_with_another_provider().unwrap_or(binding);
                 let existing = existing.ok_or_else(conflict)?;
                 if let Some(failed) = failed_target {
-                    if is_exact_failed_target_successor(
-                        &existing,
-                        failed,
-                        &target_runtime,
-                        &request.execution_profile,
-                    ) {
-                        existing
-                    } else if existing == *failed {
-                        self.replace_binding(&existing, &request, target_runtime.clone())
-                            .await?
-                    } else {
-                        return Err(conflict());
-                    }
+                    self.replace_earlier_start(existing, failed, &request, transition)
+                        .await?
                 } else if is_structured_transition_target(
                     &existing,
                     binding,
@@ -387,27 +377,14 @@ where
             AgentRuntimeBindingAuthorityV1::NativeCli { .. } => match existing {
                 Some(existing) => {
                     if let Some(failed) = failed_target {
-                        if is_exact_failed_target_successor(
-                            &existing,
-                            failed,
-                            &target_runtime,
-                            &request.execution_profile,
-                        ) {
-                            existing
-                        } else if existing == *failed {
-                            self.replace_binding(&existing, &request, target_runtime.clone())
-                                .await?
-                        } else {
-                            return Err(conflict());
-                        }
+                        self.replace_earlier_start(existing, failed, &request, transition)
+                            .await?
                     } else {
                         // The Agent's earlier Chat may hold another
                         // conversation than the Terminal now runs, as after
                         // `/clear`: the replacement then opens its own
                         // timeline epoch for this one.
-                        if existing.provider_id.as_str() != self.configuration.provider.kind.id()
-                            || existing.agent_id != request.agent_id
-                        {
+                        if existing.agent_id != request.agent_id {
                             return Err(conflict());
                         }
                         if is_native_transition_target(
@@ -418,7 +395,12 @@ where
                         ) {
                             existing
                         } else {
-                            self.retire_failed_binding(&existing).await?;
+                            // Another provider's ended when the Agent went to
+                            // its terminal, in which it moved here (#2857).
+                            let own = self.configuration.provider.kind.id();
+                            if existing.provider_id.as_str() == own {
+                                self.retire_failed_binding(&existing).await?;
+                            }
                             self.replace_binding(&existing, &request, target_runtime.clone())
                                 .await?
                         }
@@ -1272,6 +1254,30 @@ where
         ))
     }
 
+    /// Replaces `failed`, which an earlier attempt of the transition started,
+    /// unless this attempt did already. Nobody may have seen that start end, as
+    /// when the backend ended in it, so what it left is stopped first.
+    async fn replace_earlier_start(
+        &self,
+        existing: AgentInteractionBindingV1,
+        failed: &AgentInteractionBindingV1,
+        request: &StructuredProviderOpenRequestV1,
+        transition: &AgentRuntimeTransitionRecordV1,
+    ) -> Result<AgentInteractionBindingV1, Error> {
+        let target = transition_runtime(transition);
+        let profile = &request.execution_profile;
+        if is_exact_failed_target_successor(&existing, failed, &target, profile) {
+            return Ok(existing);
+        }
+        // Seen again since it was recorded, it is the same start.
+        if !existing.same_history_authority(failed) {
+            return Err(conflict());
+        }
+        self.retire_failed_binding_at(&existing, transition.replacement_workspace.as_ref())
+            .await?;
+        self.replace_binding(&existing, request, target).await
+    }
+
     async fn retire_failed_binding(
         &self,
         binding: &AgentInteractionBindingV1,
@@ -1291,7 +1297,8 @@ where
         if let Some(slot) = slot.as_ref() {
             let mut active = slot.lock().await;
             if let Some(runtime) = active.as_ref() {
-                if runtime.binding != *binding {
+                // Its conversation may have a name since it started.
+                if !runtime.binding.same_runtime_authority(binding) {
                     return Err(conflict());
                 }
                 stop_exact(&self.configuration, &runtime.descriptor).await?;
@@ -1902,6 +1909,10 @@ fn transition_failed_structured_binding<'a>(
     transition: &'a AgentRuntimeTransitionRecordV1,
 ) -> Result<Option<&'a AgentInteractionBindingV1>, Error> {
     transition.validate().map_err(|_| conflict())?;
+    // Another provider's Chat is replaced as the source of a move is.
+    if transition.left_with_another_provider().is_some() {
+        return Ok(None);
+    }
     let authority = transition
         .replacement_authority
         .as_ref()
@@ -2037,3 +2048,5 @@ mod conformance_support;
 mod opencode_tests;
 #[cfg(test)]
 mod pi_tests;
+#[cfg(test)]
+mod provider_move_tests;

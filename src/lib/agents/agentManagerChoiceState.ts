@@ -1,25 +1,18 @@
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { holdAgentManagerChoices } from "@/lib/agents/agentManagerLinkSync";
+import { type AgentManagerMoveFailure, reportManagerMoves } from "@/lib/agents/agentManagerMoveReport";
 import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import {
 	sameAgentManagerChoice,
 	withManagerChoice,
 } from "@/lib/agents/relations/agentManagerLink";
 import {
+	type MoveNotice,
 	agentManagerUnsupported,
 	chooseAgentManager,
 } from "@/lib/ipc/dureAgentManager";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
-
-/** Agents a backend left where they were: it predates manager links, or it
- * refused the move with `code`. */
-export type AgentManagerMoveFailure = {
-	readonly agentIds: readonly string[];
-} & (
-	| { readonly reason: "backend_outdated" }
-	| { readonly reason: "refused"; readonly code: string }
-);
 
 /** Records where a person put these agents: under another Agent, at the top
  * level, or back under the parent each one's Run recorded. The backend that
@@ -70,16 +63,20 @@ export async function chooseAgentManagers(
 		),
 	}));
 	const failures: AgentManagerMoveFailure[] = [];
+	const retained = new Map<string, MoveNotice>();
 	await Promise.all(
 		[...byBackend].map(async ([profileId, ids]) => {
 			try {
 				// Released first: the sync would record a refused move again.
-				await choose(
+				const recipients = await choose(
 					profileId,
 					ids,
 					managerChoice,
 					managerHere(profileId),
 				).finally(releases.get(profileId));
+				if (recipients) {
+					for (const [id, parent] of recipients) retained.set(id, parent);
+				}
 			} catch (error) {
 				const refused = new Set(ids);
 				useStore.setState((state) => ({
@@ -96,14 +93,17 @@ export async function chooseAgentManagers(
 						: {
 								reason: "refused",
 								agentIds: ids,
-								code:
-									error instanceof DureBackendRequestError
-										? error.code
-										: "agent_manager_choice_failed",
+								...(error instanceof DureBackendRequestError
+									? { code: error.code, details: error.details }
+									: { code: "agent_manager_choice_failed" }),
 							},
 				);
 			}
 		}),
 	);
+	for (const failure of failures) {
+		for (const id of failure.agentIds) moved.delete(id);
+	}
+	reportManagerMoves(moved, retained, managerChoice);
 	return failures;
 }
