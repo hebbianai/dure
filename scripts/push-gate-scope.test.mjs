@@ -546,6 +546,7 @@ describe("push-gate-scope", () => {
       ["scripts/qa/fixtures/claude-background-work.json", ["app-core"]],
       ["hmux/crates/hmux-client/src/lib.rs", ["hmux-core"]],
       ["scripts/app-core-tests.mjs", ["app-core"]],
+      ["scripts/lib/control-plane-tests.mjs", ["app-core"]],
       ["scripts/lib/cargo-tests.mjs", ["app-core"]],
       ["scripts/app-core-tests.test.mjs", []],
       ["cli/dure.mjs", ["app-core"]],

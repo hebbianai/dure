@@ -124,7 +124,7 @@ fn fill_window(rested: &Rested, resets_at_ms: i64) {
     else {
         panic!("the fixture runs on an account of its own");
     };
-    super::super::super::runtime_transition_hmux_tests::native_account_recovery_tests::record_full_window_for(
+    super::super::super::record_full_window_for(
         &rested.state,
         Some(reference_id.as_str()),
         resets_at_ms,

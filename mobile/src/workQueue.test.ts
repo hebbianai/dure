@@ -14,6 +14,7 @@ import {
 	parsePhoneQueueUndo,
 	phoneQueueKey,
 	phoneQueueMatchesSearch,
+	phoneQueueProviderLabel,
 	QUEUE_CAPABILITY,
 	type PhoneQueuedEntry,
 	type PhoneQueuedStartSummary,
@@ -314,6 +315,47 @@ describe("workQueue", () => {
 			),
 		).toBe(true);
 		expect(canStartPhoneQueuedItemNow(makeItem({ unreadable: true, canStartNow: true }))).toBe(false);
+	});
+
+	describe("a start that waits while the computer checks its accounts", () => {
+		const checking = { kind: "start_blocked", code: "agent_spawn_provider_checking", fromLaunch: false } as const;
+		const failedStart = { ...checking, fromLaunch: true } as const;
+
+		it("reads as a wait that ends by itself, in both languages", () => {
+			const now = Date.UTC(2026, 11, 30, 10, 0);
+			saveSettingsPreferences({ ...loadSettingsPreferences(), language: "en" });
+			expect(formatPhoneQueueWaitReason(checking, "Studio", now, "auto", "en")).toBe(
+				"Waits while Dure on Studio checks accounts.",
+			);
+			saveSettingsPreferences({ ...loadSettingsPreferences(), language: "ko" });
+			expect(formatPhoneQueueWaitReason(checking, "Studio", now, "auto", "ko")).toBe(
+				"Studio의 Dure가 계정을 확인하는 동안 기다립니다.",
+			);
+			expect(isPhoneQueueWarningReason(checking)).toBe(false);
+		});
+
+		it("offers Start now only where the computer does", () => {
+			expect(canStartPhoneQueuedItemNow(makeItem({ canStartNow: true, waitReason: checking }))).toBe(true);
+			expect(canStartPhoneQueuedItemNow(makeItem({ canStartNow: false, waitReason: checking }))).toBe(false);
+		});
+
+		it("still says a start failed once it was launched, or for another reason", () => {
+			const now = Date.UTC(2026, 11, 30, 10, 0);
+			saveSettingsPreferences({ ...loadSettingsPreferences(), language: "en" });
+			for (const reason of [failedStart, { ...checking, code: "agent_spawn_no_provider_room" }]) {
+				expect(formatPhoneQueueWaitReason(reason, "Studio", now, "auto", "en")).toBe(
+					"Couldn't start. Press Start now to try again, or take it out of line.",
+				);
+				expect(isPhoneQueueWarningReason(reason)).toBe(true);
+			}
+		});
+	});
+
+	it("names a start on Auto in the phone's language, not by its ID", () => {
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language: "en" });
+		expect(phoneQueueProviderLabel("auto")).toBe("Auto");
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language: "ko" });
+		expect(phoneQueueProviderLabel("auto")).toBe("자동");
 	});
 
 	it("stays forward-compatible with unreadable entries, limits above 32, bad room payloads, and unknown wait reasons", () => {

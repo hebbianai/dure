@@ -15,7 +15,7 @@ use tempfile::TempDir;
 
 use crate::service_fixture::{orchestration_backend_request, write_provider_login};
 use crate::workflow_tests::agent_recovery_tests::{
-    logins_signed_in, recovery_group_identity::write_codex_account, recovery_pool_fixture,
+    logins_signed_in, recovery_pool_fixture, write_codex_account,
 };
 use crate::workflow_tests::child_result_delivery_tests::register_child_project;
 use crate::{

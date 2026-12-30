@@ -1,27 +1,15 @@
+include!("phone_resume_fixture.rs");
+
 use super::phone_hub_chat_tests::hosted;
 use super::*;
 use crate::phone_hub::test_support::Phone;
 use crate::service_fixture::rehost::ready_hmux_session_json;
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::hello::HubRequest;
-use dure_hub_protocol::session_resume::{ResumeOutcome, ResumeSession};
-use dure_phone_hub::host::THIS_BOX_ID;
 use dure_phone_hub::session_resume::SessionResumes as _;
 
 const CONVERSATION: &str = "019f0000-0000-7000-8000-000000004267";
-const AGENT: &str = "coordinator-1";
 const NEW: &str = "replacement";
-
-pub(super) fn target() -> ResumeSession {
-    ResumeSession {
-        agent_id: AGENT.into(),
-        session_id: "coordinator-session".into(),
-        workspace_id: "coordinator-workspace".into(),
-        terminal_epoch: "coordinator-terminal".into(),
-        box_id: THIS_BOX_ID.into(),
-        action_id: "press".into(),
-    }
-}
 
 async fn ask(phone: &Phone) -> ResumeOutcome {
     phone

@@ -20,92 +20,6 @@ pub(super) fn write_restart_inspection(
     write_restart_inspection_for(state, provider, runtime, pending, target, CONVERSATION);
 }
 
-pub(in crate::workflow_tests) fn write_restart_inspection_for(
-    state: &mut ServiceState,
-    provider: &str,
-    runtime: Value,
-    pending: bool,
-    target: Option<&OperationIdV1>,
-    conversation: &str,
-) {
-    write_restart_inspection_of(
-        state,
-        provider,
-        runtime,
-        pending,
-        target,
-        conversation,
-        None,
-    );
-}
-
-/// As `write_restart_inspection_for`, with the process the Host shows the
-/// provider running in.
-fn write_restart_inspection_of(
-    state: &mut ServiceState,
-    provider: &str,
-    runtime: Value,
-    pending: bool,
-    target: Option<&OperationIdV1>,
-    conversation: &str,
-    process: Option<u32>,
-) {
-    let mut runtime = runtime;
-    let target_state = runtime.as_object_mut().unwrap().remove("target");
-    let mut agent_state = json!({"terminal_epoch": "coordinator-terminal", "revision": "3",
-        "observed_through_output_seq": "9", "lifecycle": "running", "activity": "waiting",
-        "attention": "none", "attention_id": null, "source": "provider_event", "turn_completed_count": "1"});
-    agent_state
-        .as_object_mut()
-        .unwrap()
-        .extend(runtime.as_object().unwrap().clone());
-    let source = source_inspection(
-        provider,
-        "ready",
-        Some(json!({
-            "output_seq": "9",
-            "created_unix_ms": "1",
-            "provider_process": process.map(|process_id| json!({"process_id": process_id})),
-            "semanticIdleMs": "120000",
-            "capabilities": [hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY,
-                hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY],
-            "controllerInputPending": pending,
-            "agentRuntimeState": agent_state,
-            "providerConversationIdentity": {"session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
-                "runner_principal": "coordinator-runner", "runner_instance": "coordinator-instance", "channel_epoch": "1",
-                "host_instance_id": "coordinator-host", "terminal_epoch": "coordinator-terminal", "revision": "1",
-                "observed_through_output_seq": "9", "provider_id": provider, "conversation_id": conversation, "source": "provider_event"}
-        })),
-    );
-    let target = target.map_or(Value::Null, |operation| {
-        let identity = dure_app::agent_runtime_native_launch_identity_v1(operation);
-        let generation = json!({"session_id": identity.session_id, "workspace_id": "workspace-1",
-            "runner_principal": "worker-runner", "runner_instance": "worker-instance", "channel_epoch": "2",
-            "host_instance_id": "worker-host", "terminal_epoch": "worker-terminal", "provider_id": provider,
-            "conversation_id": conversation});
-        let mut target = generation.clone();
-        target.as_object_mut().unwrap().extend(
-            json!({"schema_version": 1, "session_class": "managed", "lifecycle": "ready", "health": "healthy",
-                "output_seq": "0", "providerConversationIdentity": generation})
-            .as_object()
-            .unwrap()
-            .clone(),
-        );
-        if let Some(extra) = target_state {
-            target.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        }
-        target
-    });
-    write_session_inspections(state, &source, &target);
-    state.stop_patience = UNKNOWN_STOP_PATIENCE;
-    state.hmux_identity = resolve_hmux_toolchain_identity(
-        &state.hmux_identity.executable_path,
-        &state.hmux_identity.runtime_executable_path,
-        &state.hmux_identity.discovery_root,
-    )
-    .unwrap();
-}
-
 fn busy_cases() -> Vec<(Value, bool, &'static str)> {
     vec![
         (json!({"activity": "working"}), false, "agent_working"),
@@ -2907,16 +2821,66 @@ async fn a_notice_names_a_left_process_without_its_arguments() {
     restart_over_schedules(&mut state).await;
     old.end_provider();
     let typed = &deliverer.requests()[0].handoff;
-    assert!(
-        typed.contains(&format!("stopped none of them: sleep ({}). ", old.survives)),
-        "{typed}"
-    );
-    assert!(!typed.contains("621"), "{typed}");
+    left_process_notice_omits_argument(typed, old.survives, "621").unwrap();
     assert!(stored(
         root.path(),
         &format!("`ps -o pid,command -p {}`", old.survives)
     ));
     assert!(!stored(root.path(), "sleep 621"));
+}
+
+/// Checks that `notice` names the surviving `sleep` process with its exact PID
+/// and inspection command while omitting `argument` outside those two verified
+/// PID fields, so a PID such as 62108 containing `"621"` does not collide with
+/// the fixture's `sleep 621` argument (#5423).
+fn left_process_notice_omits_argument(
+    notice: &str,
+    pid: i32,
+    argument: &str,
+) -> Result<(), String> {
+    let named = format!("stopped none of them: sleep ({pid}). ");
+    if !notice.contains(&named) {
+        return Err(format!("missing `{named}` in: {notice}"));
+    }
+    let inspect = format!("`ps -o pid,command -p {pid}`");
+    if !notice.contains(&inspect) {
+        return Err(format!("missing `{inspect}` in: {notice}"));
+    }
+    let without_pid = notice
+        .replacen(&named, "stopped none of them: sleep (<pid>). ", 1)
+        .replacen(&inspect, "`ps -o pid,command -p <pid>`", 1);
+    if without_pid.contains(argument) {
+        return Err(format!(
+            "found `{argument}` outside PID fields in: {notice}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn left_process_notice_check_handles_pid_containing_the_argument() {
+    let correct = "Background processes of the previous session still run, and Dure \
+        stopped none of them: sleep (62108). `ps -o pid,command -p 62108` shows what each \
+        runs.";
+    assert_eq!(
+        left_process_notice_omits_argument(correct, 62108, "621"),
+        Ok(())
+    );
+
+    let leaked_in_name = "Background processes of the previous session still run, and Dure \
+        stopped none of them: sleep 621 (62108). `ps -o pid,command -p 62108` shows what \
+        each runs.";
+    assert!(left_process_notice_omits_argument(leaked_in_name, 62108, "621").is_err());
+
+    let leaked_elsewhere = format!("{correct} Command was sleep 621.");
+    assert!(left_process_notice_omits_argument(&leaked_elsewhere, 62108, "621").is_err());
+
+    let leaked_bare_argument = format!("{correct} arg=621");
+    assert!(left_process_notice_omits_argument(&leaked_bare_argument, 62108, "621").is_err());
+
+    let missing_inspect = "Background processes of the previous session still run, and Dure \
+        stopped none of them: sleep (62108).";
+    assert!(left_process_notice_omits_argument(missing_inspect, 62108, "621").is_err());
 }
 
 /// Whether the store under `root` holds `text` anywhere.
