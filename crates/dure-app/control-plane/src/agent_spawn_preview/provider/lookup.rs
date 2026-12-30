@@ -305,7 +305,7 @@ impl Source {
         now: i64,
         needs_models: bool,
         allow_hint: bool,
-        room: &mut ProviderLaunchRoomV1,
+        expiry: &mut Option<i64>,
         deadline: Instant,
     ) -> Result<Option<ModelList>, Value> {
         let login = self.bind(seen, now).await?;
@@ -320,7 +320,7 @@ impl Source {
             needs_models.then(|| self.read_models(&login)),
         )
         .await?;
-        room.login_expires_at_ms = login.expires_at_ms();
+        *expiry = login.expires_at_ms();
         if login.invalidated() {
             return Err(unknown());
         }
