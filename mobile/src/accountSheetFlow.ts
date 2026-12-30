@@ -263,6 +263,9 @@ export function createAccountSheetFlow(ports: AccountSheetPorts) {
     });
     try {
       const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sheet.sessionId, actionId, accountId, confirmOutsideProject);
+      // The row's account line comes from the catalog, also once the sheet is
+      // closed: ask for it again.
+      if (answer.outcome !== "refused") void ports.refresh();
       if (!pending()) return;
       const { sessionId, ...next } = await resolveAccountSwitchAnswer({
         answer, accounts, accountId, confirmOutsideProject, notice,
@@ -275,11 +278,7 @@ export function createAccountSheetFlow(ports: AccountSheetPorts) {
         press: { key, actionId, keep: retryKeepsPress(answer) },
         stage: { kind: "ready", ...next, move: moveOf(current) },
       }));
-      if (answer.outcome !== "refused") {
-        // The row's account line comes from the catalog; ask for it again. And
-        // a switch that waits or was taken back changes what else may be asked.
-        void ports.refresh();
-      }
+      // A switch that waits or was taken back changes what else may be asked.
       if ((move && answer.outcome !== "refused") || (sheet.movesProvider && sessionId && sessionId !== sheet.sessionId)) {
         void reloadProviderMove(open);
       }

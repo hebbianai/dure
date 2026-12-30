@@ -102,7 +102,7 @@ it.each([
   expect(move).toHaveBeenLastCalledWith("hub", { kind: "read", sessionId: "old" });
 });
 
-it.each([undefined, "another", "old"])("ignores an answer after closing or reopening the sheet for %s", async (key) => {
+it.each([undefined, "another", "old"])("leaves the sheet alone after closing it or reopening it for %s, and still reads the rows again", async (key) => {
   const { press, change, show, open, refresh, move } = await harness();
   let finish!: (answer: SessionAccountOutcome) => void;
   change.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
@@ -114,6 +114,6 @@ it.each([undefined, "another", "old"])("ignores an answer after closing or reope
   finish(switched);
   await tick();
   expect(show).not.toHaveBeenCalled();
-  expect(refresh).not.toHaveBeenCalled();
+  expect(refresh).toHaveBeenCalledOnce();
   expect(move).not.toHaveBeenCalled();
 });
