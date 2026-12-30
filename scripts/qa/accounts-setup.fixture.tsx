@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { AccountKeepsContext } from "@/components/settings/AccountKeepRow";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import { BACKEND_FEATURES } from "@/lib/platform/backendCompatibility";
@@ -8,7 +9,7 @@ import { servedLogin } from "@/test/loginUsageFixture";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene");
-const lang = scene === "ko" || scene === "fr" ? scene : "en";
+const lang = scene === "fr" ? "fr" : scene?.endsWith("ko") ? "ko" : "en";
 const provider = "antigravity";
 const accounts = ["ProductResearchAndDevelopmentInternational", "Personal", "Studio"].map((name, i) => ({
 	id: `account-${i}`, provider, name, dir: `/fixture/accounts/antigravity-${i}`,
@@ -55,6 +56,25 @@ bridge.invoke = async (command, args) => {
 	};
 };
 
+// Where an account says which projects it is kept for (#3734).
+const keepAccounts = [{ id: "default", name: "Default" }, ...accounts].map(({ id, name }) => ({
+	providerId: provider, accountId: id, label: name,
+}));
+const keepPlaces = scene?.startsWith("keep") ? [{
+	profileId: "local",
+	projects: ["notes", "cedar"].map((name) => ({
+		projectId: name, projectName: name, restricted: false, accounts: [], outsideAgents: [],
+	})),
+	availableAccounts: keepAccounts,
+	loading: false,
+	keeps: {
+		records: [{ account: keepAccounts[2], projectIds: ["notes", "cedar"] }],
+		unreadable: [{ fileName: "damaged.json", error: "", account: keepAccounts[3] }],
+		agents: [],
+		schedules: [],
+	},
+}] : [];
+
 async function render() {
 	await ensureLangLoaded(lang);
 	setLang(lang);
@@ -73,7 +93,9 @@ async function render() {
 	}
 	createRoot(root).render(
 		<main className="p-4 text-foreground">
-			<AccountsPage />
+			<AccountKeepsContext.Provider value={{ places: keepPlaces, canEdit: true, onKeep: async () => {} }}>
+				<AccountsPage />
+			</AccountKeepsContext.Provider>
 		</main>,
 	);
 }

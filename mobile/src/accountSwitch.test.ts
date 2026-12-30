@@ -398,5 +398,5 @@ it("explains the keep even with a project context", () => {
   saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "en" });
   expect(said()).toBe("Work is kept for notes.");
   saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
-  expect(said()).toBe("Work은(는) notes 프로젝트 전용입니다.");
+  expect(said()).toBe("Work 계정은 notes 프로젝트 전용입니다.");
 });
