@@ -134,6 +134,11 @@ pub(crate) struct IdleRuntime {
     /// older ones don't: that failure and when this backend first saw it.
     /// Memory only, so a backend restart starts over.
     failures: std::sync::Mutex<BTreeMap<AgentIdV1, (String, Instant)>>,
+    /// Per terminal Agent resting before its provider's first report (such as a
+    /// resumed Antigravity terminal): its quiet `(terminal_epoch,
+    /// runtime_revision, output_seq)` stamp and when this backend first saw it
+    /// resting there. Any output, draft, or runtime change resets the clock.
+    before_first_report: std::sync::Mutex<BTreeMap<AgentIdV1, (String, Instant)>>,
 }
 
 /// What a refused idle hibernation of a scheduled Chat observed.
@@ -317,6 +322,7 @@ impl IdleRuntime {
             scheduled_refusals: std::sync::Mutex::new(BTreeMap::new()),
             terminal_refusals: std::sync::Mutex::new(BTreeMap::new()),
             failures: std::sync::Mutex::new(BTreeMap::new()),
+            before_first_report: std::sync::Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -334,6 +340,54 @@ impl IdleRuntime {
             *seen = (failure, now);
         }
         now.saturating_duration_since(seen.1)
+    }
+
+    /// How long `agent_id` has quietly rested before its provider's first
+    /// report at `stamp`, as far as this backend saw. Any change to the stamp
+    /// starts the clock over.
+    pub(crate) fn rested_before_first_report_for(
+        &self,
+        agent_id: &AgentIdV1,
+        stamp: String,
+    ) -> Duration {
+        self.rested_before_first_report_at(agent_id, stamp, Instant::now())
+    }
+
+    fn rested_before_first_report_at(
+        &self,
+        agent_id: &AgentIdV1,
+        stamp: String,
+        now: Instant,
+    ) -> Duration {
+        let mut observed = self
+            .before_first_report
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seen = observed
+            .entry(agent_id.clone())
+            .or_insert_with(|| (stamp.clone(), now));
+        if seen.0 != stamp {
+            *seen = (stamp, now);
+        }
+        now.saturating_duration_since(seen.1)
+    }
+
+    /// Forgets a terminal Agent's before-first-report idle observation once it
+    /// rests, reports provider state, becomes active, or changes state.
+    pub(crate) fn clear_before_first_report(&self, agent_id: &AgentIdV1) {
+        self.before_first_report
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(agent_id);
+    }
+
+    /// Prunes before-first-report observations for agents that are no longer
+    /// candidates after a full scan sweep.
+    fn retain_before_first_report(&self, active: &BTreeSet<AgentIdV1>) {
+        self.before_first_report
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|agent_id, _| active.contains(agent_id));
     }
 
     /// Whether the schedule may try to hibernate `agent_id` now: unless its
@@ -779,6 +833,9 @@ async fn look_at(
     let started = Instant::now();
     let policy_after = status.after_ms.map(Duration::from_millis);
     let full = candidates.len() == 64;
+    let whole_sweep = scan.cursor.is_none() && !full;
+    let sweep_agents: Option<BTreeSet<AgentIdV1>> =
+        whole_sweep.then(|| candidates.iter().cloned().collect());
     status.partial = scan.cursor.is_some() || full;
     let last = scan.cursor.take();
     let mut done = last;
@@ -843,6 +900,8 @@ async fn look_at(
     if ended_early || full {
         status.partial = true;
         scan.cursor = done;
+    } else if let Some(active) = sweep_agents {
+        state.runtime_idle.retain_before_first_report(&active);
     }
     // An Agent that is gone, or rests, is not looked at again.
     scan.looks
@@ -888,6 +947,7 @@ pub(crate) async fn look_at_terminal(
         Err(reason) => {
             if !is_transient_capture_error(&reason) {
                 state.runtime_idle.clear_terminal_refusal(agent_id);
+                state.runtime_idle.clear_before_first_report(agent_id);
             }
             return Err(reason);
         }
@@ -935,6 +995,7 @@ pub(crate) async fn look_at_terminal(
         match rest_with_repeat(state, &attempt, body, prior_retained_reason.as_deref()).await {
             Ok(_) => {
                 state.runtime_idle.clear_terminal_refusal(agent_id);
+                state.runtime_idle.clear_before_first_report(agent_id);
                 Look::Rests(idle)
             }
             Err(error) => {
@@ -1300,6 +1361,7 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
         .managed_stop_quiescence_fence()
         .map_err(str::to_owned)?;
     let elapsed = if attention == AgentRuntimeAttention::Error {
+        state.runtime_idle.clear_before_first_report(agent_id);
         refuse_what_recovery_continues(state, agent_id).await?;
         if inspection.controller_input_pending != Some(false) {
             return Err("hmux_semantic_idle_observation_unavailable".into());
@@ -1318,7 +1380,29 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
             }
         }
     } else {
-        inspection.semantic_idle_age().map_err(str::to_owned)?
+        match inspection.semantic_idle_age() {
+            Ok(age) => {
+                state.runtime_idle.clear_before_first_report(agent_id);
+                age
+            }
+            Err("hmux_semantic_idle_observation_unavailable")
+                if inspection.rests_before_first_report_for_idle() =>
+            {
+                let stamp = format!(
+                    "{}:{}:{}",
+                    inspection.terminal_epoch,
+                    fence.runtime_revision(),
+                    fence.observed_through_output_seq()
+                );
+                state
+                    .runtime_idle
+                    .rested_before_first_report_for(agent_id, stamp)
+            }
+            Err(reason) => {
+                state.runtime_idle.clear_before_first_report(agent_id);
+                return Err(reason.to_owned());
+            }
+        }
     };
     let stamp = TerminalIdleStamp {
         source_revision: selection.revision,
@@ -1543,6 +1627,51 @@ mod tests {
         assert_eq!(
             idle.terminal_try_due(&agent, &initial, after, at + 1),
             Ok(None)
+        );
+    }
+
+    #[test]
+    fn before_first_report_idle_clock_advances_only_while_stamp_is_unchanged() {
+        let idle = IdleRuntime::from_value(None);
+        let agent = AgentIdV1::new("resumed-agy").unwrap();
+        let start = Instant::now();
+        assert_eq!(
+            idle.rested_before_first_report_at(&agent, "epoch-1:2:5".into(), start),
+            Duration::ZERO
+        );
+        assert_eq!(
+            idle.rested_before_first_report_at(
+                &agent,
+                "epoch-1:2:5".into(),
+                start + Duration::from_secs(12),
+            ),
+            Duration::from_secs(12)
+        );
+        // Typing or erasing a draft advances output_seq and resets the clock.
+        assert_eq!(
+            idle.rested_before_first_report_at(
+                &agent,
+                "epoch-1:2:7".into(),
+                start + Duration::from_secs(15),
+            ),
+            Duration::ZERO
+        );
+        assert_eq!(
+            idle.rested_before_first_report_at(
+                &agent,
+                "epoch-1:2:7".into(),
+                start + Duration::from_secs(20),
+            ),
+            Duration::from_secs(5)
+        );
+        idle.clear_before_first_report(&agent);
+        assert_eq!(
+            idle.rested_before_first_report_at(
+                &agent,
+                "epoch-1:2:7".into(),
+                start + Duration::from_secs(25),
+            ),
+            Duration::ZERO
         );
     }
 

@@ -1665,6 +1665,193 @@ async fn an_idle_terminal_that_no_message_wakes_stays_awake() {
     }
 }
 
+/// A resumed Antigravity terminal reports `process_lifecycle` with `idle` (or a
+/// freed `Approve plan` open review) and `semanticIdleMs: null` until its first
+/// turn in the new process (#5377). The idle coordinator tracks its quiet time
+/// on that state and rests it once `after` elapses, while output changes,
+/// unsent text, background/scheduled work, active turns, unfreed reviews, plain
+/// `done`, or a held first prompt keep it awake.
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+async fn a_resumed_antigravity_agent_rests_before_its_first_report_unless_busy_or_drafting() {
+    use agent_runtime_transition_apply::deferred::idle::{IdleRule, Look, look_at_terminal};
+    use std::time::Duration;
+
+    let write_before_first_report = |state: &mut ServiceState,
+                                     output_seq: &str,
+                                     pending: bool,
+                                     runtime_overrides: Value| {
+        let mut agent_state = json!({
+            "terminal_epoch": "coordinator-terminal",
+            "revision": "2",
+            "observed_through_output_seq": output_seq,
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "attention_id": null,
+            "source": "process_lifecycle",
+            "turn_completed_count": "0",
+            "program_status": { "state": "idle", "app": "antigravity" },
+        });
+        agent_state
+            .as_object_mut()
+            .unwrap()
+            .extend(runtime_overrides.as_object().unwrap().clone());
+        let source = source_inspection(
+            "antigravity",
+            "ready",
+            Some(json!({
+                "output_seq": output_seq,
+                "created_unix_ms": "1",
+                "semanticIdleMs": null,
+                "capabilities": [hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY],
+                "controllerInputPending": pending,
+                "agentRuntimeState": agent_state,
+                "providerConversationIdentity": {
+                    "session_id": "coordinator-session",
+                    "workspace_id": "coordinator-workspace",
+                    "runner_principal": "coordinator-runner",
+                    "runner_instance": "coordinator-instance",
+                    "channel_epoch": "1",
+                    "host_instance_id": "coordinator-host",
+                    "terminal_epoch": "coordinator-terminal",
+                    "revision": "1",
+                    "observed_through_output_seq": output_seq,
+                    "provider_id": "antigravity",
+                    "conversation_id": CONVERSATION,
+                    "source": "launch_request"
+                }
+            })),
+        );
+        write_session_inspections(state, &source, &Value::Null);
+        state.stop_patience = UNKNOWN_STOP_PATIENCE;
+        state.hmux_identity = resolve_hmux_toolchain_identity(
+            &state.hmux_identity.executable_path,
+            &state.hmux_identity.runtime_executable_path,
+            &state.hmux_identity.discovery_root,
+        )
+        .unwrap();
+    };
+
+    let rule = IdleRule {
+        after: Duration::from_millis(120),
+        revision: 1,
+        scheduled: false,
+    };
+
+    for (label, status) in [
+        ("idle", json!({ "state": "idle", "app": "antigravity" })),
+        (
+            "freed open review",
+            json!({ "state": "done", "app": "antigravity", "message": "Approve plan" }),
+        ),
+    ] {
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(Vec::new(), "antigravity").await;
+        make_fixture_mutation_authority(&mut state);
+        let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+
+        write_before_first_report(&mut state, "5", false, json!({ "program_status": status }));
+        let first = look_at_terminal(&state, &agent_id, rule).await;
+        assert!(
+            matches!(first, Ok(Look::Idle(_))),
+            "{label}: first observation must start the clock without resting early: {first:?}"
+        );
+        assert_eq!(active_switch(&state).await, None);
+
+        // Output advancing before `after` elapses resets the quiet clock:
+        // sleeping 70ms before and 70ms after (140ms total > 120ms `after`)
+        // must still not rest because only 70ms elapsed on `output_seq = "6"`.
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        write_before_first_report(&mut state, "6", false, json!({ "program_status": status }));
+        let reset = look_at_terminal(&state, &agent_id, rule).await;
+        assert!(
+            matches!(reset, Ok(Look::Idle(elapsed)) if elapsed < Duration::from_millis(50)),
+            "{label}: output change must reset the before-first-report clock: {reset:?}"
+        );
+        assert_eq!(active_switch(&state).await, None);
+
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        let still_waiting = look_at_terminal(&state, &agent_id, rule).await;
+        assert!(
+            matches!(still_waiting, Ok(Look::Idle(_))),
+            "{label}: total elapsed exceeds after, but reset clock must keep waiting: {still_waiting:?}"
+        );
+        assert_eq!(active_switch(&state).await, None);
+
+        // Staying quiet past `after` on `output_seq = "6"` admits the rest.
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        let _ = look_at_terminal(&state, &agent_id, rule).await;
+        assert!(
+            active_switch(&state).await.is_some(),
+            "{label}: resumed Antigravity agent must go to rest after staying quiet"
+        );
+    }
+
+    // Invariant: unsent text, active work, background/scheduled prompts, plain
+    // `done`, unfreed reviews, or held first prompts are never put to rest.
+    for (label, pending, overrides, expected_err) in [
+        (
+            "unsent draft",
+            true,
+            json!({}),
+            "hmux_controller_input_pending",
+        ),
+        (
+            "working turn",
+            false,
+            json!({ "activity": "working" }),
+            "hmux_agent_runtime_not_quiescent",
+        ),
+        (
+            "background work",
+            false,
+            json!({ "background_work": true }),
+            "hmux_agent_runtime_not_quiescent",
+        ),
+        (
+            "scheduled prompts",
+            false,
+            json!({ "background_work": true, "scheduled_only": true }),
+            "hmux_agent_runtime_not_quiescent",
+        ),
+        (
+            "plain done",
+            false,
+            json!({ "program_status": { "state": "done", "app": "antigravity" } }),
+            "hmux_semantic_idle_observation_unavailable",
+        ),
+        (
+            "unfreed review",
+            false,
+            json!({
+                "program_status": {
+                    "state": "blocked",
+                    "blocked_kind": "permission",
+                    "app": "antigravity",
+                    "message": "Approve plan"
+                }
+            }),
+            "hmux_semantic_idle_observation_unavailable",
+        ),
+        (
+            "held first prompt",
+            false,
+            json!({ "fresh_prompt": { "state": "held" } }),
+            "hmux_semantic_idle_observation_unavailable",
+        ),
+    ] {
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(Vec::new(), "antigravity").await;
+        make_fixture_mutation_authority(&mut state);
+        let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+        write_before_first_report(&mut state, "5", pending, overrides);
+        let look = look_at_terminal(&state, &agent_id, rule).await;
+        assert_eq!(look, Err(expected_err.to_owned()), "{label}");
+        assert_eq!(active_switch(&state).await, None, "{label}");
+    }
+}
+
 /// An adopted session's account can lack its generation (#3928). Its records
 /// are those of the folder registered for that account.
 #[tokio::test]

@@ -777,6 +777,7 @@ impl TerminalReplay {
     /// the Host cannot count what that input put into the line. Such input
     /// never empties the line, so no held prompt is released.
     pub fn record_controller_input(&mut self) {
+        self.program_status.key_reached_program();
         self.apply_controller_draft_edit(
             ControllerDraftEdit::InsertedUncounted,
             ProgramStatusRead::Unsettled,
@@ -1500,12 +1501,13 @@ impl TerminalReplay {
     /// typed or not, or it is stopped at a gate such as an expired sign-in,
     /// and nobody has answered that yet. Some providers report nothing until
     /// their first turn (#1925): one whose program says that it is idle there,
-    /// not that it is done, may end too, unless its brief still waits. Input
-    /// pending at the prompt, an Escape that may have interrupted a turn, or
-    /// key input since it was raised (a person may be answering it in the
-    /// terminal) keeps the session, except an Escape that only cancelled a
-    /// limit's wait. Never idle: semantic idle age and hibernation stay
-    /// quiescence-only.
+    /// or shows only a resumed open review freed by `NamedTurn::Resumed` before
+    /// any input (not a plain `done` from a turn whose background work is
+    /// unknown), may end too, unless its brief still waits. Input pending at
+    /// the prompt, an Escape that may have interrupted a turn, or key input
+    /// since it was raised (a person may be answering it in the terminal)
+    /// keeps the session, except an Escape that only cancelled a limit's wait.
+    /// Semantic idle age on the wire stays quiescence-only.
     pub(crate) fn is_stop_boundary(&self) -> bool {
         if self.program_reports_work() {
             return false;
@@ -1520,7 +1522,8 @@ impl TerminalReplay {
                             && self.awaited_fresh_prompts == 0
                             && self.held_fresh_prompt.is_none()
                             && !self.may_have_left_work
-                            && self.program_state() == Some(ProgramStatusState::Idle)
+                            && (self.program_state() == Some(ProgramStatusState::Idle)
+                                || self.program_status.is_resumed_open_review())
                             && self.rests_before_its_first_report())
                 }))
     }
