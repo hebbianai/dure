@@ -14,6 +14,7 @@ use dure_app::{
 
 use super::admission::TargetActivation;
 use super::request_replay::{Applied, apply_marked};
+use crate::provider_credential_profile::ProviderCredentialProfileErrorV1;
 
 const INVALID: &str = "agent_runtime_transition_request_invalid";
 const CONFLICT: &str = "agent_runtime_transition_conflict";
@@ -35,6 +36,9 @@ pub(super) struct AtRest {
     /// The limit its Agent still stands at, which the change that applies
     /// itself tells it to go on from (#4621).
     goes_on: Option<AgentTurnFailureReasonV1>,
+    /// How the request asked to wait, which a folder question about its move
+    /// keeps with it (#2857).
+    wait: Option<AskedV1>,
 }
 
 impl AtRest {
@@ -50,6 +54,7 @@ impl AtRest {
             fingerprint: None,
             agreed: false,
             goes_on: None,
+            wait: None,
         }
     }
 
@@ -101,6 +106,10 @@ impl AtRest {
             Some(fingerprint) => Ok(fingerprint.clone()),
             None => super::request_replay::fingerprint(body),
         }
+    }
+
+    pub(super) fn wait(&self) -> Option<&AskedV1> {
+        self.wait.as_ref()
     }
 
     /// The request asked to wait: a busy source is no refusal until its
@@ -222,11 +231,28 @@ fn waits_on(reason: &str) -> bool {
 /// answered, or a change made meanwhile, says nothing of it: the change
 /// waits for the next look instead of ending for good.
 pub(super) fn refuses_target(refusal: &crate::BackendDispatchError) -> bool {
-    !["agent_runtime_transition_store_failed", CONFLICT].contains(&refusal.code.as_str())
+    !unreadable(&refusal.code) && !waits_on(refusal_reason(refusal))
 }
 
-/// Only an account, a model and an effort may wait, for an Agent that stays
-/// what it is or a terminal Agent that moves into Chat: the Host pass reads
+/// Whether `code` says that something couldn't be read, or changed meanwhile.
+fn unreadable(code: &str) -> bool {
+    [
+        "agent_runtime_transition_store_failed",
+        "agent_runtime_clock_unavailable",
+        // What the checks of a move to another provider read (#2857).
+        "agent_spawn_store_busy",
+        "agent_spawn_store_failed",
+        dure_app::PROJECT_ACCOUNTS_UNREADABLE_CODE_V1,
+        ProviderCredentialProfileErrorV1::StoreFailed.code(),
+        CONFLICT,
+    ]
+    .contains(&code)
+}
+
+/// Only an account, a model, an effort and a move to another provider may
+/// wait. That move picks a permission mode no wider than its Agent's when it
+/// applies. The Agent stays what it is, or moves from its terminal into Chat
+/// on the provider it has: the Host pass reads
 /// a Terminal Agent's rest and its continuation step a Chat's. The way back
 /// from Chat never waits. Nor does a change of permission mode: an Agent
 /// must not leave itself a wider one for its next rest.
@@ -236,15 +262,18 @@ fn may_wait(
     moves_provider: bool,
     permission_mode: &ProviderPermissionModeV1,
 ) -> bool {
+    if moves_provider {
+        return target_interaction_profile == source.interaction_profile;
+    }
     (target_interaction_profile == source.interaction_profile
         || target_interaction_profile == AgentInteractionProfileV1::StructuredProtocol)
-        && !moves_provider
         && *permission_mode == source.permission_mode
 }
 
-/// Whether prompts its Agent scheduled for later hold this change's move
-/// into Chat: the move of a change that ends no work and may wait. Of a
-/// request that asked to wait and may not they hold nothing.
+/// Whether prompts its Agent scheduled for later hold this change's move into
+/// Chat or to another provider, where they end: the move of a change that ends
+/// no work and may wait. Of a request that asked to wait and may not they hold
+/// nothing.
 pub(super) fn scheduled_prompts_hold_the_move(
     never_ends_work: bool,
     source: &AgentRuntimeSelectionV1,
@@ -253,8 +282,9 @@ pub(super) fn scheduled_prompts_hold_the_move(
     permission_mode: &ProviderPermissionModeV1,
 ) -> bool {
     never_ends_work
-        && target_interaction_profile != source.interaction_profile
-        && target_interaction_profile == AgentInteractionProfileV1::StructuredProtocol
+        && (moves_provider
+            || (target_interaction_profile != source.interaction_profile
+                && target_interaction_profile == AgentInteractionProfileV1::StructuredProtocol))
         && may_wait(
             source,
             target_interaction_profile,
@@ -281,6 +311,22 @@ pub(super) fn waits_for(
             moves_provider,
             permission_mode,
         )
+}
+
+/// What a change that waits keeps of its request.
+pub(super) fn kept_choice(
+    source: &AgentRuntimeSelectionV1,
+    target_provider: Option<&ProviderIdV1>,
+    target_interaction_profile: AgentInteractionProfileV1,
+    target: &AgentExecutionProfileV1,
+    launch: &AgentRuntimeLaunchSelectionV1,
+) -> AgentRuntimeAtRestChoiceV1 {
+    match target_provider {
+        Some(provider) => AgentRuntimeAtRestChoiceV1::moving_to(provider.clone(), target),
+        None => {
+            AgentRuntimeAtRestChoiceV1::between(source, target_interaction_profile, target, launch)
+        }
+    }
 }
 
 /// A busy source that a request which asked to wait leaves as it is.
@@ -457,11 +503,18 @@ async fn holds(
     authority: &AgentRuntimeBindingAuthorityV1,
     change: &AgentRuntimeAtRestChangeV1,
 ) -> Option<crate::BackendDispatchError> {
+    let to_another = change.choice.move_to.is_some();
     let native = match authority {
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-            return refuse_busy_structured_source(state, source, binding)
-                .await
-                .err();
+            let busy = refuse_busy_structured_source(state, source, binding).await;
+            return match busy {
+                Ok(_) if to_another => {
+                    let conversation = authority.provider_conversation_ref();
+                    let scheduled = refuse_recorded_work(state, source, conversation, None);
+                    scheduled.await.err()
+                }
+                busy => busy.err(),
+            };
         }
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => authority,
     };
@@ -470,9 +523,9 @@ async fn holds(
         return None;
     }
     let conversation = authority.provider_conversation_ref();
-    // Prompts scheduled for later hold only a move into Chat, unless text
-    // that was not sent stands beside them.
-    let moves = change.choice.still_moves_from(source.interaction_profile);
+    // Prompts scheduled for later hold only a move into Chat or to another
+    // provider, unless text that was not sent stands beside them.
+    let moves = to_another || change.choice.still_moves_from(source.interaction_profile);
     let busy = if inspection.is_stop_boundary() {
         if inspection.is_settled_on_error() {
             recorded_running_work(state, source, &inspection, conversation).await
@@ -485,6 +538,9 @@ async fn holds(
         Some(source_busy_refusal(state, source, &inspection, conversation).await)
     };
     match busy {
+        None if to_another && inspection.holds_unsent_text() => {
+            Some(source_busy(AgentBusyReason::InputPending, None))
+        }
         None if moves => scheduled_work(state, source, &inspection, conversation).await,
         busy => busy,
     }
@@ -494,7 +550,7 @@ async fn holds(
 /// rests instead of being refused while it is busy.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AskedV1 {
+pub(crate) struct AskedV1 {
     /// The waiting change this request was built on, which it replaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replaces: Option<String>,
@@ -602,19 +658,31 @@ pub(crate) async fn ask(
         .ok_or(INVALID)?;
     let body: AgentRuntimeTransitionApplyBodyV1 =
         serde_json::from_value(raw).map_err(|_| INVALID.to_string())?;
-    // It never ends work, and it is built on what its person saw.
+    let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
+    ask_locked(state, attempt_id, body, asked).await
+}
+
+/// The same for a caller that holds the Agent's lock.
+pub(crate) async fn ask_locked(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: AgentRuntimeTransitionApplyBodyV1,
+    asked: AskedV1,
+) -> Result<serde_json::Value, crate::BackendDispatchError> {
+    // It never ends work, and it is built on what its person saw. A move to
+    // another provider picks nothing else: the row holds it alone.
     if body.source_stop_policy != AgentRuntimeSourceStopPolicyV1::Preserve
         || body.expected_source_revision.is_none()
         || body.only_if_ended
         || body.expected_operation_id.is_some()
         || body.expected_journal_revision.is_some()
+        || (body.target_provider_id.is_some() && body.target_launch_selection.is_some())
         || asked
             .within_ms
             .is_some_and(|within| !(1..=AGENT_RUNTIME_AT_REST_MAX_WAIT_MS).contains(&within))
     {
         return Err(INVALID.into());
     }
-    let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
     let store = &state.store;
     let change_id = agent_runtime_at_rest_change_id(attempt_id);
     let fingerprint = format!(
@@ -637,6 +705,7 @@ pub(crate) async fn ask(
     }
     let at_rest = AtRest {
         fingerprint: Some(fingerprint.clone()),
+        wait: Some(asked.clone()),
         ..AtRest::of(Kind::Asked, asked.replaces.clone())
     };
     let (_, idempotency_key) = runtime_transition_identity(attempt_id)?;
@@ -729,6 +798,7 @@ pub(crate) async fn ask(
                     .await
                     .map_err(store_error)?;
             }
+            Box::pin(crate::folder_questions::moves::settled(state, &agent_id)).await?;
             if removed {
                 if let Some(Row::Change(change)) = &row {
                     Box::pin(tell_ended(state, change, "withdrawn")).await;
@@ -756,7 +826,9 @@ pub(crate) async fn ask(
                 change_id,
                 asked_revision: kept.source.revision,
                 // A Chat its Agent moves into holds no stop to go on from.
-                goes_on_from: goes_on_from.filter(|_| kept.choice.interaction_profile.is_none()),
+                goes_on_from: goes_on_from.filter(|_| {
+                    kept.choice.interaction_profile.is_none() && kept.choice.move_to.is_none()
+                }),
                 choice: kept.choice,
                 shares_conversations,
                 asked_at_ms: now,
@@ -773,6 +845,9 @@ pub(crate) async fn ask(
             DomainStoreErrorV1::IdempotencyConflict { .. } => IDEMPOTENCY_CONFLICT.to_owned(),
             error => store_error(error),
         })?;
+    // Its person chose this now: a move that still waits for their answer about
+    // a folder must not take the Agent later (#2857).
+    Box::pin(crate::folder_questions::moves::settled(state, &agent_id)).await?;
     if change.choice.account.is_none()
         && let Some(Row::Change(previous)) = &row
         && previous.change_id != change.change_id
@@ -863,8 +938,9 @@ async fn kept_by_its_stop(
                 AgentRuntimeAtRestChoiceV1::default().launch_over(&intent.source)
             });
             Ok(KeptSource {
-                choice: AgentRuntimeAtRestChoiceV1::between(
+                choice: kept_choice(
                     &intent.source,
+                    intent.target_provider_id.as_ref(),
                     intent.target_interaction_profile,
                     &intent.target_execution_profile,
                     &launch,
@@ -1019,6 +1095,15 @@ async fn look_locked(
     if !waits {
         return Ok(Tried::Nothing);
     }
+    // Its person chose a move in its place, which waits for their answer about
+    // a folder: this one would take the Agent where they no longer want it.
+    if Box::pin(crate::folder_questions::moves::chosen_by_the_person(
+        state, agent_id,
+    ))
+    .await?
+    {
+        return Ok(Tried::Waits);
+    }
     // Only a runtime that runs is asked. Admission checks it again, with its
     // provider, under this same lock. A tick that can't read it says nothing
     // and reads it again.
@@ -1036,6 +1121,12 @@ async fn look_locked(
     state
         .at_rest
         .watch(agent_id, is_chat(&authority), Some(change.deadline_ms));
+    // Recovery took it there meanwhile, or its person did: a move is over with
+    // the provider, whichever of its logins it runs on.
+    let there = change.choice.move_to.as_ref();
+    if there.is_some_and(|to| to.provider_id == source.provider_id) {
+        return over(state, &change, Tried::InPlace).await;
+    }
     match &*authority {
         // A terminal Agent is tried when a Host reading showed it at rest.
         AgentRuntimeBindingAuthorityV1::NativeCli { .. } if look == Look::Settle => {
@@ -1058,6 +1149,7 @@ async fn look_locked(
     }
     let body = match body_over(state, &source, &change).await {
         Ok(body) => body,
+        Err(cause) if unreadable(&cause) => return Ok(Tried::Waits),
         Err(cause) => return end(state, &change, &cause).await,
     };
     let in_terminal = without_the_move(&source, &change, &body);
@@ -1219,7 +1311,12 @@ async fn body_over(
     source: &AgentRuntimeSelectionV1,
     change: &AgentRuntimeAtRestChangeV1,
 ) -> Result<AgentRuntimeTransitionApplyBodyV1, String> {
-    let target_execution_profile = match &change.choice.account {
+    let move_to = change.choice.move_to.as_ref();
+    let provider_id = move_to.map_or(&source.provider_id, |to| &to.provider_id);
+    let account = move_to
+        .map(|to| &to.account)
+        .or(change.choice.account.as_ref());
+    let target_execution_profile = match account {
         // The request names no login and runs on the one its Agent has. One
         // known by its ID alone must still be registered to start again:
         // forgotten meanwhile, the change can never apply, so it ends with
@@ -1238,7 +1335,7 @@ async fn body_over(
             Some(reference_id) => {
                 let registered = state
                     .credential_profiles
-                    .registered_reference(&source.provider_id, reference_id)
+                    .registered_reference(provider_id, reference_id)
                     .await
                     .map_err(|error| error.code().to_string())?;
                 AgentExecutionProfileV1::CredentialReference {
@@ -1262,7 +1359,7 @@ async fn body_over(
         only_if_ended: false,
         share_conversations: change.shares_conversations,
         target_execution_profile,
-        target_provider_id: None,
+        target_provider_id: move_to.map(|to| to.provider_id.clone()),
         // Without a model or effort of its choice, the Agent keeps what it
         // last ran on, as in a change that doesn't wait.
         target_launch_selection: (change.choice.model.is_some() || change.choice.effort.is_some())

@@ -43,6 +43,8 @@ export function agentCredentialPort(agentId: string, backendProfileId?: string) 
 				/** Another provider the agent goes on with, on its login
 				 * `targetCredentialId` (#2857). */
 				targetProviderId?: Provider;
+				/** That move waits until the agent's turn ends. */
+				whenIdle?: true;
 			},
 		) =>
 			requestAgentCredentialTransition({

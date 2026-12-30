@@ -94,6 +94,8 @@ export interface RuntimeAtRest {
     readonly model?: RuntimeAtRestPick;
     readonly effort?: RuntimeAtRestPick;
     readonly interactionProfile?: RuntimeInteractionProfile;
+    /** Another provider, on one of its logins (#2857). It stands alone. */
+    readonly moveTo?: { readonly providerId: string; readonly account: RuntimeAtRestPick };
   };
   readonly askedAtMs: number;
   readonly deadlineMs: number;
@@ -112,6 +114,7 @@ export function parseAgentRuntimeWaitingEnvelope(
 
 export const AGENT_RUNTIME_AT_REST_CAPABILITY: "agent_runtime.transition.at_rest.v1";
 export const AGENT_RUNTIME_AT_REST_GOES_ON_CAPABILITY: "agent_runtime.transition.at_rest.goes_on.v1";
+export const AGENT_RUNTIME_MOVE_WHEN_IDLE_CAPABILITY: "agent_runtime.transition.provider_move.when_idle.v1";
 
 export function agentRuntimeLaunchSelectionWith<
   Selection extends { readonly model: string | null; readonly effort: string | null },

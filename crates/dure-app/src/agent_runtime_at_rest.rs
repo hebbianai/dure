@@ -1,5 +1,6 @@
-//! A change to a running Agent's account, model or effort, or a terminal
-//! Agent's move into Chat, that waits until the Agent rests (#3902). The
+//! A change to a running Agent's account, model or effort, a terminal Agent's
+//! move into Chat, or a move to another provider (#2857), that waits until the
+//! Agent rests (#3902). The
 //! backend keeps at most one per Agent and applies it itself. A newer request
 //! replaces it, a stop or a removal deletes it, and it never ends work: it
 //! waits for a running turn, background work, an open question and unsent
@@ -13,7 +14,7 @@ use crate::{
     AgentRuntimeSelectionV1, AgentRuntimeTransitionEffectAuthorizationV1,
     AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1,
     AgentRuntimeTransitionSupersedeRequestV1, AgentSpawnEffortSelectionV1,
-    AgentSpawnModelSelectionV1, DomainStoreErrorV1, DomainStoreFuture, OperationIdV1,
+    AgentSpawnModelSelectionV1, DomainStoreErrorV1, DomainStoreFuture, OperationIdV1, ProviderIdV1,
 };
 
 /// The longest a change may wait, and how long it waits when its request
@@ -49,9 +50,38 @@ pub struct AgentRuntimeAtRestChoiceV1 {
     /// out, it stays what it is when the change applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction_profile: Option<AgentInteractionProfileV1>,
+    /// The other provider its Agent goes on with (#2857). It stands alone: a
+    /// build that doesn't know it finds no choice in the row, and never takes
+    /// a model beside it for the provider the Agent has now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_to: Option<AgentRuntimeAtRestMoveV1>,
+}
+
+/// A move to another provider, on one of that provider's logins. Its
+/// permission mode is worked out when it applies.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentRuntimeAtRestMoveV1 {
+    pub provider_id: ProviderIdV1,
+    /// The Dure account there, by its ID alone.
+    pub account: AgentRuntimeAtRestPickV1<String>,
 }
 
 impl AgentRuntimeAtRestChoiceV1 {
+    /// Going on with `provider_id` on `target`, and nothing else.
+    #[must_use]
+    pub fn moving_to(provider_id: ProviderIdV1, target: &AgentExecutionProfileV1) -> Self {
+        Self {
+            move_to: Some(AgentRuntimeAtRestMoveV1 {
+                provider_id,
+                account: AgentRuntimeAtRestPickV1 {
+                    id: target.reference_id().map(str::to_owned),
+                },
+            }),
+            ..Self::default()
+        }
+    }
+
     /// What a request for `target` as `interaction_profile`, launched with
     /// `launch`, changes of what `source` runs on. A login whose generation
     /// nobody claimed yet is named again by every request for its Agent, to
@@ -81,6 +111,7 @@ impl AgentRuntimeAtRestChoiceV1 {
             effort: (source.effort != launch.effort).then(|| AgentRuntimeAtRestPickV1 {
                 id: launch.effort.clone(),
             }),
+            move_to: None,
         }
     }
 
@@ -90,6 +121,7 @@ impl AgentRuntimeAtRestChoiceV1 {
             && self.model.is_none()
             && self.effort.is_none()
             && self.interaction_profile.is_none()
+            && self.move_to.is_none()
     }
 
     /// Whether an Agent that is `interaction_profile` now still has this
@@ -171,14 +203,23 @@ impl AgentRuntimeAtRestChangeV1 {
         if self.choice.is_empty() {
             return Err(invalid("choice", "must change something"));
         }
-        if self
-            .choice
-            .account
-            .as_ref()
-            .and_then(|pick| pick.id.as_deref())
-            .is_some_and(|id| id.is_empty() || id.len() > 256)
+        let move_to = self.choice.move_to.as_ref();
+        if [self.choice.account.as_ref(), move_to.map(|to| &to.account)]
+            .into_iter()
+            .flatten()
+            .filter_map(|pick| pick.id.as_deref())
+            .any(|id| id.is_empty() || id.len() > 256)
         {
             return Err(invalid("choice.account", "must name an account"));
+        }
+        if move_to.is_some()
+            && self.choice
+                != (AgentRuntimeAtRestChoiceV1 {
+                    move_to: move_to.cloned(),
+                    ..AgentRuntimeAtRestChoiceV1::default()
+                })
+        {
+            return Err(invalid("choice.moveTo", "must stand alone"));
         }
         // The way back from Chat does not wait. The row could hold it: only
         // this check would change.
@@ -490,6 +531,52 @@ mod tests {
         let mut nothing = change();
         nothing.choice = AgentRuntimeAtRestChoiceV1::default();
         assert!(nothing.validate().is_err());
+    }
+
+    /// Beside another part, a build that doesn't know the move would apply that
+    /// part to the provider the Agent has now.
+    #[test]
+    fn a_move_to_another_provider_stands_alone() {
+        let home = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "home".into(),
+            credential_generation: Some("first".into()),
+        };
+        let mut change = change();
+        let model = change.choice.model.take();
+        change.choice =
+            AgentRuntimeAtRestChoiceV1::moving_to(ProviderIdV1::new("codex").unwrap(), &home);
+        change.validate().unwrap();
+        assert_eq!(
+            serde_json::to_value(&change.choice).unwrap(),
+            serde_json::json!({ "moveTo": { "providerId": "codex", "account": { "id": "home" } } })
+        );
+        let account = Some(AgentRuntimeAtRestPickV1 { id: None });
+        let profile = Some(AgentInteractionProfileV1::StructuredProtocol);
+        for beside in [
+            AgentRuntimeAtRestChoiceV1 {
+                model,
+                ..change.choice.clone()
+            },
+            AgentRuntimeAtRestChoiceV1 {
+                effort: Some(AgentRuntimeAtRestPickV1 { id: None }),
+                ..change.choice.clone()
+            },
+            AgentRuntimeAtRestChoiceV1 {
+                account,
+                ..change.choice.clone()
+            },
+            AgentRuntimeAtRestChoiceV1 {
+                interaction_profile: profile,
+                ..change.choice.clone()
+            },
+        ] {
+            let mut change = change.clone();
+            change.choice = beside;
+            assert!(change.validate().is_err(), "{:?}", change.choice);
+        }
+        let mut unnamed = change.clone();
+        unnamed.choice.move_to.as_mut().unwrap().account.id = Some(String::new());
+        assert!(unnamed.validate().is_err());
     }
 
     #[test]
