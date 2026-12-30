@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { prepareWithProviderCheck } from "./contracts/launch-provider.mjs";
+import { prepareWithProviderCheck, providerRefusal } from "./contracts/launch-provider.mjs";
 import { backendRefusalCode, BackendTransportError } from "./backend-transport-error.mjs";
 
 export const DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS = 15_000;
@@ -50,9 +50,14 @@ export function createPreviewWait({ deadlineMs, generatedKey = false, json, warn
 // Only preparation can exceed the profile deadline. An uncertain Auto
 // response stops here. Only a definite pre-plan refusal can repeat.
 export function requestPreview(wait, requestBackend, profile, envelope, options, retry) {
+  const automatic = envelope.operation === "agent_spawn.start" && envelope.body.providerId === "auto";
   const send = (_, deadlineMs = options.deadlineMs) =>
-    requestBackend({ ...profile, deadlineMs }, envelope, { ...options, deadlineMs });
-  if (envelope.operation === "agent_spawn.start" && envelope.body.providerId === "auto") {
+    requestBackend({ ...profile, deadlineMs }, envelope, {
+      ...options, deadlineMs,
+      // Keep launch validators out of clients that only use the shared transport.
+      ...(automatic ? { readProviderRefusal: providerRefusal } : {}),
+    });
+  if (automatic) {
     return wait.waitFor(() => prepareWithProviderCheck(envelope.body, send,
       { refusalCode: backendRefusalCode, deadlineMs: options.deadlineMs }));
   }

@@ -21,6 +21,7 @@ it.runIf(process.platform !== "win32")("applies once after a cold check and queu
   const { profile, socketPath } = managedLocalCatalog(home, ["agent_spawn.start.v1", PROVIDER_CHOICE, queue],
     { backendId: "fixture" });
   let cold = true;
+  let full = false;
   const { requests, server } = localBackendServer(profile, ({ operation, body }) => {
     if (operation === "agent_spawn.queue.enqueue") {
       return { schemaVersion: 1, item: { queueId: "queued", position: 1 } };
@@ -29,6 +30,15 @@ it.runIf(process.platform !== "win32")("applies once after a cold check and queu
       cold = false;
       throw new BackendTransportError("backend_transport_remote_error", {
         details: { code: PROVIDER_CHECKING, disposition: "retry_same" },
+      });
+    }
+    if (full) {
+      throw new BackendTransportError("backend_transport_remote_error", {
+        details: { code: "agent_spawn_no_provider_room", disposition: "terminal", details: {
+          logins: [{ providerId: "codex", executionProfile: { kind: "provider_default" },
+            reason: "limit", limit: { window: "weekly", resetsAtMs: null } }],
+          other: "private detail",
+        } },
       });
     }
     const { note, place, name, prepareOnly, ...settings } = body;
@@ -64,6 +74,13 @@ it.runIf(process.platform !== "win32")("applies once after a cold check and queu
       expected: { requiredCapabilities: expect.arrayContaining([PROVIDER_CHOICE, queue]) },
       body: { start: { providerId: "auto", permissionOverride: "require_approvals" } } });
     expect(requests[3].body.start).not.toHaveProperty("executionProfile");
+
+    full = true;
+    const refused = await run().then(() => undefined, (error) => error.stdout);
+    expect(refused).toContain("codex (default account) — full");
+    expect(refused).not.toContain("private detail");
+    expect(requests).toHaveLength(5);
+    expect(requests[4].body.prepareOnly).toBe(true);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await rm(home, { recursive: true, force: true });

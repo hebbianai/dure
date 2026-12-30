@@ -4,7 +4,6 @@
 
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import { accountFolderSentence, firstSetupLogin } from "./contracts/account-preparation-check.mjs";
-import { providerRefusal } from "./contracts/launch-provider.mjs";
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
@@ -216,7 +215,7 @@ function moveRefusal({ code, details }) {
 
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`
  * answered with. The transport has checked its shape and its disposition. */
-export function remoteRefusalDetails(profile, error) {
+export function remoteRefusalDetails(profile, error, readProviderRefusal) {
   const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId, accountId, alternative, queueId } = error.details ?? {};
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
@@ -252,7 +251,7 @@ export function remoteRefusalDetails(profile, error) {
     ...(validTransportToken(pendingCheck) ? { pendingCheck } : {}),
     // What a refused project move names for `claude stop` (#3893).
     ...moveBackgroundDetails(error.details),
-    ...(error.code === "agent_spawn_no_provider_room" ? providerRefusal(error.details ?? {}) : {}),
+    ...(error.code === "agent_spawn_no_provider_room" ? readProviderRefusal?.(error.details) : {}),
     ...(provider ? { providerCode: provider.providerCode } : {}),
     ...integrationRefusalDetails(error.details),
     ...environmentRecipeRefusalDetails(error.details),

@@ -95,8 +95,6 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "process-interrupt.mjs",
   "contracts/conversation-sharing-refusal.mjs",
   "contracts/account-preparation-check.mjs",
-  "contracts/launch-account.mjs",
-  "contracts/launch-provider.mjs",
   "contracts/move-background-details.mjs",
   "short-id.mjs",
   "backend-admission.mjs",

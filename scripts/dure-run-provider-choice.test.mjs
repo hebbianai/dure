@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { enqueueAgentRun, enqueueAgentRunWhenMemoryShort, formatQueueWaitReason, maybeQueueAgentRun } from "../cli/lib/run-queue.mjs";
 import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { collectAgentRun, resolveAgentRunAccount } from "../cli/lib/agent-run.mjs";
-import { PROVIDER_CHOICE, validProviderNotice } from "../cli/lib/contracts/launch-provider.mjs";
+import { PROVIDER_CHOICE, providerRefusal, validProviderNotice } from "../cli/lib/contracts/launch-provider.mjs";
 import { validAutomaticSelection } from "../cli/lib/contracts/provider-launch-selection.mjs";
 import { BackendTransportError, remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { spawnFailureDetail } from "../cli/lib/agent-spawn-refusals.mjs";
@@ -249,11 +249,12 @@ describe("dure run --provider auto", () => {
       reason: "limit", limit: { window: "weekly", resetsAtMs: null } }];
     const details = { logins, nextRoomAtMs: 100000, other: "private" };
     const code = "agent_spawn_no_provider_room";
-    const result = remoteRefusalDetails({}, { code, details });
+    expect(remoteRefusalDetails({}, { code, details }).logins).toBeUndefined();
+    const result = remoteRefusalDetails({}, { code, details }, providerRefusal);
     expect(result).toMatchObject({ code, logins, nextRoomAtMs: 100000 });
     expect(result.other).toBeUndefined();
     expect(spawnFailureDetail({ remoteCode: code, ...result }).message).toContain("codex (work) — full");
-    expect(remoteRefusalDetails({}, { code, details: { logins: [{ ...skipped, extra: true }] } }).logins).toBeUndefined();
+    expect(remoteRefusalDetails({}, { code, details: { logins: [{ ...skipped, extra: true }] } }, providerRefusal).logins).toBeUndefined();
   });
 });
 
@@ -264,7 +265,7 @@ it("reports an all-full reset only for a complete reading and never offers a mis
   const full = { providerId: "codex", executionProfile: profile,
     reason: "limit", limit: { window: "weekly", resetsAtMs: nextRoomAtMs } };
   const message = (other) => {
-    const result = remoteRefusalDetails({}, { code, details: { logins: [full, other], nextRoomAtMs } });
+    const result = remoteRefusalDetails({}, { code, details: { logins: [full, other], nextRoomAtMs } }, providerRefusal);
     return spawnFailureDetail({ remoteCode: code, ...result }).message;
   };
   expect(message(full)).toContain("No account has room until");

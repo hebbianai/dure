@@ -384,6 +384,7 @@ export function parseBackendTransportResponse(
     nowMs = Date.now(),
     profile,
     requestId,
+    readProviderRefusal,
     requiredCapabilities = [],
     maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
   },
@@ -450,7 +451,7 @@ export function parseBackendTransportResponse(
     if (disposition !== undefined && !validOperationDisposition(disposition)) {
       fail("backend_transport_malformed_response");
     }
-    const details = remoteRefusalDetails(profile, response.error);
+    const details = remoteRefusalDetails(profile, response.error, readProviderRefusal);
     if (details.code === "backend_operation_unsupported") {
       failBackendLacks(profile, "backend_transport_remote_error", details);
     }
@@ -719,6 +720,7 @@ export async function performBackendProfileRequest(
   {
     deadlineMs: requestedDeadlineMs,
     localExchange = exchangeLocalBackendRequest,
+    readProviderRefusal,
     platform = process.platform, environment, spawnProcess, onStdout,
     clearResponse = false,
     maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
@@ -815,6 +817,7 @@ export async function performBackendProfileRequest(
       nowMs: now(),
       profile,
       requestId: request.requestId,
+      readProviderRefusal,
       requiredCapabilities,
       maxResponseBytes,
     });
