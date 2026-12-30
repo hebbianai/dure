@@ -135,6 +135,16 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		expect(calls.moves).toHaveBeenCalledWith("local", "codex", false, true);
 	});
 
+	it("moves a terminal agent as a terminal", async () => {
+		const terminal = managedAgentFixture({ id: "term", provider: "codex", credentialId: "codex-work" });
+		useStore.setState({ agents: [terminal] });
+		titleMenu(terminal);
+		fireEvent.click(await screen.findByRole("menuitem", { name: t("agents.chat.recovery.goOnWith", { provider: "Claude Code" }) }));
+		fireEvent.click(await screen.findByRole("menuitem", { name: /Team/ }));
+		await waitFor(() => expect(calls.move).toHaveBeenCalledExactlyOnceWith("acc-team", { targetProviderId: "claude" }));
+		expect(calls.moves).toHaveBeenCalledWith("local", "claude", true, true);
+	});
+
 	it("is in the row's menu too", async () => {
 		render(
 			<ContextMenu>
@@ -151,7 +161,7 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 
 	it.each([
 		["a backend that can't be read", chat, "default", undefined],
-		["a terminal agent", managedAgentFixture({ id: "term", provider: "claude" }), "default", true],
+		["a terminal Dure doesn't run", agentFixture({ id: "term", provider: "claude" }), "default", true],
 		["a provider none can take over from", { ...chat, provider: "gemini" as const }, "default", true],
 	])("isn't offered for %s", async (_name, agent, permissionMode, moves) => {
 		calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, permissionMode: permissionMode as never }));

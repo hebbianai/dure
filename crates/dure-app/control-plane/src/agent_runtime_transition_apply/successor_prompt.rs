@@ -667,15 +667,17 @@ fn moved_target_notice(
         .continues_turn_stopped_by
         .or(by_itself.then_some(AgentTurnFailureReasonV1::UsageLimit));
     let mut rest = format!("{ended}{left}");
+    let rests = stopped_by.is_none();
     let whole = match intent.target_interaction_profile {
         AgentInteractionProfileV1::StructuredProtocol => handover::Whole::Chat {
             agent: intent.source.agent_id.as_str(),
-            rests: stopped_by.is_none(),
+            rests,
         },
         AgentInteractionProfileV1::NativeCli => {
             rest = within(ended, ENDED_BYTES) + &within(left, LEFT_BYTES);
             handover::Whole::Terminal {
                 room: dure_app::MAX_WORKFLOW_HANDOFF_BYTES_V1 - rest.len(),
+                rests,
             }
         }
     };
