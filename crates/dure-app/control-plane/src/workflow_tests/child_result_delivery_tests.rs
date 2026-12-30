@@ -5,7 +5,7 @@ mod endings;
 mod late_inputs;
 mod login_wait;
 mod queue_wait;
-pub(super) mod stops;
+mod stops;
 mod terminal_requests;
 
 #[tokio::test]
@@ -493,7 +493,7 @@ async fn enabling_turn_notices_waits_for_the_chat_childs_background_work() {
     prepare_exact_session_run(&state).await;
     let (child, _repository) = spawn_linked_child(&state).await;
     set_policy(&state, &child, "attention").await;
-    let chat = stops::finish_chat_turn(&mut state, &child.plan.agent_id).await;
+    let chat = finish_chat_turn(&mut state, &child.plan.agent_id).await;
     run_chat_provider(
         &mut state,
         &chat.binding,

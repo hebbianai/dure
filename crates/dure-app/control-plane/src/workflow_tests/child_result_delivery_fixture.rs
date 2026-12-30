@@ -1039,3 +1039,64 @@ pub(super) async fn interrupt_lead(
         }
     }
 }
+
+const ACCEPTANCE: &[&str] = &[hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY];
+
+fn pin_broker(state: &mut ServiceState, build: &str, capabilities: &[&str], replies: &str) {
+    let info = json!({ "buildId": build, "capabilities": capabilities });
+    let runtime = &state.hmux_identity.runtime_executable_path;
+    write_fixture_executable(
+        runtime,
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = hmux-build-info ]; then echo '{info}'; exit 0; fi
+{replies}
+"#
+        ),
+    );
+    state.hmux_identity = resolve_hmux_toolchain_identity(
+        &state.hmux_identity.executable_path,
+        runtime,
+        &state.hmux_identity.discovery_root,
+    )
+    .unwrap();
+}
+
+pub(super) async fn finish_chat_turn(
+    state: &mut ServiceState,
+    agent: &AgentIdV1,
+) -> ChatConversation {
+    let mut chat = ChatConversation {
+        binding: move_child_to_chat(state, agent).await,
+        sequence: 0,
+    };
+    chat.commit(
+        state,
+        vec![
+            chat.lifecycle("started", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.lifecycle("done", AgentTimelineLifecycleStateV1::TurnCompleted),
+        ],
+    )
+    .await;
+    install_runtime(state, chat.binding.provider_id.clone(), None);
+    pin_broker(state, "fixture-host", ACCEPTANCE, "");
+    chat
+}
+
+pub(super) async fn stop_via_api(
+    state: &ServiceState,
+    request_id: &str,
+    operation: &str,
+    body: Value,
+) -> Result<Value, BackendDispatchError> {
+    let mut wire = orchestration_backend_request(state, request_id, "", Value::Null);
+    wire.operation = operation.into();
+    wire.expected.required_capabilities = vec![operation.into()];
+    if body.get("caller").is_some() || body.get("callerClient").is_some() {
+        wire.expected
+            .required_capabilities
+            .push("agent_runtime.stop.caller.v1".into());
+    }
+    wire.body = body;
+    dispatch(state, &wire).await
+}
