@@ -17,7 +17,7 @@ async fn work_levels_require_storage_support_and_report_the_current_document_on_
     request.body["level"] = json!("hard");
     assert_eq!(
         dispatch(&state, &request).await.unwrap_err().code,
-        "backend_request_invalid"
+        "work_levels_request_invalid"
     );
     request.operation = crate::work_levels::PUT.into();
     request.body = json!({
@@ -35,7 +35,7 @@ async fn work_levels_require_storage_support_and_report_the_current_document_on_
     request.body["level"] = json!("future");
     assert_eq!(
         dispatch(&state, &request).await.unwrap_err().code,
-        "backend_request_invalid"
+        "work_levels_request_invalid"
     );
     request.body["level"] = json!("hard");
     request.body["expectedRevision"] = json!(1);

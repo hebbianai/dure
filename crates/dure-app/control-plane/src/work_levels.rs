@@ -11,8 +11,8 @@ pub(crate) const GET: &str = "work_levels.get";
 pub(crate) const PUT: &str = "work_levels.put";
 
 fn invalid() -> BackendDispatchError {
-    BackendDispatchError::terminal("backend_request_invalid")
-        .with_message("Choose a work level and send a complete edit for that level.")
+    BackendDispatchError::terminal("work_levels_request_invalid")
+        .with_message("Check the request to read or edit the work choices.")
 }
 
 fn store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
