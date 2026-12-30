@@ -658,21 +658,81 @@ async fn a_missing_thread_id_reaches_the_failed_turn_before_acknowledgment_and_o
     }
 }
 
-#[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "a started Codex Cloud turn can't be stopped on Windows yet (#1954)"
-)]
-async fn stop_sends_ctrl_c_to_only_the_matching_cli() {
-    let (temp, provider, binding) = client(&format!(
+/// Has this test program send Ctrl+C, as the backend's own does.
+#[cfg(windows)]
+pub(super) fn send_ctrl_c_with(sender: &mut Command, process: u32) {
+    sender
+        .args([
+            "--exact",
+            "managed_structured_runtime::codex_cloud::tests::sends_ctrl_c",
+        ])
+        .env(CTRL_C_TO, process.to_string());
+}
+
+#[cfg(windows)]
+const CTRL_C_TO: &str = "CODEX_CLOUD_TEST_CTRL_C_TO";
+
+#[cfg(windows)]
+#[test]
+fn sends_ctrl_c() {
+    if let Ok(process) = std::env::var(CTRL_C_TO) {
+        hebbian_bounded_process::console_interrupt::send_ctrl_c(process.parse().unwrap()).unwrap();
+    }
+}
+
+/// A client whose turn runs until Ctrl+C, which it answers.
+#[cfg(unix)]
+fn runs_until_ctrl_c() -> String {
+    format!(
         r#"
 trap 'echo interrupted > stopped; exit 130' INT
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
 echo '{{"type":"turn.started"}}'
 while true; do sleep 0.05; done
 "#
-    ))
-    .await;
+    )
+}
+
+/// Git's shell doesn't answer Ctrl+C without a terminal, so a program does.
+#[cfg(windows)]
+fn runs_until_ctrl_c() -> String {
+    let program = std::env::current_exe().unwrap();
+    format!(
+        r"
+{RUNS_UNTIL_CTRL_C}=1 '{}' --exact managed_structured_runtime::codex_cloud::tests::waits_for_ctrl_c --nocapture |
+    grep --line-buffered '^{{'
+exit 130
+",
+        program.to_str().unwrap().replace('\\', "/")
+    )
+}
+
+#[cfg(windows)]
+const RUNS_UNTIL_CTRL_C: &str = "CODEX_CLOUD_TEST_RUNS_UNTIL_CTRL_C";
+
+#[cfg(windows)]
+#[test]
+fn waits_for_ctrl_c() {
+    if std::env::var_os(RUNS_UNTIL_CTRL_C).is_none() {
+        return;
+    }
+    // Git's shell has the programs it starts ignore Ctrl+C, so this one waits
+    // where it doesn't. It ends with its shell when none comes.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    hebbian_bounded_process::console_interrupt::spawn_receiving_ctrl_c(|_| {
+        let mut ctrl_c = tokio::signal::windows::ctrl_c()?;
+        // The test runner's own words may stand on the line before.
+        println!("\n{}", json!({"type":"thread.started","thread_id":THREAD}));
+        println!("{}", json!({"type":"turn.started"}));
+        runtime.block_on(ctrl_c.recv());
+        std::fs::write("stopped", "interrupted")
+    })
+    .unwrap();
+}
+
+#[tokio::test]
+async fn stop_sends_ctrl_c_to_only_the_matching_cli() {
+    let (temp, provider, binding) = client(&runs_until_ctrl_c()).await;
     let first = intent(&binding, "first");
     provider
         .service
@@ -704,6 +764,36 @@ while true; do sleep 0.05; done
         !serde_json::to_string(&newest_page(&provider.service, &binding).await.rows)
             .unwrap()
             .contains("may still be working")
+    );
+}
+
+/// Its output is still open here, as while Dure brings the turn's branch.
+#[tokio::test]
+async fn a_turn_whose_client_has_ended_is_stopped_too() {
+    let (temp, provider, binding) = client(&format!(
+        r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+sleep 3 &
+echo ended > ended
+exit 1
+"#
+    ))
+    .await;
+    let first = intent(&binding, "first");
+    provider
+        .service
+        .start_turn(&provider, &first, None)
+        .await
+        .unwrap();
+    while !temp.path().join("ended").exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    provider.interrupt(None).await.unwrap();
+    assert_eq!(
+        turn_boundaries(&finished(&provider, &binding).await),
+        ["TurnStarted", "TurnCanceled"]
     );
 }
 
