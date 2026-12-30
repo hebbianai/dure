@@ -287,14 +287,26 @@ async fn together<T>(
     .await
 }
 
+// Only the POSIX launcher installs Antigravity's turn-end plugin.
+fn reports_turn_end(provider: &str, windows: bool) -> bool {
+    !windows || provider != "antigravity"
+}
+
 fn sole_login(logins: &[Value]) -> bool {
+    sole_login_on_host(logins, cfg!(windows))
+}
+
+fn sole_login_on_host(logins: &[Value], windows: bool) -> bool {
     logins
         .iter()
-        .filter(|entry| {
-            !matches!(
-                entry["reason"].as_str(),
-                Some("signed_out" | "not_installed" | "first_setup_open")
-            )
+        .filter(|entry| match entry["reason"].as_str() {
+            Some("signed_out" | "not_installed" | "first_setup_open") => false,
+            // Other unsupported requests still count: they may be a model,
+            // effort or permission mismatch on an otherwise usable login.
+            Some("unsupported") => entry["providerId"]
+                .as_str()
+                .is_none_or(|id| reports_turn_end(id, windows)),
+            _ => true,
         })
         .count()
         == 1
@@ -342,6 +354,9 @@ async fn check(
             .await
     {
         return Err(json!({"reason":"first_setup_open"}));
+    }
+    if !reports_turn_end(provider.as_str(), cfg!(windows)) {
+        return Err(unsupported());
     }
     let login = state
         .credential_profiles
@@ -969,12 +984,14 @@ mod tests {
         // It can't take the task, so the other login is the only one.
         assert!(sole_login(&[open, json!({"reason":"unknown"})]));
         // A Chat needs no setup, and a finished one no longer matters.
-        assert_eq!(
-            reason(json!({"schemaVersion":1})).await["reason"],
+        let expected = if cfg!(windows) {
+            "unsupported"
+        } else {
             "checking"
-        );
+        };
+        assert_eq!(reason(json!({"schemaVersion":1})).await["reason"], expected);
         answered(true);
-        assert_eq!(reason(terminal()).await["reason"], "checking");
+        assert_eq!(reason(terminal()).await["reason"], expected);
     }
 
     #[tokio::test]
@@ -1109,6 +1126,28 @@ mod tests {
         let details = error.details.unwrap();
         assert_eq!(details["logins"].as_array().unwrap().len(), 3);
         assert_eq!(details["nextRoomAtMs"], 300);
+    }
+
+    #[test]
+    fn provider_choice_needs_turn_end_reports_on_the_execution_host() {
+        let eligible = |windows| {
+            ["antigravity", "claude"]
+                .into_iter()
+                .filter(|provider| reports_turn_end(provider, windows))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(eligible(true), ["claude"]);
+        assert_eq!(eligible(false), ["antigravity", "claude"]);
+
+        let mut logins = [
+            json!({"providerId":"antigravity","reason":"unsupported"}),
+            json!({"providerId":"claude","reason":"unknown"}),
+        ];
+        assert!(sole_login_on_host(&logins, true));
+        assert!(!sole_login_on_host(&logins, false));
+        assert!(!sole_login_on_host(&logins[..1], true));
+        logins[0]["providerId"] = json!("codex");
+        assert!(!sole_login_on_host(&logins, true));
     }
 
     #[test]

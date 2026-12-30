@@ -386,7 +386,9 @@ impl Source {
         let login = self.credentials.lookup.bind(identity, now);
         if let Some(mut pending) = late.take(&login, key, catalog) {
             match timeout_at(deadline, &mut pending.read).await {
-                Ok(Ok(Ok(answer))) if answer.confirmed && (!catalog || answer.models.is_some()) => {
+                // An inconclusive answer is finished too. Let the ordinary
+                // check classify it once instead of restarting a slow probe.
+                Ok(Ok(Ok(answer))) => {
                     return if self.current(&login).await {
                         Ok(answer)
                     } else {
