@@ -883,9 +883,8 @@ async fn a_provider_hanging_after_preview_cannot_hold_up_manager_choices() {
 
 #[tokio::test]
 async fn a_work_channel_message_counts_only_for_the_addressed_terminal() {
-    use team_personal_tests::{add, command, notes, post, switch};
+    use team_personal_tests::{add, command, notes, post};
     let (_root, state, seed, _, _) = terminal().await;
-    switch(&state, true).await;
     let channel = notes(&state).await;
     let principal = add(&state, seed.agent_id.as_str(), &channel).await;
     command(&state, None, &post(&channel, "News", "news"))

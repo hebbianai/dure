@@ -2,7 +2,7 @@
 //! and answer it (#2824).
 
 use super::team_personal_files_tests::{PLAN, direct_with, upload};
-use super::team_personal_tests::{add, command, latest, notes, post, query, switch};
+use super::team_personal_tests::{add, command, latest, notes, post, query};
 use super::*;
 use crate::phone_hub::test_support::{Phone, held, offers_personal, personal_phones};
 use base64::Engine as _;
@@ -39,7 +39,6 @@ async fn backend() -> Backend {
     let state = Arc::new(state);
     let hosted = state.phone_hub.host(Arc::downgrade(&state)).await;
     hosted.unwrap();
-    switch(&state, true).await;
     known_agent(&state, AGENT, "project-one").await;
     let conversation = notes(&state).await;
     add(&state, AGENT, &conversation).await;
@@ -479,9 +478,17 @@ async fn looking_for_messages_makes_no_place_for_them() {
     for _ in 0..2 {
         assert!(!phones.has_any());
     }
-    switch(&state, true).await;
     notes(&state).await;
     assert!(phones.has_any());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retired_personal_operations_are_unknown_to_phones() {
+    let backend = backend().await;
+    for (operation, body) in super::team_personal_tests::retired_personal_operations() {
+        let error = backend.ask(operation, body, None).await.unwrap_err();
+        assert_eq!(error.code, "team_operation_unknown", "{operation}");
+    }
 }
 
 /// Whoever turns the hub on or off holds it while its phones are let go. A

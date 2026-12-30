@@ -92,11 +92,6 @@ async fn status(state: &ServiceState) -> Value {
     request(state, "team.status", body).await.unwrap()
 }
 
-pub(super) async fn switch(state: &ServiceState, on: bool) -> Value {
-    let body = json!({ "schemaVersion": 1, "on": on });
-    request(state, "team.personal_switch", body).await.unwrap()
-}
-
 /// A command, as the person's, or as the agent `agent`'s process says it
 /// runs as.
 pub(super) async fn command(
@@ -123,11 +118,11 @@ pub(super) async fn query(
     request(state, "team.personal_query", body).await
 }
 
-/// The backend, hosting, with its person's workspace on.
+/// The backend with hosting turned on and its personal workspace founded.
 pub(super) async fn turned_on() -> (TempDir, ServiceState) {
     let (root, state, _, _) = fixture(Vec::new()).await;
     state.phone_hub.host(Weak::new()).await.unwrap();
-    assert_eq!(switch(&state, true).await["personal"]["on"], true);
+    crate::phone_hub::personal_ops::opened_at_home(&state).await;
     (root, state)
 }
 
@@ -200,12 +195,9 @@ fn feature_missing(feature: &str) -> Value {
     json!({ "refused": "feature_missing", "why": { "feature": feature } })
 }
 
-/// Its switch says only whether the old Channels tab shows (#2651): off,
-/// nothing is written until the workspace is used, and turned off, what it
-/// holds can still be read and written. On, it is founded, and kept so for
-/// the next backend.
+/// Older desktops require a boolean `personal.on` even on a fresh home.
 #[tokio::test]
-async fn the_switch_says_only_whether_the_channels_tab_shows() {
+async fn status_leaves_a_fresh_home_empty_until_the_workspace_is_used() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let unhosted = request(&state, "team.status", json!({ "schemaVersion": 1 })).await;
     assert_eq!(refused(unhosted), "team_not_hosted");
@@ -228,20 +220,20 @@ async fn the_switch_says_only_whether_the_channels_tab_shows() {
     let place = state.home.join("team").join("personal");
     assert!(!place.exists(), "{}", place.display());
 
-    let on = switch(&state, true).await;
-    let organization = on["personal"]["organizationId"].clone();
-    assert!(organization.is_string(), "{on}");
-    assert!(on["personal"]["person"].is_string(), "{on}");
     let conversation = notes(&state).await;
+    let founded = status(&state).await;
+    assert_eq!(founded["personal"]["on"], false, "{founded}");
+    assert!(
+        founded["personal"]["organizationId"].is_string(),
+        "{founded}"
+    );
+    assert!(founded["personal"]["person"].is_string(), "{founded}");
+    assert_eq!(founded["unsaved"], false);
 
     state.phone_hub.shutdown().await;
     state.phone_hub.host(Weak::new()).await.unwrap();
-    let kept = status(&state).await;
-    assert_eq!(kept["personal"], on["personal"], "the same workspace, on");
+    assert_eq!(status(&state).await, founded);
 
-    let off = switch(&state, false).await;
-    assert_eq!(off["personal"]["on"], false, "{off}");
-    assert_eq!(off["personal"]["organizationId"], organization, "{off}");
     let posted = command(&state, None, &post(&conversation, "hi", "c-1"))
         .await
         .unwrap();
@@ -257,6 +249,69 @@ async fn the_switch_says_only_whether_the_channels_tab_shows() {
         json!(conversation),
         "{listed}"
     );
+}
+
+#[tokio::test]
+async fn status_founds_and_reopens_the_workspace_for_a_legacy_channels_choice() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (device, inode) = dure_private_files::Entry::at(&state.home)
+        .unwrap()
+        .node_id();
+    crate::private_record::write(
+        &state.home.join("phone-hub-personal.json"),
+        &json!({
+            "team_switch_version": 1,
+            "on": true,
+            "home": { "device": device, "inode": inode },
+        }),
+    )
+    .unwrap();
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    let place = state.home.join("team").join("personal");
+    assert!(!place.exists());
+    let founded = status(&state).await;
+    assert_eq!(founded["personal"]["on"], true, "{founded}");
+    assert!(
+        founded["personal"]["organizationId"].is_string(),
+        "{founded}"
+    );
+    assert!(founded["personal"]["person"].is_string(), "{founded}");
+    assert_eq!(founded["unsaved"], false);
+    assert!(place.is_dir());
+
+    state.phone_hub.shutdown().await;
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    assert_eq!(status(&state).await, founded);
+}
+
+pub(super) fn retired_personal_operations() -> [(&'static str, Value); 2] {
+    [
+        (
+            "team.personal_agents",
+            json!({ "schemaVersion": 1, "agents": [] }),
+        ),
+        (
+            "team.personal_switch",
+            json!({ "schemaVersion": 1, "on": true }),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn retired_personal_operations_are_refused_at_both_dispatchers() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    for (operation, body) in retired_personal_operations() {
+        let wire = request(&state, operation, body.clone()).await;
+        assert_eq!(
+            refused(wire),
+            "backend_operation_unsupported",
+            "{operation}"
+        );
+        let personal = crate::phone_hub::personal_ops::dispatch(&state, operation, &body).await;
+        assert_eq!(refused(personal), "team_operation_unknown", "{operation}");
+    }
+    assert!(!state.home.join("team").join("personal").exists());
 }
 
 #[tokio::test]
@@ -693,46 +748,10 @@ async fn a_window_hears_at_once_of_what_is_logged() {
     );
 }
 
-/// Which of this backend's agents are in the workspace, asked by their ids
-/// here or by their principals there: each once, and nobody else. Only the
-/// person's windows ask, and only so much at once.
 #[tokio::test]
-async fn the_workspace_says_which_of_this_backends_agents_are_in() {
+async fn a_personal_watch_refuses_an_agent_field() {
     let (_root, state) = turned_on().await;
-    known_agent(&state, "agent-lead", "project-one").await;
-    known_agent(&state, "agent-docs", "project-one").await;
-    let conversation = notes(&state).await;
-    let lead = add(&state, "agent-lead", &conversation).await;
-    let person = status(&state).await["personal"]["person"].clone();
-
-    let asked = json!({
-        "schemaVersion": 1,
-        "agents": ["agent-lead", "agent-docs", "agent-gone"],
-        "principals": [lead, person],
-    });
-    let found = request(&state, "team.personal_agents", asked)
-        .await
-        .unwrap();
-    assert_eq!(
-        found["agents"],
-        json!([{ "agentId": "agent-lead", "principal": lead }])
-    );
-
-    let many: Vec<String> = (0..513).map(|index| format!("agent-{index}")).collect();
-    let too_many = json!({ "schemaVersion": 1, "agents": many });
-    let refused_many = request(&state, "team.personal_agents", too_many).await;
-    assert_eq!(refused(refused_many), "team_request_invalid");
-    for (operation, body) in [
-        (
-            "team.personal_agents",
-            json!({ "schemaVersion": 1, "agent": { "agentId": "agent-lead" } }),
-        ),
-        (
-            "team.personal_watch",
-            json!({ "schemaVersion": 1, "limit": 1, "agent": { "agentId": "agent-lead" } }),
-        ),
-    ] {
-        let answer = request(&state, operation, body).await;
-        assert_eq!(refused(answer), "team_request_invalid", "{operation}");
-    }
+    let body = json!({ "schemaVersion": 1, "limit": 1, "agent": { "agentId": "agent-lead" } });
+    let answer = request(&state, "team.personal_watch", body).await;
+    assert_eq!(refused(answer), "team_request_invalid");
 }

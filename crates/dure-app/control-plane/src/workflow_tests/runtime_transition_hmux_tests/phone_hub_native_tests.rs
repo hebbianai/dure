@@ -500,7 +500,7 @@ async fn phone_hub_saves_an_older_phones_terminal_paste_from_real_hmux_with_no_a
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires isolated real Hmux; run pnpm test:hmux-phone-hub-native"]
 async fn phone_resume_after_an_external_kill_with_the_desktop_closed() {
-    use super::super::team_personal_tests::{add, client, command, notes, switch};
+    use super::super::team_personal_tests::{add, client, command, notes};
     use crate::phone_hub::personal_route::{Route, Runtimes, pass};
     use dure_hub_protocol::session_resume::{ResumeOutcome, ResumeSession};
     let agent = AgentIdV1::new("phone-resume").unwrap();
@@ -546,7 +546,6 @@ async fn phone_resume_after_an_external_kill_with_the_desktop_closed() {
         assert!(ended.resume_session, "{provider}: {ended:?}");
         let state = &hosted._state;
         state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
-        switch(state, true).await;
         let notes = notes(state).await;
         let recipient = add(state, agent.as_str(), &notes).await;
         let message = "waiting-for-4267";

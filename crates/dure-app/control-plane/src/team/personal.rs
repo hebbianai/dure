@@ -1,8 +1,7 @@
 //! The personal workspace of this backend's person (#2651): one organization
 //! of the personal kind, kept in `team/personal/`, where the person and the
 //! agents this backend runs talk. Nobody joins it and nobody signs there, so
-//! it needs no relay route, no key and no team switch: only its own switch,
-//! which the person turns on.
+//! it needs no relay route, key or team switch.
 //!
 //! The rules are the core's. The person's requests go through the home role
 //! as a backend's do ([`for_person`], [`act`], [`outgoing`]), with this
@@ -12,8 +11,8 @@
 //! It is opened only while this backend holds the phone hub's host lock, as
 //! the hosted organizations are: one process has its file at a time. It is
 //! founded the first time it is used: an agent's word kept for the person,
-//! or a request of the person's. Its switch no longer opens or closes
-//! anything: it only says whether the old Channels tab shows (#2651).
+//! or a request of the person's. For older desktops, a status request also
+//! founds it when the saved Channels setting is on.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -83,8 +82,8 @@ pub(crate) struct PersonalWorkspace {
     /// Closing admission and taking a permit are atomic with respect to
     /// each other. Once closed, only work already in flight can finish.
     work: Arc<tokio::sync::Semaphore>,
-    /// Its person's switch: whether the old Channels tab shows.
-    on: std::sync::atomic::AtomicBool,
+    /// The legacy Channels setting reported to older desktops.
+    on: bool,
     /// One step at a time: opening, founding and closing.
     state: tokio::sync::Mutex<Kept>,
 }
@@ -177,8 +176,7 @@ pub(crate) enum Who {
 }
 
 impl PersonalWorkspace {
-    /// The workspace kept in `home`, while `lock` is held, with its
-    /// person's switch as it was kept.
+    /// The workspace kept in `home` while `lock` is held.
     pub(crate) fn open(
         home: TeamHome,
         _lock: &HostLock,
@@ -199,14 +197,14 @@ impl PersonalWorkspace {
             work: Arc::new(tokio::sync::Semaphore::new(
                 tokio::sync::Semaphore::MAX_PERMITS,
             )),
-            on: std::sync::atomic::AtomicBool::new(on),
+            on,
             state: tokio::sync::Mutex::new(Kept::Open(None)),
         }
     }
 
-    /// Whether its person's switch is on: the old Channels tab shows.
+    /// Whether the person enabled the old Channels tab.
     pub(crate) fn on(&self) -> bool {
-        self.on.load(std::sync::atomic::Ordering::SeqCst)
+        self.on
     }
 
     /// What wakes its route: something for it to give an agent, or this
@@ -227,11 +225,6 @@ impl PersonalWorkspace {
 
     pub(crate) fn work_in_flight(&self) -> bool {
         self.work.available_permits() != tokio::sync::Semaphore::MAX_PERMITS
-    }
-
-    /// Keeps its person's switch. It opens and closes nothing.
-    pub(crate) fn set(&self, on: bool) {
-        self.on.store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Lets go of its file. Nothing is opened afterwards.
@@ -755,40 +748,6 @@ impl Opened {
         self.look(move |facts| {
             let (at, agent) = facts.agent_home(&principal)?;
             (at == home).then_some(agent)
-        })
-        .await
-    }
-
-    /// Which of `agents` of this backend are in the workspace, and which of
-    /// `principals` are agents of this backend: each pair once, by the agent
-    /// of this backend and its principal there.
-    pub(crate) async fn agents(
-        &self,
-        home: &HomeId,
-        agents: Vec<AgentRef>,
-        principals: Vec<PrincipalId>,
-    ) -> Result<Vec<(AgentRef, PrincipalId)>, PersonalError> {
-        let (person, home) = (self.person.clone(), home.clone());
-        self.look(move |facts| {
-            let mut found = BTreeSet::new();
-            for agent in agents {
-                // One agent stands once here, for whoever owns it: it is
-                // the person's only when they own it.
-                let principal = facts.agent_principal(&home, &agent).filter(|principal| {
-                    facts.principal(principal).and_then(|found| found.owner) == Some(person.clone())
-                });
-                if let Some(principal) = principal {
-                    found.insert((agent, principal));
-                }
-            }
-            for principal in principals {
-                if let Some((at, agent)) = facts.agent_home(&principal)
-                    && at == home
-                {
-                    found.insert((agent, principal));
-                }
-            }
-            found.into_iter().collect()
         })
         .await
     }

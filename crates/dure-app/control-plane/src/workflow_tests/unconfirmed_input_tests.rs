@@ -85,7 +85,6 @@ async fn work_keeps_the_lost_acknowledgement_visible_even_with_an_old_fallback()
         .host(std::sync::Weak::new())
         .await
         .unwrap();
-    personal::switch(&chat.state, true).await;
     let notes = personal::notes(&chat.state).await;
     let principal = personal::add(&chat.state, binding.agent_id.as_str(), &notes).await;
     let mut post = personal::post(&notes, TEXT, "work-lost-ack");
@@ -176,7 +175,6 @@ async fn work_shows_a_queued_message_whose_steer_got_no_answer_as_unconfirmed() 
         .host(std::sync::Weak::new())
         .await
         .unwrap();
-    personal::switch(&chat.state, true).await;
     let notes = personal::notes(&chat.state).await;
     let principal = personal::add(&chat.state, binding.agent_id.as_str(), &notes).await;
     let mut post = personal::post(&notes, TEXT, "work-no-answer");
@@ -224,7 +222,6 @@ impl Listed {
             .host(std::sync::Weak::new())
             .await
             .unwrap();
-        personal::switch(&chat.state, true).await;
         let agent = &chat.conversation.binding.agent_id;
         let direct = personal::request(
             &chat.state,

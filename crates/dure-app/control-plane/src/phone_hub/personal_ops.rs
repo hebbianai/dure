@@ -1,17 +1,12 @@
 //! The local operations on this backend's personal workspace (#2651), the
 //! subsystem's one capability, `team.v1`:
 //!
-//! - `team.status`: whether the workspace is on, which it is, and the
-//!   features it offers by the core's names.
-//! - `team.personal_switch`: its person's switch, which says only whether
-//!   the old Channels tab shows. Off is never refused while this backend
-//!   hosts, and closes nothing (#2651).
+//! - `team.status`: the workspace's identity, features and legacy Channels
+//!   setting.
 //! - `team.personal_query` and `team.personal_command`: one query or command
 //!   of the core's, as its person's or as one of this backend's agents'.
 //! - `team.personal_watch`: what the person may see of what it logged after
 //!   a cursor, waiting a few seconds for something to come.
-//! - `team.personal_agents`: which agents of this backend are in it, by
-//!   their ids here and their principals there.
 //! - `team.personal_open`: the person's direct conversation with one agent
 //!   ([`super::personal_direct`]). The list of them is the core's `recent`
 //!   read, through `team.personal_query`.
@@ -34,13 +29,13 @@ use dure_team::conversation::Message;
 use dure_team::frame::Cursor;
 use dure_team::host::feature::MESSAGES_REPLACE;
 use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query, Reply};
-use dure_team::id::{AgentRef, HomeId, PrincipalId};
+use dure_team::id::{AgentRef, HomeId};
 use dure_team_sqlite::StoreError;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::{PhoneHubService, personal_direct, personal_files, switch_not_kept};
+use super::{PhoneHubService, personal_direct, personal_files};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::backend_log::event::WorkStep;
 use crate::caller_agent_claim::CallerAgentClaimV1;
@@ -48,19 +43,15 @@ use crate::team::{Decided, Opened, PersonalError, PersonalWorkspace, Who, record
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const STATUS: &str = "team.status";
-pub(crate) const SWITCH: &str = "team.personal_switch";
 pub(crate) const QUERY: &str = "team.personal_query";
 pub(crate) const COMMAND: &str = "team.personal_command";
 pub(crate) const WATCH: &str = "team.personal_watch";
-pub(crate) const AGENTS: &str = "team.personal_agents";
 
-pub(crate) const OPERATIONS: [&str; 9] = [
+pub(crate) const OPERATIONS: [&str; 7] = [
     STATUS,
-    SWITCH,
     QUERY,
     COMMAND,
     WATCH,
-    AGENTS,
     personal_direct::OPEN,
     personal_files::UPLOAD,
     personal_files::FILE,
@@ -76,10 +67,6 @@ const WATCH_WAIT: Duration = Duration::from_secs(6);
 /// How often one request reads on for the rows that discarded starts leave out.
 const MAX_REFILLS: usize = 8;
 
-/// The most agents and principals one `team.personal_agents` asks about,
-/// each.
-const MOST_ASKED: usize = 512;
-
 pub(crate) async fn dispatch(
     state: &ServiceState,
     operation: &str,
@@ -88,13 +75,8 @@ pub(crate) async fn dispatch(
     match operation {
         STATUS => {
             parse::<StatusRequest>(body)?;
-            let (workspace, unsaved) = state.phone_hub.personal().await?;
-            Ok(status(&workspace, unsaved).await)
-        }
-        SWITCH => {
-            let request: SwitchRequest = parse(body)?;
-            let (workspace, unsaved) = state.phone_hub.switch_personal(request.on).await?;
-            Ok(status(&workspace, unsaved).await)
+            let workspace = state.phone_hub.personal().await?;
+            Ok(status(&workspace).await)
         }
         _ => serve(state, None, operation, body).await,
     }
@@ -326,28 +308,6 @@ pub(super) async fn serve(
             }
             query_answer(state, &opened, given, true, &request.reads, watched).await
         }
-        AGENTS => {
-            let request: AgentsRequest = parse(body)?;
-            if request.agents.len() > MOST_ASKED || request.principals.len() > MOST_ASKED {
-                return Err(BackendDispatchError::terminal("team_request_invalid"));
-            }
-            let (opened, home) = opened(state, given).await?;
-            match opened
-                .agents(&home, request.agents, request.principals)
-                .await
-            {
-                Ok(found) => {
-                    let agents: Vec<Value> = found
-                        .into_iter()
-                        .map(|(agent, principal)| {
-                            json!({ "agentId": agent, "principal": principal })
-                        })
-                        .collect();
-                    Ok(json!({ "schemaVersion": 1, "agents": agents }))
-                }
-                Err(error) => Err(personal_error(error)),
-            }
-        }
         personal_direct::OPEN => personal_direct::dispatch(state, given, operation, body).await,
         personal_files::UPLOAD | personal_files::FILE => {
             personal_files::serve(state, given, operation, body).await
@@ -495,38 +455,13 @@ impl PhoneHubService {
     pub(crate) async fn personal_route_wake(
         &self,
     ) -> Result<Arc<tokio::sync::Notify>, BackendDispatchError> {
-        Ok(self.personal().await?.0.route_wake())
+        Ok(self.personal().await?.route_wake())
     }
 
-    /// The personal workspace of this hosting, and whether turning it off
-    /// is still to be kept.
-    async fn personal(&self) -> Result<(Arc<PersonalWorkspace>, bool), BackendDispatchError> {
+    async fn personal(&self) -> Result<Arc<PersonalWorkspace>, BackendDispatchError> {
         let hosting = self.hosting.lock().await;
         let hosting = hosting.as_ref().ok_or_else(not_hosted)?;
-        Ok((Arc::clone(&hosting.personal), hosting.unsaved.personal))
-    }
-
-    /// Keeps what the person chose for their personal workspace, and has it
-    /// follow. Off is never refused: it lets go of the workspace also when
-    /// it can't be kept, and the next backend is told so when it can.
-    async fn switch_personal(
-        &self,
-        on: bool,
-    ) -> Result<(Arc<PersonalWorkspace>, bool), BackendDispatchError> {
-        let mut hosting = self.hosting.lock().await;
-        let hosting = hosting.as_mut().ok_or_else(not_hosted)?;
-        self.switch
-            .keep_stopped(&hosting.lock, &mut hosting.unsaved);
-        let kept = self.switch.choose_personal(&hosting.lock, on);
-        hosting.unsaved.personal = !on && kept.is_err();
-        if hosting.unsaved.personal {
-            self.stopped_unsaved.notify_one();
-        }
-        if !on || kept.is_ok() {
-            hosting.personal.set(on);
-        }
-        kept.map_err(switch_not_kept)?;
-        Ok((Arc::clone(&hosting.personal), hosting.unsaved.personal))
+        Ok(Arc::clone(&hosting.personal))
     }
 }
 
@@ -551,11 +486,10 @@ pub(super) fn features() -> Vec<&'static str> {
     features
 }
 
-/// Its person's switch, and which organization the workspace is and who
-/// its person is there, once it was founded. A switch that is on founds it,
-/// as the old Channels tab needs; otherwise it is founded only by what is
-/// kept there. Its features are [`features`]: a client asks for no more.
-async fn status(workspace: &PersonalWorkspace, unsaved: bool) -> Value {
+/// Older desktops require a boolean `personal.on` and expect the workspace
+/// to exist when their saved Channels setting is on. Otherwise a status
+/// request only opens a workspace that already exists.
+async fn status(workspace: &PersonalWorkspace) -> Value {
     let on = workspace.on();
     let opened = if on {
         workspace.opened().await.map(Some)
@@ -572,7 +506,7 @@ async fn status(workspace: &PersonalWorkspace, unsaved: bool) -> Value {
     };
     personal["on"] = json!(on);
     personal["features"] = json!(features());
-    json!({ "schemaVersion": 1, "personal": personal, "unsaved": unsaved })
+    json!({ "schemaVersion": 1, "personal": personal, "unsaved": false })
 }
 
 /// The workspace, open, and this backend as the home of its agents.
@@ -583,7 +517,7 @@ pub(crate) async fn opened(
     let home = home_of(state)?;
     let workspace = match given {
         Some(workspace) => Arc::clone(workspace),
-        None => state.phone_hub.personal().await?.0,
+        None => state.phone_hub.personal().await?,
     };
     let opened = workspace.opened().await.map_err(personal_error)?;
     Ok((opened, home))
@@ -602,7 +536,6 @@ pub(crate) async fn existing(state: &ServiceState) -> Result<Option<Opened>, Bac
         .phone_hub
         .personal()
         .await?
-        .0
         .opened_if_kept()
         .await
         .map_err(personal_error)
@@ -878,13 +811,6 @@ struct StatusRequest {
     schema_version: u16,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SwitchRequest {
-    schema_version: u16,
-    on: bool,
-}
-
 /// A query, as its person's, or as the agent its process says it runs as.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -921,37 +847,13 @@ struct WatchRequest {
     reads: Vec<String>,
 }
 
-/// Agents of this backend, by its ids, and principals of the workspace,
-/// asked about together.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AgentsRequest {
-    schema_version: u16,
-    #[serde(default)]
-    agents: Vec<AgentRef>,
-    #[serde(default)]
-    principals: Vec<PrincipalId>,
-}
-
 impl Versioned for WatchRequest {
     fn schema_version(&self) -> u16 {
         self.schema_version
     }
 }
 
-impl Versioned for AgentsRequest {
-    fn schema_version(&self) -> u16 {
-        self.schema_version
-    }
-}
-
 impl Versioned for StatusRequest {
-    fn schema_version(&self) -> u16 {
-        self.schema_version
-    }
-}
-
-impl Versioned for SwitchRequest {
     fn schema_version(&self) -> u16 {
         self.schema_version
     }

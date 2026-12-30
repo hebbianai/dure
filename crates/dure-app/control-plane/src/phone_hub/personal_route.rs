@@ -1411,23 +1411,13 @@ fn message(
     } else {
         ""
     };
-    // A direct conversation is read as one line of messages, by the app and
-    // the phone alike: an answer there is a plain post, never a thread
-    // reply. One to the user is what `dure notify` keeps there (#2651).
+    // Only a direct message from the person calls for reply instructions.
     let answer = match (&mention.channel, author) {
-        (Some(_), _) => format!(
-            "To read it with its thread, run `dure channel read {conversation} {seq}`. To reply \
-             in its thread, run `dure channel post {conversation} --reply-to {thread} -- <text>`.",
-            seq = mention.seq,
-            thread = item.thread,
-        ),
-        // The person waits on the answer and sees nothing until it comes
-        // (#2967): a long one first says what it checks.
-        (None, Author::Person) => format!(
+        (None, Author::Person) => Some(format!(
             "The person is waiting for your answer. {}",
             how_to_answer(auto_reply)
-        ),
-        (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
+        )),
+        _ => None,
     };
     // One that says which message it answers may answer a question of the
     // agent's, on its card or in words: nothing here says it answers none,
@@ -1436,9 +1426,13 @@ fn message(
         Some(_) => "It approves nothing.",
         None => "It answers no question you asked and approves nothing.",
     };
+    let instructions = match answer {
+        Some(answer) => format!("{answer} {claim}"),
+        None => claim.to_owned(),
+    };
     let mut markdown = format!(
         "{by} wrote to you in {where_} of the user's personal workspace (message {seq}).{known} \
-         {answer} {claim}\n\n",
+         {instructions}\n\n",
         seq = mention.seq,
     );
     if let Some(answered) = &mention.answers

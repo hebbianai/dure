@@ -15,7 +15,7 @@ use dure_team::id::{AgentRef, DeliveryId, HomeId, PrincipalId, PrincipalKind, Re
 use futures_util::future::BoxFuture;
 
 use super::child_result_delivery_tests::{chat_coordinator, manage_coordinator, parent_message};
-use super::team_personal_tests::{add, client, command, notes, switch};
+use super::team_personal_tests::{add, client, command, notes};
 use super::*;
 use crate::agent_change_feed::AgentChangeEvent;
 use crate::phone_hub::personal_route::{
@@ -96,7 +96,6 @@ impl Mentioned {
         let (context, _) = prepare_exact_session_run(&state).await;
         manage_coordinator(&state).await;
         state.phone_hub.host(Weak::new()).await.unwrap();
-        switch(&state, true).await;
         let notes = notes(&state).await;
         let agent = add(&state, AGENT, &notes).await;
         Self {
@@ -323,20 +322,7 @@ async fn what_an_older_backend_held_of_the_persons_goes_once_this_one_starts() {
     );
     let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
     assert!(body.contains(&format!("(message {seq})")), "{body}");
-    assert!(
-        body.contains(&format!(
-            "`dure channel read {} {seq}`",
-            mentioned.notes.as_str()
-        )),
-        "{body}"
-    );
-    assert!(
-        body.contains(&format!(
-            "`dure channel post {} --reply-to {seq} -- <text>`",
-            mentioned.notes.as_str()
-        )),
-        "{body}"
-    );
+    assert!(!body.contains("dure channel"), "{body}");
     assert!(body.ends_with("> @coordinator can you look?\n"), "{body}");
     // What a view shows of it (#3559).
     assert_eq!(
@@ -606,7 +592,6 @@ async fn phone_resume_delivers_a_waiting_mention_once() {
     let wakes = FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed; 4]);
     state.workflow_prompt_deliverer = Arc::new(wakes.clone());
     state.phone_hub.host(Weak::new()).await.unwrap();
-    switch(&state, true).await;
     let notes = notes(&state).await;
     let agent = add(&state, AGENT, &notes).await;
     let mentioned = Mentioned {

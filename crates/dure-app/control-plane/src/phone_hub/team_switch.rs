@@ -7,9 +7,9 @@
 //!   this one computer, for an internal trial (`phone_hub.team_trial`).
 //! - **Chosen** by the person, in Settings (`phone_hub.team_link`).
 //!
-//! The personal workspace (#2651) has a switch of its own, beside this one:
-//! offered everywhere and off until the person turns it on, whatever the team
-//! switch says ([`SwitchHome::personal`]).
+//! [`SwitchHome::personal`] also reads the separate Channels setting saved
+//! by older desktops so `team.status` can still report it. This backend
+//! never writes that setting.
 //!
 //! Each is kept beside the hub's home, in a file of its own: the home's
 //! record refuses a field it does not know, so an older backend could not
@@ -104,13 +104,11 @@ pub(super) struct Unsaved {
     pub(super) choice: bool,
     /// The trial offer was taken back.
     pub(super) trial: bool,
-    /// The person turned their personal workspace off.
-    pub(super) personal: bool,
 }
 
 impl Unsaved {
     pub(super) fn any(self) -> bool {
-        self.choice || self.trial || self.personal
+        self.choice || self.trial
     }
 }
 
@@ -161,26 +159,15 @@ impl SwitchHome {
         self.say(TRIAL, on)
     }
 
-    /// Whether the person turned their personal workspace on here (#2651).
-    /// Nothing else offers or withholds it: it is off until they do.
+    /// Whether the person enabled the old Channels tab in this home.
     pub(super) fn personal(&self, _lock: &HostLock) -> bool {
         self.said(PERSONAL) == Some(true)
-    }
-
-    /// Keeps what the person chose for their personal workspace.
-    pub(super) fn choose_personal(
-        &self,
-        _lock: &HostLock,
-        on: bool,
-    ) -> Result<(), ControlPlaneError> {
-        self.say(PERSONAL, on)
     }
 
     /// Keeps what could not be kept when it was stopped, where it can be now.
     pub(super) fn keep_stopped(&self, lock: &HostLock, unsaved: &mut Unsaved) {
         unsaved.choice = unsaved.choice && self.choose(lock, false).is_err();
         unsaved.trial = unsaved.trial && self.offer_trial(lock, false).is_err();
-        unsaved.personal = unsaved.personal && self.choose_personal(lock, false).is_err();
     }
 
     fn said(&self, name: &str) -> Option<bool> {
