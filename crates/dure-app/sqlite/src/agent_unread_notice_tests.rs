@@ -757,6 +757,135 @@ async fn cut_turn_does_not_return_a_moved_result_to_the_old_parent() {
     assert!(waiting(&store).await.is_empty());
 }
 
+async fn pending_start(root: &TempDir) -> SqliteDomainStore {
+    use super::super::child_result_notices::{notice, spawn_worker};
+    let store = provision(&root.path().join("refused-start.sqlite")).await;
+    spawn_worker(&store, "work-5", false).await;
+    store
+        .put_child_result_notices(&[notice("work-5", Some("first"))])
+        .await
+        .unwrap();
+    store
+        .enqueue_agent_turn(&notice_input("first", "Result"), None)
+        .await
+        .unwrap();
+    store
+        .prepare_queued_agent_turn(&session(), &runtime(1), 111)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+}
+
+async fn refuse_start(store: &SqliteDomainStore) {
+    settle(
+        store,
+        1,
+        "first",
+        AgentTurnEffectStateV1::Failed,
+        json!({"errorCode": "turn_busy"}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_unconfirmed_start_does_not_unhear_a_child_result() {
+    let root = TempDir::new().unwrap();
+    let store = pending_start(&root).await;
+    let mut heard = store.child_result_notices(&session()).await.unwrap();
+    assert!(heard[0].heard_part.is_some());
+    settle(
+        &store,
+        1,
+        "first",
+        AgentTurnEffectStateV1::Failed,
+        json!({"errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE}),
+    )
+    .await;
+    heard[0].heard_part.as_mut().unwrap().input_id = id("first-queued");
+    heard[0].updated_at_ms = 115;
+    assert_eq!(store.child_result_notices(&session()).await.unwrap(), heard);
+    assert!(
+        store
+            .refused_child_result_start(&session())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_notice_does_not_keep_a_refused_start_from_being_recorded() {
+    let root = TempDir::new().unwrap();
+    let store = pending_start(&root).await;
+    sqlx::query(
+        "INSERT INTO child_result_notices(operation_id,interaction_session_id,record_json) \
+         VALUES('work-6',?1,'{\"newer\":true}')",
+    )
+    .bind(session().as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    refuse_start(&store).await;
+    let effect = store
+        .agent_input_effect(&session(), &id("first"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Failed);
+}
+
+#[tokio::test]
+async fn a_refused_start_does_not_replace_a_newer_result() {
+    let root = TempDir::new().unwrap();
+    let store = pending_start(&root).await;
+    let mut newer = store
+        .child_result_notices(&session())
+        .await
+        .unwrap()
+        .remove(0);
+    let mut pending = newer.heard_part.clone().unwrap();
+    pending.input_id = id("second");
+    pending.marker = "turn_completed:work-5:2".into();
+    pending.markdown = "Second result".into();
+    newer.pending = Some(pending);
+    store
+        .put_child_result_notices(std::slice::from_ref(&newer))
+        .await
+        .unwrap();
+    refuse_start(&store).await;
+    assert_eq!(
+        store.child_result_notices(&session()).await.unwrap(),
+        [newer]
+    );
+    assert!(waiting(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_start_transfers_the_moved_workers_result_once() {
+    let root = TempDir::new().unwrap();
+    let store = pending_start(&root).await;
+    sqlx::query(
+        "INSERT INTO agent_notice_parents(agent_id,parent_id) VALUES('agent-work-5','next')",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    refuse_start(&store).await;
+    refuse_start(&store).await;
+    let part = store
+        .child_result_notices(&session())
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(part.pending, None);
+    assert_eq!(part.heard, None);
+    assert!(waiting(&store).await.is_empty());
+    let transfers = store.waiting_child_results().await.unwrap();
+    assert_eq!(transfers.len(), 1);
+    assert_eq!(transfers[0].0.marker, "turn_completed:work-5:1");
+}
+
 #[tokio::test]
 async fn a_cut_turn_keeps_both_notices_after_a_newer_result_was_heard() {
     use super::super::child_result_notices::{notice, spawn_worker};

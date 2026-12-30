@@ -1349,6 +1349,320 @@ async fn an_outcome_whose_steer_its_provider_refused_is_queued_once_under_a_seco
     assert!(prompt_deliverer.requests().is_empty());
 }
 
+async fn refused_notice_start(state: &ServiceState, code: &'static str) -> BusyCoordinator {
+    let mut busy = BusyCoordinator::start(state).await;
+    busy.provider.refuse_steers("turn_not_running");
+    report_child(
+        state,
+        &busy.authority,
+        "ready",
+        "waiting",
+        ("none", None),
+        "1",
+    );
+    child_result_delivery::tick(state, &mut ChildResultDeliveries::new(state))
+        .await
+        .unwrap();
+    let queued = busy.queue(state).await;
+    assert_eq!(queued.len(), 1);
+    let id = &queued[0].client_message_id;
+    assert!(id.as_str().ends_with("-queued"));
+    busy.end_turn(state).await;
+    *busy.provider.start_refusal.lock().unwrap() = Some(code);
+    let binding = &busy.coordinator.binding;
+    crate::agent_conversation::continuation::advance(state, &binding.agent_id, None)
+        .await
+        .unwrap_err();
+    let effect = state
+        .store
+        .agent_input_effect(&binding.interaction_session_id, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Failed);
+    assert_eq!(effect.provider_receipt.unwrap()["errorCode"], code);
+    let part = state
+        .store
+        .child_result_notice(&busy.child.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(part.heard, None);
+    assert_eq!(part.heard_turn, None);
+    assert!(part.pending.is_some());
+    busy
+}
+
+#[tokio::test]
+async fn a_refused_start_after_a_refused_steer_delivers_the_child_result_once() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let busy = refused_notice_start(&state, "turn_busy").await;
+    *busy.provider.start_refusal.lock().unwrap() = None;
+    let agent = &busy.coordinator.binding.agent_id;
+    let refused = state
+        .store
+        .refused_child_result_start(&busy.coordinator.binding.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    // The loop is told when to come back, unless the pause is over already.
+    match crate::agent_conversation::continuation::advance(&state, agent, None)
+        .await
+        .unwrap()
+    {
+        Some(at) => assert_eq!(at, refused.updated_at_ms + 1000),
+        None => assert_eq!(busy.provider.inputs().len(), 2),
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    for _ in 0..2 {
+        crate::agent_conversation::continuation::advance(&state, agent, None)
+            .await
+            .unwrap();
+    }
+    let inputs = busy.provider.inputs();
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[1], inputs[0]);
+    assert!(inputs[1].contains("fix-12"));
+    assert!(busy.queue(&state).await.is_empty());
+    let part = state
+        .store
+        .child_result_notice(&busy.child.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(part.heard.is_some());
+    assert_eq!(part.pending, None);
+}
+
+#[tokio::test]
+async fn a_refused_start_stops_after_three_attempts_until_the_leads_next_turn() {
+    use crate::agent_conversation::continuation::advance;
+
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let busy = refused_notice_start(&state, "turn_busy").await;
+    let binding = &busy.coordinator.binding;
+    let agent = &binding.agent_id;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    for (attempts, delay) in [(1, 1000), (2, 2000), (3, 0)] {
+        let refused = state
+            .store
+            .refused_child_result_start(&binding.interaction_session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert_eq!(busy.provider.inputs().len(), attempts);
+        let part = state
+            .store
+            .child_result_notice(&busy.child.operation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(part.pending.is_some());
+        assert_eq!(part.heard, None);
+        assert!(busy.queue(&state).await.is_empty());
+        let retry = |now| crate::child_result_notices::retry(&state, binding, now);
+        if attempts == 3 {
+            assert_eq!(retry(i64::MAX).await, None);
+            assert!(busy.queue(&state).await.is_empty());
+            break;
+        }
+        let at = refused.updated_at_ms + delay;
+        assert_eq!(retry(at - 1).await, Some(at));
+        assert!(busy.queue(&state).await.is_empty());
+        assert_eq!(retry(at).await, None);
+        advance(&state, agent, None).await.unwrap_err();
+    }
+    *busy.provider.start_refusal.lock().unwrap() = None;
+    *busy.provider.steer_refusal.lock().unwrap() = None;
+    let intent = crate::agent_inbox::input_intent(
+        &busy.coordinator.binding,
+        "new-turn".into(),
+        "Continue".into(),
+    )
+    .unwrap();
+    state
+        .agent_conversations
+        .start_turn_intent(&intent, None)
+        .await
+        .unwrap();
+    advance(&state, agent, None).await.unwrap();
+    assert_eq!(busy.provider.steered(), [busy.provider.inputs()[0].clone()]);
+}
+
+#[tokio::test]
+async fn a_notice_that_never_reached_the_queue_again_is_put_back_later() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let busy = refused_notice_start(&state, "turn_busy").await;
+    *busy.provider.start_refusal.lock().unwrap() = None;
+    let binding = &busy.coordinator.binding;
+    let session = &binding.interaction_session_id;
+    let refused = state
+        .store
+        .refused_child_result_start(session)
+        .await
+        .unwrap()
+        .unwrap();
+    // It was recorded under a new ID, and queueing it failed.
+    let mut part = state
+        .store
+        .child_result_notice(&busy.child.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    part.pending.as_mut().unwrap().input_id =
+        dure_app::AgentClientMessageIdV1::new("child-results-unqueued").unwrap();
+    state
+        .store
+        .put_child_result_notices(std::slice::from_ref(&part))
+        .await
+        .unwrap();
+    state.child_result_retries.lock().unwrap().insert(
+        session.clone(),
+        crate::child_result_notices::Retry {
+            start: Some((refused.intent.client_message_id, 1)),
+            unfinished: true,
+            ..Default::default()
+        },
+    );
+    crate::agent_conversation::continuation::advance(&state, &binding.agent_id, None)
+        .await
+        .unwrap();
+    let inputs = busy.provider.inputs();
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[1], inputs[0]);
+}
+
+#[tokio::test]
+async fn a_notice_that_cannot_be_put_back_waits_longer_each_time_and_is_logged_once() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let busy = refused_notice_start(&state, "turn_busy").await;
+    let binding = &busy.coordinator.binding;
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    // A part this version can't read: every pass over the notice fails.
+    sqlx::query(
+        "INSERT INTO child_result_notices(operation_id,interaction_session_id,record_json) \
+         VALUES('spawn-newer',?1,'{\"newer\":true}')",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .execute(&db)
+    .await
+    .unwrap();
+    let _ = crate::backend_log::take_recorded();
+    let retry = |now| crate::child_result_notices::retry(&state, binding, now);
+    let now = i64::MAX / 2;
+    assert_eq!(retry(now).await, Some(now + 1000));
+    assert_eq!(retry(now + 999).await, Some(now + 1000));
+    assert_eq!(retry(now + 1000).await, Some(now + 3000));
+    assert_eq!(crate::backend_log::take_recorded().len(), 1);
+    // The agent's own step goes on.
+    crate::agent_conversation::continuation::advance(&state, &binding.agent_id, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_result_that_may_have_arrived_keeps_that_line_and_limit_after_a_refusal() {
+    use crate::agent_conversation::continuation::advance;
+
+    for newer in [false, true] {
+        let (_root, state, _, _) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+        let busy = refused_notice_start(&state, "turn_busy").await;
+        let binding = &busy.coordinator.binding;
+        let agent = &binding.agent_id;
+        let session = &binding.interaction_session_id;
+        let refusal = &busy.provider.start_refusal;
+        // Nobody answers the next start, and its second copy is refused.
+        *refusal.lock().unwrap() = Some(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let _ = advance(&state, agent, None).await;
+        *refusal.lock().unwrap() = Some("turn_busy");
+        let _ = advance(&state, agent, None).await;
+        let inputs = busy.provider.inputs();
+        assert_eq!(inputs.len(), 3);
+        assert!(inputs[2].starts_with(dure_app::POSSIBLE_DUPLICATE_NOTE_V1));
+        assert!(
+            state
+                .store
+                .refused_child_result_start(session)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        if newer {
+            // Another notice that waits joins it, and doesn't take it over.
+            let mut part = state
+                .store
+                .child_result_notice(&busy.child.operation_id)
+                .await
+                .unwrap()
+                .unwrap();
+            part.operation_id = dure_app::OperationIdV1::new("spawn-other").unwrap();
+            let pending = part.pending.as_mut().unwrap();
+            pending.input_id =
+                dure_app::AgentClientMessageIdV1::new("child-results-other").unwrap();
+            pending.name = "second-child".into();
+            state.store.put_child_result_notices(&[part]).await.unwrap();
+            let waiting = crate::agent_inbox::input_intent(
+                binding,
+                "child-results-other".into(),
+                "Other".into(),
+            )
+            .unwrap();
+            state
+                .store
+                .enqueue_agent_turn(&waiting, None)
+                .await
+                .unwrap();
+        }
+        // Nobody answers the copy after that either: no other follows.
+        *refusal.lock().unwrap() = Some(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE);
+        assert_eq!(
+            crate::child_result_notices::retry(&state, binding, i64::MAX).await,
+            None
+        );
+        let queued = busy.queue(&state).await;
+        assert_eq!(queued.len(), 1);
+        for _ in 0..3 {
+            let _ = advance(&state, agent, None).await;
+        }
+        let inputs = busy.provider.inputs();
+        assert_eq!(inputs.len(), 4);
+        assert!(inputs[3].starts_with(dure_app::POSSIBLE_DUPLICATE_NOTE_V1));
+        assert_eq!(inputs[3].contains("second-child"), newer);
+        assert!(busy.queue(&state).await.is_empty());
+        assert_eq!(
+            crate::child_result_notices::retry(&state, binding, i64::MAX).await,
+            None
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_known_account_failure_holds_the_refused_notice() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let busy = refused_notice_start(&state, "authentication_failed").await;
+    let binding = &busy.coordinator.binding;
+    assert_eq!(
+        crate::child_result_notices::retry(&state, binding, i64::MAX).await,
+        None
+    );
+    assert!(busy.queue(&state).await.is_empty());
+    assert_eq!(busy.provider.inputs().len(), 1);
+}
+
 #[tokio::test]
 async fn a_parent_agent_moved_into_its_terminal_reads_outcomes_in_its_session_inbox() {
     let (_root, state, _launcher, prompt_deliverer) =
