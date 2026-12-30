@@ -694,12 +694,11 @@ async fn pull_request_wakes_a_resting_terminal_with_or_without_an_inbox() {
 }
 
 async fn resting_with_message() -> (Rested, dure_team::id::ResourceId) {
-    use super::super::super::team_personal_tests::{add, client, command, notes, switch};
+    use super::super::super::team_personal_tests::{add, client, command, notes};
 
     let rested = rested("codex").await;
     let state = &rested.state;
     state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
-    switch(state, true).await;
     let notes = notes(state).await;
     let principal = add(state, rested.agent.as_str(), &notes).await;
     let post = dure_team::host::Command::Post {
