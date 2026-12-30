@@ -18,7 +18,7 @@ import {
 	useVisibleProviders,
 } from "@/lib/agents/agentInstalls";
 import { autoPermission } from "@/lib/work/newAgentProvider";
-import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
+import { agentSpawnInteractionPreference } from "@/lib/agents/agentSpawnInteractionPreference";
 import { firstLocalChatDownloadNoticeKey } from "@/lib/agents/agentSpawnRuntime";
 import { resolveDefaultProvider } from "@/lib/agents/defaultProvider";
 import { initialAgentLaunchAccountId } from "@/lib/agents/agentLaunchCredential";

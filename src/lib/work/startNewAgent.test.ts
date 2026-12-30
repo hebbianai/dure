@@ -1443,6 +1443,16 @@ describe("Work Auto", () => {
 	const checking = () => new DureBackendRequestError(
 		"agent_spawn_provider_checking", "Checking", { kind: "operation", disposition: "retry_same" },
 	);
+	it("lets the host resolve Auto even if Windows cannot run the placeholder provider", async () => {
+		setDesktopPlatform("windows");
+		const start = { ...automatic(), provider: "antigravity" as const };
+		const ready = selection(start.requestId);
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
+			.mockResolvedValueOnce(ready);
+		await expect(startNewAgent(start)).resolves.toMatchObject({ providerNotice: { provider: "claude" } });
+		expect(fixture.request.mock.calls.map(([, body]) => body.providerId)).toEqual(["auto", "claude"]);
+	});
+
 	it("repeats only Auto preparation once with its key and applies only once", async () => {
 		const start = automatic();
 		const ready = selection(start.requestId);
