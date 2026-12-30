@@ -15,8 +15,10 @@ use crate::provider_model_catalog::work::offers;
 use crate::{BackendDispatchError, ServiceState, agent_spawn_api, provider_model_catalog};
 
 mod checks;
+mod effort;
 pub(crate) mod lookup;
 pub(crate) mod suggest;
+pub(crate) mod work;
 
 /// The catalog uses the same login boundary without making a selection.
 pub(crate) mod catalog_levels;
@@ -24,6 +26,7 @@ pub(crate) mod catalog_levels;
 pub(crate) use suggest::Settings as AutoSettings;
 use suggest::Settings;
 
+#[derive(Clone)]
 struct Candidate {
     provider_id: ProviderIdV1,
     execution_profile: AgentExecutionProfileV1,
@@ -38,7 +41,8 @@ pub(super) async fn choose(
     request: &mut AgentSpawnPreviewIntentV1,
     existing: Option<&AgentSpawnJournalReceiptV1>,
     project_set: &dure_app::EffectiveAccountSetV1,
-) -> Result<Value, BackendDispatchError> {
+    level: Option<work::Request>,
+) -> Result<(Value, Option<dure_app::WorkLevelStartV1>), BackendDispatchError> {
     if matches!(
         request.worktree,
         AgentSpawnWorktreePolicyV1::Cloud { .. }
@@ -56,26 +60,64 @@ pub(super) async fn choose(
         if planned.interaction_preference != request.interaction_preference {
             return Err("agent_spawn_idempotency_conflict".into());
         }
+        // Check the original instruction first. A change in the saved list
+        // after preparation must not invalidate or alter a retry.
+        let saved = state
+            .store
+            .recorded_work_level(&receipt.operation_id)
+            .await
+            .map_err(crate::agent_spawn_support::store_error)?;
+        if saved.as_ref().map(|record| &record.request) != level.as_ref()
+            || saved
+                .as_ref()
+                .is_some_and(|record| record.explicit_effort != request.effort)
+        {
+            return Err("agent_spawn_idempotency_conflict".into());
+        }
+        let mut notice = json!({"reason":"planned"});
+        if let Some(record) = &saved {
+            request.model = planned.model.clone();
+            request.effort = planned.effort.clone();
+            notice["workLevel"] = json!({"kind":record.request.kind, "levelRevision":record.level_revision,
+                "effort":planned.effort, "reason":record.effort_reason});
+        }
         if request.model.is_none() && planned.provider_id.as_str() == "antigravity" {
             request.model = planned.model.clone();
         }
         request.provider_id = planned.provider_id.clone();
         request.execution_profile = planned.execution_profile.clone();
-        return Ok(json!({"reason":"planned"}));
+        return Ok((notice, saved));
     }
-    let settings = Settings::from(&*request);
     let (chosen, notice) = select(
         state,
-        settings,
+        Settings::from(&*request),
         Some(request),
         project_set,
+        level.as_ref(),
         Instant::now() + CHECK_TIME,
     )
     .await?;
     request.provider_id = chosen.provider_id;
     request.execution_profile = chosen.execution_profile;
     request.model = chosen.settings.model;
-    Ok(notice)
+    let record = if let Some(level) = level {
+        let decision = &notice["workLevel"];
+        Some(dure_app::WorkLevelStartV1 {
+            request: level,
+            explicit_effort: request.effort.clone(),
+            level_revision: decision["levelRevision"]
+                .as_u64()
+                .ok_or("agent_spawn_plan_invalid")?,
+            effort_reason: decision["reason"]
+                .as_str()
+                .ok_or("agent_spawn_plan_invalid")?
+                .to_owned(),
+        })
+    } else {
+        None
+    };
+    request.effort = chosen.settings.effort;
+    Ok((notice, record))
 }
 
 pub(crate) async fn check_room(
@@ -96,6 +138,7 @@ pub(crate) async fn check_room(
         settings,
         None,
         &start_set.set,
+        None,
         Instant::now() + CHECK_TIME,
     )
     .await?;
@@ -134,13 +177,21 @@ async fn select(
     settings: Settings,
     request: Option<&AgentSpawnPreviewIntentV1>,
     project_set: &dure_app::EffectiveAccountSetV1,
+    level: Option<&work::Request>,
     deadline: Instant,
 ) -> Result<(Candidate, Value), BackendDispatchError> {
     let now = crate::now_ms().map_err(|_| "agent_spawn_clock_unavailable")?;
+    let pool = work::Pool::read(state, &settings, level).await?;
     let mut candidates = Vec::new();
     let mut skipped = None;
     for provider in state.agent_providers.provider_ids() {
+        if !pool.includes(provider) {
+            continue;
+        }
         for (profile, account) in allowed_logins(state, provider, project_set, now).await? {
+            if !pool.allows(&profile) {
+                continue;
+            }
             if project_set.needs_check()
                 && let Err(error) = crate::project_accounts::check_account_start(
                     state,
@@ -185,7 +236,7 @@ async fn select(
         return Err(BackendDispatchError::deadline_exceeded());
     }
     let checks = candidates.iter_mut().map(|(candidate, account)| {
-        check(
+        pool.check_login(
             state,
             candidate,
             account.as_ref(),
@@ -203,15 +254,18 @@ async fn select(
     for (index, result) in results.into_iter().enumerate() {
         let (candidate, account) = &candidates[index];
         let mut detail = match result {
-            Ok((room, notice)) => {
+            Ok(rows) => {
+                let notice = &rows[0].notice;
                 let reason = match notice["reason"].as_str() {
                     Some("paid") => "paid",
                     Some("unconfirmed") => "unconfirmed",
                     Some("checking") => "checking",
                     _ => "unknown",
                 };
-                rooms.push(room);
-                choices.push((index, notice));
+                for row in rows {
+                    rooms.push(row.room.clone());
+                    choices.push(row);
+                }
                 json!({"reason":reason})
             }
             Err(reason) => reason,
@@ -236,20 +290,23 @@ async fn select(
         .await
         .map_err(crate::agent_spawn_support::store_error)?;
     let Some(allocation) = best.filter(|result| result.fresh || sole_login(&logins)) else {
-        return Err(refusal(logins, checking, skipped, now));
+        if level.is_none() || checking || skipped.is_some() {
+            return Err(refusal(logins, checking, skipped, now));
+        }
+        return Err(pool.refusal(state, logins, now).await);
     };
-    let (index, mut notice) = choices.swap_remove(allocation.index);
-    let chosen = candidates.swap_remove(index).0;
+    let (chosen, mut notice) = pool.resolve(choices, &allocation, &settings);
     if allocation.fresh {
         if !left_out.is_empty() {
             notice["leftOut"] = json!(left_out);
         }
         Ok((chosen, notice))
     } else {
-        Ok((
-            chosen,
-            json!({"reason":"only_login","accountName":notice["accountName"]}),
-        ))
+        let mut only = json!({"reason":"only_login","accountName":notice["accountName"]});
+        if let Some(level) = notice.get("workLevel") {
+            only["workLevel"] = level.clone();
+        }
+        Ok((chosen, only))
     }
 }
 
@@ -836,6 +893,7 @@ mod tests {
                 manual.settings,
                 None,
                 &dure_app::EffectiveAccountSetV1::Unrestricted,
+                None,
                 Instant::now() + CHECK_TIME,
             )
             .await;

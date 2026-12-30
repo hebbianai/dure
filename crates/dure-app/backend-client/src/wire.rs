@@ -184,6 +184,26 @@ pub fn declared_input_origin(
     })
 }
 
+pub const WORK_LEVEL_CAPABILITY: &str = "agent_spawn.work_level.v1";
+
+/// A work level narrows a provider choice, so every capability required
+/// by the outer operation remains necessary as well.
+pub fn launch_choice_capabilities(
+    operation: &str,
+    body: &Value,
+) -> impl Iterator<Item = &'static str> + use<> {
+    let by_level = matches!(
+        operation,
+        "agent_spawn.start" | "agent_spawn.suggest_provider"
+    ) && body.get("workLevel").is_some();
+    [
+        launch_choice_capability(operation, body),
+        by_level.then_some(WORK_LEVEL_CAPABILITY),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 /// Optional New inputs are negotiated in addition to the start operation.
 /// Applying the concrete choice never asks the host to select again.
 pub fn launch_choice_capability(operation: &str, body: &Value) -> Option<&'static str> {
@@ -456,6 +476,29 @@ mod tests {
     use super::*;
     use crate::test_support::{response_for, ssh_selected};
     use crate::{PERSISTENT_CAPABILITY, ProfileEndpoint, read_bounded_line};
+
+    #[test]
+    fn work_levels_require_both_choices_while_preparing_and_neither_when_applying() {
+        let by_level = json!({"providerId":"auto","workLevel":{"kind":"medium"}});
+        assert_eq!(
+            launch_choice_capabilities("agent_spawn.start", &by_level).collect::<Vec<_>>(),
+            ["agent_spawn.provider_choice.v1", WORK_LEVEL_CAPABILITY]
+        );
+        assert_eq!(
+            launch_choice_capabilities("agent_spawn.suggest_provider", &by_level)
+                .collect::<Vec<_>>(),
+            [WORK_LEVEL_CAPABILITY]
+        );
+        let apply = json!({"providerId":"claude","model":"fixture","effort":"medium"});
+        assert_eq!(
+            launch_choice_capabilities("agent_spawn.start", &apply).count(),
+            0
+        );
+        assert_eq!(
+            launch_choice_capabilities("agent_spawn.status", &by_level).count(),
+            0
+        );
+    }
 
     #[test]
     fn only_the_automatic_preparation_requests_provider_choice() {

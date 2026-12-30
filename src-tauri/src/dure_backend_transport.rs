@@ -227,7 +227,7 @@ impl<'a> SupportedOperation<'a> {
         if let Some(notice) = turn_notice(self.name, declared) {
             required.push(notice);
         }
-        if let Some(choice) = launch_choice_capability(self.name, body) {
+        for choice in launch_choice_capabilities(self.name, body) {
             required_capabilities(selected, choice)?;
             required.push(choice);
         }
@@ -1208,7 +1208,8 @@ mod tests {
         assert_eq!(summary["takesFolderAnswers"], false);
         assert_eq!(summary["offersProviderChoice"], false);
         assert_eq!(summary["storesWorkLevels"], false);
-        assert_eq!(summary.as_object().unwrap().len(), 9);
+        assert_eq!(summary["offersWorkLevelChoice"], false);
+        assert_eq!(summary.as_object().unwrap().len(), 10);
     }
 
     /// A profile pinned for an app SSH Host names that Host (#1949); one

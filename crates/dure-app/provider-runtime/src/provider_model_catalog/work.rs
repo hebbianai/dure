@@ -32,6 +32,12 @@ pub fn suggested_services(level: WorkLevelV1) -> impl Iterator<Item = &'static s
         .flat_map(|entries| entries.keys().map(String::as_str))
 }
 
+pub fn has_recommendation(level: WorkLevelV1, provider: &ProviderIdV1) -> bool {
+    RECOMMENDATIONS
+        .get(&level)
+        .is_some_and(|table| table.contains_key(provider.as_str()))
+}
+
 impl Recommendation {
     fn resolve(&self, provider: &ProviderIdV1, rows: &[Value]) -> Option<WorkChoiceV1> {
         // Resolve the label before checking efforts. A second row with a
