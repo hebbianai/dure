@@ -85,6 +85,7 @@ export type PersistedAppState = {
   terminalFontSize: number;
   terminalPrefs: TerminalPrefs;
   uiPrefs: UiPrefs;
+  defaultProviderUpgrade?: "pending" | "moved";
   notifyPrefs: NotifyPrefs;
   projects: Project[];
   pinnedProjects: string[];
@@ -119,6 +120,7 @@ export function persistedSlice(
     terminalFontSize: state.terminalFontSize,
     terminalPrefs: state.terminalPrefs,
     uiPrefs: state.uiPrefs,
+    ...(state.defaultProviderUpgrade ? { defaultProviderUpgrade: state.defaultProviderUpgrade } : {}),
     notifyPrefs: state.notifyPrefs,
     projects: state.projects,
     pinnedProjects: state.pinnedProjects,
@@ -308,6 +310,7 @@ function normalizeCanonicalPersistedState(
   const sshHosts = Array.isArray(raw.sshHosts)
     ? (raw.sshHosts as SshHostConfig[]).map(normalizeSshHostCredential)
     : [];
+  const choice = uiPrefs.defaultProvider;
   const legacySkipPermissions = owns(raw, "skipPermissions")
     ? providerBooleanRecord(raw.skipPermissions)
     : undefined;
@@ -335,6 +338,11 @@ function normalizeCanonicalPersistedState(
       : DEFAULT_TERMINAL_FONT_SIZE,
     terminalPrefs: normalizeTerminalPrefs(raw.terminalPrefs),
     uiPrefs: { ...DEFAULT_UI_PREFS, ...uiPrefs } as UiPrefs,
+    defaultProviderUpgrade: raw.defaultProviderUpgrade === "pending" && choice === undefined
+      ? "pending"
+      : raw.defaultProviderUpgrade === "moved" && typeof choice === "string" && owns(PROVIDERS, choice)
+        ? "moved"
+        : undefined,
     notifyPrefs: normalizedNotifyPrefs(recordValue(raw.notifyPrefs)),
     projects,
     pinnedProjects: Array.isArray(raw.pinnedProjects)
@@ -383,6 +391,10 @@ export function migratePersistedState(
       });
     }
   }
+  // v12 changed Auto. Keep the old choice until the local login list is complete.
+  // New installations never run this migration.
+  if (fromVersion < 12 && recordValue(raw.uiPrefs).defaultProvider === undefined)
+    raw.defaultProviderUpgrade = "pending";
   return normalizeCanonicalPersistedState(raw);
 }
 

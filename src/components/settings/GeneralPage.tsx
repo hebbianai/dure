@@ -146,7 +146,7 @@ export function AgentSettings() {
   const { ui, setUi } = useGeneralPageState();
   return (
     <SettingsSection first label={t("settings.agents.new")} className="gap-3">
-      <DefaultProvider />
+      <DefaultProvider showUpgrade />
       <SettingRow
         shownTitle={<span data-part="pane">{t("settings.general.defaultAgentPane.title")}</span>}
         title={t("settings.general.defaultAgentPane.title")}

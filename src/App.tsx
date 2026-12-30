@@ -71,6 +71,7 @@ import { preloadTerminalFont } from "@/lib/terminal/renderer/terminalFontPreload
 import { useRootDarkClass } from "@/lib/theme/themePreference";
 import { startUpdateNoticeRuntime } from "@/lib/updates/updateRuntime";
 import { useAppLanguage } from "@/components/settings/useAppLanguage";
+import { useDefaultProviderUpgrade } from "@/components/settings/useDefaultProviderUpgrade";
 import { useProviderLaunchDefaultsProjection } from "@/components/settings/useProviderLaunchDefaultsProjection";
 import { cn } from "@/lib/utils";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
@@ -190,6 +191,7 @@ export default function App() {
   usePreviousBackend();
   useProviderLaunchDefaultsProjection();
   useSelectedAccountPublication();
+  useDefaultProviderUpgrade(isMainWindow());
   useHubLaunchOffer(hubPublishLaunchOffer);
   useHubStartAgent();
   useHubSessionAccount();

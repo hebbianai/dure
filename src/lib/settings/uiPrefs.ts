@@ -38,9 +38,8 @@ export interface UiPrefs {
   /** 다크/라이트 각각에 적용할 컬러 스킴 id (lib/theme/themeRegistry).
    *  미지정 또는 모르는 id는 기본 룩(스킴 주입 없음). */
   themeScheme?: { dark?: string; light?: string };
-  /** Which agent a new-agent surface pre-selects. Unset means Auto (the
-   *  first available provider). Resolved only by lib/agents/defaultProvider.ts,
-   *  which ignores a stored value that is no longer installed. */
+  /** Unset means Auto on capable targets. Older targets keep the
+   *  first available provider. */
   defaultProvider?: Provider;
   /** New Agent panes only, in both interface modes. Chat falls back to
    *  Terminal where the launch has no structured runtime. */

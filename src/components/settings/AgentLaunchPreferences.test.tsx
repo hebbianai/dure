@@ -8,7 +8,7 @@ import {
 	waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished as afterTest, vi } from "vitest";
-import { AgentLaunchPreferences } from "@/components/settings/AgentLaunchPreferences";
+import { AgentLaunchPreferences, DefaultProvider } from "@/components/settings/AgentLaunchPreferences";
 import { currentLang, setLang, t } from "@/lib/i18n";
 import { synchronizeProviderLaunchDefaults } from "@/lib/settings/providerLaunchDefaults";
 import { useStore } from "@/store";
@@ -329,4 +329,27 @@ it("explains provider rules on the OpenCode row and omits the Droid bypass", ({ 
 	act(() => useStore.setState({ skipPermissions: { opencode: true } }));
 	expect(switchFor("OpenCode")?.getAttribute("aria-checked")).toBe("true");
 	expect(screen.queryByText(notice)).toBeNull();
+});
+
+it("explains a moved default only in Settings until dismissal or a manual choice", () => {
+	const { uiPrefs, defaultProviderUpgrade } = useStore.getState();
+	const message = t("settings.general.defaultProvider.moved", { label: "Claude Code" });
+	try {
+		useStore.setState({ defaultProviderUpgrade: "moved", uiPrefs: { ...uiPrefs, defaultProvider: "claude" } });
+		const view = render(<AgentLaunchPreferences />);
+		expect(screen.queryByText(message)).toBeNull();
+		view.rerender(<DefaultProvider showUpgrade />);
+		expect(screen.getByText(message)).toBeTruthy();
+		expect(screen.queryByText(t("settings.general.defaultProvider.desc"))).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+		expect(screen.queryByText(message)).toBeNull();
+		expect(useStore.getState().uiPrefs.defaultProvider).toBe("claude");
+		act(() => useStore.setState({ defaultProviderUpgrade: "moved" }));
+		fireEvent.click(screen.getByRole("radio", { name: t("settings.general.defaultProvider.auto") }));
+		expect(useStore.getState().uiPrefs.defaultProvider).toBeUndefined();
+		expect(screen.getByText(t("settings.general.defaultProvider.desc"))).toBeTruthy();
+		expect(useStore.getState().defaultProviderUpgrade).toBeUndefined();
+	} finally {
+		act(() => useStore.setState({ uiPrefs, defaultProviderUpgrade }));
+	}
 });

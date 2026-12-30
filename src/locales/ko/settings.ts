@@ -1191,6 +1191,8 @@ export const settings: Record<string, string> = {
 	"settings.storage.revealInFolder": "폴더에서 보기",
 	"settings.macosPerms.fullDisk.desc": "프로젝트, 워크트리 또는 심볼릭 링크된 파일이 macOS 보호 폴더에 닿을 때 권장됩니다",
 	"settings.general.defaultProvider.title": "기본 에이전트",
+	"settings.general.defaultProvider.desc": "자동은 사용량이 가장 많이 남은 서비스를 고릅니다.",
+	"settings.general.defaultProvider.moved": "이제 자동은 남은 사용량으로 고릅니다. 새 에이전트는 이전처럼 {label}로 시작합니다. 사용하려면 자동을 고르세요.",
 	"settings.general.defaultProvider.auto": "자동",
 	"settings.shortcuts.unassign": "할당 해제",
 	"settings.providers.wiring.notApplicable": "해당 없음",
