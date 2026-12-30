@@ -23,7 +23,14 @@ export type BackendLoginRegistry = Pick<
 	"profiles" | "policy" | "logins" | "names"
 > &
 	Partial<
-		Pick<RecoverySettingsSnapshot, "agentRan" | "blockedProfiles" | "goOnWith" | "terminalsGoOnWith">
+		Pick<
+			RecoverySettingsSnapshot,
+			| "agentRan"
+			| "blockedProfiles"
+			| "defaultProviderIdentity"
+			| "goOnWith"
+			| "terminalsGoOnWith"
+		>
 	>;
 
 interface Entry {
@@ -61,6 +68,18 @@ function entryKey({ profileId, provider, routeAuthority }: Place): string {
 /** The picker's last read, for naming a start without holding up its receipt. */
 export function knownBackendLogins(profileId: string, provider: Provider) {
 	return useEntries.getState()[entryKey({ profileId, provider })]?.registry;
+}
+
+/** Subscribes to whatever snapshot this window already holds for one backend
+ * and provider without starting a read or observation scan. Selects the stored
+ * Entry reference directly so Zustand 5 snapshots stay referentially stable. */
+export function useKnownBackendLogins(
+	profileId: string | undefined,
+	provider: Provider | undefined,
+): { readonly registry: BackendLoginRegistry; readonly readAtMs?: number } | undefined {
+	const key = profileId && provider ? entryKey({ profileId, provider }) : undefined;
+	const entry = useEntries((entries) => (key ? entries[key] : undefined));
+	return entry?.registry ? (entry as { readonly registry: BackendLoginRegistry; readonly readAtMs?: number }) : undefined;
 }
 
 /** A failed start needs a fresh observation on its exact route. A failed
