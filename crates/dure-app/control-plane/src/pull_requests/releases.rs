@@ -165,7 +165,7 @@ async fn release_tags(repository: &str) -> Option<TagSet> {
 // Missing objects, older Git and inaccessible clones leave the merge as
 // the strongest proof. Never fetch an object from a partial clone.
 async fn git(repository: &str, args: &[&str]) -> Option<String> {
-    let output = crate::workspace_git::process::git_output(
+    let output = crate::workspace_git::git_output(
         Path::new(repository),
         ["--git-dir=.", "--no-lazy-fetch", "--no-replace-objects"]
             .into_iter()

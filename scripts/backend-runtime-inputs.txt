@@ -27,6 +27,8 @@ crates/dure-app/protocol/Cargo.toml
 crates/dure-app/protocol/src
 crates/dure-app/provider-profile/Cargo.toml
 crates/dure-app/provider-profile/src
+crates/dure-app/provider-runtime/Cargo.toml
+crates/dure-app/provider-runtime/src
 crates/dure-app/control-plane/build.rs
 crates/dure-app/control-plane/Cargo.toml
 crates/dure-app/control-plane/resources/Info.plist

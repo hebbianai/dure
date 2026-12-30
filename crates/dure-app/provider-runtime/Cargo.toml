@@ -1,0 +1,56 @@
+[package]
+name = "dure-provider-runtime"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "Provider processes, conversation commands and timeline bridges for Dure"
+
+[features]
+# Shared fixtures and observations for the control plane's unit tests.
+test-support = ["dep:hmux-host", "dep:sqlx", "dure-backend-client/test-support"]
+
+[dependencies]
+base64 = "0.23"
+chrono = { version = "0.4.42", default-features = false, features = ["std"] }
+dunce = "1.0.5"
+dure-agent-transcripts = { path = "../agent-transcripts" }
+dure-app = { path = ".." }
+dure-app-protocol = { path = "../protocol" }
+dure-app-sqlite = { path = "../sqlite" }
+dure-backend-client = { path = "../backend-client" }
+dure-git-checkout = { path = "../git-checkout" }
+dure-phone-hub = { path = "../phone-hub" }
+dure-private-files = { path = "../private-files" }
+dure-provider-adapter = { path = "../provider-adapter" }
+dure-provider-hooks = { path = "../provider-hooks" }
+dure-provider-profile = { path = "../provider-profile" }
+dure-session-runtime = { path = "../session-runtime" }
+dure-source-control = { path = "../source-control" }
+fs2 = "0.4"
+futures-util = "0.3"
+getrandom = "0.4"
+hebbian-bounded-process = { path = "../../hebbian-bounded-process" }
+hebbian-process-sampler = { path = "../../hebbian-process-sampler" }
+hmux-client = { path = "../../../hmux/crates/hmux-client", features = ["terminal-state-stream"] }
+hmux-host = { path = "../../../hmux/crates/hmux-host", optional = true }
+hmux-local-platform = { path = "../../../hmux/crates/hmux-local-platform" }
+hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
+hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }
+libc = "0.2"
+reqwest = { version = "0.13.4", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+sqlx = { version = "=0.9.1", optional = true, default-features = false, features = ["runtime-tokio", "sqlite-bundled", "sqlite-unlock-notify"] }
+tempfile = "3"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+tracing = "0.1"
+
+[dev-dependencies]
+dure-backend-client = { path = "../backend-client", features = ["test-support"] }
+hmux-host = { path = "../../../hmux/crates/hmux-host" }
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "sqlite-unlock-notify"] }
+tokio = { version = "1", features = ["test-util"] }

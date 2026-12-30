@@ -271,6 +271,13 @@ describe("ui:capture fixtures", () => {
     }
   });
 
+  it("shows unlisted namesakes in Work search in both languages and themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-search"]);
+    for (const scene of ["unlisted", "unlisted-ko", "same-day", "same-day-ko"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
   it("are pages of this checkout", () => {
     for (const [name, { page, viewport }] of Object.entries(UI_CAPTURE_FIXTURES)) {
       expect(existsSync(resolve(repoRoot, page)), name).toBe(true);

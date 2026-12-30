@@ -8,7 +8,7 @@ mod phone_hub;
 use dure_private_files::{NotOwnerOnly, assert_owner_directory};
 use file_access::owner_file;
 
-#[path = "../src/owner_write_access"]
+#[path = "../../provider-runtime/src/owner_write_access"]
 mod owner_write_access {
     pub(crate) mod account;
 }

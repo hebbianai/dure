@@ -1,11 +1,11 @@
 // Compile the private reader with its fixtures in a separate test program.
 // The nested module keeps the library's test names for existing filters.
-#[path = "../src/provider_login_observation.rs"]
+#[path = "../../provider-runtime/src/provider_login_observation.rs"]
 mod observation;
 
 // The listing tests supply a sign-in directly and don't call signed_out.
 #[allow(dead_code)]
-#[path = "../src/listed_sign_ins.rs"]
+#[path = "../../provider-runtime/src/listed_sign_ins.rs"]
 mod sign_ins;
 
 mod listed_sign_ins {

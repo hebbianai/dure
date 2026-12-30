@@ -1,5 +1,4 @@
 use crate::source::workspace_git::destination::{dedicated_path, ensure_worktree_root};
-use crate::source::workspace_git::process::git_output;
 use crate::source::workspace_git::tests::{branch_behind_head, repository};
 use crate::source::workspace_git::*;
 use dure_app::{
