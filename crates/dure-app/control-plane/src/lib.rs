@@ -125,6 +125,9 @@ pub mod slow_statement_log;
 pub use dure_agent_transcripts::person_home;
 #[cfg(windows)]
 pub use managed_launch::managed_launch;
+/// Has this program send Ctrl+C to the one whose process ID follows.
+#[cfg(windows)]
+pub const SEND_CTRL_C: &str = "send-ctrl-c";
 pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
 mod managed_structured_runtime;

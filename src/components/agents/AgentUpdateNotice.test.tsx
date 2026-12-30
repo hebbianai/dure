@@ -695,6 +695,71 @@ describe("Update agents after each update", () => {
 		expect(screen.queryByRole("button", { name: t("common.close") })).toBeNull();
 	});
 
+	it.each(["terminal_dialog", "start_held", undefined] as const)(
+		"counts a resumed terminal waiting for input (%s) until answered, without restarting again",
+		async (inputReason) => {
+			seed(["Builder"]);
+			useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });
+			const resumed = { sessionId: "resumed", terminalEpoch: "new" };
+			vi.mocked(agentUpdateBackend.update).mockImplementation(async () => {
+				const agent = useStore.getState().agents[0]!;
+				useStore.setState({
+					agents: [{
+						...agent,
+						sessionId: resumed.sessionId,
+						runtimeBinding: managedBindingFixture({ sessionId: resumed.sessionId }),
+					}],
+				});
+				restarted(0);
+				return { kind: "updated", resumed };
+			});
+			renderAutomatic();
+			await screen.findByText(t("agents.update.settings.done"));
+
+			const dialog = {
+				terminalEpoch: "new",
+				lifecycle: "running",
+				activity: "waiting",
+				attention: "input_required",
+				inputReason,
+				turnCompletedCount: "0",
+				revision: "2",
+				observedThroughOutputSeq: "3",
+				source: "process_lifecycle",
+			} as const;
+			act(() => useStore.setState({ sessionAgentRuntimeState: { resumed: dialog } }));
+			expect(screen.queryByText(t("agents.update.settings.done"))).toBeNull();
+			const progress = sentences([
+				t("agents.update.settings.progress", { updated: 0, total: 1 }),
+				t("agents.update.settings.forYouOne"),
+			]);
+			expect(screen.getAllByText(progress)).toHaveLength(2);
+			expect(screen.queryByText(t("agents.update.cardTitleOne"))).toBeNull();
+			act(() => openAgentUpdate());
+			expect(await screen.findByText(t("agents.update.state.attention"))).toBeTruthy();
+			expect(screen.queryByText(t("agents.update.waitLine"))).toBeNull();
+			act(() => useStore.setState({
+				sessionAgentRuntimeState: {
+					resumed: { ...dialog, attention: "none", inputReason: undefined, revision: "3" },
+				},
+			}));
+			expect(screen.getByText(t("agents.update.state.updated"))).toBeTruthy();
+			for (const later of [
+				// A task can ask an unstructured question during its first turn.
+				{ source: "provider_event" as const, inputReason: undefined },
+				{ turnCompletedCount: "1" },
+				{ terminalEpoch: "other" },
+				{ inputReason: "held_prompts" as const },
+			]) {
+				act(() => useStore.setState({
+					sessionAgentRuntimeState: { resumed: { ...dialog, ...later } },
+				}));
+				expect(screen.getByText(t("agents.update.state.updated"))).toBeTruthy();
+			}
+			expect(agentUpdateBackend.update).toHaveBeenCalledTimes(1);
+		},
+	);
+
 	it("leaves an agent with scheduled tasks to the person, and Update now restarts it", async () => {
 		seed(["Builder"]);
 		useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });

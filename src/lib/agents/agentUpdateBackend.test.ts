@@ -131,9 +131,18 @@ describe("an agent's restart", () => {
 
 	it("follows the committed runtime when the restart answers that it runs", async () => {
 		mocks.inspect.mockResolvedValueOnce(stable(4));
-		mocks.hibernate.mockResolvedValueOnce(stable(5));
+		const resumed = {
+			...stable(5),
+			providerConversationRef: "long-conversation",
+			sessionId: "replacement",
+			stopFence: { terminalEpoch: "new" },
+		};
+		mocks.hibernate.mockResolvedValueOnce(resumed);
 
-		await expect(update(candidate)).resolves.toEqual({ kind: "updated" });
+		await expect(update(candidate)).resolves.toEqual({
+			kind: "updated",
+			resumed: { sessionId: "replacement", terminalEpoch: "new" },
+		});
 		expect(mocks.hibernate).toHaveBeenCalledWith({
 			agentId: AGENT,
 			expectedSourceRevision: 4,
@@ -141,7 +150,7 @@ describe("an agent's restart", () => {
 			wakeAfterStop: true,
 			scheduledWorkHolds: false,
 		});
-		expect(mocks.follow).toHaveBeenCalledWith(AGENT, stable(5));
+		expect(mocks.follow).toHaveBeenCalledWith(AGENT, resumed);
 	});
 
 	it("asks the automatic run's restart to wait for the agent's scheduled tasks", async () => {
