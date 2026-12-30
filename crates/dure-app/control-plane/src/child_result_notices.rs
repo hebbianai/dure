@@ -50,7 +50,7 @@ pub(crate) struct Retry {
     /// never reached the queue, which the refused start no longer names.
     pub(crate) unfinished: bool,
     /// Failures in a row, and when to look again.
-    failed: Option<(u32, i64)>,
+    pub(crate) failed: Option<(u32, i64)>,
 }
 
 /// The first start counts. Notifications and periodic delivery passes for
