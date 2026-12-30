@@ -82,10 +82,18 @@ jobs:
           path: ${{ runner.temp }}/windows-supply
       - name: Put the release's programs for SSH hosts beside the proof
         if: steps.inputs.outputs.tag != ''
-        # The nightly's own helpers belong to its commit.
+        # The nightly's own helpers belong to its commit. An app that lists another
+        # program than the release published refuses it on every host.
         run: |
           mkdir "$RUNNER_TEMP/helpers"
-          tar -xzf "$RUNNER_TEMP/linux-supply/linux-supply.tar.gz" -C "$RUNNER_TEMP/helpers" ./remote-git-checkout-helper ./hmux-remote
+          tar -xzf "$RUNNER_TEMP/linux-supply/linux-supply.tar.gz" -C "$RUNNER_TEMP/helpers" ./receipt.json ./remote-git-checkout-helper ./hmux-remote
+          (
+            cd "$RUNNER_TEMP/helpers"
+            for tree in remote-git-checkout-helper hmux-remote; do
+              jq -r --arg tree "$tree/" '.files | to_entries[] | select(.key | startswith($tree)) | "\(.value)  \(.key)"' receipt.json > "$tree.sha256"
+              sha256sum --check --strict "$tree.sha256"
+            done
+          )
           tar -czf "$RUNNER_TEMP/windows-supply/checkout-helper.tar.gz" -C "$RUNNER_TEMP/helpers/remote-git-checkout-helper" .
           tar -czf "$RUNNER_TEMP/windows-supply/hmux-remote.tar.gz" -C "$RUNNER_TEMP/helpers/hmux-remote" .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -222,6 +230,13 @@ jobs:
           $files = @($setup) + (Get-ChildItem $packed -Recurse -Include *.exe, *.dll).FullName
           foreach ($name in "dure.exe", "hmux.exe", "hmux-runtime.exe", "uninstall.exe") {
             if (-not (Test-Path "$packed\$name")) { throw "The signed installer lacks $name" }
+          }
+          # Everything else is as it was tested, the lists of programs for SSH hosts too.
+          $tested = Join-Path $env:RUNNER_TEMP "programs"
+          foreach ($file in Get-ChildItem "$tested\resources" -Recurse -File -Exclude *.exe, *.dll) {
+            $now = $packed + $file.FullName.Substring($tested.Length)
+            if (-not (Test-Path -LiteralPath $now)) { throw "The signed installer lacks $now" }
+            if ((Get-FileHash -LiteralPath $now).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "Not as it was tested: $now" }
           }
           $signer = (Get-AuthenticodeSignature $setup).SignerCertificate.Subject
           foreach ($file in $files) {

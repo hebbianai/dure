@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -220,10 +220,14 @@ describe("the Windows build of a release", () => {
     // A nightly build belongs to no release that has the programs.
     expect(build.on.workflow_call.inputs["published-host-tools"].default).toBe(false);
     expect(workflow("windows-desktop.yml").jobs.installer.with).not.toHaveProperty("published-host-tools");
-    const asked = "${{ inputs.published-host-tools }}";
-    const [packs] = build.jobs.build.steps.filter(({ env }) => env?.PUBLISHED_HOST_TOOLS === asked);
+    const packs = build.jobs.build.steps.find(({ id }) => id === "build");
+    expect(packs.env.PUBLISHED_HOST_TOOLS).toBe("${{ inputs.published-host-tools }}");
     expect(packs.run).toMatch(/host-tools\.mjs pack\n[^]*tauri\.host-tools\.conf\.json/);
-    expect(build.jobs.smoke.steps.at(-1).env.PUBLISHED_HOST_TOOLS).toBe(asked);
+    // An older release has no lists, and its build says so; the check doesn't decide by itself.
+    expect(packs.run).toContain('"host-tools=true" >> $env:GITHUB_OUTPUT');
+    expect(build.jobs.build.outputs["host-tools"]).toBe("${{ steps.build.outputs.host-tools }}");
+    expect(build.jobs.smoke.steps.at(-1).env.PUBLISHED_HOST_TOOLS).toBe("${{ needs.build.outputs.host-tools }}");
+    expect(existsSync(new URL("src-tauri/tauri.host-tools.conf.json", root))).toBe(true);
   });
 
   it("publishes nothing: it can read, holds no secret, and keeps its files for 3 days", () => {
