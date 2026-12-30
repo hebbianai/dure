@@ -219,7 +219,10 @@ it("restores a refusal, ends its agent and starts once on the named login in its
 	await act(async () => { fireEvent.click(action); fireEvent.click(action); });
 	expect(backend.start).toHaveBeenCalledTimes(2);
 	expect(backend.discard).toHaveBeenCalledOnce();
-	expect(backend.choose.mock.lastCall?.[0]).toMatchObject({ idempotencyKey: key, accountFixed: true, executionProfile: other });
+	expect(backend.choose).toHaveBeenCalledWith(
+		expect.objectContaining({ idempotencyKey: key, accountFixed: true, executionProfile: other }),
+	);
+	expect(backend.choose.mock.lastCall?.[0]).not.toMatchObject({ idempotencyKey: key });
 	expect(backend.start.mock.lastCall?.[0]).toMatchObject({ idempotencyKey: key, executionProfile: other, worktree: cloud });
 	expect(readNewAgentAttempt()).toBeNull();
 });
