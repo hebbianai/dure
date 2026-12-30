@@ -1810,8 +1810,8 @@ async fn chat_stopped_turn(
     }
 }
 
-/// A Chat that moved at rest and got no message since has its handover in the
-/// Chat alone (#2857): a terminal would start knowing nothing of the work.
+/// A Chat whose provider has not read the handover of its move yet has it in
+/// the Chat alone (#2857): a terminal would start knowing nothing of the work.
 async fn refuse_unread_handover(
     state: &ServiceState,
     binding: &dure_app::AgentInteractionBindingV1,

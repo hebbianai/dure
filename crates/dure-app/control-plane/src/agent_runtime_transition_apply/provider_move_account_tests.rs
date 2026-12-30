@@ -17,7 +17,7 @@ use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBod
 use crate::provider_credential_profile::RegisterProviderCredentialProfileBodyV1;
 use crate::workflow_tests::provider_move_tests::{
     Fixture, agent, company, fixture, go_on_with_codex, personal, selected_provider, sql,
-    the_person_asked,
+    stopped_at_a_limit_with_codex_allowed, the_person_asked,
 };
 use crate::{BackendFailureDispositionV1, ServiceState};
 
@@ -730,6 +730,60 @@ async fn an_agent_moved_at_rest_starts_nothing_until_its_next_message() {
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+/// The new provider refuses the turn that goes on where a stopped one ended:
+/// it knows nothing of the work, so the next message brings the handover, once.
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+async fn a_refused_handover_goes_with_the_next_message() {
+    let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    crate::service_fixture::make_fixture_mutation_authority(&mut fixture.state);
+    stopped_at_a_limit_with_codex_allowed(&fixture, None, Vec::new()).await;
+    let state = std::sync::Arc::new(fixture.state);
+    crate::agent_recovery::advance(&state, &agent())
+        .await
+        .unwrap();
+    assert_eq!(selected_provider(&state).await, "codex");
+    let binding = state.store.agent_interaction_for_agent(&agent()).await;
+    let binding = binding.unwrap().unwrap();
+    let session = &binding.interaction_session_id;
+    let conversations =
+        crate::agent_conversation::AgentConversationService::new(state.store.clone());
+    let given = Given::default();
+    given.refuses.store(true, Ordering::SeqCst);
+    let refused = start_queued_turn(&conversations, &given, &binding).await;
+    assert!(refused.is_err(), "{refused:?}");
+    let waits = state.store.has_queued_agent_turns(session).await;
+    assert!(!waits.unwrap());
+
+    given.refuses.store(false, Ordering::SeqCst);
+    let sent: dure_app::AgentStartTurnIntentV1 = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "interactionSessionId": session,
+        "runtime": binding.runtime,
+        "turnId": "turn-person",
+        "clientMessageId": "person-1",
+        "input": "Add the totals.",
+        "requestedAtMs": crate::now_ms().unwrap(),
+    }))
+    .unwrap();
+    conversations.start_turn(&given, &sent, None).await.unwrap();
+    let unread = state.store.unread_handovers(session, "Thanks.").await;
+    assert!(unread.unwrap().is_empty());
+    let inputs = given.inputs.lock().unwrap().clone();
+    let [first] = inputs.as_slice() else {
+        panic!("{inputs:?}");
+    };
+    assert_eq!(
+        first.matches("so Dure moved it to Codex").count(),
+        1,
+        "{first}"
+    );
+    assert!(
+        first.ends_with("--- What you are asked now ---\nAdd the totals."),
+        "{first}"
     );
 }
 
