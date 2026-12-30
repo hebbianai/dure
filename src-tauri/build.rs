@@ -19,7 +19,8 @@ fn git_output(args: &[&str]) -> Option<String> {
 /// Cargo runs a build script again on every build while a path it watches is
 /// missing, so only paths that exist are named. A checkout of one branch has
 /// no `packed-refs`, and a packed branch has no file of its own until it moves:
-/// its folder is watched for that file instead.
+/// the nearest folder that exists is watched for that file instead (Git also
+/// removes the empty folder of an `agent/x` branch it packed).
 fn emit_git_revision_rerun_paths() {
     let watch = |path: &Path| {
         if path.exists() {
@@ -34,7 +35,7 @@ fn emit_git_revision_rerun_paths() {
             let reference_path = Path::new(&reference_path);
             if reference_path.exists() {
                 watch(reference_path);
-            } else if let Some(folder) = reference_path.parent() {
+            } else if let Some(folder) = reference_path.ancestors().skip(1).find(|p| p.exists()) {
                 watch(folder);
             }
         }
