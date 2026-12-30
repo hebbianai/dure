@@ -48,7 +48,7 @@ fn ensure_local_request(required_capabilities: &[String]) -> Result<(), BackendD
 
 fn validate_request(body: &Value) -> Result<(), BackendDispatchError> {
     if body != &json!({ "schemaVersion": 1 }) {
-        return Err(BackendDispatchError::terminal("backend_request_invalid"));
+        return Err(BackendDispatchError::terminal("request_invalid"));
     }
     Ok(())
 }
@@ -351,9 +351,9 @@ mod tests {
             json!({ "schemaVersion": 1, "extra": true }),
         ] {
             let status_err = status(&caps, &bad).await.unwrap_err();
-            assert_eq!(status_err.code, "backend_request_invalid");
+            assert_eq!(status_err.code, "request_invalid");
             let request_err = request(&caps, &bad).await.unwrap_err();
-            assert_eq!(request_err.code, "backend_request_invalid");
+            assert_eq!(request_err.code, "request_invalid");
         }
     }
 
