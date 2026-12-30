@@ -105,7 +105,11 @@ export function agentRestartEntries(menu: RestartMenu): RestartEntry[] {
 				]
 			: [];
 
-	const reason = interruption(menu);
+	// A row that hasn't been asked yet, such as one behind the agent the run
+	// stops at, may still hold a draft that only the backend sees.
+	const reason =
+		interruption(menu) ??
+		(held && isPending(held.state) ? "agents.restart.losesText" : undefined);
 	const turn = reason === "agents.restart.stopsTurn";
 
 	const entries: RestartEntry[] = [];
@@ -122,7 +126,7 @@ export function agentRestartEntries(menu: RestartMenu): RestartEntry[] {
 			label: t("agents.update.paneAction", { version }),
 			disabled,
 		});
-	} else if (menu.run && !(immediate && missingId && !reason)) {
+	} else if (menu.run) {
 		entries.push({
 			way: "run",
 			label: t(turn ? "agents.restart.afterTurn" : "agents.restart.action"),

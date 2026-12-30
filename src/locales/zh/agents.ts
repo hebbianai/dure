@@ -1137,7 +1137,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.cancel": "取消重启",
 	"agents.restart.restarting": "正在重启…",
 	"agents.restart.done": "{name} 已重启。对话会继续。",
-	"agents.restart.refused": "{name} 仍在运行。没有任何更改。请重试。",
+	"agents.restart.refused": "{name} 未重启，仍在运行。",
 	"agents.restart.startFailed": "{name} 已停止，但未能重新启动。",
 	"agents.restart.openToResume": "打开它即可恢复。",
 	"agents.restart.stoppedLine": "{agent} 正在等待重启：更新在“{name}”处停止。打开“更新代理”，重新启动它或跳过它继续。",

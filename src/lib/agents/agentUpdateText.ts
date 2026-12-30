@@ -193,8 +193,8 @@ export function agentRestartText(
 
 /** What an agent's pane says of its row in the Update agents run, in the
  * list's words. One that waits for its current work to end also names
- * Refresh, which restarts it now and stops that work. The large window
- * has no Refresh action. While the run stops at another agent, `stoppedAt`, it
+ * Restart now, which stops that work. The large window has no such
+ * action. While the run stops at another agent, `stoppedAt`, it
  * asks nothing, and says so. */
 export function agentUpdatePaneText(
 	state: AgentUpdateRowState,

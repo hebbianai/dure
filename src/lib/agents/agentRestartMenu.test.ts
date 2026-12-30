@@ -102,6 +102,21 @@ describe("restart menu", () => {
 		},
 	);
 
+	it("keeps an immediate way while the run stops at another agent", () => {
+		const detail = "Its unsent text is lost.";
+		const ready = { kind: "ready", scheduled: false } as const;
+		expect(
+			agentRestartEntries({ ...local, held: { restart: true, state: ready } }),
+		).toEqual([cancel, { ...now, detail }]);
+		expect(
+			agentRestartEntries({
+				...local,
+				version: "0.3.111",
+				held: { state: ready },
+			}),
+		).toEqual([{ ...now, detail: `${detail} Starts with Dure 0.3.111.` }]);
+	});
+
 	it("orders overlapping losses by turn, background work, draft and question", () => {
 		const held = waiting("controller_input_pending");
 		const input = runtime({ attention: "input_required" });
@@ -153,7 +168,13 @@ describe("restart menu", () => {
 	);
 
 	it("keeps the reason on the disabled immediate entry and disables both during a rehost", () => {
+		// The backend starts an agent without a conversation fresh.
 		expect(agentRestartEntries({ ...local, missingId: true })).toEqual([
+			restart,
+		]);
+		expect(
+			agentRestartEntries({ ...local, run: false, missingId: true }),
+		).toEqual([
 			{
 				way: "refresh",
 				label: "Restart",

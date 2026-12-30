@@ -1138,7 +1138,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.cancel": "再起動をキャンセル",
 	"agents.restart.restarting": "再起動中…",
 	"agents.restart.done": "{name} を再起動しました。会話はそのまま続きます。",
-	"agents.restart.refused": "{name} は引き続き実行中です。何も変わっていません。もう一度お試しください。",
+	"agents.restart.refused": "{name} は再起動されず、そのまま動いています。",
 	"agents.restart.startFailed": "{name} は停止しましたが、再び起動しませんでした。",
 	"agents.restart.openToResume": "開いて再開してください。",
 	"agents.restart.stoppedLine": "{agent} は再起動を待っています。「{name}」で更新が止まりました。「エージェントを更新」を開き、そのエージェントをもう一度起動するか、除いて続けてください。",

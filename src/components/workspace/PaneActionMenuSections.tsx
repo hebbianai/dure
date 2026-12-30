@@ -181,7 +181,7 @@ export function buildPaneActionMenuSections({
   /** The pane's Maximize / Restore toggle; grid panes only. */
   maximize?: PaneMaximizeToggle;
 }) {
-  const sections: PaneActionMenuSection[] = [];
+  const sections: PaneActionMenuSection[] = quickCommands ? [quickCommands] : [];
   if (agent) {
     sections.push({
       id: "restart",
@@ -203,7 +203,6 @@ export function buildPaneActionMenuSections({
       })),
     });
   }
-  if (quickCommands) sections.push(quickCommands);
   if (desktopId) {
     // 방향을 고른 다음 "새 pane에 무엇을 띄울지"를 고른다(시안 472:26050).
     //

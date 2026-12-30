@@ -1137,7 +1137,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.cancel": "Annuler le redémarrage",
 	"agents.restart.restarting": "Redémarrage…",
 	"agents.restart.done": "{name} a redémarré. La conversation continue.",
-	"agents.restart.refused": "{name} est toujours en cours d’exécution. Rien n’a changé. Réessayez.",
+	"agents.restart.refused": "{name} n’a pas été redémarré et continue de s’exécuter.",
 	"agents.restart.startFailed": "{name} s’est arrêté, mais n’a pas redémarré.",
 	"agents.restart.openToResume": "Ouvrez-le pour le reprendre.",
 	"agents.restart.stoppedLine": "{agent} attend de redémarrer : la mise à jour s’est arrêtée à « {name} ». Ouvrez « Mettre à jour les agents » pour le redémarrer ou continuer sans lui.",

@@ -1138,7 +1138,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.cancel": "Cancelar reinicio",
 	"agents.restart.restarting": "Reiniciando…",
 	"agents.restart.done": "{name} se reinició. La conversación continúa.",
-	"agents.restart.refused": "{name} sigue en ejecución. Nada cambió. Vuelve a intentarlo.",
+	"agents.restart.refused": "{name} no se reinició y sigue en ejecución.",
 	"agents.restart.startFailed": "{name} se detuvo, pero no volvió a iniciarse.",
 	"agents.restart.openToResume": "Ábrelo para reanudarlo.",
 	"agents.restart.stoppedLine": "{agent} espera para reiniciarse: la actualización se detuvo en «{name}». Abre «Actualizar agentes» para iniciarlo de nuevo o seguir sin él.",

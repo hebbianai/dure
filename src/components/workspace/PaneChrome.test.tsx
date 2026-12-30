@@ -307,7 +307,7 @@ function olderLocalAgent(
   return agent;
 }
 
-const UPDATE_ITEM = "Dure 0.2.151(으)로 업데이트";
+const UPDATE_ITEM = "Dure 0.2.151 버전으로 업데이트";
 
 /** Remote SSH managed Agent shared by the rehost workflow tests. */
 function remoteRehostAgent(
@@ -1813,8 +1813,8 @@ describe("PaneChrome", () => {
     const menu = await screen.findByRole("menu");
     const items = within(menu).getAllByRole("menuitem");
     const entries = items.filter(item => /다시 시작|새로고침/.test(item.textContent!));
-    expect(items.slice(0, 2)).toEqual(entries);
-    expect(items[2].textContent).toContain(t("workspace.quickCommands.menu"));
+    expect(items[0].textContent).toContain(t("workspace.quickCommands.menu"));
+    expect(items.slice(1, 3)).toEqual(entries);
     expect(entries.map(item => item.textContent?.trim())).toEqual([
       "이번 턴이 끝나면 다시 시작", "지금 다시 시작현재 턴을 중단합니다.",
     ]);
@@ -2035,7 +2035,7 @@ describe("PaneChrome", () => {
     useStore.setState({ agentActivity: { [agent.id]: "working" } });
     renderAgentPane(agent);
     const update = await findUpdateMenuItem();
-    const now = screen.getByRole("menuitem", { name: /^지금 다시 시작\s*현재 턴을 중단합니다\. Dure 0\.2\.151\(으\)로 시작합니다\.$/ });
+    const now = screen.getByRole("menuitem", { name: /^지금 다시 시작\s*현재 턴을 중단합니다\. Dure 0\.2\.151 버전으로 시작합니다\.$/ });
     expect(update.nextElementSibling).toBe(now);
     fireEvent.click(now);
     await waitFor(() => expect(buildRehostMocks.rehostManagedBuild).toHaveBeenCalledOnce());

@@ -1166,7 +1166,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.restart.cancel": "Cancel restart",
 	"agents.restart.restarting": "Restarting…",
 	"agents.restart.done": "{name} restarted. The conversation goes on.",
-	"agents.restart.refused": "{name} is still running. Nothing changed. Try again.",
+	"agents.restart.refused": "{name} wasn't restarted and still runs.",
 	"agents.restart.startFailed": "{name} stopped, but didn't start again.",
 	"agents.restart.openToResume": "Open it to resume it.",
 	"agents.restart.stoppedLine": "{agent} waits to restart: the update stopped at “{name}”. Open Update agents to start it again or go on without it.",
