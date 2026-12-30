@@ -314,7 +314,7 @@ mod tests {
 
     use super::super::{
         handover::ask,
-        wire::{Said, Teller},
+        wire::{Said, Teller, closes},
     };
     use crate::Format;
 
@@ -339,6 +339,8 @@ mod tests {
                 if tell.tell(&reply).is_ok() && matches!(reply, Said::Opened(_)) {
                     let _ = tell.tell(&Said::Sound(vec![0.25; 320]));
                 }
+                // Keep the peer present for the socket identity check.
+                closes(&peer, Some(CONNECT_TIMEOUT));
             });
             Ok(())
         })
