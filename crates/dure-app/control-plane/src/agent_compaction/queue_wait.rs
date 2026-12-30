@@ -5,16 +5,17 @@ use crate::{
     agent_conversation_outcome::{
         ChatRuntime, ConversationOutcome, OUTCOME_TAIL_ROWS, latest_turn_completed, read_tail,
     },
-    agent_inbox::Attempt,
+    agent_inbox::{Attempt, Away},
     agent_runtime_projection::{AgentRuntimeObservedV1 as Observed, read_unwaited},
     agent_runtime_transition_apply::deferred::require_wake_available,
+    agent_spawn_parent_claim::{CurrentBinding, current_binding},
     limit_stop::{self, LimitRecovery},
 };
 use dure_app::{
     AgentClientMessageIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
     AgentInteractionSessionIdV1, AgentQueuedInputPageV1, AgentQueuedTurnStateV1,
-    AgentQueuedTurnStore, AgentRuntimeBindingAuthorityV1, AgentTimelinePageV1, AgentTimelineStore,
-    DomainStoreErrorV1,
+    AgentQueuedTurnStore, AgentRuntimeBindingAuthorityV1, AgentTimelineCursorV1,
+    AgentTimelineEpochV1, AgentTimelinePageV1, AgentTimelineStore, DomainStoreErrorV1,
 };
 use dure_app_sqlite::ContextStep;
 use sha2::{Digest, Sha256};
@@ -24,7 +25,20 @@ const LONG_WAIT: i64 = 2 * 60 * 60 * 1_000;
 
 pub(super) struct Pile {
     session: AgentInteractionSessionIdV1,
+    epoch: AgentTimelineEpochV1,
     through: i64,
+}
+
+impl Pile {
+    fn prefix(&self, id: &AgentIdV1) -> String {
+        let key = format!(
+            "{}:{}:{}",
+            id.as_str(),
+            self.session.as_str(),
+            self.epoch.as_str()
+        );
+        format!("queue-wait-{:x}-", Sha256::digest(key))
+    }
 }
 
 impl Pending {
@@ -53,6 +67,30 @@ impl Pending {
 }
 
 impl Compactions {
+    #[cfg(test)]
+    pub(crate) fn queue_is_settled(&self, id: &AgentIdV1) -> bool {
+        self.settled_queues.lock().unwrap().contains_key(id)
+    }
+
+    // A drain and refill may coalesce into one event. Only overlapping
+    // inputs in the same timeline extend the pile we already reported.
+    fn already_settled(&self, id: &AgentIdV1, pile: &Pile, oldest: i64) -> bool {
+        let mut settled = self
+            .settled_queues
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(prior) = settled.get_mut(id)
+            && prior.session == pile.session
+            && prior.epoch == pile.epoch
+            && oldest <= prior.through
+        {
+            prior.through = prior.through.max(pile.through);
+            return true;
+        }
+        settled.remove(id);
+        false
+    }
+
     pub(crate) fn queue_changed(&self, id: &AgentIdV1) {
         self.pending.mark(id, Change::Queue);
     }
@@ -341,7 +379,7 @@ async fn alive(state: &ServiceState, binding: &AgentInteractionBindingV1) -> boo
                 .flatten()
                 .is_some_and(|page| {
                     ConversationOutcome::from_page(&page)
-                        .provider_exit
+                        .exit_to_report()
                         .is_none()
                 })
         }
@@ -352,17 +390,23 @@ async fn alive(state: &ServiceState, binding: &AgentInteractionBindingV1) -> boo
 async fn send(state: &ServiceState, recipient: &AgentIdV1, message: InboxMessage) -> Advice {
     let target = ChildParent::Agent {
         agent_id: recipient.clone(),
-        session: None,
+        session: match current_binding(state, recipient).await {
+            CurrentBinding::Terminal(session) => Some(session),
+            _ => None,
+        },
     };
     let inbox = match AgentInbox::waking(state, &target).await {
         Ok(Some(inbox)) => inbox,
         Ok(None) => return Advice::Wait,
+        Err(error) if Away::of(&error) == Some(Away::Silent) => return Advice::RetryTerminal,
         Err(_) => return Advice::WaitForChange,
     };
     let typed = match &inbox {
         AgentInbox::Conversation(binding) if !alive(state, binding).await => {
             return Advice::WaitForChange;
         }
+        // Typing leaves no durable receipt. A restart could wake it again.
+        AgentInbox::Resting(resting) if !resting.has_inbox => return Advice::WaitForChange,
         AgentInbox::Terminal(session) => {
             let ready = state
                 .compactions
@@ -374,14 +418,15 @@ async fn send(state: &ServiceState, recipient: &AgentIdV1, message: InboxMessage
                 .map(|t| t.ready || t.idle);
             let ready = match ready {
                 Some(ready) => ready,
-                None => crate::agent_inbox::prompt_host(state, session)
-                    .await
-                    .is_ok_and(|host| {
-                        host.agent_runtime_state.is_some_and(|runtime| {
-                            crate::agent_inbox::accepts_advice(&runtime)
-                                || runtime.ready_for_wake(&session.terminal_epoch)
-                        })
-                    }),
+                None => {
+                    let Ok(host) = crate::agent_inbox::prompt_host(state, session).await else {
+                        return Advice::RetryTerminal;
+                    };
+                    host.agent_runtime_state.is_some_and(|runtime| {
+                        crate::agent_inbox::accepts_advice(&runtime)
+                            || runtime.ready_for_wake(&session.terminal_epoch)
+                    })
+                }
             };
             if !ready {
                 return Advice::WaitForChange;
@@ -462,21 +507,25 @@ async fn inspect(state: &ServiceState, id: &AgentIdV1, now: i64) -> Result<(), D
         // The queue changed between reads. Its notification will refresh it.
         return Ok(());
     }
-    // Keep extending the observed end while inputs still overlap. When
-    // notifications coalesce a full drain and refill, the new head is past it.
-    if let Some(pile) = service
-        .settled_queues
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_mut(id)
-        && pile.session == *session
-        && first.sequence <= pile.through
-    {
-        pile.through = pile.through.max(max_seq);
+    let Some(AgentInputReceiptV1::Queued { receipt }) = state
+        .store
+        .inspect_agent_input(session, &first.client_message_id)
+        .await?
+    else {
+        return Ok(());
+    };
+    if receipt.state != AgentQueuedTurnStateV1::Queued {
         return Ok(());
     }
-
-    if now < deadline {
+    // A handover can carry a waiting input into a different timeline.
+    // Its queue position belongs to the epoch where it began waiting.
+    let cursor = receipt.timeline_cursor;
+    let pile = Pile {
+        session: session.clone(),
+        epoch: cursor.epoch.clone(),
+        through: max_seq,
+    };
+    if service.already_settled(id, &pile, first.sequence) || now < deadline {
         return Ok(());
     }
     let Ok(Some(recipient)) = crate::agent_manager::manager_of(&state.store, id).await else {
@@ -496,14 +545,12 @@ async fn inspect(state: &ServiceState, id: &AgentIdV1, now: i64) -> Result<(), D
     if !can_run(state, &observed, &page.binding).await || !eligible(state, &page, now).await? {
         return Ok(());
     }
-    let prefix = format!(
-        "queue-wait-{:x}-",
-        Sha256::digest(format!("{}:{}", id.as_str(), session.as_str()))
-    );
+    let prefix = pile.prefix(id);
     if previous(state, &recipient, &prefix, first.sequence).await?
         || notify(
             state,
             &page,
+            &cursor,
             &recipient,
             format!("{prefix}{max_seq}"),
             wait,
@@ -515,13 +562,7 @@ async fn inspect(state: &ServiceState, id: &AgentIdV1, now: i64) -> Result<(), D
             .settled_queues
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                id.clone(),
-                Pile {
-                    session: session.clone(),
-                    through: max_seq,
-                },
-            );
+            .insert(id.clone(), pile);
     }
     Ok(())
 }
@@ -529,29 +570,22 @@ async fn inspect(state: &ServiceState, id: &AgentIdV1, now: i64) -> Result<(), D
 async fn notify(
     state: &ServiceState,
     page: &AgentTimelinePageV1,
+    cursor: &AgentTimelineCursorV1,
     recipient: &AgentIdV1,
     input_id: String,
     wait: dure_app::AgentQueuedInputWaitV1,
     now: i64,
 ) -> Result<bool, DomainStoreErrorV1> {
     let id = &page.binding.agent_id;
-    let session = &page.binding.interaction_session_id;
     let pending = &state.compactions.pending.queue;
+    // A busy provider gives an input back at its original place, with a
+    // newer receipt. A turn may have ended between those two rows.
     let first = &page.queued_inputs.inputs[0];
-    let Some(AgentInputReceiptV1::Queued { receipt }) = state
-        .store
-        .inspect_agent_input(session, &first.client_message_id)
-        .await?
-    else {
-        return Ok(false);
-    };
-    if receipt.state != AgentQueuedTurnStateV1::Queued {
-        return Ok(false);
-    }
-    let cursor = receipt.timeline_cursor;
     let ended = latest_turn_completed(&state.store, &page.binding)
         .await?
-        .is_some_and(|seq| cursor.epoch != page.binding.timeline_epoch || seq > cursor.sequence);
+        .is_some_and(|seq| {
+            cursor.epoch != page.binding.timeline_epoch || seq > cursor.sequence.min(first.sequence)
+        });
     let message = InboxMessage {
         ids: InboxMessageIds {
             interaction_id: format!("message.{input_id}"),

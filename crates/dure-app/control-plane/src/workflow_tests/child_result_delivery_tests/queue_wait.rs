@@ -136,6 +136,81 @@ async fn one_notice_per_pile_survives_partial_drains_restart_and_backdated_input
 }
 
 #[tokio::test]
+async fn a_new_timeline_can_start_a_pile_at_a_lower_sequence_in_the_same_session() {
+    for restart in [false, true] {
+        let (_root, mut state, busy, mut chat) = setup().await;
+        let now = crate::now_ms().unwrap();
+        let since = now - TWO_HOURS;
+        enqueue(&state, &chat, "first", since).await;
+        enqueue(&state, &chat, "second", since).await;
+        check(&state, &chat, now).await;
+        assert_eq!(busy.provider.steered().len(), 1);
+        let binding = &chat.binding;
+        let session = &binding.interaction_session_id;
+        let old = state
+            .store
+            .read_queued_agent_turns(session, 0)
+            .await
+            .unwrap();
+        let next = state
+            .store
+            .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                expected_binding_revision: binding.binding_revision,
+                source: binding.runtime.clone(),
+                source_execution_profile: binding.execution_profile.clone(),
+                target: AgentProviderRuntimeFenceV1 {
+                    runtime_generation: "new-runtime".into(),
+                    provider_epoch: "new-provider".into(),
+                },
+                target_execution_profile: binding.execution_profile.clone(),
+                provider_conversation_ref: Some("another-conversation".into()),
+                replaced_at_ms: binding.updated_at_ms + 1,
+                target_provider_id: None,
+            })
+            .await
+            .unwrap();
+        assert_ne!(next.timeline_epoch, binding.timeline_epoch);
+        assert_eq!(&next.interaction_session_id, session);
+        chat.binding = next;
+        enqueue(&state, &chat, "new", since).await;
+        let new = state
+            .store
+            .read_queued_agent_turns(&chat.binding.interaction_session_id, 0)
+            .await
+            .unwrap();
+        assert_eq!(new.inputs.len(), 1);
+        assert!(new.inputs[0].sequence < old.inputs[1].sequence);
+        if restart {
+            state.compactions = Default::default();
+        }
+        check(&state, &chat, now).await;
+        assert_eq!(busy.provider.steered().len(), 2, "restart={restart}");
+        state.compactions = Default::default();
+        check(&state, &chat, now).await;
+        assert_eq!(busy.provider.steered().len(), 2, "restart={restart}");
+    }
+}
+
+#[tokio::test]
+async fn a_young_refill_forgets_the_settled_pile_even_when_the_drain_was_missed() {
+    let (_root, state, busy, chat) = setup().await;
+    let id = &chat.binding.agent_id;
+    let now = crate::now_ms().unwrap();
+    enqueue(&state, &chat, "first", now - TWO_HOURS).await;
+    check(&state, &chat, now).await;
+    assert!(state.compactions.queue_is_settled(id));
+    withdraw(&state, &chat, "first").await;
+    enqueue(&state, &chat, "new", now).await;
+    check(&state, &chat, now).await;
+    assert!(!state.compactions.queue_is_settled(id));
+    assert_eq!(busy.provider.steered().len(), 1);
+    check(&state, &chat, now + TWO_HOURS).await;
+    assert_eq!(busy.provider.steered().len(), 2);
+}
+
+#[tokio::test]
 async fn a_large_queue_uses_the_last_page_for_restart_and_the_first_for_the_age() {
     let (_root, mut state, busy, chat) = setup().await;
     let now = crate::now_ms().unwrap();
@@ -246,6 +321,41 @@ async fn a_terminal_inbox_keeps_the_titled_notice_across_restart() {
 }
 
 #[tokio::test]
+async fn an_app_started_terminal_manager_receives_the_notice_in_its_checkpoint_inbox() {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    prepare_exact_session_run(&state).await;
+    let manager = AgentIdV1::new("coordinator-1").unwrap();
+    assert!(
+        state
+            .store
+            .agent_runtime_selection(&manager)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let host = state
+        .store
+        .agent_checkpoint_binding_authority(&manager)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &host, "ready", "waiting", ("none", None), "1");
+    let (chat, _) = chat_agent(&state, "worker", "Worker", "work", "worker-session").await;
+    choose(&state, &chat, json!({"agentId":manager})).await;
+    let now = crate::now_ms().unwrap();
+    enqueue(&state, &chat, "first", now - TWO_HOURS).await;
+    check(&state, &chat, now).await;
+    assert!(
+        state
+            .store
+            .last_notice("message.queue-wait-")
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn a_question_or_approval_defers_the_notice_until_answered() {
     for kind in [
         AgentPendingRequestKindV1::Question,
@@ -288,6 +398,26 @@ async fn queued_input_behind_a_login_or_closed_runtime_stays_quiet() {
     chat.stop(&state).await;
     check(&state, &chat, now).await;
     assert!(busy.provider.steered().is_empty());
+}
+
+#[tokio::test]
+async fn a_chat_manager_left_ended_by_a_backend_restart_receives_one_input() {
+    let (_root, state, mut busy, chat) = setup().await;
+    busy.end_turn(&state).await;
+    let ended = busy.coordinator.session_ended(
+        "left",
+        json!({
+            "reason": crate::agent_conversation_outcome::LEFT_ENDED
+        }),
+    );
+    busy.coordinator.commit(&state, vec![ended]).await;
+    let now = crate::now_ms().unwrap();
+    enqueue(&state, &chat, "first", now - TWO_HOURS).await;
+    check(&state, &chat, now).await;
+    check(&state, &chat, now).await;
+    let waiting = busy.queue(&state).await;
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].preview.starts_with("1 message has been waiting"));
 }
 
 #[tokio::test]
@@ -507,6 +637,75 @@ async fn only_a_wakeable_resting_chat_that_did_not_hit_a_limit_is_overdue() {
 }
 
 #[tokio::test]
+async fn transient_terminal_host_errors_retry_after_backoff_without_a_manager_change() {
+    use super::super::terminal_inbox_tests::report;
+    // A silent Host fails inbox resolution. A healthy but still starting Host
+    // fails the subsequent prompt check.
+    for (field, value) in [("health", "unreachable"), ("lifecycle", "starting")] {
+        let (_root, state, _, prompts) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed])
+                .await;
+        let (manager, _repo) = spawn_linked_child(&state).await;
+        let id = &manager.plan.agent_id;
+        let host = state
+            .store
+            .agent_checkpoint_binding_authority(id)
+            .await
+            .unwrap()
+            .unwrap();
+        report(&state, &host, "waiting", ("none", None));
+        let path = state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", host.binding.session_id));
+        let mut session: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        session[field] = json!(value);
+        fs::write(path, session.to_string()).unwrap();
+        let (chat, _) = chat_agent(&state, "worker", "Worker", "work", "worker-session").await;
+        choose(&state, &chat, json!({"agentId":id})).await;
+        let now = crate::now_ms().unwrap() - 300_001;
+        enqueue(&state, &chat, "first", now - TWO_HOURS).await;
+        check(&state, &chat, now).await;
+        report(&state, &host, "waiting", ("none", None));
+        check(&state, &chat, now + 1).await;
+        assert!(prompts.requests().is_empty());
+        state.compactions.retry_actions();
+        check(&state, &chat, now + 300_001).await;
+        assert_eq!(prompts.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_resting_plain_terminal_without_an_inbox_is_left_asleep() {
+    let (_root, mut state, launcher, asleep, _worktree) =
+        super::super::runtime_transition_deferred_tests::hibernated_native("sleeping", "codex")
+            .await;
+    make_fixture_mutation_authority(&mut state);
+    let id = &asleep.intent.source.agent_id;
+    let target = ChildParent::Agent {
+        agent_id: id.clone(),
+        session: None,
+    };
+    assert!(matches!(AgentInbox::waking(&state, &target).await.unwrap(),
+        Some(AgentInbox::Resting(resting)) if !resting.has_inbox));
+    let (chat, _) = chat_agent(&state, "worker", "Worker", "work", "worker-session").await;
+    choose(&state, &chat, json!({"agentId":id})).await;
+    let now = crate::now_ms().unwrap();
+    enqueue(&state, &chat, "first", now - TWO_HOURS).await;
+    check(&state, &chat, now).await;
+    assert!(launcher.requests().is_empty());
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_transition(&asleep.intent.operation_id)
+            .await
+            .unwrap()
+            .unwrap(),
+        asleep
+    );
+}
+
+#[tokio::test]
 async fn a_plain_terminal_retries_a_refusal_but_never_repeats_uncertain_typing() {
     let (_root, state, _, prompts) = fixture_with_delivery(
         vec![LaunchOutcome::Succeed],
@@ -543,6 +742,58 @@ async fn a_plain_terminal_retries_a_refusal_but_never_repeats_uncertain_typing()
     state.compactions.runtime_changed(id);
     check(&state, &chat, now + 600_001).await;
     assert_eq!(prompts.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_busy_requeue_preserves_the_wait_across_a_completed_turn() {
+    let (_root, state, busy, mut chat) = setup().await;
+    let now = crate::now_ms().unwrap();
+    let since = now - TWO_HOURS;
+    enqueue(&state, &chat, "first", since).await;
+    chat.commit(
+        &state,
+        vec![chat.lifecycle("done", AgentTimelineLifecycleStateV1::TurnCompleted)],
+    )
+    .await;
+    let session = &chat.binding.interaction_session_id;
+    let runtime = &chat.binding.runtime;
+    state
+        .store
+        .prepare_queued_agent_turn_with_admission(session, runtime, since + 1, true, None)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .complete_agent_turn_effect_with_admission(
+            &dure_app::AgentCompleteTurnEffectV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                runtime: runtime.clone(),
+                client_message_id: AgentClientMessageIdV1::new("first").unwrap(),
+                state: AgentTurnEffectStateV1::Failed,
+                provider_receipt: Some(json!({"errorCode":"cloud_thread_busy"})),
+                updated_at_ms: since + 2,
+            },
+            Some(dure_app::AgentTurnAdmission {
+                retry: true,
+                rows: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap();
+    let queue = state
+        .store
+        .read_queued_agent_turns(session, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        queue.inputs[0].client_message_id.as_str(),
+        dure_app::refused_steer_queue_id("first")
+    );
+    check(&state, &chat, now + 2).await;
+    assert_eq!(busy.provider.steered().len(), 1);
+    assert!(busy.provider.steered()[0].contains("A turn has ended since it began waiting."));
 }
 
 #[tokio::test]
