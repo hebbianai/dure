@@ -217,7 +217,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.nativeChat.reason.request": "Answer the request above to continue.",
 	"agents.nativeChat.approval.title": "Allow {tool}?",
 	"agents.nativeChat.approval.inTerminal": "Answer this request in the terminal. Dure answers here only a request it can check against the terminal, and it can't check this one.",
-	"agents.resumeChoice.message": "{agent} waits in its terminal. {provider} asks whether to resume this long conversation from a summary or in full. A summary uses less of your quota and can leave out details. Messages to it wait until you answer.",
+	"agents.resumeChoice.message": "{agent} waits in its terminal. {provider} asks whether to resume this long conversation from a summary or in full. A summary uses less of your usage limit and can leave out details. Messages to it wait until you answer.",
 	"agents.resumeChoice.summary": "From a summary",
 	"agents.resumeChoice.terminal": "Answer in its terminal",
 	"agents.nativeChat.answer.openTerminal": "Open the terminal",

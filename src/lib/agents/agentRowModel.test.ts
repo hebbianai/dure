@@ -333,6 +333,9 @@ describe("the activity line", () => {
 		expect(
 			agentRowModel({ ...input, hostWait: { reason: "terminal_dialog" } }).activity,
 		).toEqual({ kind: "terminal_wait", reason: "dialog" });
+		expect(
+			agentRowModel({ ...input, hostWait: { reason: "resume_choice", attentionId: "a1" } }).activity,
+		).toEqual({ kind: "terminal_wait", reason: "dialog" });
 		// Claude's one-time question names itself, over an older report.
 		expect(
 			agentRowModel({

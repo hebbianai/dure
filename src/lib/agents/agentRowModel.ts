@@ -341,7 +341,7 @@ function agentRowActivity(
 		if (notice.message) {
 			return { kind: "program_failure", message: notice.message, ...app };
 		}
-	} else if (notice || hostWait?.reason === "terminal_dialog") {
+	} else if (notice || hostWait?.reason === "terminal_dialog" || hostWait?.reason === "resume_choice") {
 		const message =
 			notice?.message && readableProgramMessage(notice.message)
 				? { message: notice.message }

@@ -54,7 +54,13 @@ const questions = [
 	{ question: "Why?", options: [], otherAnswer: true },
 ] as const;
 
-function hostSays(questionRequest: AgentQuestionRequest | "resume_choice" | undefined) {
+function hostSays(
+	questionRequest: AgentQuestionRequest | "resume_choice" | undefined,
+	attentionId = "attention-8",
+) {
+	const request = questionRequest === "resume_choice"
+		? { inputReason: questionRequest } as const
+		: { questionRequest };
 	act(() =>
 		useStore.setState({
 			sessionAgentRuntimeState: {
@@ -66,10 +72,7 @@ function hostSays(questionRequest: AgentQuestionRequest | "resume_choice" | unde
 					activity: "waiting",
 					attention: questionRequest ? "input_required" : "none",
 					source: "provider_event",
-					...(questionRequest
-						? { attentionId: "attention-8", ...(questionRequest === "resume_choice"
-							? { inputReason: questionRequest } : { questionRequest }) }
-						: {}),
+					...(questionRequest ? { attentionId, ...request } : {}),
 				},
 			},
 		}),
@@ -158,7 +161,8 @@ it("leaves a resume choice to the person and opens the terminal on refusal", asy
 	const select = vi.fn();
 	render(<WorkSideWork agent={agent} nativeView="conversation" onSelectNativeView={select} />);
 	expect(mocks.answers).not.toHaveBeenCalled();
-	mocks.answers.mockRejectedValueOnce({ code: "hmux_attention_response_changed" });
+	mocks.answers.mockRejectedValueOnce({ code: "agent_runtime_native_answer_changed" });
+	await act(() => vi.advanceTimersByTimeAsync(500));
 	const summary = screen.getByRole("button", { name: t("agents.resumeChoice.summary") });
 	await act(async () => fireEvent.click(summary));
 	expect(mocks.answers).toHaveBeenCalledExactlyOnceWith(
@@ -177,4 +181,39 @@ it("opens the resume menu in its terminal without answering", () => {
 	fireEvent.click(screen.getByRole("button", { name: t("agents.resumeChoice.terminal") }));
 	expect(select).toHaveBeenCalledWith("terminal");
 	expect(mocks.answers).not.toHaveBeenCalled();
+});
+
+it("does not carry a press across two resume choices or accept a held Enter", async () => {
+	hostSays("resume_choice");
+	render(<WorkSideWork agent={agent} nativeView="conversation" onSelectNativeView={() => {}} />);
+	const summary = () => screen.getByRole("button", { name: t("agents.resumeChoice.summary") });
+	await act(() => vi.advanceTimersByTimeAsync(500));
+	fireEvent.pointerDown(summary());
+	hostSays("resume_choice", "another-menu");
+	await act(() => vi.advanceTimersByTimeAsync(500));
+	fireEvent.click(summary(), { detail: 1 });
+	expect(mocks.answers).not.toHaveBeenCalled();
+	expect(fireEvent.keyDown(summary(), { key: "Enter", repeat: true })).toBe(false);
+	fireEvent.pointerDown(summary());
+	await act(async () => fireEvent.click(summary(), { detail: 1 }));
+	expect(mocks.answers).toHaveBeenCalledExactlyOnceWith(
+		expect.anything(), "another-menu", "Resume this long conversation?", "Resume from summary",
+	);
+	expect(card()).toBeNull();
+});
+
+it("keeps a delayed refusal from opening a terminal after leaving the card", async () => {
+	hostSays("resume_choice");
+	const select = vi.fn();
+	const { unmount } = render(<WorkSideWork agent={agent} nativeView="conversation" onSelectNativeView={select} />);
+	let refuse!: () => void;
+	mocks.answers.mockReturnValueOnce(new Promise<void>((_, reject) => {
+		refuse = () => reject({ code: "agent_runtime_native_answer_changed" });
+	}));
+	await act(() => vi.advanceTimersByTimeAsync(500));
+	fireEvent.click(screen.getByRole("button", { name: t("agents.resumeChoice.summary") }));
+	expect(mocks.answers).toHaveBeenCalledOnce();
+	unmount();
+	await act(async () => refuse());
+	expect(select).not.toHaveBeenCalled();
 });

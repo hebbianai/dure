@@ -4,6 +4,7 @@ import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRe
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { useNativeAgentQuestionAnswering } from "@/components/agents/useNativeAgentQuestionAnswering";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
+import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { Button } from "@/components/ui/button";
 import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import {
@@ -133,7 +134,7 @@ export function useNativeAgentRequests(
 				state: "failed",
 				failure: nativeAgentInputFailure(cause),
 			});
-			if (waitsOn.current === attentionId) onRefused?.();
+			onRefused?.();
 		}
 	};
 	const sendOption = (
@@ -247,6 +248,56 @@ export function useNativeAgentRequests(
 	};
 }
 
+interface RequestCardProps {
+	requests: NativeAgentRequestsView;
+	/** Shows the terminal itself, for what the card cannot answer; absent
+	 * where no terminal can be shown from here. */
+	onContinueInTerminal?: () => void;
+	className?: string;
+}
+
+function ResumeChoiceCard({
+	requests,
+	onContinueInTerminal,
+	className,
+}: RequestCardProps) {
+	const { held, answers, pressHandlers } = useHeldAnswers(undefined, requests.answersHere);
+	// A late refusal belongs only to the card that sent the answer.
+	const actions = useRef<HTMLDivElement>(null);
+	const openIfHere = () => {
+		if (actions.current) onContinueInTerminal?.();
+	};
+	return (
+		<ChatAlert {...pressHandlers} tone="neutral" role="status" className={className} data-slot="resume-choice">
+			{t("agents.resumeChoice.message", {
+				agent: requests.agentTitle ?? requests.agentId,
+				provider: PROVIDERS.claude.label,
+			})}
+			<div ref={actions} className="mt-2 flex flex-wrap gap-2">
+				{requests.answersHere && (
+					<Button
+						type="button"
+						size="sm"
+						variant="outline"
+						aria-disabled={held || undefined}
+						disabled={requests.answer?.state === "sending"}
+						onClick={(event) => {
+							if (answers(event)) requests.resumeFromSummary(openIfHere);
+						}}
+					>
+						{t("agents.resumeChoice.summary")}
+					</Button>
+				)}
+				{onContinueInTerminal && (
+					<Button type="button" size="sm" variant="outline" onClick={onContinueInTerminal}>
+						{t("agents.resumeChoice.terminal")}
+					</Button>
+				)}
+			</div>
+		</ChatAlert>
+	);
+}
+
 /** The card of the approval or question a native agent waits on, the same
  * on every surface that shows it: what it asks, what it leaves to the
  * terminal, and its answers, or where it is answered when not here. */
@@ -254,37 +305,18 @@ export function NativeAgentRequestCards({
 	requests,
 	onContinueInTerminal,
 	className,
-}: {
-	requests: NativeAgentRequestsView;
-	/** Shows the terminal itself, for what the card cannot answer; absent
-	 * where no terminal can be shown from here. */
-	onContinueInTerminal?: () => void;
-	className?: string;
-}) {
+}: RequestCardProps) {
 	const { approval, question, answerable, answer, stage, terminalEpoch } =
 		requests;
 	if (terminalEpoch === undefined) return null;
 	if (requests.resumeChoice) {
 		return (
-			<ChatAlert tone="neutral" role="status" className={className} data-slot="resume-choice">
-				{t("agents.resumeChoice.message", {
-					agent: requests.agentTitle ?? requests.agentId,
-					provider: PROVIDERS.claude.label,
-				})}
-				<div className="mt-2 flex flex-wrap gap-2">
-					{requests.answersHere && (
-						<Button type="button" size="sm" disabled={answer?.state === "sending"}
-							onClick={() => requests.resumeFromSummary(onContinueInTerminal)}>
-							{t("agents.resumeChoice.summary")}
-						</Button>
-					)}
-					{onContinueInTerminal && (
-						<Button type="button" size="sm" variant="outline" onClick={onContinueInTerminal}>
-							{t("agents.resumeChoice.terminal")}
-						</Button>
-					)}
-				</div>
-			</ChatAlert>
+			<ResumeChoiceCard
+				key={JSON.stringify([requests.agentId, terminalEpoch, requests.resumeChoice.attentionId])}
+				requests={requests}
+				onContinueInTerminal={onContinueInTerminal}
+				className={className}
+			/>
 		);
 	}
 	if (!approval && !question) return null;
