@@ -24,6 +24,7 @@ function useLaunchDefaultsWrite() {
 export function useAgentLaunchPreferences() {
 	const availableProviders = useAvailableProviders();
 	const defaultProvider = useStore((state) => state.uiPrefs.defaultProvider);
+	const moved = useStore((state) => state.defaultProviderUpgrade === "moved");
 	const setUi = useStore((state) => state.setUiPrefs);
 	const skipPermissions = useStore((state) => state.skipPermissions);
 	const permissionsReady = useStore(
@@ -36,6 +37,8 @@ export function useAgentLaunchPreferences() {
 	return {
 		availableProviders,
 		defaultProvider: defaultProvider && isActiveProvider(defaultProvider) ? defaultProvider : undefined,
+		moved,
+		dismissUpgrade: () => useStore.setState({ defaultProviderUpgrade: undefined }),
 		skipPermissions,
 		permissionsReady,
 		providerDefaultsError,

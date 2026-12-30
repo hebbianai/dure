@@ -17,7 +17,7 @@ import {
 	migrateLegacyChatSubmissionsIfNeeded,
 } from "@/lib/agents/chat/agentChatSubmissionStore";
 import { settleDurableAppState } from "@/lib/persistence/durableAppStateSettlement";
-import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
+import { DURABLE_APP_STORE_NAME, PERSIST_VERSION } from "@/lib/persistence/durableAppStoreName";
 import {
 	DurableWriteCoordinator,
 	type ExclusiveLockAuthority,
@@ -375,13 +375,13 @@ describe("localStorage write budget under active multi-agent load (#5271)", () =
 		expect(writes).toEqual([]);
 	});
 
-	it("eagerly migrates legacy stats and chatSubmissions before an agent-ide write strips them", async () => {
+	it.each([PERSIST_VERSION, 11])("eagerly migrates legacy stats and chatSubmissions before an agent-ide write strips them (v%i)", async (version) => {
 		const legacySub = submission("legacy-1");
 		const legacyKey = agentChatSubmissionKey(legacySub);
 		localStorage.setItem(
 			DURABLE_APP_STORE_NAME,
 			JSON.stringify({
-				version: 11,
+				version,
 				state: {
 					...normalizePersistedState({}),
 					stats: {
@@ -398,12 +398,18 @@ describe("localStorage write budget under active multi-agent load (#5271)", () =
 		expect(await migrateLegacyAppStatsIfNeeded()).toBe(true);
 		expect(await migrateLegacyChatSubmissionsIfNeeded()).toBe(true);
 
+		// Hydrate the older document as at startup. Otherwise its different
+		// version is a concurrent write and must survive an unrelated edit.
+		if (version !== PERSIST_VERSION) await useStore.persist.rehydrate();
+
 		// Now an unrelated agent-ide write strips stats & chatSubmissions from agent-ide.
 		useStore.getState().setFileTreeSelected("/repo", "/repo/main.ts");
 		await durableAppStorage.flush();
 		const appStored = JSON.parse(
 			localStorage.getItem(DURABLE_APP_STORE_NAME) ?? "{}",
-		) as { state?: Record<string, unknown> };
+		) as { version: number; state?: Record<string, unknown> };
+		expect(appStored.version).toBe(PERSIST_VERSION);
+		expect(appStored.state?.defaultProviderUpgrade).toBe(version === 11 ? "pending" : undefined);
 		expect(appStored.state?.stats).toBeUndefined();
 		expect(appStored.state?.chatSubmissions).toBeUndefined();
 

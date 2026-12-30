@@ -300,6 +300,11 @@ describe("workStartQueue domain helpers", () => {
 			"Claude Code doesn't trust this folder yet. Start now asks you.",
 		);
 
+		const checking = { kind: "start_blocked", code: "agent_spawn_provider_checking", fromLaunch: false } as const;
+		expect(formatQueueWaitReason(checking, nowMs, "en")).toBe("Waits while Dure checks accounts.");
+		for (const canStartNow of [true, false])
+			expect(canStartQueuedItemNow(summary({ waitReason: checking, canStartNow }))).toBe(canStartNow);
+
 		const notInstalledOnServer = formatQueueWaitReason(
 			{
 				kind: "start_blocked",

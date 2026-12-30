@@ -787,7 +787,7 @@ function DirectTimeline({
 	const startedHere =
 		startedIt &&
 		!(messages ?? []).some((message) =>
-			message.seq > started.seq && (!(started.accountNotice || started.placeNotice) || message.author === snapshot.viewer),
+			message.seq > started.seq && (!(started.providerNotice || started.accountNotice || started.placeNotice) || message.author === snapshot.viewer),
 		);
 	const reset = startedHere ? startNoteReset(started) : undefined;
 	const expired = useClockValue((now) => reset !== undefined && now >= reset, reset !== undefined);

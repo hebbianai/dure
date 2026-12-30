@@ -275,6 +275,13 @@ const DETAILS: QueuedStartDetail[] = [
 	},
 ];
 
+if (baseScene.startsWith("checking")) {
+	DETAILS[0] = {
+		...DETAILS[0],
+		providerId: "auto", accountName: null, model: null, effort: null,
+		waitReason: { kind: "start_blocked", code: "agent_spawn_provider_checking", fromLaunch: false },
+	};
+}
 const activeDetails = baseScene === "many" ? DETAILS : DETAILS.slice(0, 3);
 const SERVER_DETAIL: QueuedStartDetail = {
 	queueId: "queue-server-1",
@@ -678,17 +685,17 @@ if (baseScene.startsWith("settings-")) {
 			);
 	}
 
-	const narrow = baseScene === "narrow";
+	const narrow = baseScene === "narrow" || baseScene === "checking-narrow";
 	createRoot(document.getElementById("root")!).render(
 		<TooltipProvider>
 			<div className="flex h-screen bg-background text-foreground">
-				<WorkConversationList
+				{baseScene !== "checking-narrow" && <WorkConversationList
 					className={
 						narrow
 							? "w-60 shrink-0 border-r border-glass-hairline bg-sidebar pt-2"
 							: "w-64 shrink-0 border-r border-glass-hairline bg-sidebar pt-2"
 					}
-				/>
+				/>}
 				<main className={narrow ? "relative w-80 shrink-0" : "relative min-w-0 flex-1"}>
 					<WorkMain />
 				</main>

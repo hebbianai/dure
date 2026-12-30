@@ -1,4 +1,6 @@
+import type { PickDuringCheck } from "./useWorkProviderCheck";
 import { useLaunchPermissions } from "@/components/settings/useProviderLaunchDefaultsProjection";
+import { autoPermission } from "@/lib/work/newAgentProvider";
 import { CloudAlwaysSwitch } from "./CloudAlwaysSwitch";
 import { CloudEnvironmentPicker } from "./CloudEnvironmentPicker";
 import { cloudWriter } from "@/lib/work/cloudPlace";
@@ -65,12 +67,18 @@ export function WorkNewRunLine({
 	state,
 	disabled,
 	checking = false,
+	refused = false,
+	pickDuringCheck,
+	menu,
 	error,
 	onFolder,
 }: {
 	state: NewState;
 	disabled: boolean;
 	checking?: boolean;
+	refused?: boolean;
+	pickDuringCheck?: PickDuringCheck;
+	menu?: { open: boolean; change(open: boolean): void };
 	error?: string;
 	onFolder(): void;
 }) {
@@ -117,7 +125,10 @@ export function WorkNewRunLine({
 	const account = accountChoices.find(
 		(account) => account.id === choices.accountId,
 	);
-	const cloud = cloudWriter(choices.provider);
+	const auto = state.auto;
+	const automatic = auto?.enabled || auto?.checkingProfile;
+	const cloud = auto?.pending || auto?.missing || (auto?.enabled && !auto.pick)
+		? undefined : cloudWriter(choices.provider);
 	const environment = state.environments.choices.catalog?.find(
 		(item) => item.id === choices.cloud?.environmentId,
 	);
@@ -188,6 +199,9 @@ export function WorkNewRunLine({
 		? state.backendPermission?.state
 		: undefined;
 	const inheritsBypassHere = !remotePermission && inheritsBypass;
+	const permission = automatic ? autoPermission(choices.permission) : choices.permission;
+	const looserDefault = inheritsBypassHere || (remotePermission?.status === "ready" &&
+		(remotePermission.resolved.mode === "skip_permissions" || remotePermission.resolved.mode === "auto_edit"));
 	const inheritOption: RunChoiceOption = (() => {
 		if (!remotePermission) {
 			return {
@@ -222,6 +236,7 @@ export function WorkNewRunLine({
 		};
 	})();
 	const parts = buildWorkNewRunSummary({
+		suggestion: auto?.pick,
 		provider: choices.provider,
 		hostId: choices.hostId,
 		hostName: host,
@@ -238,13 +253,15 @@ export function WorkNewRunLine({
 		modelLabel: modelOption,
 		effort: choices.effort,
 		effortLabel: effortOption,
-		permission: inheritsBypassHere && choices.permission === "inherit" ? "bypass_approvals" : choices.permission,
-		remotePermission,
+		permission: inheritsBypassHere && permission === "inherit" ? "bypass_approvals" : permission,
+		remotePermission: auto?.enabled ? undefined : remotePermission,
 	});
 	return (
 		<>
 			<DropdownMenu
+				open={menu?.open}
 				onOpenChange={(open) => {
+					menu?.change(open);
 					state.catalog.onOpenChange(open);
 					if (open && hasRemoteBackend) {
 						state.backendPermission?.retry();
@@ -254,12 +271,20 @@ export function WorkNewRunLine({
 				<DropdownMenuTrigger asChild>
 					<button
 						type="button"
-						disabled={disabled}
+						disabled={disabled && !pickDuringCheck}
 						className="ml-auto flex min-w-0 items-end gap-x-1 rounded-md px-1 py-1 text-meta text-muted-foreground hover:bg-glass-tint-hover"
 						aria-label={t("work.new.runSettings")}
 					>
-						{checking ? (
+						{pickDuringCheck ? (
+							<span role="status" className="text-end">{t("work.new.waitingForAccounts")}</span>
+						) : refused ? (
+							<span>{t("settings.general.defaultProvider.auto")}</span>
+						) : auto?.pending && automatic ? (
+							<span role="status" className="text-end">{t("work.new.checkingAccounts")}</span>
+						) : checking || auto?.pending ? (
 							<span role="status">{t("common.checking")}</span>
+						) : auto?.missing ? (
+							<span role="status" className="text-status-warn">{t("work.new.providerUnknown")}</span>
 						) : error ? (
 							<span role="status" className="text-status-warn">
 								{error} ·{" "}
@@ -269,6 +294,8 @@ export function WorkNewRunLine({
 										: "work.new.reviewOptions",
 								)}
 							</span>
+						) : (automatic || choices.autoProvider) && !auto?.pick ? (
+							<span>{t("settings.general.defaultProvider.auto")}</span>
 						) : (
 							<span className="flex min-w-0 flex-wrap justify-end gap-x-1">
 								{parts.map((part, index) => (
@@ -295,6 +322,7 @@ export function WorkNewRunLine({
 					align="end"
 					className="w-max min-w-80 max-w-[min(28rem,calc(100vw-2rem))]"
 				>
+					{!pickDuringCheck && <>
 					{state.offline && (
 						<DropdownMenuItem onSelect={() => state.backend.retry()}>
 							{t("work.new.reconnect")}
@@ -383,21 +411,28 @@ export function WorkNewRunLine({
 							onChange={(cloud) => change({ cloud })}
 						/>
 					)}
+					</>}
 					<RunChoice
 						label={t("common.provider")}
-						value={choices.provider}
-						options={providerOptions}
-						onChange={(provider) =>
-							change({
-								provider: provider as Provider,
+						value={auto?.checkingProfile ? "auto" : pickDuringCheck || auto?.missing ? null : automatic ? "auto" : choices.provider}
+						options={[
+							...(auto?.checkingProfile
+								? [{ value: "auto", label: t("settings.general.defaultProvider.auto"), description: t("common.checking"), disabled: true }]
+								: !pickDuringCheck && auto?.supported && !auto.missing
+								? [{ value: "auto", label: t("settings.general.defaultProvider.auto") }] : []),
+							...providerOptions,
+						]}
+						onChange={(selection) =>
+							pickDuringCheck ? pickDuringCheck(selection as Provider) : selection === "auto" ? change({ autoProvider: true }) : change({
+								provider: selection as Provider,
 								accountId: null,
 								model: null,
 								effort: null,
-								permission: "inherit",
+								permission: automatic || auto?.missing ? autoPermission(choices.permission) : "inherit",
 							})
 						}
 					/>
-					<CredentialAccountMenu
+					{(pickDuringCheck || (!automatic && !auto?.missing)) && <CredentialAccountMenu
 						submenu
 						open={accountsOpen}
 						onOpenChange={(open) => {
@@ -417,23 +452,24 @@ export function WorkNewRunLine({
 						provider={choices.provider}
 						accounts={accountChoices}
 						currentAccountId={choices.accountId}
-						disabled={disabled}
+						disabled={disabled && !pickDuringCheck}
 						hostName={choices.hostId ? host : undefined}
 						loading={state.logins.loading}
 						checking={state.logins.observing}
 						onSwitch={(accountId) =>
-							change({ accountId, model: null, effort: null })
+							pickDuringCheck ? pickDuringCheck(choices.provider, accountId) : change({ accountId, model: null, effort: null })
 						}
 						trigger={
 							<span className="flex w-full items-center gap-2 px-2 py-1.5 text-xs">
 								<span className="flex-1 text-left">
-									{t("work.new.account")}
+									{pickDuringCheck && `${providerLabel} · `}{t("work.new.account")}
 								</span>
 								<span className="text-muted-foreground">{accountName}</span>
 							</span>
 						}
-					/>
-					{!choices.cloud && (
+					/>}
+					{!pickDuringCheck && <>
+					{!choices.cloud && !auto?.missing && (!automatic || auto?.pick) && (
 						<>
 							<AgentLaunchSelectionPicker
 								submenu
@@ -470,7 +506,7 @@ export function WorkNewRunLine({
 								disabled={disabled}
 								onSelect={(model) => change({ model, effort: null })}
 							/>
-							<AgentLaunchSelectionPicker
+							{!automatic && <AgentLaunchSelectionPicker
 								submenu
 								label={t("agents.chat.effortLabel")}
 								display={effort}
@@ -485,12 +521,12 @@ export function WorkNewRunLine({
 								]}
 								disabled={disabled}
 								onSelect={(effort) => change({ effort })}
-							/>
+							/>}
 							<RunChoice
 								label={t("agents.chat.permissionLabel")}
-								value={choices.permission}
+								value={permission}
 								options={[
-									inheritOption,
+									...(automatic ? [] : [inheritOption]),
 									...providerLaunchPermissionOverrides(choices.provider).map(
 										(value) => ({
 											value,
@@ -512,6 +548,11 @@ export function WorkNewRunLine({
 									})
 								}
 							/>
+							{automatic && permission === "require_approvals" && looserDefault && (
+								<p className="px-2 pb-1.5 text-xs text-muted-foreground">
+									{t("work.new.autoApprovals")}
+								</p>
+							)}
 							<DropdownMenuSeparator />
 							<DropdownMenuItem onSelect={onFolder}>
 								{t("work.new.folder")}
@@ -557,6 +598,7 @@ export function WorkNewRunLine({
 						]}
 						onChange={(reportsTo) => change({ reportsTo: reportsTo || null })}
 					/>
+					</>}
 				</DropdownMenuContent>
 			</DropdownMenu>
 			{manageOpen && <AccountsDialog onClose={() => setManageOpen(false)} />}

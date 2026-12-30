@@ -1,3 +1,5 @@
+import { PROVIDER_CHOICE, prepareWithProviderCheck, providerCheckIncomplete } from "../../../cli/lib/contracts/launch-provider.mjs";
+import { acceptLaunchProvider, autoPermission, verifyAutoPlan, verifyProviderPlan } from "./newAgentProvider";
 import { canLaunchProvider, launchPlatform } from "@/lib/agents/providerCatalog";
 import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { UNPICKED_ACCOUNT_CHOICES, accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
@@ -21,7 +23,7 @@ import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import { folderAnswersHere } from "@/lib/agents/folderAnswersHere";
 import { FOLDER_TRUST_DECLINED, waitsForFolderTrust } from "@/lib/ipc/dureFolderQuestions";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
-import { resolveAgentRuntimeCredentialPreparation } from "@/lib/agents/agentRuntimeCredentialSwitch";
+import { createRegisteredLoginPreparation, resolveAgentRuntimeCredentialPreparation } from "@/lib/agents/agentRuntimeCredentialSwitch";
 import { resolveProjectBackend } from "@/lib/agents/projectBackend";
 import { readFile, sshReadFile, saveQuickDispatchAttachments } from "@/lib/ipc";
 import { bytesToBase64 } from "@/lib/platform/base64";
@@ -41,13 +43,12 @@ import {
 	stageFailed,
 	agentRunTransportError,
 } from "@/lib/ipc/dureAgentRun";
-import { sameDureBackendRouteTarget } from "@/lib/ipc/dureBackendRoute";
+import { sameDureBackendRouteAuthority, sameDureBackendRouteTarget } from "@/lib/ipc/dureBackendRoute";
 import {
 	acceptLaunchAccount,
 	readNewAgentAttempt,
 	keepNewAgentAttempt,
 	forgetNewAgentAttempt,
-	type PreparedNewAgent,
 	type NewAgentAttempt,
 } from "./newAgentAttempt";
 import {
@@ -58,14 +59,21 @@ import { asRecord } from "@/lib/payloadGuards";
 import { failedStep } from "./failedStart";
 import { givingMessage, keptNote, startSettled } from "./startOutcome";
 import { t } from "@/lib/i18n";
-import type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
+import type { PreparedNewAgent, StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 export type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useWorkNewStore } from "./workNewStore";
 import { useStore } from "@/store";
 
+// Transient controls for the pre-plan wait. Never part of a saved attempt.
+interface ProviderCheck {
+	signal: AbortSignal;
+	checking(active: boolean): void;
+}
+
 export type StartNewAgent = (
 	request: StartNewAgentRequest,
+	check?: ProviderCheck,
 ) => Promise<StartedNewAgent>;
 export class NewAgentNotStarted extends Error {
 	constructor(
@@ -84,7 +92,9 @@ const savedFiles = new Map<
 export async function prepareNewAgentStart(
 	request: StartNewAgentRequest,
 ): Promise<PreparedNewAgent> {
-	if (!canLaunchProvider(request.provider, launchPlatform(Boolean(request.hostId || request.cloud))))
+	if (request.autoProvider && (request.accountId !== null || request.accountChoice === "fixed" ||
+		request.model !== null || request.effort !== null || request.cloud || request.cloudIfPossible)) throw invalidRunReceipt();
+	if (!request.autoProvider && !canLaunchProvider(request.provider, launchPlatform(Boolean(request.hostId || request.cloud))))
 		throw new Error(t("work.new.noTurnEndOnWindows"));
 	if (request.cloud && !cloudWriter(request.provider))
 		throw new Error(t("work.new.backendRequired"));
@@ -110,7 +120,11 @@ export async function prepareNewAgentStart(
 	if (request.projectId && !project)
 		throw new Error(t("agents.quickDispatch.projectGone"));
 	if (request.cloud && project?.sshHostId) throw invalidRunReceipt();
-	const credential = resolveAgentRuntimeCredentialPreparation({
+	if (request.manualLogin && (request.autoProvider || request.accountChoice !== "fixed" || request.cloud || request.cloudIfPossible))
+		throw invalidRunReceipt();
+	const credential = request.manualLogin ? createRegisteredLoginPreparation({
+		provider: request.provider, backendProfileId: route.profileId, targetCredentialId: request.accountId,
+	}) : request.autoProvider ? undefined : resolveAgentRuntimeCredentialPreparation({
 		provider: request.provider,
 		backendProfileId: route.profileId,
 		routeAuthority: route,
@@ -118,13 +132,15 @@ export async function prepareNewAgentStart(
 		agent: undefined,
 		accounts: state.accounts,
 	});
-	const executionProfile = await credential({
+	const executionProfile = await credential?.({
 		routeAuthority: route,
 		checkpoint: () => {},
 		assertRouteAuthority: async () => {
 			await assertDureBackendRouteAuthority(route);
 		},
 	});
+	if (request.manualLogin && (!executionProfile || !sameAgentExecutionProfileV1(request.manualLogin, executionProfile)))
+		throw invalidRunReceipt();
 	const worktree = await startWorktree(request, newAgentFolder(request, state.projects));
 	const files = request.files.map((file) => {
 		if (file.dataB64 === undefined)
@@ -153,12 +169,14 @@ export async function prepareNewAgentStart(
 					: { kind: "no_project" },
 			...(worktree ? { worktree } : {}),
 			...(request.name?.trim() ? { name: request.name.trim() } : {}),
-			providerId: request.provider,
-			executionProfile,
+			providerId: request.autoProvider ? "auto" : request.provider,
+			...(request.interactionPreference ? { interactionPreference: request.interactionPreference } : {}),
+			...(executionProfile ? { executionProfile } : {}),
 			...(request.model ? { model: request.model } : {}),
 			...(request.effort ? { effort: request.effort } : {}),
-			...(request.permission === "inherit"
-				? {}
+			...(request.autoProvider
+				? { permissionOverride: autoPermission(request.permission) }
+				: request.permission === "inherit" ? {}
 				: { permissionOverride: request.permission }),
 			...(request.reportsTo
 				? { parentClaim: { agentId: request.reportsTo } }
@@ -171,11 +189,14 @@ export async function prepareNewAgentStart(
  * no client fallback may create another agent after an uncertain response. */
 async function statusOf(attempt: NewAgentAttempt) {
 	const client = createAgentStartClient();
+	const read = async (route: PreparedNewAgent["route"]) => {
+		const status = await client.status(attempt.request.requestId, route);
+		if ((attempt.request.autoProvider || attempt.request.manualLogin) &&
+			!sameDureBackendRouteAuthority(status.routeAuthority, route)) throw invalidRunReceipt();
+		return status;
+	};
 	try {
-		return await client.status(
-			attempt.request.requestId,
-			attempt.prepared.route,
-		);
+		return await read(attempt.prepared.route);
 	} catch (cause) {
 		if (!dureBackendAuthorityChanged(cause)) throw cause;
 		const previous = attempt.prepared.route;
@@ -191,6 +212,14 @@ async function statusOf(attempt: NewAgentAttempt) {
 			!sameDureBackendRouteTarget(route.target, previous.target)
 		)
 			throw cause;
+		if (attempt.request.autoProvider || attempt.request.manualLogin) {
+			const status = await read(route);
+			// Only a preparation was sent. Recover its files or ask for
+			// its recorded plan on this verified route on explicit retry.
+			if (awaitingProvider(attempt))
+				attempt.prepared = { ...attempt.prepared, route };
+			return status;
+		}
 		attempt.prepared = { ...attempt.prepared, route };
 		await keepNewAgentAttempt(attempt);
 		return client.status(attempt.request.requestId, route);
@@ -244,13 +273,15 @@ async function unlock(
 	throw new NewAgentNotStarted(cause, { ...request, files });
 }
 
-export const startNewAgent: StartNewAgent = async (asked) => {
+export const startNewAgent: StartNewAgent = async (asked, check) => {
 	let attempt = readNewAgentAttempt();
+	let successor: PreparedNewAgent["route"] | undefined;
 	// The cloud refused this start, and it went on here under its second key.
 	const request = attempt?.request.requestId === hereKey(asked.requestId)
 		? { ...asked, requestId: attempt.request.requestId }
 		: asked;
-	if (asked.startOn && (!attempt || asked.requestId !== attempt.request.requestId))
+	if (asked.startOn !== undefined && (!attempt || asked.requestId !== attempt.request.requestId ||
+		asked.autoProvider || asked.manualLogin || attempt.request.autoProvider || attempt.request.manualLogin))
 		throw new Error(t("work.new.startPending"));
 	if (attempt && attempt.request.requestId !== request.requestId)
 		throw new Error(t("work.new.startPending"));
@@ -264,8 +295,17 @@ export const startNewAgent: StartNewAgent = async (asked) => {
 			if (!here) throw invalidRunReceipt();
 			return sendOnHere(here, attempt, status);
 		}
-		if (missingReceipt(status)) {
-			if (!attempt.uncertain)
+		const missing = missingReceipt(status);
+		if (attempt.request.autoProvider || attempt.request.manualLogin) {
+			verifyProviderStatus(attempt, status, missing);
+			if (!request.checkOnly && !awaitingProvider(attempt) &&
+				!sameDureBackendRouteAuthority(status.routeAuthority, attempt.prepared.route))
+				successor = status.routeAuthority;
+		}
+		if (missing) {
+			// The resolved provider is always saved before apply. A lost
+			// preparation alone cannot have delivered the draft.
+			if (!attempt.uncertain || awaitingProvider(attempt))
 				return unlock(attempt, new Error(t("work.new.notStarted")));
 			if (request.checkOnly) throw new Error(t("work.new.startPending"));
 		} else if (removedRun(status) && (request.checkOnly || attempt.prepared.chosenPlace?.kind !== "cloud")) {
@@ -315,15 +355,39 @@ export const startNewAgent: StartNewAgent = async (asked) => {
 			throw new NewAgentNotStarted(cause);
 		}
 	}
-	return sendKept(request, attempt);
+	return sendKept(request, attempt, check, successor);
 };
 
-async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt): Promise<StartedNewAgent> {
+/** statusOf has verified the current route. A replay keeps the plan's
+ * creator generation. A missing plan can be created on the new generation. */
+function verifyProviderStatus({ request, prepared }: NewAgentAttempt, status: DureBackendResponse, missing: boolean) {
+	const receipt = asRecord(status.result.receipt);
+	const recovery = asRecord(receipt?.recovery);
+	const lifecycle = recovery && parseReceiptLifecycle(receipt?.state, recovery, receipt?.terminalCode);
+	if (missing) return;
+	const plan = asRecord(receipt?.plan);
+	if (!lifecycle || receipt?.schemaVersion !== 1 || !plan ||
+		lifecycle.state === "manual_intervention_required") throw invalidRunReceipt();
+	if (request.autoProvider) verifyAutoPlan(prepared, plan);
+	else {
+		const { login } = verifyProviderPlan(prepared, plan);
+		if (!request.manualLogin || !sameAgentExecutionProfileV1(login, request.manualLogin)) throw invalidRunReceipt();
+	}
+}
+
+function awaitingProvider({ request, prepared }: NewAgentAttempt) {
+	return request.autoProvider && prepared.body.providerId === "auto" && !prepared.providerNotice;
+}
+
+async function sendKept(
+	request: StartNewAgentRequest, attempt: NewAgentAttempt, check?: ProviderCheck,
+	successor?: PreparedNewAgent["route"],
+): Promise<StartedNewAgent> {
 	// A stored attempt can still read an earlier answer on this build.
 	const cloud = startCloud(attempt.request, attempt.prepared.chosenPlace);
 	if (cloud && !cloudWriter(attempt.request.provider))
 		throw new NewAgentNotStarted(new Error(t("work.new.backendRequired")));
-	const previousUncertainty = attempt.uncertain;
+	const previousUncertainty = attempt.uncertain && !awaitingProvider(attempt);
 	attempt.uncertain = true;
 	try {
 		await keepNewAgentAttempt(attempt);
@@ -332,11 +396,15 @@ async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt)
 		throw cause;
 	}
 	const retained = attempt;
-	const call = await sendStart(attempt)
+	const call = await (successor
+		? createAgentStartClient().start(attempt.prepared.body, successor)
+		: sendStart(attempt, previousUncertainty ? undefined : check))
 		.catch(async (cause: unknown) => {
+			if (cause instanceof NewAgentNotStarted) throw cause;
 			if (
 				!previousUncertainty &&
 				(dureBackendCapabilityMissing(cause, "agent_spawn.start.v1") ||
+					dureBackendCapabilityMissing(cause, PROVIDER_CHOICE) ||
 					dureBackendCapabilityMissing(cause, "agent_spawn.cloud.v1") ||
 					dureBackendCapabilityMissing(cause, "agent_spawn.cloud_claude.v1") ||
 					dureBackendCapabilityMissing(cause, "agent_spawn.cloud_antigravity.v1") ||
@@ -368,6 +436,8 @@ async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt)
 			}
 			throw agentRunTransportError(cause);
 		});
+	if ((attempt.request.autoProvider || attempt.request.manualLogin) &&
+		!sameDureBackendRouteAuthority(call.routeAuthority, successor ?? attempt.prepared.route)) throw invalidRunReceipt();
 	const settled = await folderAnswered(attempt, call);
 	// Without an answer Dure doesn't know that the cloud refused it.
 	const here = await goOnHere(attempt, settled, prepareNewAgentStart).catch(() => undefined);
@@ -435,18 +505,41 @@ async function folderAnswered(
 
 /** One preview for both a person's typed name and the account decision.
  * Only a missing capability proves that the backend never saw the preview. */
-async function sendStart(attempt: NewAgentAttempt): Promise<DureBackendResponse> {
+async function sendStart(attempt: NewAgentAttempt, check?: ProviderCheck): Promise<DureBackendResponse> {
 	const { prepared, request } = attempt;
 	const { body, route } = prepared;
 	const client = createAgentStartClient();
 	const profile = body.executionProfile;
 	// The login of a place that Dure chose was checked together with it.
-	const choice = prepared.chosenPlace?.kind !== "cloud" && !prepared.accountNotice && profile &&
+	const choice = !request.autoProvider && prepared.chosenPlace?.kind !== "cloud" && !prepared.accountNotice && profile &&
 		(profile.kind === "provider_default" || profile.credential_generation)
 		? request.accountChoice ?? (!request.cloud && profile.kind === "credential_reference" ? "fixed" : undefined)
 		: undefined;
 	let preview: DureBackendResponse | undefined;
-	if (choice) {
+	if (awaitingProvider(attempt)) {
+		const refusalCode = (error: unknown) =>
+			error instanceof DureBackendRequestError && error.failure.kind === "operation" ? error.code : undefined;
+		const signal = check?.signal;
+		check?.checking(true);
+		try {
+			preview = await prepareWithProviderCheck(
+				{ ...body, prepareOnly: true },
+				(question) => client.start(question, route),
+				{ signal, refusalCode },
+			);
+			// A different choice can supersede preparation, never an apply.
+			signal?.throwIfAborted();
+		} catch (error) {
+			if (providerCheckIncomplete(refusalCode(error)) || (signal?.aborted && error === signal.reason)) {
+				return unlock(attempt, signal?.aborted ? signal.reason : error);
+			}
+			throw error;
+		} finally {
+			check?.checking(false);
+		}
+		attempt.prepared = acceptLaunchProvider(prepared, preview.result);
+		await keepNewAgentAttempt(attempt);
+	} else if (choice) {
 		for (const wanted of choice === "app_selected" ? UNPICKED_ACCOUNT_CHOICES : [choice]) {
 			try {
 				preview = await client.start({ ...body, prepareOnly: true, accountChoice: wanted }, route);
@@ -456,6 +549,7 @@ async function sendStart(attempt: NewAgentAttempt): Promise<DureBackendResponse>
 			}
 		}
 		if (preview) {
+			if (request.manualLogin) verifyProviderPlan(prepared, asRecord(asRecord(preview.result.receipt)?.plan));
 			attempt.prepared = acceptLaunchAccount(prepared, preview.result, choice, request.cloud);
 			if (attempt.prepared.accountNotice) await keepNewAgentAttempt(attempt);
 		}
@@ -533,6 +627,8 @@ async function completeStart(
 	const plan = asRecord(receipt?.plan);
 	const planned = asRecord(plan?.request);
 	const login = parseAgentExecutionProfileV1(planned?.executionProfile);
+	const automatic = request.autoProvider ? verifyAutoPlan(start, plan) : undefined;
+	if (request.manualLogin) verifyProviderPlan(start, plan);
 	const note = keptNote(call.result);
 	const place = placeOf(call.result.place, start.body.place);
 	const recovery = asRecord(receipt?.recovery);
@@ -549,7 +645,7 @@ async function completeStart(
 		(planned?.idempotencyKey !== undefined &&
 			planned.idempotencyKey !== request.requestId) ||
 		!sameCloudPlace(planned?.worktree, cloud) ||
-		((request.accountChoice || cloud || start.body.executionProfile?.kind === "credential_reference") &&
+		(!automatic && (request.accountChoice || cloud || start.body.executionProfile?.kind === "credential_reference") &&
 			(planned?.providerId !== request.provider ||
 				!login ||
 				!start.body.executionProfile ||
@@ -616,6 +712,8 @@ async function completeStart(
 	return {
 		requestId: request.requestId,
 		agentId: plan.agentId,
+		...(automatic && start.providerNotice
+			? { providerNotice: { provider: automatic.provider, notice: start.providerNotice } } : {}),
 		...(start.accountNotice && login
 			? { accountNotice: describeLaunchAccount(
 				start.accountNotice, request.accountId, login.kind === "credential_reference" ? login.reference_id : null,

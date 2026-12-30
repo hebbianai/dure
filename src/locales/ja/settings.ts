@@ -1180,6 +1180,8 @@ export const settings: Record<string, string> = {
 	"settings.storage.revealInFolder": "フォルダで表示",
 	"settings.macosPerms.fullDisk.desc": "プロジェクト、ワークツリー、またはシンボリックリンクされたファイルが macOS の保護フォルダに触れる場合に推奨されます",
 	"settings.general.defaultProvider.title": "デフォルトのエージェント",
+	"settings.general.defaultProvider.desc": "自動では残りの利用枠が最も多いエージェントを選びます。",
+	"settings.general.defaultProvider.moved": "自動の選択基準が残りの利用枠に変わりました。新しいエージェントはこれまでどおり {label} で起動します。新しい選択方法を使うには自動を選んでください。",
 	"settings.general.defaultProvider.auto": "自動",
 	"settings.shortcuts.unassign": "割り当てを解除",
 	"settings.providers.wiring.notApplicable": "対象外",
