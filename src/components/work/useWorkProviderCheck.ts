@@ -7,6 +7,20 @@ import type { useWorkNew } from "./useWorkNew";
 
 export type PickDuringCheck = (provider: Provider, accountId?: string | null) => void;
 
+export type ProviderPick = { provider: Provider; accountId?: string | null };
+
+export function pickedRequest(
+	request: StartNewAgentRequest, { provider, accountId }: ProviderPick,
+	selected: ReturnType<typeof useWorkNew>["selectedAccount"],
+): StartNewAgentRequest {
+	return {
+		...request, requestId: crypto.randomUUID(), provider, autoProvider: false, placeChosen: true,
+		accountId: accountId === undefined ? selected(provider, request.hostId) : accountId,
+		accountChoice: accountId === undefined ? "app_selected" : "fixed",
+		permission: autoPermission(request.permission),
+	};
+}
+
 /** A manual pick can replace a waiting preparation only after it has
  * confirmed that no start happened and released the draft. */
 export function useWorkProviderCheck(state: ReturnType<typeof useWorkNew>, launch: StartNewAgent) {
@@ -24,12 +38,7 @@ export function useWorkProviderCheck(state: ReturnType<typeof useWorkNew>, launc
 		let manual: StartNewAgentRequest | undefined;
 		const select: PickDuringCheck = (provider, accountId) => {
 			if (signal.aborted || current.current !== controller) return;
-			manual = {
-				...request, requestId: crypto.randomUUID(), provider, autoProvider: false, placeChosen: true,
-				accountId: accountId === undefined ? state.selectedAccount(provider, request.hostId) : accountId,
-				accountChoice: accountId === undefined ? "app_selected" : "fixed",
-				permission: autoPermission(request.permission),
-			};
+			manual = pickedRequest(request, { provider, accountId }, state.selectedAccount);
 			controller.abort();
 		};
 		try {

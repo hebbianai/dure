@@ -126,6 +126,7 @@ export function WorkNewRunLine({
 		(account) => account.id === choices.accountId,
 	);
 	const auto = state.auto;
+	const automatic = auto?.enabled || auto?.checkingProfile;
 	const cloud = auto?.pending || auto?.missing || (auto?.enabled && !auto.pick)
 		? undefined : cloudWriter(choices.provider);
 	const environment = state.environments.choices.catalog?.find(
@@ -198,7 +199,7 @@ export function WorkNewRunLine({
 		? state.backendPermission?.state
 		: undefined;
 	const inheritsBypassHere = !remotePermission && inheritsBypass;
-	const permission = auto?.enabled ? autoPermission(choices.permission) : choices.permission;
+	const permission = automatic ? autoPermission(choices.permission) : choices.permission;
 	const looserDefault = inheritsBypassHere || (remotePermission?.status === "ready" &&
 		(remotePermission.resolved.mode === "skip_permissions" || remotePermission.resolved.mode === "auto_edit"));
 	const inheritOption: RunChoiceOption = (() => {
@@ -278,7 +279,7 @@ export function WorkNewRunLine({
 							<span role="status" className="text-end">{t("work.new.waitingForAccounts")}</span>
 						) : refused ? (
 							<span>{t("settings.general.defaultProvider.auto")}</span>
-						) : auto?.pending && auto.enabled ? (
+						) : auto?.pending && automatic ? (
 							<span role="status" className="text-end">{t("work.new.checkingAccounts")}</span>
 						) : checking || auto?.pending ? (
 							<span role="status">{t("common.checking")}</span>
@@ -293,7 +294,7 @@ export function WorkNewRunLine({
 										: "work.new.reviewOptions",
 								)}
 							</span>
-						) : auto?.enabled && !auto.pick ? (
+						) : (automatic || choices.autoProvider) && !auto?.pick ? (
 							<span>{t("settings.general.defaultProvider.auto")}</span>
 						) : (
 							<span className="flex min-w-0 flex-wrap justify-end gap-x-1">
@@ -413,9 +414,11 @@ export function WorkNewRunLine({
 					</>}
 					<RunChoice
 						label={t("common.provider")}
-						value={pickDuringCheck || auto?.missing ? null : auto?.enabled ? "auto" : choices.provider}
+						value={auto?.checkingProfile ? "auto" : pickDuringCheck || auto?.missing ? null : automatic ? "auto" : choices.provider}
 						options={[
-							...(!pickDuringCheck && auto?.supported && !auto.missing
+							...(auto?.checkingProfile
+								? [{ value: "auto", label: t("settings.general.defaultProvider.auto"), description: t("common.checking"), disabled: true }]
+								: !pickDuringCheck && auto?.supported && !auto.missing
 								? [{ value: "auto", label: t("settings.general.defaultProvider.auto") }] : []),
 							...providerOptions,
 						]}
@@ -425,11 +428,11 @@ export function WorkNewRunLine({
 								accountId: null,
 								model: null,
 								effort: null,
-								permission: auto?.enabled || auto?.missing ? autoPermission(choices.permission) : "inherit",
+								permission: automatic || auto?.missing ? autoPermission(choices.permission) : "inherit",
 							})
 						}
 					/>
-					{(pickDuringCheck || (!auto?.enabled && !auto?.missing)) && <CredentialAccountMenu
+					{(pickDuringCheck || (!automatic && !auto?.missing)) && <CredentialAccountMenu
 						submenu
 						open={accountsOpen}
 						onOpenChange={(open) => {
@@ -466,7 +469,7 @@ export function WorkNewRunLine({
 						}
 					/>}
 					{!pickDuringCheck && <>
-					{!choices.cloud && !auto?.missing && (!auto?.enabled || auto.pick) && (
+					{!choices.cloud && !auto?.missing && (!automatic || auto?.pick) && (
 						<>
 							<AgentLaunchSelectionPicker
 								submenu
@@ -503,7 +506,7 @@ export function WorkNewRunLine({
 								disabled={disabled}
 								onSelect={(model) => change({ model, effort: null })}
 							/>
-							{!auto?.enabled && <AgentLaunchSelectionPicker
+							{!automatic && <AgentLaunchSelectionPicker
 								submenu
 								label={t("agents.chat.effortLabel")}
 								display={effort}
@@ -523,7 +526,7 @@ export function WorkNewRunLine({
 								label={t("agents.chat.permissionLabel")}
 								value={permission}
 								options={[
-									...(auto?.enabled ? [] : [inheritOption]),
+									...(automatic ? [] : [inheritOption]),
 									...providerLaunchPermissionOverrides(choices.provider).map(
 										(value) => ({
 											value,
@@ -545,7 +548,7 @@ export function WorkNewRunLine({
 									})
 								}
 							/>
-							{auto?.enabled && permission === "require_approvals" && looserDefault && (
+							{automatic && permission === "require_approvals" && looserDefault && (
 								<p className="px-2 pb-1.5 text-xs text-muted-foreground">
 									{t("work.new.autoApprovals")}
 								</p>

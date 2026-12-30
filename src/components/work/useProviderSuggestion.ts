@@ -27,7 +27,7 @@ export function useProviderSuggestion(
 	const target = open && !choices.cloud && !choices.cloudIfPossible && !choices.reportsTo && profile ? profile : undefined;
 	const [answer, setAnswer] = useState<{ key: string; pick?: Suggestion; error?: unknown; wrongRoute?: boolean }>();
 	const inFlight = useRef<Promise<void> | undefined>(undefined);
-	const [support, setSupport] = useState<{ target: string; supported: boolean; missingSince?: number }>();
+	const [support, setSupport] = useState<{ target: string; supported: boolean; older: boolean; missingSince?: number }>();
 	const current = !host && target && support?.target === target ? support : undefined;
 	const answered = useDureBackendAnsweredSince(target ?? "", current?.missingSince);
 	useEffect(() => {
@@ -43,6 +43,7 @@ export function useProviderSuggestion(
 			// answer. A known profile without support is already conclusive.
 			if (live) setSupport({
 				target, supported: !!entry?.protocolSupported && entry.offersProviderChoice === true,
+				older: !!entry && entry.offersProviderChoice !== true,
 				missingSince: !entry && !answered ? since : undefined,
 			});
 		});
@@ -104,12 +105,15 @@ export function useProviderSuggestion(
 		return () => controller.abort();
 	}, [key, target, host, project, permission, interaction, preparing]);
 	const latest = key && answer?.key === key ? answer : undefined;
-	const pending = !!(target && !host && wantAuto && (!current || current.missingSince !== undefined)) || (enabled && !latest);
+	const checkingProfile = !!(target && !host && wantAuto && (!current || current.missingSince !== undefined));
+	const pending = checkingProfile || (enabled && !latest);
 	// An explicit Auto pick cannot silently turn into a direct start when
 	// the person moves this draft to an older host.
 	const unavailable = open && choices.autoProvider === true && !supported && !pending;
 	return {
 		supported,
+		...(checkingProfile ? { checkingProfile: true } : {}),
+		...(current?.older ? { older: true } : {}),
 		afterSetup: () => setSetupRevision((value) => value + 1),
 		enabled,
 		pending,

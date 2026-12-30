@@ -215,6 +215,8 @@ export const work: Record<string, string> = {
 	"work.new.accountSwitched": "{chosen} 계정으로 시작했습니다.",
 	"work.new.providerUnknown": "지금 어디에 여유가 있는지 알 수 없습니다. 프로바이더를 선택하세요.",
 	"work.new.autoApprovals": "자동은 승인 요청을 켠 채로 시작합니다. 바꾸려면 여기서 다른 모드를 고르세요.",
+	"work.new.autoOlderLocal": "이 컴퓨터의 백엔드가 이전 버전의 Dure라 자동을 쓸 수 없습니다. 프로바이더를 고르거나 이 컴퓨터의 Dure를 업데이트하세요.",
+	"work.new.autoOlder": "{host}의 Dure가 이전 버전이라 자동을 쓸 수 없습니다. 프로바이더를 고르거나 {host}의 Dure를 업데이트하세요.",
 	"work.new.checkingAccounts": "자동 · 계정 확인 중…",
 	"work.new.waitingForAccounts": "자동 · 계정을 확인하고 있습니다. 확인이 끝나면 시작합니다.",
 	"work.new.checksIncomplete": "Dure가 계정 확인을 마치지 못했습니다. 다시 시도하거나 실행 설정에서 프로바이더와 계정을 직접 고르세요.",

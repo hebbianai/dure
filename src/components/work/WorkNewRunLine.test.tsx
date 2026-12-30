@@ -827,3 +827,23 @@ describe("remote server effective approval mode and origin (#5222)", () => {
 		).toBe(["Build box", PROVIDERS.claude.label].join(" ·"));
 	});
 });
+
+it("keeps Auto checked during profile discovery and never shows the placeholder while applying", async () => {
+	const shown = newState(false, { kind: "own" });
+	shown.choices.autoProvider = true;
+	shown.auto = {
+		afterSetup: vi.fn(), enabled: false, supported: false, checkingProfile: true,
+		missing: false, pending: true, error: undefined, pick: undefined,
+	};
+	const view = render(<WorkNewRunLine state={shown} disabled={false} onFolder={vi.fn()} />);
+	const button = screen.getByRole("button", { name: t("work.new.runSettings") });
+	expect(button.textContent).toContain(t("work.new.checkingAccounts"));
+	fireEvent.keyDown(button, { key: "Enter" });
+	fireEvent.keyDown(item(t("common.provider"))!, { key: "Enter" });
+	const [first] = await screen.findAllByRole("menuitemradio");
+	expect(first.textContent).toContain(t("common.checking"));
+	expect(first.getAttribute("aria-checked")).toBe("true");
+	view.rerender(<WorkNewRunLine state={{ ...shown, auto: { ...shown.auto, pending: false, checkingProfile: false } }}
+		disabled onFolder={vi.fn()} />);
+	expect(button.textContent).toBe(t("settings.general.defaultProvider.auto"));
+});

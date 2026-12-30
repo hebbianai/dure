@@ -215,6 +215,8 @@ export const work: Record<string, string> = {
 	"work.new.accountSwitched": "O agente foi iniciado com {chosen}.",
 	"work.new.providerUnknown": "Não foi possível confirmar a cota disponível. Escolha um provedor.",
 	"work.new.autoApprovals": "O modo Automático começa com as solicitações de aprovação ativadas. Para mudar isso, escolha outro modo aqui.",
+	"work.new.autoOlderLocal": "O backend deste computador usa uma versão antiga do Dure sem o modo Automático. Escolha um provedor ou atualize o Dure neste computador.",
+	"work.new.autoOlder": "A versão do Dure em {host} é antiga e não tem o modo Automático. Escolha um provedor ou atualize o Dure em {host}.",
 	"work.new.checkingAccounts": "Automático · Verificando contas…",
 	"work.new.waitingForAccounts": "Automático · Verificando contas. Inicia assim que a verificação terminar.",
 	"work.new.checksIncomplete": "O Dure não conseguiu concluir a verificação das contas. Tente de novo ou escolha o provedor e a conta nas configurações de execução.",

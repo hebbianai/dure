@@ -27,7 +27,8 @@ const narrow = scene === "narrow" || /-narrow(-ko)?$/.test(scene);
 const worktreeCount = scene.includes("many") ? 60 : scene === "places-none" ? 0 : 3;
 const automatic = scene.startsWith("auto-");
 const savedCloud = scene.startsWith("auto-repository");
-const untouched = scene.startsWith("auto-repository-default");
+const older = scene.startsWith("auto-older");
+const untouched = scene.startsWith("auto-repository-default") || older;
 const setupOpen = scene.startsWith("auto-setup");
 const moved = scene.startsWith("auto-moved");
 const waits = scene.startsWith("waits");
@@ -50,6 +51,10 @@ const answer = (result: unknown) => ({ schemaVersion: 1, backendId: route.backen
 bridge.invoke = async (command, args = {}) => {
   if (command === "dure_backend_profiles" && serverScene) {
     return { schemaVersion: 1, profiles: [testDureBackendProfile("build-box", "ssh")] };
+  }
+  if (command === "dure_backend_profiles" && older) {
+    await new Promise<void>((done) => document.addEventListener("submit", () => setTimeout(done, 0), { once: true }));
+    return { schemaVersion: 1, profiles: [testDureBackendProfile("local", "local")] };
   }
   if (command === "dure_backend_profiles" && automatic) return { schemaVersion: 1, profiles: [testDureBackendProfile("local", "local", { offersProviderChoice: true })] };
   if (command === "dure_backend_route_assert") return route;
@@ -142,7 +147,7 @@ useStore.setState((state) => ({ sessionTitle: Object.fromEntries(places.map(({ s
     ...(setupOpen ? { defaultAgentPane: "terminal" as const } : {}) },
   defaultProviderUpgrade: moved ? "moved" : undefined,
 }));
-useWorkNewStore.setState({ open: true, folderWaits: waits, choices: { projectId: scene === "empty" ? null : project.id, hostId: serverScene ? "lab" : null,
+useWorkNewStore.setState({ open: true, folderWaits: waits, choices: { projectId: scene === "empty" || older ? null : project.id, hostId: serverScene ? "lab" : null,
   provider, accountId: scene === "failed" || serverScene || (automatic && !untouched) ? null : accountId, ...(automatic ? { autoProvider: untouched ? undefined : true, accountChoice: "app_selected" as const } : {}), model: null, effort: null, permission: scene === "server-override" ? "auto_edit" : "inherit", name: null, reportsTo: null,
 } });
 useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ sending: waits, body: scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));

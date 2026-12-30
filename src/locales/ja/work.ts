@@ -215,6 +215,8 @@ export const work: Record<string, string> = {
 	"work.new.accountSwitched": "{chosen} で開始しました。",
 	"work.new.providerUnknown": "現在の空き状況がわかりません。プロバイダーを選んでください。",
 	"work.new.autoApprovals": "自動では承認を求める設定で開始します。変更するには、ここで別のモードを選んでください。",
+	"work.new.autoOlderLocal": "このコンピューターのバックエンドは古いバージョンの Dure を使っているため、自動を使えません。プロバイダーを選ぶか、このコンピューターの Dure を更新してください。",
+	"work.new.autoOlder": "{host} の Dure は古いバージョンのため、自動を使えません。プロバイダーを選ぶか、{host} の Dure を更新してください。",
 	"work.new.checkingAccounts": "自動 · アカウントを確認中…",
 	"work.new.waitingForAccounts": "自動 · アカウントを確認しています。確認が終わると開始します。",
 	"work.new.checksIncomplete": "Dure はアカウントの確認を完了できませんでした。もう一度試すか、実行設定でプロバイダーとアカウントを選んでください。",

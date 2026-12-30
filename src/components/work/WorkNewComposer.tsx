@@ -1,4 +1,4 @@
-import { useWorkProviderCheck } from "./useWorkProviderCheck";
+import { pickedRequest, type ProviderPick, useWorkProviderCheck } from "./useWorkProviderCheck";
 import { useWorkNewAttachments, type ManualLogin } from "./useWorkNewAttachments";
 import { WorkProviderRefusal } from "./WorkProviderRefusal";
 import { useWorkProviderRefusal } from "./useWorkProviderRefusal";
@@ -302,7 +302,9 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		files: draft.files,
 		submitTarget: state.attempt?.requestId ?? JSON.stringify(launchIntent(state.choices)),
 		refusedBy: failed ?? state.auto?.error,
-		submit: (manual) => void submit(manual),
+		profile: state.auto?.checkingProfile ? "checking" : state.auto?.older ? "older"
+			: state.auto?.enabled ? "ready" : undefined,
+		submit: (manual, picked) => void submit(manual, picked),
 		onError: (message) => {
 			setCause(undefined);
 			setError(message);
@@ -324,7 +326,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		? terminal.disabled
 		: state.attempt
 			? Boolean(state.backendSetup)
-			: (!unfinished && state.auto?.missing) || Boolean(refusal) || unavailable || (state.auto?.pending && !state.auto.enabled));
+			: (!unfinished && state.auto?.missing) || Boolean(refusal) || unavailable || (state.auto?.pending && !state.auto.enabled && !state.auto.checkingProfile));
 	const queueAction = useWorkNewQueueAction(state, {
 		hostName, queue, queueSupported, onQueued, pickingFolderRef, mountedRef, inputRef: input,
 		hide: Boolean(unsupported || cloud || terminal.waiting),
@@ -333,16 +335,16 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		sending: draft.sending,
 		onFailure: (cause, failedFor, message) => { setCause(cause); setFailedFor(failedFor && { ...state.choices, ...failedFor }); setError(message); if (cause === undefined) setInstalled(undefined); },
 	});
-	const composerLocked = draft.sending || queueAction.queueing || Boolean(state.attempt);
+	const composerLocked = attachments.waitingForProfile || draft.sending || queueAction.queueing || Boolean(state.attempt);
 	useAreaFileDrops((files) => {
 		if (composerLocked || queueAction.isQueueing() || cloud) return;
 		input.current?.focus();
 		attachments.take(files);
 	});
-	const submit = async (manual?: ManualLogin) => {
+	const submit = async (manual?: ManualLogin, picked?: ProviderPick) => {
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 		if (
-			(manual ? !refusal || state.attempt || unavailable : cannotStart) ||
+			(picked ? state.attempt || unavailable : manual ? !refusal || state.attempt || unavailable : cannotStart) ||
 			current.sending ||
 			queueAction.isQueueing() ||
 			folderOpen ||
@@ -351,8 +353,8 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		)
 			return;
 		if (terminal.waiting) return terminal.start();
-		if (!state.attempt && attachments.deferSubmit(manual)) return;
-		const attempt = state.attempt ?? {
+		if (!state.attempt && !picked && attachments.deferSubmit(manual)) return;
+		let attempt = state.attempt ?? {
 			...(manual ? startOnLogin(state.choices, manual) : state.choices),
 			// What the menu doesn't offer here isn't sent either.
 			...(state.isRepo ? {} : { checkouts: undefined }),
@@ -361,7 +363,10 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 			body: current.body,
 			files: current.files,
 		};
-		state.setAttempt(attempt);
+		if (picked) {
+			attempt = pickedRequest(attempt, picked, state.selectedAccount);
+			state.restoreAttempt(attempt, true);
+		} else state.setAttempt(attempt);
 		checked.current = attempt.requestId;
 		await sendAttempt(
 			attempt,
@@ -594,7 +599,12 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 								<WholeWords text={t("work.new.folderWaits")} />
 							</p>
 						)}
-						{unfinished && <WorkNewCheckWarning disabled={cannotStart || composerLocked}
+						{attachments.older && (
+							<p role="status" className="m-0 mb-2 px-1 text-meta text-status-warn">
+								<WholeWords text={hostName ? t("work.new.autoOlder", { host: hostName }) : t("work.new.autoOlderLocal")} />
+							</p>
+						)}
+						{(unfinished || attachments.timedOut) && <WorkNewCheckWarning disabled={cannotStart || composerLocked}
 							retry={() => void submit()} settings={() => setMenuOpen(true)} />}
 						{refusal && (
 							<WorkProviderRefusal refusal={refusal}
@@ -759,7 +769,8 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 					onKeyDown: (event) => {
 						if (event.key === "Escape") {
 							event.preventDefault();
-							onCancel?.();
+							if (attachments.waitingForProfile) attachments.cancelProfile();
+							else onCancel?.();
 						}
 					},
 				}}
@@ -786,8 +797,9 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 							}}
 						/>
 						<WorkNewRunLine
-							refused={Boolean(refusal || unfinished)}
-							pickDuringCheck={providerCheck.pick}
+							refused={Boolean(refusal || unfinished || attachments.timedOut)}
+							pickDuringCheck={attachments.waitingForProfile
+								? (provider, accountId) => attachments.pickProvider({ provider, accountId }) : providerCheck.pick}
 							menu={{ open: menuOpen, change: setMenuOpen }}
 							state={state}
 							checking={checking}
@@ -831,7 +843,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 				besideAction={queueAction.button}
 				action={
 					<ChatComposerSendButton
-						busy={draft.sending}
+						busy={draft.sending || attachments.waitingForProfile}
 						label={
 							checking
 								? t("common.checking")
@@ -841,7 +853,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 										? t("common.retry")
 										: undefined
 						}
-						disabled={cannotStart || draft.sending || queueAction.queueing}
+						disabled={cannotStart || attachments.waitingForProfile || draft.sending || queueAction.queueing}
 						empty={!shown.body.trim() && !shown.files.length}
 					/>
 				}

@@ -46,6 +46,7 @@ const fixture = vi.hoisted(() => ({
 	providers: ["claude", "codex", "kimi"] as Provider[],
 	installed: [] as Provider[],
 	suggested: undefined as Provider | undefined,
+	support: undefined as "checking" | "ready" | "older" | undefined,
 	installedDetected: false,
 	firstLocalChatNoticeKey: undefined as string | undefined,
 	platform: "macos" as "macos" | "windows",
@@ -70,6 +71,10 @@ vi.mock("./useWorkNew", async () => {
 			const project = fixture.projects.find((item) => item.id === choices.projectId);
 			return {
 				...store,
+				auto: fixture.support && {
+					checkingProfile: fixture.support === "checking", older: fixture.support === "older",
+					pending: fixture.support === "checking", enabled: fixture.support === "ready",
+				},
 				choices,
 				project,
 				projects: fixture.projects,
@@ -175,6 +180,7 @@ beforeEach(() => {
 	fixture.hosts = [];
 	fixture.providers = ["claude", "codex", "kimi"];
 	fixture.installed = [];
+	fixture.support = undefined;
 	fixture.suggested = undefined;
 	fixture.installedDetected = false;
 	fixture.firstLocalChatNoticeKey = undefined;
@@ -1143,3 +1149,40 @@ it("retains the draft after two checking replies and waits for a deliberate retr
 	await act(async () => { fireEvent.click(screen.getByText(t("common.retry"))); });
 	expect(launch).toHaveBeenCalledTimes(2);
 });
+
+it.each(["ready", "older", "cancel", "changed", "manual"])(
+	"keeps one deliberate Send until the local profile answers (%s)", async (scenario) => {
+		fixture.support = "checking";
+		useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, autoProvider: true } }));
+		const launch = vi.fn<StartNewAgent>().mockResolvedValue(result);
+		const view = render(<WorkNewComposer launch={launch} />);
+		write("First task");
+		await act(async () => {
+			fireEvent.submit(box().closest("form")!);
+			fireEvent.submit(box().closest("form")!);
+		});
+		expect(launch).not.toHaveBeenCalled();
+		expect(box()).toHaveProperty("value", "First task");
+		expect(box()).toHaveProperty("readOnly", true);
+		if (scenario === "manual") {
+			await act(async () => { fireEvent.click(screen.getByText("Pick provider")); });
+			expect(launch).toHaveBeenCalledOnce();
+			expect(launch.mock.calls[0][0]).toMatchObject({
+				provider: "claude", autoProvider: false, permission: "require_approvals", body: "First task",
+			});
+		}
+		if (scenario === "cancel") fireEvent.keyDown(box(), { key: "Escape" });
+		if (scenario === "changed") act(() => useWorkNewStore.getState().change({ projectId: "elsewhere" }));
+		fixture.support = scenario === "older" ? "older" : "ready";
+		await act(async () => { view.rerender(<WorkNewComposer launch={launch} />); });
+		if (scenario === "ready" || scenario === "manual") {
+			expect(launch).toHaveBeenCalledOnce();
+			expect(launch.mock.calls[0][0]).toMatchObject({ autoProvider: scenario === "ready", body: "First task" });
+		} else {
+			expect(launch).not.toHaveBeenCalled();
+			expect(box()).toHaveProperty("value", "First task");
+			expect(box()).toHaveProperty("readOnly", false);
+			if (scenario === "older") expect(document.body.textContent).toContain(t("work.new.autoOlderLocal"));
+		}
+	},
+);

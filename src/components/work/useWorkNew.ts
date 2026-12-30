@@ -119,7 +119,9 @@ export function useWorkNew(observe = true) {
 		wantsAuto && !awaitingPlace && !saved.cloud && !saved.cloudIfPossible, Boolean(state.attempt), backend.profile);
 	const auto = state.attempt ? { ...suggestion, enabled: false, pending: false, missing: false }
 		: awaitingPlace ? { ...suggestion, pending: true } : suggestion;
-	const choices: NewAgentChoices = auto.enabled
+	// Keep the draft's intent stable while this computer answers.
+	// Only a positive capability can release a held Send.
+	const choices: NewAgentChoices = auto.enabled || (!state.attempt && auto.checkingProfile)
 		? { ...automatic, autoProvider: true, provider: auto.pick?.provider ?? saved.provider, accountId: null }
 		: state.attempt?.autoProvider
 			? { ...state.attempt, permission: autoPermission(state.attempt.permission) }
@@ -348,7 +350,7 @@ export function useWorkNew(observe = true) {
 			const namedCloud = patch.cloud || patch.cloudIfPossible;
 			if (patch.provider || (patch.accountId !== undefined && patch.hostId === undefined) || patch.model || patch.effort || namedCloud) {
 				patch = { ...patch, autoProvider: false };
-				if (auto.enabled || saved.autoProvider) patch = {
+				if (auto.enabled || auto.checkingProfile || saved.autoProvider) patch = {
 					provider: choices.provider, accountId: selectedAccount(choices.provider, choices.hostId),
 					...patch, permission: namedCloud
 						? patch.permission ?? choices.permission
@@ -358,7 +360,7 @@ export function useWorkNew(observe = true) {
 			if (patch.hostId !== undefined && patch.hostId !== saved.hostId && wantsAuto)
 				patch = { ...patch, permission: patch.permission ?? choices.permission };
 			const { provider, hostId } = { ...choices, ...patch };
-			const brings = (!!patch.provider && (provider !== saved.provider || auto.enabled)) || hostId !== saved.hostId;
+			const brings = (!!patch.provider && (provider !== saved.provider || auto.enabled || auto.checkingProfile)) || hostId !== saved.hostId;
 			state.change(brings ? { ...patch, accountId: selectedAccount(provider, hostId), accountChoice: "app_selected" } : patch);
 		},
 		show(prefill?: QuickDispatchPrefill) {

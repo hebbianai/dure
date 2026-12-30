@@ -214,6 +214,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.new.accountSwitched": "Started on {chosen}.",
 	"work.new.providerUnknown": "Dure can't tell which has room now. Choose a provider.",
 	"work.new.autoApprovals": "Auto starts with approvals on. Choose another mode here to change it.",
+	"work.new.autoOlderLocal": "This computer's backend runs an older Dure, so Auto isn't there. Choose a provider, or update Dure on this computer.",
+	"work.new.autoOlder": "{host} runs an older Dure, so Auto isn't there. Choose a provider, or update Dure on {host}.",
 	"work.new.checkingAccounts": "Auto · Checking accounts…",
 	"work.new.waitingForAccounts": "Auto · Checking accounts. Starts when it's done.",
 	"work.new.checksIncomplete": "Dure couldn't finish checking accounts. Try again, or choose the provider and account yourself in Run settings.",

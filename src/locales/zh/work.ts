@@ -215,6 +215,8 @@ export const work: Record<string, string> = {
 	"work.new.accountSwitched": "已使用 {chosen} 启动。",
 	"work.new.providerUnknown": "无法确定哪个提供商还有可用额度。请选择提供商。",
 	"work.new.autoApprovals": "自动模式启动时会请求审批。如需更改，请在此选择其他模式。",
+	"work.new.autoOlderLocal": "此电脑的后端运行的是较旧版本的 Dure，不支持自动选择。请选择提供商，或更新此电脑上的 Dure。",
+	"work.new.autoOlder": "{host} 上的 Dure 版本较旧，不支持自动选择。请选择提供商，或更新 {host} 上的 Dure。",
 	"work.new.checkingAccounts": "自动 · 正在检查账号…",
 	"work.new.waitingForAccounts": "自动 · 正在检查账号。检查完成后即启动。",
 	"work.new.checksIncomplete": "Dure 未能完成账户检查。请重试，或在运行设置中自行选择提供商和账户。",

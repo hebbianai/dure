@@ -216,3 +216,14 @@ it("requires the same server profile and protocol that resolved the route withou
 	expect(api.suggest).toHaveBeenCalledExactlyOnceWith("require_approvals", exact, "cedar", undefined);
 	expect(api.profiles).not.toHaveBeenCalled();
 });
+
+it("distinguishes the first profile read from a supported suggestion and an older host", async () => {
+	let answer!: (entries: unknown[]) => void;
+	api.profiles.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+	const { result } = renderHook(() => useProviderSuggestion(true, "local", choice, true));
+	expect(result.current).toMatchObject({ checkingProfile: true, supported: false, enabled: false });
+	await act(async () => answer([testDureBackendProfile("local", "local")]));
+	expect(result.current).toMatchObject({ older: true, supported: false, enabled: false, pending: false });
+	expect(result.current.checkingProfile).toBeFalsy();
+	expect(api.suggest).not.toHaveBeenCalled();
+});

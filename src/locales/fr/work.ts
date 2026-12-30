@@ -215,6 +215,8 @@ export const work: Record<string, string> = {
 	"work.new.accountSwitched": "Démarrage avec {chosen}.",
 	"work.new.providerUnknown": "Dure ne peut pas déterminer le quota disponible. Choisissez un fournisseur.",
 	"work.new.autoApprovals": "Auto démarre avec les demandes d’approbation activées. Pour changer ce réglage, choisissez un autre mode ici.",
+	"work.new.autoOlderLocal": "Le backend de cet ordinateur utilise une version de Dure trop ancienne pour le mode Auto. Choisissez un fournisseur ou mettez Dure à jour sur cet ordinateur.",
+	"work.new.autoOlder": "La version de Dure sur {host} est trop ancienne pour le mode Auto. Choisissez un fournisseur ou mettez Dure à jour sur {host}.",
 	"work.new.checkingAccounts": "Auto · Vérification des comptes…",
 	"work.new.waitingForAccounts": "Auto · Vérification des comptes. Le démarrage suivra.",
 	"work.new.checksIncomplete": "Dure n’a pas pu terminer la vérification des comptes. Réessayez ou choisissez le fournisseur et le compte dans les paramètres d’exécution.",
