@@ -267,7 +267,7 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
         let counter = handover::Counter::open().unwrap();
-        let child = Command::new(std::env::current_exe().unwrap())
+        let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "helper::program::tests::helper_process"])
             .env(SERVICE, counter.name())
             .env("DURE_TEST_PARENT", std::process::id().to_string())
@@ -277,7 +277,8 @@ mod tests {
             .unwrap();
         let stop = Stop::default();
         let until = Instant::now() + DURE_TIMEOUT;
-        let trusts = |token: &dure_code_signature::AuditToken| token[5] == child.id();
+        let pid = child.id();
+        let trusts = |token: &dure_code_signature::AuditToken| token[5] == pid;
         counter.hand_over(&KEY, trusts, until, &stop).unwrap();
         while !socket.with_extension("ready").exists() {
             assert!(Instant::now() < until);
@@ -285,6 +286,11 @@ mod tests {
         }
         // Let the child send its reply before looking up its socket identity.
         std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            child.try_wait().unwrap(),
+            None,
+            "helper exited before accept"
+        );
         let stream = launch::accept(&listener, trusts, &stop).unwrap();
         (child, stream)
     }
