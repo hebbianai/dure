@@ -7,6 +7,7 @@ use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdout};
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[test]
 fn both_clients_run_on_the_selected_account_and_never_the_host_default() {
     let provider = ProviderIdV1::new("antigravity").unwrap();
@@ -250,6 +251,7 @@ impl Pilot {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn no_task_or_answer_on_fallback_missing_project_prompt_or_wrong_attachment() {
     for mode in [
@@ -287,6 +289,7 @@ async fn no_task_or_answer_on_fallback_missing_project_prompt_or_wrong_attachmen
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn client_and_viewer_use_the_registered_project_even_with_a_linked_workspace() {
     let p = Pilot::new("ready").await;
@@ -335,6 +338,7 @@ async fn client_and_viewer_use_the_registered_project_even_with_a_linked_workspa
     assert!(!root.join(linked).join("args").exists());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_different_project_or_missing_root_never_falls_back_to_the_workspace() {
     for mismatch in [false, true] {
@@ -358,6 +362,7 @@ async fn a_different_project_or_missing_root_never_falls_back_to_the_workspace()
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn only_exact_remote_confirmation_completes_a_turn_and_resume_is_by_id() {
     let p = Pilot::new("complete").await;
@@ -388,6 +393,7 @@ async fn only_exact_remote_confirmation_completes_a_turn_and_resume_is_by_id() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn losing_the_submit_receipt_never_authorizes_retry_or_stop() {
     let p = Pilot::new("lost-receipt").await;
@@ -408,6 +414,7 @@ async fn losing_the_submit_receipt_never_authorizes_retry_or_stop() {
     assert_eq!(p.file("writes").matches("hello").count(), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_missing_login_generation_cannot_use_the_default_account() {
     let mut p = Pilot::new("ready").await;
@@ -419,6 +426,7 @@ async fn a_missing_login_generation_cannot_use_the_default_account() {
     assert!(p.file("args").is_empty());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_lost_terminal_is_neither_a_result_nor_a_stop() {
     let p = Pilot::new("lost").await;
@@ -433,6 +441,7 @@ async fn a_lost_terminal_is_neither_a_result_nor_a_stop() {
     assert_eq!(p.file("writes").matches("hello").count(), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn ctrl_c_only_once_and_wait_for_remote_cancellation() {
     let p = Pilot::new("stop").await;
@@ -460,6 +469,7 @@ async fn ctrl_c_only_once_and_wait_for_remote_cancellation() {
     p.remote.stop_client().await.unwrap();
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn commands_and_unbound_followups_never_launch() {
     let p = Pilot::new("ready").await;
@@ -479,6 +489,7 @@ async fn commands_and_unbound_followups_never_launch() {
 
 /// A cloud Agent's next turn on an account the person forgot still runs on
 /// its folder (#3202).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
     let mut p = Pilot::new("ready").await;

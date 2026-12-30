@@ -1150,7 +1150,6 @@ pub(super) async fn verify_unblocked_for_test(state: &ServiceState, id: &AgentId
     .expect("another agent can report while the first terminal is blocked");
 }
 
-#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[path = "agent_compaction_tests.rs"]
 pub(super) mod checks;

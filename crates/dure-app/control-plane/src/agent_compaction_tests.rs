@@ -37,6 +37,7 @@ pub(crate) async fn check_cold_permit(state: &ServiceState, id: AgentIdV1) {
     assert_eq!(permits.available_permits(), 8);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[test]
 fn a_rebind_cannot_swallow_a_retry() {
     let pending = Pending::default();
@@ -52,6 +53,7 @@ fn a_rebind_cannot_swallow_a_retry() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn only_a_running_unblocked_host_reading_retries_a_terminal() {
     let (_root, state) = crate::service_fixture::goal_runtime_fixture().await;
@@ -88,6 +90,7 @@ pub(crate) async fn check_no_terminal_pause(state: &ServiceState, id: &AgentIdV1
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn compaction_an_early_change_is_remembered_on_the_next_eligible_pass() {
     let (_root, state) = crate::service_fixture::goal_runtime_fixture().await;

@@ -28,15 +28,19 @@ use dure_phone_hub::terminal_width::Snapshot;
 use std::sync::mpsc;
 use std::time::Duration;
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[path = "phone_hub/who_hosts_tests.rs"]
 mod who_hosts;
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[path = "phone_hub/host_hub_tests.rs"]
 mod host_hub;
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[path = "phone_hub/box_access_tests.rs"]
 mod box_access;
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[path = "phone_hub/last_phone_tests.rs"]
 mod last_phone;
 
@@ -99,6 +103,7 @@ fn unhosted(dure_home: &Path, push: PushService) -> PhoneHubService {
     )
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_backend_that_does_not_host_answers_nothing() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -115,6 +120,7 @@ async fn a_backend_that_does_not_host_answers_nothing() {
 /// one the home names, or that file when it cannot be used (#660). The file
 /// is no part of the hub's own folder: one written before the hub has an
 /// identity leaves the home absent, and turning the hub on keeps it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(
     windows,
@@ -153,6 +159,7 @@ async fn the_status_names_the_push_service_the_dure_home_says() {
 
 /// Turning the hub on with no identity anywhere mints one, registers with
 /// the relay, and pairs, lists and revokes phones as their one writer.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(
     windows,
@@ -211,6 +218,7 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
 /// Drawing a code registers nothing. The phone that redeems it through the
 /// relay is registered under the id the code reserved, also after the relay
 /// link was started again, and no second phone is.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -287,6 +295,7 @@ async fn a_drawn_code_registers_the_one_phone_that_redeems_it() {
 /// A backend that restarts while the app is closed still sends the sidebar
 /// its screen last published, without what that screen observed live. A
 /// remote server in it is named, with the reason the phone cannot reach it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -337,6 +346,7 @@ async fn a_restarted_backend_still_sends_the_kept_sidebar() {
 
 /// The backend that starts after a reboot registers its phones' hub again,
 /// also where macOS gave the volume another device number meanwhile.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(
     windows,
@@ -493,6 +503,7 @@ async fn hosting_on_relay(dure_home: &Path, push: PushService) -> PhoneHubServic
 /// With no app, a phone turns its alerts on through the relay and this
 /// backend sends them: to the phones that accept the kind, until the phone is
 /// revoked.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -535,6 +546,7 @@ async fn alerts_reach_the_phones_that_accept_them_until_they_are_revoked() {
     service.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -556,6 +568,7 @@ async fn a_subscription_the_push_service_retires_is_not_sent_to_again() {
 
 /// A service that fails for a while must not cost a phone its alerts: only
 /// the answer that says the subscription is gone retires it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -605,6 +618,7 @@ async fn a_push_service_that_fails_keeps_every_subscription() {
 
 /// What a home sent stays with that home: after starting over, an episode
 /// goes out again, from the new identity to the phones paired with it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -636,6 +650,7 @@ async fn starting_over_begins_with_nothing_sent() {
 /// The alert record is the lock holder's. A send the old backend was still
 /// making when it let the lock go writes nothing over what the next backend
 /// recorded.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -679,6 +694,7 @@ async fn a_send_that_outlives_its_host_writes_nothing() {
 /// A phone paired with a full Host's own hub says so here, and a computer
 /// that learned the Host told it leaves its own copy out, for that phone
 /// alone. Nobody is sent the alert later either (#2247).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -755,6 +771,7 @@ async fn a_phone_its_host_told_is_not_sent_the_alert_again() {
 
 /// The hub's state is not held while an alert goes out, so a phone can be
 /// revoked between two of its sends. It is sent nothing.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -798,6 +815,7 @@ async fn a_phone_revoked_while_an_alert_goes_out_is_not_sent_it() {
     service.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -837,6 +855,7 @@ async fn a_slow_push_service_does_not_hold_up_the_hub() {
 
 /// An identity that went missing is reported: an alert signed by a new one
 /// would replace the hub every paired phone pins.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -864,6 +883,7 @@ async fn an_alert_never_mints_an_identity() {
 
 /// A copied home holds the phones' subscriptions too. Until the person turns
 /// the hub on there, it sends them nothing.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -969,6 +989,7 @@ async fn until(what: &str, mut reached: impl AsyncFnMut() -> bool) {
 
 /// The app of the home's channel becomes the screen: phones get the sidebar it
 /// published, and keep it when it leaves. An app of another channel does not.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_owners_app_is_the_screen_and_phones_get_its_layout() {
@@ -1027,6 +1048,7 @@ async fn the_owners_app_is_the_screen_and_phones_get_its_layout() {
 /// What the screen publishes is what the hub keeps: once the screen leaves,
 /// phones get its seats without what it observed live, and so does the next
 /// host.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screens_layout_is_kept_once_it_leaves() {
@@ -1123,6 +1145,7 @@ impl ChatBackend for Reaching {
 /// another backend that the sidebar shows, and reaches them through the app.
 /// Without it, the server is named with the reason. The agent is not listed, and
 /// a phone that still shows it hears the reason, not that the agent is gone.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_reaches_what_only_the_app_reaches_while_it_is_attached() {
@@ -1195,6 +1218,7 @@ async fn a_phone_reaches_what_only_the_app_reaches_while_it_is_attached() {
 
 /// The address is a short alias in the OS's temporary tree, which macOS reaps.
 /// The app asks for the status again, and that brings it back.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reaped_address_is_back_with_the_next_status() {
@@ -1214,6 +1238,7 @@ async fn a_reaped_address_is_back_with_the_next_status() {
 
 /// Turning the hub off waits for the threads that serve phones. One of them
 /// may be waiting for a screen that says nothing; it is answered at once.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn turning_the_hub_off_does_not_wait_for_a_silent_screen() {
@@ -1248,6 +1273,7 @@ async fn turning_the_hub_off_does_not_wait_for_a_silent_screen() {
 
 /// A home that cannot be read has one way out, which deletes nothing and
 /// touches no home that can.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(
     windows,
@@ -1296,6 +1322,7 @@ async fn starting_over_sets_a_broken_home_aside() {
 /// A saved certificate that can't serve leaves every phone out, so the home
 /// reads as broken: the person is told, and may start over. Before, the hub
 /// said that it hosted and only the log knew that no link ran.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(
     windows,
@@ -1339,6 +1366,7 @@ async fn read_only<T>(directory: &Path, run: impl Future<Output = T>) -> T {
 /// The move makes the home first and then renames the app's copies. When that
 /// fails, turning the hub on fails, and the backend has the identity all the
 /// same: it says so, and serves its phones.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn a_move_that_failed_after_the_home_was_made_is_one() {
@@ -1376,6 +1404,7 @@ async fn a_move_that_failed_after_the_home_was_made_is_one() {
 /// Whether the hub dials its relay is what its record says, also after a request
 /// that failed half way. This one stopped the link and could not write the
 /// record: the phones would be cut off until the next start.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn a_hub_whose_record_could_not_be_written_goes_on() {
@@ -1395,6 +1424,7 @@ async fn a_hub_whose_record_could_not_be_written_goes_on() {
 
 /// A home can be put right while this backend runs, from a backup say. It is
 /// then used as it is, relay and all, and no request may still set it aside.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(
     windows,
@@ -1469,6 +1499,7 @@ fn work_sidebar() -> SidebarLayout {
 /// Starting over leaves no phone, so nothing is saved for one. The app attaches
 /// to the new home and tells its sidebar, which the first phone that pairs there
 /// is sent, by the next backend too.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(
     windows,
@@ -1503,6 +1534,7 @@ async fn starting_over_saves_the_sidebar_with_the_next_phone() {
 /// Starting over can fail after the old home went aside, when the new one
 /// cannot be made. The home the hub makes when it is turned on again still
 /// gets the sidebar, though the screen publishes nothing new.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn a_start_over_that_failed_after_the_move_keeps_the_sidebar() {
@@ -1536,6 +1568,7 @@ async fn a_start_over_that_failed_after_the_move_keeps_the_sidebar() {
 
 /// A home that breaks while its hub is on is still dialed for. Starting over
 /// ends that: the old identity is not this computer's any more.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(
     windows,
@@ -1591,6 +1624,7 @@ impl screen_link::screen::Answers for ChangeLists {
 /// What only the desktop answers reaches the phone from the owner's screen:
 /// the launch offer it published and the change list it reads. With no
 /// screen, the phone hears at once that nobody can answer.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_phone_asks_the_owners_screen_what_only_it_answers() {
@@ -1649,6 +1683,7 @@ async fn the_phone_asks_the_owners_screen_what_only_it_answers() {
 /// The home owner's app founds, lists, freezes and deletes a team
 /// organization over the backend transport. Its members reach it under the team's own name at
 /// the relay, never the phones', and only once the hub's relay is on.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(
     windows,
@@ -1799,6 +1834,7 @@ fn with_features(more: &[&str]) -> Value {
 
 /// A build that offers nothing shows no switch and takes no "on", also where
 /// the person chose it under one that did.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn where_team_chat_is_not_offered_nothing_turns_it_on() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -1821,6 +1857,7 @@ async fn where_team_chat_is_not_offered_nothing_turns_it_on() {
 
 /// The person's choice: off until made, kept for the next backend, and the
 /// team space listed only while it is on.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn team_chat_is_off_until_the_person_turns_it_on_and_stays_as_chosen() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -1844,6 +1881,7 @@ async fn team_chat_is_off_until_the_person_turns_it_on_and_stays_as_chosen() {
 /// Only a plain yes of this version, written for this very folder and
 /// readable by its owner alone, is on; over anything else the person can
 /// choose again.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_choice_that_is_no_plain_yes_is_off_and_can_be_made_again() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -1884,6 +1922,7 @@ async fn a_choice_that_is_no_plain_yes_is_off_and_can_be_made_again() {
 /// A Dure folder copied to another computer, or put back from a copy, carries
 /// neither the offer nor the choice: that computer was offered nothing, and
 /// turning its phone connection on starts no team link.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(
     windows,
@@ -1934,6 +1973,7 @@ async fn team_link_runs(service: &PhoneHubService) -> bool {
 /// next backend. It is kept as soon as it can be: at the next request, and at
 /// the latest as this backend ends. Turning it on, or offering it, then
 /// changes nothing: what was on stays on.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn what_cannot_be_kept_still_stops_the_team_link() {
@@ -1996,6 +2036,7 @@ async fn what_cannot_be_kept_still_stops_the_team_link() {
 /// A computer that restarts gives its backend no time to save anything, so an
 /// off that could not be saved is saved as soon as it can be, also while
 /// nobody asks the hub for anything.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn an_off_that_could_not_be_saved_is_saved_by_itself() {
@@ -2019,6 +2060,7 @@ async fn an_off_that_could_not_be_saved_is_saved_by_itself() {
 
 /// The person's last word counts: an off that could not be saved is never
 /// saved over a later on, though that could not be saved either.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn an_unsaved_off_is_never_saved_over_a_later_on() {
@@ -2048,6 +2090,7 @@ async fn saved_on(service: &PhoneHubService, dure_home: &Path) -> bool {
 
 /// Off, members find this computer offline, as when it sleeps, while its
 /// phones are not touched; on again, they reach it at the same address.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -2147,6 +2190,7 @@ async fn turning_team_chat_off_takes_only_the_team_link_from_the_relay() {
 /// While it is off nothing is founded, sealed or unfrozen, and what is hosted
 /// can still be listed, frozen and deleted: an incident is never blocked
 /// (D0 6).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(
     windows,
@@ -2179,6 +2223,7 @@ async fn while_team_chat_is_off_only_what_takes_away_works() {
 
 /// A maintainer's offer lets this one computer choose, and chooses nothing.
 /// Taking it back turns the link off and keeps what was chosen.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_trial_offer_lets_one_computer_choose_until_it_is_taken_back() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -2214,6 +2259,7 @@ async fn a_trial_offer_lets_one_computer_choose_until_it_is_taken_back() {
 
 /// The offer is this build's to take: one that does not take any refuses it,
 /// and passes over a file that says yes. An offer that can't be read is none.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_build_without_a_trial_takes_no_offer() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -2244,6 +2290,7 @@ async fn a_build_without_a_trial_takes_no_offer() {
 /// An incident is answered with the hub off: the home owner freezes an
 /// organization hosted here all the same, and it is frozen once the hub is
 /// on again (lead review of #1514).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(
     windows,
@@ -2316,6 +2363,7 @@ fn to_phones_but(
 
 /// The push of an agent's message a desktop was told of goes once its wait
 /// is over, and not at all when a desktop read the message meanwhile (#2968).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -2415,6 +2463,7 @@ async fn a_held_push_goes_after_its_wait_unless_a_desktop_read_it() {
 /// `queued` only when something can send it: a push service, a phone that
 /// takes messages, registered with it, and an agent the person did not
 /// silence (#1246 S3 PR 7, change 3).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
@@ -2671,6 +2720,7 @@ fn files_under(root: &Path) -> Vec<PathBuf> {
 }
 
 /// A backend that takes notices says so in its status, and only then.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn the_status_lists_notices_only_while_they_are_on() {
     for on in [false, true] {
