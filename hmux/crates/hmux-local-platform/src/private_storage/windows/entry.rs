@@ -411,6 +411,10 @@ const READS: u32 = FILE_READ_DATA | GENERIC_READ;
 /// `file` has open, to everyone but this account and the system. It is quoted
 /// for PowerShell and names accounts by their numbers, which Windows takes in
 /// every language.
+///
+/// # Errors
+/// The list can't be read, or holds a kind of entry this does not read, which
+/// the command would leave.
 pub fn closing_command(path: &Path, file: &File) -> Result<String, StorageError> {
     let failed =
         |error: WindowsSecurityError| StorageError::io("name an account", path, error.into_io());
@@ -421,16 +425,26 @@ pub fn closing_command(path: &Path, file: &File) -> Result<String, StorageError>
         system.to_string().map_err(failed)?,
     );
     let mut others = std::collections::BTreeSet::new();
-    if !security.dacl.is_null() {
-        each_allowed(path, &security, |sid, _| {
+    let whole = security.dacl.is_null()
+        || each_allowed(path, &security, |sid, _| {
             let sid = copy_sid(sid, "copy an account's number").map_err(failed)?;
             others.insert(sid.to_string().map_err(failed)?);
             Ok(())
         })?;
+    if !whole {
+        return Err(StorageError::io(
+            "read every entry of an access list",
+            path,
+            std::io::ErrorKind::Unsupported.into(),
+        ));
     }
     others.remove(&current);
     others.remove(&system);
-    let name = path.display().to_string().replace('\'', "''");
+    // PowerShell ends such a text at a curly apostrophe too.
+    let mut name = path.display().to_string();
+    for quote in ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+        name = name.replace(quote, &format!("{quote}{quote}"));
+    }
     let mut command =
         format!("icacls '{name}' /inheritance:r /grant:r '*{current}:F' '*{system}:F'");
     if !others.is_empty() {

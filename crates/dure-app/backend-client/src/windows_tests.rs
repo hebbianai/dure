@@ -269,8 +269,9 @@ fn windows_ssh_reads_the_key_and_the_host_keys_under_any_name() {
         port: 1,
     });
     selected.profile.auth = auth;
-    let arguments =
-        ssh_arguments(&selected, pinned.known_hosts_file(), Some(identity), None).unwrap();
+    // The copy has a plain name in a temporary folder, which may have any.
+    let known_hosts = &paths["__KNOWN_HOSTS_A__"];
+    let arguments = ssh_arguments(&selected, known_hosts, Some(identity), None).unwrap();
     let shown = Command::new(RuntimeConfig::default().ssh_command)
         .arg("-G")
         .args(arguments)
@@ -280,7 +281,7 @@ fn windows_ssh_reads_the_key_and_the_host_keys_under_any_name() {
     let shown = String::from_utf8(shown.stdout).unwrap();
     for (name, path) in [
         ("identityfile", identity),
-        ("userknownhostsfile", pinned.known_hosts_file()),
+        ("userknownhostsfile", known_hosts),
     ] {
         let value = shown.lines().find_map(|line| line.strip_prefix(name));
         let plain = path.to_str().unwrap().replace('\\', "/");
@@ -296,7 +297,7 @@ fn windows_ssh_reads_the_key_and_the_host_keys_under_any_name() {
 #[test]
 fn a_key_others_can_open_is_named_with_the_command_that_closes_it() {
     let root = tempfile::tempdir().unwrap();
-    let key = root.path().join("it's the $key");
+    let key = root.path().join("it's Jay\u{2019}s $key");
     std::fs::write(&key, "made up\n").unwrap();
     let read = || ssh_references::material_identity_with_hook(key.clone(), || {});
     read().unwrap();
@@ -317,6 +318,81 @@ fn a_key_others_can_open_is_named_with_the_command_that_closes_it() {
     // `ssh` takes one that the Administrators group owns.
     for_administrators(&key);
     read().unwrap();
+}
+
+/// A refused login names a default key that `ssh` passed over, and of a link
+/// the file behind it.
+#[test]
+fn a_default_key_that_ssh_passes_over_is_named() {
+    let home = tempfile::tempdir().unwrap();
+    let ssh = home.path().join(".ssh");
+    std::fs::create_dir(&ssh).unwrap();
+    let key = ssh.join("id_ed25519");
+    std::fs::write(&key, "made up\n").unwrap();
+    assert!(crate::ssh::passed_over_default_key(home.path()).is_none());
+    grant_everyone(&key, "(R)");
+    let named = || crate::ssh::passed_over_default_key(home.path()).unwrap();
+    assert!(named().message().contains(r".ssh\id_ed25519"));
+
+    let behind = home.path().join("kept elsewhere");
+    std::fs::rename(&key, &behind).unwrap();
+    // An ordinary account can't make such a link.
+    if std::os::windows::fs::symlink_file(&behind, &key).is_ok() {
+        let message = named().message().to_owned();
+        assert!(message.contains("kept elsewhere"), "{message}");
+        assert!(!message.contains("id_ed25519"), "{message}");
+    }
+}
+
+/// `ssh` asks the agent that `SSH_AUTH_SOCK` names, and only without one
+/// Windows' own.
+#[tokio::test]
+async fn an_agent_is_looked_for_where_ssh_asks_it() {
+    let runs = |address: &str| crate::ssh::agent_runs(Some(address.as_ref()));
+    let pipe = pipe();
+    let address = pipe.to_str().unwrap();
+    assert!(!runs(address));
+    let _agent = tokio::net::windows::named_pipe::ServerOptions::new()
+        .create(&pipe)
+        .unwrap();
+    assert!(runs(address));
+    assert!(runs(&address.replace('\\', "/")));
+    assert!(!runs("/tmp/ssh-made-up/agent.1"));
+}
+
+/// A home folder on a company's server resolves to the long form of a network
+/// path, which `ssh` can't take. The key is read under its plain name.
+#[test]
+fn a_key_on_a_network_drive_reaches_ssh_under_its_plain_name() {
+    let root = tempfile::tempdir().unwrap();
+    let local = ssh_references::plain_path(&root.path().canonicalize().unwrap());
+    let shared = format!(
+        r"\\localhost\{}",
+        local.to_str().unwrap().replacen(':', "$", 1)
+    );
+    // Only an administrator reaches this computer's drives that way.
+    let Ok(resolved) = std::fs::canonicalize(&shared) else {
+        return;
+    };
+    assert!(resolved.to_str().unwrap().starts_with(r"\\?\UNC\"));
+    let plain = ssh_references::plain_path(&resolved);
+    assert_eq!(plain, Path::new(&shared));
+    let keygen = RuntimeConfig::default()
+        .ssh_command
+        .with_file_name("ssh-keygen.exe");
+    let key = local.join("id");
+    let made = Command::new(&keygen)
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&key)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let option = windows_option_path(plain.join("id").to_str().unwrap()).unwrap();
+    let read = Command::new(&keygen)
+        .args(["-y", "-f", option.trim_matches('"')])
+        .output()
+        .unwrap();
+    assert!(read.status.success(), "{read:?}");
 }
 
 /// What the CLI writes gets the list of Dure's folder, which others may read.

@@ -126,7 +126,8 @@ async fn ssh_ended(
     {
         #[cfg(windows)]
         if materials.identity_file().is_none()
-            && let Some(passed_over) = ssh::passed_over_default_key()
+            && let Some(home) = std::env::home_dir()
+            && let Some(passed_over) = ssh::passed_over_default_key(&home)
         {
             return DureBackendTransportError::with_details(
                 "backend_transport_ssh_failed",

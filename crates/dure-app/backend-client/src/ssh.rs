@@ -285,7 +285,7 @@ impl SshLoginInputs {
             references: selected.ssh_references,
             files,
             #[cfg(windows)]
-            agent: agent_runs(None),
+            agent: agent_runs(std::env::var_os("SSH_AUTH_SOCK").as_deref()),
         })
     }
 }
@@ -315,9 +315,8 @@ pub(crate) fn ssh_login_files_at(
 /// did. It goes on without such a key, so the server's refusal says nothing of
 /// it. A key file is judged before `ssh` starts.
 #[cfg(windows)]
-pub(crate) fn passed_over_default_key() -> Option<DureBackendTransportError> {
-    let home = std::env::home_dir()?;
-    default_ssh_key_paths(&home).find_map(|path| ssh_references::passed_over_key(&path))
+pub(crate) fn passed_over_default_key(home: &Path) -> Option<DureBackendTransportError> {
+    default_ssh_key_paths(home).find_map(|path| ssh_references::passed_over_key(&path))
 }
 
 pub(crate) fn login_failure(key_file: bool, profile_id: &str, host_id: Option<&str>) -> String {
@@ -339,18 +338,30 @@ pub(crate) fn login_failure(key_file: bool, profile_id: &str, host_id: Option<&s
     )
 }
 
-/// Whether an agent answers at `socket`, and on Windows at its own agent's pipe.
-fn agent_runs(socket: Option<&std::ffi::OsStr>) -> bool {
+/// Whether an agent answers at `socket`, which on Windows is a pipe, and
+/// without one that of its own agent.
+pub(crate) fn agent_runs(socket: Option<&std::ffi::OsStr>) -> bool {
     #[cfg(unix)]
     return socket.is_some_and(is_socket);
     #[cfg(windows)]
     {
-        let _ = socket;
+        const PIPES: &str = r"\\.\pipe\";
+        let name = match socket {
+            None => "openssh-ssh-agent".to_owned(),
+            // Another address, as Git Bash's agent has, is nothing `ssh` can open.
+            Some(address) => {
+                let address = address.to_string_lossy().replace('/', r"\");
+                match address.split_at_checked(PIPES.len()) {
+                    Some((pipes, name)) if pipes.eq_ignore_ascii_case(PIPES) => name.to_owned(),
+                    _ => return false,
+                }
+            }
+        };
         // Looked up in the list of pipes: opening it would take one of its places.
-        std::fs::read_dir(r"\\.\pipe\").is_ok_and(|pipes| {
+        std::fs::read_dir(PIPES).is_ok_and(|pipes| {
             pipes
                 .flatten()
-                .any(|pipe| pipe.file_name() == "openssh-ssh-agent")
+                .any(|pipe| pipe.file_name().eq_ignore_ascii_case(&name))
         })
     }
 }

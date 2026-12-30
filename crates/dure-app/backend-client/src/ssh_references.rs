@@ -229,10 +229,25 @@ fn ssh_uses(entry: &KeptEntry) -> bool {
 }
 
 /// Why Windows' own `ssh` passes over the default key at `path`, if it does.
+/// It names the file behind a link, whose access list is the one that counts.
 #[cfg(windows)]
 pub(crate) fn passed_over_key(path: &Path) -> Option<DureBackendTransportError> {
-    let entry = KeptEntry::behind(path).ok()?;
-    (entry.metadata().is_file() && !ssh_uses(&entry)).then(|| refused_key(path, &entry))
+    let path = plain_path(&std::fs::canonicalize(path).ok()?);
+    let entry = KeptEntry::at(&path).ok()?;
+    (entry.metadata().is_file() && !ssh_uses(&entry)).then(|| refused_key(&path, &entry))
+}
+
+/// `path`, which Windows resolved, as other programs take it: without the
+/// prefix of its long form, also on a network drive. One that would then name
+/// another file, or none, stays as it is.
+#[cfg(windows)]
+pub(crate) fn plain_path(path: &Path) -> PathBuf {
+    let shared = path
+        .to_str()
+        .and_then(|path| path.strip_prefix(r"\\?\UNC\"))
+        .map(|share| PathBuf::from(format!(r"\\{share}")))
+        .filter(|plain| std::fs::canonicalize(plain).is_ok_and(|same| same == path));
+    shared.unwrap_or_else(|| dunce::simplified(path).to_path_buf())
 }
 
 /// Whether `entry` may serve as `kind`: a file of this account alone, and on
@@ -334,20 +349,24 @@ fn material_with_hook(
 fn refused_key(path: &Path, entry: &KeptEntry) -> DureBackendTransportError {
     use hmux_local_platform::private_storage::{closing_command, open_entry};
     let name = path.display();
-    let why = if !entry.is_this_accounts() && !entry.is_the_systems() {
+    // A drive that keeps no access lists names no real owner either.
+    let why = if let Some(why) = entry.way_out() {
+        format!("ssh doesn't use the key file {name}: {why}")
+    } else if !entry.is_this_accounts() && !entry.is_the_systems() {
         format!(
             "Another account on this computer owns the key file {name}, so ssh doesn't use it. \
              Choose a key file of your own for this Host."
         )
-    } else if let Some(why) = entry.way_out() {
-        format!("ssh doesn't use the key file {name}: {why}")
     } else {
         match open_entry(path).and_then(|file| closing_command(path, &file)) {
             Ok(command) => format!(
                 "Other accounts on this computer can open the key file {name}, so ssh doesn't use it. \
                  Close it in PowerShell, then try again: {command}"
             ),
-            Err(_) => return unavailable(),
+            Err(_) => format!(
+                "Other accounts on this computer can open the key file {name}, so ssh doesn't use it. \
+                 Choose a key file that only your account can open."
+            ),
         }
     };
     DureBackendTransportError::refused_key(unavailable().code(), &why)
@@ -449,7 +468,7 @@ fn link_identity(root: &Path, path: &Path) -> Result<PathBuf, DureBackendTranspo
     #[cfg(windows)]
     {
         let _ = root;
-        Ok(dunce::simplified(path).to_path_buf())
+        Ok(plain_path(path))
     }
 }
 
@@ -617,6 +636,16 @@ fn reference_path(
         .ok_or_else(unavailable)
 }
 
+/// Whether the folder of `path` is `root` or in it, whatever its spelling.
+fn lies_in(root: &Path, path: &Path) -> bool {
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    real(root).is_some_and(|root| {
+        path.parent()
+            .and_then(real)
+            .is_some_and(|folder| folder.starts_with(root))
+    })
+}
+
 fn from_catalog(
     root: &Path,
     auth: &ProfileAuth,
@@ -631,7 +660,7 @@ fn from_catalog(
     };
     let known_hosts_file = reference_path(&references, reference, Kind::KnownHostsFile)?;
     // Written by `dure` on Windows, it has no list of its own, as the catalog.
-    if cfg!(windows) && known_hosts_file.starts_with(root) {
+    if cfg!(windows) && lies_in(root, &known_hosts_file) {
         let _ = KeptEntry::closed_at(&known_hosts_file);
     }
     let known_hosts_file = pinned_known_hosts(known_hosts_file)?;
