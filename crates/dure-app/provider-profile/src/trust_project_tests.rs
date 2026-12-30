@@ -811,3 +811,40 @@ fn a_login_without_a_record_keeps_what_was_trusted_for_it() {
     let written = std::fs::read_to_string(&settings).unwrap();
     assert!(written.contains("note = "), "{written}");
 }
+
+/// Dure still lists an answer whose entry the person took out in Codex. The
+/// login's record says that what it has now came from the shared answer.
+#[cfg(unix)]
+#[test]
+fn an_outdated_answer_makes_no_copy_the_logins_own() {
+    let homes = Homes::new();
+    let dure = homes.home.join(".dure");
+    std::fs::create_dir_all(homes.home.join(".codex")).unwrap();
+    std::fs::write(homes.home.join(".codex/config.toml"), "# mine\n").unwrap();
+    let account = dure.join("accounts/codex-work");
+    std::fs::create_dir_all(&account).unwrap();
+    let prepare = || {
+        prepare_provider_profile_launch("codex", &dure, &homes.home, &account, None).unwrap();
+        workspace_trusted("codex", &account, &homes.project).unwrap()
+    };
+    let folder = homes.project.to_str().unwrap();
+    let answer = |account: Option<&str>| FolderTrustGrant {
+        provider: "codex".into(),
+        account: account.map(str::to_owned),
+        folder: folder.into(),
+        answered_on: TrustAnsweredOn::Window,
+        phone: None,
+        at_ms: 7,
+    };
+    let give = |answer| grant_folder_trust(&dure, &homes.home, &answer, || Ok(()));
+    assert_eq!(prepare(), Ok(false));
+    assert_eq!(give(answer(Some("codex-work"))), Ok(true));
+    assert_eq!(prepare(), Ok(true));
+    crate::codex_trust::untrust_folder(&account.join("config.toml"), folder).unwrap();
+    assert_eq!(prepare(), Ok(false));
+    assert_eq!(give(answer(None)), Ok(true));
+    assert_eq!(prepare(), Ok(true));
+    assert_eq!(prepare(), Ok(true));
+    take_back_folder_trust(&dure, &homes.home, &answer(None)).unwrap();
+    assert_eq!(prepare(), Ok(false));
+}

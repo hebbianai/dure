@@ -906,10 +906,12 @@ fn keep_account_trust<D: Document>(
         }
         let key = digest(folder.as_bytes());
         let source = &mut from[&table][&key];
-        let its_own = answered
-            .iter()
-            .any(|it| folder_key(it) == folder_key(folder))
-            || last.is_some_and(|last| last[&table][&key][&level] != source[&level]);
+        let its_own = match last {
+            Some(last) => last[&table][&key][&level] != source[&level],
+            None => answered
+                .iter()
+                .any(|it| folder_key(it) == folder_key(folder)),
+        };
         if its_own && let Some(project) = source.as_object_mut() {
             project.remove(&level);
         }
