@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.3.125",
+  "version": "0.3.126",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": ">=24.15.0 <25"
@@ -377,7 +377,7 @@
     "typescript": "7.1.2",
     "vite": "^7.3.8",
     "vitest": "^4.1.12",
-    "ws": "8.23.1",
+    "ws": "8.23.4",
     "yaml": "^2.9.0"
   },
   "pnpm": {
