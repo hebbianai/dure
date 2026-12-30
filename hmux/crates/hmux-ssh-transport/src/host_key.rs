@@ -8,6 +8,7 @@ use crate::session::{
 use russh::keys::{HashAlg, PublicKey, PublicKeyOrCertificate};
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -157,8 +158,11 @@ fn observe_blocking(
                 .enable_all()
                 .build()
                 .map_err(SshTransportError::runtime)?;
+            // A route's proxy may have connected; without one only a dial says so.
+            let stood = AtomicBool::new(proxy.is_some());
             let observing = async {
-                let observed = observe(&endpoint, proxy, client, Instant::now() + timeout);
+                let deadline = Instant::now() + timeout;
+                let observed = observe(&endpoint, proxy, client, deadline, &stood);
                 tokio::time::timeout(timeout, observed).await
             };
             let observed = runtime.block_on(observing);
@@ -170,7 +174,13 @@ fn observe_blocking(
                 phase: "SSH host-key observation",
                 after: timeout,
             };
-            observed.unwrap_or(Err(late.into()))
+            // Time that ran out before any connection stood, in a hostname
+            // lookup or a dial, did not reach the server either.
+            let connection = ServerConnection::unless(!stood.load(Ordering::Relaxed));
+            observed.unwrap_or(Err(UnreadHostKey {
+                error: late,
+                connection,
+            }))
         })
         .map_err(SshTransportError::runtime)?
         .join()
@@ -180,28 +190,41 @@ fn observe_blocking(
 }
 
 /// A TCP connection to `endpoint`, at the first of its addresses that takes one.
-async fn dial(endpoint: &SshEndpoint) -> Result<TcpStream, (io::Error, ServerConnection)> {
+async fn dial(
+    endpoint: &SshEndpoint,
+    stood: &AtomicBool,
+) -> Result<TcpStream, (io::Error, ServerConnection)> {
     let place = (endpoint.host.as_str(), endpoint.port);
     match lookup_host(place).await {
-        Ok(addresses) => dial_each(&addresses.collect::<Vec<_>>()).await,
+        Ok(addresses) => dial_each(&addresses.collect::<Vec<_>>(), stood).await,
         Err(error) => Err((error, ServerConnection::NeverStood)),
     }
 }
 
 /// Tries `addresses` in their order, each with its share of [`DIAL_LIMIT`]. A
 /// failure is that of them all, and one that may have reached the server counts
-/// whatever the others say.
-async fn dial_each(addresses: &[SocketAddr]) -> Result<TcpStream, (io::Error, ServerConnection)> {
+/// whatever the others say. `stood` is set as soon as one may have, for a
+/// caller whose own time runs out before this returns.
+async fn dial_each(
+    addresses: &[SocketAddr],
+    stood: &AtomicBool,
+) -> Result<TcpStream, (io::Error, ServerConnection)> {
     let share = DIAL_LIMIT.div_f64(addresses.len().clamp(1, 4) as f64);
     let mut failed = io::Error::new(io::ErrorKind::NotFound, "it has no address");
     let mut never_stood = true;
     for address in addresses {
         match timeout(share, TcpStream::connect(address)).await {
-            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Ok(stream)) => {
+                stood.store(true, Ordering::Relaxed);
+                return Ok(stream);
+            }
             Ok(Err(error)) => failed = error,
             Err(_) => failed = io::Error::new(io::ErrorKind::TimedOut, "it did not answer in time"),
         }
-        never_stood &= !may_have_stood(&failed);
+        if may_have_stood(&failed) {
+            never_stood = false;
+            stood.store(true, Ordering::Relaxed);
+        }
     }
     Err((failed, ServerConnection::unless(never_stood)))
 }
@@ -222,6 +245,7 @@ async fn observe(
     proxy: Option<ProxyStream>,
     client: Arc<russh::client::Config>,
     deadline: Instant,
+    stood: &AtomicBool,
 ) -> Result<PublicKey, UnreadHostKey> {
     let observed = Arc::new(Mutex::new(None));
     let observer = Observer {
@@ -240,7 +264,7 @@ async fn observe(
                 }
             }
         }
-        _ => match dial(endpoint).await {
+        _ => match dial(endpoint, stood).await {
             Ok(stream) => russh::client::connect_stream(client, stream, observer).await,
             Err((error, connection)) => {
                 let detail = error.to_string();
@@ -284,12 +308,36 @@ mod tests {
             .local_addr()
             .unwrap();
 
-        let stream = dial_each(&[closed, open]).await.unwrap();
+        let stood = AtomicBool::new(false);
+        let stream = dial_each(&[closed, open], &stood).await.unwrap();
         assert_eq!(stream.peer_addr().unwrap(), open);
+        assert!(stood.load(Ordering::Relaxed));
         for addresses in [&[closed, closed][..], &[]] {
-            let (_, connection) = dial_each(addresses).await.unwrap_err();
+            let stood = AtomicBool::new(false);
+            let (_, connection) = dial_each(addresses, &stood).await.unwrap_err();
             assert_eq!(connection, ServerConnection::NeverStood, "{addresses:?}");
+            assert!(!stood.load(Ordering::Relaxed), "{addresses:?}");
         }
+    }
+
+    /// Time that runs out while the name is still being looked up, or while a
+    /// dial still waits, ends before any connection stood: the server was not
+    /// reached. A name nothing answers for at once (`.invalid` never resolves)
+    /// keeps the lookup going when no time is given.
+    #[test]
+    fn time_that_ran_out_before_a_connection_did_not_reach_the_server() {
+        let endpoint = SshEndpoint {
+            host: "no-such-host.invalid".to_string(),
+            port: 22,
+        };
+        let algorithms = host_key_algorithms(&[]);
+        let unread = observe_blocking(endpoint, None, &algorithms, Duration::ZERO).unwrap_err();
+        assert_eq!(
+            unread.connection,
+            ServerConnection::NeverStood,
+            "{}",
+            unread.error
+        );
     }
 
     /// A server that takes a connection and resets it at once can fail the dial.
