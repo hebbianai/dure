@@ -228,6 +228,9 @@ async fn claim_workspace(
     .map_err(|_| WorkspaceFailure::new("workspace_claim_unavailable"))?
 }
 
+/// Kept in sync with the spawn receipt's MAX_ERROR_DETAIL_BYTES.
+pub const DETAIL_BYTES: usize = 1024;
+
 /// The existing receipt accepts one line of evidence, at most 1024 UTF-8
 /// bytes. Diagnostic prose never determines the machine code.
 pub fn bounded_detail(message: &str) -> Option<String> {
@@ -237,11 +240,11 @@ pub fn bounded_detail(message: &str) -> Option<String> {
         if word.is_empty() {
             continue;
         }
-        if !detail.is_empty() && detail.len() < 1024 {
+        if !detail.is_empty() && detail.len() < DETAIL_BYTES {
             detail.push(' ');
         }
         for character in word.chars() {
-            if detail.len() + character.len_utf8() > 1024 {
+            if detail.len() + character.len_utf8() > DETAIL_BYTES {
                 return Some(detail.trim_end().into());
             }
             detail.push(character);

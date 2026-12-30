@@ -8,11 +8,13 @@ export interface StartPlaceWhy {
   name?: string;
   id?: string;
   code?: string;
+  detail?: string;
   executionProfile?: unknown;
   picked?: readonly string[];
 }
 export interface RefusedStart {
   code: string;
+  detail?: string;
   alternative?: string;
   executionProfile?: unknown;
   agentId: string;

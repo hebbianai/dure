@@ -3,8 +3,9 @@
 // (#1954): the release's tag and commit, and the two inputs that Windows can't
 // build. Both were already built elsewhere, so this never takes a hosted Mac:
 //
-// - The checkout helpers for Linux SSH hosts come from the Linux supply of the
-//   release run itself. The build checks their receipt against the commit.
+// - The programs for Linux SSH hosts, Hmux and the checkout helper, come from the
+//   Linux supply of the release run itself. The build checks the helper's receipt
+//   against the commit.
 // - The Ghostty VT proof for Windows comes from the newest nightly Windows build
 //   whose commit has the same recipe as the release: the files that hold every
 //   pin a proof's receipt must match. Cargo checks that receipt before it links.

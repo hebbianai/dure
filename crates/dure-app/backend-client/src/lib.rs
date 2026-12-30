@@ -48,6 +48,8 @@ pub use profile::*;
 pub use route_authority::{DureBackendRouteAuthorityV1, DureBackendRouteV1};
 use ssh::ssh_script_arguments;
 pub use ssh::*;
+#[cfg(windows)]
+pub use ssh_references::remove_ssh_folders_left_in;
 pub use ssh_references::{
     every_pinned_key_of, pinned_keys_of, remove_held_ssh_folders, remove_left_ssh_folders,
 };

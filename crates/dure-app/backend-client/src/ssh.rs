@@ -45,6 +45,41 @@ pub(crate) const PROFILE_SSH_OPTIONS: &[&str] = &[
     "ServerAliveCountMax=3",
 ];
 
+/// The `ssh` a profile connects with. On Windows it is the system's own, by its
+/// full path, whatever PATH names first: it is the one that knows Windows' key
+/// agent, and it refuses a private key that other accounts can open. The CLI
+/// takes the same one (`profileSshProgram`).
+pub(crate) fn profile_ssh_program() -> PathBuf {
+    if !cfg!(windows) {
+        return "ssh".into();
+    }
+    let system = std::env::var_os("SystemRoot").filter(|root| !root.is_empty());
+    PathBuf::from(system.unwrap_or_else(|| r"C:\Windows".into()))
+        .join("System32")
+        .join("OpenSSH")
+        .join("ssh.exe")
+}
+
+/// `path` as the value of an option that names a file ([`windows_option_path`]).
+fn option_path(path: &Path) -> Result<String, DureBackendTransportError> {
+    let path = path.display().to_string();
+    if cfg!(windows) {
+        windows_option_path(&path).ok_or_else(ssh_references::unavailable)
+    } else {
+        Ok(path)
+    }
+}
+
+/// `ssh` splits such a value at spaces and expands `%` and `${…}` in it. Unix
+/// paths reach it under plain names of Dure's own; a Windows path is quoted,
+/// with `/` and each `%` doubled. None for one that `ssh` would read as
+/// another, since nothing escapes `${`, or that only Windows' long form can
+/// name. The CLI's `sshOptionPath` writes the same.
+pub(crate) fn windows_option_path(path: &str) -> Option<String> {
+    let plain = !path.contains("${") && !path.contains('"') && !path.starts_with(r"\\?\");
+    plain.then(|| format!("\"{}\"", path.replace('\\', "/").replace('%', "%%")))
+}
+
 /// How many seconds longer `ssh` waits for a server it reaches through a route
 /// than the route does itself. A route nothing comes through then ends first,
 /// and says at which jump host it stopped. The CLI waits as much longer.
@@ -163,7 +198,7 @@ fn connection_arguments(
         "-o".into(),
         format!("ConnectTimeout={connect_timeout}"),
         "-o".into(),
-        format!("UserKnownHostsFile={}", known_hosts_file.display()),
+        format!("UserKnownHostsFile={}", option_path(known_hosts_file)?),
     ]);
     if let Some(proxy_command) = proxy_command {
         arguments.extend(["-o".into(), format!("ProxyCommand={proxy_command}")]);
@@ -177,7 +212,7 @@ fn connection_arguments(
             "-o".into(),
             "IdentitiesOnly=yes".into(),
             "-o".into(),
-            format!("IdentityFile={}", identity_file.display()),
+            format!("IdentityFile={}", option_path(identity_file)?),
         ]),
         _ => return Err(ssh_references::unavailable()),
     }
@@ -196,8 +231,7 @@ pub fn require_ssh_login_at(
     if !matches!(selected.profile.auth, ProfileAuth::SshAgent) {
         return Ok(());
     }
-    servers_supported()?;
-    if socket.is_some_and(is_socket) || account_home.is_some_and(has_default_key) {
+    if agent_runs(socket) || account_home.is_some_and(has_default_key) {
         return Ok(());
     }
     Err(DureBackendTransportError::new(
@@ -233,6 +267,9 @@ pub struct SshLoginInputs {
     profile: BackendProfile,
     references: Option<SshReferences>,
     files: Vec<(PathBuf, FileState)>,
+    /// Windows' agent has a pipe, which is no file.
+    #[cfg(windows)]
+    agent: bool,
 }
 
 impl SshLoginInputs {
@@ -247,6 +284,8 @@ impl SshLoginInputs {
             profile: selected.profile,
             references: selected.ssh_references,
             files,
+            #[cfg(windows)]
+            agent: agent_runs(std::env::var_os("SSH_AUTH_SOCK").as_deref()),
         })
     }
 }
@@ -272,23 +311,79 @@ pub(crate) fn ssh_login_files_at(
         .collect()
 }
 
+/// Why Windows' `ssh` passed over one of this account's default keys, if it
+/// did. It goes on without such a key, so the server's refusal says nothing of
+/// it. A key file is judged before `ssh` starts.
+#[cfg(windows)]
+pub(crate) fn passed_over_default_key(home: &Path) -> Option<DureBackendTransportError> {
+    default_ssh_key_paths(home).find_map(|path| ssh_references::passed_over_key(&path))
+}
+
 pub(crate) fn login_failure(key_file: bool, profile_id: &str, host_id: Option<&str>) -> String {
+    let named = std::env::var_os("SSH_AUTH_SOCK");
     let advice = if key_file {
         "The server rejected the selected key. Check Key file for this Host and the server's authorized keys."
-    } else if std::env::var_os("SSH_AUTH_SOCK")
-        .as_deref()
-        .is_some_and(is_socket)
-    {
+    } else if agent_runs(named.as_deref()) {
         "The server accepted no key. Dure tried the ssh-agent and the default keys in ~/.ssh. \
          Choose Key file for this Host, or use ssh-add to load a key with a passphrase."
+    } else if cfg!(windows) && named.is_some() {
+        "SSH_AUTH_SOCK names a key agent that Windows' ssh can't reach, and the server accepted none of the default keys in ~/.ssh. \
+         Choose Key file for this Host, or unset SSH_AUTH_SOCK, so that ssh asks Windows' OpenSSH Authentication Agent service."
+    } else if cfg!(windows) {
+        "No ssh-agent is running here, and the server accepted none of the default keys in ~/.ssh. \
+         Choose Key file for this Host, or start Windows' OpenSSH Authentication Agent service and load a key using ssh-add."
     } else {
         "No ssh-agent is running here, and the server accepted none of the default keys in ~/.ssh. \
          Choose Key file for this Host, or start an ssh-agent and load a key with a passphrase using ssh-add."
     };
-    let host_id = host_id.unwrap_or("<SSH host ID>");
     format!(
-        "{advice} After changing the Host, refresh this profile with `dure profiles add {profile_id} --host {host_id}`."
+        "{advice} After changing the Host, refresh this profile with {}.",
+        adds_profile(profile_id, host_id)
     )
+}
+
+/// A server that shows another key than the pinned ones shows it again at the
+/// next try, so this says what to look at instead. The CLI says the same.
+pub(crate) fn server_key_refused(profile_id: &str, host_id: Option<&str>) -> String {
+    format!(
+        "The server's key isn't the one Dure trusts for it, so Dure didn't connect. \
+         The server may have been set up again, or something else answers at its address. \
+         Check the server's key in Dure. If you trust the new key there, refresh this profile with {}.",
+        adds_profile(profile_id, host_id)
+    )
+}
+
+fn adds_profile(profile_id: &str, host_id: Option<&str>) -> String {
+    let host_id = host_id.unwrap_or("<SSH host ID>");
+    format!("`dure profiles add {profile_id} --host {host_id}`")
+}
+
+/// Whether an agent answers at `socket`, which on Windows is a pipe, and
+/// without one that of its own agent.
+pub(crate) fn agent_runs(socket: Option<&std::ffi::OsStr>) -> bool {
+    #[cfg(unix)]
+    return socket.is_some_and(is_socket);
+    #[cfg(windows)]
+    {
+        const PIPES: &str = r"\\.\pipe\";
+        let name = match socket {
+            None => "openssh-ssh-agent".to_owned(),
+            // Another address, as Git Bash's agent has, is nothing `ssh` can open.
+            Some(address) => {
+                let address = address.to_string_lossy().replace('/', r"\");
+                match address.split_at_checked(PIPES.len()) {
+                    Some((pipes, name)) if pipes.eq_ignore_ascii_case(PIPES) => name.to_owned(),
+                    _ => return false,
+                }
+            }
+        };
+        // Looked up in the list of pipes: opening it would take one of its places.
+        std::fs::read_dir(PIPES).is_ok_and(|pipes| {
+            pipes
+                .flatten()
+                .any(|pipe| pipe.file_name().eq_ignore_ascii_case(&name))
+        })
+    }
 }
 
 #[cfg(unix)]
@@ -297,22 +392,10 @@ fn is_socket(path: &std::ffi::OsStr) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.file_type().is_socket())
 }
 
-/// The agent of Windows has a pipe instead: nothing asks before
-/// [`servers_supported`] says yes there.
+/// The agent of Windows has a pipe instead ([`agent_runs`]).
 #[cfg(windows)]
 fn is_socket(_path: &std::ffi::OsStr) -> bool {
     false
-}
-
-/// Refuses every server on Windows, before anything is started for it.
-pub(crate) fn servers_supported() -> Result<(), DureBackendTransportError> {
-    if cfg!(windows) {
-        return Err(DureBackendTransportError::new(
-            "backend_transport_ssh_unsupported",
-            "Dure can't connect to servers from Windows yet",
-        ));
-    }
-    Ok(())
 }
 
 /// The code of [`require_ssh_login_at`]'s refusal.

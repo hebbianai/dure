@@ -15,6 +15,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { appHostTools, requireHostToolTriples } from "../lib/host-tools.mjs";
 import {
   appProgram,
   eventually,
@@ -128,6 +129,14 @@ function install() {
     run(path.join(installFolder, "hmux.exe"), ["--help"]).includes("Attach to and inspect Hmux sessions"),
     "The installed hmux.exe does not answer",
   );
+  // A release's app downloads what it sets up on an SSH host from that release.
+  if (process.env.PUBLISHED_HOST_TOOLS === "true") {
+    const listed = appHostTools(path.join(installFolder, "resources", "hmux-remote"));
+    requireHostToolTriples(Object.keys(listed), { publishes: false });
+    for (const [triple, list] of Object.entries(listed)) {
+      expect(list.version === version, `The list for ${triple} names ${list.version}, the app is ${version}`);
+    }
+  }
   // The later installation brings the same bytes, so this tells the two apart.
   fs.appendFileSync(hostProgram, MARK);
 }

@@ -13,6 +13,13 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
+  it("shows a refused cloud start in Work New in both languages and themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-new"]);
+    for (const scene of ["cloud-refused", "cloud-refused-long-ko"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
   it("shows removal pauses after setup in both languages and themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["backend-setup-paused"]);
     for (const lang of ["en", "ko"]) {
@@ -35,6 +42,15 @@ describe("ui:capture arguments", () => {
     ]) {
       for (const lang of ["en", "ko"]) {
         for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene: `${scene}-${lang}`, theme });
+      }
+    }
+  });
+
+  it("captures each restart decision in both languages and themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["pane-restart"]);
+    for (const state of ["rest", "working", "ssh", "turn", "background", "older", "terminal"]) {
+      for (const lang of ["en", "ko"]) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene: "restart-" + state + "-" + lang, theme });
       }
     }
   });

@@ -94,7 +94,7 @@ struct Facts {
     expires_at_ms: Option<i64>,
     models: Option<(i64, Value)>,
     hint_only: bool,
-    listing: bool,
+    listing: Option<watch::Receiver<()>>,
     asking: Option<Answer>,
     invalidated: bool,
     touched: i64,
@@ -226,19 +226,21 @@ impl Login {
         {
             return Some(ModelList::Current(models.clone()));
         }
-        if !facts.listing {
-            facts.listing = true;
+        if facts.listing.is_none() {
+            let (finished, waiting) = watch::channel(());
+            facts.listing = Some(waiting);
             let login = Arc::clone(self);
             tokio::spawn(async move {
                 let answer = read.await;
                 let mut facts = login.lock();
-                facts.listing = false;
+                facts.listing = None;
                 if !facts.invalidated
                     && let Some(models) = answer
                 {
                     facts.models = Some((now, models));
                     facts.hint_only = false;
                 }
+                drop(finished);
             });
         }
         facts
@@ -248,6 +250,19 @@ impl Login {
                 *at <= now && self.identity.identified() && (!facts.hint_only || allow_hint)
             })
             .map(|(_, models)| ModelList::Refreshing(models.clone()))
+    }
+
+    /// A cold lookup can spend the rest of its budget waiting for the
+    /// existing reader. This never starts a listing or accepts an old hint.
+    pub async fn current_models(&self, now: i64) -> Option<ModelList> {
+        let waiting = self.lock().listing.clone();
+        if let Some(mut waiting) = waiting {
+            let _ = waiting.changed().await;
+        }
+        let facts = self.lock();
+        let (at, models) = facts.models.as_ref()?;
+        (!facts.invalidated && !facts.hint_only && recent(*at, now))
+            .then(|| ModelList::Current(models.clone()))
     }
 
     pub fn confirmed(&self, now: i64) -> bool {
@@ -270,7 +285,7 @@ impl Memory {
             let expired = facts.touched <= now
                 && !recent(facts.touched, now)
                 && (facts.models.is_none() || !entry.identity.identified())
-                && !facts.listing
+                && facts.listing.is_none()
                 && facts.asking.is_none();
             drop(facts);
             if expired {

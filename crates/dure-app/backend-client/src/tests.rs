@@ -1478,6 +1478,41 @@ async fn ssh_drains_stderr_but_only_reports_a_login_refusal_on_status_255() {
 }
 
 #[tokio::test]
+async fn a_server_with_another_key_is_told_apart_from_a_lost_connection() {
+    for status in [1, 255] {
+        let endpoint = ProfileEndpoint::UnixSocket {
+            path: "/srv/dure/backend/control-plane.sock".into(),
+        };
+        // It reads the request first: an answer whose write failed was never
+        // delivered, and would leave no doubt.
+        let script = format!(
+            "IFS= read -r line || exit 1\n\
+            printf 'It is hidden.\\nHost key verif' >&2\n\
+            printf 'ication failed.\\n' >&2\nexit {status}"
+        );
+        let error = ended_ssh_script(endpoint, &script).await;
+        assert_eq!(error.code, "backend_transport_ssh_failed");
+        assert_eq!(
+            error.message.contains("isn't the one Dure trusts"),
+            status == 255
+        );
+        assert!(!error.message.contains("hidden"));
+        assert!(!error.login_denied());
+        assert_eq!(
+            error.details,
+            (status == 255).then(|| json!({"serverKey": "refused"}))
+        );
+        // A program that the server's shell starts can say the same, so an
+        // answer sent there stays in doubt.
+        let selected = ssh_selected(ProfileEndpoint::UnixSocket {
+            path: "/srv/dure/backend/control-plane.sock".into(),
+        });
+        let unconfirmed = error.unconfirmed_ssh_answer(&selected, "agent_runtime.native.answer");
+        assert_eq!(unconfirmed.unwrap().message, error.message);
+    }
+}
+
+#[tokio::test]
 async fn the_gateway_status_for_a_replaced_backend_names_it() {
     let gateway = || ProfileEndpoint::UnixSocket {
         path: "/srv/dure/backend/control-plane.sock".into(),

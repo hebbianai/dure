@@ -96,6 +96,7 @@ mod first_prompt_words;
 use crate::first_prompt::FirstPrompt;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
+use crate::managed_structured_runtime::cloud;
 use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
 use crate::runtime_login_failures::{PersonWait, WaitsFor};
 use crate::session_chat_runtime::BACKGROUND_WORK_READ;
@@ -2232,14 +2233,14 @@ async fn read_chat(
         && let [.., error, failed] = page.rows.as_slice()
         && Some(&failed.item.item_id) == reading.latest_failure.as_ref()
         && error.item.turn_id == failed.item.turn_id
-        && let dure_app::AgentTimelineItemBodyV1::Error { message, .. } = &error.item.body
+        && let dure_app::AgentTimelineItemBodyV1::Error { code, message } = &error.item.body
         && state
             .store
             .agent_runs_in_cloud(&binding.agent_id)
             .await
             .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?
     {
-        observed.diagnostic = Some(message.clone());
+        observed.diagnostic = Some(cloud::failure_words(code, message));
     }
     let finished_turn = outcome
         .as_ref()

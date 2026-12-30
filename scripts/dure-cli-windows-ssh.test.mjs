@@ -87,6 +87,7 @@ describe("a key file that Windows' ssh passes over", () => {
     const { why, command } = said(OTHER, `${ME} Allow 2032127`);
     expect(why).toContain(`Another account on this computer owns the key file ${key}`);
     expect(command).toBeUndefined();
+    expect(said("S-1-1-0", "S-1-1-0 Allow 2032127").why).toContain("a drive formatted with NTFS");
     expect(refusedKeyFile(key, { run: () => ({ status: 1, stdout: "" }) })).toBeUndefined();
   });
 });

@@ -97,16 +97,20 @@ esac
     }
 
     fn start(&self, key: &str, login: &Value, scenario: &str) -> Value {
+        self.start_for(key, login, scenario, None)
+    }
+
+    fn start_for(&self, key: &str, login: &Value, scenario: &str, lead: Option<&Value>) -> Value {
         fs::write(self.root.path().join("scenario"), scenario).unwrap();
-        let result = self.request(
-            "agent_spawn.start",
-            "agent_spawn.cloud.v1",
-            json!({
-                "schemaVersion": 1, "idempotencyKey": key, "note": "Check the task",
-                "providerId": "codex", "executionProfile": login, "worktree": {"kind":"cloud"},
-                "place": {"kind":"project","projectId":"fixture"},
-            }),
-        );
+        let mut body = json!({
+            "schemaVersion": 1, "idempotencyKey": key, "note": "Check the task",
+            "providerId": "codex", "executionProfile": login, "worktree": {"kind":"cloud"},
+            "place": {"kind":"project","projectId":"fixture"},
+        });
+        if let Some(agent) = lead {
+            body["parentClaim"] = json!({ "agentId": agent });
+        }
+        let result = self.request("agent_spawn.start", "agent_spawn.cloud.v1", body);
         result["receipt"].clone()
     }
 
@@ -132,7 +136,7 @@ esac
             "provider_credential_profile.register",
             json!({"schemaVersion":1,"providerId":"codex","referenceId":id,"profileDirectoryName":directory}),
         );
-        let claims = json!({"https://api.openai.com/auth":{"chatgpt_plan_type":"plus"}});
+        let claims = json!({"https://api.openai.com/auth":{"chatgpt_plan_type":"plus","chatgpt_user_id":id}});
         let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
         write_owner_file(
             &path.join("auth.json"),
@@ -167,10 +171,13 @@ fn only_a_thread_start_with_status_eight_reports_the_task_limit() {
     ] {
         let receipt = cloud.start(key, &login, &format!("echo '{message}' >&2; exit 1"));
         assert_eq!(
-            receipt["recovery"]["error_code"], "cloud_turn_failed",
+            receipt["recovery"]["error_code"], "cloud_start_refused",
             "{receipt}"
         );
-        assert_eq!(receipt["recovery"]["error_detail"], FAILED);
+        assert_eq!(
+            receipt["recovery"]["error_detail"],
+            message.strip_prefix("Error: ").unwrap()
+        );
     }
 
     let receipt = cloud.start(
@@ -239,6 +246,124 @@ exit 1"#
 }
 
 #[test]
+fn a_refused_start_keeps_only_the_last_nonempty_line_that_fits_the_receipt() {
+    let _lock = process_fixture_lock();
+    let cloud = Cloud::new();
+    let login = json!({"kind":"provider_default"});
+    let exact = "한".repeat(341) + "!";
+    for (key, output, expected) in [
+        ("empty", "".into(), Value::Null),
+        (
+            "spaces",
+            r"Error:   try  later  \n".into(),
+            json!("  try  later  "),
+        ),
+        ("blank", r"\nError: \n".into(), Value::Null),
+        (
+            "clean",
+            r"first\n\033[31mError: <b>no</b>  room\033[0m\007\r\n \n\033[0m\n".into(),
+            json!("<b>no</b>  room"),
+        ),
+        (
+            "late",
+            format!("{}\nError: last", "x".repeat(9100)),
+            json!("last"),
+        ),
+        ("exact", exact.clone(), json!(exact)),
+        ("cut", format!("{exact}!"), json!("한".repeat(340) + "…")),
+        ("long", "x".repeat(10000), json!("x".repeat(1021) + "…")),
+    ] {
+        let receipt = cloud.start(key, &login, &format!("printf '%b' '{output}' >&2; exit 1"));
+        assert_eq!(
+            receipt["recovery"]["error_code"], "cloud_start_refused",
+            "{key}"
+        );
+        assert_eq!(receipt["recovery"]["error_detail"], expected, "{key}");
+        let place = cloud.place(key, &login, true);
+        assert_eq!(place["refused"]["code"], "cloud_start_refused");
+        assert_eq!(place["refused"]["detail"], expected);
+        assert!(place["refused"].get("alternative").is_none());
+    }
+}
+
+/// Everything the backend keeps under `folder`, as raw bytes.
+fn kept(folder: &Path, all: &mut Vec<u8>) {
+    for entry in fs::read_dir(folder).unwrap().flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            kept(&entry.path(), all);
+        } else if kind.is_file() && entry.file_name() != "scenario" {
+            // A journal file can go while this reads.
+            all.extend(fs::read(entry.path()).unwrap_or_default());
+        }
+    }
+}
+
+#[test]
+fn a_refused_starts_line_is_masked_before_anything_keeps_it() {
+    let _lock = process_fixture_lock();
+    let cloud = Cloud::new();
+    let login = json!({"kind":"provider_default"});
+    let key = ["sk-", "a1B2c3D4e5F6g7H8i9J0k1L2"].concat();
+    let shown = "the proxy refused [redacted] for this  project";
+    let lead = cloud.start(
+        "lead",
+        &login,
+        &format!("{THREAD}\n{TURN}\necho '{{\"type\":\"turn.completed\"}}'"),
+    );
+    assert_eq!(lead["state"], "succeeded", "{lead}");
+
+    let refusal = format!("echo 'Error: the proxy refused {key} for this  project' >&2; exit 1");
+    let receipt = cloud.start_for("child", &login, &refusal, Some(&lead["plan"]["agentId"]));
+    // The phone's answer to a start carries this receipt.
+    assert_eq!(receipt["recovery"]["error_code"], "cloud_start_refused");
+    assert_eq!(receipt["recovery"]["error_detail"], shown);
+    let place = cloud.place("child", &login, true);
+    assert_eq!(place["refused"]["detail"], shown);
+
+    // The conversation has the line, and the lead hears it in its sentence.
+    let heard = format!("Codex Cloud didn't start this task. Codex said: “{shown}”");
+    let has = |all: &[u8], text: &str| all.windows(text.len()).any(|at| at == text.as_bytes());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut all = Vec::new();
+        kept(cloud.root.path(), &mut all);
+        assert!(!has(&all, &key));
+        if has(&all, &format!("\"message\":\"{shown}\"")) && has(&all, &heard) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the lead never heard of it");
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+#[test]
+fn an_unknown_failure_without_exit_proof_keeps_the_turn_guidance() {
+    let _lock = process_fixture_lock();
+    let cloud = Cloud::new();
+    let login = json!({"kind":"provider_default"});
+    for (key, end) in [
+        ("zero", "exit 0".to_owned()),
+        ("signal", "kill -TERM $$".into()),
+        ("named", format!("{THREAD}\nexit 1")),
+        (
+            "event",
+            r#"echo '{"type":"error","message":"unknown"}'; exit 1"#.into(),
+        ),
+    ] {
+        let receipt = cloud.start(key, &login, &format!("echo 'Error: refused' >&2; {end}"));
+        assert_eq!(
+            receipt["recovery"]["error_code"], "cloud_turn_failed",
+            "{key}"
+        );
+        assert_eq!(receipt["recovery"]["error_detail"], FAILED);
+        assert!(cloud.place(key, &login, true).get("refused").is_none());
+    }
+}
+
+#[test]
 fn only_complete_status_lines_count_even_after_the_stderr_prefix() {
     let _lock = process_fixture_lock();
     let cloud = Cloud::new();
@@ -258,7 +383,7 @@ fn extra_closing_braces_do_not_identify_the_limit() {
         &json!({"kind":"provider_default"}),
         &format!("echo '{malformed}' >&2; exit 1"),
     );
-    assert_eq!(receipt["recovery"]["error_code"], "cloud_turn_failed");
+    assert_eq!(receipt["recovery"]["error_code"], "cloud_start_refused");
 }
 
 #[test]
@@ -349,9 +474,7 @@ fn a_diagnostic_without_a_failing_exit_does_not_prove_refusal() {
     );
 }
 
-#[test]
-fn the_next_task_uses_another_proven_login_but_a_fixed_account_only_gets_advice() {
-    let _lock = process_fixture_lock();
+fn with_room() -> (Cloud, [Value; 3]) {
     let cloud = Cloud::new();
     let ids = ["work", "home", "full"];
     let profiles = ids.map(|id| cloud.register(id));
@@ -401,6 +524,64 @@ fn the_next_task_uses_another_proven_login_but_a_fixed_account_only_gets_advice(
         cloud.root.path().join("codex-usage-snapshots.json"),
     )
     .unwrap();
+    let logins = [login(0), login(1), login(2)];
+    (cloud, logins)
+}
+
+#[test]
+fn an_unknown_refusal_does_not_pause_a_login_or_suggest_a_forbidden_one() {
+    let _lock = process_fixture_lock();
+    let (cloud, [work, _, _]) = with_room();
+    let receipt = cloud.start("unknown", &work, "echo 'Error: unavailable' >&2; exit 1");
+    let at = receipt["updatedAtMs"].as_i64().unwrap();
+    let advice = || cloud.place("unknown", &work, true)["refused"]["alternative"].clone();
+    assert_eq!(advice(), "home");
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let store = SqliteDomainStore::open(&cloud.backend.database_path)
+            .await
+            .unwrap();
+        let login = serde_json::from_value(work.clone()).unwrap();
+        assert!(
+            !store
+                .codex_cloud_task_limited(&login, at + 1)
+                .await
+                .unwrap()
+        );
+    });
+    let account = |id: &str| dure_app::ProjectAllowedAccountV1 {
+        provider_id: dure_app::ProviderIdV1::new("codex").unwrap(),
+        account_id: id.to_owned(),
+        provider_identity: None,
+    };
+    let mut set = dure_app::ProjectAllowedAccountsRecordV1 {
+        schema_version: 1,
+        project_id: dure_app::ProjectIdV1::new("fixture").unwrap(),
+        accounts: vec![account("work")],
+        updated_at_ms: at,
+    };
+    dure_provider_profile::write_project_accounts(cloud.root.path(), &set).unwrap();
+    assert_eq!(advice(), Value::Null);
+    set.accounts.push(account("home"));
+    dure_provider_profile::write_project_accounts(cloud.root.path(), &set).unwrap();
+    assert_eq!(advice(), "home");
+    dure_provider_profile::project_accounts::write_account_keep(
+        cloud.root.path(),
+        &dure_app::AccountKeepRecordV1 {
+            schema_version: 1,
+            account: account("home"),
+            project_ids: vec![dure_app::ProjectIdV1::new("other").unwrap()],
+            updated_at_ms: at,
+        },
+    )
+    .unwrap();
+    assert_eq!(advice(), Value::Null);
+}
+
+#[test]
+fn the_next_task_uses_another_proven_login_but_a_fixed_account_only_gets_advice() {
+    let _lock = process_fixture_lock();
+    let (cloud, logins) = with_room();
+    let login = |i: usize| logins[i].clone();
     let receipt = cloud.start("refused", &login(0), &format!("echo '{LIMIT}' >&2; exit 1"));
     let detail = receipt["recovery"]["error_detail"].as_str().unwrap();
     assert!(

@@ -1201,6 +1201,14 @@ describe("dure backend install", () => {
     expect(error.message).not.toContain("run the command again");
   });
 
+  it("says that the server shows another key, which the same install would meet again", async () => {
+    const sshExchange = async () => ({ kind: "nonzero", code: 255, serverKeyRefused: true });
+    const error = await refusal(machine({ sshExchange }).run());
+    expect(error.code).toBe("backend_install_ssh_failed");
+    expect(error.message).toMatch(/server's key isn't the one Dure trusts.*Check the server's key in Dure\./);
+    expect(error.message).not.toContain("connection to that SSH host failed");
+  });
+
   it("reports a connection that ended during the install without rolling back", async () => {
     const host = linuxHost({ install: () => ({ kind: "timeout", stdout: Buffer.from(`${STEP} extract\n`) }) });
     const { run } = machine(host);
