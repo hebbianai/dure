@@ -230,7 +230,9 @@ async fn waiting(
         .inputs
 }
 
-async fn before_handover(now: i64) -> (TempDir, ServiceState, ChatConversation, ChatConversation) {
+async fn before_handover(
+    since: i64,
+) -> (TempDir, ServiceState, ChatConversation, ChatConversation) {
     let (root, state, _, _) = fixture(vec![]).await;
     let (manager, _) = chat_coordinator(&state).await;
     let (mut chat, _) = chat_agent(&state, "worker", "Worker", "child", "worker-session").await;
@@ -246,16 +248,20 @@ async fn before_handover(now: i64) -> (TempDir, ServiceState, ChatConversation, 
         })
         .collect();
     chat.commit(&state, history).await;
-    enqueue(&state, &chat, "carried", now - TWO_HOURS - 60_000).await;
+    enqueue(&state, &chat, "carried", since).await;
     (root, state, manager, chat)
 }
 
-async fn hand_over(state: &ServiceState, chat: &mut ChatConversation, now: i64) {
+async fn begin_handover(state: &ServiceState, chat: &mut ChatConversation, now: i64) {
     hold_for_handover(state, chat, now).await;
     let next = replace_chat(state, &chat.binding, None).await;
     assert_ne!(next.timeline_epoch, chat.binding.timeline_epoch);
     chat.binding = next;
     chat.sequence = 0;
+}
+
+async fn hand_over(state: &ServiceState, chat: &mut ChatConversation, now: i64) {
+    begin_handover(state, chat, now).await;
     chat.commit(
         state,
         vec![chat.lifecycle("done", AgentTimelineLifecycleStateV1::TurnCompleted)],
@@ -278,7 +284,7 @@ async fn hand_over(state: &ServiceState, chat: &mut ChatConversation, now: i64) 
 async fn mixed_epochs_extend_a_reported_pile_through_handover_and_partial_drain() {
     for restart in [false, true] {
         let now = crate::now_ms().unwrap();
-        let (_root, mut state, manager, mut chat) = before_handover(now).await;
+        let (_root, mut state, manager, mut chat) = before_handover(now - TWO_HOURS - 60_000).await;
         check(&state, &chat, now).await;
         assert_eq!(waiting(&state, &manager).await.len(), 1);
         hand_over(&state, &mut chat, now).await;
@@ -304,7 +310,7 @@ async fn mixed_epochs_extend_a_reported_pile_through_handover_and_partial_drain(
 #[tokio::test]
 async fn mixed_epochs_report_the_turn_since_the_oldest_request_even_when_it_sorts_last() {
     let now = crate::now_ms().unwrap();
-    let (_root, state, manager, mut chat) = before_handover(now).await;
+    let (_root, state, manager, mut chat) = before_handover(now - TWO_HOURS - 60_000).await;
     hand_over(&state, &mut chat, now).await;
     check(&state, &chat, now).await;
     let notices = waiting(&state, &manager).await;
@@ -318,7 +324,7 @@ async fn mixed_epochs_report_the_turn_since_the_oldest_request_even_when_it_sort
 #[tokio::test]
 async fn mixed_epochs_do_not_suppress_a_fresh_pile_below_the_carried_sequence() {
     let now = crate::now_ms().unwrap();
-    let (_root, mut state, manager, mut chat) = before_handover(now).await;
+    let (_root, mut state, manager, mut chat) = before_handover(now - TWO_HOURS - 60_000).await;
     hand_over(&state, &mut chat, now).await;
     let mixed = waiting(&state, &chat).await;
     check(&state, &chat, now).await;
@@ -337,6 +343,99 @@ async fn mixed_epochs_do_not_suppress_a_fresh_pile_below_the_carried_sequence() 
     check(&state, &chat, now).await;
     check(&state, &chat, now).await;
     assert_eq!(waiting(&state, &manager).await.len(), 2);
+}
+
+#[tokio::test]
+async fn handover_first_does_not_suppress_a_fresh_pile_at_a_lower_queue_position() {
+    for restart in [false, true] {
+        let now = crate::now_ms().unwrap();
+        let since = now - TWO_HOURS;
+        let (_root, mut state, manager, mut chat) = before_handover(since).await;
+        begin_handover(&state, &mut chat, now).await;
+        let mut intent = crate::agent_inbox::input_intent(
+            &chat.binding,
+            "priority".into(),
+            "Repeat the answer".into(),
+        )
+        .unwrap();
+        intent.requested_at_ms = since;
+        let first = state
+            .agent_conversations
+            .service()
+            .enqueue_turn(
+                &intent,
+                None,
+                AgentQueuedInputRouteV1::First(&dure_app::AgentNoticeV1::lost_answer()),
+            )
+            .await
+            .unwrap();
+        state
+            .store
+            .finish_context_action(&chat.binding.agent_id)
+            .await
+            .unwrap();
+        let mixed = waiting(&state, &chat).await;
+        assert_eq!(mixed[0].client_message_id, intent.client_message_id);
+        assert_eq!(mixed[0].sequence + 1, mixed[1].sequence);
+        assert!(first.timeline_cursor.sequence < mixed[0].sequence);
+        check(&state, &chat, now).await;
+        assert_eq!(waiting(&state, &manager).await.len(), 1);
+
+        // A drain and refill can reach the worker as one change.
+        withdraw(&state, &chat, "priority").await;
+        withdraw(&state, &chat, "carried").await;
+        assert!(waiting(&state, &chat).await.is_empty());
+        enqueue(&state, &chat, "fresh", since).await;
+        let fresh = waiting(&state, &chat).await;
+        assert!(
+            first.timeline_cursor.sequence < fresh[0].sequence
+                && fresh[0].sequence < mixed[0].sequence
+        );
+        if restart {
+            state.compactions = Default::default();
+        }
+        check(&state, &chat, now).await;
+        check(&state, &chat, now).await;
+        assert_eq!(
+            waiting(&state, &manager).await.len(),
+            2,
+            "restart={restart}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn handover_restart_recovers_the_notice_after_the_current_head_drains() {
+    let now = crate::now_ms().unwrap();
+    let (_root, mut state, manager, mut chat) = before_handover(now - TWO_HOURS - 60_000).await;
+    hand_over(&state, &mut chat, now).await;
+    check(&state, &chat, now).await;
+    let notices = waiting(&state, &manager).await;
+    assert_eq!(notices.len(), 1);
+    withdraw(&state, &chat, "current").await;
+    state.compactions = Default::default();
+    check(&state, &chat, now).await;
+    assert_eq!(waiting(&state, &manager).await, notices);
+
+    enqueue(&state, &chat, "later", now).await;
+    state.compactions = Default::default();
+    check(&state, &chat, now).await;
+    assert_eq!(waiting(&state, &manager).await, notices);
+}
+
+#[tokio::test]
+async fn handover_prefers_the_carried_input_when_request_times_tie() {
+    let now = crate::now_ms().unwrap();
+    let (_root, state, manager, mut chat) = before_handover(now - TWO_HOURS).await;
+    hand_over(&state, &mut chat, now).await;
+    check(&state, &chat, now).await;
+    let notices = waiting(&state, &manager).await;
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0]
+            .preview
+            .contains("A turn has ended since it began waiting.")
+    );
 }
 
 #[tokio::test]

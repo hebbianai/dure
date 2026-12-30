@@ -40,26 +40,37 @@ struct Queue {
     oldest: QueuedInputPosition,
 }
 
+// A busy requeue keeps an earlier place than its receipt. A priority input
+// after handover can instead inherit a high place from the previous epoch.
+fn waiting_sequence(input: &QueuedInputPosition) -> i64 {
+    input.cursor.sequence.min(input.queued_sequence)
+}
+
 impl Queue {
     fn from_positions(
         inputs: Vec<QueuedInputPosition>,
         wait: AgentQueuedInputWaitV1,
+        current_epoch: &AgentTimelineEpochV1,
     ) -> Option<Self> {
         if inputs.len() as i64 != wait.count {
             return None;
         }
         let mut bounds = BTreeMap::new();
         for input in &inputs {
-            let seq = input.queued_sequence;
+            let seq = waiting_sequence(input);
             let range = bounds
                 .entry(input.cursor.epoch.clone())
                 .or_insert(Bounds { min: seq, max: seq });
             range.min = range.min.min(seq);
             range.max = range.max.max(seq);
         }
-        let oldest = inputs
-            .into_iter()
-            .min_by_key(|input| input.requested_at_ms)?;
+        let oldest = inputs.into_iter().min_by_key(|input| {
+            (
+                input.requested_at_ms,
+                &input.cursor.epoch == current_epoch,
+                waiting_sequence(input),
+            )
+        })?;
         (oldest.requested_at_ms == wait.since_ms).then_some(Self { bounds, oldest })
     }
 
@@ -339,11 +350,23 @@ async fn previous(
     binding: &AgentInteractionBindingV1,
     queue: &Queue,
 ) -> Result<bool, DomainStoreErrorV1> {
+    // A carried input proves the queue has never emptied in this epoch.
+    // Its notice still counts even if every input from this epoch drained.
+    let current = &binding.timeline_epoch;
+    let has_earlier = queue.bounds.keys().any(|epoch| epoch != current);
     for (epoch, range) in &queue.bounds {
         let prefix = Pile::prefix(binding, epoch);
-        if previous_in_epoch(state, manager, &prefix, range.min).await? {
+        let oldest = if has_earlier && epoch == current {
+            1
+        } else {
+            range.min
+        };
+        if previous_in_epoch(state, manager, &prefix, oldest).await? {
             return Ok(true);
         }
+    }
+    if has_earlier && !queue.bounds.contains_key(current) {
+        return previous_in_epoch(state, manager, &Pile::prefix(binding, current), 1).await;
     }
     Ok(false)
 }
@@ -552,7 +575,7 @@ async fn inspect(state: &ServiceState, id: &AgentIdV1, now: i64) -> Result<(), D
         return Ok(());
     };
     let inputs = state.store.queued_input_positions(session).await?;
-    let Some(queue) = Queue::from_positions(inputs, wait) else {
+    let Some(queue) = Queue::from_positions(inputs, wait, &page.binding.timeline_epoch) else {
         // The queue changed between reads. Its notification will refresh it.
         return Ok(());
     };
@@ -606,14 +629,11 @@ async fn notify(
 ) -> Result<bool, DomainStoreErrorV1> {
     let id = &binding.agent_id;
     let pending = &state.compactions.pending.queue;
-    // A busy provider gives an input back at its original place, with a
-    // newer receipt. A turn may have ended between those two rows.
     let oldest = &queue.oldest;
     let ended = latest_turn_completed(&state.store, binding)
         .await?
         .is_some_and(|seq| {
-            oldest.cursor.epoch != binding.timeline_epoch
-                || seq > oldest.cursor.sequence.min(oldest.queued_sequence)
+            oldest.cursor.epoch != binding.timeline_epoch || seq > waiting_sequence(oldest)
         });
     let input_id = queue.input_id(binding);
     let message = InboxMessage {
