@@ -1680,12 +1680,11 @@ async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() 
             requests[0].provider_executable.as_str(),
             requests[0].provider_arguments.as_slice(),
         );
-        // The backend's own program stands first there, which this one isn't.
+        // There this program stands first, as the launcher.
         #[cfg(windows)]
-        let launch = dure_provider_adapter::managed_environment::WindowsLaunch::from_command(
-            program, arguments,
-        )
-        .unwrap();
+        let launch =
+            dure_provider_adapter::managed_environment::WindowsLaunch::parse(&arguments[1..])
+                .unwrap();
         #[cfg(windows)]
         let (program, arguments) = (launch.program, launch.arguments);
         let output = std::process::Command::new(program)
