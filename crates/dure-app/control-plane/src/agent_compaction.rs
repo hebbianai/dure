@@ -114,7 +114,8 @@ impl Episode {
         let mut intervals = Vec::new();
         // The Chat journal has no gap. The missing start of a truncated
         // transcript is bridged where a crossing depends on that transcript,
-        // or where the agent was in a terminal during the gap.
+        // or where the agent was in a terminal during the gap, less than
+        // three hours before.
         let mut add = |start: i64, end, transcript| {
             let continuous = reader.limited_since().is_some_and(|edge| {
                 prior.at < edge
@@ -122,7 +123,7 @@ impl Episode {
                     && (transcript
                         || terminal
                             .iter()
-                            .any(|period| period.start < edge && period.end > prior.at))
+                            .any(|it| it.start < edge && it.end > prior.at.max(start - WINDOW)))
             });
             intervals.push((if continuous { prior.at } else { start }, end));
         };

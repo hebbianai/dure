@@ -100,7 +100,11 @@ fn terminal_load_a_short_tail_does_not_hide_a_quiet_chat_journal() {
         .collect();
     // Had the agent been in a terminal until 15:00, nobody could say that it
     // was quiet before the tail.
-    for (terminal, needs) in [(None, true), (Some(at - WINDOW..15 * 60 * minute), false)] {
+    for (terminal, needs) in [
+        (None, true),
+        (Some(at - WINDOW..9 * 60 * minute), true),
+        (Some(at - WINDOW..15 * 60 * minute), false),
+    ] {
         let mut episode = Episode::default();
         episode.update("chat", &reader.stops, &journal, now);
         let receipt = notice::Prior {
