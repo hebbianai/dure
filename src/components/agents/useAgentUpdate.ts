@@ -1,3 +1,4 @@
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { nativeRehostApplying } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation";
@@ -14,7 +15,6 @@ import {
 	agentRestart,
 	agentUpdateListOrder,
 	agentUpdateReleases,
-	isPending,
 	olderAgent,
 	olderAgents,
 	restingState,
@@ -34,7 +34,6 @@ import {
 	type AgentUpdateRow,
 	type AgentUpdateRunState,
 	agentUpdateRowInHand,
-	cancelAgentRestart,
 	getAgentUpdateRun,
 	startAutomaticAgentUpdate,
 	subscribeAgentUpdateRun,
@@ -220,15 +219,9 @@ export function usePaneAgentUpdate(agentId: string | undefined): {
 		: { offer };
 }
 
-/** What `agent`'s menu offers of its own restart: `restart` hands it to the
- * Update agents run, which restarts it between turns; `cancel` takes that
- * back while the agent still waits. Neither for an agent that isn't running,
- * which Resume starts, nor while another change restarts it or no restart
- * reaches its backend. */
-export function useAgentRestart(agent: Agent): {
-	restart?: AgentUpdateCandidate;
-	cancel?: () => void;
-} {
+/** Read the same turn, update offer and pending row for every restart menu.
+ * Resume owns a stopped agent and repair owns a parked one. */
+export function useAgentRestart(agent: Agent) {
 	const releases = useAgentUpdateReleases();
 	const project = useStore((state) =>
 		state.projects.find((one) => one.id === agent.projectId),
@@ -236,17 +229,24 @@ export function useAgentRestart(agent: Agent): {
 	const { state: shown, observed } = useAgentDisplayState(agent);
 	const rehost = useNativeRehostApplying(agent);
 	const parked = useStore((state) => !!state.agentRuntimeRepair[agent.id]);
-	const row = useSyncExternalStore(subscribeAgentUpdateRun, () =>
-		agentUpdateRowInHand(agent.id),
-	);
-	if (row) {
-		return row.restart && isPending(row.state)
-			? { cancel: () => cancelAgentRestart(agent.id) }
-			: {};
-	}
-	return rehost || (observed && shown === "exited") || parked
-		? {}
-		: { restart: agentRestart(agent, project, releases) };
+	const { offer, held } = usePaneAgentUpdate(agent.id);
+	const runtime = useStore((state) => state.sessionAgentRuntimeState[agent.sessionId]);
+	return {
+		state: observed ? shown : undefined,
+		runtime,
+		// A deferred pane action can outlive its menu's subscription.
+		readLatest() {
+			const latest = useStore.getState();
+			return {
+				state: useAgentAttention.getState().displayStates[agent.id] ?? latest.agentActivity[agent.id],
+				runtime: latest.sessionAgentRuntimeState[agent.sessionId],
+			};
+		},
+		held,
+		offer,
+		restart: held || rehost || (observed && shown === "exited") || parked
+			? undefined : agentRestart(agent, project, releases),
+	};
 }
 
 /** The terminal agents whose Host, as their backend last listed it, runs an

@@ -12,6 +12,7 @@ import { withCheckout } from "@/lib/work/newAgentCheckout";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentFixture } from "@/test/agentFixtures";
+import { cloudStartRefused } from "@/qa/cloudStartRefused";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "project";
@@ -40,6 +41,7 @@ const original = bridge.invoke.bind(bridge);
 const route = serverScene
   ? testDureBackendRouteAuthority("qa-remote-backend", "qa-remote-gen", "build-box")
   : testDureBackendRouteAuthority("qa-backend", "qa-generation");
+const refusal = scene.startsWith("cloud-refused") ? cloudStartRefused(scene.includes("long"), route.backend) : undefined;
 const answer = (result: unknown) => ({ schemaVersion: 1, backendId: route.backend.id, backendGeneration: route.backend.generation, routeAuthority: route, result });
 bridge.invoke = async (command, args = {}) => {
   if (command === "dure_backend_profiles" && serverScene) {
@@ -59,6 +61,8 @@ bridge.invoke = async (command, args = {}) => {
       } });
     }
     if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "Review the cache and explain why the refresh is slow." });
+    if (refusal && args.operation === "agent_spawn.start") return answer(refusal.start);
+    if (refusal && args.operation === "agent_spawn.choose_place") return answer(refusal.place);
     if (args.operation === "agent_spawn.start" && scene === "failed") return answer({ schemaVersion: 1, receipt: {
       schemaVersion: 1, operationId: "start-1", state: "retry_required", terminalCode: null,
       recovery: { kind: "retry_required", stage: "structured_launch", error_code: "claude_conversation_host_attach_failed", error_detail: "host_exited_before_ready: capability_boundary_mismatch" },
@@ -103,7 +107,7 @@ useStore.setState((state) => ({ sessionTitle: Object.fromEntries(places.map(({ s
   uiPrefs: { ...state.uiPrefs, defaultProvider: provider },
 }));
 useWorkNewStore.setState({ open: true, folderWaits: waits, choices: { projectId: scene === "empty" ? null : project.id, hostId: serverScene ? "lab" : null,
-  provider, accountId: scene === "failed" || serverScene ? null : accountId, model: null, effort: null,
+  provider, cloud: refusal?.worktree, accountId: scene === "failed" || refusal || serverScene ? null : accountId, model: null, effort: null,
   permission: scene === "server-override" ? "auto_edit" : "inherit", name: null, reportsTo: null,
 } });
 useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ sending: waits, body: scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));
@@ -136,13 +140,13 @@ if (settings) {
   };
   requestAnimationFrame(expand);
 }
-if (scene === "failed") {
-  // Sends the note once, then opens the details of the failure.
+if (scene === "failed" || refusal) {
+  // Send once. Only the details scene opens the failure.
   let sent = false;
   const step = () => {
     const form = document.querySelector("form");
     const view = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("common.viewErrorDetails")}"]`);
-    if (view) return view.click();
+    if (view) return refusal ? undefined : view.click();
     if (form && !sent) { sent = true; form.requestSubmit(); }
     setTimeout(step, 100);
   };

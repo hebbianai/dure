@@ -11,6 +11,7 @@ import {
   isDureDomainIdV1,
 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
+import { cloudStartRefused } from "./cloud-steps.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 
 export const AGENT_TRANSCRIPT_SCHEMA_VERSION = 1;
@@ -210,7 +211,7 @@ function formatEntry(entry, agentId, backendId) {
     case "cloud_contact_lost":
       return formatCloudContactLost(entry, agentId, backendId);
     case "error":
-      return `## Error · ${entry.code}\n\n${entry.text}`;
+      return `## Error · ${entry.code}\n\n${entry.code === "cloud_start_refused" ? cloudStartRefused(entry.text) : entry.text}`;
     case "history_boundary":
       return `## History boundary\n\n> ${entry.text.replaceAll("\n", "\n> ")}`;
     case "session_exited":

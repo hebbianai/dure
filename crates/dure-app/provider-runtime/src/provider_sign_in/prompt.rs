@@ -185,7 +185,7 @@ fn one_time_code(word: &str) -> bool {
 /// A terminal's output as plain text: escape sequences dropped, and each
 /// carriage return a line break. An escape sequence cut off at the end is
 /// dropped too, so the text of a prefix is a prefix of the text.
-pub(super) fn plain_text(bytes: &[u8]) -> String {
+pub fn plain_text(bytes: &[u8]) -> String {
     let mut plain = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {

@@ -1451,10 +1451,7 @@ impl From<DureBackendTransportError> for LinkFailure {
     fn from(error: DureBackendTransportError) -> Self {
         if error.login_denied() {
             Self::LoginDenied
-        } else if matches!(
-            error.code(),
-            dure_backend_client::SSH_AGENT_UNAVAILABLE_CODE | "backend_transport_ssh_unsupported"
-        ) {
+        } else if error.code() == dure_backend_client::SSH_AGENT_UNAVAILABLE_CODE {
             Self::Local
         } else {
             Self::Unreachable

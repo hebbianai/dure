@@ -1212,7 +1212,7 @@ async fn auto_start_skips_sign_in_checks_without_room_and_caches_for_a_minute() 
 }
 
 #[tokio::test]
-async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure() {
+async fn auto_provider_checking_rechecks_before_launch_and_starts_once() {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -1269,7 +1269,13 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
             } else {
                 None
             };
-            Box::pin(async move { answer })
+            Box::pin(async move {
+                if answer.is_none() && provider_id.as_str() == "claude" {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    return Some(true);
+                }
+                answer
+            })
         }
     }
 
@@ -1280,9 +1286,9 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
 
     // Suggestion pre-check (`check_auto_room`) reuses the fresh Claude usage reading (#4845)
     // without calling `login_signed_in`, while `execute_queued_start` (`prepare`) probes it:
-    // Call 1 (tick 1 start prepare): claude unconfirmed (timed out) -> agent_spawn_no_provider_room
+    // Call 1 (tick 1 start prepare): claude unconfirmed (timed out) -> agent_spawn_provider_checking
     //   without nextRoomAtMs (both codex and claude unconfirmed).
-    // Call 2 (later tick after 1-minute cache expires): claude confirmed -> starts by itself.
+    // Call 2 (later tick after the brief recheck delay): claude confirmed -> starts by itself.
     let answers = VecDeque::from([None, Some(true)]);
     state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
         root.path().to_path_buf(),
@@ -1327,7 +1333,7 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
     let queue_id =
         dure_app::QueueItemIdV1::new(enqueued["item"]["queueId"].as_str().unwrap()).unwrap();
 
-    // Free room; tick 1 hits agent_spawn_no_provider_room without nextRoomAtMs during start.
+    // Free room; tick 1 hits agent_spawn_provider_checking without nextRoomAtMs during start.
     set_working_terminals(&state, BTreeSet::new());
     agent_start_queue::tick(&state, now).await.unwrap();
     assert_eq!(launcher.requests().len(), 0);
@@ -1341,7 +1347,7 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
     assert_eq!(
         record.wait_reason,
         Some(dure_app::QueuedStartWaitReasonV1::StartBlocked {
-            code: "agent_spawn_no_provider_room".into(),
+            code: "agent_spawn_provider_checking".into(),
             from_launch: false,
         })
     );
@@ -1353,11 +1359,13 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
             .is_held_launch_failure(now)
     );
 
-    // Within the 1-minute cache, a tick stays quiet; past 1 minute it re-checks and starts by itself.
-    agent_start_queue::tick(&state, now + 10_000).await.unwrap();
+    // A tick during the delay stays quiet. The next one rechecks the same request.
+    agent_start_queue::tick(&state, now + 1_000).await.unwrap();
     assert_eq!(launcher.requests().len(), 0);
 
-    agent_start_queue::tick(&state, now + 61_000).await.unwrap();
+    agent_start_queue::tick(&state, now + 15_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    agent_start_queue::tick(&state, now + 30_000).await.unwrap();
     assert_eq!(launcher.requests().len(), 1);
     let after = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
         .await

@@ -38,7 +38,7 @@ import {
   withRegisteredSshHost,
 } from "./backend-profile-add.mjs";
 import { BACKEND_REPLACEMENT_EFFECT, backendReplacementLimits } from "./backend-release-record.mjs";
-import { describeSshFailure } from "./backend-ssh-dial.mjs";
+import { describeSshFailure, isExplained } from "./backend-ssh-dial.mjs";
 import { removalPausedSchedules } from "./backend-stops.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
 import { releaseCleanupLines } from "./backend-releases-command.mjs";
@@ -165,7 +165,7 @@ function fail(code, options) {
 
 function failSsh(exchange) {
   const detail = describeSshFailure(exchange);
-  fail("backend_install_ssh_failed", exchange?.loginDenied ? { message: detail } : { detail });
+  fail("backend_install_ssh_failed", isExplained(exchange) ? { message: detail } : { detail });
 }
 
 function runScript(run, script, deadlineMs, maxResponseBytes = MAX_OUTPUT_BYTES) {

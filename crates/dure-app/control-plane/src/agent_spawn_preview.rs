@@ -711,9 +711,8 @@ pub(crate) async fn preview_agent_spawn_at(
     Ok(response)
 }
 
-/// How long a start waits for the provider's answer about its login. Clients
-/// give a preview 2.5 seconds, and Codex answers in about a tenth of one; the
-/// tests' stand-in may run on a busy machine.
+/// How long ordinary preparation waits for a login check. The test
+/// stand-in may run on a busy machine. Auto has one shared deadline.
 const LOGIN_PROBE: std::time::Duration =
     std::time::Duration::from_millis(if cfg!(test) { 30_000 } else { 1_500 });
 

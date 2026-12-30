@@ -1098,8 +1098,9 @@ describe("Conversation view", () => {
 			screen.getByText(t("agents.nativeChat.reason.hostOutdated")),
 		).toBeTruthy();
 		expect(screen.getByText(t("agents.update.refreshNow"))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("agents.restart.action") })).toBeNull();
 		expect(
-			screen.queryByRole("button", { name: t("workspace.rehost.action") }),
+			screen.queryByRole("button", { name: t("agents.restart.now") }),
 		).toBeNull();
 		expect(mocks.rehost).not.toHaveBeenCalled();
 	});
@@ -1113,8 +1114,9 @@ describe("Conversation view", () => {
 		expect(screen.getByRole("status").textContent).toBe(
 			t("agents.nativeChat.reason.hostOutdated"),
 		);
+		expect(screen.queryByRole("button", { name: t("agents.restart.action") })).toBeNull();
 		expect(
-			screen.queryByRole("button", { name: t("workspace.rehost.action") }),
+			screen.queryByRole("button", { name: t("agents.restart.now") }),
 		).toBeNull();
 		expect(mocks.rehost).not.toHaveBeenCalled();
 	});

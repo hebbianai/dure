@@ -70,6 +70,8 @@ enum Destination {
 struct Refused {
     code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     alternative: Option<String>,
     /// The login it was refused for.
     execution_profile: AgentExecutionProfileV1,
@@ -163,17 +165,21 @@ async fn choose(
         let refusal = (state.store.refused_cloud_start(&planned).await)
             .map_err(crate::agent_spawn_support::store_error)?;
         let original = &planned.plan.request;
-        let alternative = if refusal.as_deref() == Some("cloud_task_limit") {
-            state
-                .credential_profiles
-                .cloud_task_advice(&original.provider_id, &original.execution_profile)
-                .await
-                .0
-        } else {
-            None
+        let alternative = match refusal.as_deref() {
+            Some("cloud_task_limit" | "cloud_start_refused") => alternative(state, original).await,
+            _ => None,
+        };
+        let detail = match &planned.recovery {
+            dure_app::AgentSpawnRecoveryDirectiveV1::RetryRequired {
+                error_code,
+                error_detail,
+                ..
+            } if error_code == "cloud_start_refused" => error_detail.clone(),
+            _ => None,
         };
         let refused = refusal.map(|code| Refused {
             code,
+            detail,
             alternative,
             execution_profile: original.execution_profile.clone(),
             agent_id: planned.plan.agent_id.clone(),
@@ -204,6 +210,42 @@ async fn choose(
         None
     };
     check(state, request, request.only_if_chosen, set_for).await
+}
+
+/// The usage reading knows the login, but only this start knows which
+/// project and parent must allow it, including accounts kept elsewhere.
+async fn alternative(state: &ServiceState, start: &AgentSpawnPreviewRequestV1) -> Option<String> {
+    let provider = &start.provider_id;
+    let profiles = &state.credential_profiles;
+    let id = profiles
+        .cloud_task_advice(provider, &start.execution_profile)
+        .await
+        .0?;
+    let login = profiles
+        .registered_reference(provider, &id)
+        .await
+        .ok()?
+        .profile()
+        .execution_profile();
+    let allowed = crate::project_accounts::effective_set_for_start(
+        state,
+        &start.project_id,
+        start.parent_agent.as_ref(),
+        start.parent.as_ref(),
+    )
+    .await
+    .ok()?;
+    crate::project_accounts::check_account_start(
+        state,
+        &allowed.set,
+        provider,
+        &login,
+        crate::now_ms().ok()?,
+        allowed.cross_project_helper,
+    )
+    .await
+    .ok()?;
+    Some(id)
 }
 
 /// Whether the cloud would take the task now, had the person chosen it.

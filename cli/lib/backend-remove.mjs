@@ -25,7 +25,7 @@ import { sameGeneration } from "./session-runtime-projection.mjs";
 import { activeSchedules, pauseSchedules, runningAmong, shown, whatStops } from "./backend-stops.mjs";
 import { worktreesWithWork } from "./backend-remove-worktrees.mjs";
 import { loadBackendProfiles, reachesSshDestination } from "./backend-profiles.mjs";
-import { describeSshFailure } from "./backend-ssh-dial.mjs";
+import { describeSshFailure, isExplained } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
 
 const API_VERSION = "dure.backend-remove/v1";
@@ -123,7 +123,7 @@ async function readFacts(host) {
     maxResponseBytes: MAX_FACTS_BYTES,
   });
   if (exchange?.kind !== "success") {
-    if (exchange?.loginDenied) {
+    if (isExplained(exchange)) {
       throw new BackendRemoveError("backend_remove_ssh_failed", {
         message: `Nothing was removed or changed there. ${describeSshFailure(exchange)}`,
       });

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { answered, newFailed, newOffer, newResult, newUncertain } from "../qa/newAgentFixture";
 import { createNewAgentView, type NewAgentPorts } from "./newAgentView";
+import { cloudTrouble } from "./newAgentCloud";
 import { keepNew, NEW_DRAFT_KEY, type NewOffer, type NewResult, readNew } from "./newAgent";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import { currentLanguage, t } from "./i18n";
@@ -1113,6 +1114,35 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 		expect(view.root.textContent).toContain(expected);
 		expect(view.root.textContent).not.toContain("isn't set up");
 		expect(start).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		["en", "Codex Cloud didn't start this task. Codex said: “<b>Not today</b>”"],
+		["ko", "Codex Cloud에서 이 작업을 시작하지 못했습니다. Codex가 보낸 메시지: “<b>Not today</b>”"],
+	] as const)("quotes an unknown refusal as text in %s", async (language, expected) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		const code = "cloud_start_refused";
+		const result = cloudResult("retry_required", code);
+		const refused = { ...result, cloudRefused: code, receipt: { ...result.receipt!,
+			recovery: { ...result.receipt!.recovery!, error_detail: "<b>Not today</b>" } } };
+		const view = await shown({ start: async () => answered<NewResult>(refused) });
+		view.send().click();
+		await settle();
+		expect(view.root.textContent).toContain(expected);
+		expect(view.root.querySelector("b")).toBeNull();
+		expect(view.root.textContent).toContain(t("new.changeSettings"));
+	});
+
+	it("quotes the start of a long refusal and keeps the whole line in the details", async () => {
+		const code = "cloud_start_refused";
+		const result = cloudResult("retry_required", code);
+		const line = "🙂".repeat(201);
+		const refusal = (error_detail: string) => ({ ...result, cloudRefused: code, receipt: { ...result.receipt!,
+			recovery: { ...result.receipt!.recovery!, error_detail } } });
+		expect(cloudTrouble(refusal("🙂".repeat(200)))!.next).toContain(`“${"🙂".repeat(200)}”`);
+		const long = cloudTrouble(refusal(line))!;
+		expect(long.next).toContain(`“${"🙂".repeat(199)}…”`);
+		expect(long.details).toContain(line);
 	});
 
 	it("offers the computer once the cloud surely has nothing of the task", async () => {

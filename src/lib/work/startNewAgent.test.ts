@@ -327,6 +327,17 @@ describe("New's account preview", () => {
 				});
 			});
 
+			it("quotes an unknown refusal and goes on here once when Dure chose the cloud", async () => {
+				const sent = asked();
+				const code = "cloud_start_refused";
+				const answer = { ...refusal, refused: { ...refusal.refused, code, detail: "Not today", alternative: "work" } };
+				backend(sent, [{ ...cloud, executionProfile: home }, answer, answer], failed(sent, code));
+				const started = await startNewAgent(sent);
+				expect(started.cloud).toBeUndefined();
+				expect(started.placeNotice?.place).toMatchObject({ kind: "here", why: { code, detail: "Not today" } });
+				expect(steps.filter((step) => step === "apply")).toHaveLength(1);
+			});
+
 			it("keeps a named login at its task limit and starts nothing else", async () => {
 				const sent = asked({ accountChoice: "fixed" });
 				const refused = { ...refusal.refused, code: "cloud_task_limit", executionProfile: work, alternative: "spare" };

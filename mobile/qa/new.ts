@@ -88,7 +88,10 @@ const captureOffer =
 // The project's tasks use Codex Cloud when possible (#4429).
 const inCloud = scene.startsWith("cloud");
 const longName = query.has("long") ? "design-review-workstation-second-floor" : "Studio";
-const cloudFailed = newFailed("structured_prompt_delivery", scene === "cloud-refused" ? "cloud_usage_limit" : "cloud_turn_failed");
+const cloudCode = ({ "cloud-refused": "cloud_usage_limit", "cloud-start-refused": "cloud_start_refused" } as Record<string, string | undefined>)[scene];
+const cloudFailed = newFailed("structured_prompt_delivery", cloudCode ?? "cloud_turn_failed",
+	// Codex's own line, longer than New quotes it.
+	scene === "cloud-start-refused" ? `thread/start failed: upstream rejected the request. Request ID: ${"a8312d07bf59".repeat(16)}` : undefined);
 const cloudResult = {
 	...cloudFailed,
 	receipt: {
@@ -99,7 +102,7 @@ const cloudResult = {
 		},
 	},
 	placeNotice: { kind: "cloud", account: "Work" },
-	...(scene === "cloud-refused" ? { cloudRefused: "cloud_usage_limit" } : {}),
+	...(cloudCode ? { cloudRefused: cloudCode } : {}),
 };
 const launches: Record<string, Launch> = {
 	"cloud-sent": {
@@ -295,7 +298,7 @@ const view = createNewAgentView({
 	offer: async () => answered(sceneOffer),
 	start: async () =>
 		answered(
-			["cloud-refused", "cloud-unknown"].includes(scene)
+			["cloud-refused", "cloud-start-refused", "cloud-unknown"].includes(scene)
 				? cloudResult
 				: scene === "failed"
 				? newFailed("structured_launch", "claude_conversation_host_attach_failed", "host_exited_before_ready: capability_boundary_mismatch")
@@ -305,7 +308,7 @@ const view = createNewAgentView({
 		),
 	status: async () =>
 		answered(
-			["cloud-refused", "cloud-unknown"].includes(scene)
+			["cloud-refused", "cloud-start-refused", "cloud-unknown"].includes(scene)
 				? cloudResult
 				: scene === "removed"
 				? {
@@ -363,7 +366,7 @@ setTimeout(() => {
 		host.querySelector<HTMLButtonElement>(".new-agent__run")?.click();
 	if (["cloud-list", "cloud-picked"].includes(scene))
 		setTimeout(() => host.querySelector<HTMLButtonElement>(".new-agent-sheet .new-agent__choice")?.click(), 150);
-	if (["after", "failed", "failed-branch", "removed", "cloud-sent", "cloud-here", "cloud-refused", "cloud-unknown"].includes(scene))
+	if (["after", "failed", "failed-branch", "removed", "cloud-sent", "cloud-here", "cloud-refused", "cloud-start-refused", "cloud-unknown"].includes(scene))
 		host.querySelector<HTMLButtonElement>(".chat__send")?.click();
 	// Its agent was removed on the computer before the phone asked again.
 	if (scene === "removed")

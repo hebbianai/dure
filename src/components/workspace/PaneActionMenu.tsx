@@ -74,7 +74,7 @@ export type PaneHeaderFold = "split" | "narrow";
 
 export interface PaneActionMenuSection {
   /** Mounted with the open menu so agent actions can read live state. */
-  extra?: (dropdown: boolean) => ReactNode;
+  extra?: (dropdown: boolean, select: MenuItemsProps["selectItem"]) => ReactNode;
   id: string;
   /**
    * 이 표면에서는 섹션을 그리지 않는다.
@@ -102,9 +102,11 @@ function isSubmenu(
   return "groups" in item;
 }
 
+type MenuSelection = Pick<PaneActionMenuItem, "disabled" | "deferUntilClosed" | "onSelect">;
+
 function useMenuSelection() {
   const deferredAction = useRef<(() => void) | undefined>(undefined);
-  function selectItem(item: PaneActionMenuItem) {
+  function selectItem(item: MenuSelection) {
     if (item.disabled) return;
     if (item.deferUntilClosed) {
       deferredAction.current = item.onSelect;
@@ -185,7 +187,7 @@ function visibleSections(
 
 interface MenuItemsProps {
   sections: PaneActionMenuSection[];
-  selectItem: (item: PaneActionMenuItem) => void;
+  selectItem: (item: MenuSelection) => void;
   /** The header's button groups folded away now (see foldedIntoMenu). */
   foldedHeader?: ReadonlySet<PaneHeaderFold>;
 }
@@ -276,7 +278,7 @@ function DropdownItems({ sections, selectItem, foldedHeader }: MenuItemsProps) {
           </DropdownMenuItem>
         ),
       )}
-      {section.extra?.(true)}
+      {section.extra?.(true, selectItem)}
     </div>
   ));
 }
@@ -310,7 +312,7 @@ function ContextItems({ sections, selectItem }: MenuItemsProps) {
           </ContextMenuItem>
         ),
       )}
-      {section.extra?.(false)}
+      {section.extra?.(false, selectItem)}
     </div>
   ));
 }

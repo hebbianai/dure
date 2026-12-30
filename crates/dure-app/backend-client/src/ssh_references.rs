@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use dure_private_files::{
-    Entry as KeptEntry, LeftFolders, assert_owner_directory, create_private_file,
+    Entry as KeptEntry, LeftFolders, assert_only_owner_writes, create_private_file,
     open_without_following,
 };
 use serde::Deserialize;
@@ -48,6 +48,14 @@ const LEFT_MATERIAL: LeftFolders<'static> = LeftFolders {
     unchanged_for: Duration::from_secs(24 * 60 * 60),
 };
 
+/// [`LEFT_MATERIAL`] of the CLI on Windows, which makes its folders in the Dure
+/// home.
+#[cfg(windows)]
+const LEFT_BY_THE_CLI: LeftFolders<'static> = LeftFolders {
+    prefix: ".backend-ssh-material-",
+    ..LEFT_MATERIAL
+};
+
 /// Where the folders are made: on Windows in this account's own temporary
 /// folder.
 fn material_parent() -> PathBuf {
@@ -62,6 +70,13 @@ fn material_parent() -> PathBuf {
 #[must_use]
 pub fn remove_left_ssh_folders() -> usize {
     LEFT_MATERIAL.remove_from(&material_parent())
+}
+
+/// [`remove_left_ssh_folders`] for those the CLI made in the Dure home `home`.
+#[cfg(windows)]
+#[must_use]
+pub fn remove_ssh_folders_left_in(home: &Path) -> usize {
+    LEFT_BY_THE_CLI.remove_from(home)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -144,7 +159,9 @@ pub fn remove_held_ssh_folders() {
 }
 
 /// What one `ssh` is started with, under plain names in a folder of its own:
-/// a copy of the pinned host keys, and a link to the profile's key file.
+/// a copy of the pinned host keys, and a link to the profile's key file. On
+/// Windows, where an ordinary account can't make a link, it is started with the
+/// key file's own path.
 pub struct PinnedSshReferences {
     owner: Arc<TempDir>,
     known_hosts_file: PathBuf,
@@ -204,6 +221,62 @@ fn material_identity(path: PathBuf) -> Result<FileIdentity, DureBackendTransport
     material_identity_with_hook(path, || {})
 }
 
+/// Whether Windows' own `ssh` uses the key file `entry`: also one that the
+/// Administrators group or the system owns.
+#[cfg(windows)]
+fn ssh_uses(entry: &KeptEntry) -> bool {
+    (entry.is_this_accounts() || entry.is_the_systems()) && entry.kept_from_others()
+}
+
+/// Why Windows' own `ssh` passes over the default key at `path`, if it does.
+/// It names the file behind a link, whose access list is the one that counts.
+#[cfg(windows)]
+pub(crate) fn passed_over_key(path: &Path) -> Option<DureBackendTransportError> {
+    let path = plain_path(&std::fs::canonicalize(path).ok()?);
+    let entry = KeptEntry::at(&path).ok()?;
+    (entry.metadata().is_file() && !ssh_uses(&entry)).then(|| refused_key(&path, &entry))
+}
+
+/// `path`, which Windows resolved, as other programs take it: without the
+/// prefix of its long form, also on a network drive. One that would then name
+/// another file, or none, stays as it is.
+#[cfg(windows)]
+pub(crate) fn plain_path(path: &Path) -> PathBuf {
+    let shared = path
+        .to_str()
+        .and_then(|path| path.strip_prefix(r"\\?\UNC\"))
+        .map(|share| PathBuf::from(format!(r"\\{share}")))
+        // Longer ones only Windows' long form can name, for most programs.
+        .filter(|plain| plain.as_os_str().len() < 260)
+        .filter(|plain| std::fs::canonicalize(plain).is_ok_and(|same| same == path));
+    shared.unwrap_or_else(|| dunce::simplified(path).to_path_buf())
+}
+
+/// Whether `entry` may serve as `kind`: a file of this account alone, and on
+/// Windows a key as the system's own `ssh` has it.
+fn usable(entry: &KeptEntry, kind: Kind) -> bool {
+    #[cfg(windows)]
+    if kind == Kind::IdentityFile {
+        let metadata = entry.metadata();
+        return metadata.is_file()
+            && (1..=MAX_MATERIAL_BYTES).contains(&metadata.len())
+            && ssh_uses(entry);
+    }
+    let _ = kind;
+    owner_only_regular(entry, MAX_MATERIAL_BYTES)
+}
+
+/// [`unavailable`], and on Windows why `ssh` wouldn't use the key at `path`,
+/// with what to do about it. `ssh` itself only goes on without such a key.
+fn refused_material(path: &Path, entry: &KeptEntry, kind: Kind) -> DureBackendTransportError {
+    #[cfg(windows)]
+    if kind == Kind::IdentityFile && entry.metadata().is_file() && !ssh_uses(entry) {
+        return refused_key(path, entry);
+    }
+    let _ = (path, entry, kind);
+    unavailable()
+}
+
 /// The identity of the known_hosts file a profile pins its host keys in.
 /// One that isn't there, or pins no key, is refused as
 /// [`not_pinned`]; any other failure as [`unavailable`].
@@ -214,7 +287,7 @@ fn pinned_known_hosts(path: PathBuf) -> Result<FileIdentity, DureBackendTranspor
     {
         return Err(not_pinned());
     }
-    let (identity, source) = material_with_hook(path, || {})?;
+    let (identity, source) = material_with_hook(path, Kind::KnownHostsFile, || {})?;
     if !pinned_keys::pins_a_key(&source) {
         return Err(not_pinned());
     }
@@ -225,27 +298,26 @@ pub(crate) fn material_identity_with_hook(
     path: PathBuf,
     after_open: impl FnOnce(),
 ) -> Result<FileIdentity, DureBackendTransportError> {
-    material_with_hook(path, after_open).map(|(identity, _)| identity)
+    material_with_hook(path, Kind::IdentityFile, after_open).map(|(identity, _)| identity)
 }
 
 /// A material file's identity and the bytes it was taken from.
 fn material_with_hook(
     path: PathBuf,
+    kind: Kind,
     after_open: impl FnOnce(),
 ) -> Result<(FileIdentity, Vec<u8>), DureBackendTransportError> {
     if !valid_path(&path) {
         return Err(unavailable());
     }
     let path_before = KeptEntry::at(&path).map_err(|_| unavailable())?;
-    if !owner_only_regular(&path_before, MAX_MATERIAL_BYTES) {
-        return Err(unavailable());
+    if !usable(&path_before, kind) {
+        return Err(refused_material(&path, &path_before, kind));
     }
     let mut file =
         open_without_following(&path, OpenOptions::new().read(true)).map_err(|_| unavailable())?;
     let before = KeptEntry::of(&file).map_err(|_| unavailable())?;
-    if !owner_only_regular(&before, MAX_MATERIAL_BYTES)
-        || FileState::of(&path_before) != FileState::of(&before)
-    {
+    if !usable(&before, kind) || FileState::of(&path_before) != FileState::of(&before) {
         return Err(unavailable());
     }
     after_open();
@@ -257,8 +329,8 @@ fn material_with_hook(
     let after = KeptEntry::of(&file).map_err(|_| unavailable())?;
     let path_after = KeptEntry::at(&path).map_err(|_| unavailable())?;
     if source.len() as u64 != before.metadata().len()
-        || !owner_only_regular(&after, MAX_MATERIAL_BYTES)
-        || !owner_only_regular(&path_after, MAX_MATERIAL_BYTES)
+        || !usable(&after, kind)
+        || !usable(&path_after, kind)
         || FileState::of(&before) != FileState::of(&after)
         || FileState::of(&after) != FileState::of(&path_after)
     {
@@ -272,6 +344,36 @@ fn material_with_hook(
     Ok((identity, source))
 }
 
+/// Why `ssh` wouldn't use the key at `path`: whose `entry` is, or who else its
+/// access list names, with the command that closes it. The CLI's
+/// `refusedKeyFile` says the same.
+#[cfg(windows)]
+fn refused_key(path: &Path, entry: &KeptEntry) -> DureBackendTransportError {
+    use hmux_local_platform::private_storage::{closing_command, open_entry};
+    let name = path.display();
+    // A drive that keeps no access lists names no real owner either.
+    let why = if let Some(why) = entry.way_out() {
+        format!("ssh doesn't use the key file {name}: {why}")
+    } else if !entry.is_this_accounts() && !entry.is_the_systems() {
+        format!(
+            "Another account on this computer owns the key file {name}, so ssh doesn't use it. \
+             Choose a key file of your own for this Host."
+        )
+    } else {
+        match open_entry(path).and_then(|file| closing_command(path, &file)) {
+            Ok(command) => format!(
+                "Other accounts on this computer can open the key file {name}, so ssh doesn't use it. \
+                 Close it in PowerShell, then try again: {command}"
+            ),
+            Err(_) => format!(
+                "Other accounts on this computer can open the key file {name}, so ssh doesn't use it. \
+                 Choose a key file that only your account can open."
+            ),
+        }
+    };
+    DureBackendTransportError::refused_key(unavailable().code(), &why)
+}
+
 /// Unchanged, or only fewer names since: a file replaced meanwhile loses one.
 fn same_open_material(left: &KeptEntry, right: &KeptEntry) -> bool {
     let (before, after) = (FileState::of(left), FileState::of(right));
@@ -280,13 +382,13 @@ fn same_open_material(left: &KeptEntry, right: &KeptEntry) -> bool {
 
 fn read_exact_material(
     identity: &FileIdentity,
+    kind: Kind,
     after_open: &impl Fn(&Path),
 ) -> Result<Vec<u8>, DureBackendTransportError> {
     let mut file = open_without_following(&identity.path, OpenOptions::new().read(true))
         .map_err(|_| unavailable())?;
     let before = KeptEntry::of(&file).map_err(|_| unavailable())?;
-    if !owner_only_regular(&before, MAX_MATERIAL_BYTES) || FileState::of(&before) != identity.state
-    {
+    if !usable(&before, kind) || FileState::of(&before) != identity.state {
         return Err(unavailable());
     }
     after_open(&identity.path);
@@ -297,7 +399,7 @@ fn read_exact_material(
         .map_err(|_| unavailable())?;
     let after = KeptEntry::of(&file).map_err(|_| unavailable())?;
     if source.len() as u64 != before.metadata().len()
-        || !owner_only_regular(&after, MAX_MATERIAL_BYTES)
+        || !usable(&after, kind)
         || !same_open_material(&before, &after)
         || <[u8; 32]>::from(Sha256::digest(&source)) != identity.digest
     {
@@ -347,14 +449,17 @@ fn checked_identity(
         path: path.clone(),
         ..identity.clone()
     };
-    read_exact_material(&resolved, &|_: &Path| after_open(&identity.path))?;
+    read_exact_material(&resolved, Kind::IdentityFile, &|_: &Path| {
+        after_open(&identity.path)
+    })?;
     Ok(path)
 }
 
 /// A link to the key file at `path`. `ssh` follows it and checks the file's
 /// own mode, and the link's plain name keeps white space and the characters
 /// `ssh` expands (`%`, `$`) out of its options. On Windows, where a link needs
-/// rights an ordinary account lacks, a profile with a key file is refused.
+/// rights an ordinary account lacks, it is the file itself, whose path goes
+/// quoted into the option.
 fn link_identity(root: &Path, path: &Path) -> Result<PathBuf, DureBackendTransportError> {
     #[cfg(unix)]
     {
@@ -364,8 +469,8 @@ fn link_identity(root: &Path, path: &Path) -> Result<PathBuf, DureBackendTranspo
     }
     #[cfg(windows)]
     {
-        let _ = (root, path);
-        Err(unavailable())
+        let _ = root;
+        Ok(plain_path(path))
     }
 }
 
@@ -396,7 +501,11 @@ fn keys_of(
     else {
         return Err(unavailable());
     };
-    let copy = read_exact_material(&references.known_hosts_file, &|_: &Path| {})?;
+    let copy = read_exact_material(
+        &references.known_hosts_file,
+        Kind::KnownHostsFile,
+        &|_: &Path| {},
+    )?;
     let name = ssh_route::profile_known_hosts_name(host, *port);
     Ok(read(&copy, &name))
 }
@@ -416,14 +525,18 @@ pub(crate) fn pin(
     only: Option<&str>,
     after_open: impl Fn(&Path),
 ) -> Result<PinnedSshReferences, DureBackendTransportError> {
-    let known_hosts_source = read_exact_material(&references.known_hosts_file, &after_open)?;
+    let known_hosts_source = read_exact_material(
+        &references.known_hosts_file,
+        Kind::KnownHostsFile,
+        &after_open,
+    )?;
     let identity = references
         .identity_file
         .as_ref()
         .map(|identity| checked_identity(identity, &after_open))
         .transpose()?;
     let owner = Held::new_folder()?;
-    assert_owner_directory(owner.path()).map_err(|_| unavailable())?;
+    assert_only_owner_writes(owner.path()).map_err(|_| unavailable())?;
     let known_hosts = only.map_or(known_hosts_source.as_slice(), str::as_bytes);
     let known_hosts_file = write_snapshot(owner.path(), KNOWN_HOSTS_NAME, known_hosts)?;
     let identity_file = identity
@@ -525,6 +638,16 @@ fn reference_path(
         .ok_or_else(unavailable)
 }
 
+/// Whether the folder of `path` is `root` or in it, whatever its spelling.
+fn lies_in(root: &Path, path: &Path) -> bool {
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    real(root).is_some_and(|root| {
+        path.parent()
+            .and_then(real)
+            .is_some_and(|folder| folder.starts_with(root))
+    })
+}
+
 fn from_catalog(
     root: &Path,
     auth: &ProfileAuth,
@@ -537,11 +660,12 @@ fn from_catalog(
     let ProfileTrust::KnownHosts { reference } = trust else {
         return Err(unavailable());
     };
-    let known_hosts_file = pinned_known_hosts(reference_path(
-        &references,
-        reference,
-        Kind::KnownHostsFile,
-    )?)?;
+    let known_hosts_file = reference_path(&references, reference, Kind::KnownHostsFile)?;
+    // Written by `dure` on Windows, it has no list of its own, as the catalog.
+    if cfg!(windows) && lies_in(root, &known_hosts_file) {
+        let _ = KeptEntry::closed_at(&known_hosts_file);
+    }
+    let known_hosts_file = pinned_known_hosts(known_hosts_file)?;
     let identity_file = match auth {
         ProfileAuth::IdentityFile { reference } => Some(material_identity(reference_path(
             &references,

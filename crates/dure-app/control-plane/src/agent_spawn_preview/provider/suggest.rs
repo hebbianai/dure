@@ -55,6 +55,7 @@ type Answer = Result<Value, BackendDispatchError>;
 pub(crate) struct Queue {
     pending: Mutex<Vec<(Settings, Weak<OnceCell<Answer>>)>>,
     active: Mutex<()>,
+    pub(super) late: super::lookup::LateChecks,
     pub(super) warmed: Mutex<std::collections::BTreeSet<dure_app::ProviderIdV1>>,
 }
 

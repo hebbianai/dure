@@ -1,6 +1,7 @@
 // Production menus and their owners, with a read-only backend and invented data.
 // Use ?scene=menu-ko&theme=dark or the one-interface ui:capture plan.
-import { useState } from "react";
+import type { IDockviewPanelHeaderProps } from "dockview-react";
+import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { EllipsisVertical } from "lucide-react";
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
@@ -14,6 +15,13 @@ import { SettingsDialog } from "@/components/settings/SettingsDialog";
 import { ActivityRail } from "@/components/sidebar/ActivityRail";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
+import { usePaneQuickCommands } from "@/components/workspace/usePaneQuickCommands";
+import { usePaneRehostAction } from "@/components/workspace/usePaneRehostAction";
+import { agentRestart } from "@/lib/agents/agentUpdate";
+import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
+import { addAgentUpdate } from "@/lib/agents/agentUpdateRun";
+import { hmuxStandaloneBinding, remoteHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
+import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
 import { PaneActionDropdown } from "@/components/workspace/PaneActionMenu";
 import { buildPaneActionMenuSections } from "@/components/workspace/PaneActionMenuSections";
 import { SidebarTitleBar, WorkspaceTitleBar } from "@/components/workspace/WindowTitleBar";
@@ -21,9 +29,9 @@ import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeL
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
-import { managedAgentFixture } from "@/test/agentFixtures";
+import { managedAgentFixture, stopFenceFixture } from "@/test/agentFixtures";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
-import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { testDureBackendProfile, testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
 import { catalogSource, chatSession } from "./fixtures/toolbarChatSession";
 import "@/index.css";
@@ -38,8 +46,17 @@ setLang(lang);
 document.documentElement.lang = lang;
 document.documentElement.classList.toggle("dark", dark);
 const noop = () => {};
-const agent = managedAgentFixture({ id: chatSession.draftIdentity.agentId, name: "Cedar", provider: "codex" });
-const project = { id: agent.projectId, kind: "local" as const, name: "Cedar", path: "/work/cedar", isRepo: true };
+const restart = view.startsWith("restart-");
+const terminal = view === "restart-terminal";
+const ssh = view === "restart-ssh";
+const agent = managedAgentFixture({
+  id: chatSession.draftIdentity.agentId, name: "Cedar", provider: "codex", conversationId: "cedar",
+  ...(ssh && {
+    sessionKind: "ssh",
+    runtimeBinding: remoteHmuxManagedBinding("session-1", "workspace-1", "garden", "bridge", "create-1", stopFenceFixture(), undefined, undefined, "remote"),
+  }),
+});
+const project = { id: agent.projectId, ...(ssh ? { kind: "ssh" as const, sshHostId: "garden" } : { kind: "local" as const }), name: "Cedar", path: "/work/cedar", isRepo: true };
 const work = view === "work-goal-menu";
 // Two border pixels leave 350 px for the chat container.
 const narrow = view === "menu" || view === "narrow";
@@ -77,21 +94,32 @@ function mockReads() {
 }
 
 function Conversation() {
-  const [open, setOpen] = useState(view.endsWith("menu"));
+  const [open, setOpen] = useState(restart || view.endsWith("menu"));
+  const binding = terminal ? hmuxStandaloneBinding("shell", "workspace-1") : agent.runtimeBinding;
+  const paneAgent = terminal || work ? undefined : agent;
+  const quickCommands = usePaneQuickCommands(menuId);
+  const actions = usePaneRehostAction({
+    agent: paneAgent,
+    api: { id: menuId, component: terminal ? "terminal" : "agent" } as IDockviewPanelHeaderProps["api"],
+    commitWorkspaceLayout: undefined, hmuxBinding: work ? undefined : binding,
+    paneParamsRef: useRef({ binding }),
+  });
   const presentation = useAgentLaunchControlsPresentation(launch);
   const pills = useAgentLaunchSelectionOwner({
     provider: "codex", runtime: "terminal", launch, busy: false, catalog: codexModelCatalog, catalogSource,
   });
   const { launchSelection } = useChatLaunchSelectionOwner(chatSession, { agentId: agent.id, launch, catalogSource, busy: false });
   const sections = buildPaneActionMenuSections({
-    agent, panelId: menuId, closePane: noop, conversionBusy: false, conversionTarget: "standalone",
-    convertSession: noop, changePermissionMode: noop, copyTranscript: noop, delegateTask: noop,
+    agent: paneAgent, panelId: menuId, closePane: noop, conversionBusy: false, conversionTarget: terminal ? undefined : "standalone",
+    convertSession: noop, changePermissionMode: terminal || ssh ? undefined : noop,
+    copyTranscript: terminal ? undefined : noop, delegateTask: terminal ? undefined : noop,
     desktopId: "main", desktopKind: undefined, spaces: [{ id: "main", name: "Cedar" }, { id: "other", name: "Atlas" }],
-    hide: noop, history: noop, newAgent: noop, openAgentRename: noop, openPaneInfo: noop, openPaneRename: noop,
-    file: undefined, pinned: false, rehostAvailable: true, rehostBusy: false, recentSshHostId: undefined,
-    rehostToCurrentBuild: noop, removableWorktree: true, splitPane: noop, splitSshPane: noop, splitTerminalPane: noop,
+    hide: noop, history: noop, newAgent: noop, openAgentRename: terminal ? undefined : noop, openPaneInfo: noop, openPaneRename: noop,
+    quickCommands: quickCommands.section,
+    file: undefined, pinned: false, ...actions, recentSshHostId: undefined,
+    removableWorktree: true, splitPane: noop, splitSshPane: noop, splitTerminalPane: noop,
     sshHosts: [], switchCandidates: [], switchToAgent: noop, togglePin: noop, deleteAgent: noop,
-    refreshConversation: noop, reviewConversation: noop,
+    reviewConversation: noop,
     maximize: { label: t("workspace.pane.maximize"), maximized: false, toggle: noop, icon: null },
   });
   const trigger = <button type="button" className="ml-auto p-1"><EllipsisVertical size={16} /></button>;
@@ -103,13 +131,15 @@ function Conversation() {
           key: "local\n" + agent.id, waits: false,
           agent: { app: agent, id: agent.id, profile: "local", managed: false, leads: false, needsPerson: false, session: "live" },
         }} /> : <>
-          {agent.name}
+          {terminal ? t("common.terminal") : ssh ? "Cedar · garden" : agent.name}
           <PaneActionDropdown open={open} onOpenChange={setOpen} sections={sections}
             foldedHeader={new Set(narrow ? ["split", "narrow"] : [])} trigger={trigger} />
         </>}
       </header>
-      {!work && <AgentProjectMove menuId={menuId} port={{ prepare: async () => { throw new Error("Read only"); } }} />}
-      {view === "toolbar" ? (
+      {paneAgent && <AgentProjectMove menuId={menuId} port={{ prepare: async () => { throw new Error("Read only"); } }} />}
+      {restart ? (
+        <div className="flex-1 bg-surface-terminal p-4 font-mono text-sm">{terminal ? "$" : "Codex · Cedar"}</div>
+      ) : view === "toolbar" ? (
         <>
           <AgentPanelToolbarFrame agent={agent} hmux presentFork={noop}>
             {pills && <AgentLaunchSelectionSurfaceControls surface={pills} busy={false} presentation={presentation} />}
@@ -159,6 +189,31 @@ async function show() {
   mockReads();
   useBackendCompatibilityStore.setState({ localBackend: { kind: "current", profileId: "local", remote: null, version: "0.3.111" } });
   useStore.setState({ agents: [agent], projects: [project], language: lang });
+  if (ssh) useBackendCompatibilityStore.setState({
+    backends: [{ kind: "current", profileId: "remote", remote: null, version: "0.3.111" }],
+    profiles: [testDureBackendProfile("remote", "ssh")],
+  });
+  if (restart && !terminal) {
+    const background = view === "restart-background";
+    const activity = view === "restart-rest" ? "waiting" : "working";
+    useStore.setState({
+      agentActivity: { [agent.id]: background ? "waiting" : activity },
+      sessionAgentRuntimeState: { [agent.sessionId]: {
+        lifecycle: "running", activity, attention: "none", source: "provider_event",
+        terminalEpoch: "1", revision: "1", observedThroughOutputSeq: "0",
+        ...(background && { backgroundWork: true }),
+      } },
+    });
+    if (view === "restart-older") seedAgentHostBuild(agent, "0.3.110");
+    if (view === "restart-turn" || background) {
+      const candidate = agentRestart(agent, project, { local: "0.3.111" });
+      if (!candidate) throw new Error("Missing restart candidate");
+      addAgentUpdate(candidate, {
+        ...agentUpdateBackend,
+        update: async () => agentUpdateBackend.host(agent.id).resting,
+      });
+    }
+  }
   if (view === "general") useStore.getState().setUiPrefs({ hiddenToolbarControls: ["launch-effort"] });
   if (view === "goal" && chatSession.page) chatSession.page.goal = {
     schemaVersion: 1, agentId: agent.id, revision: 1, status: "active", detail: null,
