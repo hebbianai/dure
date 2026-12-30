@@ -2,10 +2,12 @@
 // boots: its unit, the script that sets it up, and what the host's answers
 // mean. `dure backend install` runs the script once the backend is installed.
 //
-// The service only runs `dure backend activate`, which stays the one owner of
-// starting and replacing a backend. While one is running the service joins it,
-// so setting the service up moves no backend and no agent. The backend it
-// starts at boot, and each agent, move into scopes of their own as they start
+// The service and the install both ask `dure backend activate` again while the
+// backend is recovering. The service does so within the start that the install
+// checks, just as at boot. Only activate starts or replaces a backend.
+// The service joins a running backend, so setting the service up moves no
+// backend and no agent. The backend it starts at boot and each agent move
+// into scopes of their own as they start
 // (hmux-local-platform's user_scope), which a shutdown stops with SIGTERM
 // first, so limits set with `systemctl --user edit` bind only what stays in the
 // service: a backend of an older release, or one systemd gives no scope. That
@@ -17,7 +19,7 @@
 //   logout, unless the user may linger. The service starts only then.
 // - TasksMax: a service gets fewer tasks than a login session by default, and
 //   agents run builds.
-// - Restart: a slow boot can outlast the time activation waits for the backend.
+// - Restart: a slow boot can outlast even the retries within one start.
 
 import {
   DEFINE_ENABLE_LINGERING,
@@ -35,7 +37,45 @@ export const SERVICE_FOLDER = "$HOME/.config/systemd/user";
  * The backend passes its environment on to agents, and their keys and proxy are
  * often set in shell files, so an update and a reboot must read the same ones.
  */
-export const ACTIVATE_COMMAND = "exec ~/.local/bin/dure backend activate";
+const ACTIVATE_COMMAND = "exec ~/.local/bin/dure backend activate";
+const ACTIVATE_REST_SECONDS = 3;
+
+/** A staged backend can still be migrating its store when activate gives up
+ * (#1751). Ask again in /bin/sh, passing only the command to the login shell.
+ * Keep the final answer and leave its status for the caller. */
+export function activateLoop({ shell, tries, args = "", closeLock = false }) {
+  const unlock = closeLock ? " 9>&-" : "";
+  // backend-reconcile writes compact JSON or a possibly colored code at the
+  // start of the line. Each ? matches a JSON quote without a backslash or a
+  // single quote, neither of which can travel in the install's SSH command.
+  const recovering = args.includes("--json")
+    ? '*"error":{"code":"recovering"[,}]*'.replaceAll('"', "?")
+    : 'recovering:*|"$(printf "\\033[31m")recovering:"*';
+  return [
+    "tries=0",
+    "while :; do tries=$((tries + 1))",
+    "status=0",
+    `answer=$(${shell} -lc "${ACTIVATE_COMMAND}${args}" </dev/null 2>&1${unlock}) || status=$?`,
+    `[ "$status" -ne 0 ] && [ "$tries" -lt ${tries} ] || break`,
+    `case "$answer" in ${recovering}) sleep ${ACTIVATE_REST_SECONDS}${unlock};; *) break;; esac`,
+    "done",
+    'printf %s "$answer"',
+    "echo",
+  ].join("; ");
+}
+
+// Readiness and takeover can each take 15 s, besides probes and login.
+// Bound each invocation with coreutils timeout. --foreground lets timeout
+// signal just the exec'd CLI and reap it even if it ignores TERM.
+// 3 * (32 + 2) + 2 * 3 = 108 s, below TimeoutStartSec even on a clock jump.
+const start = activateLoop({
+  shell: 'timeout --foreground --verbose -k 2 32 "$0"',
+  tries: 3,
+}) + '; exit "$status"';
+
+// The script has no single quotes. systemd unescapes it before sh reads it.
+// Pass %s as $0 so the login shell's path never becomes shell source.
+const execStart = `/bin/sh -c '${start.replace(/[$%\\]/g, "$&$&")}' %s`;
 
 const UNIT = `# Written by dure backend install each time it runs. Change it with
 # systemctl --user edit dure-backend, which keeps your changes apart.
@@ -48,7 +88,7 @@ StartLimitBurst=5
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=%s -lc "${ACTIVATE_COMMAND}"
+ExecStart=${execStart}
 KillMode=process
 OOMPolicy=continue
 Restart=on-failure

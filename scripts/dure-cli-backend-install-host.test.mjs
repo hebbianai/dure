@@ -593,6 +593,20 @@ describe("the host scripts under a real shell", () => {
     expect(installedBuild(hostSteps(installed.stdout).steps)).toMatchObject({ current: true });
   });
 
+  it("does not retry an install when only the error message mentions recovering", () => {
+    const root = scratch("dure-backend-install-sh-");
+    const home = hostHome(root);
+    const answer = '{"error":{"code":"refused","message":"error recovering the store"}}';
+    writeFileSync(join(home, "activate-fails"), answer);
+
+    const installed = hostShell(home, HOST_INSTALL_SCRIPT, packageData(root));
+
+    expect(installed.status).toBe(1);
+    expect(hostSteps(installed.stdout).steps.get("activate")).toEqual([answer, ""]);
+    expect(readFileSync(join(home, "activate-tries"), "utf8")).toBe("x\n");
+    expect(existsSync(join(home, "rests"))).toBe(false);
+  });
+
   it("gives up after its last try, and the failure rolls back", () => {
     const root = scratch("dure-backend-install-sh-");
     const home = hostHome(root);
@@ -685,6 +699,59 @@ describe("starting the backend when the host boots", () => {
     return missing.find((item) => item.id === "start-at-boot");
   }
 
+  /** An installed host with everything ready apart from what activate says. */
+  function startService(activate) {
+    const home = hostHome(scratch("dure-backend-install-boot-"));
+    mkdirSync(join(home, ".local", "bin"), { recursive: true });
+    writeFileSync(
+      join(home, ".local", "bin", "dure"),
+      `#!/bin/sh
+case "$*" in
+  "backend activate")
+    echo x >> "$HOME/activate-tries"
+    ${activate} ;;
+  "doctor --json") echo '{"dependencies":[{"id":"dure-skills","ok":true}]}' ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const readiness = hostShell(home, undefined, HOST_READINESS_SCRIPT);
+    expect(readiness.status, readiness.stderr.toString()).toBe(0);
+    const read = (name) => readFileSync(join(home, name), "utf8");
+    return {
+      missing: hostReadiness(hostSteps(readiness.stdout).steps),
+      log: read("service-log"),
+      status: Number(read("service-status")),
+      calls: read("activate-tries").trim().split("\n").length,
+      rests: existsSync(join(home, "rests")) ? read("rests") : "",
+    };
+  }
+
+  it("waits within the same service start while the backend is recovering", () => {
+    const start = startService(`case $(wc -l < "$HOME/activate-tries" | tr -d ' ') in
+      1) echo "recovering: starting" >&2; exit 2 ;;
+      2) printf '\\033[31mrecovering: switching\\033[0m\\n' >&2; exit 2 ;;
+      *) echo "Backend local is ready." ;;
+    esac`);
+
+    expect(start.missing).toEqual([]);
+    expect(start).toMatchObject({ calls: 3, rests: "3\n3\n", status: 0, log: "Backend local is ready.\n" });
+  });
+
+  it("stops at once on another error and keeps its status and words in the service log", () => {
+    const start = startService('echo "refused: error recovering the store" >&2; exit 7');
+
+    expect(start.missing).toMatchObject([{ id: "start-at-boot", state: "not_started" }]);
+    expect(start).toMatchObject({ calls: 1, rests: "", status: 7, log: "refused: error recovering the store\n" });
+  });
+
+  it("ends a service start that keeps recovering after three tries and logs only the last answer", () => {
+    const start = startService('echo "recovering: still starting" >&2; exit 2');
+
+    expect(start.missing).toMatchObject([{ id: "start-at-boot", state: "not_started" }]);
+    expect(start).toMatchObject({ calls: 3, rests: "3\n3\n", status: 2, log: "recovering: still starting\n" });
+  });
+
   it("enables a user service that systemd starts without a login", () => {
     const home = installedHome();
     expect(existsSync(unitFile(home))).toBe(false);
@@ -698,7 +765,8 @@ describe("starting the backend when the host boots", () => {
     expect(unit).toMatch(/^ConditionPathExists=\/var\/lib\/systemd\/linger\/%u$/m);
     // Agents run in the control group of the service that started their backend.
     expect(unit).toMatch(/^KillMode=process$/m);
-    expect(unit).toMatch(/^ExecStart=%s -lc "exec ~\/\.local\/bin\/dure backend activate"$/m);
+    expect(unit).toMatch(/^ExecStart=\/bin\/sh -c '[^']+' %s$/m);
+    expect(readFileSync(join(home, "login-commands"), "utf8")).toBe("exec ~/.local/bin/dure backend activate\n");
   });
 
   it("names the command that allows it when the host refuses lingering", () => {

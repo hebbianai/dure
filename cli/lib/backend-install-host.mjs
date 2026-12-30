@@ -1,5 +1,5 @@
 import {
-  ACTIVATE_COMMAND,
+  activateLoop,
   BOOT_SERVICE_SCRIPT,
   bootServiceDependency,
 } from "./backend-boot-service.mjs";
@@ -58,11 +58,8 @@ mkdir -p "$HOME/.cache"
 exec 9>"${HOST_LOCK}"
 flock -w ${waitSeconds} 9 || exit 1`;
 }
-/** How often the activate step asks again while the backend answers
- * `recovering`, and how long it rests in between: a staged backend that is
- * still migrating the store answers later than activate waits (#1751). */
+/** How often the install asks again while the backend answers `recovering`. */
 const ACTIVATE_TRIES = 10;
-const ACTIVATE_REST_SECONDS = 3;
 const RELEASE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const MAX_TEXT_CHARS = 800;
 /** Host words quoted after our own sentence, which must not be cut off. */
@@ -311,15 +308,16 @@ const UNPACKED_STEPS = Object.freeze([
     ],
   },
   {
-    // Only the last answer is printed, so the step reads as one activation.
     // A run the client allowed to downgrade lets it replace a newer release.
     name: "activate",
     rollsBack: true,
     commands: [
-      "tries=0",
-      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json\${3:+ --allow-downgrade}" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS} 9>&-; continue;; esac; fi; break; done`,
-      'printf %s "$answer"',
-      "echo",
+      activateLoop({
+        shell: '"${SHELL:-/bin/sh}"',
+        args: " --json${3:+ --allow-downgrade}",
+        tries: ACTIVATE_TRIES,
+        closeLock: true,
+      }),
       '[ "$status" -eq 0 ]',
     ],
   },

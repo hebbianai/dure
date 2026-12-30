@@ -89,6 +89,16 @@ export function homeWithOldInstall(home) {
   symlinkSync(join(root, "current", "bin", "dure-control-plane"), join(home, ".local", "bin", "dure-control-plane"));
   return root;
 }
+
+// The subset of systemd's ExecStart syntax used here. Split the arguments
+// before expanding the login shell, and reject any unescaped specifiers.
+const runUnit = String.raw`import os, re, shlex, sys
+with open(sys.argv[1]) as unit:
+    command = next(line.removeprefix("ExecStart=") for line in unit if line.startswith("ExecStart="))
+values = {"%s": os.environ["HOME"] + "/bin/login-shell", "%%": "%", "$$": "$", "\\\\": "\\"}
+args = [re.sub(r"[$%\\].?", lambda m: values[m[0]], word) for word in shlex.split(command)]
+os.execv(args[0], args)`;
+
 /**
  * `systemctl` and `loginctl` for the host scripts, in place of this computer's
  * own. The home keeps the state: `lingering`, which `loginctl` creates only
@@ -100,6 +110,20 @@ function fakeSystemd(home, { system, allowLingering, killUserProcesses }) {
   const bin = join(home, "bin");
   mkdirSync(bin);
   const units = "$HOME/.config/systemd/user";
+  // macOS has no GNU timeout. Run the command without the Linux time limit.
+  if (process.platform === "darwin") {
+    writeFileSync(join(bin, "timeout"), '#!/bin/sh\nshift 5\nexec "$@"\n', { mode: 0o755 });
+  }
+  // Like fish, this login shell cannot run a POSIX shell loop.
+  writeFileSync(
+    join(bin, "login-shell"),
+    `#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = -lc ] && [ "$2" = "exec ~/.local/bin/dure backend activate" ] || exit 64
+echo "$2" >> "$HOME/login-commands"
+exec /bin/sh -c "$2"
+`,
+    { mode: 0o755 },
+  );
   writeFileSync(
     join(bin, "systemctl"),
     `#!/bin/sh
@@ -113,6 +137,12 @@ case "$*" in
     rm -f "$HOME/service-active"
     [ -f "$HOME/lingering" ] || exit 0
     if [ -f "$HOME/service-fails" ]; then echo "Job for dure-backend.service failed." >&2; exit 1; fi
+    python3 - "${units}/dure-backend.service" > "$HOME/service-log" 2>&1 <<'PY'
+${runUnit}
+PY
+    status=$?
+    echo "$status" > "$HOME/service-status"
+    [ "$status" = 0 ] || { echo "Job for dure-backend.service failed." >&2; exit 1; }
     : > "$HOME/service-active" ;;
   "--user show dure-backend.service --property=UnitFileState --property=ActiveState")
     if [ ! -f "${units}/dure-backend.service" ]; then echo UnitFileState=;
