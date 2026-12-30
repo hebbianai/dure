@@ -172,7 +172,9 @@ const button = () => screen.queryByRole("button", { name: "Start on Research" })
 
 async function refusedCloud(place: unknown) {
 	useStore.setState({ accounts: [{ id: "other", name: "Research", provider: "codex", dir: "/accounts/codex-other" }] });
-	onTestFinished(() => useStore.setState({ accounts: [] }));
+	onTestFinished(() => {
+		useStore.setState({ accounts: [] });
+	});
 	const language = currentLang();
 	setLang("en");
 	onTestFinished(() => setLang(language));

@@ -6,7 +6,7 @@ export function cloudStartRefused(long: boolean, backend: { id: string; generati
 	const operationId = "start-1";
 	const code = "cloud_start_refused";
 	const detail = long
-		? "thread/start failed: upstream rejected the request. Request ID: " + "a8312d07bf59".repeat(16)
+		? `thread/start failed: upstream rejected the request. Request ID: ${"a8312d07bf59".repeat(16)}`
 		: "thread/start failed: service temporarily unavailable";
 	return {
 		worktree,
