@@ -11,7 +11,9 @@ new job. When your job is done, say so, so that you can be ended.
 
 Give away a part that can go on independently when that would help and the
 person and project allow it. Count what will still come in for that part, not
-only what is open now. Otherwise keep going. For example:
+only what is open now. Otherwise keep going. Dure tells you once when you got
+more than 45 messages in 3 hours; for Claude and Codex in a terminal, what the
+person types there counts too. For example:
 
 ```sh
 dure run --hand-off "Review the tests in crates/x for #4890 and tell me what fails"

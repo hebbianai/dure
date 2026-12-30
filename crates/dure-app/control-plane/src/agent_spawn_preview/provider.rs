@@ -14,6 +14,7 @@ use crate::provider_login_observation::ProviderLoginObservationV1;
 use crate::provider_model_catalog::work::offers;
 use crate::{BackendDispatchError, ServiceState, agent_spawn_api, provider_model_catalog};
 
+mod checks;
 pub(crate) mod lookup;
 pub(crate) mod suggest;
 
@@ -340,36 +341,9 @@ async fn check(
     start_key: Option<&str>,
 ) -> Result<(ProviderLaunchRoomV1, Value), Value> {
     let provider = &candidate.provider_id;
-    let profile = &candidate.execution_profile;
-    if state.credential_profiles.program_missing(provider) {
-        return Err(json!({"reason":"not_installed"}));
-    }
-    let unconfirmed = || json!({"reason":"unconfirmed"});
-    let signed_out = || json!({"reason":"signed_out"});
     let unsupported = || json!({"reason":"unsupported"});
-    if profile.reference_id().is_some() && account.is_none() {
-        return Err(unconfirmed());
-    }
-    // In a terminal the task would wait behind the provider's own questions.
-    if candidate.settings.interaction_preference.is_some()
-        && state
-            .credential_profiles
-            .first_setup_open(provider, profile)
-            .await
-    {
-        return Err(json!({"reason":"first_setup_open"}));
-    }
-    if !reports_turn_end(provider.as_str(), cfg!(windows)) {
-        return Err(unsupported());
-    }
-    let login = state
-        .credential_profiles
-        .observe_profile_login(provider, profile, now)
-        .await
-        .ok_or_else(unconfirmed)?;
-    if login.signed_in == Some(false) {
-        return Err(signed_out());
-    }
+    let unconfirmed = || json!({"reason":"unconfirmed"});
+    let login = checks::observe(state, candidate, account, now).await?;
     let requested = candidate.settings.model.as_ref().map(|m| m.as_str());
     let model = quota_model(provider, requested)?;
     let automatic_group = requested.is_none() && model.is_some();
@@ -377,68 +351,19 @@ async fn check(
     if !automatic_group && !supported(state, candidate) {
         return Err(unsupported());
     }
-    state
-        .credential_profiles
-        .check_launch_links(provider, profile)
-        .await
-        .map_err(|_| unconfirmed())?;
-    if Instant::now() >= deadline {
-        return apply_check_result(room, Some(pending_check()), automatic_group);
-    }
-    let needs_catalog = model.is_some() || candidate.settings.effort.is_some();
-    let mut inconclusive = None;
-    let mut refreshing = false;
-    let source = lookup::Source::new(state, provider, profile);
-    room.0.superseded_sign_out_at_ms = source.check_report(&login, now).await?;
-    let listing = if let Some(key) = start_key {
-        let answer = source
-            .prepare(
-                &state.provider_suggestions.late,
-                &login,
-                key,
-                needs_catalog,
-                now,
-                deadline,
-            )
-            .await?;
-        room.0.login_expires_at_ms = answer.expiry;
-        if answer.timed_out {
-            inconclusive = Some(pending_check());
-        } else if !answer.confirmed || (needs_catalog && answer.models.is_none()) {
-            inconclusive = Some(unconfirmed());
-        }
-        answer.models
+    let catalog = if automatic_group && candidate.settings.effort.is_none() {
+        checks::Catalog::Hint
+    } else if model.is_some() || candidate.settings.effort.is_some() {
+        checks::Catalog::Required
     } else {
-        // A managed profile's old list can only hint at an unnamed model.
-        // Explicit choices and the actual launch require their own checks.
-        let allow_hint = automatic_group && candidate.settings.effort.is_none();
-        let models = source
-            .suggest(
-                &login,
-                now,
-                needs_catalog,
-                allow_hint,
-                &mut room.0,
-                deadline,
-            )
-            .await;
-        match models {
-            Ok(Some(ModelList::Current(list))) => Some(list),
-            Ok(Some(ModelList::Refreshing(list))) => {
-                refreshing = true;
-                Some(list)
-            }
-            Ok(None) => {
-                inconclusive = needs_catalog.then(unconfirmed);
-                None
-            }
-            Err(reason) if reason["reason"] == "checking" => {
-                inconclusive = Some(reason);
-                None
-            }
-            Err(reason) => return Err(reason),
-        }
+        checks::Catalog::Skip
     };
+    let checked =
+        checks::verify(state, candidate, &login, now, deadline, start_key, catalog).await?;
+    checked.apply(&mut room.0);
+    let mut inconclusive = checked.inconclusive;
+    let refreshing = checked.refreshing;
+    let listing = checked.listing;
     if let Some(catalog) = listing {
         let effort = candidate.settings.effort.as_ref().map(|e| e.as_str());
         let chat = candidate.settings.interaction_preference.is_none();
@@ -509,6 +434,24 @@ fn gemini_model<'a>(catalog: &'a Value, effort: Option<&str>, chat: bool) -> Opt
         })
 }
 
+fn checks_system_login(provider: &ProviderIdV1) -> bool {
+    matches!(provider.as_str(), "claude" | "codex")
+}
+
+fn checks_registered_login(provider: &ProviderIdV1) -> bool {
+    checks_system_login(provider)
+        || dure_app::provider_account_invocation_v1(provider.as_str())
+            .zip(dure_app::provider_credential_environment_policy_v1(
+                provider.as_str(),
+            ))
+            .is_some_and(|(invocation, environment)| {
+                !invocation.status_arguments().is_empty()
+                    && environment
+                        .state_roots()
+                        .contains(&invocation.state_variable())
+            })
+}
+
 /// With no switching list, a direct start's selection is the entire pool.
 /// A selected reference that disappeared never falls back to the system login.
 /// When a project account set restricts the start, ONLY logins allowed by that
@@ -523,18 +466,7 @@ async fn allowed_logins(
     use crate::agent_spawn_support::store_error;
     // A supported sign-in check may time out. A service without a check
     // must never enter the pool, even under the single-login rule.
-    let system_login = matches!(provider.as_str(), "claude" | "codex");
-    let account_check = dure_app::provider_account_invocation_v1(provider.as_str())
-        .zip(dure_app::provider_credential_environment_policy_v1(
-            provider.as_str(),
-        ))
-        .is_some_and(|(invocation, environment)| {
-            !invocation.status_arguments().is_empty()
-                && environment
-                    .state_roots()
-                    .contains(&invocation.state_variable())
-        });
-    if !system_login && !account_check {
+    if !checks_registered_login(provider) {
         return Ok(Vec::new());
     }
     let policy = state
@@ -555,7 +487,7 @@ async fn allowed_logins(
             &grants,
             provider,
             preferred,
-            system_login,
+            checks_system_login(provider),
             now,
         )
         .await;
@@ -577,7 +509,7 @@ async fn allowed_logins(
         .find(|s| s.app_channel == channel);
     let Some(selected) = selected else {
         // The invocation can check only a selected profile.
-        return Ok(if system_login {
+        return Ok(if checks_system_login(provider) {
             vec![(AgentExecutionProfileV1::ProviderDefault, None)]
         } else {
             Vec::new()

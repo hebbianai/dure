@@ -235,7 +235,7 @@ pub(super) async fn current(
     let (selection, authority, runs) = source(observed)?;
     let chat = match &authority {
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => Some(binding.clone()),
-        _ if selection.provider_id.as_str() != "claude" => return None,
+        _ if !matches!(selection.provider_id.as_str(), "claude" | "codex") => return None,
         _ => None,
     };
     let id = conversation(state, &selection, &authority, runs, None)

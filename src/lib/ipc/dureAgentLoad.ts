@@ -132,7 +132,7 @@ export async function readAgentLoad(
 		if (kept) load.messages = kept;
 		if (line === "often" || line === "messages" || line === "long")
 			load.line = line;
-		// The difference from messageCount is shown under Others.
+		// The total also includes deliveries without a known sender.
 		if (Array.isArray(load.senders))
 			load.senders = load.senders.filter(
 				({ kind, name }) => kind === "person" || (kind === "agent" && name),

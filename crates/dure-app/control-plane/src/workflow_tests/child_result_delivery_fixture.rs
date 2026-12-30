@@ -247,6 +247,15 @@ pub(super) async fn move_child_to_chat(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> AgentInteractionBindingV1 {
+    move_child_to_chat_at(state, agent_id, None, None).await
+}
+
+pub(super) async fn move_child_to_chat_at(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    at: Option<i64>,
+    resume: Option<AgentInteractionBindingV1>,
+) -> AgentInteractionBindingV1 {
     let source = state
         .store
         .agent_runtime_selection(agent_id)
@@ -260,7 +269,7 @@ pub(super) async fn move_child_to_chat(
         .unwrap()
         .unwrap();
     let operation_id = OperationIdV1::new("child-to-chat").unwrap();
-    let at_ms = source.updated_at_ms + 1;
+    let at_ms = at.unwrap_or(source.updated_at_ms + 1);
     let conversation = match authority.binding.provider_conversation_id.clone() {
         Some(conversation) => dure_app::AgentProviderConversationPlanV1::resume(conversation),
         None => Ok(dure_app::AgentProviderConversationPlanV1::fresh()),
@@ -304,11 +313,16 @@ pub(super) async fn move_child_to_chat(
         })
         .await
         .unwrap();
-    state
-        .store
-        .create_agent_interaction(&binding)
-        .await
-        .unwrap();
+    let binding = if let Some(previous) = resume {
+        previous
+    } else {
+        state
+            .store
+            .create_agent_interaction(&binding)
+            .await
+            .unwrap();
+        binding
+    };
     for (revision, advance) in [
         AgentRuntimeTransitionAdvanceV1::SourceStopped,
         AgentRuntimeTransitionAdvanceV1::TargetStarted {

@@ -1,30 +1,30 @@
-//! Completed compactions, including those that took no time away, and tool calls.
+//! Main conversation inputs, completed compactions and tool calls.
 use crate::TranscriptFile;
 use serde_json::Value;
-use std::{io, path::Path};
+use std::{
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
+    path::Path,
+};
 
 pub const ADVICE_OPENING: &str = "Dure: you may have too much to do. In the last 3 hours ";
 
 /// The terminal inbox types a title and the message. A quotation elsewhere
 /// in a prompt, a tool result or a sidechain isn't a delivery.
-fn typed_advice(record: &Value) -> Option<i64> {
-    if record["isSidechain"] == true {
-        return None;
-    }
-    let (crate::ConversationTurnRole::User, text) = crate::claude_turn(record)? else {
-        return None;
-    };
+fn advice(text: &str) -> bool {
     let body = if let Some(titled) = text.strip_prefix("Dure · ") {
-        let (title, body) = titled.split_once("\n\n")?;
+        let Some((title, body)) = titled.split_once("\n\n") else {
+            return false;
+        };
         if title.contains('\n') {
-            return None;
+            return false;
         }
         body
     } else {
-        &text
+        text
     };
     body.starts_with(ADVICE_OPENING)
-        .then(|| timestamp(record))?
 }
 
 pub const WINDOW: i64 = 3 * 60 * 60 * 1000;
@@ -47,8 +47,11 @@ fn timestamp(value: &Value) -> Option<i64> {
 }
 
 fn stop(provider: &str, value: &Value) -> Option<Stop> {
-    // Codex's compacted payload and Pi's compaction entry give no duration.
-    // Adjacent timestamps include work and are never evidence of a stop.
+    if provider == "codex" && value.get("type")? == "compacted" {
+        // Adjacent timestamps include work. Only the boundary is known.
+        let end = timestamp(value)?;
+        return Some(Stop { start: end, end });
+    }
     if provider != "claude"
         || value.get("type")? != "system"
         || value.get("subtype")? != "compact_boundary"
@@ -126,6 +129,7 @@ pub struct Reader {
     offset: u64,
     start: u64,
     covered_since: i64,
+    first_at: Option<i64>,
     // A headless follow only needs three hours. About may subsequently
     // need earlier blocks, including the record split at the oldest edge.
     prefix: Vec<u8>,
@@ -133,9 +137,16 @@ pub struct Reader {
     partial: Vec<u8>,
     skipping: bool,
     pub stops: Vec<Stop>,
-    /// Most recent advisory typed into this Claude conversation.
+    /// Most recent advisory typed into this conversation.
     pub advice_at: Option<i64>,
     tools: Vec<(i64, usize)>,
+    sender: Option<fn(&str) -> Option<String>>,
+    inputs: BTreeMap<u64, (i64, Option<String>)>,
+    codex_echo: Option<(u64, bool)>,
+    // A resume can repeat just the second record of a pair.
+    echoes: BTreeMap<u64, i64>,
+    subagent: bool,
+    asks_nothing: bool,
 }
 
 #[derive(Default)]
@@ -145,6 +156,27 @@ pub struct Read {
 }
 
 impl Reader {
+    /// Extract display names while the prompt is available, then drop it.
+    pub fn with_sender(sender: fn(&str) -> Option<String>) -> Self {
+        Self {
+            sender: Some(sender),
+            ..Self::default()
+        }
+    }
+
+    pub fn inputs(&self) -> impl Iterator<Item = (i64, Option<&str>)> {
+        self.inputs
+            .values()
+            .map(|(at, name)| (*at, name.as_deref()))
+    }
+
+    /// The first complete timestamp in a byte-limited tail. Earlier time
+    /// is unknown. A read that reached the beginning has no such gap.
+    pub fn limited_since(&self) -> Option<i64> {
+        self.first_at
+            .filter(|_| self.start != 0 && self.offset - self.start >= MAX_BYTES as u64)
+    }
+
     pub fn commands(&self, now: i64) -> usize {
         self.tools
             .iter()
@@ -160,6 +192,7 @@ impl Reader {
         let mut read = Read::default();
         if self.identity.as_ref() != Some(&identity) || len < self.offset {
             let mut fresh = Self {
+                sender: self.sender,
                 covered_since: since,
                 start: len,
                 offset: len,
@@ -167,7 +200,8 @@ impl Reader {
                 ..Self::default()
             };
             read.bytes = fresh.prepend(&mut file, since, true)?;
-            read.changed = !fresh.stops.is_empty() || !self.stops.is_empty();
+            read.changed =
+                !fresh.stops.is_empty() || !self.stops.is_empty() || fresh.inputs != self.inputs;
             *self = fresh;
         } else {
             if since < self.covered_since {
@@ -179,7 +213,7 @@ impl Reader {
             }
             // A second clock asking for an earlier midnight changes its
             // own answer only. Only an append is news to other readers.
-            let previous = self.stops.len();
+            let previous = (self.stops.len(), self.inputs.len());
             while self.offset < len {
                 let mut block = vec![0; (len - self.offset).min(BLOCK as u64) as usize];
                 file.read_block(self.offset, &mut block)?;
@@ -187,10 +221,15 @@ impl Reader {
                 self.offset += block.len() as u64;
                 read.bytes += block.len();
             }
-            read.changed = previous != self.stops.len();
+            read.changed = previous != (self.stops.len(), self.inputs.len());
         }
         self.tools.retain(|(at, _)| *at >= since);
-        self.earlier.retain(|s| s.end >= since - 26 * 3_600_000);
+        // A receipt in this same block can extend the cold replay past
+        // the original window. Keep its earlier facts without rereading it.
+        let floor = since - 26 * 3_600_000;
+        self.inputs.retain(|_, (at, _)| *at >= floor);
+        self.echoes.retain(|_, at| *at >= floor);
+        self.earlier.retain(|s| s.end >= floor);
         self.stops.retain(|s| {
             if s.end >= since {
                 true
@@ -231,6 +270,7 @@ impl Reader {
             return Ok(0);
         }
         let mut older = Self {
+            sender: self.sender,
             skipping: start != 0,
             ..Self::default()
         };
@@ -249,10 +289,16 @@ impl Reader {
         if initial {
             self.partial = older.partial;
             self.skipping = older.skipping;
+            self.codex_echo = older.codex_echo;
+            self.asks_nothing = older.asks_nothing;
         }
+        self.subagent |= older.subagent;
         self.start = start;
+        self.first_at = older.first_at.or(self.first_at);
         self.advice_at = self.advice_at.max(older.advice_at);
         self.stops.extend(older.stops);
+        self.inputs.append(&mut older.inputs);
+        self.echoes.append(&mut older.echoes);
         self.tools.extend(older.tools);
         Ok(bytes)
     }
@@ -266,35 +312,122 @@ impl Reader {
             if part.ends_with(b"\n") {
                 if !self.skipping
                     && let Ok(line) = std::str::from_utf8(&self.partial)
-                    && (line.contains("compact_boundary")
+                    && (self.first_at.is_none()
+                        || line.contains("compact")
                         || line.contains("tool_use")
-                        || line.contains(ADVICE_OPENING))
+                        || line.contains("user")
+                        || line.contains("queued_command")
+                        || line.contains("task_started")
+                        || line.contains("task_complete")
+                        || line.contains("session_meta"))
                     && let Ok(record) = serde_json::from_str::<Value>(line)
                 {
-                    if let Some(stop) = stop("claude", &record) {
-                        self.stops.push(stop);
-                    } else if line.contains(ADVICE_OPENING)
-                        && let Some(at) = typed_advice(&record)
-                    {
-                        self.advice_at = self.advice_at.max(Some(at));
-                    } else if record["type"] == "assistant"
-                        && record["isSidechain"] != true
-                        && let Some(at) = timestamp(&record)
-                        && let Some(parts) = record["message"]["content"].as_array()
-                    {
-                        let calls = parts
-                            .iter()
-                            .filter(|p| p["type"] == "tool_use" || p["type"] == "server_tool_use")
-                            .count();
-                        if calls > 0 {
-                            self.tools.push((at, calls));
-                        }
-                    }
+                    self.first_at = self.first_at.or_else(|| timestamp(&record));
+                    self.record(&record);
                 }
                 self.partial.clear();
                 self.skipping = false;
             }
         }
+    }
+
+    fn record(&mut self, record: &Value) {
+        if record["type"] == "session_meta" {
+            let meta = &record["payload"];
+            self.subagent = meta["thread_source"] == "subagent"
+                || meta["parent_thread_id"].is_string()
+                || meta.pointer("/source/subagent").is_some();
+            return;
+        }
+        if self.subagent || record["isSidechain"] == true || record["agentId"].is_string() {
+            return;
+        }
+        let kind = record["type"].as_str().unwrap_or_default();
+        match kind {
+            "system" | "compacted" => {
+                let provider = if kind == "system" { "claude" } else { "codex" };
+                if let Some(stop) = stop(provider, record) {
+                    self.stops.push(stop);
+                }
+            }
+            "assistant" => {
+                if let Some(at) = timestamp(record)
+                    && let Some(parts) = record["message"]["content"].as_array()
+                {
+                    let calls = parts
+                        .iter()
+                        .filter(|p| p["type"] == "tool_use" || p["type"] == "server_tool_use")
+                        .count();
+                    if calls > 0 {
+                        self.tools.push((at, calls));
+                    }
+                }
+            }
+            "user" | "attachment" => {
+                self.asks_nothing |= crate::claude_command_caveat(record);
+                if let Some((crate::ConversationTurnRole::User, text)) = crate::claude_turn(record)
+                {
+                    if std::mem::take(&mut self.asks_nothing) && text.starts_with('/') {
+                        return;
+                    }
+                    self.input(record, &text, None);
+                }
+            }
+            "event_msg" | "response_item" => {
+                if matches!(
+                    record["payload"]["type"].as_str(),
+                    Some("task_started" | "task_complete")
+                ) {
+                    self.codex_echo = None;
+                }
+                if let Some(text) = crate::codex_user_text(record)
+                    && !crate::provider_context_injection(&text)
+                {
+                    self.input(record, &text, Some(kind == "event_msg"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn input(&mut self, record: &Value, text: &str, event: Option<bool>) {
+        let Some(at) = timestamp(record) else { return };
+        if advice(text) {
+            self.advice_at = self.advice_at.max(Some(at));
+            return;
+        }
+        let mut hash = DefaultHasher::new();
+        text.hash(&mut hash);
+        let content = hash.finish();
+        // Prefer the provider's message ID. Older records only identify
+        // a prompt by its original timestamp and contents.
+        let mut key = DefaultHasher::new();
+        if let Some(id) = record["uuid"]
+            .as_str()
+            .or_else(|| record["payload"]["id"].as_str())
+            .or_else(|| record["payload"]["message_id"].as_str())
+        {
+            id.hash(&mut key);
+        } else {
+            (record["timestamp"].as_str(), content).hash(&mut key);
+        }
+        let key = key.finish();
+        // Codex can write both a user message event and a response item
+        // for one submission, in either order and at different instants.
+        if let Some(event) = event {
+            if self.echoes.contains_key(&key) {
+                return;
+            }
+            if self.codex_echo == Some((content, !event)) {
+                self.codex_echo = None;
+                self.echoes.insert(key, at);
+                return;
+            }
+            self.codex_echo = Some((content, event));
+        }
+        self.inputs
+            .entry(key)
+            .or_insert_with(|| (at, self.sender.and_then(|sender| sender(text))));
     }
 }
 
