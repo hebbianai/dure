@@ -32,7 +32,7 @@ export const PROVIDERS = {
     accountUrl: "https://claude.ai/settings/account",
     credentialFiles: [".credentials.json"],
     core: true,
-    basic: true,
+    featured: true,
     workflowDelegate: true,
     structuredChat: true,
     // Its Chat runtime records when a refused turn's usage limit resets, so
@@ -75,7 +75,7 @@ export const PROVIDERS = {
     accountSharedStateEnv: 'CODEX_SQLITE_HOME="$HOME/.codex"',
     credentialFiles: ["auth.json"],
     core: true,
-    basic: true,
+    featured: true,
     workflowDelegate: true,
     structuredChat: true,
     // App Server reports the refusing limit's windows before the turn fails,
@@ -104,7 +104,7 @@ export const PROVIDERS = {
     detectNames: ["kimi", "kimi-code"],
     logo: "kimi",
     core: true,
-    basic: true,
+    featured: true,
     modelFlag: "--model",
     headlessFlag: "-p",
     configFile: "~/.kimi-code/config.toml",
@@ -386,12 +386,9 @@ export const PROVIDERS = {
     configEnv: "DURE_ANTIGRAVITY_CONFIG_DIR",
     accountsThroughDure: true,
     backendSignIn: true,
-    // Qualified on #1925 against the signed-in CLI on macOS: launch flags,
-    // turn end, conversation resume, folder trust and accounts. Basic
-    // offers it on macOS and Linux only (providersForInterfaceMode): on
-    // Windows agy starts without the lifecycle plugin, so it would never
-    // leave "working", and it keeps its default account.
-    basic: true,
+    featured: true,
+    // The POSIX launcher installs the only plugin that reports turn end.
+    turnEndRequiresPosixPlugin: true,
     // Its Chat runtime speaks the Agent Client Protocol to `agy acp`
     // (acp_timeline_bridge), on macOS and Linux like every Chat runtime.
     structuredChat: true,

@@ -26,7 +26,6 @@ import "@/index.css";
 const scene = new URLSearchParams(location.search).get("scene") ?? "unsupported";
 setLang("en");
 exposeQaHarnessGlobals(window, useStore, undefined);
-useStore.getState().setUiPrefs({ interfaceMode: "pro" });
 
 const GROK_MODELS_FEW: readonly ObservedProviderModelV1[] = [
 	{

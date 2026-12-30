@@ -74,6 +74,7 @@ export function AgentChatSurface({
 		>
 			<AgentTeamLine agentId={session.draftIdentity.agentId} />
 			<AgentGoalBar
+				menuId={paneApi?.id}
 				key={`${session.draftIdentity.backendProfileId}:${session.draftIdentity.agentId}:${session.draftIdentity.interactionSessionId}`}
 				session={session}
 				disabled={disabled}

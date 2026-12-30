@@ -125,7 +125,6 @@ export const panels: Record<string, string> = {
 	"panels.agent.account.copied": "Le compte '{name}' a été copié vers {host} ({files})",
 	"panels.agent.account.copyFailed": "Échec de la copie du compte",
 	"panels.agent.account.loginFailed": "Échec de la connexion au compte",
-	"panels.agent.forkSessionHint": "Clic droit : fork de session",
 	"panels.agent.window.openDiff": "Afficher le diff dans une nouvelle fenêtre",
 	"panels.agent.window.openSourceControl": "Afficher le contrôle de code source dans une nouvelle fenêtre",
 	"panels.browser.forward": "Avancer",

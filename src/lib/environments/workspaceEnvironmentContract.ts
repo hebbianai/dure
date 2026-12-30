@@ -130,7 +130,7 @@ export function environmentPending(environment: WorkspaceEnvironment): boolean {
 }
 export function environmentActions(
 	environment: WorkspaceEnvironment,
-	pro: boolean,
+	resumeAvailable: boolean,
 ): EnvironmentOperation[] {
 	if (environmentPending(environment) || environment.status === "destroyed")
 		return [];
@@ -138,7 +138,7 @@ export function environmentActions(
 	if (environment.canSuspend && environment.status === "running")
 		actions.push("suspend");
 	if (
-		pro &&
+		resumeAvailable &&
 		environment.canSuspend &&
 		environment.connection &&
 		["suspended", "failed"].includes(environment.status)

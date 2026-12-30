@@ -124,7 +124,6 @@ export const panels: Record<string, string> = {
 	"panels.agent.account.copied": "'{name}' 계정을 {host}에 복사했습니다 ({files})",
 	"panels.agent.account.copyFailed": "계정 복사 실패",
 	"panels.agent.account.loginFailed": "계정 로그인 실패",
-	"panels.agent.forkSessionHint": "우클릭: 세션 포크",
 	"panels.agent.window.openDiff": "변경사항 diff를 새 창에서 보기",
 	"panels.agent.window.openSourceControl": "소스 제어를 새 창에서 보기",
 	"panels.browser.forward": "앞으로",

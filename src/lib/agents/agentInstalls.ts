@@ -2,15 +2,15 @@ import { useMemo } from "react";
 import { runShell } from "@/lib/ipc/process";
 import { providerExecutable } from "@/lib/agents/providerPreflight";
 import { ACTIVE_PROVIDER_IDS } from "@/lib/agents/providers";
-import { providersForInterfaceMode } from "@/lib/agents/providerCatalog";
-import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
+import { agentSshHostId } from "@/lib/agents/agentHostReferences";
+import { canLaunchProvider, launchPlatform, orderedProviders } from "@/lib/agents/providerCatalog";
 import { homeDir, providerPreflight } from "@/lib/ipc";
 import {
   type DesktopPlatform,
   detectDesktopPlatform,
 } from "@/lib/workspace/desktop/desktopPlatform";
 import { useStore } from "@/store";
-import { PROVIDERS, type Provider } from "@/types";
+import { PROVIDERS, type Agent, type Provider } from "@/types";
 
 const WINDOWS_PREFLIGHT_CONCURRENCY = 4;
 
@@ -98,35 +98,28 @@ export async function refreshInstalledProviders(): Promise<boolean> {
   return providers !== undefined;
 }
 
-/** The rollout catalog includes uninstalled providers for SSH and setup offers. */
-export function visibleProviders(): Provider[] {
-  return providersForInterfaceMode(
-    resolveEffectiveInterfaceMode(useStore.getState().uiPrefs?.interfaceMode).mode,
-  );
-}
-
+/** Includes missing programs for setup, remote starts and the phone offer. */
 export function useVisibleProviders(): Provider[] {
-  const mode = useStore(
-    (state) => resolveEffectiveInterfaceMode(state.uiPrefs?.interfaceMode).mode,
+  const installed = useStore((state) => state.installedAgents);
+  return useMemo(() => orderedProviders(installed), [installed]);
+}
+
+export function availableProviders(
+  installed: readonly Provider[] = useStore.getState().installedAgents,
+  platform: DesktopPlatform = detectDesktopPlatform(),
+): Provider[] {
+  return orderedProviders(installed).filter((id) =>
+    (PROVIDERS[id].core || installed.includes(id)) && canLaunchProvider(id, platform),
   );
-  return useMemo(() => providersForInterfaceMode(mode), [mode]);
 }
 
-/** Core providers remain discoverable before installation; all others need
- * installation evidence as well as rollout approval for the current mode. */
-function filterAvailable(visible: Provider[], installed: Provider[]): Provider[] {
-  const found = new Set(installed);
-  return visible.filter((id) => PROVIDERS[id].core || found.has(id));
-}
-
-export function availableProviders(): Provider[] {
-  return filterAvailable(visibleProviders(), useStore.getState().installedAgents);
-}
-
-export function useAvailableProviders(): Provider[] {
-  const installed = useStore((s) => s.installedAgents);
-  const visible = useVisibleProviders();
-  return useMemo(() => filterAvailable(visible, installed), [visible, installed]);
+export function useAvailableProviders(source?: Agent | string): Provider[] {
+  const hostId = useStore((state) =>
+    typeof source === "string" ? source : source && agentSshHostId(source, state.projects),
+  );
+  const platform = launchPlatform(Boolean(hostId));
+  const installed = useStore((state) => state.installedAgents);
+  return useMemo(() => availableProviders(installed, platform), [installed, platform]);
 }
 
 /** 설치되어 있고 bundled delegation adapter까지 있는 provider만 남긴다. */
@@ -138,7 +131,7 @@ export function useWorkflowDelegateProviders(current?: Provider): Provider[] {
 			visible.filter(
 				(provider) =>
 					PROVIDERS[provider].workflowDelegate === true &&
-					(provider === current || installed.includes(provider)),
+					(provider === current || (installed.includes(provider) && canLaunchProvider(provider, detectDesktopPlatform()))),
 			),
 		[current, installed, visible],
 	);

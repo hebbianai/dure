@@ -15,7 +15,7 @@ import type { Agent, Project } from "@/types";
 interface AgentPanelWindowActionsProps {
   agent: Agent;
   project: Project | undefined;
-  /** Interface-mode / hidden-control gating resolved by the caller. */
+  /** The caller applies the user's hidden toolbar controls. */
   presentation?: AgentToolbarGroupPresentation<
     "diff-window" | "source-control-window"
   >;

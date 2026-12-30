@@ -33,7 +33,7 @@ import { hostToolsFailure } from "@/lib/ssh/hostToolsFailure";
 import { showSshFailureToast } from "@/lib/ssh/sshFailureToast";
 import { openAgentPanel, withDesktopDockview } from "@/lib/workspace/dock";
 import { openTerminalOnDesktop } from "@/lib/workspace/dock/terminalOpen";
-import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
+import { agentSpawnInteractionPreference } from "@/lib/agents/agentSpawnInteractionPreference";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 import { presentingWindowLabel } from "@/lib/workspace/window/windowLabel";
 import type { Agent, Provider } from "@/types";

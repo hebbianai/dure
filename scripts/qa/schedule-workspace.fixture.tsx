@@ -4,8 +4,7 @@ import { AutomationFlow, type AutomationStep } from "@/components/automations/Au
 import { newScheduleDraft, type ScheduleDraft } from "@/lib/automations/scheduleContract";
 import { AutomationsPane } from "@/components/automations/AutomationsPane";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ensureLangLoaded, setLang } from "@/lib/i18n";
-import { useStore } from "@/store";
+import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene");
@@ -78,7 +77,6 @@ function setUpSchedules() {
     return { schemaVersion: 1, routeAuthority, backendId: backend.id, backendGeneration: backend.generation,
       result: { schemaVersion: 1, ...result } };
   };
-  useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" } }));
 }
 
 function Schedules() {
@@ -89,6 +87,12 @@ function Schedules() {
       if (!row || row.disabled) return;
       clearInterval(timer);
       row.click();
+      const tabs = setInterval(() => {
+        const runsTab = [...document.querySelectorAll("button")].find((button) => button.textContent === t("automations.runs"));
+        if (!runsTab) return;
+        clearInterval(tabs);
+        runsTab.click();
+      }, 50);
     }, 50);
     return () => clearInterval(timer);
   }, []);

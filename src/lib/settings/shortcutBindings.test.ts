@@ -134,6 +134,37 @@ describe("chordFromEvent", () => {
   });
 });
 
+describe("a letter with ⌥", () => {
+  const pressed = (over: Partial<Parameters<typeof chordFromEvent>[0]>) => event({ altKey: true, ...over });
+  const letter = chord({ alt: true, shift: true, key: "b" });
+
+  it("is the key's letter on macOS, whatever character ⌥ types", () => {
+    setDesktopPlatform("macos");
+    expect(chordFromEvent(pressed({ shiftKey: true, key: "ı", code: "KeyB" }))).toEqual(letter);
+    expect(chordFromEvent(pressed({ key: "Dead", code: "KeyE" }))).toEqual(chord({ alt: true, key: "e" }));
+    expect(matchesChord(letter, pressed({ shiftKey: true, key: "ı", code: "KeyB" }))).toBe(true);
+  });
+
+  it("keeps a layout's own letter, every other key and every chord without ⌥", () => {
+    setDesktopPlatform("macos");
+    expect(chordFromEvent(pressed({ key: "x", code: "KeyB" }))?.key).toBe("x");
+    expect(chordFromEvent(pressed({ key: "≠", code: "Equal" }))?.key).toBe("≠");
+    expect(chordFromEvent(pressed({ key: "ArrowLeft", code: "ArrowLeft" }))?.key).toBe("arrowleft");
+    expect(chordFromEvent(event({ metaKey: true, key: "ㅠ", code: "KeyB" }))?.key).toBe("ㅠ");
+  });
+
+  it("still answers to a chord that was saved as the typed character", () => {
+    setDesktopPlatform("macos");
+    expect(matchesChord(chord({ alt: true, key: "˚" }), pressed({ key: "˚", code: "KeyK" }))).toBe(true);
+  });
+
+  it.each(["windows", "linux"] as const)("doesn't take AltGr typing for a shortcut on %s", (platform) => {
+    setDesktopPlatform(platform);
+    const at = pressed({ ctrlKey: true, key: "@", code: "KeyQ" });
+    expect(matchesChord(chord({ mod: true, alt: true, key: "q" }), at)).toBe(false);
+  });
+});
+
 describe("matchesChord", () => {
   const target = chordFromLabels(["⌘", "W"]);
 

@@ -16,10 +16,10 @@ useStore.setState({ spaces, activeSpaceId: "source", layouts: {}, language: "en"
 const docks = new Map<string, DockviewApi>();
 const noop = () => {};
 const sections = buildPaneActionMenuSections({
-  agent: undefined, basicInterface: true, closePane: noop, conversionBusy: false,
-  conversionTarget: undefined, convertSession: noop, copyIdentifier: noop,
+  agent: undefined, closePane: noop, conversionBusy: false,
+  conversionTarget: undefined, convertSession: noop,
   delegateTask: undefined, desktopId: "source", desktopKind: undefined, spaces,
-  hide: undefined, history: undefined, hostId: undefined, newAgent: noop,
+  hide: undefined, history: undefined, newAgent: noop,
   openAgentRename: undefined, openPaneInfo: noop, openPaneRename: noop,
   panelId: "moving", file: undefined, pinned: false, rehostAvailable: false,
   rehostBusy: false, recentSshHostId: undefined, rehostToCurrentBuild: noop,

@@ -124,7 +124,6 @@ export const panels: Record<string, string> = {
 	"panels.agent.account.copied": "已将账户“{name}”复制到 {host}（{files}）",
 	"panels.agent.account.copyFailed": "账户复制失败",
 	"panels.agent.account.loginFailed": "账户登录失败",
-	"panels.agent.forkSessionHint": "右键：分叉会话",
 	"panels.agent.window.openDiff": "在新窗口中查看更改 Diff",
 	"panels.agent.window.openSourceControl": "在新窗口中查看源代码管理",
 	"panels.browser.forward": "前进",

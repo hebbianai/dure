@@ -31,10 +31,6 @@ const triggerText = () =>
 
 beforeEach(() => {
   usageRecentMock.mockResolvedValue({ grokLogins: [] });
-  // Exercise the Beta-only rows too.
-  useStore.setState((state) => ({
-    uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
-  }));
   systemFontFamiliesMock.mockResolvedValue([
     { name: "Menlo", monospaced: true },
     { name: "Helvetica", monospaced: false },
@@ -113,7 +109,7 @@ describe("AppearancePage terminal line height", () => {
 
 describe("AppearancePage resource monitor", () => {
   it("starts off and saves both toggle choices", async () => {
-    useStore.setState({ uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "pro" } });
+    useStore.setState({ uiPrefs: { ...DEFAULT_UI_PREFS } });
     render(<AppearancePage />);
     const toggle = screen.getByRole("switch", {
       name: t("settings.appearance.resourceMonitor.title"),

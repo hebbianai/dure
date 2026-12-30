@@ -97,7 +97,7 @@ describe("DesktopWatermark", () => {
 		);
 	});
 
-	it("설치된 provider가 core보다 먼저 온다", () => {
+	it("puts installed providers before uninstalled core providers", () => {
 		useStore.setState({ installedAgents: ["kimi"] });
 		render(<DesktopWatermark />);
 		const commands = screen

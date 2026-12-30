@@ -11,8 +11,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { EyeOff, Pin, ShieldCheck } from "lucide-react";
-import { DureLoader } from "@/components/ui/dure-loader";
+import { EyeOff, Pin } from "lucide-react";
 import { HoverFacts } from "@/components/ui/hover-facts";
 import { ProgramStatusNoticeBadge } from "@/components/agents/ProgramStatusBadge";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
@@ -41,7 +40,6 @@ import { useOpenSpaceRowState } from "./useSpacesRowsState";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { encodeDureDragPayload } from "@/lib/platform/productDragPayload";
-import { hmuxManagedPromotionLabel } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
 import {
   clearSpacesPaneHover,
   setSpacesPaneHover,
@@ -251,11 +249,6 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
   );
   const paneHoverKey = spacesPaneHoverKey(space.desktopId, panelId);
   useEffect(() => () => clearSpacesPaneHover(paneHoverKey), [paneHoverKey]);
-  const promotionLabel = hmuxManagedPromotionLabel(space.managedPromotion);
-  const promotionDescription =
-    space.managedPromotion === "eligible"
-      ? t("spaces.managed.keepsRunning")
-      : promotionLabel;
   return (
     <ContextMenu
       onOpenChange={(open) => onContextMenuOpenChange(space.key, open)}
@@ -415,43 +408,6 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
             // row grows by a single line, as the badge alone did.
             className="@max-[220px]/space-open-rows:mt-0 @max-[220px]/space-open-rows:ml-auto @max-[220px]/space-open-rows:flex-row-reverse @max-[220px]/space-open-rows:items-center @max-[220px]/space-open-rows:gap-x-2"
           />
-          {space.managedPromotion !== "hidden" && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  className={cn(
-                    "flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-glass-tint-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-40",
-                    // 전환 불가 상태의 방패는 행을 스칠 때만 나타난다 — 목록
-                    // 대부분이 disabled 방패로 채워지는 상시 노이즈를 걷어내되,
-                    // size-6 자리는 남겨 행 레이아웃이 흔들리지 않는다. 이 분기는
-                    // 곧 disabled와 동치라 disabled 변형으로 써서 기본
-                    // disabled:opacity-40을 tailwind-merge가 대체하게 한다.
-                    space.managedPromotion !== "eligible" &&
-                      !promotionBusy &&
-                      "disabled:opacity-0 group-hover/space-row:disabled:opacity-40",
-                  )}
-                  aria-label={promotionLabel}
-                  disabled={
-                    space.managedPromotion !== "eligible" || promotionBusy
-                  }
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    menuHandlers.onPromoteManaged(space.key);
-                  }}
-                >
-                  {promotionBusy ? (
-                    <DureLoader decorative />
-                  ) : (
-                    <ShieldCheck className="size-3.5" />
-                  )}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent description={promotionDescription}>
-                {t("common.switchToManagedSession")}
-              </TooltipContent>
-            </Tooltip>
-          )}
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent>
@@ -463,6 +419,7 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
           selectionCount={selectionCount}
           terminalCount={terminalCount}
           promotionEligibleCount={promotionEligibleCount}
+          promotionBusy={promotionBusy}
           promotionDeferredCount={promotionDeferredCount}
           menuHandlers={menuHandlers}
         />

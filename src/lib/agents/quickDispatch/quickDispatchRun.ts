@@ -58,7 +58,8 @@ import { listDir, listRemoteDir } from "@/lib/ipc";
 import { supportsDureProviderCredentialSpawn } from "@/lib/ipc/dureProviderCredentialProfile";
 import { gitExecLocalBounded } from "@/lib/ipc/git";
 import { agentNamedWorktree } from "@/lib/scm/worktrees/worktreePlan";
-import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
+import { agentSpawnInteractionPreference } from "@/lib/agents/agentSpawnInteractionPreference";
+import { canLaunchProvider, launchPlatform } from "@/lib/agents/providerCatalog";
 import { presentingWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { useStore } from "@/store";
 import type { AccountProfile, Agent, Project, SshHostConfig } from "@/types";
@@ -86,8 +87,8 @@ interface QuickDispatchRunState {
 	agents: readonly Agent[];
 	accounts: readonly AccountProfile[];
 	sshHosts?: readonly SshHostConfig[];
-	/** The shared effective-mode resolver owns launch preference parsing. */
-	uiPrefs?: { interfaceMode?: unknown; defaultAgentPane?: unknown };
+	/** The saved pane preference for this launch. */
+	uiPrefs?: { defaultAgentPane?: unknown };
 }
 
 // Dependency surface kept explicit so every stage is testable with fakes.
@@ -282,6 +283,9 @@ async function runIntent(
 				"quick_dispatch_target_changed",
 				t("agents.quickDispatch.targetChanged"),
 			);
+		}
+		if (!canLaunchProvider(intent.providerId, launchPlatform(project.kind === "ssh"))) {
+			throw new QuickDispatchError("quick_dispatch_capability_unavailable", t("work.new.noTurnEndOnWindows"));
 		}
 		const useWorktree = intent.useWorktree !== false;
 		const credential = resolveAgentLaunchCredential({
