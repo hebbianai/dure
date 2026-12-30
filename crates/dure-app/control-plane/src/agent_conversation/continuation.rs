@@ -347,20 +347,7 @@ pub(crate) async fn advance(
         Err(_) => wake_at_ms,
     };
     if matches!(recovery, Ok(AgentRecoveryHoldV1::Released)) {
-        // A notice that can't be put back now is tried again later. It ends
-        // no goal and holds up nothing else that waits.
-        let retry = match crate::child_result_notices::retry(state, &binding, now).await {
-            Ok(retry) => retry,
-            Err(code) => {
-                backend_log::record(chat_step_failed(
-                    AgentId::of(agent_id),
-                    ChatStep::Continue,
-                    Reason::of(code),
-                    true,
-                ));
-                Some(now.saturating_add(RETRY_MAX_MS))
-            }
-        };
+        let retry = crate::child_result_notices::retry(state, &binding, now).await;
         wake_at_ms = wake_at_ms.into_iter().chain(retry).min();
     }
     if state

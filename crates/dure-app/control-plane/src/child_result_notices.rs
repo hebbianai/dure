@@ -42,30 +42,83 @@ use crate::{BackendDispatchError, ServiceState, now_ms};
 /// Only the retry budget is local. A restart finds the unread parts in the store.
 pub(crate) type Retries = std::sync::Mutex<BTreeMap<AgentInteractionSessionIdV1, Retry>>;
 
+#[derive(Default)]
 pub(crate) struct Retry {
-    pub(crate) input: AgentClientMessageIdV1,
-    pub(crate) tries: u32,
+    /// The notice's last start, and how many it had.
+    pub(crate) start: Option<(AgentClientMessageIdV1, u32)>,
     /// Putting the notice back failed. It may already have a new ID that
     /// never reached the queue, which the refused start no longer names.
     pub(crate) unfinished: bool,
+    /// Failures in a row, and when to look again.
+    failed: Option<(u32, i64)>,
 }
 
 /// The first start counts. Notifications and periodic delivery passes for
 /// the same refusal must neither spend another try nor bypass its delay.
 const START_TRIES: u32 = 3;
 
+/// When to look again at a refused start of `binding`'s conversation. A
+/// failure waits longer each time, is logged once in a row, and holds up
+/// nothing else the conversation owes.
 pub(crate) async fn retry(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    now: i64,
+) -> Option<i64> {
+    use crate::backend_log::event::{AgentId, ChatStep, Reason, chat_step_failed};
+    let session = &binding.interaction_session_id;
+    let retries = &state.child_result_retries;
+    let failed = retries.lock().unwrap().get(session).and_then(|r| r.failed);
+    if let Some((_, at)) = failed
+        && now < at
+    {
+        return Some(at);
+    }
+    let looked = look(state, binding, now).await;
+    let mut retries = retries.lock().unwrap();
+    match looked {
+        Ok(at) => {
+            if let Some(last) = retries.get_mut(session) {
+                last.failed = None;
+            }
+            at
+        }
+        Err(code) => {
+            let failures = failed.map_or(1, |(failures, _)| failures.saturating_add(1));
+            let at = now.saturating_add(crate::agent_conversation::continuation::retry_delay_ms(
+                failures,
+            ));
+            retries.entry(session.clone()).or_default().failed = Some((failures, at));
+            if failures == 1 {
+                crate::backend_log::record(chat_step_failed(
+                    AgentId::of(&binding.agent_id),
+                    ChatStep::Continue,
+                    Reason::of(code),
+                    true,
+                ));
+            }
+            Some(at)
+        }
+    }
+}
+
+async fn look(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
     now: i64,
 ) -> Result<Option<i64>, &'static str> {
     let session = &binding.interaction_session_id;
+    let runtimes = &state.agent_conversation_runtimes;
+    let connected = runtimes.reattach_failure(binding).is_none()
+        && runtimes
+            .resolve(binding)
+            .is_ok_and(|provider| provider.connection_open());
     let unfinished = {
         let retries = state.child_result_retries.lock().unwrap();
         retries
             .get(session)
-            .filter(|last| last.unfinished)
-            .map(|last| (last.input.clone(), last.tries))
+            .filter(|last| last.unfinished && connected)
+            .and_then(|last| last.start.clone())
     };
     let Some(refused) = state
         .store
@@ -84,11 +137,7 @@ pub(crate) async fn retry(
     else {
         return Ok(None);
     };
-    let runtimes = &state.agent_conversation_runtimes;
-    if runtimes.reattach_failure(binding).is_some()
-        || !runtimes
-            .resolve(binding)
-            .is_ok_and(|provider| provider.connection_open())
+    if !connected
         || !binding.history_complete
         || !page.pending_requests.is_empty()
         || page.latest_failure.as_ref().is_some_and(|failure| {
@@ -117,8 +166,9 @@ pub(crate) async fn retry(
             .lock()
             .unwrap()
             .get(session)
-            .filter(|last| last.input == refused.intent.client_message_id)
-            .map_or(1, |last| last.tries);
+            .and_then(|last| last.start.as_ref())
+            .filter(|(input, _)| input == &refused.intent.client_message_id)
+            .map_or(1, |(_, tries)| *tries);
     }
     if tries >= START_TRIES {
         return Ok(None);
@@ -144,20 +194,17 @@ async fn put_back(
     let next = requeue_dropped(state, binding).await;
     let mut retries = state.child_result_retries.lock().unwrap();
     let session = &binding.interaction_session_id;
-    retries.remove(session);
-    let (input, tries, unfinished) = match &next {
-        Ok(Some(next)) => (next.clone(), tries + 1, false),
-        Ok(None) => return Ok(()),
-        Err(_) => (input, tries, true),
+    let start = match &next {
+        Ok(Some(next)) => (next.clone(), tries + 1),
+        Ok(None) => {
+            retries.remove(session);
+            return Ok(());
+        }
+        Err(_) => (input, tries),
     };
-    retries.insert(
-        session.clone(),
-        Retry {
-            input,
-            tries,
-            unfinished,
-        },
-    );
+    let last = retries.entry(session.clone()).or_default();
+    last.start = Some(start);
+    last.unfinished = next.is_err();
     next.map(drop)
         .map_err(|_| "child_result_notice_store_failed")
 }
