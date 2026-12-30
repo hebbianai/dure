@@ -110,7 +110,7 @@ ${hostSignInLines("codex", "codex-work").join("\n")}
 ${hostSignInLines("claude", "claude-work").at(-1)}
 
 Both folders must belong to the backend's user and be closed to other users.
-On Windows, use dure accounts add codex --name NAME instead.
+On Windows, use dure accounts add PROVIDER --name NAME instead.
 Only sign in there: a Run links history, plugins and sessions into the folder
 from the provider's own home (~/.codex, ~/.claude). A session started directly
 in the folder leaves its own copies, and a Run then refuses the folder, naming

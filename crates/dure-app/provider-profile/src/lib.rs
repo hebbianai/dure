@@ -741,13 +741,9 @@ pub fn account_folder_others_may_change(dure_home: &Path, name: &str) -> Option<
     #[cfg(windows)]
     {
         let accounts = dure_home.join("accounts");
-        let closed = |path: &Path, label: &str| {
-            platform::restrict_mode(path, 0o700)
-                .map_err(|error| not_secured("credential_directory_untrusted", label, path, &error))
-        };
         platform::own_dure_root(dure_home)
-            .and_then(|_| closed(&accounts, "account root"))
-            .and_then(|()| closed(&accounts.join(name), "profile directory"))
+            .and_then(|_| platform::close_directory(&accounts, "account root"))
+            .and_then(|()| platform::close_directory(&accounts.join(name), "profile directory"))
             .err()
             .filter(|refusal| refusal.starts_with(CHANGEABLE_BY_OTHERS))
     }
@@ -2484,12 +2480,20 @@ fn prepare_claude_overlay(
     Ok(prepared)
 }
 
-fn converge_default_claude_state(home: &Path, account_root: &Path) {
-    match std::fs::symlink_metadata(account_root) {
+fn converge_default_claude_state(home: &Path, dure_home: &Path) {
+    let account_root = dure_home.join("accounts");
+    match std::fs::symlink_metadata(&account_root) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         _ => {}
     }
-    converge_optional_claude_state(home, Some(account_root), None);
+    // Whoever may change this folder can put another in the accounts' place. A
+    // start on an account asks the same.
+    #[cfg(windows)]
+    if let Err(error) = platform::own_dure_root(dure_home) {
+        report(LeftUndone::ClaudeSettings, &error);
+        return;
+    }
+    converge_optional_claude_state(home, Some(&account_root), None);
 }
 
 fn converge_optional_claude_state(
@@ -2514,7 +2518,7 @@ pub fn prepare_provider_default_profile_state(
     platform_home: &Path,
 ) {
     if provider == "claude" {
-        converge_default_claude_state(platform_home, &dure_home.join("accounts"));
+        converge_default_claude_state(platform_home, dure_home);
     }
 }
 

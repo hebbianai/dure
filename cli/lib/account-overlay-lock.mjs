@@ -19,8 +19,9 @@ const LOCK_POLL = new Int32Array(new SharedArrayBuffer(4));
 /** Takes the lock `name` and returns its release. `label` is what the error
  * calls it when another writer keeps it. */
 export function acquireAccountOverlayLock({ dureHome, name, label, timeoutMs = LOCK_TIMEOUT_MS }) {
-  // The sync runs on macOS and Linux, and only for an account root the app
-  // created. Without one there is no sync to serialize with.
+  // The sync runs only for an account root the app created. Without one there
+  // is none to serialize with. Node can't take its lock on Windows: there a
+  // writer of Claude's file has only Claude's own lock, which the sync takes too.
   if (process.platform !== "darwin" && process.platform !== "linux") return () => {};
   const accounts = path.join(dureHome, "accounts");
   if (!fs.lstatSync(accounts, { throwIfNoEntry: false })?.isDirectory()) return () => {};

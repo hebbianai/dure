@@ -288,8 +288,20 @@ fn a_claude_launch_on_the_own_login_shares_servers_with_an_account_and_closes_it
     }
 }
 
-/// A server starts a program, so none comes from a file that somebody else may
-/// have written, and the other accounts go on sharing.
+/// Opens `path` to a change by others and nothing that lies in it: that keeps
+/// the list of its own it gets here.
+fn open_alone(path: &Path, inside: &[&Path]) {
+    for path in inside {
+        platform::restrict_mode(path, 0o700).unwrap();
+    }
+    others(path, Some("M"));
+    for path in inside {
+        assert!(owner_only(path), "{}", path.display());
+    }
+}
+
+/// A server starts a program, so none comes from a place that somebody else
+/// may have written, and the other accounts go on sharing.
 #[test]
 fn a_claude_account_others_may_change_shares_no_server() {
     let (_root, home, account) = claude_account();
@@ -297,40 +309,64 @@ fn a_claude_account_others_may_change_shares_no_server() {
     let third = account.with_file_name("claude-third");
     dure_private_files::create_private_directory(&third).unwrap();
     std::fs::write(third.join(".claude.json"), "{}").unwrap();
-    others(&account, Some("M"));
-    start_on_the_own_login(&home);
-    assert_eq!(servers(&home), ["own"]);
-    assert_eq!(servers(&third), ["own"]);
-    assert_eq!(servers(&account), ["work"]);
-
-    // Only the file is still open to them.
-    others(&account, None);
-    others(&state, Some("M"));
-    start_on_the_own_login(&home);
-    assert_eq!(servers(&home), ["own"]);
-    assert_eq!(servers(&account), ["work"]);
-
-    others(&state, None);
+    // The folder alone, then the file alone.
+    for (opened, inside) in [(&account, &[state.as_path()][..]), (&state, &[])] {
+        open_alone(opened, inside);
+        start_on_the_own_login(&home);
+        assert_eq!(servers(&home), ["own"], "{}", opened.display());
+        assert_eq!(servers(&third), ["own"]);
+        assert_eq!(servers(&account), ["work"]);
+        others(opened, None);
+    }
     start_on_the_own_login(&home);
     for folder in [&home, &third, &account] {
         assert_eq!(servers(folder), ["own", "work"]);
     }
 }
 
-/// The same holds for the folder all accounts lie in and for the person's own
+/// The same holds for the folders all accounts lie in and for the person's own
 /// file.
 #[test]
 fn claudes_servers_stay_where_they_are_beside_a_place_others_may_change() {
     let (_root, home, account) = claude_account();
     let accounts = home.join(".dure/accounts");
-    others(&accounts, Some("M"));
+    let state = account.join(".claude.json");
+    for (opened, inside) in [
+        (
+            home.join(".dure"),
+            &[accounts.as_path(), &account, &state][..],
+        ),
+        (accounts.clone(), &[&account, &state]),
+        (home.join(".claude.json"), &[]),
+    ] {
+        open_alone(&opened, inside);
+        start_on_the_own_login(&home);
+        assert_eq!(servers(&home), ["own"], "{}", opened.display());
+        assert_eq!(servers(&account), ["work"]);
+        others(&opened, None);
+    }
     start_on_the_own_login(&home);
-    assert_eq!(servers(&home), ["own"]);
-    others(&accounts, None);
-    others(&home.join(".claude.json"), Some("M"));
+    assert_eq!(servers(&home), ["own", "work"]);
+}
+
+/// An answer writes a new, private file. It would make what others wrote there
+/// pass for the person's own.
+#[test]
+fn an_answer_is_not_written_into_a_claude_file_others_may_change() {
+    let (_root, home, account) = claude_account();
+    let state = home.join(".claude.json");
+    let project = home.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let project = project.to_str().unwrap();
+    let before = std::fs::read(&state).unwrap();
+    others(&state, Some("M"));
+    let refused = claude_shared_state::trust_folder(&state, project).unwrap_err();
+    assert!(refused.starts_with(CHANGEABLE_BY_OTHERS), "{refused}");
+    assert_eq!(std::fs::read(&state).unwrap(), before);
     start_on_the_own_login(&home);
-    assert_eq!(servers(&home), ["own"]);
     assert_eq!(servers(&account), ["work"]);
+    others(&state, None);
+    assert_eq!(claude_shared_state::trust_folder(&state, project), Ok(true));
 }
 
 #[test]

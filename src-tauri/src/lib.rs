@@ -1970,7 +1970,7 @@ mod tests {
                 provider,
                 Some("acc-work"),
                 Some(&missing),
-                if cfg!(windows) {
+                if cfg!(windows) && !matches!(provider, "codex" | "claude") {
                     "credential_multiple_accounts_unsupported:"
                 } else {
                     "credential_directory_untrusted:"

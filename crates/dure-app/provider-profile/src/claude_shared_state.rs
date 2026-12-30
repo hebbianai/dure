@@ -15,6 +15,10 @@
 //! of its own ([`records::LEFT_OUT_FILE`]), so that once it is back only what changed
 //! there since counts, and not what it missed. An older Dure doesn't read that
 //! file and takes the account for a new one.
+//!
+//! On Windows a place that other accounts of the computer may change is left
+//! out too, since a server in it starts a program. Only what Dure writes can be
+//! held to that: Claude saves by a new file, which has the folder's access.
 
 #[path = "claude_shared_state_records.rs"]
 mod records;
@@ -148,6 +152,10 @@ fn edit(
     #[cfg(windows)]
     file.owned_folder()?;
     let _claude = ClaudeFileLock::take(state, deadline)?;
+    // The new file is private there. One that somebody else may have written
+    // would pass for the person's own from then on, and be shared.
+    #[cfg(windows)]
+    only_the_users(read_source("folder-answer".into(), state.into())?)?;
     file.edit_locked(|| {}, change)
 }
 
@@ -574,10 +582,9 @@ fn only_the_users(source: Source) -> Result<Source, String> {
         .version
         .is_some_and(FileGeneration::others_may_change)
     {
-        return Err(changeable_by_others(&format!(
-            "{STATE_FILE} of {}",
-            source.id
-        )));
+        let folder = source.path.parent().and_then(Path::file_name);
+        let folder = folder.unwrap_or_default().to_string_lossy();
+        return Err(changeable_by_others(&format!("{STATE_FILE} in {folder}")));
     }
     Ok(source)
 }
