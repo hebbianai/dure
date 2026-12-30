@@ -18,19 +18,29 @@ const modes = new Map([
 	["bypass_approvals", "skip_permissions"],
 ]);
 
+export function verifyProviderAuthority(
+	start: PreparedNewAgent, plan: Record<string, unknown> | undefined, current: string,
+) {
+	const authority = asRecord(plan?.authority);
+	const creator = start.route.backend;
+	if (authority?.backendId !== creator.id ||
+		(authority.backendGeneration !== creator.generation && authority.backendGeneration !== current))
+		throw invalidRunReceipt();
+}
+
 /** Check both the prepared plan and the receipt before trusting its choice.
  * The displayed suggestion is never a credential or a start instruction. */
 export function verifyAutoPlan(
 	start: PreparedNewAgent,
 	plan: Record<string, unknown> | undefined,
+	current = start.route.backend.generation,
 ) {
-	const { body, route } = start;
+	verifyProviderAuthority(start, plan, current);
+	const { body } = start;
 	const request = asRecord(plan?.request);
-	const authority = asRecord(plan?.authority);
 	const login = parseAgentExecutionProfileV1(request?.executionProfile);
 	const permission = body.permissionOverride;
 	if (!request || !isDureDomainIdV1(plan?.agentId) ||
-		authority?.backendId !== route.backend.id || authority.backendGeneration !== route.backend.generation ||
 		request.idempotencyKey !== body.idempotencyKey ||
 		request.interactionPreference !== body.interactionPreference ||
 		(body.interactionPreference === "native_cli" && asRecord(plan?.launch)?.interactionProfile !== "native_cli") ||

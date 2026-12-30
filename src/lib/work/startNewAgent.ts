@@ -1,5 +1,5 @@
 import { PROVIDER_CHOICE, prepareWithProviderCheck, providerCheckIncomplete } from "../../../cli/lib/contracts/launch-provider.mjs";
-import { acceptLaunchProvider, autoPermission, verifyAutoPlan } from "./newAgentProvider";
+import { acceptLaunchProvider, autoPermission, verifyAutoPlan, verifyProviderAuthority } from "./newAgentProvider";
 import { canLaunchProvider, launchPlatform } from "@/lib/agents/providerCatalog";
 import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { UNPICKED_ACCOUNT_CHOICES, accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
@@ -189,11 +189,14 @@ export async function prepareNewAgentStart(
  * no client fallback may create another agent after an uncertain response. */
 async function statusOf(attempt: NewAgentAttempt) {
 	const client = createAgentStartClient();
+	const read = async (route: PreparedNewAgent["route"]) => {
+		const status = await client.status(attempt.request.requestId, route);
+		if ((attempt.request.autoProvider || attempt.request.manualLogin) &&
+			!sameDureBackendRouteAuthority(status.routeAuthority, route)) throw invalidRunReceipt();
+		return status;
+	};
 	try {
-		return await client.status(
-			attempt.request.requestId,
-			attempt.prepared.route,
-		);
+		return await read(attempt.prepared.route);
 	} catch (cause) {
 		if (!dureBackendAuthorityChanged(cause)) throw cause;
 		const previous = attempt.prepared.route;
@@ -209,16 +212,12 @@ async function statusOf(attempt: NewAgentAttempt) {
 			!sameDureBackendRouteTarget(route.target, previous.target)
 		)
 			throw cause;
-		// A successor may report a completed start. It cannot authorize a
-		// second apply of a choice pinned on the previous generation.
 		if (attempt.request.autoProvider || attempt.request.manualLogin) {
-			const status = await client.status(attempt.request.requestId, route);
-			// Only preparation was sent. Use the verified new route to
-			// recover the files in unlock, without moving a saved apply.
-			if (awaitingProvider(attempt) && missingReceipt(status)) {
-				if (!sameDureBackendRouteAuthority(status.routeAuthority, route)) throw cause;
+			const status = await read(route);
+			// The successor can recover the files of a missing preparation.
+			// Keep a possible apply pinned to the original plan in storage.
+			if (awaitingProvider(attempt) && missingReceipt(status))
 				attempt.prepared = { ...attempt.prepared, route };
-			}
 			return status;
 		}
 		attempt.prepared = { ...attempt.prepared, route };
@@ -276,6 +275,7 @@ async function unlock(
 
 export const startNewAgent: StartNewAgent = async (asked, check) => {
 	let attempt = readNewAgentAttempt();
+	let successor: PreparedNewAgent["route"] | undefined;
 	// The cloud refused this start, and it went on here under its second key.
 	const request = attempt?.request.requestId === hereKey(asked.requestId)
 		? { ...asked, requestId: attempt.request.requestId }
@@ -288,7 +288,12 @@ export const startNewAgent: StartNewAgent = async (asked, check) => {
 			throw agentRunTransportError(cause);
 		});
 		const missing = missingReceipt(status);
-		if (attempt.request.autoProvider || attempt.request.manualLogin) verifyProviderStatus(attempt, status, missing);
+		if (attempt.request.autoProvider || attempt.request.manualLogin) {
+			verifyProviderStatus(attempt, status, missing);
+			if (!request.checkOnly && !awaitingProvider(attempt) &&
+				!sameDureBackendRouteAuthority(status.routeAuthority, attempt.prepared.route))
+				successor = status.routeAuthority;
+		}
 		if (missing) {
 			// The resolved provider is always saved before apply. A lost
 			// preparation alone cannot have delivered the draft.
@@ -342,24 +347,22 @@ export const startNewAgent: StartNewAgent = async (asked, check) => {
 			throw new NewAgentNotStarted(cause);
 		}
 	}
-	return sendKept(request, attempt, check);
+	return sendKept(request, attempt, check, successor);
 };
 
-/** Only the original route can authorize a retry. A final receipt from
- * a successor is read-only and still has to match the original plan. */
+/** statusOf has verified the current route. A replay keeps the plan's
+ * creator generation. A missing plan can be created on the new generation. */
 function verifyProviderStatus({ request, prepared }: NewAgentAttempt, status: DureBackendResponse, missing: boolean) {
 	const receipt = asRecord(status.result.receipt);
 	const recovery = asRecord(receipt?.recovery);
 	const lifecycle = recovery && parseReceiptLifecycle(receipt?.state, recovery, receipt?.terminalCode);
-	if (lifecycle?.state !== "succeeded" && lifecycle?.state !== "failed" &&
-		lifecycle?.state !== "prompt_delivery_uncertain" &&
-		!sameDureBackendRouteAuthority(status.routeAuthority, prepared.route)) throw invalidRunReceipt();
 	if (missing) return;
 	const plan = asRecord(receipt?.plan);
 	if (!lifecycle || receipt?.schemaVersion !== 1 || !plan ||
 		lifecycle.state === "manual_intervention_required") throw invalidRunReceipt();
-	if (request.autoProvider) verifyAutoPlan(prepared, plan);
+	if (request.autoProvider) verifyAutoPlan(prepared, plan, status.routeAuthority.backend.generation);
 	else {
+		verifyProviderAuthority(prepared, plan, status.routeAuthority.backend.generation);
 		const target = asRecord(plan.request);
 		const login = parseAgentExecutionProfileV1(target?.executionProfile);
 		if (!login || !request.manualLogin || !sameAgentExecutionProfileV1(login, request.manualLogin) ||
@@ -371,7 +374,10 @@ function awaitingProvider({ request, prepared }: NewAgentAttempt) {
 	return request.autoProvider && prepared.body.providerId === "auto" && !prepared.providerNotice;
 }
 
-async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt, check?: ProviderCheck): Promise<StartedNewAgent> {
+async function sendKept(
+	request: StartNewAgentRequest, attempt: NewAgentAttempt, check?: ProviderCheck,
+	successor?: PreparedNewAgent["route"],
+): Promise<StartedNewAgent> {
 	// A stored attempt can still read an earlier answer on this build.
 	const cloud = startCloud(attempt.request, attempt.prepared.chosenPlace);
 	if (cloud && !cloudWriter(attempt.request.provider))
@@ -385,7 +391,9 @@ async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt,
 		throw cause;
 	}
 	const retained = attempt;
-	const call = await sendStart(attempt, previousUncertainty ? undefined : check)
+	const call = await (successor
+		? createAgentStartClient().start(attempt.prepared.body, successor)
+		: sendStart(attempt, previousUncertainty ? undefined : check))
 		.catch(async (cause: unknown) => {
 			if (cause instanceof NewAgentNotStarted) throw cause;
 			if (
@@ -423,6 +431,8 @@ async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt,
 			}
 			throw agentRunTransportError(cause);
 		});
+	if ((attempt.request.autoProvider || attempt.request.manualLogin) &&
+		!sameDureBackendRouteAuthority(call.routeAuthority, successor ?? attempt.prepared.route)) throw invalidRunReceipt();
 	const settled = await folderAnswered(attempt, call);
 	// Without an answer Dure doesn't know that the cloud refused it.
 	const here = await goOnHere(attempt, settled, prepareNewAgentStart).catch(() => undefined);
@@ -605,7 +615,9 @@ async function completeStart(
 	const plan = asRecord(receipt?.plan);
 	const planned = asRecord(plan?.request);
 	const login = parseAgentExecutionProfileV1(planned?.executionProfile);
-	const automatic = request.autoProvider ? verifyAutoPlan(start, plan) : undefined;
+	const generation = call.routeAuthority.backend.generation;
+	const automatic = request.autoProvider ? verifyAutoPlan(start, plan, generation) : undefined;
+	if (request.manualLogin) verifyProviderAuthority(start, plan, generation);
 	const note = keptNote(call.result);
 	const place = placeOf(call.result.place, start.body.place);
 	const recovery = asRecord(receipt?.recovery);

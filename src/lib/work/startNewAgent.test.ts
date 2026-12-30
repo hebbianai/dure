@@ -1628,22 +1628,78 @@ describe("Work Auto", () => {
 		},
 	);
 
-	it("never repins an unanswered Auto apply when a successor has no receipt", async () => {
-		const start = automatic();
-		const ready = selection(start.requestId);
-		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
-			.mockRejectedValueOnce(new Error("lost"));
-		await expect(startNewAgent(start)).rejects.toThrow();
-		const successor = testDureBackendRouteAuthority("backend-1", "generation-2");
-		fixture.route.mockResolvedValue(successor);
-		fixture.status.mockRejectedValueOnce(new DureBackendRequestError(
-			"backend_route_changed", "Restarted", { kind: "authority_changed" },
-		)).mockResolvedValueOnce({ backend: successor.backend, routeAuthority: successor,
-			result: { schemaVersion: 1, receipt: null } });
-		await expect(startNewAgent(start)).rejects.toThrow();
-		expect(readNewAgentAttempt()?.prepared.route).toEqual(route);
-		expect(fixture.request).toHaveBeenCalledTimes(2);
-	});
+	for (const how of ["Auto", "manualLogin"]) {
+		it.each(["missing", "unfinished", "other backend", "other target", "other generation", "uncertain"])(
+			"checks a saved %s receipt after restart, applying only on explicit retry (" + how + ")", async (scenario) => {
+				const start = how === "Auto" ? automatic() : request({
+					provider: "claude", accountId: profile.reference_id, accountChoice: "fixed", permission: "require_approvals",
+					manualLogin: { ...profile, kind: "credential_reference" },
+				});
+				const ready = selection(start.requestId);
+				fixture.credential.mockResolvedValue(profile);
+				fixture.request.mockResolvedValueOnce(how === "Auto"
+					? { ...ready, result: { ...ready.result, providerNotice: notice } } : ready)
+					.mockRejectedValueOnce(new Error("lost"));
+				await expect(startNewAgent(start)).rejects.toThrow();
+				const stored = readNewAgentAttempt()!;
+				expect(stored.prepared.body.providerId).toBe("claude");
+				const successor = testDureBackendRouteAuthority(
+					scenario === "other backend" ? "other" : "backend-1", "generation-2",
+					scenario === "other target" ? "other" : undefined,
+				);
+				fixture.route.mockResolvedValue(successor);
+				const plan = ready.result.receipt.plan;
+				const fromSuccessor = (call: ReturnType<typeof response>) =>
+					({ ...call, backend: successor.backend, routeAuthority: successor });
+				const status = scenario === "missing" ? {
+					backend: successor.backend, routeAuthority: successor, result: { schemaVersion: 1, receipt: null },
+				} : fromSuccessor(response({
+					plan: scenario === "other generation" ? { ...plan, authority: {
+						...plan.authority, backendGeneration: "unrelated",
+					} } : plan,
+					...(scenario === "uncertain" ? { state: "prompt_delivery_uncertain",
+						recovery: { kind: "do_not_replay_prompt", error_code: "agent_spawn_prompt_unanswered" } } : {
+						state: "retry_required", recovery: { kind: "retry_required",
+							stage: "runtime_create", failed_attempt: 1, error_code: "provider_busy" },
+					}),
+				}));
+				fixture.status.mockImplementation(async (_key, authority) => {
+					if (authority.backend.generation === "generation-1") throw new DureBackendRequestError(
+						"backend_route_changed", "Restarted", { kind: "authority_changed" },
+					);
+					return status;
+				});
+				const read = startNewAgent({ ...stored.request, checkOnly: true });
+				if (scenario === "uncertain") {
+					// The note already belongs to its conversation. Open it, never resend it.
+					await expect(read).resolves.toMatchObject({ agentId: "agent-1" });
+					expect(fixture.request).toHaveBeenCalledTimes(2);
+					expect(fixture.open).toHaveBeenCalledOnce();
+					return;
+				}
+				await expect(read).rejects.toThrow();
+				expect(fixture.request).toHaveBeenCalledTimes(2);
+				fixture.request.mockResolvedValue(fromSuccessor(response({
+					plan: scenario === "missing" ? { ...plan, authority: {
+						...plan.authority, backendGeneration: successor.backend.generation,
+					} } : plan,
+				})));
+				const retry = startNewAgent(stored.request);
+				if (scenario !== "missing" && scenario !== "unfinished") {
+					await expect(retry).rejects.toThrow();
+					expect(fixture.request).toHaveBeenCalledTimes(2);
+					expect(readNewAgentAttempt()!.prepared.route).toEqual(route);
+					return;
+				}
+				await expect(retry).resolves.toMatchObject({ agentId: "agent-1" });
+				expect(fixture.request.mock.calls.slice(2)).toEqual([
+					["agent_spawn.start", stored.prepared.body, { kind: "exact", authority: successor }],
+				]);
+				expect(fixture.open).toHaveBeenCalledOnce();
+				expect(readNewAgentAttempt()).toBeNull();
+			},
+		);
+	}
 
 	it("keeps the resolved account on a lost reply without preparing or applying again", async () => {
 		const start = automatic();
