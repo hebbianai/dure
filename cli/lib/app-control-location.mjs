@@ -541,8 +541,9 @@ function openTo({ user, rules }, rights = WINDOWS_READ_OR_WRITE) {
  * Why Windows' own ssh doesn't use the private key at `path`: another account
  * owns it, or an entry of its access list allows anyone but this account,
  * SYSTEM and the Administrators group anything at all. For the second there is
- * a `command` that closes it, quoted for PowerShell. Undefined where neither holds, or the list can't be read. It starts
- * PowerShell, so it is asked only after a server refused the login.
+ * a `command` that closes it, quoted for PowerShell. Undefined where neither
+ * holds, or the list can't be read. It starts PowerShell, so it is asked only
+ * after a server refused the login.
  */
 export function refusedKeyFile(path, { run = spawnSync, systemRoot = process.env.SystemRoot } = {}) {
   const read = readWindowsSecurity(path, { run, systemRoot, file: true });
@@ -557,7 +558,8 @@ export function refusedKeyFile(path, { run = spawnSync, systemRoot = process.env
   const open = [...new Set(read.rules.filter((rule) => rule.allow && !kept.has(rule.sid)).map((rule) => rule.sid))];
   if (open.length === 0) return undefined;
   const names = open.map((sid) => WINDOWS_GROUP_NAMES.get(sid) ?? sid).join(", ");
-  const quoted = (text) => `'${text.replaceAll("'", "''")}'`;
+  // PowerShell ends such a text at a curly apostrophe too.
+  const quoted = (text) => `'${text.replace(/['\u2018-\u201b]/g, "$&$&")}'`;
   return {
     why: `Other accounts on this computer can open the key file ${path} (${names}), so ssh doesn't use it.`,
     command: ["icacls", quoted(path), "/inheritance:r", "/grant:r", quoted(`*${read.user}:F`), quoted("*S-1-5-18:F"),

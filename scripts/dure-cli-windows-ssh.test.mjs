@@ -64,7 +64,7 @@ describe("a command that ends without reading its input", () => {
 describe("a key file that Windows' ssh passes over", () => {
   const ME = "S-1-5-21-1-2-3-1001";
   const OTHER = "S-1-5-21-1-2-3-1002";
-  const key = "C:\\Users\\me\\$HOME's keys\\id";
+  const key = "C:\\Users\\me\\$HOME's keys\\Jay\u2019s id";
   const said = (owner, ...rules) =>
     refusedKeyFile(key, {
       systemRoot: "C:\\Windows",
@@ -79,7 +79,7 @@ describe("a key file that Windows' ssh passes over", () => {
     for (const rights of [131209, 278, 128]) {
       const { why, command } = said(ME, ...own, `${OTHER} Allow ${rights}`, "S-1-1-0 Allow 131209");
       expect(why).toContain(`can open the key file ${key} (${OTHER}, Everyone)`);
-      expect(command).toBe(`icacls '${key.replace("'", "''")}' /inheritance:r /grant:r '*${ME}:F' '*S-1-5-18:F' /remove:g '*${OTHER}' '*S-1-1-0'`);
+      expect(command).toBe(`icacls 'C:\\Users\\me\\$HOME''s keys\\Jay\u2019\u2019s id' /inheritance:r /grant:r '*${ME}:F' '*S-1-5-18:F' /remove:g '*${OTHER}' '*S-1-1-0'`);
     }
   });
 
@@ -147,6 +147,28 @@ describe.runIf(process.platform === "win32")("on Windows", () => {
     }
     expect(readdirSync(home).filter((name) => name.startsWith(".backend-ssh-material-"))).toEqual([]);
     expect(existsSync(paths.identity_file)).toBe(true);
+  });
+
+  it("the printed command closes a key file that everyone can read, and the key still works", () => {
+    const root = mkdtempSync(join(homedir(), "dure ssh key "));
+    folders.push(root);
+    const key = join(root, "Jay\u2019s $HOME key's");
+    const system = join(process.env.SystemRoot, "System32");
+    const run = (program, ...args) => {
+      const { status, stdout, stderr, error } = spawnSync(join(system, program), args, { encoding: "utf8", windowsHide: true });
+      expect(status, `${program}: ${error ?? ""}${stdout}${stderr}`).toBe(0);
+      return stdout;
+    };
+    run("OpenSSH\\ssh-keygen.exe", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key);
+    expect(refusedKeyFile(key)).toBeUndefined();
+    run("icacls.exe", key, "/grant", "*S-1-1-0:R");
+    const { why, command } = refusedKeyFile(key);
+    expect(why).toContain(`${key} (Everyone)`);
+
+    run("WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `${command}; exit $LASTEXITCODE`);
+    expect(refusedKeyFile(key)).toBeUndefined();
+    const [type, material] = run("OpenSSH\\ssh-keygen.exe", "-y", "-f", key).split(/\s+/);
+    expect(readFileSync(`${key}.pub`, "utf8")).toContain(`${type} ${material}`);
   });
 
   it("host keys count only in the Dure home, and a key only as a plain file of its own", () => {
