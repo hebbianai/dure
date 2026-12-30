@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock, Weak};
 #[derive(Default)]
 pub(super) struct Answer {
     pub(super) confirmed: bool,
+    pub(super) timed_out: bool,
     pub(super) expiry: Option<i64>,
     pub(super) models: Option<Value>,
 }
@@ -31,33 +32,46 @@ struct LateCheck {
     listing: Arc<OnceLock<Value>>,
 }
 
+impl LateCheck {
+    fn matches(&self, login: &Weak<Login>, key: &str, catalog: bool) -> bool {
+        self.login.ptr_eq(login) && self.key == key && self.catalog == catalog
+    }
+}
+
 impl LateChecks {
-    fn take(&self, login: &Arc<Login>, key: &str, catalog: bool) -> Option<LateCheck> {
+    fn live(&self) -> std::sync::MutexGuard<'_, Vec<LateCheck>> {
         let mut entries = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
         entries.retain(|entry| {
-            entry.until > Instant::now()
+            entry.until > now
                 && entry
                     .login
                     .upgrade()
                     .is_some_and(|login| !login.invalidated())
         });
-        let index = entries.iter().position(|entry| {
-            entry.key == key
-                && entry.catalog == catalog
-                && entry.login.ptr_eq(&Arc::downgrade(login))
-        })?;
-        Some(entries.swap_remove(index))
+        entries
+    }
+
+    fn take(&self, login: &Arc<Login>, key: &str, catalog: bool) -> Option<LateCheck> {
+        let mut entries = self.live();
+        let login = Arc::downgrade(login);
+        let index = entries
+            .iter()
+            .position(|entry| entry.matches(&login, key, catalog))?;
+        Some(entries.remove(index))
     }
 
     fn keep(&self, pending: LateCheck) {
-        let mut entries = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        entries.retain(|entry| !entry.login.ptr_eq(&pending.login));
+        let mut entries = self.live();
+        // Several queued starts can wait for the same login. Keep their
+        // answers separate and bound the number of abandoned reads.
+        entries.retain(|entry| !entry.matches(&pending.login, &pending.key, pending.catalog));
+        if entries.len() == dure_app::MAX_QUEUED_AGENT_STARTS {
+            entries.remove(0);
+        }
         entries.push(pending);
     }
 }
@@ -80,19 +94,19 @@ async fn suggested_models(
         // its one catalog read to that exact check so a single repeat
         // can join it, even when both reads are cold.
         tokio::spawn(async move {
-            match sign_in.await {
-                Ok(true) => Ok(list()),
-                Err(reason) if reason["reason"] != "unconfirmed" => Err(reason),
-                _ => Err(pending_check()),
+            if sign_in.await? {
+                Ok(list())
+            } else {
+                Err(unknown())
             }
         })
         .await
-        .map_err(|_| pending_check())??
+        .map_err(|_| unknown())??
     };
     if needs_models && listing.is_none() {
-        return Ok(timeout_at(deadline, login.current_models(now))
+        return timeout_at(deadline, login.current_models(now))
             .await
-            .unwrap_or(None));
+            .map_err(|_| pending_check());
     }
     Ok(listing)
 }
@@ -382,6 +396,7 @@ impl Source {
                     let models = pending.listing.get().cloned();
                     late.keep(pending);
                     return Ok(Answer {
+                        timed_out: true,
                         models,
                         ..Default::default()
                     });
@@ -416,6 +431,7 @@ impl Source {
             });
         }
         Ok(Answer {
+            timed_out: true,
             models,
             ..Default::default()
         })
@@ -442,6 +458,7 @@ impl Source {
                     }
                 })?;
             return Ok(Answer {
+                timed_out: false,
                 confirmed: models.is_some(),
                 expiry: None,
                 models: models.map(|models| {
@@ -469,6 +486,7 @@ impl Source {
         };
         let ((confirmed, expiry), ()) = tokio::try_join!(sign_in, listing)?;
         Ok(Answer {
+            timed_out: false,
             confirmed,
             expiry,
             models: partial.get().cloned(),

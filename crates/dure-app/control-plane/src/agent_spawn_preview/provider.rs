@@ -201,23 +201,20 @@ async fn select(
             Ok((room, notice)) => {
                 let reason = match notice["reason"].as_str() {
                     Some("paid") => "paid",
-                    Some("unconfirmed") => {
-                        checking = true;
-                        "unconfirmed"
-                    }
+                    Some("unconfirmed") => "unconfirmed",
+                    Some("checking") => "checking",
                     _ => "unknown",
                 };
                 rooms.push(room);
                 choices.push((index, notice));
                 json!({"reason":reason})
             }
-            Err(mut reason) if reason["reason"] == "checking" => {
-                checking = true;
-                reason["reason"] = json!("unconfirmed");
-                reason
-            }
             Err(reason) => reason,
         };
+        if detail["reason"] == "checking" {
+            checking = true;
+            detail["reason"] = json!("unconfirmed");
+        }
         detail["providerId"] = json!(candidate.provider_id);
         detail["executionProfile"] = json!(candidate.execution_profile);
         if let Some(account) = account {
@@ -367,10 +364,10 @@ async fn check(
         .await
         .map_err(|_| unconfirmed())?;
     if Instant::now() >= deadline {
-        return apply_check_result(room, true, automatic_group);
+        return apply_check_result(room, Some(pending_check()), automatic_group);
     }
     let needs_catalog = model.is_some() || candidate.settings.effort.is_some();
-    let mut inconclusive;
+    let mut inconclusive = None;
     let mut refreshing = false;
     let source = lookup::Source::new(state, provider, profile);
     room.0.superseded_sign_out_at_ms = source.check_report(&login, now).await?;
@@ -386,7 +383,11 @@ async fn check(
             )
             .await?;
         room.0.login_expires_at_ms = answer.expiry;
-        inconclusive = !answer.confirmed || (needs_catalog && answer.models.is_none());
+        if answer.timed_out {
+            inconclusive = Some(pending_check());
+        } else if !answer.confirmed || (needs_catalog && answer.models.is_none()) {
+            inconclusive = Some(unconfirmed());
+        }
         answer.models
     } else {
         // A managed profile's old list can only hint at an unnamed model.
@@ -401,15 +402,22 @@ async fn check(
                 &mut room.0,
                 deadline,
             )
-            .await?;
-        inconclusive = needs_catalog && models.is_none();
+            .await;
         match models {
-            Some(ModelList::Current(list)) => Some(list),
-            Some(ModelList::Refreshing(list)) => {
+            Ok(Some(ModelList::Current(list))) => Some(list),
+            Ok(Some(ModelList::Refreshing(list))) => {
                 refreshing = true;
                 Some(list)
             }
-            None => None,
+            Ok(None) => {
+                inconclusive = needs_catalog.then(unconfirmed);
+                None
+            }
+            Err(reason) if reason["reason"] == "checking" => {
+                inconclusive = Some(reason);
+                None
+            }
+            Err(reason) => return Err(reason),
         }
     };
     if let Some(catalog) = listing {
@@ -418,7 +426,7 @@ async fn check(
         if automatic_group {
             let id = gemini_model(&catalog, effort, chat).ok_or_else(|| {
                 if refreshing {
-                    pending_check()
+                    unconfirmed()
                 } else {
                     unsupported()
                 }
@@ -432,7 +440,7 @@ async fn check(
             if !refreshing {
                 return Err(unsupported());
             }
-            inconclusive = true;
+            inconclusive = Some(unconfirmed());
         }
     }
     apply_check_result(room, inconclusive, automatic_group)
@@ -440,17 +448,17 @@ async fn check(
 
 fn apply_check_result(
     mut room: (ProviderLaunchRoomV1, Value),
-    inconclusive: bool,
+    inconclusive: Option<Value>,
     automatic_group: bool,
 ) -> Result<(ProviderLaunchRoomV1, Value), Value> {
-    if inconclusive {
+    if let Some(mut reason) = inconclusive {
         // No answer is never evidence of sign-in or spare room. The ordinary
         // start can still validate this exact login if no other is possible.
         if automatic_group {
-            return Err(pending_check());
+            return Err(reason);
         }
         room.0.reading = None;
-        room.1["reason"] = json!("unconfirmed");
+        room.1["reason"] = reason["reason"].take();
     }
     Ok(room)
 }
@@ -987,7 +995,7 @@ mod tests {
         .await
         .unwrap();
         assert!(room.reading.is_none());
-        assert_eq!(notice["reason"], "unconfirmed");
+        assert_eq!(notice["reason"], "checking");
         assert!(sole_login(&[notice]));
     }
 
@@ -1132,7 +1140,12 @@ mod tests {
                 } else {
                     let (room, notice) = result.unwrap();
                     assert!(
-                        apply_check_result((room.clone(), notice.clone()), true, true).is_err()
+                        apply_check_result(
+                            (room.clone(), notice.clone()),
+                            Some(pending_check()),
+                            true
+                        )
+                        .is_err()
                     );
                     assert_eq!(room.reading, Some((10.0, 100)));
                     assert_eq!(notice["window"], "5h");

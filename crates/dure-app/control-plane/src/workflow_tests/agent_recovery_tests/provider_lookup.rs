@@ -113,6 +113,51 @@ impl ProviderCredentialProfileLaunchPreparer for SlowLogins {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn provider_choice_finished_error_keeps_the_other_logins_reset() {
+    let (root, mut state, runtime, _) =
+        recovery_pool_fixture(&["east", "west"], &[], |_, _| false).await;
+    let _repo = super::super::child_result_delivery_tests::register_child_project(&state).await;
+    let (logins, mut wire) = install(&mut state);
+    logins.west_full.store(true, Ordering::SeqCst);
+    logins.via_runtime.store(true, Ordering::SeqCst);
+    logins.failed_usage.store(true, Ordering::SeqCst);
+    // A reply naming a different home is final even when another login is full.
+    let program = root.path().join("other-home");
+    crate::fixture_executable::write_fixture_executable(
+        &program,
+        r#"#!/bin/sh
+read -r init
+printf '{"id":1,"result":{"codexHome":"%s/other"}}\n' "$CODEX_HOME"
+"#,
+    );
+    *runtime.login_probe.lock().unwrap() = Some(Probe::Slow(program));
+    for start in [false, true] {
+        if start {
+            wire.operation = crate::agent_start::OPERATION.into();
+            wire.expected.required_capabilities = vec![
+                crate::agent_start::CAPABILITY.into(),
+                "agent_spawn.provider_choice.v1".into(),
+            ];
+            wire.body = json!({"schemaVersion":1, "idempotencyKey":"closed", "note":"Compare",
+                "providerId":"auto","place":{"kind":"project","projectId":"child-result-project"},
+                "worktree":{"kind":"project_root"},"prepareOnly":true});
+        }
+        let refusal = dispatch(&state, &wire).await.unwrap_err();
+        assert_eq!(refusal.code, "agent_spawn_no_provider_room");
+        let details = refusal.details.unwrap();
+        assert_eq!(details["logins"][0]["reason"], "unconfirmed");
+        assert_eq!(details["logins"][1]["reason"], "limit");
+        assert!(details["nextRoomAtMs"].is_i64());
+        assert_eq!(
+            details["nextRoomAtMs"],
+            details["logins"][1]["limit"]["resetsAtMs"]
+        );
+    }
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn provider_choice_a_late_check_beats_a_limit_on_the_same_prepare_key() {
     let (_root, mut state, runtime, _) =
@@ -140,12 +185,25 @@ async fn provider_choice_a_late_check_beats_a_limit_on_the_same_prepare_key() {
     assert_eq!(details["logins"][0]["reason"], "unconfirmed");
     assert_eq!(details["logins"][1]["reason"], "limit");
 
+    // Another start on that same login must not evict the first answer.
+    let mut other = wire.clone();
+    other.body["idempotencyKey"] = json!("also-cold");
+    assert_eq!(
+        dispatch(&state, &other).await.unwrap_err().code,
+        "agent_spawn_provider_checking"
+    );
     tokio::time::sleep(Duration::from_secs(2)).await;
     let second = dispatch(&state, &wire).await.unwrap();
     assert_eq!(second["providerNotice"]["reason"], "room");
     let repeated = dispatch(&state, &wire).await.unwrap();
     assert_eq!(repeated["receipt"], second["receipt"]);
-    assert_eq!(logins.probes.load(Ordering::SeqCst), 1);
+    let independent = dispatch(&state, &other).await.unwrap();
+    assert_eq!(independent["providerNotice"]["reason"], "room");
+    assert_ne!(
+        independent["receipt"]["operationId"],
+        second["receipt"]["operationId"]
+    );
+    assert_eq!(logins.probes.load(Ordering::SeqCst), 2);
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
 }
 

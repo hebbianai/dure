@@ -1269,7 +1269,13 @@ async fn auto_provider_checking_rechecks_before_launch_and_starts_once() {
             } else {
                 None
             };
-            Box::pin(async move { answer })
+            Box::pin(async move {
+                if answer.is_none() && provider_id.as_str() == "claude" {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    return Some(true);
+                }
+                answer
+            })
         }
     }
 
@@ -1358,6 +1364,7 @@ async fn auto_provider_checking_rechecks_before_launch_and_starts_once() {
     assert_eq!(launcher.requests().len(), 0);
 
     agent_start_queue::tick(&state, now + 15_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
     agent_start_queue::tick(&state, now + 30_000).await.unwrap();
     assert_eq!(launcher.requests().len(), 1);
     let after = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
