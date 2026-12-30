@@ -332,10 +332,26 @@ pub(crate) fn login_failure(key_file: bool, profile_id: &str, host_id: Option<&s
         "No ssh-agent is running here, and the server accepted none of the default keys in ~/.ssh. \
          Choose Key file for this Host, or start an ssh-agent and load a key with a passphrase using ssh-add."
     };
-    let host_id = host_id.unwrap_or("<SSH host ID>");
     format!(
-        "{advice} After changing the Host, refresh this profile with `dure profiles add {profile_id} --host {host_id}`."
+        "{advice} After changing the Host, refresh this profile with {}.",
+        adds_profile(profile_id, host_id)
     )
+}
+
+/// A server that shows another key than the pinned ones shows it again at the
+/// next try, so this says what to look at instead. The CLI says the same.
+pub(crate) fn server_key_refused(profile_id: &str, host_id: Option<&str>) -> String {
+    format!(
+        "The server's key isn't the one Dure trusts for it, so Dure didn't connect. \
+         The server may have been set up again, or something else answers at its address. \
+         Check the server's key in Dure. If you trust the new key there, refresh this profile with {}.",
+        adds_profile(profile_id, host_id)
+    )
+}
+
+fn adds_profile(profile_id: &str, host_id: Option<&str>) -> String {
+    let host_id = host_id.unwrap_or("<SSH host ID>");
+    format!("`dure profiles add {profile_id} --host {host_id}`")
 }
 
 /// Whether an agent answers at `socket`, which on Windows is a pipe, and

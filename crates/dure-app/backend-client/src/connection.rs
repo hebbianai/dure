@@ -25,7 +25,7 @@ use crate::{
 /// cancels the reader even if another process inherited the pipe.
 pub struct SshChild {
     process: Child,
-    stderr: JoinSet<bool>,
+    stderr: JoinSet<Option<Refused>>,
     profile_id: String,
     app_host_id: Option<String>,
 }
@@ -38,35 +38,51 @@ impl SshChild {
     }
 }
 
+/// Why `ssh` ended before the server's command started.
+#[derive(Clone, Copy)]
+enum Refused {
+    /// The server took none of the keys offered.
+    Login,
+    /// The server showed none of the keys the profile pins.
+    ServerKey,
+}
+
 /// Remember just a match, even across reads. Never collect diagnostics,
 /// which may name private files or contain arbitrary server output.
-async fn login_denied(mut stderr: tokio::process::ChildStderr) -> bool {
-    const DENIED: [&[u8]; 2] = [b"Permission denied (", b"Too many authentication failures"];
-    let mut prefixes = [0; DENIED.len()];
-    let mut denied = false;
+async fn refusal(mut stderr: tokio::process::ChildStderr) -> Option<Refused> {
+    const SAID: [(&[u8], Refused); 3] = [
+        (b"Permission denied (", Refused::Login),
+        (b"Too many authentication failures", Refused::Login),
+        (b"Host key verification failed.", Refused::ServerKey),
+    ];
+    let mut prefixes = [0; SAID.len()];
+    let mut refused = None;
     let mut buffer = [0; 4096];
     while let Ok(n) = stderr.read(&mut buffer).await {
         if n == 0 {
             break;
         }
-        if denied {
+        if refused.is_some() {
             continue;
         }
-        denied = DENIED.iter().zip(&mut prefixes).any(|(phrase, matched)| {
-            for &byte in &buffer[..n] {
-                if byte == phrase[*matched] {
-                    *matched += 1;
-                    if *matched == phrase.len() {
-                        return true;
+        refused = SAID
+            .iter()
+            .zip(&mut prefixes)
+            .find_map(|((phrase, refused), matched)| {
+                for &byte in &buffer[..n] {
+                    if byte == phrase[*matched] {
+                        *matched += 1;
+                        if *matched == phrase.len() {
+                            return Some(*refused);
+                        }
+                    } else {
+                        *matched = usize::from(byte == phrase[0]);
                     }
-                } else {
-                    *matched = usize::from(byte == phrase[0]);
                 }
-            }
-            false
-        });
+                None
+            });
     }
-    denied
+    refused
 }
 
 pub enum PersistentConnection {
@@ -119,11 +135,16 @@ async fn ssh_ended(
     // Once the first frame released the startup material, login already succeeded.
     if code == Some(255)
         && let Some(materials) = materials
-        && matches!(
-            tokio::time::timeout(ENDED_STATUS_WAIT, child.stderr.join_next()).await,
-            Ok(Some(Ok(true)))
-        )
+        && let Ok(Some(Ok(Some(refused)))) =
+            tokio::time::timeout(ENDED_STATUS_WAIT, child.stderr.join_next()).await
     {
+        if matches!(refused, Refused::ServerKey) {
+            return DureBackendTransportError::with_details(
+                "backend_transport_ssh_failed",
+                &ssh::server_key_refused(&child.profile_id, child.app_host_id.as_deref()),
+                Some(json!({ "serverKey": "refused" })),
+            );
+        }
         #[cfg(windows)]
         if materials.identity_file().is_none()
             && let Some(home) = std::env::home_dir()
@@ -429,7 +450,7 @@ async fn spawn_ssh(
     })?;
     let mut stderr = JoinSet::new();
     if let Some(pipe) = process.stderr.take() {
-        stderr.spawn(login_denied(pipe));
+        stderr.spawn(refusal(pipe));
     }
     Ok((
         Box::new(SshChild {

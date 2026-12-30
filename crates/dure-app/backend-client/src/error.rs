@@ -76,11 +76,20 @@ impl DureBackendTransportError {
 
     /// SSH reached the server but could not sign in with the keys offered.
     pub fn login_denied(&self) -> bool {
+        self.ssh_ended_with("login", "denied")
+    }
+
+    /// SSH reached a server that showed none of the keys the profile pins.
+    fn server_key_refused(&self) -> bool {
+        self.ssh_ended_with("serverKey", "refused")
+    }
+
+    fn ssh_ended_with(&self, what: &str, how: &str) -> bool {
         self.code == "backend_transport_ssh_failed"
             && self
                 .details
                 .as_ref()
-                .is_some_and(|details| details["login"] == "denied")
+                .is_some_and(|details| details[what] == how)
     }
 
     /// Whether the route to the backend's server said why it failed. A new
@@ -109,6 +118,7 @@ impl DureBackendTransportError {
             && !self.incomplete_ssh_write
             && !self.of_route()
             && !self.login_denied()
+            && !self.server_key_refused()
             && self.code != BACKEND_REPLACED_CODE
         {
             Some(Self::new(
