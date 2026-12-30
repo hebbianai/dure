@@ -669,7 +669,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "macos-perms": {
     page: "scripts/qa/macos-perms.fixture.html",
-    viewport: { width: 760, height: 860 },
+    viewport: { width: 760, height: 960 },
     scenes: [
       "v26-not-allowed",
       "v27-not-allowed",
@@ -677,8 +677,10 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "v273-allowed",
       "v273-not-allowed-ko",
       "v273-allowed-ko",
+      "local-network-notice-ask",
+      "local-network-notice-blocked",
     ],
-    about: "Settings › macOS permissions on macOS 26, 27.0 and 27.3 before and after allowing",
+    about: "Settings › macOS permissions on macOS 26, 27.0 and 27.3 and the one-time macOS Local Network notice",
   },
   "macos-perms-narrow": {
     page: "scripts/qa/macos-perms.fixture.html",

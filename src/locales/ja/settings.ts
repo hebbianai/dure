@@ -1359,4 +1359,11 @@ export const settings: Record<string, string> = {
 	"settings.projectAccounts.loadFailed": "このプロジェクトのアカウント一覧を読み取れませんでした。",
 	"settings.projectAccounts.saveFailed": "このプロジェクトのアカウント一覧を保存できませんでした: {error}",
 	"settings.projectAccounts.link": "このプロジェクトのアカウント…",
+	"settings.macosPerms.localNetwork.dontAllowNote": "macOS が確認しない場合や「許可しない」を選んだ場合は、システム設定 → プライバシーとセキュリティ → ローカルネットワークで Dure の項目をすべてオンにしてください。",
+	"settings.macosPerms.localNetworkNotice.title": "エージェントのローカルネットワーク接続を許可",
+	"settings.macosPerms.localNetworkNotice.body": "macOS が Dure によるローカルネットワーク上のデバイス検出を一度だけ確認します。許可すると、Dure のアップデート後もこの Mac のエージェントとターミナルがローカルネットワーク上のほかのデバイスに接続できます。",
+	"settings.macosPerms.localNetworkNotice.continue": "続ける",
+	"settings.macosPerms.localNetworkNotice.notNow": "今はしない",
+	"settings.macosPerms.localNetworkNotice.openSettingsNote": "macOS が確認しなかった場合や「許可しない」を選んだ場合は、システム設定 → プライバシーとセキュリティ → ローカルネットワークで Dure の項目をすべてオンにしてください。",
+	"settings.macosPerms.localNetworkNotice.failed": "Dure バックエンドに接続できませんでした。もう一度お試しください。",
 };
