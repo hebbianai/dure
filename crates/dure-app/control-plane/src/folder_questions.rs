@@ -423,8 +423,8 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
             "operationId": start.operation_id,
             "folder": start.folder,
             "providerId": request.provider_id,
-            // The account's folder in the Dure home; none is the person's own
-            // login.
+            // The record Trust writes. Even older cards describe the scope of
+            // the person's own Codex record when this is null.
             "account": account.as_ref().ok(),
             "accountGone": account.is_err(),
             "agentId": receipt.plan.agent_id,
@@ -443,9 +443,8 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
     Ok(json!({ "schemaVersion": 1, "questions": questions }))
 }
 
-/// The account's folder this start launches with, or none for the person's own
-/// login, as the launch looks it up. A start whose account is gone, or signed in
-/// anew, can't launch any more: the person can only end it.
+/// Resolve the actual launch login before selecting the answer's home. A
+/// removed or replaced login can only end the start, even for shared trust.
 async fn account(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
@@ -463,7 +462,8 @@ async fn account(
         .directory()
         .file_name()
         .and_then(|name| name.to_str());
-    name.map(|name| Some(name.to_string())).ok_or(AccountGone)
+    name.map(|name| dure_provider_profile::folder_trust_account(request.provider_id.as_str(), name))
+        .ok_or(AccountGone)
 }
 
 struct AccountGone;

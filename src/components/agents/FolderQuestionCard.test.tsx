@@ -206,6 +206,18 @@ describe("the card that asks whether to trust a folder", () => {
 			});
 		});
 
+		it("promises other Codex logins only when the server asks for shared trust", () => {
+			const effect = t("agents.folderTrust.effectCodex");
+			const where = t("agents.folderTrust.onServer", { server });
+			const said = (account: string | null) => {
+				render(show([question({ server, provider: "codex", account })]));
+				return document.getElementById(card().getAttribute("aria-describedby") ?? "")?.textContent;
+			};
+			expect(said("codex-work")).toBe(effect);
+			cleanup();
+			expect(said(null)).toBe(t("agents.folderTrust.effectCodexOwnLogin", { effect, where }));
+		});
+
 		it("names the server whole, and as where the trust holds", () => {
 			render(show([there]));
 			const title = t("agents.folderTrust.titleOnServer", { provider: "Antigravity", server });

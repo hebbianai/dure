@@ -94,6 +94,75 @@ fn a_chosen_project_is_recorded_in_every_home_that_has_a_record() {
     assert!(stamps() == written, "already trusted: nothing is written");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_codex_answer_follows_launches_and_leaves_the_accounts_own_choices_alone() {
+    for own_login in [true, false] {
+        let homes = Homes::new();
+        let dure = homes.home.join(".dure");
+        let config = homes.home.join(".codex/config.toml");
+        if own_login {
+            std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+            std::fs::write(&config, "# mine\n").unwrap();
+        }
+        let folder = homes.project.to_str().unwrap();
+        let outside = homes.home.join("elsewhere");
+        std::fs::create_dir(&outside).unwrap();
+        let account = |name| dure.join("accounts").join(format!("codex-{name}"));
+        let prepare = |name| {
+            let root = account(name);
+            std::fs::create_dir_all(&root).unwrap();
+            prepare_provider_profile_launch("codex", &dure, &homes.home, &root, None).unwrap();
+            let trusted = |path: &Path| workspace_trusted("codex", &root, path).unwrap();
+            assert_eq!(trusted(&outside), Ok(false));
+            assert_eq!(trusted(homes.project.parent().unwrap()), Ok(false));
+            trusted(&homes.project)
+        };
+        let logins = ["work", "spare"];
+        for name in logins {
+            std::fs::create_dir_all(account(name)).unwrap();
+            std::fs::write(account(name).join("config.toml"), "# account\n").unwrap();
+            assert_eq!(prepare(name), Ok(false));
+        }
+        for level in ["trusted", "untrusted"] {
+            let root = account(level);
+            std::fs::create_dir_all(&root).unwrap();
+            let choice = format!("[projects.{}]\ntrust_level = '{level}'\n", json!(folder));
+            std::fs::write(root.join("config.toml"), choice).unwrap();
+        }
+        let answer = FolderTrustGrant {
+            provider: "codex".into(),
+            account: Some("codex-work".into()),
+            folder: folder.into(),
+            answered_on: TrustAnsweredOn::Window,
+            phone: None,
+            at_ms: 7,
+        };
+        if !own_login {
+            let cancelled = grant_folder_trust(&dure, &homes.home, &answer, || Err("gone".into()));
+            assert_eq!(cancelled, Err("gone".into()));
+            assert!(!config.exists());
+            assert!(folder_trust_grants(&dure, &homes.home).unwrap().is_empty());
+        }
+        assert_eq!(
+            grant_folder_trust(&dure, &homes.home, &answer, || Ok(())),
+            Ok(true)
+        );
+        for name in ["work", "spare", "later", "trusted"] {
+            assert_eq!(prepare(name), Ok(true), "{name}");
+        }
+        assert!(prepare("untrusted").is_err());
+        let grants = folder_trust_grants(&dure, &homes.home).unwrap();
+        assert_eq!(grants.len(), 1);
+        take_back_folder_trust(&dure, &homes.home, &grants[0]).unwrap();
+        for name in ["work", "spare", "later"] {
+            assert_eq!(prepare(name), Ok(false), "{name}");
+        }
+        assert_eq!(prepare("trusted"), Ok(true));
+        assert!(prepare("untrusted").is_err());
+    }
+}
+
 #[test]
 fn a_folder_claude_opens_without_asking_is_not_recorded_again() {
     let homes = Homes::new();

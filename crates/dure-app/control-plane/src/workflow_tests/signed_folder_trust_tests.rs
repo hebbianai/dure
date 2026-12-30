@@ -97,6 +97,70 @@ async fn server() -> Untrusting {
     on
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn one_signed_codex_answer_starts_both_logins_in_their_own_profiles() {
+    let mut on = server().await;
+    on.state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "codex",
+        on._root.path().join("codex-fixture").to_str().unwrap(),
+        false,
+    ));
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    put_key(state, 1);
+    for name in ["work", "spare"] {
+        let directory = format!("codex-{name}");
+        let root = state.home.join("accounts").join(&directory);
+        dure_private_files::create_private_folders(&root).unwrap();
+        fs::write(root.join("config.toml"), "# my login\n").unwrap();
+        let register = serde_json::from_value(json!({
+            "schemaVersion": 1, "providerId": "codex", "referenceId": name,
+            "profileDirectoryName": directory,
+        }))
+        .unwrap();
+        let login = state.credential_profiles.register(register).await.unwrap();
+        let mut request = note(name, json!({"kind":"folder","path":on.folder}));
+        request["executionProfile"] = json!(AgentExecutionProfileV1::CredentialReference {
+            reference_id: login.reference_id,
+            credential_generation: Some(login.credential_generation),
+        });
+        *on.launcher.outcomes.lock().unwrap() = [LaunchOutcome::Succeed].into();
+        let started = start(state, request).await.unwrap();
+        let launched = if name == "work" {
+            assert_eq!(
+                started["receipt"]["recovery"]["error_code"], WAITING,
+                "{started}"
+            );
+            let question = questions(state).await.remove(0);
+            assert_eq!(question.get("account"), Some(&Value::Null));
+            assert_eq!(question["accountGone"], false);
+            let operation = &question["operationId"];
+            let at = now();
+            let shared = TrustedFolder {
+                provider: "codex",
+                folder: &on.folder,
+                account: None,
+            };
+            let bytes =
+                folder_trust_bytes(&state.scope_id, operation.as_str().unwrap(), &shared, at);
+            let mut answer = body(operation, &on.folder, sealed(1, &bytes, at));
+            answer["providerId"] = json!("codex");
+            call(state, GIVE, answer).await.unwrap();
+            settle(state, &question, "go_on").await.unwrap()
+        } else {
+            started
+        };
+        assert_eq!(launched["receipt"]["state"], "succeeded", "{launched}");
+        assert!(questions(state).await.is_empty());
+        let launches = on.launcher.provider_state_environments();
+        assert_eq!(
+            launches.last().unwrap().values()["CODEX_HOME"],
+            root.to_str().unwrap()
+        );
+    }
+}
+
 #[tokio::test]
 async fn another_app_takes_a_trust_back_only_once_its_key_is_there() {
     let on = server().await;

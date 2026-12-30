@@ -85,6 +85,18 @@ describe("the folder card", () => {
 		expect(said(own)).toBe(t("home.folderAsk.effectCodexOwnLogin", { effect, where: t("home.folderAsk.onComputer") }));
 	});
 
+	it("promises other Codex logins only when the server asks for shared trust", () => {
+		const { account: _account, account_name: _name, ...shared } = {
+			...onServer, provider_id: "codex", provider_name: "Codex",
+		};
+		const said = (question: HubFolderQuestion) =>
+			draw([question]).querySelector(".folder-ask__effect")?.textContent;
+		const effect = t("home.folderAsk.effectCodex");
+		const where = t("home.folderAsk.onServer", { server: onServer.server!.name });
+		expect(said({ ...shared, account: "codex-work" })).toBe(effect);
+		expect(said(shared)).toBe(t("home.folderAsk.effectCodexOwnLogin", { effect, where }));
+	});
+
 	it("names the server the folder is on, and the computer that tells of it", () => {
 		const server = onServer.server!.name;
 		const card = draw([onServer]);

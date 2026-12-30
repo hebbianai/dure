@@ -418,8 +418,8 @@ pub(super) async fn question(
     })))
 }
 
-/// The target account's folder, or none for the person's own login. No answer
-/// where the account is registered no longer, or is another by now.
+/// The home for the answer, only while the target login is still registered
+/// with the same credentials.
 async fn account(
     state: &ServiceState,
     waiting: &WaitingMove,
@@ -445,7 +445,12 @@ async fn account(
         .filter(|account| {
             credential_generation.as_ref() == Some(&account.profile.credential_generation)
         })
-        .map(|account| Some(account.profile_directory_name.as_str().to_owned())))
+        .map(|account| {
+            dure_provider_profile::folder_trust_account(
+                provider.as_str(),
+                account.profile_directory_name.as_str(),
+            )
+        }))
 }
 
 /// What the person is asked, if Trust can answer it now. The Agent's lock is

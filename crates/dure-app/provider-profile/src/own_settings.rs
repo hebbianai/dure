@@ -421,10 +421,11 @@ impl Rules {
         } else {
             merged.write().map(String::into_bytes)
         };
-        Merged::From(
-            content.unwrap_or_else(|| home.to_vec()),
-            digests(&home_document),
-        )
+        let mut from = digests(&home_document);
+        if let Some(table) = self.folders {
+            keep_account_trust(table, &home_document, &account_document, last, &mut from);
+        }
+        Merged::From(content.unwrap_or_else(|| home.to_vec()), from)
     }
 
     /// Whether the account's content allows nothing beyond what it would get.
@@ -538,8 +539,13 @@ impl Rules {
                 return merge_hooks(place, home, account.filter(|_| is_open), last, shape);
             }
             if matches!(limit, Limit::Trust) {
-                let untrusted = home_value.is_some_and(|value| value == "untrusted");
-                return if untrusted { home } else { own(place) }.cloned();
+                if home_value.is_some_and(|value| value == "untrusted") {
+                    return home.cloned();
+                }
+                if last.is_none() && account_value.is_some_and(|value| value == "untrusted") {
+                    return account.cloned();
+                }
+                return own(place).cloned();
             }
             // What the home allows its own server is no answer for another one
             // the account has under that name.
@@ -846,6 +852,46 @@ fn with_table<D: Document>(document: &D, table: &str, inside: Vec<(String, D)>) 
         tables.push((table.to_string(), D::table(inside)));
     }
     D::table(tables)
+}
+
+/// Identical trust already in the account is not a copy. Recording it as
+/// inherited would revoke it when the home's answer goes.
+fn keep_account_trust<D: Document>(
+    table: &str,
+    home: &D,
+    account: &D,
+    last: Option<&Value>,
+    from: &mut Value,
+) {
+    let projects = |doc| Document::entry(doc, table).and_then(Document::entries);
+    let (Some(shared), Some(own)) = (projects(home), projects(account)) else {
+        return;
+    };
+    let trusted = |project: &D| {
+        project
+            .entry("trust_level")
+            .and_then(Document::text)
+            .as_deref()
+            == Some("trusted")
+    };
+    let own: BTreeSet<_> = own
+        .into_iter()
+        .filter_map(|(name, project)| trusted(project).then_some(name))
+        .collect();
+    let table = digest(table.as_bytes());
+    let level = digest(b"trust_level");
+    for (folder, project) in shared {
+        if !trusted(project) || !own.contains(folder) {
+            continue;
+        }
+        let key = digest(folder.as_bytes());
+        let source = &mut from[&table][&key];
+        if last.is_none_or(|last| last[&table][&key][&level] != source[&level])
+            && let Some(project) = source.as_object_mut()
+        {
+            project.remove(&level);
+        }
+    }
 }
 
 /// `merged` without the trust the account has in a folder inside one that the
