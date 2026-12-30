@@ -211,7 +211,7 @@ async fn a_replay_gap_keeps_a_settled_history_incomplete() {
 
 #[tokio::test]
 async fn hydration_and_settling_seek_boundaries_in_the_current_epoch_after_upgrade() {
-    use crate::agent_timeline::HISTORY_BOUNDARIES;
+    use crate::agent_history_index::BOUNDARIES;
     use sqlx::Row;
 
     let root = TempDir::new().unwrap();
@@ -224,7 +224,7 @@ async fn hydration_and_settling_seek_boundaries_in_the_current_epoch_after_upgra
     let sid = &binding.interaction_session_id;
     let store = provision_with_binding(&path, binding.clone()).await;
     sqlx::raw_sql(
-        "DROP INDEX agent_timeline_rows_history_boundary;
+        "DROP TABLE agent_history_index;
          UPDATE store_metadata SET schema_version = 131;",
     )
     .execute(&store.pool)
@@ -258,7 +258,7 @@ async fn hydration_and_settling_seek_boundaries_in_the_current_epoch_after_upgra
 
     let store = SqliteDomainStore::open(&path).await.unwrap();
     let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "EXPLAIN QUERY PLAN {HISTORY_BOUNDARIES}"
+        "EXPLAIN QUERY PLAN {BOUNDARIES}"
     )))
     .bind(sid.as_str())
     .bind(epoch)
@@ -266,12 +266,16 @@ async fn hydration_and_settling_seek_boundaries_in_the_current_epoch_after_upgra
     .await
     .unwrap();
     let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
-    let seek = "INDEX agent_timeline_rows_history_boundary \
-                (interaction_session_id=? AND timeline_epoch=?)";
-    assert!(
-        details.iter().any(|step| step.contains(seek)),
-        "{details:?}"
-    );
+    for seek in [
+        "SEARCH i USING PRIMARY KEY (interaction_session_id=? AND timeline_epoch=?)",
+        "SEARCH r USING INDEX sqlite_autoindex_agent_timeline_rows_1 (interaction_session_id=? AND timeline_epoch=? AND sequence=?)",
+        "timeline_epoch=? AND sequence>?)",
+    ] {
+        assert!(
+            details.iter().any(|step| step.contains(seek)),
+            "{details:?}"
+        );
+    }
 
     insert(&store, epoch, 2, "{").await;
     assert!(matches!(
@@ -304,4 +308,81 @@ async fn hydration_and_settling_seek_boundaries_in_the_current_epoch_after_upgra
         authority.disposition,
         AgentHistoryHydrationDispositionV1::KnownGap
     );
+}
+
+#[tokio::test]
+async fn a_partial_history_index_resumes_and_includes_a_gap_appended_during_the_build() {
+    use crate::agent_history_index::{BOUNDARIES, extend};
+
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("partial.sqlite");
+    let binding = AgentInteractionBindingV1 {
+        provider_conversation_ref: None,
+        history_complete: false,
+        ..interaction_binding()
+    };
+    let sid = &binding.interaction_session_id;
+    let epoch = binding.timeline_epoch.as_str();
+    let store = provision_with_binding(&path, binding.clone()).await;
+    commit(
+        &store,
+        1,
+        vec![boundary(PROVIDER_COMPACTION_HISTORY_BOUNDARY_V1)],
+    )
+    .await;
+    sqlx::query(
+        "WITH RECURSIVE rows(n) AS (VALUES (2) UNION ALL SELECT n + 1 FROM rows WHERE n < 1200)
+         INSERT INTO agent_timeline_rows
+            (interaction_session_id, timeline_epoch, sequence, item_id, body_json, created_at_ms)
+         SELECT ?1, ?2, n, 'row-' || n, '{}', 100 FROM rows",
+    )
+    .bind(sid.as_str())
+    .bind(epoch)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    let known_gap = async |store: &SqliteDomainStore| {
+        assert_eq!(
+            store
+                .agent_history_hydration_authority(sid)
+                .await
+                .unwrap()
+                .disposition,
+            AgentHistoryHydrationDispositionV1::KnownGap
+        );
+    };
+    known_gap(&store).await;
+    assert!(extend(&store.pool, sid, epoch, 1200).await.unwrap());
+    let through = async |store: &SqliteDomainStore| {
+        sqlx::query_scalar::<_, i64>("SELECT MAX(sequence) FROM agent_history_index")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(through(&store).await, 512);
+    commit(
+        &store,
+        2,
+        vec![boundary(PROVIDER_HISTORY_TRUNCATED_BOUNDARY_V1)],
+    )
+    .await;
+    store.close().await;
+
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(through(&store).await, 512);
+    let boundaries = async || {
+        sqlx::query_scalar::<_, String>(BOUNDARIES)
+            .bind(sid.as_str())
+            .bind(epoch)
+            .fetch_all(&store.pool)
+            .await
+            .unwrap()
+    };
+    let partial = boundaries().await;
+    assert_eq!(partial.len(), 2);
+    commit(&store, 3, vec![settle()]).await;
+    assert_eq!(through(&store).await, 1201);
+    assert_eq!(boundaries().await, partial);
+    known_gap(&store).await;
 }

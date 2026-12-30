@@ -540,3 +540,7 @@ VALUES (1, '{"schemaVersion":1,"revision":1,"levelRevisions":{"easy":0,"medium":
 -- step 130 -> 131
 INSERT INTO agent_spawn_work_levels (operation_id, plan_sequence, selection_json)
 VALUES ('spawn-1', 1, '{"request":{"kind":"hard"},"levelRevision":1,"effortReason":"fixed"}');
+
+-- step 131 -> 132
+INSERT INTO agent_history_index (interaction_session_id, timeline_epoch, sequence, is_boundary)
+VALUES ('agent_interaction_sessions.interaction_session_id', 'agent_timeline_rows.timeline_epoch', 2, 0);

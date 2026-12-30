@@ -37,6 +37,7 @@ mod agent_dispatch_stop;
 mod agent_goals;
 mod agent_hand_offs;
 pub use agent_hand_offs::{HandOff, HandOffRequest};
+mod agent_history_index;
 mod agent_kept_awake;
 mod agent_last_starts;
 mod agent_lifecycle;

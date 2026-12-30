@@ -56,12 +56,6 @@ ON agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, lifecy
 WHERE body_type = 'lifecycle'
 "#;
 
-pub(crate) const CREATE_HISTORY_BOUNDARY_INDEX: &str = r#"
-CREATE INDEX IF NOT EXISTS agent_timeline_rows_history_boundary
-ON agent_timeline_rows (interaction_session_id, timeline_epoch, sequence)
-WHERE body_type = 'history_boundary'
-"#;
-
 /// The rows of a conversation somebody's message made: few among its tool
 /// calls and answers. The reads below name it, so they never walk the others.
 pub(crate) const CREATE_USER_MESSAGE_INDEX: &str = r#"
@@ -1315,6 +1309,13 @@ pub(crate) async fn apply_provider_event(
     event: &AgentProviderEventCommitV1,
 ) -> Result<AgentTimelineCommitReceiptV1, DomainStoreErrorV1> {
     event.validate()?;
+    if event
+        .mutations
+        .iter()
+        .any(|mutation| matches!(mutation, AgentTimelineMutationV1::SettleHistory { .. }))
+    {
+        crate::agent_history_index::prepare(pool, &event.interaction_session_id).await?;
+    }
     let mut connection = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -2081,11 +2082,10 @@ pub(crate) async fn history_hydration_authority_on(
     interaction_session_id: &AgentInteractionSessionIdV1,
 ) -> Result<AgentHistoryHydrationAuthorityV1, DomainStoreErrorV1> {
     let binding = required_binding(connection, interaction_session_id).await?;
-    let has_boundary = has_history_boundary(connection, &binding).await?;
     let disposition = if binding.provider_conversation_ref.is_none() {
         if binding.history_complete {
             AgentHistoryHydrationDispositionV1::Complete
-        } else if has_boundary {
+        } else if has_history_boundary(connection, &binding).await? {
             AgentHistoryHydrationDispositionV1::KnownGap
         } else {
             return Err(identity_conflict(
@@ -2094,9 +2094,10 @@ pub(crate) async fn history_hydration_authority_on(
                 "an incomplete timeline has no provider conversation authority",
             ));
         }
-    } else if has_boundary || has_canonical_history_content(connection, &binding).await? {
-        // Older history is never inserted ahead of what the timeline holds,
-        // but another runtime may have continued the conversation since.
+    } else if has_canonical_history_content(connection, &binding).await? {
+        // A boundary is itself canonical content. Older history is never
+        // inserted ahead of what the timeline holds, but another runtime
+        // may have continued the conversation since.
         AgentHistoryHydrationDispositionV1::Continuable
     } else if binding.history_complete {
         AgentHistoryHydrationDispositionV1::Complete
@@ -2579,20 +2580,11 @@ async fn has_canonical_history_content(
     Ok(live_text > 0)
 }
 
-// Hydration needs only the first boundary. Settling needs their reasons:
-// a compaction can be followed by a gap that leaves provider history out.
-pub(crate) const HISTORY_BOUNDARIES: &str = r#"
-SELECT body_json FROM agent_timeline_rows
-WHERE interaction_session_id = ?1 AND timeline_epoch = ?2
-  AND body_type = 'history_boundary'
-ORDER BY sequence
-"#;
-
 async fn has_history_boundary(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
 ) -> Result<bool, DomainStoreErrorV1> {
-    sqlx::query(HISTORY_BOUNDARIES)
+    sqlx::query(crate::agent_history_index::BOUNDARIES)
         .bind(binding.interaction_session_id.as_str())
         .bind(binding.timeline_epoch.as_str())
         .fetch_optional(&mut *connection)
@@ -2631,7 +2623,7 @@ async fn omits_provider_history(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
 ) -> Result<bool, DomainStoreErrorV1> {
-    let boundaries = sqlx::query_scalar::<_, String>(HISTORY_BOUNDARIES)
+    let boundaries = sqlx::query_scalar::<_, String>(crate::agent_history_index::BOUNDARIES)
         .bind(binding.interaction_session_id.as_str())
         .bind(binding.timeline_epoch.as_str())
         .fetch_all(&mut *connection)
