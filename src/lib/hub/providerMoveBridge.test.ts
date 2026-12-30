@@ -237,7 +237,9 @@ describe("a phone lets an agent go on with another provider", () => {
 		const { ask, state } = harness();
 		state.on = { ...state.on, atRest: waitingMove("change-1", { cause: "deadline_passed" }) };
 		const { offer } = await ask();
-		expect(offer?.ended).toBeTruthy();
+		expect(offer).toMatchObject({ ended: expect.any(String), ended_code: "still_working" });
+		state.on = { ...state.on, atRest: waitingMove("change-1", { cause: "a_cause_without_a_word" }) };
+		expect((await ask()).offer).toMatchObject({ ended: expect.any(String), ended_code: undefined });
 		expect(offer?.waiting).toBeUndefined();
 		expect(offer?.logins.length).toBeGreaterThan(0);
 	});

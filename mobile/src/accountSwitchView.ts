@@ -36,6 +36,7 @@ import { element, glyph, loader, sheetShell } from "./dom";
 import { t } from "./i18n";
 import {
   canGoOnWith,
+  endedText,
   heldText,
   moveConfirmCopy,
   type ProviderMoveSection,
@@ -153,7 +154,7 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
     const busy = stage.switching !== undefined || stage.moving !== undefined;
     const moveWaits = stage.move?.kind === "offer" && Boolean(stage.move.offer.waiting);
     panel.append(accountList(stage.accounts, model.provider, model.computer, busy || moveWaits, actions));
-    if (stage.move) panel.append(moveSection(stage.move, model.computer, busy, actions));
+    if (stage.move) panel.append(moveSection(stage.move, model.computer, busy || (stage.move.kind === "offer" && stage.move.rereading === true), actions));
   }
 
   const close = element("button", "pair-button pair-button--ghost pair-button--block", t("common.close"));
@@ -221,7 +222,8 @@ function moveSection(section: ProviderMoveSection, computer: string, locked: boo
     list.append(row);
     return list;
   }
-  if (offer.ended) list.append(element("p", "account-sheet__ended", t("move.ended", { provider, reason: offer.ended })));
+  const ended = endedText(offer, computer);
+  if (ended) list.append(element("p", "account-sheet__ended", ended));
   const held = heldText(offer, computer);
   if (held) {
     list.append(element("p", "account-sheet__held", held));

@@ -8802,6 +8802,43 @@ describe("세션 화면의 데스크탑 묶음", () => {
       expect(root.querySelector('[data-move-account="codex-work"]')).toBeInstanceOf(HTMLButtonElement);
     });
 
+    it("keeps its place through the question, and goes to the top for a line there", async () => {
+      providerMoveAnswer = async (input) => (input.kind === "read" ? { outcome: "listed", offer: moveOffer } : { outcome: "refused", code: "at_limit" });
+      const root = await openSheet({ providerMove: true });
+      const panel = () => root.querySelector<HTMLElement>(".account-sheet .sheet__panel")!;
+      panel().scrollTop = 240;
+      panel().dispatchEvent(new Event("scroll"));
+      root.querySelector<HTMLButtonElement>('[data-move-account="codex-work"]')?.click();
+      await settle();
+      expect(panel().scrollTop).toBe(240);
+      [...root.querySelectorAll<HTMLButtonElement>(".confirm-dialog button")].find((button) => button.textContent === t("취소"))?.click();
+      await settle();
+      expect(root.querySelector(".confirm-dialog")).toBeNull();
+      expect(panel().scrollTop).toBe(240);
+      await goOn(root);
+      expect(root.querySelector(".account-sheet__notice--error")).not.toBeNull();
+      expect(panel().scrollTop).toBe(0);
+    });
+
+    it("keeps its rows, locked, while it is read again after an account switch", async () => {
+      let answer!: (answer: ProviderMoveAnswer) => void;
+      let reads = 0;
+      providerMoveAnswer = (input) => {
+        reads += input.kind === "read" ? 1 : 0;
+        return reads === 1 ? Promise.resolve({ outcome: "listed", offer: moveOffer }) : new Promise((resolve) => (answer = resolve));
+      };
+      const root = await openSheet({ providerMove: true });
+      root.querySelector<HTMLButtonElement>('[data-account="acct-spare"]')?.click();
+      await settle();
+      [...root.querySelectorAll<HTMLButtonElement>(".confirm-dialog button")].find((button) => button.textContent === t("account.confirm.action"))?.click();
+      await settle();
+      expect(reads).toBe(2);
+      expect(root.querySelector<HTMLButtonElement>('[data-move-account="codex-work"]')?.disabled).toBe(true);
+      answer({ outcome: "listed", offer: { ...moveOffer, held: "other_change", logins: [] } });
+      await settle();
+      expect(root.querySelector(".account-sheet__held")?.textContent).toBe(t("move.held.otherChange", { provider: "Codex" }));
+    });
+
     it("closes for the folder question that the move waits for", async () => {
       providerMoveAnswer = async (input) =>
         input.kind === "read" ? { outcome: "listed", offer: moveOffer } : { outcome: "asks_folder", folder_operation_id: "move-agent-1" };

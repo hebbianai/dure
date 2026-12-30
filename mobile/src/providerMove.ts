@@ -11,7 +11,9 @@ import { phoneQueueProviderLabel } from "./workQueue";
 
 /** The account sheet's section for the other provider. */
 export type ProviderMoveSection =
-  | { readonly kind: "offer"; readonly offer: ProviderMoveOffer }
+  /** `rereading`: asked for again after an account switch, and locked until
+   * the answer is in. */
+  | { readonly kind: "offer"; readonly offer: ProviderMoveOffer; readonly rereading?: true }
   /** The accounts came, this list didn't: the person may ask again. */
   | { readonly kind: "failed" }
   | { readonly kind: "loading" };
@@ -74,8 +76,34 @@ export function waitingLogin(offer: ProviderMoveOffer): ProviderMoveLogin | unde
 /** Why the agent can't move at all, in place of the logins. */
 export function heldText(offer: ProviderMoveOffer, computer: string): string | undefined {
   if (!offer.held) return undefined;
+  return reasonText(offer, offer.held, computer) ?? reasonText(offer, "other_change", computer);
+}
+
+/** A reason the computer names with a word, in this phone's language. */
+function reasonText(offer: ProviderMoveOffer, code: string | null | undefined, computer: string): string | undefined {
   const provider = providerName(offer.to_provider);
-  return offer.held === "plan" ? t("move.held.plan", { provider, computer }) : t("move.held.otherChange", { provider });
+  switch (code) {
+    case "plan":
+      return t("move.held.plan", { provider, computer });
+    case "other_change":
+      return t("move.held.otherChange", { provider });
+    case "at_limit":
+      return t("move.reason.atLimit", { provider });
+    case "folder_untrusted":
+      return t("move.reason.folderUntrusted", { provider });
+    case "still_working":
+      return t("move.reason.stillWorking");
+    case "not_waiting":
+      return t("move.reason.notWaiting");
+    default:
+      return undefined;
+  }
+}
+
+/** Why the last move that waited wasn't made. */
+export function endedText(offer: ProviderMoveOffer, computer: string): string | undefined {
+  const reason = reasonText(offer, offer.ended_code, computer) ?? offer.ended?.trim();
+  return reason ? t("move.ended", { provider: providerName(offer.to_provider), reason }) : undefined;
 }
 
 export function moveConfirmCopy(offer: ProviderMoveOffer, login: ProviderMoveLogin): { readonly title: string; readonly description: string } {
@@ -117,7 +145,7 @@ export function movePress(offer: ProviderMoveOffer, wish: ProviderMoveWish): { k
 export function moveNotice(offer: ProviderMoveOffer, wish: ProviderMoveWish, answer: ProviderMoveAnswer, session: string, computer: string): AccountNotice | undefined {
   const provider = providerName(offer.to_provider);
   const from = providerName(offer.from_provider);
-  const reason = answer.outcome === "refused" ? moveRefusal(answer, computer) : answer.detail?.trim() || t("move.refused.unknown");
+  const reason = answer.outcome === "refused" ? moveRefusal(offer, answer, computer) : answer.detail?.trim() || t("move.refused.unknown");
   switch (answer.outcome) {
     case "moved":
       return { tone: "done", text: t("move.moved", { provider }) };
@@ -146,7 +174,7 @@ export function moveNotice(offer: ProviderMoveOffer, wish: ProviderMoveWish, ans
 
 /** The account switch's words for what the hub itself refuses; the computer's
  * own sentence for the rest. */
-function moveRefusal(answer: ProviderMoveAnswer, computer: string): string {
+function moveRefusal(offer: ProviderMoveOffer, answer: ProviderMoveAnswer, computer: string): string {
   const detail = answer.detail?.trim();
   switch (answer.code) {
     case "account_missing":
@@ -157,7 +185,7 @@ function moveRefusal(answer: ProviderMoveAnswer, computer: string): string {
     case "phone_not_allowed":
       return refusalText(answer.code, null, { computer });
     default:
-      return detail || t("move.refused.unknown");
+      return reasonText(offer, answer.code, computer) ?? (detail || t("move.refused.unknown"));
   }
 }
 

@@ -45,7 +45,19 @@ export interface AccountSheetPorts {
 /** The section as it stands: its own read may have ended during a switch. */
 const moveOf = ({ stage }: AccountSheet) => (stage.kind === "ready" ? stage.move : undefined);
 
+/** The line above the lists, which the person has to see when it appears. */
+function lineOf({ stage }: AccountSheet): string | undefined {
+  if (stage.kind !== "ready") return stage.kind;
+  return stage.switching ? "switching" : (stage.moving ?? stage.notice?.text);
+}
+
 export function createAccountSheetFlow(ports: AccountSheetPorts) {
+  /** Where the person scrolled the open sheet, which every redraw builds anew,
+   * and the line it was drawn with. */
+  let place: { top: number; line?: string } = { top: 0 };
+  /** The newest read of the section: an older one is not drawn. */
+  let moveReads = 0;
+
   /**
    * The account sheet (#287). Unlike the info sheet it does not close when
    * the row leaves the listing: a switch can replace the session, and the
@@ -65,7 +77,7 @@ export function createAccountSheetFlow(ports: AccountSheetPorts) {
         sheet.stage.kind === "ready" ? { ...sheet, stage: { ...sheet.stage, confirm: undefined, moveConfirm: undefined } } : sheet);
     // The confirmation is on top, so the back gesture dismisses it first.
     if (confirming) ports.bindBack(cancelConfirm);
-    return renderAccountSheet(
+    const sheetHost = renderAccountSheet(
       { session: open.title, computer: hubTitle(hub), provider: open.provider, stage: open.stage },
       {
         dismiss: close,
@@ -91,6 +103,24 @@ export function createAccountSheetFlow(ports: AccountSheetPorts) {
         reloadMove: () => void reloadProviderMove(open),
       },
     );
+    keepPlace(sheetHost, lineOf(open));
+    return sheetHost;
+  }
+
+  /** Puts a redrawn sheet back where the person had it, or at the top for a
+   * line that just appeared there. */
+  function keepPlace(host: HTMLElement, line: string | undefined): void {
+    const panel = host.querySelector<HTMLElement>(".sheet__panel");
+    if (!panel) return;
+    place = { top: line !== undefined && line !== place.line ? 0 : place.top, line };
+    const { top } = place;
+    // It has a height, and so a place, once it is in the page.
+    queueMicrotask(() => {
+      panel.scrollTop = top;
+      panel.addEventListener("scroll", () => {
+        if (panel.isConnected) place.top = panel.scrollTop;
+      }, { passive: true });
+    });
   }
 
   function currentAccountSheet(open: AccountSheet): AccountSheet | undefined {
@@ -117,6 +147,7 @@ export function createAccountSheetFlow(ports: AccountSheetPorts) {
         movesProvider: route.session.presentation?.providerMove === true,
         stage: { kind: "loading" },
       };
+      place = { top: 0 };
       ports.show(open);
       void loadSessionAccounts(open);
     });
@@ -149,18 +180,21 @@ export function createAccountSheetFlow(ports: AccountSheetPorts) {
 
   async function reloadProviderMove(open: AccountSheet): Promise<void> {
     const sheet = currentAccountSheet(open);
-    if (sheet?.stage.kind !== "ready" || sheet.stage.move?.kind === "loading") return;
-    ports.show({ ...sheet, stage: { ...sheet.stage, move: { kind: "loading" } } });
+    if (sheet?.stage.kind !== "ready") return;
+    const { move: before } = sheet.stage;
+    moveReads += 1;
+    const read = moveReads;
+    ports.show({ ...sheet, stage: { ...sheet.stage, move: before?.kind === "offer" ? { ...before, rereading: true } : { kind: "loading" } } });
     const move = await providerMoveSection(providerMoveCommands.hubProviderMove(sheet.hubId, { kind: "read", sessionId: sheet.sessionId }));
     updateAccountSheet(open, (current) =>
-      current.stage.kind === "ready" && current.stage.move?.kind === "loading" ? { ...current, stage: { ...current.stage, move } } : current);
+      read === moveReads && current.stage.kind === "ready" ? { ...current, stage: { ...current.stage, move } } : current);
   }
 
   /** Sends the confirmed move, or the Cancel of the one that waits (#2857), and
    * draws the computer's answer. Named before it is sent, as a switch is. */
   async function moveToProvider(open: AccountSheet, wish: ProviderMoveWish): Promise<void> {
     const sheet = currentAccountSheet(open);
-    if (sheet?.stage.kind !== "ready" || sheet.stage.moving || sheet.stage.switching || sheet.stage.move?.kind !== "offer") return;
+    if (sheet?.stage.kind !== "ready" || sheet.stage.moving || sheet.stage.switching || sheet.stage.move?.kind !== "offer" || sheet.stage.move.rereading) return;
     const { accounts, move } = sheet.stage;
     const hub = ports.hubs().find((candidate) => candidate.id === sheet.hubId);
     const { key, input } = movePress(move.offer, wish);

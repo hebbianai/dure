@@ -51,7 +51,10 @@ export interface ProviderMoveOfferReply {
 	held?: "plan" | "other_change";
 	logins: ProviderMoveLoginReply[];
 	waiting?: { change_id: string; account_id?: string };
+	/** Why the last move that waited wasn't made, in this computer's language,
+	 * and as a word the phone may have its own sentence for. */
 	ended?: string;
+	ended_code?: "at_limit" | "folder_untrusted" | "still_working";
 }
 
 export interface HubProviderMoveReply {

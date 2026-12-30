@@ -121,6 +121,10 @@ pub struct ProviderMoveOffer {
     /// Why the last move that waited was not made, for a person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<String>,
+    /// The same reason as a word the phone may have its own sentence for:
+    /// `at_limit`, `folder_untrusted` or `still_working`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_code: Option<String>,
 }
 
 /// What the computer did with the question.

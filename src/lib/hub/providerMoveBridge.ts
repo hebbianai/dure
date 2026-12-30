@@ -26,6 +26,7 @@ import { type AgentDisplayState, isFailedDisplayState } from "@/lib/agents/agent
 import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 import { providerMoveFailureReason, waitingMoveEnded } from "@/lib/agents/providerMove";
+import { FOLDER_WAITING } from "@/lib/agents/startStepWords";
 import type {
 	HubProviderMoveDispatch,
 	HubProviderMoveReply,
@@ -68,6 +69,13 @@ export interface ProviderMovePorts extends SessionAccountReadPorts {
 /** Finished presses kept for retries after a lost answer, as for an account
  * switch. */
 const REMEMBERED_PRESSES = 32;
+
+/** The causes the phone words itself (`waitingMoveEnded` words them here). */
+const ENDED_CODES: Readonly<Record<string, ProviderMoveOfferReply["ended_code"]>> = {
+	agent_runtime_wake_at_limit: "at_limit",
+	[FOLDER_WAITING]: "folder_untrusted",
+	deadline_passed: "still_working",
+};
 
 type Settled = Omit<HubProviderMoveReply, "offer" | "provider" | "session_id">;
 
@@ -222,7 +230,10 @@ export function createHubProviderMoveAnswerer(ports: ProviderMovePorts): (dispat
 					},
 				}),
 			...(change?.moveTo &&
-				change.cause !== undefined && { ended: waitingMoveEnded(change.moveTo.provider, change.cause) }),
+				change.cause !== undefined && {
+					ended: waitingMoveEnded(change.moveTo.provider, change.cause),
+					ended_code: ENDED_CODES[change.cause],
+				}),
 		};
 	}
 

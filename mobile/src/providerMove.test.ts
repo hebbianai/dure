@@ -109,6 +109,11 @@ describe("the other provider's section", () => {
     const { host, login } = sheet(offered({ ended: "Codex is at its limit." }));
     expect(host.querySelector(".account-sheet__ended")?.textContent).toBe(t("move.ended", { provider, reason: "Codex is at its limit." }));
     expect(login("codex-work")).toBeInstanceOf(HTMLButtonElement);
+    // A reason it has a word for is this phone's to say.
+    const known = sheet(offered({ ended: "In the computer's language.", ended_code: "still_working" }));
+    expect(known.host.querySelector(".account-sheet__ended")?.textContent).toBe(t("move.ended", { provider, reason: t("move.reason.stillWorking") }));
+    const unknown = sheet(offered({ ended: "In the computer's language.", ended_code: "a_newer_word" }));
+    expect(unknown.host.querySelector(".account-sheet__ended")?.textContent).toBe(t("move.ended", { provider, reason: "In the computer's language." }));
   });
 
   it("locks every row while a move is on its way", () => {
@@ -183,8 +188,13 @@ describe("what the sheet says of an answer", () => {
 
   it("gives the computer's reason, and the account it stays on after a Cancel", () => {
     expect(say({ outcome: "refused", code: "failed", detail: "Unsent text." })?.text).toBe(t("move.failed", { provider, reason: "Unsent text." }));
+    const detail = "In the computer's language.";
+    expect(say({ outcome: "refused", code: "at_limit", detail })?.text).toBe(t("move.failed", { provider, reason: t("move.reason.atLimit", { provider }) }));
+    expect(say({ outcome: "refused", code: "plan", detail })?.text).toBe(t("move.failed", { provider, reason: t("move.held.plan", { provider, computer }) }));
+    expect(say({ outcome: "refused", code: "other_change", detail })?.text).toBe(t("move.failed", { provider, reason: t("move.held.otherChange", { provider }) }));
+    expect(say({ outcome: "refused", code: "a_newer_word", detail })?.text).toBe(t("move.failed", { provider, reason: detail }));
     expect(say({ outcome: "cancelled" }, { kind: "cancel" })?.text).toBe(t("move.stays", { name: "cedar", provider: "Claude Code" }));
-    expect(say({ outcome: "refused", code: "not_waiting", detail: "It no longer waits." }, { kind: "cancel" })?.text).toBe("It no longer waits.");
+    expect(say({ outcome: "refused", code: "not_waiting", detail }, { kind: "cancel" })?.text).toBe(t("move.reason.notWaiting"));
   });
 
   it("leaves a move that waits to its own row, and says it here when that row is missing", () => {

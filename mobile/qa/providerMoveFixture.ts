@@ -73,7 +73,7 @@ export function providerMoveState(state: string | null, computer: string): Accou
 		case "movePlan":
 			return claude({ move: offer({ held: "plan", logins: [] }) }, [ready("work", true), ready("home")]);
 		case "moveEnded":
-			return claude({ move: offer({ ended: document.documentElement.lang === "ko" ? "하루가 지나도 에이전트가 계속 작업 중이었습니다." : "The agent was still working a day later." }) });
+			return claude({ move: offer({ ended_code: "still_working" }) });
 		case "moveUnread":
 			return claude({ move: { kind: "failed" } });
 		default:

@@ -30,6 +30,8 @@ export interface ProviderMoveOffer {
   waiting?: { change_id: string; account_id?: string | null } | null;
   /** Why the last move that waited wasn't made. */
   ended?: string | null;
+  /** That reason as a word: this phone's own sentence, where it has one. */
+  ended_code?: string | null;
 }
 
 export interface ProviderMoveAnswer {
