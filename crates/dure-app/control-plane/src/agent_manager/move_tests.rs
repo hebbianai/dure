@@ -874,7 +874,7 @@ async fn client_parent_keeps_results_on_all_person_moves() {
 }
 
 async fn dispatch_stop(state: &ServiceState, operation: &OperationIdV1) {
-    use super::child_result_delivery_tests::stops::stop_via_api;
+    use super::child_result_delivery_tests::stop_via_api;
     let preview = stop_via_api(
         state,
         "preview",
@@ -903,7 +903,7 @@ async fn dispatch_stop(state: &ServiceState, operation: &OperationIdV1) {
 
 #[tokio::test]
 async fn dispatch_stop_releases_workers_but_a_readable_stop_keeps_them() {
-    use super::child_result_delivery_tests::stops::{finish_chat_turn, stop_via_api};
+    use super::child_result_delivery_tests::{finish_chat_turn, stop_via_api};
     for dispatch in [true, false] {
         let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed; 2]).await;
         let busy = BusyLead::start(&state, &["worker", "delegate"]).await;
@@ -1342,7 +1342,7 @@ async fn move_from_terminal(
 }
 
 async fn end_worker(state: &mut ServiceState, worker: &AgentSpawnJournalReceiptV1, dispatch: bool) {
-    use super::child_result_delivery_tests::stops::{finish_chat_turn, stop_via_api};
+    use super::child_result_delivery_tests::{finish_chat_turn, stop_via_api};
     let id = &worker.plan.agent_id;
     finish_chat_turn(state, id).await;
     if dispatch {
@@ -1538,7 +1538,7 @@ async fn listing_skips_a_removed_parent_and_a_quiet_worker() {
 
 #[tokio::test]
 async fn reading_a_moved_result_quiets_the_workers_stop() {
-    use super::child_result_delivery_tests::stops::{finish_chat_turn, stop_via_api};
+    use super::child_result_delivery_tests::{finish_chat_turn, stop_via_api};
     let (_root, mut state, _, wakes) = fixture_with_delivery(
         vec![LaunchOutcome::Succeed],
         vec![DeliveryOutcome::Succeed; 4],

@@ -96,7 +96,7 @@ if [ "$mode" = deterministic ]; then
     DURE_CODEX_APP_SERVER_FIXTURE_BIN="$codex_fixture" \
       cargo test --locked --manifest-path crates/dure-app/Cargo.toml \
         --package dure-control-plane \
-        --lib "$codex_test" -- --ignored --exact --nocapture
+        --lib --features test-service "$codex_test" -- --ignored --exact --nocapture
   fi
   exit 0
 fi
@@ -138,5 +138,5 @@ if [ "$provider" != claude ]; then
     DURE_SCALE_CODEX_SQLITE_HOME="$DURE_SCALE_CODEX_SQLITE_HOME" \
       cargo test --locked --manifest-path crates/dure-app/Cargo.toml \
         --package dure-control-plane \
-        --lib "$codex_test" -- --ignored --exact --nocapture
+        --lib --features test-service "$codex_test" -- --ignored --exact --nocapture
 fi

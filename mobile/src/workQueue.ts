@@ -485,6 +485,17 @@ export function parsePhoneQueueUndo(raw: unknown): PhoneQueueUndoResult {
 	};
 }
 
+/** Whether a start on Auto waits only until its computer has checked the
+ * accounts it could take (#4605). The computer asks again by itself. With
+ * `fromLaunch` it was launched, so it's a failed start like any other. */
+function waitsForAccountCheck(reason: PhoneQueuedStartWaitReason): boolean {
+	return (
+		reason.kind === "start_blocked" &&
+		reason.code === "agent_spawn_provider_checking" &&
+		!reason.fromLaunch
+	);
+}
+
 /** Whether Start now is offered for a waiting item: disabled when waiting on an
  * account usage limit, when an account/model/permission must be replaced on the
  * computer, or on unreadable/permanent blocks. */
@@ -509,6 +520,7 @@ export function canStartPhoneQueuedItemNow(
 			return (
 				item.canStartNow &&
 				(reason.fromLaunch ||
+					waitsForAccountCheck(reason) ||
 					reason.code === "not_installed" ||
 					reason.code === "agent_spawn_no_provider_room")
 			);
@@ -527,8 +539,9 @@ export function isPhoneQueueWarningReason(
 		case "model_unavailable":
 		case "sign_in_required":
 		case "folder_unavailable":
-		case "start_blocked":
 			return true;
+		case "start_blocked":
+			return !waitsForAccountCheck(reason);
 		default:
 			return false;
 	}
@@ -536,6 +549,7 @@ export function isPhoneQueueWarningReason(
 
 export function phoneQueueProviderLabel(providerId: string | null): string | null {
 	if (!providerId) return null;
+	if (providerId === "auto") return t("work.queue.providerAuto");
 	if (providerId in PROVIDERS) {
 		return PROVIDERS[providerId as keyof typeof PROVIDERS].label;
 	}
@@ -641,6 +655,9 @@ export function formatPhoneQueueWaitReason(
 			}
 			if (reason.code === "not_installed") {
 				return t("work.queue.reason.notInstalled", { provider, computer });
+			}
+			if (waitsForAccountCheck(reason)) {
+				return t("work.queue.reason.checkingAccounts", { computer });
 			}
 			return t("work.queue.reason.startBlocked");
 		case "unknown":

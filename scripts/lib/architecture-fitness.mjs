@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { LIBRARY_PARTS, omittedSources } from "./control-plane-tests.mjs";
 import { koreanTestTitles } from "./hangul-output.mjs";
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx"]);
@@ -379,22 +380,27 @@ function sectionViolations(section, root, baseline, current) {
   return [...grown, ...stale];
 }
 
-// One compiler process holds the library and all its in-tree tests (#3323).
-// Count Rust source bytes, including ignored tests, without a build.
+// One compiler holds the product and one part of its tests (#3323).
+// Count the larger build, including ignored tests, without compiling.
 function controlPlaneSourceViolations(root) {
-  const source = path.join(root, "crates/dure-app/control-plane/src");
+  const source = path.resolve(root, "crates/dure-app/control-plane/src");
   const limit = 18 * 1024 * 1024;
-  const sizes = new Map();
-  let total = 0;
-  for (const pathname of walk(source)) {
+  const omitted = omittedSources(source);
+  const files = new Set([...walk(source), ...omitted.keys()]);
+  const builds = LIBRARY_PARTS.map((part) => ({ part, total: 0, sizes: new Map() }));
+  for (const pathname of files) {
     const file = relative(source, pathname);
     if (!file.endsWith(".rs") || file === "main.rs" || file.startsWith("bin/")) continue;
     // Count foo.rs and foo/ together.
-    const part = file.split("/", 1)[0].replace(/\.rs$/, "");
+    const group = file.split("/", 1)[0].replace(/\.rs$/, "");
     const bytes = fs.statSync(pathname).size;
-    sizes.set(part, (sizes.get(part) ?? 0) + bytes);
-    total += bytes;
+    for (const build of builds) {
+      if (omitted.get(pathname) === build.part) continue;
+      build.sizes.set(group, (build.sizes.get(group) ?? 0) + bytes);
+      build.total += bytes;
+    }
   }
+  const [{ total, sizes, part }] = builds.sort((a, b) => b.total - a.total);
   if (total <= limit) return [];
   const largest = [...sizes]
     .sort(([a, left], [b, right]) => right - left || a.localeCompare(b))
@@ -402,7 +408,7 @@ function controlPlaneSourceViolations(root) {
     .map(([part, bytes]) => `${part} (${bytes})`)
     .join(", ");
   return [
-    `The control plane library and its tests have ${total} bytes of Rust source, over the ${limit}-byte budget. `
+    `The control plane library and its test-${part} tests have ${total} bytes of Rust source, over the ${limit}-byte budget. `
     + `The largest parts by byte count are ${largest} (#3323).`,
   ];
 }
