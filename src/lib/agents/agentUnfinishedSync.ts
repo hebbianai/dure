@@ -305,6 +305,10 @@ export function installAgentUnfinishedSync(
 		changed(profileId, agentIds);
 	}, (profileId) => {
 		feeds.set(profileId, "open");
+		// A backend that predated the feed could also lack claim progress.
+		// Its first successful subscription need not send a change event.
+		const schedule = schedules.get(profileId);
+		if (schedule?.refreshAt === Infinity) schedule.refreshAt = 0;
 		changed(profileId);
 	}, (profileId) => {
 		if (feeds.get(profileId) !== "open") return;

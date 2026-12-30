@@ -431,6 +431,7 @@ impl Watched {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn answer_reply_names_the_observed_terminal_only_in_the_notice() {
     use crate::phone_hub::notices::{self, Notices};
     let mut watched = Watched::hosting().await;

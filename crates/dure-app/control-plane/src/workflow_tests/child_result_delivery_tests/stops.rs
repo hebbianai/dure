@@ -99,6 +99,23 @@ async fn an_older_broker_or_self_retiring_host_cannot_quiet_a_chat_stop() {
 }
 
 #[tokio::test]
+async fn a_local_chat_stop_without_a_known_host_cannot_confirm_rest() {
+    let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let chat = finish_chat_turn(&mut state, &child.plan.agent_id).await;
+    let turn = child_result_delivery::resting_chat(&state, &chat.binding)
+        .await
+        .unwrap();
+    let stopped =
+        structured_provider_runtime::StructuredStop::new(ManagedStopOutcome::Stopped, None);
+    assert!(
+        turn.confirm(&state, &chat.binding, &stopped)
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn a_chat_reading_lapses_when_the_conversation_moves_before_stop() {
     let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     let (child, _repository) = spawn_linked_child(&state).await;
@@ -941,7 +958,7 @@ async fn under_attention_a_resting_childs_stop_leaves_nothing_for_the_other_comp
     assert_eq!(after["entries"], json!([]));
 }
 
-pub(super) async fn stop_via_api(
+pub(in crate::workflow_tests) async fn stop_via_api(
     state: &ServiceState,
     request_id: &str,
     operation: &str,

@@ -243,6 +243,37 @@ describe("agentUnfinishedSync & store", () => {
 		expect(progress.mock.calls.slice(3)).toEqual([["local"], ["server"]]);
 	});
 
+	it("shows unstaffed claims when an upgraded backend first opens its feed without a change", async () => {
+		useWindowSidebarStore.getState().setTab("work");
+		useStore.setState({ agents: [managedAgentFixture({ id: "lead" })] });
+		const missing = (capability: string) => new DureBackendRequestError(
+			"backend_transport_capability_missing", "missing", { kind: "transport" }, { capability },
+		);
+		const progress = readProgress()
+			.mockRejectedValueOnce(missing("work_claim.progress.v1"))
+			.mockResolvedValue(snapshot);
+		let upgraded!: () => void;
+		stop = installAgentUnfinishedSync({
+			read: vi.fn<AgentUnfinishedBackends["read"]>()
+				.mockRejectedValueOnce(missing("agent_unfinished.v1"))
+				.mockResolvedValue(new Map()),
+			progress,
+			watch(_listener, opened, withdrawn) {
+				withdrawn("local");
+				upgraded = () => opened("local");
+				return () => {};
+			},
+		});
+		await vi.advanceTimersByTimeAsync(300_000);
+		expect(progress).toHaveBeenCalledExactlyOnceWith("local");
+		expect(current()).toBeUndefined();
+
+		upgraded();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(current()).toEqual([item]);
+		expect(unfinishedAgents(useAgentUnfinished.getState())).toEqual({ "local:lead": true });
+	});
+
 	it("does not apply a reply overtaken by a feed reconnect on the same profile", async () => {
 		useWindowSidebarStore.getState().setTab("work");
 		useStore.setState({ agents: [managedAgentFixture({ id: "lead" })] });
