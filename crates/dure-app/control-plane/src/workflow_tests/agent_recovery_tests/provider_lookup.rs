@@ -144,6 +144,62 @@ fn install(state: &mut Arc<ServiceState>) -> (Arc<SlowLogins>, BackendRequest) {
 }
 
 #[tokio::test]
+async fn provider_suggestion_first_named_request_after_a_pause_includes_both_logins() {
+    use dure_provider_profile::login_evidence::Identity;
+
+    for (provider, model) in [("claude", "default"), ("codex", "fixture")] {
+        let (_root, mut state, _, _) =
+            recovery_pool_fixture_on(provider, None, &["east", "west"], &[], |_, _| false, None)
+                .await;
+        let (logins, mut wire) = install(&mut state);
+        let id = ProviderIdV1::new(provider).unwrap();
+        let policy = state
+            .store
+            .provider_recovery_policy(&id)
+            .await
+            .unwrap()
+            .unwrap();
+        let now = now_ms().unwrap();
+        let earlier = now - 11 * 60 * 1000;
+        for account in &policy.accounts {
+            let login = state.credential_profiles.lookup.bind(
+                Identity {
+                    provider: id.clone(),
+                    profile: account.execution_profile(),
+                    account: Some(account.profile.reference_id.clone()),
+                    model_owner: None,
+                    paid: false,
+                    written: None,
+                },
+                earlier,
+            );
+            login.confirm(earlier, earlier);
+            let listing = json!({"models":[{"value":model}]});
+            login.models(earlier, false, async move { Some(listing) });
+            tokio::task::yield_now().await;
+            // Hold a synthetic background refresh open. No program is run.
+            login.models(now, false, std::future::pending());
+        }
+        // One service has a fresh reading, the other has to ask its fixture runtime.
+        let probe = provider == "codex";
+        logins.failed_usage.store(probe, Ordering::SeqCst);
+        logins.via_runtime.store(probe, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        wire.body["model"] = json!(model);
+        let answer = dispatch(&state, &wire).await.unwrap();
+        assert_eq!(answer["providerId"], provider);
+        assert_eq!(answer["model"], model);
+        assert_eq!(answer["executionProfile"]["reference_id"], "east");
+        assert_eq!(answer["providerNotice"]["reason"], "room");
+        assert!(answer["providerNotice"].get("leftOut").is_none());
+        assert_eq!(
+            logins.probes.load(Ordering::SeqCst),
+            if probe { 2 } else { 0 }
+        );
+    }
+}
+
+#[tokio::test]
 async fn provider_suggestion_a_late_answer_only_confirms_the_login_that_stayed_signed_in() {
     let (_root, mut state, _, _) =
         recovery_pool_fixture(&["east", "west"], &[], |_, _| false).await;

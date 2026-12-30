@@ -12,11 +12,20 @@ fn recent(at: i64, now: i64) -> bool {
     (0..TEN_MINUTES).contains(&now.saturating_sub(at))
 }
 
+/// A file set identifies a managed profile, not the person signed in.
+/// It can preserve a model hint, never proof of access.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ModelOwner {
+    AccountGroup(String),
+    ManagedFiles(Vec<std::ffi::OsString>),
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Identity {
     pub provider: ProviderIdV1,
     pub profile: AgentExecutionProfileV1,
     pub account: Option<String>,
+    pub model_owner: Option<ModelOwner>,
     pub paid: bool,
     pub written: Option<i64>,
 }
@@ -39,6 +48,30 @@ impl Identity {
             }
     }
 
+    fn renewed_from(&self, old: &Self) -> bool {
+        self.provider == old.provider
+            && self.profile == old.profile
+            && self.account == old.account
+            && self.paid == old.paid
+            && self
+                .written
+                .zip(old.written)
+                .is_some_and(|(new, old)| new > old)
+            && self.model_owner == old.model_owner
+            && match &self.model_owner {
+                Some(ModelOwner::AccountGroup(pair)) => !pair.is_empty(),
+                Some(ModelOwner::ManagedFiles(files)) => {
+                    !files.is_empty()
+                        && matches!(
+                            &self.profile,
+                            AgentExecutionProfileV1::CredentialReference { credential_generation: Some(generation), .. }
+                                if !generation.is_empty()
+                        )
+                }
+                None => false,
+            }
+    }
+
     fn identified(&self) -> bool {
         self.account.is_some() || self.profile.reference_id().is_some()
     }
@@ -52,6 +85,7 @@ struct Facts {
     confirmed: Option<i64>,
     expires_at_ms: Option<i64>,
     models: Option<(i64, Value)>,
+    hint_only: bool,
     listing: bool,
     asking: Option<Answer>,
     invalidated: bool,
@@ -71,11 +105,14 @@ impl Login {
 
     /// Any waiter or late reply still holds this exact entry. Fence it
     /// before publishing its replacement, including its model list.
-    fn invalidate(&self) {
-        *self.lock() = Facts {
-            invalidated: true,
-            ..Facts::default()
-        };
+    fn invalidate(&self) -> Facts {
+        std::mem::replace(
+            &mut *self.lock(),
+            Facts {
+                invalidated: true,
+                ..Facts::default()
+            },
+        )
     }
 
     pub fn accepts(&self, at: i64, now: i64) -> bool {
@@ -148,10 +185,12 @@ impl Login {
         }
     }
 
-    /// One refresh for overlapping misses. Nobody waits for the listing.
+    /// A list can outlive sign-in evidence. Serve the last successful answer
+    /// while one background refresh runs, even if that refresh fails.
     pub fn models(
         self: &Arc<Self>,
         now: i64,
+        allow_hint: bool,
         read: impl Future<Output = Option<Value>> + Send + 'static,
     ) -> Option<Value> {
         let mut facts = self.lock();
@@ -159,6 +198,7 @@ impl Login {
             return None;
         }
         if let Some((at, models)) = &facts.models
+            && !facts.hint_only
             && recent(*at, now)
         {
             return Some(models.clone());
@@ -174,10 +214,17 @@ impl Login {
                     && let Some(models) = answer
                 {
                     facts.models = Some((now, models));
+                    facts.hint_only = false;
                 }
             });
         }
-        None
+        facts
+            .models
+            .as_ref()
+            .filter(|(at, _)| {
+                *at <= now && self.identity.identified() && (!facts.hint_only || allow_hint)
+            })
+            .map(|(_, models)| models.clone())
     }
 
     pub fn confirmed(&self, now: i64) -> bool {
@@ -198,6 +245,7 @@ impl Memory {
             let facts = entry.lock();
             let expired = facts.touched <= now
                 && !recent(facts.touched, now)
+                && (facts.models.is_none() || !entry.identity.identified())
                 && !facts.listing
                 && facts.asking.is_none();
             drop(facts);
@@ -207,6 +255,7 @@ impl Memory {
             !expired
         });
         let mut after = None;
+        let mut models = None;
         if let Some(index) = entries.iter().position(|old| {
             old.identity.provider == identity.provider
                 && old.identity.profile.reference_id() == identity.profile.reference_id()
@@ -216,14 +265,21 @@ impl Memory {
                 old.lock().touched = now;
                 return Arc::clone(old);
             }
-            old.invalidate();
+            let previous = old.invalidate();
+            if identity.renewed_from(&old.identity) {
+                models = previous.models;
+            }
             after = Some(now);
             entries.swap_remove(index);
         }
+        let hint_only =
+            models.is_some() && matches!(identity.model_owner, Some(ModelOwner::ManagedFiles(_)));
         let entry = Arc::new(Login {
             identity,
             after,
             facts: Mutex::new(Facts {
+                models,
+                hint_only,
                 touched: now,
                 ..Default::default()
             }),
@@ -266,6 +322,7 @@ impl Memory {
                     provider: provider.clone(),
                     profile: profile.clone(),
                     account: None,
+                    model_owner: None,
                     paid: false,
                     written: None,
                 },
@@ -293,6 +350,7 @@ mod tests {
                 credential_generation: Some(generation.into()),
             },
             account: None,
+            model_owner: Some(ModelOwner::ManagedFiles(vec!["one".into(), "two".into()])),
             paid: false,
             written: Some(5),
         }
@@ -319,6 +377,141 @@ mod tests {
         assert!(!login.confirmed(35));
     }
 
+    async fn with_models(memory: &Memory, id: Identity) -> Arc<Login> {
+        let login = memory.bind(id, 10);
+        login.confirm(10, 10);
+        assert!(
+            login
+                .models(10, false, async { Some(json!(["gemini"])) })
+                .is_none()
+        );
+        tokio::task::yield_now().await;
+        assert!(login.lock().models.is_some());
+        login
+    }
+
+    #[tokio::test]
+    async fn first_lookup_after_eleven_minutes_keeps_models_but_rechecks_sign_in() {
+        let memory = Memory::default();
+        let id = identity("first");
+        with_models(&memory, id.clone()).await;
+        let now = 10 + 11 * 60 * 1000;
+        let login = memory.bind(id, now);
+        assert!(!login.confirmed(now));
+        login.confirm(now, now);
+        assert!(login.confirmed(now));
+        assert_eq!(
+            login.models(now, false, async { None }),
+            Some(json!(["gemini"]))
+        );
+    }
+
+    #[tokio::test]
+    async fn renewal_keeps_only_the_completed_list_for_the_same_managed_login() {
+        let memory = Memory::default();
+        let mut id = identity("first");
+        let previous = with_models(&memory, id.clone()).await;
+        previous.set_expiry(500);
+        id.written = Some(20);
+        let renewed = memory.bind(id, 25);
+        assert!(previous.invalidated());
+        assert!(!renewed.confirmed(25));
+        assert_eq!(renewed.expires_at_ms(), None);
+        assert!(renewed.models(25, false, std::future::pending()).is_none());
+        assert_eq!(
+            renewed.models(25, true, async { None }),
+            Some(json!(["gemini"]))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_changed_file_set_or_generation_cannot_take_a_model_hint_or_a_late_refresh() {
+        let original = identity("first");
+        let mut changed_files = original.clone();
+        changed_files.model_owner =
+            Some(ModelOwner::ManagedFiles(vec!["one".into(), "three".into()]));
+        for (original, mut replacement) in [
+            (original.clone(), changed_files),
+            (original, identity("second")),
+            (identity(""), identity("")),
+        ] {
+            let memory = Memory::default();
+            let previous = with_models(&memory, original).await;
+            let (finish, wait) = oneshot::channel();
+            let now = TEN_MINUTES + 20;
+            let refresh = async move {
+                wait.await.unwrap();
+                Some(json!(["late"]))
+            };
+            assert!(previous.models(now, true, refresh).is_some());
+            replacement.written = Some(now);
+            let next = memory.bind(replacement, now + 1);
+            finish.send(()).unwrap();
+            tokio::task::yield_now().await;
+            assert!(previous.invalidated());
+            assert!(previous.lock().models.is_none());
+            assert!(!next.confirmed(now + 1));
+            assert!(next.models(now + 1, true, std::future::pending()).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_renewal_requires_the_same_account_and_organization_for_named_choices() {
+        let mut original = identity("first");
+        original.provider = ProviderIdV1::new("codex").unwrap();
+        original.account = Some("workspace".into());
+        original.model_owner = Some(ModelOwner::AccountGroup("workspace-user".into()));
+        for pair in [Some("workspace-user"), Some("workspace-other"), None] {
+            let memory = Memory::default();
+            with_models(&memory, original.clone()).await;
+            let mut next = original.clone();
+            next.model_owner = pair.map(|pair| ModelOwner::AccountGroup(pair.into()));
+            next.written = Some(20);
+            let login = memory.bind(next, 25);
+            assert!(!login.confirmed(25));
+            assert_eq!(
+                login.models(25, false, std::future::pending()).is_some(),
+                pair == Some("workspace-user")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn signing_out_before_renewal_removes_even_the_model_hint() {
+        let memory = Memory::default();
+        let mut id = identity("first");
+        with_models(&memory, id.clone()).await;
+        memory.revoke(&id.provider, &id.profile, 15);
+        id.written = Some(20);
+        let login = memory.bind(id, 25);
+        assert!(!login.confirmed(25));
+        assert!(login.models(25, true, std::future::pending()).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_does_not_date_the_list_or_confirm_the_login() {
+        let memory = Memory::default();
+        let login = with_models(&memory, identity("first")).await;
+        let now = TEN_MINUTES + 10;
+        let original = Some(json!(["gemini"]));
+        assert_eq!(login.models(now, false, async { None }), original);
+        tokio::task::yield_now().await;
+        assert_eq!(
+            login.models(now + 1, false, async { Some(json!(["new"])) }),
+            original
+        );
+        assert_eq!(
+            login.models(now + 1, false, async { panic!("duplicate") }),
+            original
+        );
+        tokio::task::yield_now().await;
+        assert_eq!(
+            login.models(now + 2, false, std::future::pending()),
+            Some(json!(["new"]))
+        );
+        assert!(!login.confirmed(now + 2));
+    }
+
     #[tokio::test]
     async fn provider_suggestion_coalesces_background_models_and_drops_a_late_list_after_sign_out()
     {
@@ -331,22 +524,25 @@ mod tests {
             wait.await.unwrap();
             Some(json!({"models":[]}))
         };
-        assert!(login.models(10, slow).is_none());
+        assert!(login.models(10, false, slow).is_none());
         assert!(
             login
-                .models(10, async { panic!("duplicate list") })
+                .models(10, false, async { panic!("duplicate list") })
                 .is_none()
         );
         tokio::task::yield_now().await;
         memory.revoke(&id.provider, &id.profile, 11);
         let next = memory.bind(id, 12);
         let expected = listing.clone();
-        assert!(next.models(12, async move { Some(expected) }).is_none());
+        assert!(
+            next.models(12, false, async move { Some(expected) })
+                .is_none()
+        );
         finish.send(()).unwrap();
         tokio::task::yield_now().await;
         assert!(login.lock().models.is_none());
         assert_eq!(
-            next.models(4000, async { panic!("warm lookup") }),
+            next.models(4000, false, async { panic!("warm lookup") }),
             Some(listing)
         );
         assert!(!next.confirmed(4000));

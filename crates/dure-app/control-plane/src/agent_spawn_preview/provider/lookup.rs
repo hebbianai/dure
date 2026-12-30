@@ -2,7 +2,7 @@
 //! verifies its selected login on the ordinary launch path.
 use crate::codex_structured_connection::SWITCH_LOGIN_PROBE;
 use crate::provider_login_observation::supersedes_report;
-use dure_provider_profile::login_evidence::{Identity, Login};
+use dure_provider_profile::login_evidence::{Identity, Login, ModelOwner};
 
 use super::*;
 use crate::SqliteDomainStore;
@@ -79,7 +79,7 @@ impl Source {
         else {
             return Ok(None);
         };
-        let stored = self
+        let (stored, _) = self
             .credentials
             .suggestion_stamp(&self.provider, &self.profile)
             .await
@@ -103,7 +103,7 @@ impl Source {
         seen: &ProviderLoginObservationV1,
         now: i64,
     ) -> Result<Identity, Value> {
-        let stored = self
+        let (stored, files) = self
             .credentials
             .suggestion_stamp(&self.provider, &self.profile)
             .await
@@ -132,6 +132,11 @@ impl Source {
             provider: self.provider.clone(),
             profile: self.profile.clone(),
             account: seen.account.clone(),
+            model_owner: seen
+                .group_identity
+                .clone()
+                .map(ModelOwner::AccountGroup)
+                .or(files),
             paid: seen.pay_by_use,
             written: stored.written_at_ms,
         })
@@ -196,6 +201,7 @@ impl Source {
         seen: &ProviderLoginObservationV1,
         now: i64,
         needs_models: bool,
+        allow_hint: bool,
         room: &mut ProviderLaunchRoomV1,
     ) -> Result<Option<Value>, Value> {
         let login = self.bind(seen, now).await?;
@@ -209,7 +215,7 @@ impl Source {
         if !needs_models {
             return Ok(None);
         }
-        Ok(self.models(&login, now))
+        Ok(self.models(&login, now, allow_hint))
     }
 
     async fn ask(&self, login: &Arc<Login>, now: i64) -> Result<bool, Value> {
@@ -246,10 +252,10 @@ impl Source {
     }
 
     /// Never wait for model discovery on the suggestion's deadline.
-    fn models(&self, login: &Arc<Login>, now: i64) -> Option<Value> {
+    fn models(&self, login: &Arc<Login>, now: i64, allow_hint: bool) -> Option<Value> {
         let source = self.clone();
         let initial = Arc::clone(login);
-        login.models(now, async move {
+        login.models(now, allow_hint, async move {
             let answer = source.catalog().await.ok()??;
             source.current(&initial).await.then_some(answer)
         })
@@ -389,7 +395,7 @@ pub(crate) async fn on_catalog(state: &Arc<ServiceState>, provider: &ProviderIdV
                     .await
                     .is_ok()
             {
-                source.models(&login, now);
+                source.models(&login, now, false);
             }
         }
     });

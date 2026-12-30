@@ -342,8 +342,11 @@ async fn check(
     let source = lookup::Source::new(state, provider, profile);
     room.0.superseded_sign_out_at_ms = source.check_report(&login, now).await?;
     let listing = if suggestion {
+        // A managed profile's old list can only hint at an unnamed model.
+        // Explicit choices and the actual launch require their own checks.
+        let allow_hint = automatic_group && candidate.settings.effort.is_none();
         let models = source
-            .suggest(&login, now, needs_catalog, &mut room.0)
+            .suggest(&login, now, needs_catalog, allow_hint, &mut room.0)
             .await?;
         inconclusive = needs_catalog && models.is_none();
         models
@@ -958,8 +961,10 @@ mod tests {
     fn provider_choice_requires_an_exact_model_effort_and_runtime() {
         let catalog = json!({"chatRuntimeVersion":"2.1.9", "models":[
             {"value":"large","supportedEffortLevels":["high"],"minimumRuntimeVersion":"2.1.10"},
-            {"value":"small","isDefault":true,"supportedEffortLevels":["low"]}
+            {"value":"small","isDefault":true,"supportedEffortLevels":["low"]},
+            {"value":"default","minimumRuntimeVersion":"2.1.10"}
         ]});
+        assert!(!offers(&catalog, Some("default"), None, true));
         assert!(offers(&catalog, Some("large"), Some("high"), false));
         assert!(!offers(&catalog, Some("large"), Some("high"), true));
         assert!(!offers(&catalog, Some("small"), Some("high"), true));
