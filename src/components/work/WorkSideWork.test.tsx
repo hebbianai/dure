@@ -217,3 +217,19 @@ it("keeps a delayed refusal from opening a terminal after leaving the card", asy
 	await act(async () => refuse());
 	expect(select).not.toHaveBeenCalled();
 });
+
+it("shows an unconfirmed resume answer without offering a second press", async () => {
+	hostSays("resume_choice");
+	const select = vi.fn();
+	render(<WorkSideWork agent={agent} nativeView="conversation" onSelectNativeView={select} />);
+	mocks.answers.mockRejectedValueOnce({ code: "backend_request_deadline_exceeded" });
+	await act(() => vi.advanceTimersByTimeAsync(500));
+	const summary = { name: t("agents.resumeChoice.summary") };
+	await act(async () => fireEvent.click(screen.getByRole("button", summary)));
+	expect(screen.getByRole("alert").textContent).toContain(t("agents.nativeChat.answer.error.unconfirmed"));
+	expect(screen.queryByRole("button", summary)).toBeNull();
+	expect(select).not.toHaveBeenCalled();
+	fireEvent.click(screen.getByRole("button", { name: t("agents.resumeChoice.terminal") }));
+	expect(select).toHaveBeenCalledWith("terminal");
+	expect(mocks.answers).toHaveBeenCalledOnce();
+});

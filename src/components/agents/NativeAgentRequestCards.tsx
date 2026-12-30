@@ -62,7 +62,7 @@ export interface NativeAgentRequestAnswerState {
 export interface NativeAgentRequestsView extends NativeAgentRequests {
 	readonly agentId: string;
 	readonly agentTitle?: string;
-	resumeFromSummary(onRefused?: () => void): void;
+	resumeFromSummary(onChanged?: () => void): void;
 	readonly terminalEpoch?: string;
 	/** This window's answers to the whole ask, where the Host takes them. */
 	readonly answering?: NativeAgentQuestionAnswering;
@@ -112,7 +112,7 @@ export function useNativeAgentRequests(
 			backendProfileId: string;
 			expectedTerminalEpoch: string;
 		}) => Promise<unknown>,
-		onRefused?: () => void,
+		onChanged?: () => void,
 	) => {
 		if (
 			!backendProfileId ||
@@ -129,12 +129,9 @@ export function useNativeAgentRequests(
 			});
 			setRequestAnswer({ attentionId, state: "sent" });
 		} catch (cause) {
-			setRequestAnswer({
-				attentionId,
-				state: "failed",
-				failure: nativeAgentInputFailure(cause),
-			});
-			onRefused?.();
+			const failure = nativeAgentInputFailure(cause);
+			setRequestAnswer({ attentionId, state: "failed", failure });
+			if (failure.code === "agent_runtime_native_answer_changed") onChanged?.();
 		}
 	};
 	const sendOption = (
@@ -207,14 +204,14 @@ export function useNativeAgentRequests(
 		...requests,
 		agentId: agent.id,
 		agentTitle,
-		resumeFromSummary: (onRefused) => {
+		resumeFromSummary: (onChanged) => {
 			if (!requests.resumeChoice) return;
 			const { attentionId } = requests.resumeChoice;
 			const { question, option } = RESUME_SUMMARY_ANSWER;
 			void sendAnswer(
 				attentionId,
 				(target) => answerNativeAgentQuestion(target, attentionId, question, option),
-				onRefused,
+				onChanged,
 			);
 		},
 		...(given ? { answering: given } : {}),
@@ -273,6 +270,11 @@ function ResumeChoiceCard({
 				agent: requests.agentTitle ?? requests.agentId,
 				provider: PROVIDERS.claude.label,
 			})}
+			{requests.answer?.failure && (
+				<div role="alert" className="mt-2">
+					<ActionErrorText presentation={presentNativeAgentAnswerError(requests.answer.failure)} />
+				</div>
+			)}
 			<div ref={actions} className="mt-2 flex flex-wrap gap-2">
 				{requests.answersHere && (
 					<Button
