@@ -15,7 +15,7 @@ use dure_team::id::{AgentRef, DeliveryId, HomeId, PrincipalId, PrincipalKind, Re
 use futures_util::future::BoxFuture;
 
 use super::child_result_delivery_tests::{chat_coordinator, manage_coordinator, parent_message};
-use super::team_personal_tests::{add, client, command, notes, switch};
+use super::team_personal_tests::{add, client, command, notes};
 use super::*;
 use crate::agent_change_feed::AgentChangeEvent;
 use crate::phone_hub::personal_route::{
@@ -96,7 +96,6 @@ impl Mentioned {
         let (context, _) = prepare_exact_session_run(&state).await;
         manage_coordinator(&state).await;
         state.phone_hub.host(Weak::new()).await.unwrap();
-        switch(&state, true).await;
         let notes = notes(&state).await;
         let agent = add(&state, AGENT, &notes).await;
         Self {
@@ -606,7 +605,6 @@ async fn phone_resume_delivers_a_waiting_mention_once() {
     let wakes = FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed; 4]);
     state.workflow_prompt_deliverer = Arc::new(wakes.clone());
     state.phone_hub.host(Weak::new()).await.unwrap();
-    switch(&state, true).await;
     let notes = notes(&state).await;
     let agent = add(&state, AGENT, &notes).await;
     let mentioned = Mentioned {
