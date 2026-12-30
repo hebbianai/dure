@@ -5,7 +5,7 @@ import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
 import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
-import { useAskingServers, useFolderQuestions } from "./folderQuestions";
+import { answerFolderQuestion, useAskingServers, useFolderQuestions } from "./folderQuestions";
 
 interface Watch {
 	profiles(): ReadonlySet<string>;
@@ -15,6 +15,7 @@ interface Watch {
 }
 const feed = vi.hoisted(() => ({
 	read: vi.fn<(server?: string) => Promise<readonly unknown[]>>(async () => []),
+	give: vi.fn(async () => {}),
 	watched: new Map<string, { opened(): void; changed(): void; lost(): void }>(),
 }));
 vi.mock("@/lib/ipc", async (original) => ({
@@ -24,6 +25,7 @@ vi.mock("@/lib/ipc", async (original) => ({
 vi.mock("@/lib/ipc/dureFolderQuestions", async (original) => ({
 	...(await original<typeof import("@/lib/ipc/dureFolderQuestions")>()),
 	readFolderQuestions: feed.read,
+	giveFolderTrust: feed.give,
 }));
 vi.mock("@/lib/agents/backendProfileFeedWatch", () => ({
 	backendFeedRetryDelayMs: () => 1,
@@ -107,4 +109,21 @@ it("knows the servers that hear this app, from when the feed opens until it is l
 	await act(async () => feed.watched.get("build-box")?.opened());
 	unmount();
 	expect(asking()).toEqual([]);
+});
+
+it("shows the question as it is now when an answer is refused (#4425)", async () => {
+	const shared = { operationId: "start-1", provider: "codex", account: null } as FolderQuestion;
+	const named = { ...shared, account: "codex-work" } as FolderQuestion;
+	feed.read.mockReset().mockResolvedValue([shared]);
+	const { result } = renderHook(() => useFolderQuestions(true));
+	await waitFor(() => expect(feed.watched.has("local")).toBe(true));
+	feed.watched.get("local")?.opened();
+	await waitFor(() => expect(result.current).toEqual([shared]));
+	feed.read.mockResolvedValue([named]);
+	feed.give.mockRejectedValueOnce(new Error("no agent waits for this"));
+	await act(async () => {
+		await expect(answerFolderQuestion(shared, true, [shared])).rejects.toThrow("no agent waits");
+	});
+	await waitFor(() => expect(result.current).toEqual([named]));
+	expect(feed.give).toHaveBeenCalledOnce();
 });

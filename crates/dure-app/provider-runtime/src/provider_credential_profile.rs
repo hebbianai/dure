@@ -2278,6 +2278,34 @@ where
         settled
     }
 
+    /// The account a question about `folder` names for the login `account` of
+    /// `execution_profile`, or none where the answer counts for every account.
+    /// Where the person's own login trusts the folder already, only a login that
+    /// doesn't follow it needs an answer of its own.
+    pub async fn folder_trust_account(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        account: &str,
+        folder: &str,
+    ) -> Option<String> {
+        let provider = provider_id.as_str().to_owned();
+        let asked = PathBuf::from(folder);
+        let shared = self.in_trust_homes(move |_, home| {
+            Ok(dure_provider_profile::shared_trust(home, &provider, &asked))
+        });
+        let reaches = match shared.await {
+            Ok(Some(true)) => {
+                self.workspace_trusted(provider_id, execution_profile, Path::new(folder))
+                    .await
+                    == Ok(true)
+            }
+            Ok(Some(false)) => true,
+            Ok(None) | Err(_) => false,
+        };
+        (!reaches).then(|| account.to_owned())
+    }
+
     /// Runs `change` with Dure's home and the person's, away from the runtime:
     /// it may wait for another agent's write to the same record. Says whether
     /// it worked; without a home there is nothing to change.

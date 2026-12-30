@@ -85,7 +85,7 @@ pub use project_accounts::{
 };
 pub use trust_grants::{
     AnsweredPhone, FolderTrustGrant, ProjectTrust, TrustAnsweredOn, folder_trust_grants,
-    grant_folder_trust, grant_project_trust, project_trust, take_back_folder_trust,
+    grant_folder_trust, grant_project_trust, project_trust, shared_trust, take_back_folder_trust,
 };
 pub use trust_made::{end_made_trust, settle_made_trust, trust_made_folder};
 

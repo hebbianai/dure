@@ -29,6 +29,9 @@ type Asked = ReadonlyMap<string, Questions>;
 const LOCAL = "local";
 const NOTHING: Asked = new Map();
 
+/** Reads the questions of a backend in reach again, by its profile. */
+const readers = new Map<string, () => void>();
+
 /** The servers this window asks the person for now, by backend profile: each
  * takes their answers, and has said that it hears this app. */
 export const useAskingServers = create<{ servers: ReadonlySet<string> }>()(() => ({
@@ -133,10 +136,12 @@ function follow(
 				apply: () => read(),
 				opened: () => {
 					serverAsks(profileId, true);
+					readers.set(profileId, () => read());
 					read();
 				},
 				withdraw: () => {
 					serverAsks(profileId, false);
+					readers.delete(profileId);
 					// No answer reaches a server that is out of reach.
 					if (here) return;
 					drop();
@@ -149,6 +154,7 @@ function follow(
 	);
 	return () => {
 		ended = true;
+		readers.delete(profileId);
 		serverAsks(profileId, false);
 		stop?.();
 		drop();
@@ -217,7 +223,12 @@ export async function answerFolderQuestion(
 	} catch (error) {
 		const code = asRecord(error)?.code;
 		const refused = typeof code === "string" ? REFUSED[code] : undefined;
-		if (!refused) throw error;
+		if (!refused) {
+			// The question may be another by now, such as for one account instead of
+			// all: the card then asks that one.
+			readers.get(question.server ?? LOCAL)?.();
+			throw error;
+		}
 		// Going on is what makes the start ask again, about the folder as it is now.
 		if (refused === "folder_changed") {
 			const receipt = await settleFolderQuestion(question, "go_on");

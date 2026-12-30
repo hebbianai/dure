@@ -1149,6 +1149,7 @@ export const en: Record<string, string> = {
   "home.folderAsk.onServer": "on {server}",
   "home.folderAsk.account": "Account: {account}",
   "home.folderAsk.ownLogin": "Your own login",
+  "home.folderAsk.codexOwnLogin": "Your own login and your other Codex accounts",
   "home.folderAsk.forAgent": "To start the agent {agent}",
   "home.folderAsk.forSchedule": "To run the schedule {schedule}",
   "home.folderAsk.askedBy": "{asker} asked to start the agent {agent}",

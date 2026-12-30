@@ -665,6 +665,7 @@ export const ko: Record<string, string> = {
   "home.folderAsk.onServer": "{server}",
   "home.folderAsk.account": "계정: {account}",
   "home.folderAsk.ownLogin": "내 기본 로그인",
+  "home.folderAsk.codexOwnLogin": "내 기본 로그인과 다른 Codex 계정",
   "home.folderAsk.forAgent": "{agent} 에이전트를 시작하려면 필요합니다",
   "home.folderAsk.forSchedule": "{schedule} 일정을 실행하려면 필요합니다",
   "home.folderAsk.askedBy": "{asker} 에이전트가 {agent} 에이전트를 시작하려고 합니다",

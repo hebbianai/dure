@@ -21,6 +21,7 @@ use std::path::Path;
 
 use super::claude_shapes::{self, Shape};
 use super::kept_settings::digest;
+use super::trust_file::folder_key;
 
 /// A settings document: TOML or JSON.
 pub(super) trait Document: Clone + PartialEq + Serialize {
@@ -400,6 +401,7 @@ impl Rules {
         home: &[u8],
         account: Option<&[u8]>,
         last: Option<&Value>,
+        answered: &[String],
     ) -> Merged {
         let read = |content| D::read(as_text(content)?);
         // An account without a file has removed nothing.
@@ -412,7 +414,7 @@ impl Rules {
         let Some(home_document) = read(home) else {
             return Merged::Unreadable;
         };
-        let merged = self.merge(&home_document, &account_document, last);
+        let merged = self.merge(&home_document, &account_document, last, answered);
         // As a person or the provider wrote it, wherever that is possible.
         let content = if merged == home_document {
             None
@@ -421,10 +423,17 @@ impl Rules {
         } else {
             merged.write().map(String::into_bytes)
         };
-        Merged::From(
-            content.unwrap_or_else(|| home.to_vec()),
-            digests(&home_document),
-        )
+        let mut from = digests(&home_document);
+        if let Some(table) = self.folders {
+            keep_account_trust(
+                table,
+                [&home_document, &account_document],
+                last,
+                answered,
+                &mut from,
+            );
+        }
+        Merged::From(content.unwrap_or_else(|| home.to_vec()), from)
     }
 
     /// Whether the account's content allows nothing beyond what it would get.
@@ -434,6 +443,7 @@ impl Rules {
         home: &[u8],
         account: &[u8],
         last: Option<&Value>,
+        answered: &[String],
     ) -> bool {
         let read = |content| D::read(as_text(content)?);
         let Some((home, account)) = read(home).zip(read(account)) else {
@@ -447,7 +457,10 @@ impl Rules {
         if !self.is_loaded(&mut Vec::new(), Some(&home), &account) {
             return false;
         }
-        let (due, has) = (limits(&self.merge(&home, &account, last)), limits(&account));
+        let (due, has) = (
+            limits(&self.merge(&home, &account, last, answered)),
+            limits(&account),
+        );
         let places: BTreeSet<_> = due.keys().chain(has.keys()).collect();
         places.into_iter().all(|place| {
             let limit = self.limit(Place::of(place));
@@ -477,14 +490,27 @@ impl Rules {
     }
 
     /// What the account gets. `last` is the home at the last launch, when that
-    /// is known.
-    pub(super) fn merge<D: Document>(&self, home: &D, account: &D, last: Option<&Value>) -> D {
+    /// is known, and `answered` the folders the person trusted for this account.
+    pub(super) fn merge<D: Document>(
+        &self,
+        home: &D,
+        account: &D,
+        last: Option<&Value>,
+        answered: &[String],
+    ) -> D {
         let place = &mut Vec::new();
         let merged = self
             .merge_at(place, Some(home), Some(account), last.map(Some), None)
             .unwrap_or_else(|| D::table(Vec::new()));
         let merged = match self.folders {
-            Some(table) => trusting_no_more(merged, home, table),
+            Some(table) => {
+                let merged = trusting_no_more(merged, home, table);
+                if last.is_some() {
+                    merged
+                } else {
+                    without_unknown_trust(merged, home, table, answered)
+                }
+            }
             None => merged,
         };
         self.references.iter().fold(merged, |merged, reference| {
@@ -538,8 +564,13 @@ impl Rules {
                 return merge_hooks(place, home, account.filter(|_| is_open), last, shape);
             }
             if matches!(limit, Limit::Trust) {
-                let untrusted = home_value.is_some_and(|value| value == "untrusted");
-                return if untrusted { home } else { own(place) }.cloned();
+                if home_value.is_some_and(|value| value == "untrusted") {
+                    return home.cloned();
+                }
+                if last.is_none() && account_value.is_some_and(|value| value == "untrusted") {
+                    return account.cloned();
+                }
+                return own(place).cloned();
             }
             // What the home allows its own server is no answer for another one
             // the account has under that name.
@@ -846,6 +877,76 @@ fn with_table<D: Document>(document: &D, table: &str, inside: Vec<(String, D)>) 
         tables.push((table.to_string(), D::table(inside)));
     }
     D::table(tables)
+}
+
+/// What the account said about a folder before the home said the same is not a
+/// copy: recorded as one, it would follow the home's answer when that changes.
+/// With nothing known of the last launch it may be a copy, and counts as one,
+/// unless it was `answered` for this account.
+fn keep_account_trust<D: Document>(
+    table: &str,
+    [home, account]: [&D; 2],
+    last: Option<&Value>,
+    answered: &[String],
+    from: &mut Value,
+) {
+    let projects = |doc| Document::entry(doc, table).and_then(Document::entries);
+    let (Some(shared), Some(own)) = (projects(home), projects(account)) else {
+        return;
+    };
+    let said = |project: &D| project.entry("trust_level").and_then(Document::text);
+    let table = digest(table.as_bytes());
+    let level = digest(b"trust_level");
+    for (folder, project) in shared {
+        let same = own.iter().any(|(name, project_there)| {
+            *name == folder && said(project_there).is_some_and(|it| Some(it) == said(project))
+        });
+        if !same {
+            continue;
+        }
+        let key = digest(folder.as_bytes());
+        let source = &mut from[&table][&key];
+        let its_own = match last {
+            Some(last) => last[&table][&key][&level] != source[&level],
+            None => answered
+                .iter()
+                .any(|it| folder_key(it) == folder_key(folder)),
+        };
+        if its_own && let Some(project) = source.as_object_mut() {
+            project.remove(&level);
+        }
+    }
+}
+
+/// `merged` without the trust only the account has, for an account nobody knows
+/// the last launch of: it may be a copy of an answer the person took back since.
+/// At worst Codex asks once more. What the person `answered` for this account
+/// stays.
+fn without_unknown_trust<D: Document>(merged: D, home: &D, table: &str, answered: &[String]) -> D {
+    let level = |folder: &D| folder.entry("trust_level").and_then(Document::text);
+    let is_unknown = |name: &str, folder: &D| {
+        let at_home = home.entry(table).and_then(|folders| folders.entry(name));
+        level(folder).is_some_and(|it| it != "untrusted")
+            && at_home.and_then(level).is_none()
+            && !answered.iter().any(|it| folder_key(it) == folder_key(name))
+    };
+    let folders = merged.entry(table).map(owned_entries).unwrap_or_default();
+    if !folders
+        .iter()
+        .any(|(name, folder)| is_unknown(name, folder))
+    {
+        return merged;
+    }
+    let kept = folders.into_iter().filter_map(|(name, folder)| {
+        if !is_unknown(&name, &folder) {
+            return Some((name, folder));
+        }
+        let mut rest = owned_entries(&folder);
+        rest.retain(|(setting, _)| setting != "trust_level");
+        (!rest.is_empty()).then(|| (name, D::table(rest)))
+    });
+    let kept = kept.collect();
+    with_table(&merged, table, kept)
 }
 
 /// `merged` without the trust the account has in a folder inside one that the
