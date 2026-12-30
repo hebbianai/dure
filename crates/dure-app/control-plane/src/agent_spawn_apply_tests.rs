@@ -3651,6 +3651,40 @@ async fn claude_spawn_binds_its_agent_before_watching_the_launch_prompt() {
     assert_eq!(*launcher.bound_during_watch.lock().unwrap(), vec![true]);
 }
 
+/// Claude's first act can be a question to the person, seconds after its
+/// brief. That is no missing sign-in: the agent is at work on the brief.
+#[tokio::test]
+async fn claude_spawn_that_asks_the_person_first_claims_the_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let planned = planned_native_claude_prompt_spawn(&store).await;
+    let body = apply_body(&planned, "private prompt");
+    let launcher = RecordingLauncher::showing(LaunchPromptObservation::InputRequired(None));
+    let prompt_deliverer = FixturePromptDeliverer {
+        calls: Arc::new(AtomicUsize::new(0)),
+        uncertain: false,
+    };
+    let applied = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(execution_with_prompt_target(
+            &launcher,
+            &prompt_deliverer,
+            &TRUSTED_CLAUDE_WORKSPACE_PREPARER,
+            &FixturePromptActivityObserver::observed(),
+            dure_app::AgentProviderPromptTargetV1::ProviderEvent,
+        )),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(applied.state, AgentSpawnJournalStateV1::Succeeded);
+    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
+}
+
 /// Claude Code with a missing or expired login submits its brief, then ends
 /// that turn at sign-in ("Not logged in",
 /// "Login reached its time limit") and sits idle (#568; reproduced on Claude
