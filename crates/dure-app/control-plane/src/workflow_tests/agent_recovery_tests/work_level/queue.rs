@@ -90,6 +90,9 @@ async fn queue_fixture() -> (TempDir, Arc<ServiceState>, TempDir, Value) {
     .await;
     use crate::service_fixture::{FakeLauncher, LaunchOutcome};
     let state = Arc::get_mut(&mut owner).unwrap();
+    // Applying the recorded plan reads the original start note. Give it
+    // the same isolated message store as the other queue fixtures.
+    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
     state.credential_aware_workflow_launcher =
         Arc::new(FakeLauncher::new([LaunchOutcome::Fail("fixture_stopped")]));
     state.agent_providers =
