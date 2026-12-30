@@ -45,15 +45,8 @@ use tempfile::TempDir;
 use super::*;
 use crate::fixture_executable::write_fixture_executable;
 
+pub(crate) use dure_provider_runtime::fixture_store::sql;
 pub(crate) use {launch::*, prompt::*, requests::*, structured::*};
-
-/// Puts `store` in a state its own rules lead to only by a longer way.
-pub(crate) async fn sql(store: &SqliteDomainStore, statement: &'static str) {
-    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(store.database_path());
-    let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
-    sqlx::query(statement).execute(&pool).await.unwrap();
-    pool.close().await;
-}
 
 /// The process's own home, which only a QA runner's own may be written to: a
 /// test run by hand would write to the person's.

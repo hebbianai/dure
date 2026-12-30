@@ -453,7 +453,7 @@ async fn provider_suggestion_keeps_a_known_last_hour_on_a_recently_confirmed_log
         &provider,
         &profile,
         &seen,
-        &crate::listed_sign_ins::ListedSignIn {
+        &crate::provider_credential_profile::test_support::ListedSignIn {
             confirmed: true,
             signed_in: Some(true),
             login_expires_at_ms: Some(now + 30 * 60 * 1000),

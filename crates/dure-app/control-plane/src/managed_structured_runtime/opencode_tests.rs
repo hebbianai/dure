@@ -6,8 +6,7 @@ use tokio::time::{Duration, timeout};
 use super::conformance_support::*;
 use crate::acp_connection_driver::{OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD};
 use crate::hmux_session_inspection::AgentBusyReason;
-use crate::json_rpc_socket_client::JsonRpcSocketClient;
-use crate::timeline_bridge_test_support::{told_failure, turn_ends};
+use crate::timeline_bridge_test_support::{JsonRpcSocketClient, told_failure, turn_ends};
 
 #[test]
 #[ignore = "requires isolated OpenCode, fake LLM, and actual Hmux conformance fixture"]

@@ -1,4 +1,4 @@
-pub(crate) use crate::activity::{AgentActivityEvidence, AgentBusyReason};
+pub(crate) use dure_provider_runtime::activity::{AgentActivityEvidence, AgentBusyReason};
 use hmux_client::ManagedStopQuiescenceFence;
 use hmux_session_protocol::{FreshPromptLetGoReason, FreshPromptProjection, FreshPromptState};
 use serde::{Deserialize, Serialize};
