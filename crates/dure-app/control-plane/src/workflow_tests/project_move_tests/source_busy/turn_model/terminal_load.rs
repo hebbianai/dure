@@ -381,6 +381,52 @@ async fn terminal_load_counts_the_terminal_between_two_chat_periods() {
     }
 }
 
+/// A terminal that was started again names an operation of its own, which is no
+/// move.
+#[tokio::test]
+async fn terminal_load_counts_a_terminal_whose_last_operation_is_no_move() {
+    for provider in ["claude", "codex"] {
+        let (root, _destination, mut state, _) = setup_provider_mode(
+            vec![],
+            provider,
+            AgentInteractionProfileV1::StructuredProtocol,
+        )
+        .await;
+        let id = AgentIdV1::new("coordinator-1").unwrap();
+        let binding = state
+            .agent_conversations
+            .service()
+            .binding_for_agent(&id)
+            .await
+            .unwrap()
+            .unwrap();
+        let start = crate::now_ms().unwrap();
+        move_to_terminal(&state, &binding, start).await;
+        let prompts: Vec<_> = (0..46).map(|n| input(provider, start + n, "Go")).collect();
+        append(&root, provider, &prompts);
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&state.descriptor.database_path)
+                .foreign_keys(false),
+        )
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM agent_runtime_transitions")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        state.compactions = Default::default();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let body = json!({"schemaVersion":1,"agentId":id,"dayStartMs":start-60_000});
+        assert_eq!(
+            read(&state, &body).await.unwrap()["load"]["messageCount"],
+            46,
+            "{provider}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn terminal_load_keeps_only_pre_chat_inputs_across_a_move_and_restart() {
     for provider in ["claude", "codex"] {

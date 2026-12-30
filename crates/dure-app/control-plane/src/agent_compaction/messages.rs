@@ -61,19 +61,18 @@ impl History {
         let mut current = selection.clone();
         let mut end = i64::MAX;
         while let Some(operation) = &current.selected_by_operation_id {
-            let change = state
-                .store
-                .agent_runtime_transition(operation)
-                .await
-                .ok()??;
+            // A terminal that was started again, also on another account, is
+            // no move in this journal. It was a terminal before that too.
+            let Some(change) = state.store.agent_runtime_transition(operation).await.ok()? else {
+                break;
+            };
             let source = change.intent.source;
             if source.provider_id != current.provider_id
+                || source.agent_id != current.agent_id
+                || source.revision >= current.revision
                 || change.intent.provider_conversation_ref.as_option() != Some(conversation)
             {
                 break;
-            }
-            if source.revision >= current.revision || source.agent_id != current.agent_id {
-                return None;
             }
             if source.interaction_profile != current.interaction_profile {
                 // Selection and transition commit share this timestamp.
