@@ -1607,6 +1607,17 @@ async fn a_retried_chat_replacement_keeps_its_target_after_the_history_settles()
 /// refusing the earlier Chat's binding.
 #[tokio::test]
 async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timeline() {
+    terminal_opens_its_own_timeline(CODEX_PROVIDER_ID).await;
+}
+
+/// The same where the earlier Chat was another provider's: the Agent moved
+/// here in its terminal (#2857).
+#[tokio::test]
+async fn a_terminal_that_came_from_another_provider_opens_as_a_chat() {
+    terminal_opens_its_own_timeline("claude").await;
+}
+
+async fn terminal_opens_its_own_timeline(earlier_provider: &str) {
     let root = crate::fixture_files::private_root();
     let discovery_root = root.path().join("discovery");
     let state_root = root.path().join("state");
@@ -1628,12 +1639,20 @@ async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timel
     seed(&store, root.path(), 1).await;
     let agent_id = AgentIdV1::new("agent-codex-scale-0").unwrap();
     let agent = store.agent(&agent_id).await.unwrap().unwrap();
+    let earlier_agent = dure_app::AgentRecordV1 {
+        provider_id: ProviderIdV1::new(earlier_provider).unwrap(),
+        ..agent.clone()
+    };
+    let came_from_claude = earlier_provider != CODEX_PROVIDER_ID;
+    if came_from_claude {
+        crate::service_fixture::sql(&store, "UPDATE agents SET provider_id = 'claude'").await;
+    }
     let conversation_service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
     // The earlier Chat, dormant since the Agent moved to its Terminal.
     let earlier = conversation_service
         .create(
             &initial_binding(
-                &agent,
+                &earlier_agent,
                 &StructuredProviderOpenRequestV1 {
                     agent_id: agent_id.clone(),
                     execution_profile: AgentExecutionProfileV1::ProviderDefault,
@@ -1648,6 +1667,9 @@ async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timel
         )
         .await
         .unwrap();
+    if came_from_claude {
+        crate::service_fixture::sql(&store, "UPDATE agents SET provider_id = 'codex'").await;
+    }
     let source = AgentRuntimeSelectionV1 {
         schema_version: 1,
         agent_id: agent_id.clone(),
@@ -1772,6 +1794,7 @@ async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timel
         target.provider_conversation_ref.as_deref(),
         Some("conversation-after-clear")
     );
+    assert_eq!(target.provider_id.as_str(), CODEX_PROVIDER_ID);
     assert_eq!(target.runtime, transition_runtime(&stopped));
     assert_eq!(target.binding_revision, earlier.binding_revision + 1);
     assert_ne!(target.timeline_epoch, earlier.timeline_epoch);
