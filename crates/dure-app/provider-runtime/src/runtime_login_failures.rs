@@ -55,7 +55,7 @@ pub(crate) fn public_check_in(detail: &str) -> Option<&str> {
 }
 
 #[cfg_attr(not(test), cfg(feature = "test-support"))]
-pub const WINDOWS_ACCOUNT_REFUSAL: &str = "credential_multiple_accounts_unsupported: Only Codex can have several accounts on Windows yet.";
+pub const WINDOWS_ACCOUNT_REFUSAL: &str = "credential_multiple_accounts_unsupported: Only Codex and Claude can have several accounts on Windows yet.";
 
 #[test]
 fn windows_account_refusal_is_public_without_becoming_a_journal_check() {

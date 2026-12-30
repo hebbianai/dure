@@ -824,7 +824,6 @@ async fn a_git_read_that_timed_out_once_still_starts_the_agent_once() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn agent_spawn_first_setup_refuses_before_checkout_and_retries_the_same_start() {
     let (root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     state.agent_providers = Arc::new(provider_extension::test_launcher_provider_registry(
@@ -957,7 +956,6 @@ async fn agent_spawn_first_setup_refuses_before_checkout_and_retries_the_same_st
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn first_setup_checks_the_actual_shared_account_and_its_default_login() {
     let (root, _, _, _) = fixture(vec![]).await;
     let home = root.path();

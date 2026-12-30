@@ -31,7 +31,6 @@ fn readings(home: &Path, now: i64, first: i64, second: i64) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_start() {
     let now = now_ms().unwrap() / 1000;
     let (_root, mut state, runtime, _) =

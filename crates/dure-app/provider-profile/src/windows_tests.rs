@@ -149,7 +149,7 @@ fn a_default_login_needs_no_account_folder_and_a_second_of_claude_is_refused_bef
     let root = tempfile::tempdir().unwrap();
     let home = root.path().to_str().unwrap();
     let app = root.path().join(".dure");
-    let refused = "credential_multiple_accounts_unsupported: Only Codex can have several accounts on Windows yet.";
+    let refused = "credential_multiple_accounts_unsupported: Only Codex and Claude can have several accounts on Windows yet.";
     for provider in ["claude", "antigravity", "kimi"] {
         prepare_managed_provider_profile(provider, home, None, None).unwrap();
         assert_eq!(

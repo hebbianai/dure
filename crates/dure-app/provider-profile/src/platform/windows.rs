@@ -5,12 +5,12 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
 /// Whether `provider` can have further accounts beside the person's own login.
 pub(crate) fn multiple_accounts_of(provider: &str) -> Result<(), String> {
-    if provider == "codex" {
+    if matches!(provider, "codex" | "claude") {
         return Ok(());
     }
     Err(typed_error(
         "credential_multiple_accounts_unsupported",
-        "Only Codex can have several accounts on Windows yet.",
+        "Only Codex and Claude can have several accounts on Windows yet.",
     ))
 }
 

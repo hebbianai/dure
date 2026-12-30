@@ -766,7 +766,6 @@ async fn project_move_does_not_substitute_a_later_idle_observation_before_or_aft
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn claude_project_move_keeps_exact_history_and_account_at_destination_after_reconnect() {
     let (root, destination, mut state, launcher) =
         setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
@@ -828,7 +827,6 @@ async fn claude_project_move_keeps_exact_history_and_account_at_destination_afte
 /// Only the folder Hmux recorded for the ended session says where the next one
 /// starts, and without that it starts at the root (#2062).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_goes_on_where_the_ended_claude_session_ran() {
     for (recorded, expected) in [
         (Some(""), ""),
@@ -900,7 +898,6 @@ async fn a_restart_goes_on_where_the_ended_claude_session_ran() {
 /// frozen at transition admission even if that subfolder is removed before the
 /// retry (#2062).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_retry_keeps_its_admitted_subfolder_when_the_folder_disappears() {
     let (root, destination, mut state, launcher) = setup_provider(
         vec![
@@ -1072,7 +1069,6 @@ async fn setup_sleeping_claude_subfolder_agent(
 /// that folder when its wake is authorized and wakes at the checkout root
 /// (#2062).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_sleeping_agent_whose_subfolder_disappeared_wakes_at_the_root() {
     let (_root, _destination, state, launcher, parent, subfolder, sleeping) =
         setup_sleeping_claude_subfolder_agent(vec![LaunchOutcome::Succeed]).await;
@@ -1108,7 +1104,6 @@ async fn a_sleeping_agent_whose_subfolder_disappeared_wakes_at_the_root() {
 /// uncertain first launch still sends the checkout root even if the subfolder
 /// is recreated before the retry (#2062).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_sleeping_agent_wake_retry_stays_at_the_root_when_the_subfolder_returns() {
     let (_root, _destination, state, launcher, parent, subfolder, sleeping) =
         setup_sleeping_claude_subfolder_agent(vec![
@@ -1642,7 +1637,6 @@ async fn concurrent_asks_whether_an_agent_can_move_share_one_version_probe() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() {
     for provider in ["claude", "codex"] {
         let (root, destination, mut state, launcher) =

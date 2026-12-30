@@ -326,7 +326,6 @@ async fn a_kept_message_wakes_a_resting_agent_and_is_given_to_it() {
 /// An Antigravity agent is woken like any other; whether its new process takes
 /// the Message yet is the Host's to say. Nothing wakes a Cursor agent.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_kept_message_wakes_an_antigravity_agent_and_no_cursor_agent() {
     let rested_agy = rested("antigravity").await;
     let refused = rested_agy
@@ -561,25 +560,21 @@ async fn an_agent_that_cannot_be_read_is_left_out_of_the_resting_ones() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_send_held_at_wake_is_followed_without_typing_it_again() {
     check_prompt_wake(true, true, false).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_wake_without_first_prompt_observation_keeps_inbox_recovery() {
     check_prompt_wake(false, true, false).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_wake_reports_the_first_prompt_written_at_once() {
     check_prompt_wake(true, false, false).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_second_typing_try_at_wake_reports_the_first_prompt_written() {
     check_prompt_wake(true, false, true).await;
 }

@@ -669,7 +669,6 @@ async fn a_sign_in_folder_is_made_as_the_app_makes_it_and_prepared_as_a_launch()
 
 /// A provider can leave an empty directory in place of a shared link.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_sign_in_puts_a_shared_link_back_in_place_of_an_empty_folder() {
     let root = tempfile::tempdir().unwrap();
     let home = dunce::canonicalize(root.path()).unwrap();

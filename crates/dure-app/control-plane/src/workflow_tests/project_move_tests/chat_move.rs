@@ -746,7 +746,6 @@ async fn at_a_limit_its_login_reads_the_host_holds_the_move_for_scheduled_prompt
 /// for either, and a try asks for nothing. **Apply now**, the same request
 /// without the wait, goes into Chat as before.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn after_a_turn_that_ended_on_an_error_the_move_waits_for_what_the_records_schedule() {
     use AgentInteractionProfileV1::StructuredProtocol;
     type Record = fn(&std::path::Path);
@@ -827,7 +826,6 @@ async fn after_a_turn_that_ended_on_an_error_the_move_waits_for_what_the_records
 /// brought the scheduled prompts back with it: the records still name them,
 /// so the move waits on, and is made once they name none.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn the_records_hold_the_move_in_the_session_its_own_change_started() {
     use AgentInteractionProfileV1::{NativeCli, StructuredProtocol};
     let (root, _destination, state, launcher) =
@@ -891,7 +889,6 @@ async fn the_records_hold_the_move_in_the_session_its_own_change_started() {
 /// A prompt its Agent scheduled between the request and its stop holds the
 /// move too: the stop asks the records again and keeps the session.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_prompt_scheduled_before_the_stop_keeps_the_terminal_for_the_move() {
     use AgentInteractionProfileV1::StructuredProtocol;
     let (root, _destination, state, launcher) = terminal_that_can_chat("claude", json!({})).await;
@@ -934,7 +931,6 @@ async fn a_prompt_scheduled_before_the_stop_keeps_the_terminal_for_the_move() {
 /// the records name hold nothing of it, at rest or after a turn that ended
 /// on an error.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_move_that_may_not_wait_goes_over_what_the_records_schedule() {
     use AgentInteractionProfileV1::StructuredProtocol;
     for shown in [json!({}), settled_on("provider_error")] {

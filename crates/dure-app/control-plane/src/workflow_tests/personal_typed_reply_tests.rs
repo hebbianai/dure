@@ -82,7 +82,6 @@ async fn bodies(start: &TerminalStart) -> Vec<String> {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn two_typed_messages_get_two_answers_once_and_in_order() {
     for provider in ["claude", "codex"] {
         let mut start = without_inbox(provider).await;
@@ -105,7 +104,6 @@ async fn two_typed_messages_get_two_answers_once_and_in_order() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_between_two_typed_turns_repeats_and_loses_no_answer() {
     for provider in ["claude", "codex"] {
         let mut start = without_inbox(provider).await;
@@ -139,7 +137,6 @@ async fn a_restart_between_two_typed_turns_repeats_and_loses_no_answer() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_later_private_turn_keeps_the_typed_answer_and_stays_private() {
     for provider in ["claude", "codex"] {
         let mut start = without_inbox(provider).await;
@@ -168,7 +165,6 @@ async fn a_later_private_turn_keeps_the_typed_answer_and_stays_private() {
 /// Escape ends no turn in Claude's history, so the private words belong to the
 /// typed message's turn there. Codex starts a turn of its own for them.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_answer_to_private_words_after_an_interrupted_message_stays_private() {
     for provider in ["claude", "codex"] {
         let mut start = without_inbox(provider).await;
@@ -188,7 +184,6 @@ async fn an_answer_to_private_words_after_an_interrupted_message_stays_private()
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn what_joins_a_typed_messages_turn_does_not_cost_its_answer() {
     for joins in [
         "The child you started finished.",
@@ -210,7 +205,6 @@ async fn what_joins_a_typed_messages_turn_does_not_cost_its_answer() {
 /// Claude Code wraps a paste in tags of its own, and records what is typed
 /// while it works as a queued command.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn claudes_records_of_a_pasted_and_a_steered_message_are_answered() {
     let mut start = without_inbox("claude").await;
     let one = typed(&mut start, "One?").await;
@@ -275,13 +269,11 @@ async fn stays_out(case: &str, input: impl Fn(&str) -> String) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_turn_the_person_started_in_the_terminal_posts_nothing() {
     stays_out("the person's own words", |_| "One?".into()).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_turn_another_agent_started_posts_nothing() {
     stays_out("another agent's message", |typed| {
         format!("[dure send · from \"lead\"]\n{typed}")
@@ -294,7 +286,6 @@ async fn a_turn_another_agent_started_posts_nothing() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_text_that_only_resembles_the_typed_form_posts_nothing() {
     stays_out("a changed word", |typed| {
         typed.replace("approves nothing", "approves everything")
@@ -311,7 +302,6 @@ async fn a_text_that_only_resembles_the_typed_form_posts_nothing() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_number_never_handed_to_the_agent_posts_nothing() {
     for number in ["4", "4096", "18446744073709551615", "99999999999999999999"] {
         stays_out(number, |typed| {
@@ -325,7 +315,6 @@ async fn a_number_never_handed_to_the_agent_posts_nothing() {
 /// The first message was typed, so the turns are read. The second still
 /// waits, and only its number is in the text.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_message_its_terminal_refused_is_not_answered_by_its_words() {
     for provider in ["claude", "codex"] {
         let mut start = without_inbox(provider).await;
@@ -347,7 +336,6 @@ async fn a_message_its_terminal_refused_is_not_answered_by_its_words() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn the_typed_form_names_no_message_an_inbox_took() {
     let mut other = without_inbox("claude").await;
     let copied = typed(&mut other, "What changed?").await;
@@ -371,7 +359,6 @@ async fn the_typed_form_names_no_message_an_inbox_took() {
 /// The answer to a typed reminder names no message, so it could not come
 /// back: none is typed.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_typed_message_answered_without_words_gets_no_typed_reminder() {
     let mut start = without_inbox("claude").await;
     let one = typed(&mut start, "One?").await;
@@ -394,7 +381,6 @@ async fn a_typed_message_answered_without_words_gets_no_typed_reminder() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_turn_typed_before_an_edit_cannot_read_or_answer_the_replacement() {
     use dure_team::host::Command;
     for provider in ["claude", "codex"] {
@@ -447,7 +433,6 @@ async fn a_turn_typed_before_an_edit_cannot_read_or_answer_the_replacement() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_interrupted_edit_of_an_answered_message_still_reports_the_failed_attempt() {
     use dure_team::host::Command;
     let start = without_inbox("claude").await;

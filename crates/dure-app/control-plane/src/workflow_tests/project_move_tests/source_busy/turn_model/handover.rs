@@ -30,13 +30,11 @@ fn resend(id: &AgentIdV1, key: &str) -> Value {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn startup_dialog_outlasts_the_limit_then_the_host_writes_once() {
     startup_dialog(false).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn resend_while_a_startup_dialog_is_open_keeps_only_the_hosts_copy() {
     startup_dialog(true).await;
 }
@@ -87,7 +85,6 @@ async fn startup_dialog(press: bool) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_uncertain_written_prompt_finishes_without_a_click() {
     let (_root, _destination, mut state, deliverer, id, _) = switched_terminal(
         json!({}),
@@ -109,7 +106,6 @@ async fn an_uncertain_written_prompt_finishes_without_a_click() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn reading_a_previously_uncertain_prompt_checks_the_host_before_offering_resend() {
     let (_root, _destination, mut state, deliverer, id, _) = switched_terminal(
         json!({}),
@@ -128,7 +124,6 @@ async fn reading_a_previously_uncertain_prompt_checks_the_host_before_offering_r
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn resend_without_a_dispatch_types_only_once() {
     let (_root, _destination, state, deliverer, id, message) = switched_terminal(
         json!({}),
@@ -153,7 +148,6 @@ async fn resend_without_a_dispatch_types_only_once() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn messages_without_a_dispatch_follow_the_handover_once_in_order() {
     let (_root, _destination, state, deliverer, id, message) = switched_terminal(
         json!({}),
@@ -199,7 +193,6 @@ async fn messages_without_a_dispatch_follow_the_handover_once_in_order() {
 /// A message no terminal can take, or one too many, is refused while its
 /// sender still has it. Those kept already go on after the handover.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_message_that_cannot_be_kept_is_refused_and_blocks_none() {
     let kept = 20;
     let (_root, _destination, state, deliverer, id, _) = switched_terminal(
@@ -296,7 +289,6 @@ async fn canceling_a_handover_preserves_input_across_a_refusal_and_restart() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn resend_rechecks_a_written_prompt_even_when_the_button_is_stale() {
     let (_root, _destination, mut state, deliverer, id, _) = switched_terminal(
         json!({}),
@@ -596,7 +588,6 @@ async fn phone_context_long_line_has_independent_dismissal_and_no_sender_data() 
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn phone_context_follows_the_rebound_terminal_among_desktop_messages_once() {
     use crate::phone_hub::terminal_prompt;
     use dure_hub_protocol::conversation::AgentPromptState;
@@ -661,7 +652,6 @@ async fn phone_context_follows_the_rebound_terminal_among_desktop_messages_once(
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn phone_context_resend_only_for_the_uncertain_first_prompt() {
     use crate::agent_compaction::phone;
     use dure_hub_protocol::agent_context::{ContextOutcome::*, ContextRequest::Resend};

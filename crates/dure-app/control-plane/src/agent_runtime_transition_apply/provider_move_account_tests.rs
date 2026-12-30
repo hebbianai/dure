@@ -63,7 +63,6 @@ async fn a_move_to_another_providers_login_keeps_the_organization_rule() {
 /// A Codex Chat goes on in Claude's, in the same conversation of the same
 /// Agent: a new Claude conversation takes over and is handed the work.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_codex_chat_goes_on_with_claude_and_is_handed_its_work() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -131,7 +130,6 @@ async fn a_codex_chat_goes_on_with_claude_and_is_handed_its_work() {
 /// The person's message was waiting before Claude failed its first start: the
 /// next one is told once what was done, before that message, which stays.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_failed_first_start_on_claude_hands_over_once_before_the_waiting_message() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -487,7 +485,6 @@ impl AgentProviderCommands for Given {
 /// the new provider is given the handover once, ahead of the next message it
 /// takes. The record keeps that message as it was sent.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_agent_moved_at_rest_starts_nothing_until_its_next_message() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -565,7 +562,6 @@ async fn an_agent_moved_at_rest_starts_nothing_until_its_next_message() {
 /// handover is in: it isn't opened as a terminal. A command of Claude Code's
 /// own goes as it was written, and the handover with the message after it.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_resting_handover_waits_for_a_message_claude_reads() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
