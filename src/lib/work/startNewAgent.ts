@@ -378,7 +378,7 @@ function sendOnHere(
 	attempt: NewAgentAttempt,
 	answer: DureBackendResponse,
 ): Promise<StartedNewAgent> {
-	if ("proven" in here) return completeStart(attempt.request, attempt.prepared, answer, false, here.alternative);
+	if ("proven" in here) return completeStart(attempt.request, attempt.prepared, answer, false, here.alternative, here.note);
 	if ("said" in here) throw new Error(here.said);
 	return sendKept(here.next.request, here.next);
 }
@@ -519,6 +519,8 @@ async function completeStart(
 	/** Whether Dure chose the cloud and can't tell if it took the task. */
 	unknown = false,
 	alternative?: string,
+	/** What follows the refusal's own sentence. */
+	noted?: string,
 ): Promise<StartedNewAgent> {
 	const cloud = startCloud(request, start.chosenPlace);
 	const receipt = asRecord(call.result.receipt);
@@ -564,7 +566,7 @@ async function completeStart(
 			const step = failedStep(lifecycle.recovery, planned);
 			const sentence = unknown && step.stage === "structured_prompt_delivery"
 				? unknownPlace(request.provider, step.errorCode)
-				: undefined;
+				: noted && [step.sentence, noted].filter(Boolean).join(" ");
 			throw stageFailed(sentence ? { ...step, sentence } : step, { ...details, alternative });
 		}
 		throw new DureAgentRunError(

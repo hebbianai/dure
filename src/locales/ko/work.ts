@@ -177,6 +177,7 @@ export const work: Record<string, string> = {
 	"work.cloud.startRefused": "Codex Cloud에서 이 작업을 시작하지 못했습니다.",
 	"work.cloud.startRefusedWithMessage": "Codex Cloud에서 이 작업을 시작하지 못했습니다. Codex가 보낸 메시지: “{message}”",
 	"work.cloud.startOn": "{account} 계정으로 시작",
+	"work.cloud.cannotStartOn": "지금은 이 작업을 {account} 계정으로 시작할 수 없습니다.",
 	"work.cloud.taskLimit": "지금은 이 계정으로 Codex Cloud에 작업을 더 맡길 수 없어요.",
 	"work.cloud.notResumable": "클라우드 스레드 ID가 없어 이 에이전트를 재개할 수 없어요. {provider}에서 스레드를 확인하세요.",
 	"work.cloud.review": "{name}는 GitHub에 푸시된 코드로 시작해요. 변경 사항은 {provider}에서 검토하세요.",

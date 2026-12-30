@@ -177,6 +177,7 @@ export const work: Record<string, string> = {
 	"work.cloud.startRefused": "Codex Cloud no inició esta tarea.",
 	"work.cloud.startRefusedWithMessage": "Codex Cloud no inició esta tarea. Codex respondió: «{message}»",
 	"work.cloud.startOn": "Iniciar con {account}",
+	"work.cloud.cannotStartOn": "Esta tarea no puede iniciarse en {account} en este momento.",
 	"work.cloud.taskLimit": "Codex Cloud no puede aceptar más tareas con esta cuenta por ahora.",
 	"work.cloud.notResumable": "Este agente no puede continuar sin el ID del hilo en la nube. Consulta el hilo en {provider}.",
 	"work.cloud.review": "{name} empieza con el código enviado a GitHub. Revisa los cambios en {provider}.",

@@ -8,6 +8,7 @@ import { currentLang, setLang, t } from "@/lib/i18n";
 import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { readNewAgentAttempt } from "@/lib/work/newAgentAttempt";
+import { withCheckout } from "@/lib/work/newAgentCheckout";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -173,7 +174,11 @@ async function refusedCloud(place: unknown) {
 	setLang("en");
 	onTestFinished(() => setLang(language));
 	const cloud = { kind: "cloud" as const, environmentId: "asenvcfg_personal" };
-	useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, cloud, folderPath: "/repo" } }));
+	// A checkout picked before the cloud stays in New's choices; the cloud never uses it.
+	useWorkNewStore.setState(({ choices }) => {
+		const place = { ...choices!, cloud, folderPath: "/repo" };
+		return { choices: { ...place, ...withCheckout(place, { kind: "own" }) } };
+	});
 	const call = uncertain(held);
 	const failed = call.result.receipt;
 	Object.assign(failed, { state: "retry_required", recovery: { kind: "retry_required", stage: "structured_prompt_delivery",
@@ -244,7 +249,8 @@ it("ends nothing and never falls back here when the chosen login has no proven c
 	await act(async () => void fireEvent.click(button()!));
 	expect(backend.discard).not.toHaveBeenCalled();
 	expect(backend.start).toHaveBeenCalledOnce();
-	expect(document.body.textContent).toContain("Codex Cloud didn't start this task.");
+	expect(document.body.textContent).toContain("Codex Cloud didn't start this task. Codex said: “<b>Try later</b>” This task can't start on Research right now.");
+	expect(button()).toBeNull();
 });
 
 it("keeps the refusal if the other login no longer has room", async () => {
@@ -254,7 +260,7 @@ it("keeps the refusal if the other login no longer has room", async () => {
 	expect(backend.discard).not.toHaveBeenCalled();
 	expect(backend.start).toHaveBeenCalledOnce();
 	expect(button()).toBeNull();
-	expect(document.body.textContent).toContain("Codex Cloud didn't start this task. Codex said: “<b>Try later</b>”");
+	expect(document.body.textContent).toContain("Codex Cloud didn't start this task. Codex said: “<b>Try later</b>” This task can't start on Research right now.");
 });
 
 it("does not end the agent if the proof has gone before the press", async () => {

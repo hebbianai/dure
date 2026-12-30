@@ -97,16 +97,20 @@ esac
     }
 
     fn start(&self, key: &str, login: &Value, scenario: &str) -> Value {
+        self.start_for(key, login, scenario, None)
+    }
+
+    fn start_for(&self, key: &str, login: &Value, scenario: &str, lead: Option<&Value>) -> Value {
         fs::write(self.root.path().join("scenario"), scenario).unwrap();
-        let result = self.request(
-            "agent_spawn.start",
-            "agent_spawn.cloud.v1",
-            json!({
-                "schemaVersion": 1, "idempotencyKey": key, "note": "Check the task",
-                "providerId": "codex", "executionProfile": login, "worktree": {"kind":"cloud"},
-                "place": {"kind":"project","projectId":"fixture"},
-            }),
-        );
+        let mut body = json!({
+            "schemaVersion": 1, "idempotencyKey": key, "note": "Check the task",
+            "providerId": "codex", "executionProfile": login, "worktree": {"kind":"cloud"},
+            "place": {"kind":"project","projectId":"fixture"},
+        });
+        if let Some(agent) = lead {
+            body["parentClaim"] = json!({ "agentId": agent });
+        }
+        let result = self.request("agent_spawn.start", "agent_spawn.cloud.v1", body);
         result["receipt"].clone()
     }
 
@@ -279,6 +283,59 @@ fn a_refused_start_keeps_only_the_last_nonempty_line_that_fits_the_receipt() {
         assert_eq!(place["refused"]["code"], "cloud_start_refused");
         assert_eq!(place["refused"]["detail"], expected);
         assert!(place["refused"].get("alternative").is_none());
+    }
+}
+
+/// Everything the backend keeps under `folder`, as raw bytes.
+fn kept(folder: &Path, all: &mut Vec<u8>) {
+    for entry in fs::read_dir(folder).unwrap().flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            kept(&entry.path(), all);
+        } else if kind.is_file() && entry.file_name() != "scenario" {
+            // A journal file can go while this reads.
+            all.extend(fs::read(entry.path()).unwrap_or_default());
+        }
+    }
+}
+
+#[test]
+fn a_refused_starts_line_is_masked_before_anything_keeps_it() {
+    let _lock = process_fixture_lock();
+    let cloud = Cloud::new();
+    let login = json!({"kind":"provider_default"});
+    let key = ["sk-", "a1B2c3D4e5F6g7H8i9J0k1L2"].concat();
+    let shown = "the proxy refused [redacted] for this  project";
+    let lead = cloud.start(
+        "lead",
+        &login,
+        &format!("{THREAD}\n{TURN}\necho '{{\"type\":\"turn.completed\"}}'"),
+    );
+    assert_eq!(lead["state"], "succeeded", "{lead}");
+
+    let refusal = format!("echo 'Error: the proxy refused {key} for this  project' >&2; exit 1");
+    let receipt = cloud.start_for("child", &login, &refusal, Some(&lead["plan"]["agentId"]));
+    // The phone's answer to a start carries this receipt.
+    assert_eq!(receipt["recovery"]["error_code"], "cloud_start_refused");
+    assert_eq!(receipt["recovery"]["error_detail"], shown);
+    let place = cloud.place("child", &login, true);
+    assert_eq!(place["refused"]["detail"], shown);
+
+    // The conversation has the line, and the lead hears it in its sentence.
+    let heard = format!("Codex Cloud didn't start this task. Codex said: “{shown}”");
+    let has = |all: &[u8], text: &str| all.windows(text.len()).any(|at| at == text.as_bytes());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut all = Vec::new();
+        kept(cloud.root.path(), &mut all);
+        assert!(!has(&all, &key));
+        if has(&all, &format!("\"message\":\"{shown}\"")) && has(&all, &heard) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the lead never heard of it");
+        thread::sleep(Duration::from_millis(500));
     }
 }
 

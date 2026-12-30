@@ -88,6 +88,7 @@ impl Diagnostics {
         if text.trim().is_empty() {
             return None;
         }
+        let text = dure_team::redact::redact(text).text;
         if self.cut || text.len() > DETAIL_BYTES {
             let mut end = text.len().min(DETAIL_BYTES - '…'.len_utf8());
             while !text.is_char_boundary(end) {
@@ -95,7 +96,7 @@ impl Diagnostics {
             }
             return Some(format!("{}…", &text[..end]));
         }
-        Some(text.to_owned())
+        Some(text)
     }
 
     fn complete_line(&self) -> Option<&str> {
