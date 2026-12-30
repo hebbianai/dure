@@ -84,6 +84,22 @@ fn record(socket: &Path, key: wire::Key) -> std::io::Result<bool> {
     if !socket_peer_audit_token(stream.as_fd()).is_ok_and(|token| is_dure(&token)) {
         return Ok(false);
     }
+    capture(stream, key, |events| {
+        if !allowed() {
+            return Err(DictationError::MicrophoneNotAllowed);
+        }
+        microphone::open(|format: Format| {
+            let _ = events.send(Event::Say(Said::Opened(format)));
+            Arc::new(Teller(events.clone()))
+        })
+    })
+}
+
+fn capture<D>(
+    stream: UnixStream,
+    key: wire::Key,
+    start: impl FnOnce(&Sender<Event>) -> Result<D, DictationError>,
+) -> std::io::Result<bool> {
     stream.set_write_timeout(Some(DURE_TIMEOUT))?;
     let mut dure = wire::Teller::new(stream.try_clone()?, &key);
     let (events, happened) = mpsc::channel();
@@ -103,16 +119,8 @@ fn record(socket: &Path, key: wire::Key) -> std::io::Result<bool> {
             }
         }
     });
-    if !allowed() {
-        dure.tell(&Said::NotAllowed)?;
-        return Ok(true);
-    }
-    let teller = |format: Format| {
-        let _ = events.send(Event::Say(Said::Opened(format)));
-        Arc::new(Teller(events.clone()))
-    };
-    let device = match microphone::open(teller) {
-        Ok((device, _)) => device,
+    let device = match start(&events) {
+        Ok(device) => device,
         Err(DictationError::MicrophoneNotAllowed) => {
             dure.tell(&Said::NotAllowed)?;
             return Ok(true);
@@ -201,4 +209,131 @@ fn a_helper_without_a_key_never_reaches_permission_or_device_access() {
     assert!(!waiting.is_finished());
     drop(counter);
     assert!(!matches!(waiting.join().unwrap(), Ok(true)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Stop;
+    use crate::helper::{launch, recording};
+    use std::os::unix::net::UnixListener;
+    use std::process::{Child, Command};
+    use std::time::Instant;
+
+    const SERVICE: &str = "DURE_TEST_DICTATION_SERVICE";
+    const KEY: wire::Key = [7; 32];
+
+    #[test]
+    fn helper_process() {
+        let Ok(service) = std::env::var(SERVICE) else {
+            return;
+        };
+        let parent: u32 = std::env::var("DURE_TEST_PARENT").unwrap().parse().unwrap();
+        let key = handover::ask(&service, |token| token[5] == parent, DURE_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        let socket = std::env::var_os("DURE_TEST_SOCKET").unwrap();
+        let stream = UnixStream::connect(&socket).unwrap();
+        assert_eq!(socket_peer_audit_token(stream.as_fd()).unwrap()[5], parent);
+        capture(stream, key, |events| {
+            std::fs::write(Path::new(&socket).with_extension("ready"), []).unwrap();
+            match std::env::var("DURE_TEST_INPUT").unwrap().as_str() {
+                "denied" => Err(DictationError::MicrophoneNotAllowed),
+                "missing" => Err(DictationError::MicrophoneMissing),
+                "sound" => {
+                    events
+                        .send(Event::Say(Said::Opened(Format {
+                            channels: 1,
+                            sample_rate: 16_000,
+                        })))
+                        .unwrap();
+                    Teller(events.clone()).hear(&[0.25; 320]);
+                    Ok(())
+                }
+                _ => unreachable!(),
+            }
+        })
+        .unwrap();
+    }
+
+    fn delayed_accept(input: &str) -> (Child, UnixStream) {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("helper");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let counter = handover::Counter::open().unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "helper::program::tests::helper_process"])
+            .env(SERVICE, counter.name())
+            .env("DURE_TEST_PARENT", std::process::id().to_string())
+            .env("DURE_TEST_SOCKET", &socket)
+            .env("DURE_TEST_INPUT", input)
+            .spawn()
+            .unwrap();
+        let stop = Stop::default();
+        let until = Instant::now() + DURE_TIMEOUT;
+        let trusts = |token: &dure_code_signature::AuditToken| token[5] == child.id();
+        counter.hand_over(&KEY, trusts, until, &stop).unwrap();
+        while !socket.with_extension("ready").exists() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Let the child send its reply before looking up its socket identity.
+        std::thread::sleep(Duration::from_millis(200));
+        let stream = launch::accept(&listener, trusts, &stop).unwrap();
+        (child, stream)
+    }
+
+    fn exits(mut child: Child, within: Duration) {
+        let until = Instant::now() + within;
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success());
+                return;
+            }
+            if Instant::now() >= until {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("helper was still running after {within:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn immediate_refusal_survives_delayed_accept() {
+        let (child, stream) = delayed_accept("denied");
+        assert_eq!(
+            recording::follow(stream, &KEY).err(),
+            Some(DictationError::MicrophoneNotAllowed)
+        );
+        exits(child, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn missing_device_survives_delayed_accept() {
+        let (child, stream) = delayed_accept("missing");
+        assert_eq!(
+            recording::follow(stream, &KEY).err(),
+            Some(DictationError::MicrophoneMissing)
+        );
+        exits(child, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn recording_survives_delayed_accept_and_finishes() {
+        let (child, stream) = delayed_accept("sound");
+        let recording = recording::follow(stream, &KEY).unwrap();
+        assert_eq!(recording.finish().unwrap().samples, [0.25; 320]);
+        exits(child, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn refusal_expires_even_if_the_app_keeps_the_connection() {
+        let (child, stream) = delayed_accept("denied");
+        let mut from = wire::Hearer::new(&stream, &KEY);
+        assert_eq!(from.hear().unwrap(), Some(Said::NotAllowed));
+        exits(child, DURE_TIMEOUT + Duration::from_secs(2));
+        assert_eq!(from.hear().unwrap(), None);
+    }
 }
