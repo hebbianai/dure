@@ -80,7 +80,10 @@ function startStandInGeminiServer(state) {
         .filter((entry) => entry.role === "user")
         .flatMap((entry) => (entry.parts ?? []).filter((p) => typeof p.text === "string").map((p) => p.text));
       const fnResponses = allParts.filter((p) => p.functionResponse);
-      const lastUser = userTexts.at(-1) ?? "";
+      const nonSystemUsers = userTexts.filter(
+        (text) => !text.startsWith("The following is a <SYSTEM_MESSAGE>"),
+      );
+      const lastUser = nonSystemUsers.at(-1) ?? userTexts.at(-1) ?? "";
       const isTitleCall = req.url.includes("flash-lite");
 
       let part;
@@ -352,10 +355,12 @@ exec ${quoted(agyBin)} "$@"
       : []);
 
     // Complete agy's first-run onboarding wizard in the fresh disposable home if shown.
-    await sleep(1500);
-    for (let step = 0; step < 6; step += 1) {
+    // Wait up to 20s for either the onboarding prompt or the first turn's model call
+    // so slow cold starts do not exit the loop before "Finish setup" appears.
+    for (let step = 0; step < 25 && serverState.modelCalls.length === 0; step += 1) {
+      await sleep(800);
       const snap = await inspectSession();
-      if (snap.shown.agentRuntimeState?.program_status?.message !== "Finish setup") break;
+      if (snap.shown?.agentRuntimeState?.program_status?.message !== "Finish setup") continue;
       const entry = await sessionFence(snap.binding.sessionId);
       const fence = Object.fromEntries(["workspace_id", "session_id", "runner_principal", "runner_instance",
         "channel_epoch", "host_instance_id", "terminal_epoch"].map((key) => [key, entry[key]]));
@@ -373,7 +378,6 @@ exec ${quoted(agyBin)} "$@"
       } else {
         await pressKey("Enter");
       }
-      await sleep(800);
     }
 
     // Wait for the first turn's Stop hook.
@@ -404,39 +408,11 @@ exec ${quoted(agyBin)} "$@"
         });
       };
 
-      // Phase 1: Enable a 5s idle threshold after Turn 1 settles -> goes to rest
-      // automatically and wakes with its conversation intact.
-      await setIdlePolicy({ mode: "enabled", afterMs: 5000 });
-      const firstRest = await until(async () => {
-        const rt = (await dure("runtime", "get", agent)).result;
-        return rt.state === "transitioning" && rt.stage === "source_stopped" ? rt : null;
-      }, 45_000, "rest: automatic idle rest after Turn 1");
-      assert.equal(firstRest.deferredTarget?.state, "waiting", "rest: expected deferredTarget waiting");
-      await setIdlePolicy({ mode: "disabled" });
-
-      const marker1 = `QA_FOLLOWUP_REST_1_${randomUUID()}`;
-      await dure("send", agent, marker1);
-      await until(() => serverState.followupModelCalls >= 1, 30_000, "rest: wake and Turn 2 model call");
-      await until(
-        () => readHooks().filter((hook) => hook.hookEventName === "Stop").length >= 2,
-        20_000,
-        "rest: Turn 2 Stop hook",
-      );
-      const turn2Call = serverState.modelCalls.at(-1);
-      assert.ok(
-        turn2Call.userTexts.some((text) => text.includes("Start rest case")),
-        `rest: Turn 2 lost Turn 1 conversation context (${JSON.stringify(turn2Call.userTexts)})`,
-      );
-      const stableAfterTurn2 = await until(async () => {
-        const snap = await inspectSession();
-        return snap.shown?.agentRuntimeState?.turn_completed_count === "1" ? snap.rt : null;
-      }, 20_000, "rest: stable session after Turn 2");
-
-      // Phase 2: Restart with wakeAfterStop (no unread inbox message) so agy resumes
+      // Phase 1: Restart with wakeAfterStop (no unread inbox messages) so agy resumes
       // `--conversation <id>` with source=process_lifecycle, turns=0, semanticIdleMs=null.
       await call("agent_runtime.hibernate", {
         agentId: agent,
-        expectedSourceRevision: stableAfterTurn2.receipt.selectionRevision,
+        expectedSourceRevision: settled.rt.receipt.selectionRevision,
         wakeAfterStop: true,
       });
       const resumedSnap = await until(async () => {
@@ -447,8 +423,8 @@ exec ${quoted(agyBin)} "$@"
       assert.equal(resumedSnap.shown.agentRuntimeState?.turn_completed_count, "0");
       assert.equal(resumedSnap.shown.semanticIdleMs, null);
 
-      // Phase 3: Type an unsent draft, re-enable the 5s idle threshold, and confirm
-      // an actual idle scan pass observes and protects the agent for pending input.
+      // Phase 2: Type an unsent draft, enable a 5s idle threshold, and confirm an actual
+      // idle scan pass observes and protects the resumed agent for pending input.
       const draftText = "draft";
       const entry = await sessionFence(resumedSnap.binding.sessionId);
       const fence = Object.fromEntries(["workspace_id", "session_id", "runner_principal", "runner_instance",
@@ -484,17 +460,53 @@ exec ${quoted(agyBin)} "$@"
       await until(async () => (await inspectSession()).shown?.controllerInputPending === false,
         10_000, "rest: controllerInputPending=false after erasing draft");
 
-      const secondRest = await until(async () => {
+      const firstRest = await until(async () => {
         const rt = (await dure("runtime", "get", agent)).result;
         return rt.state === "transitioning" && rt.stage === "source_stopped" ? rt : null;
       }, 45_000, "rest: automatic idle rest of resumed before-first-turn agy");
+      assert.equal(firstRest.deferredTarget?.state, "waiting", "rest: expected deferredTarget waiting");
+      await setIdlePolicy({ mode: "disabled" });
+
+      // Phase 3: Wake the rested before-first-turn agent via `dure send` and prove Turn 2
+      // receives the Turn 1 conversation context.
+      const send1 = await dure("send", agent, `QA_FOLLOWUP_REST_1_${randomUUID()}`);
+      const deliveryTag1 = send1.receipt?.deliveries?.[0]?.receiptId?.replace(/^delivery-/, "").slice(0, 12);
+      assert.ok(deliveryTag1, `rest: expected Turn 2 delivery receipt (${JSON.stringify(send1)})`);
+      await until(() => serverState.followupModelCalls >= 1, 30_000, "rest: wake and Turn 2 model call");
+      await until(
+        () => readHooks().filter((hook) => hook.hookEventName === "Stop").length >= 2,
+        20_000,
+        "rest: Turn 2 Stop hook",
+      );
+      const turn2Call = serverState.modelCalls.at(-1);
+      assert.ok(
+        turn2Call.userTexts.some((text) => text.includes("Start rest case")),
+        `rest: Turn 2 lost Turn 1 conversation context (${JSON.stringify(turn2Call.userTexts)})`,
+      );
+      assert.ok(
+        turn2Call.userTexts.some((text) => text.includes(deliveryTag1)),
+        `rest: Turn 2 missed its own inbox wake notice (${JSON.stringify(turn2Call.userTexts)})`,
+      );
+      await until(async () => {
+        const snap = await inspectSession();
+        return snap.shown?.agentRuntimeState?.turn_completed_count === "1"
+          && snap.shown?.semanticIdleMs !== null ? snap : null;
+      }, 20_000, "rest: post-turn semantic idle after Turn 2");
+
+      // Phase 4: Re-enable the 5s idle threshold after Turn 2 -> goes to rest automatically
+      // via semantic idle and wakes again with the full multi-turn conversation intact.
+      await setIdlePolicy({ mode: "enabled", afterMs: 5000 });
+      const secondRest = await until(async () => {
+        const rt = (await dure("runtime", "get", agent)).result;
+        return rt.state === "transitioning" && rt.stage === "source_stopped" ? rt : null;
+      }, 45_000, "rest: automatic idle rest after Turn 2");
       assert.notEqual(secondRest.operationId, firstRest.operationId, "rest: expected a distinct rest operation");
       assert.equal(secondRest.deferredTarget?.state, "waiting");
       await setIdlePolicy({ mode: "disabled" });
 
-      // Phase 4: Wake after the second rest and prove the full conversation is still intact.
-      const marker2 = `QA_FOLLOWUP_REST_2_${randomUUID()}`;
-      await dure("send", agent, marker2);
+      const send2 = await dure("send", agent, `QA_FOLLOWUP_REST_2_${randomUUID()}`);
+      const deliveryTag2 = send2.receipt?.deliveries?.[0]?.receiptId?.replace(/^delivery-/, "").slice(0, 12);
+      assert.ok(deliveryTag2, `rest: expected Turn 3 delivery receipt (${JSON.stringify(send2)})`);
       await until(() => serverState.followupModelCalls >= 2, 30_000, "rest: wake and Turn 3 model call");
       await until(
         () => readHooks().filter((hook) => hook.hookEventName === "Stop").length >= 3,
@@ -507,12 +519,12 @@ exec ${quoted(agyBin)} "$@"
         `rest: Turn 3 lost Turn 1 conversation context (${JSON.stringify(turn3Call.userTexts)})`,
       );
       assert.ok(
-        turn3Call.userTexts.some((text) => text.includes(marker1)),
+        turn3Call.userTexts.some((text) => text.includes(deliveryTag1)),
         `rest: Turn 3 lost Turn 2 conversation context (${JSON.stringify(turn3Call.userTexts)})`,
       );
       assert.ok(
-        turn3Call.userTexts.some((text) => text.includes(marker2)),
-        `rest: Turn 3 missed its own follow-up marker (${JSON.stringify(turn3Call.userTexts)})`,
+        turn3Call.userTexts.filter((text) => text.includes("Dure inbox message:")).length >= 2,
+        `rest: Turn 3 missed its second inbox wake notice (${JSON.stringify(turn3Call.userTexts)})`,
       );
     } else if (mode === "background") {
       assert.equal(state.activity, "working", "background: Host should project working beside background_work");
