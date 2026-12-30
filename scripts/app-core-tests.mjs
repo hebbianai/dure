@@ -174,22 +174,25 @@ export function windowsCommands(args) {
   ];
 }
 
-function windows(args) {
+export function runWindows(args, execute = cargo) {
   let ran = false;
+  let failure;
   for (const command of windowsCommands(args)) {
     try {
-      cargo(command, { stdio: "inherit" });
+      execute(command, { stdio: "inherit" });
       ran = true;
     } catch (error) {
       // A name can match only one part. Keep nextest's failure for no match anywhere.
-      if (error.status !== 4) throw error;
+      if (error.status !== 4) failure ??= error;
     }
   }
+  // Print both parts' results even when the first failed.
+  if (failure) throw failure;
   if (!ran) throw new Error("No backend tests matched");
 }
 
 function main(argv) {
-  if (argv[0] === "windows") return windows(argv.slice(1));
+  if (argv[0] === "windows") return runWindows(argv.slice(1));
   if (argv[0] === "library" && argv.length === 1) return library();
   const at = argv.indexOf("--archive");
   const archive = at < 0 ? undefined : argv[at + 1];

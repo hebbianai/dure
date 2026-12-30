@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { LIBRARY_PARTS, testsInPart, workflowPrefixes } from "./lib/control-plane-tests.mjs";
 import { describe, expect, it } from "vitest";
-import { buildSteps, sliceOf, sortPrograms, testCommands, windowsCommands } from "./app-core-tests.mjs";
+import { buildSteps, runWindows, sliceOf, sortPrograms, testCommands, windowsCommands } from "./app-core-tests.mjs";
 
 const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -93,5 +93,19 @@ describe("control plane library parts", () => {
       expect(first.slice(-flag.length - 4)).toEqual([...flag, "-E", "test(foo) | test(bar)", "--", "name"]);
       expect(second.slice(second.indexOf("-E"))).toEqual(["-E", `${scope} & ((none()) | (test(foo) | test(bar)))`, "--", "name"]);
     }
+  });
+
+  it("reports both Windows results and fails on a failed part or no match anywhere", () => {
+    const calls = [];
+    expect(() => runWindows(["--lib"], (args) => {
+      calls.push(args);
+      if (calls.length === 1) throw new Error("first part failed");
+    })).toThrow("first part failed");
+    expect(calls).toEqual(windowsCommands(["--lib"]));
+    const noMatch = () => { throw Object.assign(new Error("empty"), { status: 4 }); };
+    expect(() => runWindows(["missing"], noMatch)).toThrow("No backend tests matched");
+    expect(() => runWindows(["name"], (args) => {
+      if (args.includes("test-workflow")) noMatch();
+    })).not.toThrow();
   });
 });
