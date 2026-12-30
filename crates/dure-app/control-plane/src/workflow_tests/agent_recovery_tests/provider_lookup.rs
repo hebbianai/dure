@@ -350,39 +350,6 @@ async fn provider_suggestion_rechecks_a_replaced_generation_under_the_same_refer
     assert_eq!(logins.probes.load(Ordering::SeqCst), 1);
 }
 
-#[derive(Clone)]
-pub(super) enum Probe {
-    SignedOut,
-    #[cfg(unix)]
-    Slow(std::path::PathBuf),
-}
-
-impl Probe {
-    pub(super) async fn confirm(
-        &self,
-        within: Duration,
-    ) -> Result<bool, StructuredProviderRuntimeErrorV1> {
-        match (self, within) {
-            (Self::SignedOut, _) => Err(crate::codex_structured_connection::signed_out()),
-            #[cfg(unix)]
-            (Self::Slow(executable), within) => {
-                let home = executable.parent().unwrap();
-                let environment = ProviderStateEnvironment::new(std::collections::BTreeMap::from(
-                    [("CODEX_HOME".into(), home.to_string_lossy().into_owned())],
-                ))
-                .unwrap();
-                crate::codex_structured_connection::confirm_target_login(
-                    executable,
-                    &environment,
-                    Some(home),
-                    within,
-                )
-                .await
-            }
-        }
-    }
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn provider_suggestion_allows_a_late_codex_process_answer_without_extending_the_question() {

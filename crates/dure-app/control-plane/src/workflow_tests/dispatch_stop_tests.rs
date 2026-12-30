@@ -1,6 +1,6 @@
+include!("dispatch_stop_fixture.rs");
+
 use super::*;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use dure_app::{
     AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_DISPATCH_STOP_SCHEMA_VERSION_V1,
@@ -61,26 +61,6 @@ struct DispatchStopSeed {
     checkout: PathBuf,
     spawn_session: Option<WorkflowSessionGenerationV1>,
     current_session: Option<WorkflowSessionGenerationV1>,
-}
-
-pub(super) fn run_git(repository: &Path, arguments: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repository)
-        .args(arguments)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {:?} failed: stdout={} stderr={}",
-        arguments,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
 fn initialize_repository(
