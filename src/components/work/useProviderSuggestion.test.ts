@@ -163,21 +163,25 @@ it("keeps a partial pick while checking and cancels its refresh on a same-host p
 
 it.each(["missing", "unreadable", "unsupported", "manual"])(
 	"handles a %s first profile on the first backend answer without polling", async (reason) => {
+		// The last answer survives unmount, even when the next case starts in the same millisecond.
+		const profile = `local-${reason}`;
+		api.profiles.mockResolvedValue([testDureBackendProfile(profile, "local", { offersProviderChoice: true })]);
+		api.route.mockResolvedValue(testDureBackendRouteAuthority("qa", "one", profile));
 		if (reason === "unreadable") api.profiles.mockRejectedValueOnce(new Error());
 		else api.profiles.mockResolvedValueOnce(reason === "unsupported"
-			? [testDureBackendProfile("local", "local")] : []);
+			? [testDureBackendProfile(profile, "local")] : []);
 		api.suggest.mockResolvedValue({ provider: "claude" });
 		const { result, rerender } = renderHook((wanted: boolean) =>
-			useProviderSuggestion(true, "local", choice, wanted), { initialProps: true });
+			useProviderSuggestion(true, profile, choice, wanted), { initialProps: true });
 		await act(async () => {});
 		expect(api.profiles).toHaveBeenCalledOnce();
 		if (reason === "manual") rerender(false);
-		await act(async () => dureBackendAnswers.note("local", Date.now() + 1));
+		await act(async () => dureBackendAnswers.note(profile, Date.now() + 1));
 		if (reason === "missing" || reason === "unreadable") {
 			expect(result.current.pick?.provider).toBe("claude");
 			expect(api.suggest).toHaveBeenCalledOnce();
 		} else expect(api.suggest).not.toHaveBeenCalled();
-		await act(async () => dureBackendAnswers.note("local", Date.now() + 2));
+		await act(async () => dureBackendAnswers.note(profile, Date.now() + 2));
 		expect(api.profiles).toHaveBeenCalledTimes(reason === "unsupported" ? 1 : 2);
 	},
 );
