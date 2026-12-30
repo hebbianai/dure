@@ -321,7 +321,9 @@ pub struct AgentRuntimeReplacementV1 {
     pub provider_conversation_ref: Option<String>,
     /// Present when the target runtime runs another provider (#2857): the
     /// binding then names it, starts a new provider conversation with no
-    /// history of its own to seed, and keeps the timeline epoch.
+    /// history of its own to seed, and keeps the timeline epoch. Only the
+    /// Agent's own provider resumes one: where an Agent goes back from an
+    /// unsettled move, and where one that moved in a terminal opens as a Chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_provider_id: Option<ProviderIdV1>,
     pub replaced_at_ms: i64,
@@ -340,12 +342,6 @@ impl AgentRuntimeReplacementV1 {
         }
         if let Some(reference) = &self.provider_conversation_ref {
             validate_token("providerConversationRef", reference)?;
-        }
-        if self.target_provider_id.is_some() && self.provider_conversation_ref.is_some() {
-            return invalid(
-                "targetProviderId",
-                "another provider starts a new provider conversation",
-            );
         }
         timestamp("replacedAtMs", self.replaced_at_ms)
     }
@@ -1877,10 +1873,10 @@ pub struct AgentTurnAdmission {
 }
 
 pub trait AgentTimelineStore: Send + Sync {
-    /// The handovers of moves that left the Agent at rest
-    /// ([`crate::AgentNoticeV1::hands_over_at_rest`]) which no provider has
-    /// taken with a turn yet, newest first: the next turn's provider is given
-    /// them ahead of its message, `input`. None where that is a command of
+    /// The handovers no provider has read yet, newest first: of moves that left
+    /// the Agent at rest ([`crate::AgentNoticeV1::hands_over_at_rest`]), and
+    /// those whose own turn was refused or ended unread. The next turn's
+    /// provider is given them ahead of its message, `input`. None where that is a command of
     /// the provider's own, which it knows only as the first word it reads;
     /// they wait for the message after it.
     fn unread_handovers<'a>(

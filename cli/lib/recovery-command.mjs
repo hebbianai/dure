@@ -110,6 +110,7 @@ held "outside_group" (with heldDetail naming refused accounts and what each
 account in the agent's group needs) or held "other_organization". dure run
 --no-recovery, or dure runs recovery NAME off later, keeps one agent on its
 account: status shows held "pinned".
+An account kept for projects is never chosen automatically for another project.
 When a project has an allowed account set (see dure projects accounts), only
 that set counts for the project's agents: it replaces recovery groups and
 same-organization rules, every registered account in the set counts as on the

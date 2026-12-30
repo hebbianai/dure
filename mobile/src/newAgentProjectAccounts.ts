@@ -6,7 +6,12 @@ import type { NewDraft, NewInput, NewOffer, NewPlace } from "./newAgent";
 type ResolvedProjectAccountsOffer =
 	| { readonly kind: "unrestricted" }
 	| { readonly kind: "unreadable" }
-	| { readonly kind: "restricted"; readonly allowed: ReadonlySet<string> };
+	| {
+			readonly kind: "restricted";
+			readonly allowed: ReadonlySet<string>;
+			/** The project has accounts of its own; else others only keep some. */
+			readonly ownSet: boolean;
+	  };
 
 type OfferAccount = NewOffer["accounts"][number];
 type ExecutionProfile = NonNullable<NewInput["executionProfile"]>;
@@ -27,12 +32,13 @@ function parseProjectAccountsOffer(
 	offer: NewOffer | undefined,
 	place: NewPlace,
 ): ResolvedProjectAccountsOffer {
-	if (place.kind !== "project") return { kind: "unrestricted" };
+	// The empty key covers starts whose project is not yet known.
+	const projectId = place.kind === "project" ? place.projectId : "";
 	const map = offer?.projectAccounts;
 	if (!map || typeof map !== "object" || Array.isArray(map)) {
 		return { kind: "unrestricted" };
 	}
-	const raw: unknown = (map as Record<string, unknown>)[place.projectId];
+	const raw: unknown = (map as Record<string, unknown>)[projectId];
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
 		return { kind: "unrestricted" };
 	}
@@ -47,7 +53,7 @@ function parseProjectAccountsOffer(
 				allowed.add(item);
 			}
 		}
-		return { kind: "restricted", allowed };
+		return { kind: "restricted", allowed, ownSet: entry.restricted !== false };
 	}
 	return { kind: "unrestricted" };
 }
@@ -169,10 +175,30 @@ function providerDisplayName(
 	);
 }
 
+/** One line for each account that is missing because others keep it. The
+ * computer sends the projects' names; without one there is nothing to say. */
+function keepLines(draft: NewDraft, offer: NewOffer | undefined): string[] {
+	const id = draft.place.kind === "project" ? draft.place.projectId : "";
+	const entries = offer?.projectAccounts?.[id]?.keptAccounts;
+	if (!Array.isArray(entries)) return [];
+	return entries.flatMap((entry) => {
+		const names = Array.isArray(entry?.keptFor)
+			? entry.keptFor.filter((name) => typeof name === "string" && name.trim())
+			: [];
+		if (names.length === 0) return [];
+		const projects = names.join(", ");
+		if (entry.accountId === "default") return [t("account.keptForDefault", { projects })];
+		const label = offer?.accounts.find(
+			(each) => profileAccountId(each.executionProfile) === entry.accountId,
+		)?.label;
+		return label ? [t("account.keptFor", { account: label, projects })] : [];
+	});
+}
+
 /**
  * Returns the localized message blocking Start when the chosen project's
  * account record is unreadable or allows no account for the chosen provider,
- * else undefined.
+ * else undefined. Only a project is named: "No project" has no accounts.
  */
 export function projectAccountsStartBlock(
 	draft: NewDraft,
@@ -182,9 +208,12 @@ export function projectAccountsStartBlock(
 	project: string,
 ): string | undefined {
 	if (!offer || !computer) return undefined;
+	const inProject = draft.place.kind === "project";
 	const { state, accounts } = filterOfferAccounts(offer, draft.place);
 	if (state.kind === "unreadable") {
-		return t("new.projectAccounts.unreadable", { computer, project });
+		return inProject
+			? t("new.projectAccounts.unreadable", { computer, project })
+			: t("new.projectAccounts.unreadableHere", { computer });
 	}
 	if (
 		state.kind === "restricted" &&
@@ -192,29 +221,35 @@ export function projectAccountsStartBlock(
 		accounts.length === 0 &&
 		providerId
 	) {
-		return t("new.projectAccounts.noAccount", {
-			project,
-			provider: providerDisplayName(offer, providerId),
-			computer,
-		});
+		const provider = providerDisplayName(offer, providerId);
+		return [
+			...keepLines(draft, offer),
+			inProject
+				? t("new.projectAccounts.noAccount", { project, provider, computer })
+				: t("new.projectAccounts.noAccountHere", { provider, computer }),
+		].join(" ");
 	}
 	return undefined;
 }
 
-/** Quiet note shown below the Account sheet's choices when the project
+/** Quiet lines shown below the Account sheet's choices when the project
  * restricts or blocks accounts for the chosen provider. */
-export function accountSheetNote(
+export function accountSheetNotes(
 	draft: NewDraft,
 	offer: NewOffer | undefined,
 	providerId: string | undefined,
 	computer: string,
 	project: string,
-): string | undefined {
-	const filtered = filterOfferAccounts(offer, draft.place);
-	if (filtered.state.kind === "restricted" && filtered.accounts.length > 0) {
-		return t("new.projectAccounts.onlyThese", { project });
+): string[] {
+	const { state, accounts } = filterOfferAccounts(offer, draft.place);
+	if (state.kind === "restricted" && accounts.length > 0) {
+		return [
+			...(state.ownSet ? [t("new.projectAccounts.onlyThese", { project })] : []),
+			...keepLines(draft, offer),
+		];
 	}
-	return projectAccountsStartBlock(draft, offer, providerId, computer, project);
+	const block = projectAccountsStartBlock(draft, offer, providerId, computer, project);
+	return block ? [block] : [];
 }
 
 /** Draft patch when picking a project, "No project", or a folder, reconciling

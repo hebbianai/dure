@@ -402,6 +402,21 @@ impl AgentProviderConversationPlanV1 {
 pub struct AgentRuntimeReplacementAuthorityV1(pub AgentRuntimeBindingAuthorityV1);
 
 impl AgentRuntimeReplacementAuthorityV1 {
+    /// Whether `other` is this one or the same Chat after it was retired.
+    pub(crate) fn same_holder(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: other },
+            ) => {
+                binding.agent_id == other.agent_id
+                    && binding.interaction_session_id == other.interaction_session_id
+                    && binding.provider_id == other.provider_id
+            }
+            _ => self == other,
+        }
+    }
+
     pub fn validate_for_transition_identity(
         &self,
         agent_id: &AgentIdV1,
@@ -1224,6 +1239,56 @@ impl AgentRuntimeTransitionRecordV1 {
         Ok(record)
     }
 
+    /// This successor with `current`, the Chat its Agent has now, as the one
+    /// to replace. The failed transition may say nothing of it, or name it as
+    /// it was: its target took the Agent over in an earlier try that was cut
+    /// off, or changed before its commit was refused.
+    #[must_use]
+    pub fn replacing_current_chat(self, current: &AgentInteractionBindingV1) -> Self {
+        let held = self.replacement_authority.as_ref();
+        let known = match held.map_or(&self.intent.source_authority, |held| &held.0) {
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => binding,
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. } => return self,
+        };
+        if self.predecessor_operation_id.is_none()
+            || known == current
+            || (held.is_none() && known.runtime == current.runtime)
+        {
+            return self;
+        }
+        let mut replacing = self.clone();
+        // Another start than the one it held, in the Agent's own folder.
+        if known.runtime != current.runtime {
+            replacing.replacement_workspace = None;
+        }
+        replacing.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                binding: current.clone(),
+            },
+        ));
+        if replacing.validate().is_ok() {
+            replacing
+        } else {
+            self
+        }
+    }
+
+    /// The Chat of another provider that this successor's target replaces
+    /// (#2857): the move before it could not settle, and the person chose
+    /// again, such as to go back to the provider the Agent came from.
+    pub fn left_with_another_provider(&self) -> Option<&AgentInteractionBindingV1> {
+        match &self.replacement_authority {
+            Some(AgentRuntimeReplacementAuthorityV1(
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+            )) if self.predecessor_operation_id.is_some()
+                && &binding.provider_id != self.intent.target_provider_id() =>
+            {
+                Some(binding)
+            }
+            _ => None,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         if self.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 {
             return Err(invalid(
@@ -1311,10 +1376,31 @@ impl AgentRuntimeTransitionRecordV1 {
             }
         }
         if let Some(authority) = &self.replacement_authority {
+            // Another provider's Chat has a conversation of its own.
+            let (provider, conversation) = match self.left_with_another_provider() {
+                Some(left) => (&left.provider_id, AgentProviderConversationPlanV1::fresh()),
+                // A terminal's fence names no provider, so its conversation
+                // may be another provider's as well.
+                None if self.predecessor_operation_id.is_some()
+                    && matches!(
+                        authority.0,
+                        AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+                    ) =>
+                {
+                    (
+                        self.intent.target_provider_id(),
+                        AgentProviderConversationPlanV1::fresh(),
+                    )
+                }
+                None => (
+                    self.intent.target_provider_id(),
+                    self.intent.target_conversation_plan(),
+                ),
+            };
             authority.validate_for_transition_identity(
                 &self.intent.source.agent_id,
-                self.intent.target_provider_id(),
-                &self.intent.target_conversation_plan(),
+                provider,
+                &conversation,
             )?;
             if !matches!(
                 self.state,
@@ -3338,6 +3424,135 @@ mod tests {
             target_provider_id: Some(ProviderIdV1::new("codex").unwrap()),
             ..intent()
         }
+    }
+
+    /// The Agent goes back to where a move that couldn't settle began. The Chat
+    /// it leaves is another provider's, which only such a successor may hold.
+    #[test]
+    fn only_a_way_back_leaves_the_chat_of_another_provider() {
+        let advance = |record: &AgentRuntimeTransitionRecordV1, advance| {
+            advance_agent_runtime_transition_v1(
+                record,
+                &AgentRuntimeTransitionAdvanceRequestV1 {
+                    schema_version: 1,
+                    operation_id: record.intent.operation_id.clone(),
+                    expected_journal_revision: record.journal_revision,
+                    advance,
+                    advanced_at_ms: 120,
+                },
+            )
+            .unwrap()
+        };
+        let AgentRuntimeBindingAuthorityV1::StructuredProtocol { mut binding } =
+            structured_authority()
+        else {
+            panic!("a Chat");
+        };
+        binding.provider_id = ProviderIdV1::new("codex").unwrap();
+        binding.provider_conversation_ref = None;
+        let admitted = AgentRuntimeTransitionRecordV1::admitted(move_to_codex()).unwrap();
+        let stopped = advance(&admitted, AgentRuntimeTransitionAdvanceV1::SourceStopped);
+        let parked = advance(
+            &stopped,
+            AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                replacement_workspace: None,
+                failure: AgentRuntimeTargetFailureV1::new(
+                    AgentRuntimeTargetFailureKindV1::LaunchFailed,
+                    "codex_launch_failed",
+                )
+                .unwrap(),
+                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                    authority: Some(Box::new(AgentRuntimeReplacementAuthorityV1(
+                        AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                            binding: binding.clone(),
+                        },
+                    ))),
+                },
+            },
+        );
+        assert_eq!(parked.left_with_another_provider(), None);
+
+        let mut successor_intent = parked.intent.clone();
+        successor_intent.operation_id = OperationIdV1::new("way-back").unwrap();
+        successor_intent.idempotency_key = "way-back-key".into();
+        successor_intent.target_provider_id = None;
+        successor_intent.target_launch_selection = None;
+        successor_intent.requested_at_ms = 140;
+        let (_, back) = supersede_agent_runtime_transition_v1(
+            &parked,
+            &AgentRuntimeTransitionSupersedeRequestV1 {
+                schema_version: 1,
+                operation_id: parked.intent.operation_id.clone(),
+                expected_journal_revision: parked.journal_revision,
+                successor_intent,
+                superseded_at_ms: 140,
+            },
+        )
+        .unwrap();
+        assert_eq!(back.left_with_another_provider(), Some(&binding));
+        back.validate().unwrap();
+
+        // Where it goes back to a terminal, that start gives the Chat it holds
+        // a new runtime. It takes no other provider's Chat for that one.
+        let retired_as = |provider: &str| {
+            let mut retired = binding.clone();
+            retired.provider_id = ProviderIdV1::new(provider).unwrap();
+            retired.runtime.runtime_generation = "retired-runtime".into();
+            retired.binding_revision += 1;
+            advance_agent_runtime_transition_v1(
+                &back,
+                &AgentRuntimeTransitionAdvanceRequestV1 {
+                    schema_version: 1,
+                    operation_id: back.intent.operation_id.clone(),
+                    expected_journal_revision: back.journal_revision,
+                    advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                        replacement_workspace: None,
+                        failure: AgentRuntimeTargetFailureV1::new(
+                            AgentRuntimeTargetFailureKindV1::LaunchFailed,
+                            "terminal_launch_failed",
+                        )
+                        .unwrap(),
+                        replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                            authority: Some(Box::new(AgentRuntimeReplacementAuthorityV1(
+                                AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                                    binding: retired,
+                                },
+                            ))),
+                        },
+                    },
+                    advanced_at_ms: 150,
+                },
+            )
+        };
+        retired_as("codex").unwrap().validate().unwrap();
+        assert!(retired_as("gemini").is_err());
+
+        // The way back took the Agent over and was cut off before it said so.
+        let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: mut own } =
+            structured_authority()
+        else {
+            panic!("a Chat");
+        };
+        assert_eq!(back.clone().replacing_current_chat(&binding), back);
+        own.runtime.runtime_generation = "runtime-of-the-way-back".into();
+        let again = back.clone().replacing_current_chat(&own);
+        assert_eq!(again.left_with_another_provider(), None);
+        assert_eq!(
+            again.replacement_authority,
+            Some(AgentRuntimeReplacementAuthorityV1(
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: own }
+            ))
+        );
+
+        let mut no_successor = back.clone();
+        no_successor.predecessor_operation_id = None;
+        assert!(no_successor.validate().is_err());
+        binding.agent_id = AgentIdV1::new("another-agent").unwrap();
+        let mut foreign = back;
+        foreign.replacement_authority = Some(AgentRuntimeReplacementAuthorityV1(
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+        ));
+        assert!(foreign.validate().is_err());
     }
 
     #[test]

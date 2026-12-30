@@ -10,7 +10,7 @@ use dure_app::{
     AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentRuntimeSelectionV1,
     AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
     AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, DomainStoreErrorV1,
-    DomainStoreFuture,
+    DomainStoreFuture, ProviderIdV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection, SqlitePool};
@@ -423,6 +423,32 @@ pub(crate) async fn cancel_pending_on(
             at_ms,
         )
         .await?;
+    }
+    Ok(())
+}
+
+/// Withdraws the handover to `binding`'s provider that an unsettled move left
+/// unread, when the Agent goes back to `source`, which it moved away from:
+/// that provider knows the work. What else waits comes along.
+pub(crate) async fn withdraw_handover_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    source: &ProviderIdV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    for (id, notice) in crate::remote_message_notices::waiting_on(connection, session).await? {
+        if notice.from_provider.as_ref() != Some(source)
+            || notice.provider.as_ref() != Some(&binding.provider_id)
+        {
+            continue;
+        }
+        if let Some(handover) = receipt_on(connection, session, &id).await?
+            && handover.state == AgentQueuedTurnStateV1::Queued
+        {
+            let canceled = AgentQueuedTurnStateV1::Canceled;
+            record_state_on(connection, binding, &handover.intent, canceled, at_ms).await?;
+        }
     }
     Ok(())
 }
@@ -855,9 +881,12 @@ async fn next_resting_handover_on(
         .map(|notice| (next, notice)))
 }
 
-/// The resting handovers in this timeline, newest first, which no provider
-/// read ahead of `input`; none where `input` is a command
-/// ([`provider_command`]).
+/// The handovers in this timeline, newest first and each once, which no
+/// provider read ahead of `input`: of a move that left the Agent at rest, and
+/// one whose own turn was refused or ended unread. None where `input` is a
+/// command ([`provider_command`]), and none that `input` or a newer one holds:
+/// a handover given again has a note ahead of it, and one of a later move holds
+/// the one before.
 pub(crate) async fn unread_handovers(
     pool: &SqlitePool,
     session: &AgentInteractionSessionIdV1,
@@ -872,10 +901,10 @@ pub(crate) async fn unread_handovers(
         return Ok(Vec::new());
     }
     let read = newest_read_turn_on(&mut connection, &binding).await?;
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(RESTING_HANDOVERS)
+    let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(HANDOVERS)
         .bind(session.as_str())
         .bind(binding.timeline_epoch.as_str())
-        .bind(read)
+        .bind(read.as_ref().map_or(0, |(started, _)| *started))
         .fetch_all(&mut *connection)
         .await
         .map_err(|error| map_sqlx("read_unread_handovers", error))?;
@@ -884,7 +913,7 @@ pub(crate) async fn unread_handovers(
     }
     let moves: Vec<(i64, &str)> = rows
         .iter()
-        .map(|(sequence, provider, _)| (*sequence, provider.as_str()))
+        .map(|(sequence, provider, ..)| (*sequence, provider.as_str()))
         .collect();
     let oldest = moves.last().map_or(0, |(sequence, _)| *sequence);
     // A turn ran on the provider of its own time.
@@ -892,14 +921,23 @@ pub(crate) async fn unread_handovers(
         let ran_on = moves.iter().find(|(moved, _)| *moved < started);
         ran_on.is_some_and(|(_, provider)| provider_command(provider, input))
     };
-    let read_until = read_turn_on(&mut connection, &binding, oldest, command).await?;
+    let later = read_turn_on(&mut connection, &binding, oldest, command).await?;
+    // A turn's start stands before the handover it was given itself.
+    let was_read = |at: i64, given: Option<&str>| {
+        let turns = [&read, &later].into_iter().flatten();
+        turns
+            .into_iter()
+            .any(|(started, message)| at < *started || given == Some(message.as_str()))
+    };
     let mut unread = Vec::new();
-    for (_, _, row) in rows
+    for (_, _, row, _) in rows
         .iter()
-        .take_while(|(sequence, ..)| *sequence > read_until)
+        .take_while(|(at, _, _, given)| !was_read(*at, given.as_deref()))
     {
         if let AgentTimelineItemBodyV1::Notice { markdown, .. } =
-            serde_json::from_str(row).map_err(|error| serialization("resting handover", error))?
+            serde_json::from_str(row).map_err(|error| serialization("handover", error))?
+            && !input.contains(&markdown)
+            && !unread.iter().any(|told: &String| told.contains(&markdown))
         {
             unread.push(markdown);
         }
@@ -907,15 +945,21 @@ pub(crate) async fn unread_handovers(
     Ok(unread)
 }
 
-/// The resting handovers after ?3, newest first, each with the provider the
-/// Agent moved to. No index holds them, so ?3 keeps a long conversation from
-/// being read whole.
-pub(crate) const RESTING_HANDOVERS: &str = "\
-    SELECT sequence, json_extract(body_json, '$.notice.provider'), body_json \
-    FROM agent_timeline_rows \
+/// The handovers after ?3, newest first, each with the provider the Agent
+/// moved to, but one whose own turn is being started: that one is on its way.
+/// No index holds them, so ?3 keeps a long conversation from being read whole.
+pub(crate) const HANDOVERS: &str = "\
+    SELECT sequence, json_extract(body_json, '$.notice.provider'), body_json, \
+      client_message_id \
+    FROM agent_timeline_rows AS handover \
     WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
-      AND turn_id IS NULL AND body_type = 'notice' \
+      AND body_type = 'notice' \
       AND json_extract(body_json, '$.notice.fromProvider') IS NOT NULL \
+      AND (turn_id IS NULL OR NOT EXISTS ( \
+        SELECT 1 FROM agent_turn_effects AS effect \
+        WHERE effect.interaction_session_id = handover.interaction_session_id \
+          AND effect.client_message_id = handover.client_message_id \
+          AND effect.state = 'prepared')) \
     ORDER BY sequence DESC";
 
 /// The newest turn between ?3 and ?4 that a provider accepted.
@@ -932,7 +976,7 @@ pub(crate) const ACCEPTED_START: &str = "\
     ORDER BY started.sequence DESC LIMIT 1";
 
 /// Where the newest turn after `since` began that a provider accepted and
-/// read; 0 without one. A turn doesn't count whose provider's process ended
+/// read, and its message. A turn doesn't count whose provider's process ended
 /// without reading its message, whatever became of that message since, nor
 /// one whose message `command` takes, by where it stands and its text: that
 /// one was given no handover.
@@ -941,7 +985,7 @@ async fn read_turn_on(
     binding: &AgentInteractionBindingV1,
     since: i64,
     command: impl Fn(i64, &str) -> bool,
-) -> Result<i64, DomainStoreErrorV1> {
+) -> Result<Option<(i64, AgentClientMessageIdV1)>, DomainStoreErrorV1> {
     let session = &binding.interaction_session_id;
     let mut started = accepted_start_on(connection, binding, since, i64::MAX).await?;
     while let Some((mut sequence, message)) = started {
@@ -958,11 +1002,11 @@ async fn read_turn_on(
             .await?
             .is_some_and(|effect| command(sequence, &effect.intent.input));
         if !commanded && !ended_unread_on(connection, binding, sequence, &message).await? {
-            return Ok(sequence);
+            return Ok(Some((sequence, message)));
         }
         started = older;
     }
-    Ok(0)
+    Ok(None)
 }
 
 async fn accepted_start_on(
@@ -987,13 +1031,13 @@ async fn accepted_start_on(
     Ok(Some((sequence, message)))
 }
 
-/// A turn whose provider had read every handover before it, 0 without one:
-/// what is looked for stands after it. A message like a command doesn't count
+/// A turn whose provider had read every handover before it: what is looked for
+/// stands after it. A message like a command doesn't count
 /// here whatever provider it went to, which only looks further back.
 async fn newest_read_turn_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
-) -> Result<i64, DomainStoreErrorV1> {
+) -> Result<Option<(i64, AgentClientMessageIdV1)>, DomainStoreErrorV1> {
     read_turn_on(connection, binding, 0, |_, input| input.starts_with('/')).await
 }
 

@@ -1069,7 +1069,6 @@ async fn work_reads_the_actual_message_hold_and_clears_it_after_delivery() {
             .host(std::sync::Weak::new())
             .await
             .unwrap();
-        personal::switch(&chat.state, true).await;
         let notes = personal::notes(&chat.state).await;
         let principal = personal::add(
             &chat.state,
@@ -1167,7 +1166,6 @@ async fn a_phone_watch_started_without_queued_input_sees_a_later_wait_and_delive
         .host(std::sync::Weak::new())
         .await
         .unwrap();
-    personal::switch(&chat.state, true).await;
     let notes = personal::notes(&chat.state).await;
     let principal = personal::add(
         &chat.state,

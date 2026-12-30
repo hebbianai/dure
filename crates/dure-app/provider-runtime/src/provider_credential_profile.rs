@@ -2435,7 +2435,7 @@ where
         // Without the registered accounts, aliases of grouped logins or
         // project-set accounts cannot be recognized; fail the look rather than
         // poisoning the attempt or risking a cross-boundary move.
-        if !read_registered && (!policy.groups.is_empty() || project_set.is_restricted()) {
+        if !read_registered && (!policy.groups.is_empty() || project_set.needs_check()) {
             return Err("agent_recovery_store_failed");
         }
         // A source that names its account ID alone may run another login than
@@ -2454,7 +2454,7 @@ where
         if matching.is_some() && !source_login.allows_alternative(source) {
             return Ok(pool);
         }
-        let mut identities = if project_set.is_restricted() && policy.groups.is_empty() {
+        let mut identities = if project_set.needs_check() {
             self.observe_all_provider_identities(provider_id, &registered, observed_at_ms)
                 .await
         } else {
@@ -2463,7 +2463,7 @@ where
         };
         let mut source_identities = if same_provider {
             dure_app::ProviderRecoveryAccountIdentitiesV1::default()
-        } else if project_set.is_restricted() && source_policy.groups.is_empty() {
+        } else if project_set.needs_check() {
             self.observe_all_provider_identities(
                 source_provider,
                 &source_registered,
@@ -2480,10 +2480,10 @@ where
             .await
         };
         if same_provider {
-            if !policy.groups.is_empty() || project_set.is_restricted() {
+            if !policy.groups.is_empty() || project_set.needs_check() {
                 identities.insert_login(source, source_login.group_identity.as_deref());
             }
-        } else if !source_policy.groups.is_empty() || project_set.is_restricted() {
+        } else if !source_policy.groups.is_empty() || project_set.needs_check() {
             source_identities.insert_login(source, source_login.group_identity.as_deref());
         }
         let mut eligible = Vec::with_capacity(policy.accounts.len());
@@ -2538,7 +2538,7 @@ where
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
-            if (!policy.groups.is_empty() || project_set.is_restricted())
+            if (!policy.groups.is_empty() || project_set.needs_check())
                 && let Some(observed_account) =
                     login.as_ref().and_then(|l| l.group_identity.as_ref())
             {

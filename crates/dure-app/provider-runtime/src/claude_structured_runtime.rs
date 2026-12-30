@@ -1976,27 +1976,29 @@ where
             .transpose()?
             .unwrap_or_else(|| context.clone());
         let failed_binding = self.failed_target_binding(transition)?;
+        let stopped_binding = transition
+            .left_with_another_provider()
+            .unwrap_or(source_binding);
         let binding = if let Some(failed_binding) = failed_binding.as_ref() {
-            self.replace_failed_target(
+            self.replace_earlier_start(
                 &failed_context,
                 failed_binding,
                 request,
                 transition_target_effect_operation_id(transition),
-                ClaudeFailedTargetDisposition::Launch,
                 &target_context,
             )
             .await?
         } else {
             self.replace_stopped_target(
                 &context,
-                source_binding,
+                stopped_binding,
                 request,
                 transition_target_effect_operation_id(transition),
                 &target_context,
             )
             .await?
         };
-        let replacement_source = failed_binding.as_ref().unwrap_or(source_binding);
+        let replacement_source = failed_binding.as_ref().unwrap_or(stopped_binding);
         let matches_authorized_target = {
             let target_revision = replacement_source
                 .binding_revision
@@ -2222,6 +2224,13 @@ where
             None => self.runtime_context(&failed.interaction_session_id).await?,
         }
         .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
+        if self.stop_unsettled_start(&context, failed).await? {
+            // Another start than this one may run by now.
+            if !context.binding.same_runtime_authority(failed) {
+                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            }
+            return Ok(authority.clone());
+        }
         let request = ClaudeStructuredOpenRequestV1 {
             agent_id: failed.agent_id.clone(),
             execution_profile: transition.intent.target_execution_profile.clone(),
@@ -2345,20 +2354,21 @@ where
         let binding = match existing_binding {
             Some(existing) => {
                 if let Some((_, transition)) = authorized_native {
-                    let context = self
-                        .runtime_context(&existing.interaction_session_id)
-                        .await?
-                        .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
-                    if let Some(failed) = self.failed_target_binding(transition)? {
-                        if existing != failed {
-                            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
-                        }
-                        self.replace_failed_target(
+                    // Another provider's where the Agent moved here in its
+                    // terminal (#2857).
+                    let context = self.replacement_context(&existing).await?;
+                    // Without one on record, a start of this transition may have
+                    // been cut off all the same: a dormant Chat is stopped.
+                    let own = existing.provider_id.as_str() == CLAUDE_PROVIDER_ID;
+                    let earlier = self
+                        .failed_target_binding(transition)?
+                        .or_else(|| own.then(|| existing.clone()));
+                    if let Some(earlier) = earlier {
+                        self.replace_earlier_start(
                             &context,
-                            &failed,
+                            &earlier,
                             &request,
                             transition_target_effect_operation_id(transition),
-                            ClaudeFailedTargetDisposition::Launch,
                             &context,
                         )
                         .await?
@@ -2476,6 +2486,11 @@ where
         transition
             .validate()
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
+        // Another provider's Chat has no journal here: it is replaced as the
+        // source of a move is.
+        if transition.left_with_another_provider().is_some() {
+            return Ok(None);
+        }
         let authority = transition
             .replacement_authority
             .as_ref()
@@ -2633,6 +2648,68 @@ where
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
         }
         Ok(replaced)
+    }
+
+    /// Replaces `earlier`, which an earlier attempt of the transition started,
+    /// unless this attempt did already.
+    async fn replace_earlier_start(
+        &self,
+        context: &ClaudeRuntimeContext,
+        earlier: &AgentInteractionBindingV1,
+        request: &ClaudeStructuredOpenRequestV1,
+        operation_id: &OperationIdV1,
+        target_context: &ClaudeRuntimeContext,
+    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredRuntimeErrorV1> {
+        if self.stop_unsettled_start(context, earlier).await? {
+            // Claude names its conversation while it runs, after the start was
+            // recorded: the next one goes on in the conversation as it is now,
+            // unless another was asked for, as for a terminal after `/clear`.
+            let current = self.replacement_context(earlier).await?.binding;
+            let own = current.same_runtime_authority(earlier);
+            let mut named = request.clone();
+            if own
+                && request.provider_conversation_ref.is_none()
+                && earlier.provider_conversation_ref.is_none()
+            {
+                named
+                    .provider_conversation_ref
+                    .clone_from(&current.provider_conversation_ref);
+            }
+            let context = ClaudeRuntimeContext {
+                binding: current.clone(),
+                ..context.clone()
+            };
+            let earlier = if own { &current } else { earlier };
+            self.replace_stopped_target(&context, earlier, &named, operation_id, target_context)
+                .await
+        } else {
+            self.replace_failed_target(
+                context,
+                earlier,
+                request,
+                operation_id,
+                ClaudeFailedTargetDisposition::Launch,
+                target_context,
+            )
+            .await
+        }
+    }
+
+    /// Whether nobody saw `earlier` fail, as when the backend ended in its
+    /// start. What it left is stopped then, while it is the Agent's Chat.
+    async fn stop_unsettled_start(
+        &self,
+        context: &ClaudeRuntimeContext,
+        earlier: &AgentInteractionBindingV1,
+    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+        let unsettled = self
+            .read_runtime(earlier, &context.workspace_id, &context.cwd)?
+            .is_some_and(|runtime| runtime.journal.state() != ClaudeRuntimeLaunchStateV1::Failed);
+        // Its conversation may have a name since it started.
+        if unsettled && context.binding.same_runtime_authority(earlier) {
+            self.stop_unrecorded(earlier).await?;
+        }
+        Ok(unsettled)
     }
 
     async fn replace_failed_target(
@@ -3616,7 +3693,13 @@ fn is_exact_replacement_target(
                 target_runtime,
             )
         })
-        .is_ok_and(|epoch| candidate.timeline_epoch == epoch)
+        .is_ok_and(|epoch| {
+            candidate.timeline_epoch == epoch
+                // Back from another provider to the conversation in this
+                // timeline. The store tells it from a terminal's.
+                || candidate.provider_id != failed.provider_id
+                    && candidate.timeline_epoch == failed.timeline_epoch
+        })
         && candidate.created_at_ms == failed.created_at_ms
         && candidate.updated_at_ms >= failed.updated_at_ms
 }

@@ -195,7 +195,6 @@ pub(super) async fn terminal(
     FakePromptDeliverer,
     Arc<Notify>,
 ) {
-    use super::team_personal_tests::switch;
     use std::sync::Weak;
 
     let (root, mut state, _, prompts) =
@@ -219,7 +218,6 @@ pub(super) async fn terminal(
     let state = Arc::new(state);
     let hub = &state.phone_hub;
     hub.host(Weak::new()).await.unwrap();
-    switch(&state, true).await;
     (root, repository, state, agent.clone(), prompts, release)
 }
 

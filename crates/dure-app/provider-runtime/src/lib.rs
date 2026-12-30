@@ -61,6 +61,8 @@ pub mod fixture_files;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture_programs;
 #[cfg(any(test, feature = "test-support"))]
+pub mod fixture_store;
+#[cfg(any(test, feature = "test-support"))]
 pub mod fixture_stream;
 mod json_rpc_socket_client;
 pub mod launch_failures;
@@ -89,6 +91,8 @@ pub mod provider_executable;
 pub mod provider_extension;
 pub mod provider_login_observation;
 pub mod provider_model_catalog;
+#[cfg(any(test, feature = "test-support"))]
+pub mod provider_move_test_support;
 pub mod provider_sign_in;
 pub mod provider_timeline_journal;
 pub mod provider_turn_boundary;

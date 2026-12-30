@@ -631,10 +631,15 @@ export function accountRows({ accounts, boundary, providerId, backendId }, nowMs
 const NOT_LISTED = "not on the recovery list";
 
 /** One provider's heading and a row per login. */
-function providerLines({ providerId, policy, accounts, boundary }, backendId, nowMs) {
+function providerLines({ providerId, policy, accounts, boundary, result }, backendId, nowMs) {
   const lines = [`${providerId} accounts on backend ${backendId} (automatic recovery: ${policyState(policy)})`];
   if (accounts.length === 0) lines.push(`  No ${providerId} accounts are registered on this backend.`);
   lines.push(...accountRows({ accounts, boundary, providerId, backendId }, nowMs));
+  for (const keep of result?.accountKeeps ?? []) {
+    if (typeof keep?.accountId === "string" && Array.isArray(keep.projectIds)) {
+      lines.push("  " + keep.accountId + " is kept for " + keep.projectIds.join(", ") + ".");
+    }
+  }
   for (const group of Array.isArray(policy?.groups) ? policy.groups : []) {
     lines.push(`  recovery group ${group.name}: ${group.accounts.join(", ")}`);
   }
