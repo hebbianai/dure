@@ -765,6 +765,36 @@ async fn stop_sends_ctrl_c_to_only_the_matching_cli() {
     );
 }
 
+/// Its output is still open here, as while Dure brings the turn's branch.
+#[tokio::test]
+async fn a_turn_whose_client_has_ended_is_stopped_too() {
+    let (temp, provider, binding) = client(&format!(
+        r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+sleep 3 &
+echo ended > ended
+exit 1
+"#
+    ))
+    .await;
+    let first = intent(&binding, "first");
+    provider
+        .service
+        .start_turn(&provider, &first, None)
+        .await
+        .unwrap();
+    while !temp.path().join("ended").exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    provider.interrupt(None).await.unwrap();
+    assert_eq!(
+        turn_boundaries(&finished(&provider, &binding).await),
+        ["TurnStarted", "TurnCanceled"]
+    );
+}
+
 #[test]
 fn cloud_ids_carry_the_scope_but_never_urls_or_secrets() {
     for id in ["ws~asenvcfg_saved", "asenvcfg_personal"] {

@@ -469,7 +469,9 @@ impl CodexCloud {
                 .ok_or_else(|| protocol_error("Codex CLI has exited."))?;
             // The slot owns this unreaped child and excludes wait until the
             // signal is sent. Never signal a process discovered by name.
-            if !send_ctrl_c(pid).await {
+            // A client that has ended takes no Ctrl+C on Windows. Its turn goes
+            // on until the branch is here, and that is stopped as well.
+            if !send_ctrl_c(pid).await && !matches!(running.child.try_wait(), Ok(Some(_))) {
                 return Err(protocol_error("Codex CLI did not receive the interrupt."));
             }
             running.interrupted = true;
