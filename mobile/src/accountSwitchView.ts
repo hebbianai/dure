@@ -34,12 +34,23 @@ import {
 import { renderConfirmDialog } from "./confirmDialog";
 import { element, glyph, loader, sheetShell } from "./dom";
 import { t } from "./i18n";
+import {
+  canGoOnWith,
+  heldText,
+  moveConfirmCopy,
+  type ProviderMoveSection,
+  type ProviderMoveWish,
+  providerName,
+  waitingLogin,
+} from "./providerMove";
+import type { ProviderMoveLogin } from "./providerMoveWire";
 import type { SessionAccountChoice } from "./sessionAccountWire";
 import "./accountSwitchView.css";
 
 type AccountSheetStage =
   | { readonly kind: "loading" }
-  | { readonly kind: "failed"; readonly message: string }
+  /** `after`: what a move came to, whose new session then couldn't be read. */
+  | { readonly kind: "failed"; readonly message: string; readonly after?: AccountNotice }
   | {
       readonly kind: "ready";
       readonly accounts: readonly SessionAccountChoice[];
@@ -48,6 +59,13 @@ type AccountSheetStage =
       readonly switching?: SessionAccountChoice;
       /** The account waiting for the person's confirmation. */
       readonly confirm?: SessionAccountChoice;
+      /** The other provider this agent could go on with (#2857). Absent where
+       * the computer offers none. */
+      readonly move?: ProviderMoveSection;
+      /** The login of it that waits for the person's confirmation. */
+      readonly moveConfirm?: ProviderMoveLogin;
+      /** That move, or its Cancel, is on its way; nothing else may be pressed. */
+      readonly moving?: ProviderMoveWish["kind"];
     };
 
 /** The account sheet a row menu opened (#287). */
@@ -61,6 +79,8 @@ export interface AccountSheet {
   /** The session's project name, when known, for project-account refusal copy. */
   readonly projectName?: string;
   readonly provider?: string | null;
+  /** The computer offers another provider for this agent (#2857). */
+  readonly movesProvider?: boolean;
   readonly stage: AccountSheetStage;
   /**
    * The last switch sent. A retry after an answer that did not say what
@@ -88,6 +108,12 @@ export interface AccountSheetActions {
   readonly cancelSwitch: (choice: SessionAccountChoice) => void;
   readonly confirm: () => void;
   readonly cancelConfirm: () => void;
+  readonly chooseMove: (login: ProviderMoveLogin) => void;
+  readonly confirmMove: () => void;
+  /** Take back the move that waits for the turn's end. */
+  readonly cancelMove: () => void;
+  /** Ask for the other provider's logins again. */
+  readonly reloadMove: () => void;
 }
 
 export function renderAccountSheet(model: AccountSheetModel, actions: AccountSheetActions): HTMLElement {
@@ -103,6 +129,7 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
     waiting.append(loader(16), element("span", undefined, t("account.loading", { computer: model.computer })));
     panel.append(waiting);
   } else if (stage.kind === "failed") {
+    if (stage.after) panel.append(notice(stage.after));
     panel.append(notice({ tone: "error", text: stage.message }));
     const retry = element("button", "pair-button pair-button--solid pair-button--block", t("account.reload"));
     retry.type = "button";
@@ -115,10 +142,18 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
       const line = stayedAccount(stage.accounts, stage.switching) ? "account.cancelling" : "account.switching";
       waiting.append(loader(16), element("span", undefined, t(line, { account: accountName(stage.switching) })));
       panel.append(waiting);
+    } else if (stage.moving && stage.move?.kind === "offer") {
+      const waiting = element("div", "account-sheet__waiting");
+      const provider = providerName(stage.move.offer.to_provider);
+      waiting.append(loader(16), element("span", undefined, t(stage.moving === "cancel" ? "move.cancelling" : "move.moving", { provider })));
+      panel.append(waiting);
     } else if (stage.notice) {
       panel.append(notice(stage.notice));
     }
-    panel.append(accountList(stage.accounts, model.provider, model.computer, stage.switching !== undefined, actions));
+    const busy = stage.switching !== undefined || stage.moving !== undefined;
+    const moveWaits = stage.move?.kind === "offer" && Boolean(stage.move.offer.waiting);
+    panel.append(accountList(stage.accounts, model.provider, model.computer, busy || moveWaits, actions));
+    if (stage.move) panel.append(moveSection(stage.move, model.computer, busy, actions));
   }
 
   const close = element("button", "pair-button pair-button--ghost pair-button--block", t("common.close"));
@@ -141,7 +176,78 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
       ),
     );
   }
+  if (stage.kind === "ready" && stage.moveConfirm && stage.move?.kind === "offer") {
+    host.append(
+      renderConfirmDialog(
+        { ...moveConfirmCopy(stage.move.offer, stage.moveConfirm), confirmLabel: t("move.confirm.action"), plain: true },
+        { cancel: actions.cancelConfirm, confirm: actions.confirmMove },
+      ),
+    );
+  }
   return host;
+}
+
+/**
+ * The other provider's logins, drawn as the accounts above them (#2857). What
+ * keeps the agent from moving stands in their place, and a move that waits for
+ * the turn's end shows alone, with its Cancel.
+ */
+function moveSection(section: ProviderMoveSection, computer: string, locked: boolean, actions: AccountSheetActions): HTMLElement {
+  const list = element("div", "account-sheet__list account-sheet__move");
+  if (section.kind !== "offer") {
+    list.append(element("h3", "account-sheet__heading", t("move.headingUnread")));
+    const again = element("button", "account-sheet__row");
+    again.type = "button";
+    again.disabled = locked || section.kind === "loading";
+    again.append(section.kind === "loading" ? loader(16) : element("span", "account-sheet__name", t("move.tryAgain")));
+    again.setAttribute("aria-label", t("move.tryAgain"));
+    again.addEventListener("click", actions.reloadMove);
+    list.append(again);
+    return list;
+  }
+  const { offer } = section;
+  const provider = providerName(offer.to_provider);
+  list.append(element("h3", "account-sheet__heading", t("move.heading", { provider })));
+
+  const waiting = waitingLogin(offer);
+  if (waiting) {
+    const row = element("button", "account-sheet__row");
+    row.type = "button";
+    row.disabled = locked;
+    row.addEventListener("click", actions.cancelMove);
+    const copy = element("span", "account-sheet__copy");
+    copy.append(element("span", "account-sheet__name", accountName(waiting)), detailLine(t("move.waits", { provider }), "muted"));
+    row.append(copy, element("span", "account-sheet__cancel", t("move.cancel")));
+    list.append(row);
+    return list;
+  }
+  if (offer.ended) list.append(element("p", "account-sheet__ended", t("move.ended", { provider, reason: offer.ended })));
+  const held = heldText(offer, computer);
+  if (held) {
+    list.append(element("p", "account-sheet__held", held));
+    return list;
+  }
+  const open = offer.logins.filter(canGoOnWith);
+  for (const login of [...open, ...offer.logins.filter((each) => !canGoOnWith(each))]) {
+    const offered = canGoOnWith(login);
+    const row = accountRow(
+      { ...login, current: false, pending: false },
+      offer.to_provider,
+      computer,
+      offered ? () => actions.chooseMove(login) : undefined,
+      false,
+      !offered,
+    );
+    delete row.dataset.account;
+    row.dataset.moveAccount = login.account_id ?? "default";
+    if (row instanceof HTMLButtonElement) row.disabled = locked;
+    // Its sign-in, its limit or its project says why. Anything else is for the
+    // computer, where it can be chosen or is explained.
+    const explained = login.signed_out || login.outside_project || (login.reason === "at_limit" && limitReached(login.usage));
+    if (!offered && !explained) row.querySelector(".account-sheet__copy")?.append(detailLine(t("move.onComputer", { computer }), "muted"));
+    list.append(row);
+  }
+  return list;
 }
 
 function notice(value: AccountNotice): HTMLElement {
