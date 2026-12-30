@@ -5,6 +5,7 @@ import {
 	queuedChange,
 	refusedForNow,
 	restingState,
+	updatedRuntime,
 } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateAsk } from "@/lib/agents/agentUpdateAsk";
 import type {
@@ -152,7 +153,7 @@ async function update({
 			const { agreedProcesses, ...runtime } = result;
 			followCommittedRuntime(agentId, runtime);
 			return {
-				kind: "updated",
+				...updatedRuntime(runtime),
 				...(agreedProcesses ? { agreed: agreedProcesses } : {}),
 			};
 		}
