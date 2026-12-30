@@ -1,5 +1,6 @@
 import { PROVIDER_CHOICE, prepareWithProviderCheck, providerCheckIncomplete } from "../../../cli/lib/contracts/launch-provider.mjs";
 import { acceptLaunchProvider, autoPermission, verifyAutoPlan } from "./newAgentProvider";
+import { canLaunchProvider, launchPlatform } from "@/lib/agents/providerCatalog";
 import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { UNPICKED_ACCOUNT_CHOICES, accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
 import { describeLaunchAccount, launchAccountName } from "./launchAccountNotice";
@@ -93,6 +94,8 @@ export async function prepareNewAgentStart(
 ): Promise<PreparedNewAgent> {
 	if (request.autoProvider && (request.accountId !== null || request.accountChoice === "fixed" ||
 		request.model !== null || request.effort !== null || request.cloud || request.cloudIfPossible)) throw invalidRunReceipt();
+	if (!request.autoProvider && !canLaunchProvider(request.provider, launchPlatform(Boolean(request.hostId || request.cloud))))
+		throw new Error(t("work.new.noTurnEndOnWindows"));
 	if (request.cloud && !cloudWriter(request.provider))
 		throw new Error(t("work.new.backendRequired"));
 	const problem = cloudProblem(

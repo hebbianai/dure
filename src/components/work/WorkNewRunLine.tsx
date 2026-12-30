@@ -49,6 +49,7 @@ import { loginDirectoryAmong } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
+import { canLaunchProvider, launchPlatform } from "@/lib/agents/providerCatalog";
 import { agentsWorkingIn, withCheckout } from "@/lib/work/newAgentCheckout";
 import {
 	buildWorkNewRunSummary,
@@ -89,6 +90,19 @@ export function WorkNewRunLine({
 		state;
 	const { inheritsBypass, supported } = useLaunchPermissions(state.profile, choices.provider);
 	const providerLabel = PROVIDERS[choices.provider].label;
+	const platform = launchPlatform(Boolean(choices.hostId || choices.cloud));
+	const providerOptions = providers.flatMap((provider) => {
+		const installed = state.installed?.includes(provider);
+		const disabled = !canLaunchProvider(provider, platform);
+		if (disabled && !installed) return [];
+		return [{
+			value: provider,
+			label: PROVIDERS[provider].label,
+			disabled,
+			description: disabled ? t("work.new.noTurnEndOnWindows") : undefined,
+			other: !PROVIDERS[provider].featured && !installed,
+		}];
+	});
 	const catalogStatus = providerCatalogStatusText({
 		provider: choices.provider,
 		loading: state.catalog.loading,
@@ -403,10 +417,7 @@ export function WorkNewRunLine({
 						options={[
 							...(!pickDuringCheck && auto?.supported && !auto.missing
 								? [{ value: "auto", label: t("settings.general.defaultProvider.auto") }] : []),
-							...providers.map((provider) => ({
-								value: provider,
-								label: PROVIDERS[provider].label,
-							})),
+							...providerOptions,
 						]}
 						onChange={(selection) =>
 							pickDuringCheck ? pickDuringCheck(selection as Provider) : selection === "auto" ? change({ autoProvider: true }) : change({
@@ -604,6 +615,8 @@ export function WorkNewRunLine({
 interface RunChoiceOption {
 	value: string;
 	label: string;
+	disabled?: boolean;
+	other?: boolean;
 	triggerLabel?: string;
 	description?: string;
 	tone?: "danger";
@@ -624,6 +637,7 @@ function RunChoice({
 	footer?: ReactNode;
 }) {
 	const selected = options.find((option) => option.value === (value ?? ""));
+	const others = options.filter(option => option.other);
 	const hasDescriptions = options.some((option) => option.description);
 	return (
 		<DropdownMenuSub>
@@ -641,19 +655,21 @@ function RunChoice({
 				</span>
 			</DropdownMenuSubTrigger>
 			<DropdownMenuSubContent
-				className={
-					hasDescriptions
-						? "w-max min-w-44 max-w-[min(22rem,calc(100vw-2rem))]"
-						: undefined
-				}
+				collisionPadding={8}
+				className={cn(
+					"max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto",
+					hasDescriptions && "w-max min-w-44 max-w-[min(22rem,calc(100vw-2rem))]",
+				)}
 			>
 				<DropdownMenuRadioGroup value={value ?? ""} onValueChange={onChange}>
-					{options.map((option) => (
+					{options.filter(option => !option.other).map((option) => (
 						<DropdownMenuRadioItem
 							key={option.value}
+							disabled={option.disabled}
 							value={option.value}
 							className={cn(
 								option.description && "items-start whitespace-normal",
+								option.disabled && option.description && "text-muted-foreground data-disabled:opacity-100",
 								option.tone === "danger" &&
 									"text-destructive focus:text-destructive",
 							)}
@@ -670,6 +686,18 @@ function RunChoice({
 							)}
 						</DropdownMenuRadioItem>
 					))}
+					{others.length > 0 && (
+						<DropdownMenuSub>
+							<DropdownMenuSubTrigger>{t("work.new.otherAgents")}</DropdownMenuSubTrigger>
+							<DropdownMenuSubContent collisionPadding={8} className="max-h-[min(24rem,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto">
+								{others.map(option => (
+									<DropdownMenuRadioItem key={option.value} value={option.value}>
+										{option.label}
+									</DropdownMenuRadioItem>
+								))}
+							</DropdownMenuSubContent>
+						</DropdownMenuSub>
+					)}
 				</DropdownMenuRadioGroup>
 				{footer}
 			</DropdownMenuSubContent>

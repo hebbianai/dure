@@ -121,7 +121,7 @@ export function createProductTourScenarios({ baseScenario }) {
     ...baseScenario, id: `tour-${id}`, title, description: `${title} using shipped UI and English demo data.`,
     captureStage: { ...DURE_DESKTOP_CAPTURE_STAGE, window: { left: 24, top: 40, width: 1432, height: 876, borderRadius: 14 } },
     viewport: { width: 1480, height: 940, deviceScaleFactor: 2 },
-    interfaceMode: "pro", terminalFontSize: 14, liveTerminalSize: { columns: 70, rows: 28 },
+    terminalFontSize: 14, liveTerminalSize: { columns: 70, rows: 28 },
     liveProviderTerminalSizes: {}, liveSessionTerminalSizes: {},
     durationMs, stillAtMs: durationMs - 500, readmeGif: undefined, publicWebm: undefined,
     fixture: { ...structuredClone(fixture),

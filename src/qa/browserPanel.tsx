@@ -204,9 +204,6 @@ export async function runBrowserPanelProbe(): Promise<void> {
 				const authority =
 					await resolveSelectedDureBackendRouteAuthority(undefined);
 				await createDureBrowserClient(authority).list();
-				useStore.setState((state) => ({
-					uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" },
-				}));
 				if (config.presentation) {
 					const previousSpace =
 						useStore.getState().activeSpaceId ??

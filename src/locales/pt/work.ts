@@ -130,6 +130,8 @@ export const work: Record<string, string> = {
 	"work.new.hasLead": "{project} tem um responsável.",
 	"work.new.writeToLead": "Escrever para {name}",
 	"work.new.weekUse": "{percent}% nesta semana",
+	"work.new.otherAgents": "Outros agentes",
+	"work.new.noTurnEndOnWindows": "Ainda não está disponível no Windows. O Dure não consegue detectar quando o turno termina nesse sistema.",
 	"work.new.runSettings": "Configurações de execução",
 	"work.cloud.remoteProject": "Projeto remoto",
 	"work.cloud.remoteId": "Insira o ID exato do projeto remoto.",

@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useStableRows } from "@/components/common/useStableRows";
-import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import {
 	isAgentUnread,
 	useAgentAttention,
@@ -79,9 +78,6 @@ function projectSubpath(cwd: string, projectPath: string): string {
 }
 
 export function useSpaces(identity: "session" | "pane" = "session") {
-	// 기본 모드 간소화(2026-08-31): managed 승격은 pro 표면 — 프로젝션에서
-	// hidden으로 강등해 행 방패·메뉴 항목이 한 권위로 함께 접힌다.
-	const interfaceMode = useInterfaceMode();
 	const titleRevision = useSyncExternalStore(
 		subscribeConversationPresentation,
 		conversationPresentationRevision,
@@ -337,22 +333,19 @@ export function useSpaces(identity: "session" | "pane" = "session") {
 						space.hmuxIdentity.sessionId,
 					)
 				: undefined;
-			const managedPromotion =
-				interfaceMode === "basic"
-					? ("hidden" as const)
-					: hmuxManagedPromotionAvailability(
-							{
-								kind: space.kind,
-								hostId,
-								runtime: space.hmuxIdentity?.runtime,
-								workspaceId: space.hmuxIdentity?.workspaceId,
-								provider,
-								displayState,
-								busy: sessionRuntime?.activity === "working",
-								cwd,
-							},
-							projects,
-						);
+			const managedPromotion = hmuxManagedPromotionAvailability(
+				{
+					kind: space.kind,
+					hostId,
+					runtime: space.hmuxIdentity?.runtime,
+					workspaceId: space.hmuxIdentity?.workspaceId,
+					provider,
+					displayState,
+					busy: sessionRuntime?.activity === "working",
+					cwd,
+				},
+				projects,
+			);
 
 			const shellMark = shell
 				? shellPaneMark(space, {
@@ -463,7 +456,6 @@ export function useSpaces(identity: "session" | "pane" = "session") {
 			};
 		});
 	}, [
-		interfaceMode,
 		spaces,
 		hiddenPanes,
 		paneTitleOverrides,

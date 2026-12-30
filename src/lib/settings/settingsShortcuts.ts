@@ -85,8 +85,8 @@ const SHORTCUT_DEFINITIONS = Object.freeze({
 		"⇧",
 		"D",
 	]),
-	// ⌘⇧B, not an ⌥ chord: on macOS ⌥ rewrites event.key for letters and
-	// symbols (⌥= arrives as ≠), and the chord matcher reads event.key.
+	// ⌘⇧B, not an ⌥ chord: on macOS ⌥ rewrites event.key for symbols (⌥=
+	// arrives as ≠), and the chord matcher reads the physical key for letters only.
 	"balance-panes": appShortcut("workspace.desktopBar.balancePanes", [
 		"⌘",
 		"⇧",

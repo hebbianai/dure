@@ -65,7 +65,6 @@ const missingExtension = {
 beforeEach(() => {
 	mocks.geminiExtensions.mockReset().mockResolvedValue(undefined);
 	mocks.refreshInstalledProviders.mockReset().mockResolvedValue(true);
-	useStore.setState({ uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" } });
 	setInstalled([]);
 });
 afterEach(() => {
@@ -143,17 +142,16 @@ describe("ProvidersPage 능력 표", () => {
 	});
 });
 
-it("does not expose installed Pro-only provider settings in Basic", async () => {
+it("shows installed provider settings", async () => {
 	mocks.geminiExtensions.mockResolvedValue(missingExtension);
 	useStore.setState({
 		installedAgents: ["gemini"],
-		uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "basic" },
 	});
 	render(<AccountsPage embedded />);
 	await waitFor(() =>
 		expect(screen.getByText(PROVIDERS.claude.label)).toBeTruthy(),
 	);
-	expect(screen.queryByText(PROVIDERS.gemini.label)).toBeNull();
+	expect(screen.getByText(PROVIDERS.gemini.label)).toBeTruthy();
 });
 
 describe("ProvidersPage install", () => {

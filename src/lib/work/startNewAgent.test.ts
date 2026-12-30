@@ -1,3 +1,4 @@
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { t } from "@/lib/i18n";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
@@ -10,6 +11,7 @@ import type { NewAgentCheckout } from "./newAgentDraft";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	startNewAgent,
+	prepareNewAgentStart,
 	NewAgentNotStarted,
 	suggestNewAgentName,
 	type StartNewAgentRequest,
@@ -145,6 +147,17 @@ beforeEach(() => {
 	});
 	fixture.listAgent.mockResolvedValue(true);
 	fixture.request.mockReset().mockResolvedValue(response());
+});
+
+it("checks the launcher platform before preparing a new start, without blocking unknown servers", async () => {
+	setDesktopPlatform("windows");
+	const local = request({ provider: "antigravity" });
+	await expect(prepareNewAgentStart(local)).rejects.toThrow(t("work.new.noTurnEndOnWindows"));
+	expect(fixture.route).not.toHaveBeenCalled();
+	fixture.route.mockResolvedValue(testDureBackendRouteAuthority("lab", "one", "server"));
+	await expect(prepareNewAgentStart({ ...local, hostId: "server" })).resolves.toMatchObject({
+		route: expect.objectContaining({ profileId: "server" }),
+	});
 });
 
 it("sends the place chosen for this project, and none for the usual worktree", async () => {

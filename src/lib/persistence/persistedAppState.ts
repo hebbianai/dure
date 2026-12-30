@@ -246,6 +246,8 @@ function providerBooleanRecord(
   ) as Partial<Record<Provider, boolean>>;
 }
 
+const LEGACY_MODE_KEY = "interfaceMode";
+
 function normalizeCanonicalPersistedState(
   value: unknown,
 ): HydratedPersistedAppState {
@@ -273,6 +275,7 @@ function normalizeCanonicalPersistedState(
   );
   uiPrefs.railViewsVersion = RAIL_VIEWS_EXPLICIT_VERSION;
   // Preferences of features that are gone.
+  delete uiPrefs[LEGACY_MODE_KEY];
   delete uiPrefs.surfaceOpacity;
   delete uiPrefs.slackTeamProfileId;
   const agentUpdateNotNow = normalizeAgentUpdateNotNow(uiPrefs.agentUpdateNotNow);
@@ -370,10 +373,6 @@ export function migratePersistedState(
   value: unknown,
   fromVersion: number,
 ): HydratedPersistedAppState {
-  // Interface mode deliberately has no migration writer. Existing mode bytes
-  // stay intact, including `pro` values already stamped by the former v8
-  // migration. Their origin is now ambiguous, so a later selectable release
-  // may reopen Pro; adding provenance as a second preference is out of scope.
   const wired = migrateWiredUiDefaults(value, fromVersion);
   const sized = migrateSplitterSize(wired, fromVersion);
   const paned = migrateDefaultAgentPane(sized, fromVersion);
@@ -455,7 +454,7 @@ function migrateDefaultAgentPane(value: unknown, fromVersion: number): unknown {
   if (fromVersion >= 11) return value;
   const raw = recordValue(value);
   const uiPrefs = recordValue(raw.uiPrefs);
-  if (uiPrefs.defaultAgentPane !== "terminal" || uiPrefs.interfaceMode === "pro") return value;
+  if (uiPrefs.defaultAgentPane !== "terminal" || uiPrefs[LEGACY_MODE_KEY] === "pro") return value;
   return {
     ...raw,
     uiPrefs: { ...uiPrefs, defaultAgentPane: DEFAULT_UI_PREFS.defaultAgentPane },

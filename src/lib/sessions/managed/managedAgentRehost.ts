@@ -1,4 +1,5 @@
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
+import { findTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
 import { effectiveAgentPermissionMode } from "@/lib/agents/agentPermissionMode";
 import { requireIndependentProviderConversationInputForAgent } from "@/lib/agents/providerConversationInputAuthority";
 import {
@@ -402,9 +403,10 @@ export function managedRebootRecoverySyncPayload(
 export async function reconcileManagedAgentRehost(
 	agentId: string,
 	requestedPanelId?: string,
+	backendProfileId?: string,
 ): Promise<ReconciledManagedAgentRehost | null> {
 	const state = useStore.getState();
-	const agent = state.agents.find((candidate) => candidate.id === agentId);
+	const agent = findTargetAgent({ agentId, backendProfileId });
 	if (!agent) return null;
 	const sourceBinding = agent.runtimeBinding;
 	if (

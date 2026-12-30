@@ -20,6 +20,7 @@ import {
 } from "@/lib/agents/accountSwitchFailure";
 import { inRecoveryGroup } from "@/lib/agents/accountRecoveryContract";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import type { AgentRuntimeTarget } from "@/lib/agents/agentRuntimeTransitionTarget";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { agentWaitingChange } from "@/lib/agents/agentRuntimeAtRest";
 import { type AgentDisplayState, isFailedDisplayState } from "@/lib/agents/agentStateModel";
@@ -49,9 +50,6 @@ export interface AgentOnItsBackend {
 }
 
 export interface ProviderMovePorts extends SessionAccountReadPorts {
-	readonly agentForSession: (sessionId: string) => Agent | undefined;
-	readonly agentById: (agentId: string) => Agent | undefined;
-	readonly sessionIdOf: (agent: Agent) => string | undefined;
 	/** The provider its backend can move it to for a phone, if any. */
 	readonly target: (agent: Agent) => Provider | undefined;
 	/** Undefined for an agent that doesn't run. */
@@ -59,9 +57,9 @@ export interface ProviderMovePorts extends SessionAccountReadPorts {
 	/** What the agent does once it moved. */
 	readonly after: (agent: Agent) => ProviderMoveOfferReply["after"];
 	/** Moves it when its turn ends, or now at rest. */
-	readonly move: (agentId: string, provider: Provider, accountId: string | null) => Promise<AgentCredentialTransitionResult>;
+	readonly move: (target: AgentRuntimeTarget, provider: Provider, accountId: string | null) => Promise<AgentCredentialTransitionResult>;
 	/** Takes back exactly that waiting move, and fails where another waits. */
-	readonly cancel: (agentId: string, changeId: string) => Promise<unknown>;
+	readonly cancel: (target: AgentRuntimeTarget, changeId: string) => Promise<unknown>;
 	readonly report: (requestId: string, reply: HubProviderMoveReply) => Promise<unknown>;
 	readonly now?: () => number;
 }
@@ -80,7 +78,7 @@ const ENDED_CODES: Readonly<Record<string, ProviderMoveOfferReply["ended_code"]>
 type Settled = Omit<HubProviderMoveReply, "offer" | "provider" | "session_id">;
 
 interface Press {
-	readonly agentId: string;
+	readonly target: AgentRuntimeTarget;
 	readonly settled: Promise<Settled>;
 }
 
@@ -239,8 +237,7 @@ export function createHubProviderMoveAnswerer(ports: ProviderMovePorts): (dispat
 
 	/** The answer with the agent as it stands after it. Its session may be
 	 * another than the one the phone named. */
-	async function answered(agentId: string, settled: Settled, until: number): Promise<HubProviderMoveReply> {
-		const agent = ports.agentById(agentId);
+	async function answered(agent: Agent | undefined, settled: Settled, until: number): Promise<HubProviderMoveReply> {
 		if (!agent) return settled;
 		const on = await reads.watch(
 			ports.inspect(agent).catch(() => undefined),
@@ -257,9 +254,7 @@ export function createHubProviderMoveAnswerer(ports: ProviderMovePorts): (dispat
 		};
 	}
 
-	async function carryOut(press: ProviderMovePress, sessionId: string, until: number): Promise<Settled> {
-		const agent = ports.agentById(press.agent_id);
-		if (!agent) return missing();
+	async function carryOut(agent: Agent, target: AgentRuntimeTarget, press: ProviderMovePress, sessionId: string, until: number): Promise<Settled> {
 		const on = await ports.inspect(agent);
 		if (press.wish.kind === "cancel") {
 			const { change_id: id } = press.wish;
@@ -270,7 +265,7 @@ export function createHubProviderMoveAnswerer(ports: ProviderMovePorts): (dispat
 			const gone = refused(t("sessions.hubProviderMove.notWaiting"), "not_waiting");
 			if (!waits(on)) return gone;
 			try {
-				await ports.cancel(agent.id, id);
+				await ports.cancel(target, id);
 				return { outcome: "cancelled" };
 			} catch (error) {
 				// It was made, or another took its place, right before.
@@ -289,8 +284,10 @@ export function createHubProviderMoveAnswerer(ports: ProviderMovePorts): (dispat
 		if (!login?.selectable) return refused(t("sessions.hubProviderMove.loginUnavailable"), login?.reason ?? "account_missing");
 		// The reads took time: an agent that moved meanwhile isn't switched to
 		// another login of the provider it is on now.
-		if (ports.agentById(agent.id)?.provider !== from) return { outcome: "already_elsewhere" };
-		const { kind } = await ports.move(agent.id, to as Provider, account);
+		const current = ports.agentById(target);
+		if (current?.provider !== from) return { outcome: "already_elsewhere" };
+		if (ports.sessionIdOf(current) !== sessionId) return missing();
+		const { kind } = await ports.move(target, to as Provider, account);
 		return { outcome: kind === "scheduled" ? "scheduled" : "moved" };
 	}
 
@@ -300,14 +297,19 @@ export function createHubProviderMoveAnswerer(ports: ProviderMovePorts): (dispat
 			const agent = ports.agentForSession(sessionId);
 			if (!agent) return missing();
 			if (!ports.target(agent)) return unsupported();
-			const reply = await answered(agent.id, { outcome: "listed" }, until);
+			const reply = await answered(agent, { outcome: "listed" }, until);
 			return reply.offer ? reply : { ...reply, ...unread() };
 		}
 		// A retry reaches its own press, also once that press replaced the
 		// session it named.
 		let running = presses.get(press.action_id);
 		if (!running) {
-			running = { agentId: press.agent_id, settled: carryOut(press, sessionId, until).catch(failure) };
+			// Only when the session is gone can a unique ID still tell us the
+			// agent moved already or no longer has that waiting change.
+			const agent = ports.agentForSession(sessionId) ?? ports.agentById({ agentId: press.agent_id });
+			if (!agent || agent.id !== press.agent_id) return missing();
+			const target = reads.targetOf(agent);
+			running = { target, settled: carryOut(agent, target, press, sessionId, until).catch(failure) };
 			presses.set(press.action_id, running);
 			for (const oldest of presses.keys()) {
 				if (presses.size <= REMEMBERED_PRESSES) break;
@@ -317,7 +319,7 @@ export function createHubProviderMoveAnswerer(ports: ProviderMovePorts): (dispat
 		const settled = await reads.watch(running.settled, until);
 		// One that was under way already is asked for anew by the next press.
 		if (settled?.outcome === "in_progress") presses.delete(press.action_id);
-		return settled ? answered(running.agentId, settled, until) : { outcome: "in_progress" };
+		return settled ? answered(ports.agentById(running.target), settled, until) : { outcome: "in_progress" };
 	}
 
 	return async (dispatch) => {

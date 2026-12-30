@@ -138,7 +138,7 @@ useStore.setState((state) => ({ sessionTitle: Object.fromEntries(places.map(({ s
   accounts: [{ id: accountId, name: "Personal", provider, dir: `/qa/accounts/${accountId}` },
     ...(setupOpen ? [{ id: "qa-2", name: "Projects", provider: "antigravity" as const, dir: "/qa/accounts/antigravity-qa-2" }] : [])],
   installedAgents: setupOpen ? ["claude", "codex", "antigravity"] : automatic ? ["claude", "codex"] : [provider], activeAccounts: { [provider]: accountId },
-  uiPrefs: { ...state.uiPrefs, ...(permissions || settings ? { interfaceMode: "pro" as const } : {}), defaultProvider: automatic && !moved ? undefined : provider,
+  uiPrefs: { ...state.uiPrefs, defaultProvider: automatic && !moved ? undefined : provider,
     ...(setupOpen ? { defaultAgentPane: "terminal" as const } : {}) },
   defaultProviderUpgrade: moved ? "moved" : undefined,
 }));

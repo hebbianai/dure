@@ -187,7 +187,7 @@ export function ShortcutsPage() {
               <p className="text-xs text-muted-foreground">{t("settings.shortcuts.search.noMatch")}</p>
             )}
             {groups.map((g) => (
-              <div key={g.group} className="flex flex-col">
+              <div key={g.group} data-setting={t(g.group)} className="flex flex-col">
                 <span className="pb-1 text-sm font-medium text-foreground">{t(g.group)}</span>
                 {g.items.map((s) => (
                   <div

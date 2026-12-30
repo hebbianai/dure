@@ -68,7 +68,6 @@ it("keeps Command creation available when project discovery fails", async () => 
 			client={createGraphClient({ invokeCommand })}
 			scheduleClient={createScheduleClient({ invokeCommand })}
 			authority={authority}
-			pro
 			onSaved={() => {}}
 			onClose={() => {}}
 		/>,
@@ -166,7 +165,6 @@ it("adopts the acknowledged draft before enabling Run even when JSON fields were
 			scheduleClient={createScheduleClient({ invokeCommand })}
 			authority={authority}
 			workflowId="daily"
-			pro
 			onSaved={() => {}}
 			onClose={() => {}}
 		/>,

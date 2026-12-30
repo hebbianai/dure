@@ -8,7 +8,6 @@ export const spaces: Record<string, string> = {
 	"spaces.projectInfo.sshHost": "SSH 호스트",
 	"spaces.locations.removeConfirm": "'{name}' 프로젝트를 목록에서 제거할까요?",
 	"spaces.locations.openFolderFailed": "'{path}' 폴더를 열지 못했습니다: {e}",
-	"spaces.managed.keepsRunning": "Dure를 닫거나 다시 시작해도 세션이 계속 실행됩니다.",
 	"spaces.locations.addSshHost": "SSH 호스트 추가…",
 	"spaces.managed.convertPartialFailure": "{converted}개 세션을 관리 세션으로 전환했고 {failed}개는 기존 상태로 남겼습니다. 첫 오류: {error}",
 	"spaces.desktop.moveTo": "{name} 데스크탑으로 이동",

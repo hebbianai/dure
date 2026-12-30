@@ -47,7 +47,7 @@ function respond(result: unknown) {
 		result,
 	});
 }
-it("Basic retains cleanup while pending operations cannot be repeated", () => {
+it("cleanup remains available without resume and pending operations cannot be repeated", () => {
 	expect(environmentActions(environment, false)).toEqual([
 		"suspend",
 		"destroy",
@@ -92,7 +92,7 @@ it("lists only on the explicit local route and rejects duplicate identities", as
 		proAvailable: true,
 		environments: [environment],
 	});
-	expect((await listEnvironments()).environments).toEqual([environment]);
+	expect(await listEnvironments()).toMatchObject({ environments: [environment], resumeAvailable: true });
 	expect(invoke).toHaveBeenCalledWith(
 		"dure_backend_request",
 		expect.objectContaining({

@@ -1,4 +1,5 @@
-import { isShutdownProvider } from "@/lib/agents/providerCatalog";
+import type { DesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
+import { canLaunchProvider, isActiveProvider, isShutdownProvider } from "@/lib/agents/providerCatalog";
 import { supportsNativeBypass } from "@/lib/agents/providerPermissions";
 import type {
 	ActionContract,
@@ -13,12 +14,13 @@ import type {
 } from "./graphContract";
 
 /** Only a literal is known before execution. The backend checks resolved inputs. */
-export function shutdownProvider(definition: WorkflowDefinition): string | undefined {
+export function unavailableProvider(definition: WorkflowDefinition, platform: DesktopPlatform): string | undefined {
 	for (const node of definition.nodes) {
 		const binding = node.inputs.providerId;
-		if (node.action.actionId === "agent" && binding?.kind === "literal" && typeof binding.value === "string" && isShutdownProvider(binding.value)) {
-			return binding.value;
-		}
+		if (node.action.actionId !== "agent" || binding?.kind !== "literal") continue;
+		const id = binding.value;
+		if (typeof id === "string" && (isShutdownProvider(id) || (isActiveProvider(id) && !canLaunchProvider(id, platform))))
+			return id;
 	}
 }
 

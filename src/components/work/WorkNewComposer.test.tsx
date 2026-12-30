@@ -249,6 +249,22 @@ describe("New's shared conversation box", () => {
 		);
 	});
 
+	it("asks again about an Antigravity start on Windows that has no answer yet, and sends no new one", async () => {
+		fixture.platform = "windows";
+		useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, provider: "antigravity" } }));
+		const launch = vi.fn<StartNewAgent>().mockRejectedValue(new Error("lost"));
+		render(<WorkNewComposer launch={launch} />);
+		write("Look at the cache");
+		const send = () => act(async () => { fireEvent.submit(box().closest("form")!); });
+		await send();
+		expect(launch).not.toHaveBeenCalled();
+		const attempt = { ...useWorkNewStore.getState().choices!, requestId: "sent-before", body: "Look at the cache", files: [] };
+		await act(async () => useWorkNewStore.setState({ attempt }));
+		launch.mockClear();
+		await send();
+		expect(launch).toHaveBeenCalledExactlyOnceWith(attempt);
+	});
+
 	it("says what is next once a missing CLI's installer finished, and sends the same words as a new start (#4173)", async () => {
 		const refused = new NewAgentNotStarted(new Error("missing"));
 		const launch = vi.fn<StartNewAgent>().mockRejectedValueOnce(refused).mockReturnValueOnce(new Promise(() => {}));

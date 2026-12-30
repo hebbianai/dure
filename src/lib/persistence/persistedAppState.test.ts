@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   migratePersistedState,
@@ -271,38 +273,35 @@ describe("legacy provider permission authority migration", () => {
   });
 });
 
-describe("migratePersistedState — v8 인터페이스 모드", () => {
-  it("does not synthesize a new Pro preference for pre-v8 state", () => {
+describe("migratePersistedState — retired interface preference", () => {
+  it("keeps update prompts and tab order independent of the retired preference", () => {
     const ask = { sessionId: "s1", version: "0.2.150" };
     const asked = { a: ask, b: "s1" };
     expect(normalizePersistedState({ uiPrefs: { agentUpdateAsks: asked } }).uiPrefs.agentUpdateAsks).toEqual({ a: ask });
     expect(normalizePersistedState({ uiPrefs: { agentUpdateAsks: {} } }).uiPrefs).not.toHaveProperty("agentUpdateAsks");
     const state = migratePersistedState({ uiPrefs: { tabOrder: "manual" } }, 7);
-    expect(state.uiPrefs.interfaceMode).toBe("basic");
+    expect(state.uiPrefs.tabOrder).toBe("manual");
   });
 
-  it("does not synthesize Pro along the v1 upgrade path", () => {
-    expect(migratePersistedState({}, 1).uiPrefs.interfaceMode).toBe("basic");
+  it.each([1, 7, 8, 10, 11, 12])("ignores old mode choices from v%i and preserves other preferences", (version) => {
+    const saved = { showResourceMonitor: true, agentFinalResponseOnly: true, hiddenToolbarControls: ["project-move", "launch-model"] };
+    const expected = migratePersistedState({ uiPrefs: saved }, version).uiPrefs;
+    expect(expected).toMatchObject(saved);
+    expect(expected).not.toHaveProperty("interfaceMode");
+    for (const interfaceMode of ["basic", "pro", "unknown"]) {
+      expect(migratePersistedState({ uiPrefs: { ...saved, interfaceMode } }, version).uiPrefs).toEqual(expected);
+      expect(normalizePersistedState({ uiPrefs: { ...saved, interfaceMode } }).uiPrefs).not.toHaveProperty("interfaceMode");
+    }
   });
 
-  it("preserves an already stored Basic preference", () => {
-    expect(
-      migratePersistedState({ uiPrefs: { interfaceMode: "basic" } }, 7).uiPrefs
-        .interfaceMode,
-    ).toBe("basic");
-  });
-
-  it("preserves stored Pro despite its ambiguous origin on later reopening", () => {
-    expect(
-      migratePersistedState({ uiPrefs: { interfaceMode: "pro" } }, 7).uiPrefs
-        .interfaceMode,
-    ).toBe("pro");
-  });
-
-  it("이미 v8이면 그대로 둔다 — 신규 기본 basic이 유지된다", () => {
-    expect(
-      migratePersistedState({ uiPrefs: {} }, 8).uiPrefs.interfaceMode,
-    ).toBe("basic");
+  it("confines the old interface choice to the pre-v11 migration", () => {
+    const root = join(process.cwd(), "src");
+    for (const file of readdirSync(root, { recursive: true, encoding: "utf8" })) {
+      if (!/\.[cm]?[jt]sx?$/.test(file) || file === join("lib", "persistence", "persistedAppState.test.ts")) continue;
+      const lines = readFileSync(join(root, file), "utf8").split("\n")
+        .filter(line => /interfaceMode|VITE_DURE_INTERFACE_MODE_POLICY/i.test(line));
+      expect(lines, file).toHaveLength(file === join("lib", "persistence", "persistedAppState.ts") ? 1 : 0);
+    }
   });
 });
 

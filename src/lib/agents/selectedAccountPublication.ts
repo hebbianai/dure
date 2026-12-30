@@ -22,7 +22,7 @@ import {
 	launchAccountRegistration,
 } from "@/lib/cli/cliRunAccount";
 import { publishCliLaunchAnswers } from "@/lib/ipc/cliLaunchAnswers";
-import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
+import { agentSpawnInteractionPreference } from "@/lib/agents/agentSpawnInteractionPreference";
 import { useStore } from "@/store";
 import type { AccountToForget } from "@/lib/agents/accountProfilesStoreSlice";
 import type { AccountProfile, Provider } from "@/types";

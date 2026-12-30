@@ -30,6 +30,7 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { useVisibleProviders } from "@/lib/agents/agentInstalls";
+import { canLaunchProvider, launchPlatform } from "@/lib/agents/providerCatalog";
 import { buildLaunchOffer } from "@/lib/hub/launchOffer";
 import type { AgentKind, LaunchTarget } from "@/lib/hub/launchOfferWire";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -74,7 +75,11 @@ export function useHubLaunchOffer(send: LaunchOfferSink): void {
 			// Remote providers need not be installed on the laptop. Availability
 			// is target-scoped; remote preflight checks the selected host at Start.
 			kinds: visibleKinds,
-			installedKinds,
+			// The installed flags speak for this computer alone, so an agent it
+			// refuses to start reads as not installed here.
+			installedKinds: installedKinds.filter((kind) =>
+				canLaunchProvider(kind, launchPlatform(false)),
+			),
 			sshHosts,
 			boxLabel,
 		});

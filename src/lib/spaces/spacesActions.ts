@@ -43,6 +43,7 @@ export interface SpaceMenuContext {
   accounts?: readonly SpaceMenuAccount[];
   /** standalone provider pane의 managed 승격 힌트. 실제 inspection이 권위다. */
   managedPromotion?: HmuxManagedPromotionAvailability;
+  managedPromotionBusy?: boolean;
   /** 다중 선택 중 지금 승격 가능한 pane 수 */
   managedPromotionEligibleCount?: number;
   /** 다중 선택 중 후보지만 현재 상태를 유지할 pane 수 */
@@ -127,7 +128,7 @@ export function buildSpaceMenu(context: SpaceMenuContext): SpaceMenuEntry[] {
       id: "promote-managed",
       label: hmuxManagedPromotionLabel(context.managedPromotion),
       action: { type: "promote-managed" },
-      disabled: context.managedPromotion !== "eligible",
+      disabled: context.managedPromotion !== "eligible" || !!context.managedPromotionBusy,
     });
   } else if (
     context.count > 1 &&

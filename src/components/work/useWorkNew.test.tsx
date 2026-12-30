@@ -85,7 +85,6 @@ beforeEach(() => {
 		uiPrefs: {
 			...useStore.getState().uiPrefs,
 			defaultProvider: undefined,
-			interfaceMode: "pro",
 		},
 	});
 });

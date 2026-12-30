@@ -34,6 +34,7 @@ import {
 } from "@/components/files/FileDropArea";
 import { useDraftAttachmentPictures } from "@/components/files/useDraftAttachmentPictures";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { canLaunchProvider, launchPlatform } from "@/lib/agents/providerCatalog";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -172,11 +173,14 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		? t("agents.quickDispatch.progress.startingOn", { host: activeHostName })
 		: t("agents.quickDispatch.progress.starting");
 	const runProviderInstall = useWorkProviderInstall(state.activeSpaceId);
-	const installedProviders = state.installed ?? [];
+	const platform = launchPlatform(Boolean(state.choices.hostId || state.choices.cloud));
+	const unsupported = !state.choices.autoProvider && !canLaunchProvider(state.choices.provider, platform);
+	const installedProviders = (state.installed ?? []).filter(id => canLaunchProvider(id, platform));
 	const installedJustFinished =
 		installed?.provider === state.choices.provider &&
 		installed.hostId === state.choices.hostId;
 	const showMissingLocalProviderBanner =
+		!unsupported &&
 		Boolean(state.installedDetected) &&
 		!state.auto?.enabled && !state.auto?.pending && !state.auto?.missing &&
 		!state.choices.hostId &&
@@ -196,7 +200,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 					(!state.providers || state.providers.includes(provider)),
 			)
 		: [];
-	const problem =
+	const problem = unsupported ? t("work.new.noTurnEndOnWindows") :
 		cloudProblem(
 			state.choices.provider,
 			state.choices.cloud,
@@ -315,14 +319,15 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 	});
 	const unavailable = Boolean(state.backendSetup) || state.checkingBackend ||
 		Boolean(problem) || blocked || state.environments?.loading;
-	const cannotStart = terminal.waiting
+	// A start that has no answer yet can always be asked about again.
+	const cannotStart = unsupported && !state.attempt || (terminal.waiting
 		? terminal.disabled
 		: state.attempt
 			? Boolean(state.backendSetup)
-			: (!unfinished && state.auto?.missing) || Boolean(refusal) || unavailable || (state.auto?.pending && !state.auto.enabled);
+			: (!unfinished && state.auto?.missing) || Boolean(refusal) || unavailable || (state.auto?.pending && !state.auto.enabled));
 	const queueAction = useWorkNewQueueAction(state, {
 		hostName, queue, queueSupported, onQueued, pickingFolderRef, mountedRef, inputRef: input,
-		hide: Boolean(cloud || terminal.waiting),
+		hide: Boolean(unsupported || cloud || terminal.waiting),
 		disabled: Boolean(state.auto?.missing || (state.auto?.pending && !state.auto.enabled) || problem || attachments.pending || folderOpen || pickingFolder),
 		hasDraftContent: Boolean(shown.body.trim() || shown.files.length),
 		sending: draft.sending,

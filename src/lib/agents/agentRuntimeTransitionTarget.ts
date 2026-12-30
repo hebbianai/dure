@@ -98,15 +98,14 @@ export function assertShowableWithoutProject(
 	validateAgentRuntimeProjection(agentId, observed, backendProfileId);
 }
 
-/** The one Agent a reader asks for, when there is one: two computers can each
- * have an Agent with the same ID (#4171). */
-export function findTargetAgent({
-	agentId,
-	backendProfileId,
-}: {
+export interface AgentRuntimeTarget {
 	readonly agentId: string;
-	readonly backendProfileId: string;
-}): Agent | undefined {
+	readonly backendProfileId?: string;
+}
+
+/** The one Agent a reader asks for. Without a backend, the ID must be
+ * unique across all computers (#4171). */
+export function findTargetAgent({ agentId, backendProfileId }: AgentRuntimeTarget): Agent | undefined {
 	const { agents, projects } = useStore.getState();
 	const target = resolveBackendAgentTarget(
 		agents,

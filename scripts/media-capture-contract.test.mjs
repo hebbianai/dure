@@ -139,7 +139,6 @@ import { captureArtifactPlan } from "../tools/media-capture/runtime/capture-plan
 import { createOrchestrationChannelFixture } from "../tools/media-capture/scenarios/orchestration-channel-fixture.mjs";
 import { runClientLifecycleAction } from "../tools/media-capture/runtime/client-lifecycle-actions.mjs";
 import { runSessionRecoveryAction } from "../tools/media-capture/runtime/session-recovery-actions.mjs";
-import { captureInterfacePreferences } from "../tools/media-capture/runtime/interface-preferences.mjs";
 import { assertBrowserCaptureProviderSource } from "../tools/media-capture/runtime/provider-source-policy.mjs";
 import { captureInteractionEvidence } from "../tools/media-capture/runtime/interaction-evidence.mjs";
 import {
@@ -3173,7 +3172,6 @@ describe("native multi-window media", () => {
       surface: "session",
     });
     const scenario = scenarioById("hmux-multiple-views");
-    expect(scenario.interfaceMode).toBe("pro");
     expect(captureProofRequirements(scenario)).toMatchObject({
       boundary: "view-handoff",
       profile: "hmux-native-view-handoff-v1",
@@ -4546,15 +4544,6 @@ describe("media capture CLI", () => {
     } finally {
       vi.unstubAllGlobals();
     }
-  });
-
-  it("projects one scenario interface preference into every capture runtime", () => {
-    expect(
-      captureInterfacePreferences(scenarioById("session-recovery")),
-    ).toEqual({ interfaceMode: "pro" });
-    expect(captureInterfacePreferences(scenarioById("workspace-overview"))).toEqual(
-      {},
-    );
   });
 
   it("finds hidden recovery candidates through the shipped Sessions search", async () => {
