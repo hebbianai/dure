@@ -815,6 +815,27 @@ async fn an_unconfirmed_start_does_not_unhear_a_child_result() {
 }
 
 #[tokio::test]
+async fn an_unreadable_notice_does_not_keep_a_refused_start_from_being_recorded() {
+    let root = TempDir::new().unwrap();
+    let store = pending_start(&root).await;
+    sqlx::query(
+        "INSERT INTO child_result_notices(operation_id,interaction_session_id,record_json) \
+         VALUES('work-6',?1,'{\"newer\":true}')",
+    )
+    .bind(session().as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    refuse_start(&store).await;
+    let effect = store
+        .agent_input_effect(&session(), &id("first"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Failed);
+}
+
+#[tokio::test]
 async fn a_refused_start_does_not_replace_a_newer_result() {
     let root = TempDir::new().unwrap();
     let store = pending_start(&root).await;

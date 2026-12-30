@@ -40,8 +40,15 @@ use crate::agent_inbox::input_intent;
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 /// Only the retry budget is local. A restart finds the unread parts in the store.
-pub(crate) type Retries =
-    std::sync::Mutex<BTreeMap<AgentInteractionSessionIdV1, (AgentClientMessageIdV1, u32)>>;
+pub(crate) type Retries = std::sync::Mutex<BTreeMap<AgentInteractionSessionIdV1, Retry>>;
+
+pub(crate) struct Retry {
+    pub(crate) input: AgentClientMessageIdV1,
+    pub(crate) tries: u32,
+    /// Putting the notice back failed. It may already have a new ID that
+    /// never reached the queue, which the refused start no longer names.
+    pub(crate) unfinished: bool,
+}
 
 /// The first start counts. Notifications and periodic delivery passes for
 /// the same refusal must neither spend another try nor bypass its delay.
@@ -53,13 +60,23 @@ pub(crate) async fn retry(
     now: i64,
 ) -> Result<Option<i64>, &'static str> {
     let session = &binding.interaction_session_id;
+    let unfinished = {
+        let retries = state.child_result_retries.lock().unwrap();
+        retries
+            .get(session)
+            .filter(|last| last.unfinished)
+            .map(|last| (last.input.clone(), last.tries))
+    };
     let Some(refused) = state
         .store
         .refused_child_result_start(session)
         .await
         .map_err(|_| "child_result_notice_store_failed")?
     else {
-        return Ok(None);
+        return match unfinished {
+            Some((input, tries)) => put_back(state, binding, input, tries).await.map(|()| None),
+            None => Ok(None),
+        };
     };
     let Some(page) = crate::agent_conversation_outcome::read_tail(&state.store, binding, 1)
         .await
@@ -100,8 +117,8 @@ pub(crate) async fn retry(
             .lock()
             .unwrap()
             .get(session)
-            .filter(|(id, _)| id == &refused.intent.client_message_id)
-            .map_or(1, |(_, tries)| *tries);
+            .filter(|last| last.input == refused.intent.client_message_id)
+            .map_or(1, |last| last.tries);
     }
     if tries >= START_TRIES {
         return Ok(None);
@@ -112,16 +129,37 @@ pub(crate) async fn retry(
     if tries > 0 && now < at {
         return Ok(Some(at));
     }
-    let _delivery = state.agent_manager_lock.read().await;
-    let next = requeue_dropped(state, binding)
+    put_back(state, binding, refused.intent.client_message_id, tries)
         .await
-        .map_err(|_| "child_result_notice_store_failed")?;
+        .map(|()| None)
+}
+
+async fn put_back(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    input: AgentClientMessageIdV1,
+    tries: u32,
+) -> Result<(), &'static str> {
+    let _delivery = state.agent_manager_lock.read().await;
+    let next = requeue_dropped(state, binding).await;
     let mut retries = state.child_result_retries.lock().unwrap();
+    let session = &binding.interaction_session_id;
     retries.remove(session);
-    if let Some(next) = next {
-        retries.insert(session.clone(), (next, tries + 1));
-    }
-    Ok(None)
+    let (input, tries, unfinished) = match &next {
+        Ok(Some(next)) => (next.clone(), tries + 1, false),
+        Ok(None) => return Ok(()),
+        Err(_) => (input, tries, true),
+    };
+    retries.insert(
+        session.clone(),
+        Retry {
+            input,
+            tries,
+            unfinished,
+        },
+    );
+    next.map(drop)
+        .map_err(|_| "child_result_notice_store_failed")
 }
 
 /// A change to one child's part in its parent's notice.

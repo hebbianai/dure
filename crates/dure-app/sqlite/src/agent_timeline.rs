@@ -4956,10 +4956,10 @@ async fn write_turn_outcome_on(
     if background_start && !unanswered {
         // Dispatch heard the notice in the claim transaction. Undo it with
         // the refusal, even if the caller stopped waiting for the reply.
-        crate::child_result_notices::unhear_and_save_on(
+        crate::child_result_notices::refused_on(
             connection,
             session,
-            std::slice::from_ref(&receipt.intent.client_message_id),
+            &receipt.intent.client_message_id,
         )
         .await?;
     }

@@ -176,7 +176,7 @@ impl SqliteDomainStore {
     }
 }
 
-pub(crate) async fn unhear_and_save_on(
+async fn unhear_and_save_on(
     connection: &mut SqliteConnection,
     conversation: &AgentInteractionSessionIdV1,
     dropped: &[AgentClientMessageIdV1],
@@ -184,6 +184,20 @@ pub(crate) async fn unhear_and_save_on(
     let parts = unhear_on(connection, conversation, dropped).await?;
     put_on(connection, &parts).await?;
     Ok(parts)
+}
+
+/// Undoes the dispatch of a refused start. A notice this version can't read
+/// never keeps the refusal itself from being recorded.
+pub(crate) async fn refused_on(
+    connection: &mut SqliteConnection,
+    conversation: &AgentInteractionSessionIdV1,
+    refused: &AgentClientMessageIdV1,
+) -> Result<(), DomainStoreErrorV1> {
+    if conversation_on(connection, conversation).await.is_err() {
+        return Ok(());
+    }
+    unhear_and_save_on(connection, conversation, std::slice::from_ref(refused)).await?;
+    Ok(())
 }
 
 /// A stopped agent keeps its own queue. Only moved workers can have
