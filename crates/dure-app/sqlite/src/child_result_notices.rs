@@ -54,6 +54,40 @@ impl SqliteDomainStore {
         Ok(None)
     }
 
+    /// The next ID of a dropped notice that a copy before it may have
+    /// delivered already. The line that says so, and the limit of two
+    /// unconfirmed copies, follow the IDs. None without such a copy.
+    pub async fn unconfirmed_child_result_id(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        waiting: &AgentClientMessageIdV1,
+    ) -> Result<Option<AgentClientMessageIdV1>, DomainStoreErrorV1> {
+        let session = &binding.interaction_session_id;
+        let Some(input) = waiting.as_str().strip_suffix("-dropped") else {
+            return Ok(None);
+        };
+        let Ok(input) = AgentClientMessageIdV1::new(input) else {
+            return Ok(None);
+        };
+        let Some(effect) = self.agent_input_effect(session, &input).await? else {
+            return Ok(None);
+        };
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_child_result_notices", error))?;
+        let unconfirmed = crate::agent_queued_steer::original_unanswered_on(
+            &mut connection,
+            &binding.timeline_epoch,
+            &effect.intent,
+        )
+        .await?;
+        Ok(unconfirmed
+            .then(|| dure_app::refused_steer_queue_id(input.as_str()))
+            .and_then(|id| AgentClientMessageIdV1::new(id).ok()))
+    }
+
     /// The children's parts in the notices of one parent conversation.
     pub async fn child_result_notices(
         &self,

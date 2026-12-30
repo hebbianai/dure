@@ -428,6 +428,9 @@ struct Notice<'a> {
     changed: bool,
     /// The ID a new notice that waits takes in this pass.
     next_id: AgentClientMessageIdV1,
+    /// A part may have reached the parent already. All that waits goes under
+    /// `next_id`, which keeps that known, and through the queue, which says it.
+    unconfirmed: bool,
     steering: Steering,
     now: i64,
     /// The notice that waits says something new once recorded: its readers
@@ -460,6 +463,7 @@ impl<'a> Notice<'a> {
             fresh: BTreeSet::new(),
             changed: false,
             next_id: new_notice_id()?,
+            unconfirmed: false,
             steering,
             now: now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
             revised: false,
@@ -492,6 +496,18 @@ impl<'a> Notice<'a> {
                 }
                 state => (id, state),
             };
+            if state == InputState::Undelivered
+                && let Some(next) = self
+                    .state
+                    .store
+                    .unconfirmed_child_result_id(self.binding, &id)
+                    .await
+                    .map_err(|_| BackendDispatchError::from("child_result_notice_store_failed"))?
+                && self.input_state(&next).await? == InputState::Undelivered
+            {
+                self.next_id = next;
+                self.unconfirmed = true;
+            }
             match state {
                 InputState::Awaiting => self.leave_open(&id),
                 InputState::Queued if self.waiting.is_none() => self.waiting = Some(id),
@@ -621,6 +637,9 @@ impl<'a> Notice<'a> {
         if !self.changed {
             return Ok(());
         }
+        if self.unconfirmed {
+            self.others.extend(self.waiting.take());
+        }
         if self.waiting.is_some() && self.steering == Steering::AtNextStep {
             let fresh = std::mem::take(&mut self.fresh);
             self.steer(&fresh).await?;
@@ -711,8 +730,10 @@ impl<'a> Notice<'a> {
         self.record().await?;
         let api = &self.state.agent_conversations;
         let steered = match self.steering {
-            Steering::AtNextStep => api.steer_background_input(&intent).await.map_err(failed)?,
-            Steering::QueueOnly => InputState::Undelivered,
+            Steering::AtNextStep if !self.unconfirmed => {
+                api.steer_background_input(&intent).await.map_err(failed)?
+            }
+            _ => InputState::Undelivered,
         };
         let held = api
             .queue_unsteered(

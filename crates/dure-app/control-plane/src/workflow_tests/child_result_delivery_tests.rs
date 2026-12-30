@@ -1572,6 +1572,84 @@ async fn a_notice_that_cannot_be_put_back_waits_longer_each_time_and_is_logged_o
 }
 
 #[tokio::test]
+async fn a_result_that_may_have_arrived_keeps_that_line_and_limit_after_a_refusal() {
+    use crate::agent_conversation::continuation::advance;
+
+    for newer in [false, true] {
+        let (_root, state, _, _) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+        let busy = refused_notice_start(&state, "turn_busy").await;
+        let binding = &busy.coordinator.binding;
+        let agent = &binding.agent_id;
+        let session = &binding.interaction_session_id;
+        let refusal = &busy.provider.start_refusal;
+        // Nobody answers the next start, and its second copy is refused.
+        *refusal.lock().unwrap() = Some(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let _ = advance(&state, agent, None).await;
+        *refusal.lock().unwrap() = Some("turn_busy");
+        let _ = advance(&state, agent, None).await;
+        let inputs = busy.provider.inputs();
+        assert_eq!(inputs.len(), 3);
+        assert!(inputs[2].starts_with(dure_app::POSSIBLE_DUPLICATE_NOTE_V1));
+        assert!(
+            state
+                .store
+                .refused_child_result_start(session)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        if newer {
+            // Another notice that waits joins it, and doesn't take it over.
+            let mut part = state
+                .store
+                .child_result_notice(&busy.child.operation_id)
+                .await
+                .unwrap()
+                .unwrap();
+            part.operation_id = dure_app::OperationIdV1::new("spawn-other").unwrap();
+            let pending = part.pending.as_mut().unwrap();
+            pending.input_id =
+                dure_app::AgentClientMessageIdV1::new("child-results-other").unwrap();
+            pending.name = "second-child".into();
+            state.store.put_child_result_notices(&[part]).await.unwrap();
+            let waiting = crate::agent_inbox::input_intent(
+                binding,
+                "child-results-other".into(),
+                "Other".into(),
+            )
+            .unwrap();
+            state
+                .store
+                .enqueue_agent_turn(&waiting, None)
+                .await
+                .unwrap();
+        }
+        // Nobody answers the copy after that either: no other follows.
+        *refusal.lock().unwrap() = Some(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE);
+        assert_eq!(
+            crate::child_result_notices::retry(&state, binding, i64::MAX).await,
+            None
+        );
+        let queued = busy.queue(&state).await;
+        assert_eq!(queued.len(), 1);
+        for _ in 0..3 {
+            let _ = advance(&state, agent, None).await;
+        }
+        let inputs = busy.provider.inputs();
+        assert_eq!(inputs.len(), 4);
+        assert!(inputs[3].starts_with(dure_app::POSSIBLE_DUPLICATE_NOTE_V1));
+        assert_eq!(inputs[3].contains("second-child"), newer);
+        assert!(busy.queue(&state).await.is_empty());
+        assert_eq!(
+            crate::child_result_notices::retry(&state, binding, i64::MAX).await,
+            None
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_known_account_failure_holds_the_refused_notice() {
     let (_root, state, _, _) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
