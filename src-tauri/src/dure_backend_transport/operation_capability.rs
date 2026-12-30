@@ -517,13 +517,14 @@ const LOCAL_PROFILE: &str = "local";
 /// provider conversations after confirmation (#4898), or answering a pull
 /// request for the person (#4940). Settings opens in a full window, the main
 /// one or one torn out.
-const FULL_WINDOWS_ONLY: [&str; 7] = [
+const FULL_WINDOWS_ONLY: [&str; 8] = [
     "agent_runtime.pr_review.person_answer.v1",
     "client_link.consent.ask",
     "client_link.consent.wait",
     "client_link.consent.put",
     "client_link.relay.ask",
     "client_link.relay.put",
+    "macos_local_network.request",
     "storage.conversations.remove",
 ];
 
@@ -1080,6 +1081,8 @@ mod tests {
                 "client_link.relay.ask",
                 "client_link.relay.put",
                 "client_link.relay.remove",
+                "macos_local_network.request",
+                "macos_local_network.status",
                 "projects.reader",
                 "projects.resolve",
                 "provider_credential_profile.clear_name",
@@ -1120,6 +1123,7 @@ mod tests {
             super::CONVERSATION_HOLDER,
             super::FAULT_CHOICE,
             super::HEAVY_TURN,
+            "macos_local_network.v1",
             super::GEMINI_EXTENSION,
             "agent_runtime.native_session.resolve.v1",
             "agent_runtime.pr_review.person_answer.v1",

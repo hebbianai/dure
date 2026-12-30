@@ -34,6 +34,7 @@ impl LinkedRoundTrips {
             linked(app, &state.pending_launch),
             linked(app, &state.pending_diff),
             linked(app, &state.pending_account),
+            linked(app, &state.pending_provider_move),
             linked(app, &state.pending_agent_setting),
             linked(app, &state.pending_agent_remove),
             (
@@ -92,6 +93,7 @@ mod tests {
     use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
     use dure_hub_protocol::agent_setting::HubAgentSettingResult;
     use dure_hub_protocol::frame;
+    use dure_hub_protocol::provider_move::HubProviderMoveResult;
     use dure_hub_protocol::session_account::HubSessionAccountResult;
     use dure_hub_protocol::start_agent::HubStartAgentResult;
     use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
@@ -133,6 +135,7 @@ mod tests {
             HubStartAgentResult::PREFIX,
             HubFileDiffResult::PREFIX,
             HubSessionAccountResult::PREFIX,
+            HubProviderMoveResult::PREFIX,
             HubAgentSettingResult::PREFIX,
             HubAgentRemoveResult::PREFIX,
             OLDER_SESSION_FILE,
@@ -230,6 +233,10 @@ mod tests {
         assert_eq!(
             ask::<HubSessionAccountResult>(&answers, 16_000, json.clone()),
             Some(HubSessionAccountResult::undeliverable())
+        );
+        assert_eq!(
+            ask::<HubProviderMoveResult>(&answers, 16_000, json.clone()),
+            Some(HubProviderMoveResult::undeliverable())
         );
         assert_eq!(
             ask::<HubAgentSettingResult>(&answers, 8_000, json.clone()),

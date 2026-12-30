@@ -29,6 +29,7 @@ use super::listener;
 use super::pairing_codes::{self, PairingCodes};
 use super::permission::PhonePermission;
 use super::places::{self, Budget, Holder};
+use super::provider_move;
 use super::seats::{self, SessionKey};
 use super::session_account;
 use super::start_agent;
@@ -116,6 +117,8 @@ pub(super) struct ServedHub<'a> {
     pub pastes: Option<&'a super::session_file::Pasting>,
     /// The side that reads and switches a session's provider account.
     pub accounts: Option<&'a session_account::SessionAccountSink>,
+    /// The side that lets an agent go on with another provider.
+    pub provider_moves: Option<&'a provider_move::ProviderMoveSink>,
     /// The side that changes a setting of the desktop's Agent.
     pub agent_settings: Option<&'a agent_setting::AgentSettingSink>,
     /// The backend that resumes this box's ended terminal sessions.
@@ -244,6 +247,8 @@ pub struct HubServices {
     pub(crate) pastes: Option<super::session_file::Pasting>,
     /// The side that reads and switches a session's provider account.
     pub(crate) accounts: Option<Arc<session_account::SessionAccountSink>>,
+    /// The side that lets an agent go on with another provider.
+    pub(crate) provider_moves: Option<Arc<provider_move::ProviderMoveSink>>,
     /// The side that changes a setting of the desktop's Agent.
     pub(crate) agent_settings: Option<Arc<agent_setting::AgentSettingSink>>,
     /// The backend that resumes this box's ended terminal sessions.
@@ -316,6 +321,7 @@ impl HubServices {
             diffs: None,
             pastes: None,
             accounts: None,
+            provider_moves: None,
             agent_settings: None,
             resumes: None,
             agent_reads: None,
@@ -373,6 +379,7 @@ impl HubServices {
             diffs: self.diffs.as_deref(),
             pastes: self.pastes.as_ref(),
             accounts: self.accounts.as_deref(),
+            provider_moves: self.provider_moves.as_deref(),
             agent_settings: self.agent_settings.as_deref(),
             resumes: self.resumes.as_deref(),
             agent_reads: self.agent_reads.as_deref(),
@@ -507,6 +514,14 @@ impl HubServices {
         self
     }
 
+    /// Attach the side that lets agents go on with another provider. Without
+    /// it, those requests are refused with a reason.
+    #[must_use]
+    pub fn moving_providers(mut self, moves: Arc<provider_move::ProviderMoveSink>) -> Self {
+        self.provider_moves = Some(moves);
+        self
+    }
+
     /// Offer a restart on the ended terminal conversations this backend owns.
     #[must_use]
     pub fn resuming_sessions(
@@ -632,6 +647,9 @@ impl HubServices {
         ))
         .switching_accounts(Arc::new(ScreenSink::<
             dure_hub_protocol::session_account::HubSessionAccountResult,
+        >::new(link())))
+        .moving_providers(Arc::new(ScreenSink::<
+            dure_hub_protocol::provider_move::HubProviderMoveResult,
         >::new(link())))
         .changing_agent_settings(Arc::new(ScreenSink::<
             dure_hub_protocol::agent_setting::HubAgentSettingResult,

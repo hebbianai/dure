@@ -1468,6 +1468,171 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
     assert!(active_switch(&state).await.is_some());
 }
 
+/// A repeated `source_retained` idle rest backs off exponentially, does not
+/// append another `source_retained` row or duplicate `source_kept` log entry
+/// when retried for the same reason, and starts fresh after a new turn.
+#[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+async fn repeated_idle_source_retained_backs_off_without_storing_duplicate_rows() {
+    use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
+    use std::time::Duration;
+
+    let (_root, _destination, mut state, _launcher) =
+        setup_provider(Vec::new(), "antigravity").await;
+    make_fixture_mutation_authority(&mut state);
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let idle_after = Duration::from_secs(1);
+
+    let write_flaky_hmux = |state: &mut ServiceState,
+                            revision: &str,
+                            output_seq: &str,
+                            turns: &str,
+                            counter_name: &str| {
+        let make_source = |conversation: &str| {
+            source_inspection(
+                "antigravity",
+                "ready",
+                Some(json!({
+                    "output_seq": output_seq,
+                    "created_unix_ms": "1",
+                    "semanticIdleMs": "120000",
+                    "capabilities": [hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY],
+                    "controllerInputPending": false,
+                    "agentRuntimeState": {
+                        "terminal_epoch": "coordinator-terminal",
+                        "revision": revision,
+                        "observed_through_output_seq": output_seq,
+                        "lifecycle": "running",
+                        "activity": "waiting",
+                        "attention": "none",
+                        "attention_id": null,
+                        "source": "provider_event",
+                        "turn_completed_count": turns
+                    },
+                    "providerConversationIdentity": {
+                        "session_id": "coordinator-session",
+                        "workspace_id": "coordinator-workspace",
+                        "runner_principal": "coordinator-runner",
+                        "runner_instance": "coordinator-instance",
+                        "channel_epoch": "1",
+                        "host_instance_id": "coordinator-host",
+                        "terminal_epoch": "coordinator-terminal",
+                        "revision": "1",
+                        "observed_through_output_seq": output_seq,
+                        "provider_id": "antigravity",
+                        "conversation_id": conversation,
+                        "source": "provider_event"
+                    }
+                })),
+            )
+        };
+        let capture_source = make_source(CONVERSATION);
+        let mismatch_source = make_source("other-conversation");
+        let counter = state.hmux_identity.discovery_root.join(counter_name);
+        let _ = fs::remove_file(&counter);
+        // Calls 1 (capture) and 2 (admission) observe the matching conversation;
+        // call 3 (inside stop_source) sees a mismatched conversation and keeps
+        // the source with KeptCause::NotAsPlanned (`session_not_as_planned`).
+        write_fixture_executable(
+            &state.hmux_identity.executable_path,
+            format!(
+                "#!/bin/sh\n\
+                 n=0\n\
+                 if [ -f \"{counter}\" ]; then n=$(cat \"{counter}\"); fi\n\
+                 n=$((n + 1))\n\
+                 printf '%s' \"$n\" > \"{counter}\"\n\
+                 if [ \"$n\" -ge 3 ]; then printf '%s' '{mismatch_source}'; else printf '%s' '{capture_source}'; fi\n",
+                counter = counter.display(),
+            ),
+        );
+        state.stop_patience = UNKNOWN_STOP_PATIENCE;
+        state.hmux_identity = resolve_hmux_toolchain_identity(
+            &state.hmux_identity.executable_path,
+            &state.hmux_identity.runtime_executable_path,
+            &state.hmux_identity.discovery_root,
+        )
+        .unwrap();
+    };
+
+    let retained_rows = |state: &ServiceState| {
+        let store = state.store.clone();
+        async move {
+            let (rows, _) = store.recent_agent_runtime_transitions().await.unwrap();
+            rows.into_iter()
+                .filter(|row| row.state == AgentRuntimeTransitionStateV1::SourceRetained)
+                .count()
+        }
+    };
+
+    let _ = crate::backend_log::take_recorded();
+    write_flaky_hmux(&mut state, "3", "9", "1", "count-1");
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("agent_runtime_source_retained".to_owned())
+    );
+    assert_eq!(retained_rows(&state).await, 1);
+    let kept_logs = crate::backend_log::take_recorded()
+        .into_iter()
+        .filter(|event| event.name() == "source_kept")
+        .count();
+    assert_eq!(kept_logs, 1, "first refusal logs source_kept once");
+
+    // Immediate retry within the 1s backoff is skipped without touching SQLite.
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("agent_runtime_source_retained".to_owned())
+    );
+    assert_eq!(retained_rows(&state).await, 1);
+
+    // Wait out the 1s backoff and bump output_seq so the retry forms a brand-new
+    // attempt ID while keeping the same observed terminal stamp.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    write_flaky_hmux(&mut state, "3", "10", "1", "count-2");
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("agent_runtime_source_retained".to_owned())
+    );
+    assert_eq!(
+        retained_rows(&state).await,
+        1,
+        "a repeated identical refusal must discard its admitted row instead of storing another"
+    );
+    let duplicate_kept_logs = crate::backend_log::take_recorded()
+        .into_iter()
+        .filter(|event| event.name() == "source_kept")
+        .count();
+    assert_eq!(
+        duplicate_kept_logs, 0,
+        "a repeated identical refusal must not log source_kept again"
+    );
+
+    // Backoff doubled to 2s: another 1.1s wait is still held back (no 3rd call).
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    write_flaky_hmux(&mut state, "3", "11", "1", "count-3");
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("agent_runtime_source_retained".to_owned())
+    );
+    assert_eq!(
+        fs::read_to_string(state.hmux_identity.discovery_root.join("count-3")).unwrap(),
+        "1",
+        "only capture inspected the session while backed off; stop_source was not called"
+    );
+
+    // A new turn (revision 4, turn_completed_count 2) resets backoff and starts
+    // fresh immediately without waiting out the 2s hold.
+    write_flaky_hmux(&mut state, "4", "12", "2", "count-4");
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("agent_runtime_source_retained".to_owned())
+    );
+    assert_eq!(
+        retained_rows(&state).await,
+        2,
+        "after a new turn, a fresh refusal records a new row"
+    );
+}
+
 /// No message can wake a Cursor terminal, so one that a person started stays
 /// awake (#3928). An Antigravity terminal rests.
 #[tokio::test]

@@ -5,6 +5,7 @@ pub(crate) mod handover;
 mod messages;
 mod notice;
 pub(crate) mod phone;
+pub(crate) mod queue_wait;
 mod worker;
 use crate::{
     BackendDispatchError, ServiceState,
@@ -232,6 +233,7 @@ impl Episode {
 #[derive(Clone, Copy, Ord, PartialOrd, PartialEq, Eq)]
 enum Change {
     Append,
+    Queue,
     Report,
     Retry,
     Bind,
@@ -250,6 +252,13 @@ struct Waiting {
 struct Pending {
     agents: Mutex<BTreeMap<AgentIdV1, Change>>,
     ready: Notify,
+    // Both notices can be waiting for different recipients at once.
+    load: Recipients,
+    queue: Recipients,
+}
+
+#[derive(Default)]
+struct Recipients {
     waiting: Mutex<BTreeMap<AgentIdV1, Waiting>>,
 }
 
@@ -259,10 +268,12 @@ impl Pending {
     fn changed(&self, id: &AgentIdV1) {
         self.mark(id, Change::State);
         self.retry(id, true);
+        self.retry_queue(Some(id));
     }
 
     fn retry(&self, id: &AgentIdV1, changed: bool) {
         for (subject, target) in self
+            .load
             .waiting
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -280,6 +291,19 @@ impl Pending {
         }
     }
 
+    fn mark(&self, id: &AgentIdV1, change: Change) {
+        let mut agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = agents.entry(id.clone()).or_insert(change);
+        *entry = match (*entry, change) {
+            (Change::Bind, Change::Retry) | (Change::Retry, Change::Bind) => Change::State,
+            (Change::Queue, Change::Append) | (Change::Append, Change::Queue) => Change::Report,
+            _ => change.max(*entry),
+        };
+        self.ready.notify_one();
+    }
+}
+
+impl Recipients {
     fn wait_for(&self, id: &AgentIdV1, recipient: &AgentIdV1) {
         self.waiting
             .lock()
@@ -298,16 +322,6 @@ impl Pending {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
-    }
-
-    fn mark(&self, id: &AgentIdV1, change: Change) {
-        let mut agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = agents.entry(id.clone()).or_insert(change);
-        *entry = match (*entry, change) {
-            (Change::Bind, Change::Retry) | (Change::Retry, Change::Bind) => Change::State,
-            _ => change.max(*entry),
-        };
-        self.ready.notify_one();
     }
 }
 
@@ -357,6 +371,7 @@ struct TerminalState {
     generation: String,
     conversation: Option<String>,
     ready: bool,
+    idle: bool,
     turns: String,
 }
 
@@ -373,6 +388,8 @@ pub(super) struct Compactions {
     terminals: Mutex<BTreeMap<AgentIdV1, TerminalState>>,
     tracks: Mutex<BTreeMap<AgentIdV1, Arc<AsyncMutex<Track>>>>,
     pending: Arc<Pending>,
+    queue_deadlines: Mutex<BTreeMap<AgentIdV1, i64>>,
+    settled_queues: Mutex<BTreeMap<AgentIdV1, queue_wait::Pile>>,
 }
 
 impl Compactions {
@@ -417,6 +434,7 @@ impl Compactions {
     }
 
     pub(crate) fn retry_actions(&self) {
+        self.pending.retry_queue(None);
         for id in self
             .actions
             .lock()
@@ -435,6 +453,7 @@ impl Compactions {
             generation: reading.terminal_epoch().into(),
             conversation: reading.authority.binding.provider_conversation_id.clone(),
             ready: crate::agent_inbox::accepts_advice(&reading.runtime),
+            idle: reading.runtime.ready_for_wake(reading.terminal_epoch()),
             turns: reading.reported["turn_completed_count"]
                 .as_str()
                 .unwrap_or_default()
@@ -451,6 +470,9 @@ impl Compactions {
         }
         if !changed {
             return;
+        }
+        if current.ready || current.idle {
+            self.pending.retry_queue(Some(id));
         }
         if !current.ready {
             self.writes
@@ -745,7 +767,7 @@ async fn report_current(
     state_change: bool,
 ) -> bool {
     let track = slot.lock().await;
-    let pending = &state.compactions.pending;
+    let pending = &state.compactions.pending.load;
     let Some(delivery) = track.delivery(id, now, state_change) else {
         if state_change
             && let Some(at) = track.episode.retry_after(now)

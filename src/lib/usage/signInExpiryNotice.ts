@@ -14,6 +14,10 @@
 import { accountChoiceLabel, registryLoginChoices } from "@/lib/agents/agentAccountChoices";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import {
+	clientStorage,
+	isNativeClientStorageActive,
+} from "@/lib/persistence/clientStorage";
 import { SIGN_IN_EXPIRES_SOON_MS } from "@/lib/usage/signedOutDetail";
 import type { AccountProfile, Provider } from "@/types";
 
@@ -231,7 +235,8 @@ export function writeSeenSignInExpiries(
 
 function defaultStorage(): Storage | null {
 	try {
-		return typeof localStorage !== "undefined" ? localStorage : null;
+		if (isNativeClientStorageActive()) return clientStorage;
+		return typeof localStorage !== "undefined" ? clientStorage : null;
 	} catch {
 		return null;
 	}

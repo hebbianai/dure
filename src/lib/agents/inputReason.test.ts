@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hostWaitOf, parseInputReason, waitsInTerminal } from "./inputReason";
+import { hostWaitOf, onlyPersonResolves, parseInputReason, waitsInTerminal } from "./inputReason";
 
 const HELD = { count: 3, sinceUnixMs: 1 };
 
@@ -96,4 +96,11 @@ describe("waitsInTerminal", () => {
 		expect(waitsInTerminal({ reason: "held_prompts", count: 1 })).toBe(false);
 		expect(waitsInTerminal(undefined)).toBe(false);
 	});
+});
+
+it("carries the exact resume choice only for the person", () => {
+	const runtime = { lifecycle: "running", attention: "input_required", inputReason: "resume_choice", attentionId: "a1" };
+	const inputReason = parseInputReason(runtime, undefined);
+	expect(onlyPersonResolves(inputReason)).toBe(true);
+	expect(hostWaitOf({ ...runtime, inputReason })).toEqual({ reason: "resume_choice", attentionId: "a1" });
 });

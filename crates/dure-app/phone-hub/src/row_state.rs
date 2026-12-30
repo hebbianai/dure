@@ -462,11 +462,11 @@ fn host_wait(reading: &Reading) -> Option<HostWait> {
         return None;
     }
     match reading.input_reason {
-        // `terminalDialog` stands for all three: Claude's one-time question
-        // and whatever holds up a silent start are in that terminal as well,
-        // answered there and not with a reply.
+        // `terminalDialog` covers resume menus, Claude's one-time question
+        // and whatever holds up a silent start.
         Some(
             AgentInputReason::TerminalDialog
+            | AgentInputReason::ResumeChoice
             | AgentInputReason::FirstRunPrompt
             | AgentInputReason::StartHeld,
         ) => Some(HostWait::TerminalDialog),

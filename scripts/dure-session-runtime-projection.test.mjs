@@ -265,3 +265,10 @@ describe("Host runtime state in session inspection", () => {
     expect(session.runtime.agentRuntimeState).not.toHaveProperty("programStatus");
   });
 });
+
+it("keeps a resume choice distinct from an ordinary terminal dialog", async () => {
+  const session = await query(hmuxSession(1, {
+    agentRuntimeState: { ...state, attention: "input_required", input_reason: "resume_choice" },
+  }));
+  expect(session.runtime.agentRuntimeState.inputReason).toBe("resume_choice");
+});

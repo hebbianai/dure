@@ -27,7 +27,10 @@ import {
   openPrivacyPane,
   requestPrivacyPrompt,
 } from "@/lib/ipc";
+import { requestMacosLocalNetwork } from "@/lib/ipc/macosLocalNetwork";
 import { t } from "@/lib/i18n";
+import { requestSettingsLocalNetwork } from "@/lib/settings/localNetworkNotice";
+import { markLocalNetworkNoticeAnswered } from "@/lib/settings/useLocalNetworkNotice";
 import {
   APP_IDENTITY_PATH_SENTINEL,
   macosAccessibilityPresentation,
@@ -103,7 +106,20 @@ export function MacosPermsPage() {
     },
     { key: "disk", icon: HardDrive, label: t("settings.macosPerms.fullDisk.label"), desc: t("settings.macosPerms.fullDisk.desc"), pane: "Privacy_AllFiles", status: perms?.full_disk },
     { key: "automation", icon: Workflow, label: t("settings.macosPerms.automation.label"), desc: t("settings.macosPerms.automation.desc"), pane: "Privacy_Automation", prompt: "automation" },
-    { key: "network", icon: Network, label: t("settings.macosPerms.localNetwork.label"), desc: t("settings.macosPerms.localNetwork.desc"), pane: "Privacy_LocalNetwork", prompt: "local_network" },
+    {
+      key: "network",
+      icon: Network,
+      label: t("settings.macosPerms.localNetwork.label"),
+      desc: t("settings.macosPerms.localNetwork.desc"),
+      notes: [
+        {
+          key: "localNetworkDontAllow",
+          text: t("settings.macosPerms.localNetwork.dontAllowNote"),
+        },
+      ],
+      pane: "Privacy_LocalNetwork",
+      prompt: "local_network",
+    },
     { key: "usb", icon: Usb, label: t("settings.macosPerms.usb.label"), desc: t("settings.macosPerms.usb.desc"), pane: "" },
     { key: "bt", icon: Bluetooth, label: t("settings.macosPerms.bluetooth.label"), desc: t("settings.macosPerms.bluetooth.desc"), pane: "Privacy_Bluetooth", status: perms?.bluetooth },
   ];
@@ -199,7 +215,15 @@ export function MacosPermsPage() {
                 disabled={prompting !== null}
                 onClick={() => {
                   setPrompting(r.key);
-                  requestPrivacyPrompt(r.prompt as "automation" | "local_network")
+                  const run =
+                    r.prompt === "local_network"
+                      ? requestSettingsLocalNetwork({
+                          requestViaBackend: () => requestMacosLocalNetwork(),
+                          requestViaApp: () => requestPrivacyPrompt("local_network"),
+                          onStarterRequested: markLocalNetworkNoticeAnswered,
+                        })
+                      : requestPrivacyPrompt("automation");
+                  run
                     .catch(() => {})
                     .finally(() => {
                       setPrompting(null);

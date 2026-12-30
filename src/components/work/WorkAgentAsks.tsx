@@ -160,7 +160,7 @@ function TerminalAgentAsks({
 		requestAnswer,
 		setRequestAnswer,
 	});
-	if (requests.approval || requests.question) {
+	if (requests.approval || requests.question || requests.resumeChoice) {
 		return (
 			<AsksPlace>
 				<NativeAgentRequestCards

@@ -667,15 +667,17 @@ fn moved_target_notice(
         .continues_turn_stopped_by
         .or(by_itself.then_some(AgentTurnFailureReasonV1::UsageLimit));
     let mut rest = format!("{ended}{left}");
+    let rests = stopped_by.is_none();
     let whole = match intent.target_interaction_profile {
         AgentInteractionProfileV1::StructuredProtocol => handover::Whole::Chat {
             agent: intent.source.agent_id.as_str(),
-            rests: stopped_by.is_none(),
+            rests,
         },
         AgentInteractionProfileV1::NativeCli => {
             rest = within(ended, ENDED_BYTES) + &within(left, LEFT_BYTES);
             handover::Whole::Terminal {
-                room: dure_app::MAX_WORKFLOW_HANDOFF_BYTES_V1 - rest.len(),
+                room: dure_app::MAX_WORKFLOW_HANDOFF_BYTES_V1 - rest.len() - APART.len(),
+                rests,
             }
         }
     };
@@ -685,7 +687,8 @@ fn moved_target_notice(
         whole,
         by_itself,
         rows,
-    ) + &rest;
+    );
+    let told = with_rest(told, &rest);
     // The keys a terminal refuses, as in a pasted log.
     let mut text = told.replace("\r\n", "\n").replace('\r', "\n");
     text.retain(|one| !one.is_control() || matches!(one, '\n' | '\t'));
@@ -697,6 +700,20 @@ fn moved_target_notice(
             intent.target_provider_id().clone(),
             stopped_by,
         )),
+    }
+}
+
+/// What stands between the rest and the line that says to wait.
+const APART: &str = "\n\n";
+
+/// `told` with `rest`, which never comes after the line that tells the new
+/// provider to wait: it speaks of scripts to look at.
+fn with_rest(told: String, rest: &str) -> String {
+    match told.strip_suffix(handover::WAITS) {
+        Some(before) if !rest.is_empty() => {
+            format!("{before}{}{APART}{}", rest.trim_start(), handover::WAITS)
+        }
+        _ => told + rest,
     }
 }
 
@@ -1128,6 +1145,23 @@ fn short_digest(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_line_that_says_to_wait_comes_last() {
+        let left = " Dure could not check.";
+        assert_eq!(
+            with_rest(format!("Its work.\n\n{}", handover::WAITS), left),
+            format!("Its work.\n\nDure could not check.\n\n{}", handover::WAITS)
+        );
+        // A text that fills its room still fits the prompt.
+        let full = format!("Its work.\n\n{}", handover::WAITS);
+        let room = full.len() + left.len() + APART.len();
+        assert!(with_rest(full, left).len() <= room);
+        assert_eq!(
+            with_rest("Go on.".to_owned(), left),
+            "Go on. Dure could not check."
+        );
+    }
 
     #[test]
     fn a_chat_is_told_the_turn_it_continues_and_not_the_cron_jobs_of_a_terminal() {

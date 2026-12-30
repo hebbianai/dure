@@ -9,7 +9,11 @@ use super::*;
 pub(crate) fn control_plane_capabilities() -> &'static [String] {
     static CAPABILITIES: LazyLock<Vec<String>> = LazyLock::new(|| {
         let mut list = control_plane_build_identity::capabilities().to_vec();
-        for name in [pull_requests::review::PERSON_ANSWER, APP_ANSWERS_CAPABILITY] {
+        for name in [
+            pull_requests::review::PERSON_ANSWER,
+            crate::macos_local_network::CAPABILITY,
+            APP_ANSWERS_CAPABILITY,
+        ] {
             if !list.iter().any(|listed| listed == name) {
                 list.push(name.into());
             }

@@ -117,9 +117,14 @@ pub enum Whole<'a> {
     /// handover: it goes with the next message ([`with_message`]).
     Chat { agent: &'a str, rests: bool },
     /// `dure transcript` now reads the terminal's new conversation. The text
-    /// has `room` bytes there.
-    Terminal { room: usize },
+    /// has `room` bytes there. It is the first message, as a terminal has no
+    /// queue to keep it in: where the Agent `rests`, it asks for no work.
+    Terminal { room: usize, rests: bool },
 }
+
+/// The last line of a handover that asks for no work.
+pub const WAITS: &str = "Don't start on it yet. Answer in one sentence that you have the work, \
+                         then wait for the person.";
 
 /// The text the new provider is told first: `rows` are the conversation's,
 /// oldest first; `whole` says where the rest of it is, and `by_itself` that
@@ -150,7 +155,7 @@ pub fn text(
         )
     };
     let all = told(MESSAGES, STEPS, MESSAGE_CHARS);
-    let Whole::Terminal { room } = whole else {
+    let Whole::Terminal { room, .. } = whole else {
         return all;
     };
     if all.len() <= room {
@@ -336,8 +341,9 @@ fn text_with(
                 "You were at rest when you moved."
             }
         )
-    } else if turn.finished || !turn.started {
-        "Answer in one sentence that you have the work, then wait for the person.".to_owned()
+    } else if turn.finished || !turn.started || matches!(whole, Whole::Terminal { rests: true, .. })
+    {
+        WAITS.to_owned()
     } else {
         "Go on from where the last turn stopped.".to_owned()
     });
@@ -767,7 +773,7 @@ mod tests {
         assert!(!told.contains("Its last turn ran"));
         assert!(
             told.ends_with(
-                "Answer in one sentence that you have the work, then wait for the person."
+                "Don't start on it yet. Answer in one sentence that you have the work, then wait for the person."
             )
         );
     }
@@ -867,7 +873,7 @@ mod tests {
             let told = text(
                 "claude",
                 "codex",
-                Whole::Terminal { room },
+                Whole::Terminal { room, rests: false },
                 false,
                 Some(&bodies),
             );
@@ -894,7 +900,7 @@ mod tests {
         assert!(told.contains("`dure transcript agent-1 --all`"));
         assert!(
             told.ends_with(
-                "Answer in one sentence that you have the work, then wait for the person."
+                "Don't start on it yet. Answer in one sentence that you have the work, then wait for the person."
             )
         );
     }
@@ -935,16 +941,25 @@ mod tests {
                     "input": { "command": "cargo test" } }]),
                 "tool_use",
             );
-        let told = |bodies: &[AgentTimelineItemBodyV1]| {
-            let whole = Whole::Terminal { room: 32 * 1024 };
-            text("claude", "codex", whole, false, Some(bodies))
+        let ending = |rests| {
+            move |bodies: &[AgentTimelineItemBodyV1]| {
+                let room = 32 * 1024;
+                let whole = Whole::Terminal { room, rests };
+                text("claude", "codex", whole, false, Some(bodies))
+            }
         };
+        let told = ending(false);
         let stopped = told(&read(started.clone()));
         assert!(stopped.contains("--- message 1 ---\nFix the refund bug.\n"));
         assert!(stopped.contains(
             "Its last turn ran 1 step and stopped before it finished:\n- [no result] Bash: cargo test"
         ));
         assert!(stopped.ends_with("Go on from where the last turn stopped."));
+        // Its person interrupted that turn and moved the resting Agent.
+        let rested = ending(true)(&read(started.clone()));
+        assert!(rested.contains(" and stopped before it finished:"));
+        assert!(rested.ends_with("then wait for the person."));
+        assert!(!rested.contains("Go on from where"));
         // `dure transcript` reads the new conversation there.
         assert!(!stopped.contains("dure transcript"));
         // The limit's own message is not the agent's last word.
@@ -992,7 +1007,7 @@ mod tests {
         assert!(finished.contains("Its last words to the person: \"Fixed.\""));
         assert!(
             finished.ends_with(
-                "Answer in one sentence that you have the work, then wait for the person."
+                "Don't start on it yet. Answer in one sentence that you have the work, then wait for the person."
             )
         );
     }

@@ -1,3 +1,4 @@
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 import {
 	createReferenceAwareLocalStorage,
@@ -32,8 +33,7 @@ export const durableChatSubmissionsStorage =
 /** Reads pre-separation chat submissions left in `agent-ide` on upgrade. */
 function readLegacyChatSubmissions(): Record<string, AgentChatSubmission> {
 	try {
-		if (typeof localStorage === "undefined") return {};
-		const raw = localStorage.getItem(DURABLE_APP_STORE_NAME);
+		const raw = clientStorage.getItem(DURABLE_APP_STORE_NAME);
 		if (!raw) return {};
 		const parsed = JSON.parse(raw) as {
 			state?: { chatSubmissions?: unknown };
@@ -54,10 +54,7 @@ export async function migrateLegacyChatSubmissionsIfNeeded(): Promise<boolean> {
 		legacyChatSubmissionsChecked = true;
 		return false;
 	}
-	if (
-		typeof localStorage !== "undefined" &&
-		localStorage.getItem(DURABLE_CHAT_SUBMISSIONS_STORE_NAME) !== null
-	) {
+	if (clientStorage.getItem(DURABLE_CHAT_SUBMISSIONS_STORE_NAME) !== null) {
 		legacyChatSubmissionsChecked = true;
 		return false;
 	}
@@ -109,8 +106,8 @@ export const agentChatSubmissionStore: AgentChatSubmissionStore = {
 		pageWork.counts["read.chatSubmissions"]++;
 		// Check legacy `agent-ide` at most once per realm when the dedicated store
 		// does not exist yet so repeated `list()` calls never re-parse `agent-ide`.
-		if (!legacyChatSubmissionsChecked && typeof localStorage !== "undefined") {
-			if (localStorage.getItem(DURABLE_CHAT_SUBMISSIONS_STORE_NAME) !== null) {
+		if (!legacyChatSubmissionsChecked) {
+			if (clientStorage.getItem(DURABLE_CHAT_SUBMISSIONS_STORE_NAME) !== null) {
 				legacyChatSubmissionsChecked = true;
 			} else {
 				await migrateLegacyChatSubmissionsIfNeeded();

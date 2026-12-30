@@ -8,15 +8,16 @@ use dure_app::{
     AgentPendingRequestKindV1, AgentProviderRuntimeFenceV1, AgentQueueRuntimeRead,
     AgentQueuedInputPageV1, AgentQueuedInputRouteV1, AgentQueuedInputV1, AgentQueuedInputWaitV1,
     AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentRuntimeSelectionV1,
-    AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
-    AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, DomainStoreErrorV1,
-    DomainStoreFuture, ProviderIdV1,
+    AgentStartTurnIntentV1, AgentTimelineCursorV1, AgentTimelineEpochV1, AgentTimelineItemBodyV1,
+    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTurnEffectReceiptV1,
+    AgentTurnEffectStateV1, DomainStoreErrorV1, DomainStoreFuture, ProviderIdV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use crate::SqliteDomainStore;
 use crate::agent_queued_steer::{Waiting, ended_unread_on, next_for_person_turn_on, next_on};
+use crate::agent_runtime_close::EFFECTIVE_CLOSE;
 use crate::agent_runtime_transition::{active_transition_on, selection_on};
 use crate::agent_timeline::{
     active_turn_for_session, append_item_on, binding_for_agent_on, pending_for_runtime,
@@ -96,7 +97,47 @@ fn conflict(id: &AgentClientMessageIdV1, reason: &str) -> DomainStoreErrorV1 {
     }
 }
 
+/// A requeued input can keep an earlier queue position than its receipt.
+pub struct QueuedInputPosition {
+    pub requested_at_ms: i64,
+    pub queued_sequence: i64,
+    pub cursor: AgentTimelineCursorV1,
+}
+
 impl SqliteDomainStore {
+    /// Read all waiting positions together, including ties across a handover.
+    /// Paging by sequence alone can skip inputs from another timeline.
+    pub async fn queued_input_positions(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+    ) -> Result<Vec<QueuedInputPosition>, DomainStoreErrorV1> {
+        let sql = format!(
+            "SELECT json_extract(queued.record_json, '$.intent.requestedAtMs'),
+                    queued.queued_sequence,
+                    json_extract(queued.record_json, '$.timelineCursor.epoch'),
+                    json_extract(queued.record_json, '$.timelineCursor.sequence')
+             {} ORDER BY queued.queued_sequence",
+            turn_inputs_sql()
+        );
+        sqlx::query_as::<_, (i64, i64, String, i64)>(sqlx::AssertSqlSafe(sql))
+            .bind(session.as_str())
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_queued_input_positions", error))?
+            .into_iter()
+            .map(|(requested_at_ms, queued_sequence, epoch, sequence)| {
+                let epoch = AgentTimelineEpochV1::new(epoch)
+                    .map_err(|error| corrupt_identifier("queued input epoch", error))?;
+                Ok(QueuedInputPosition {
+                    requested_at_ms,
+                    queued_sequence,
+                    cursor: AgentTimelineCursorV1 { epoch, sequence },
+                })
+            })
+            .collect()
+    }
+
     /// A canceled input (including a refused steer's fallback) stays withdrawn
     /// unless an edit is in the queue or has reached a turn. Read only indexed
     /// IDs and states, even when the provider has stopped. Domain IDs cannot
@@ -1513,10 +1554,30 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
     fn agents_with_queued_turns(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>> {
         Box::pin(async move {
             let eligible = not_unconfirmed_fallback_sql(1);
-            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!("SELECT DISTINCT session.agent_id FROM agent_queued_turns AS queued JOIN agent_interaction_sessions AS session USING (interaction_session_id) WHERE queued.state = 'queued' AND {eligible} ORDER BY session.agent_id")))
-                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                .fetch_all(&self.pool).await.map_err(|error| map_sqlx("read_queued_agents", error))?
-                .into_iter().map(|id| AgentIdV1::new(id).map_err(|error| corrupt_identifier("queued agent", error))).collect()
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+                "SELECT DISTINCT session.agent_id \
+                 FROM agent_queued_turns AS queued \
+                 JOIN agent_interaction_sessions AS session USING (interaction_session_id) \
+                 WHERE queued.state = 'queued' AND {eligible} \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM agent_runtime_selections AS selections \
+                       WHERE selections.agent_id = session.agent_id \
+                         AND selections.interaction_profile != 'structured_protocol' \
+                   ) \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM agent_runtime_selections AS selections \
+                       JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE} \
+                       WHERE selections.agent_id = session.agent_id AND closes.state = 'stopped' \
+                   ) \
+                 ORDER BY session.agent_id"
+            )))
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_queued_agents", error))?
+            .into_iter()
+            .map(|id| AgentIdV1::new(id).map_err(|error| corrupt_identifier("queued agent", error)))
+            .collect()
         })
     }
 

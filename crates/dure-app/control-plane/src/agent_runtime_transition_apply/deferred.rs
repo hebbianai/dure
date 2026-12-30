@@ -199,7 +199,28 @@ pub(crate) async fn hibernate_locked(
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     // Keep the shared transition future off the caller's stack. The idle
     // and explicit hibernation paths can both be nested in a larger turn.
-    Box::pin(change_locked(state, attempt_id, body, cause, false)).await
+    Box::pin(change_locked(state, attempt_id, body, cause, false, None)).await
+}
+
+/// [`hibernate_locked`] for automatic idle rest retries: when a retry hits the
+/// same `SourceRetained` reason already recorded, its admitted row is discarded
+/// instead of appending another `source_retained` row.
+pub(super) async fn hibernate_locked_with_repeat(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: HibernateBodyV1,
+    cause: AgentStartCauseV1,
+    repeat_retained_reason: Option<&str>,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
+    Box::pin(change_locked(
+        state,
+        attempt_id,
+        body,
+        cause,
+        false,
+        repeat_retained_reason,
+    ))
+    .await
 }
 
 /// Only a persisted handover can choose a fresh successor. Nothing in an
@@ -219,9 +240,16 @@ pub(crate) async fn handover_locked(
         stop_processes: Vec::new(),
         ended_conversation: None,
     };
-    change_locked(state, &action.key, body, AgentStartCauseV1::Request, true)
-        .await
-        .map(|_| ())
+    change_locked(
+        state,
+        &action.key,
+        body,
+        AgentStartCauseV1::Request,
+        true,
+        None,
+    )
+    .await
+    .map(|_| ())
 }
 
 async fn change_locked(
@@ -230,6 +258,7 @@ async fn change_locked(
     body: HibernateBodyV1,
     cause: AgentStartCauseV1,
     handover: bool,
+    repeat_retained_reason: Option<&str>,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body.expected_source_revision < 1
@@ -395,11 +424,12 @@ async fn change_locked(
     state.agent_runtime_recovery_wake.notify_one();
     // A stop that woke its runtime goes on to start it here, as recovery
     // would after a restart.
-    let outcome = drive_prepared(
+    let outcome = drive::drive_prepared_with_repeat(
         state,
         *transition,
         prepared.map(|prepared| *prepared),
         Some(cause),
+        repeat_retained_reason,
     )
     .await?;
     hibernate_answer(body.wake_after_stop, outcome)?;
@@ -938,17 +968,12 @@ async fn wake_once(
     Ok(woken)
 }
 
-/// Records in `current`'s journal, at `expected_journal_revision`, that
-/// `wake_operation_id` wakes its dormant runtime. The journal refuses a
-/// runtime that is no longer that dormant one. A Chat whose provider this host
-/// does not have now stays asleep: once woken, it could not be stopped until
-/// its provider started.
-async fn authorize_wake_locked(
+/// A Chat whose provider this host does not have stays asleep. Once woken,
+/// it could not be stopped until its provider started.
+pub(crate) async fn require_wake_available(
     state: &ServiceState,
     current: &AgentRuntimeTransitionRecordV1,
-    expected_journal_revision: i64,
-    wake_operation_id: OperationIdV1,
-) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, crate::BackendDispatchError> {
+) -> Result<(), crate::BackendDispatchError> {
     let intent = &current.intent;
     if current.is_dormant() {
         crate::agent_spawn_preview::require_active_provider(intent.target_provider_id().as_str())?;
@@ -967,6 +992,19 @@ async fn authorize_wake_locked(
             .new_session_availability(&current.intent.source.provider_id)
             .map_err(crate::structured_provider_runtime_error)?;
     }
+    Ok(())
+}
+
+/// Records in `current`'s journal, at `expected_journal_revision`, that
+/// `wake_operation_id` wakes its dormant runtime. The journal refuses a
+/// runtime that is no longer that dormant one.
+async fn authorize_wake_locked(
+    state: &ServiceState,
+    current: &AgentRuntimeTransitionRecordV1,
+    expected_journal_revision: i64,
+    wake_operation_id: OperationIdV1,
+) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, crate::BackendDispatchError> {
+    require_wake_available(state, current).await?;
     // Nothing has been sent to Hmux under this wake's key yet. If the
     // subfolder frozen when the Agent went to sleep is gone (or no longer
     // inside the same checkout), clear it in the wake authorization

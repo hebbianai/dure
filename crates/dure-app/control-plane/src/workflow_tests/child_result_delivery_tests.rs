@@ -2,6 +2,7 @@ mod compaction;
 mod endings;
 mod late_inputs;
 mod login_wait;
+mod queue_wait;
 pub(super) mod stops;
 mod terminal_requests;
 

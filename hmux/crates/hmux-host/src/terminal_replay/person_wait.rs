@@ -191,42 +191,73 @@ fn present(
 }
 
 impl TerminalReplay {
-    fn wait_facts(&self, now: Instant) -> WaitFacts {
-        WaitFacts {
+    fn person_wait(
+        &self,
+        observed: &AgentRuntimeStateProjection,
+        now: Instant,
+    ) -> Option<RaisedWait> {
+        let facts = WaitFacts {
             dialog_due: self.terminal_dialog_due(now),
             sign_in_confirmation: self.sign_in_confirmation_holds_keys(),
             start_obstacle: self.start_obstacle_due(now),
             held_prompts_due: self.held_prompts_due(now),
+        };
+        let wait = raised_wait(observed, facts)?;
+        // A menu can explain a wait the Host already raised. It neither
+        // creates a wait on its own nor replaces a provider's own question.
+        let may_resume = match wait {
+            RaisedWait::Input(AgentInputReason::TerminalDialog) => self.program_reports_blocked(),
+            RaisedWait::Input(AgentInputReason::StartHeld) => true,
+            _ => false,
+        };
+        if !may_resume {
+            return Some(wait);
         }
+        // A partial synchronized redraw cannot end a choice and reset the
+        // one-key guard. Admission still requires a complete live screen.
+        let resume = RaisedWait::Input(AgentInputReason::ResumeChoice);
+        let shown = if self.synchronized_update.is_open() {
+            self.agent_runtime_state()
+                .is_some_and(|state| resume.names(state))
+        } else {
+            self.resume_choice().is_some()
+        };
+        Some(if shown { resume } else { wait })
     }
 
     /// Publishes the observed projection, with a wait raised over it when
     /// one is due, and returns what was published. Every change to the
     /// observed projection goes through here, so the published one never
-    /// lags it. A new attention identity means nobody has typed since it was
-    /// raised. A wait raised over a failed turn is no new one for that: the
-    /// failure still stands behind it, so its keys go on counting.
+    /// lags it. A wait raised over a failed turn keeps counting keys toward
+    /// that failure. A more specific name for a wait keeps its keys too.
     pub(super) fn publish_agent_runtime_state(
         &mut self,
         now: Instant,
     ) -> Option<AgentRuntimeStateProjection> {
         let observed = self.agent_runtime_state.as_ref()?;
-        if self.withholds_launch_state(observed, now) {
+        let wait = self.person_wait(observed, now);
+        if self.withholds_launch_state(observed, now, wait) {
             return None;
         }
         let previous = self.published_agent_runtime_state.as_ref();
-        let published = present(
-            observed,
-            previous,
-            raised_wait(observed, self.wait_facts(now)),
-        );
+        let published = present(observed, previous, wait);
         let counted_for = observed
             .attention_id
             .as_ref()
             .or(published.attention_id.as_ref());
         if self.keys_counted_for.as_ref() != counted_for {
             self.keys_counted_for = counted_for.cloned();
-            self.keys_since_raised = KeysSinceRaised::default();
+            // A poll between clear and redraw can lose the menu. Invalidate
+            // the old id, but never allow a second Enter on the same wait.
+            use AgentInputReason::{ResumeChoice, StartHeld, TerminalDialog};
+            let previous_reason = previous.and_then(|state| state.input_reason);
+            if !matches!(
+                (previous_reason, published.input_reason),
+                (Some(ResumeChoice), Some(StartHeld | TerminalDialog))
+                    | (Some(StartHeld | TerminalDialog), Some(ResumeChoice))
+            ) {
+                self.keys_since_raised = KeysSinceRaised::default();
+            }
         }
         self.follow_answerable_dialog(now, true);
         self.follow_question_wait();
@@ -257,12 +288,18 @@ impl TerminalReplay {
     /// The state a Windows launch starts with only admits Dure's own message.
     /// Until the provider reports, nobody may take it for an agent at rest:
     /// that one could be stopped or replaced in the middle of its work. An
-    /// unreported startup dialog (such as Codex's model migration menu) still
+    /// unreported startup dialog (such as a resume choice) still
     /// publishes its `input_required` wait so the person knows why the agent
     /// is blocked; `ProcessLifecycle` never satisfies semantic quiescence.
-    fn withholds_launch_state(&self, observed: &AgentRuntimeStateProjection, now: Instant) -> bool {
+    fn withholds_launch_state(
+        &self,
+        observed: &AgentRuntimeStateProjection,
+        now: Instant,
+        wait: Option<RaisedWait>,
+    ) -> bool {
         self.launch_requires_editor
             && self.published_agent_runtime_state.is_none()
+            && wait != Some(RaisedWait::Input(AgentInputReason::ResumeChoice))
             && !self.startup_dialog_open()
             && !self.omp_dialog_due(now)
             && observed.lifecycle == AgentRuntimeLifecycle::Running
@@ -382,11 +419,12 @@ impl TerminalReplay {
         let Some(observed) = self.agent_runtime_state.as_ref() else {
             return false;
         };
-        if self.withholds_launch_state(observed, now) {
+        let wait = self.person_wait(observed, now);
+        if self.withholds_launch_state(observed, now, wait) {
             return false;
         }
         let published = self.published_agent_runtime_state.as_ref();
-        match raised_wait(observed, self.wait_facts(now)) {
+        match wait {
             Some(raised) => !published.is_some_and(|published| raised.names(published)),
             None => published.is_some_and(|published| {
                 (published.input_reason, published.startup_gate) != (None, observed.startup_gate)

@@ -4,6 +4,7 @@
 // later, by an agent for one, is ever among them.
 import { hostBackend } from "@/lib/ipc/dureBackendProfiles";
 import { MAX_SERVER_PROJECTS, readServerProjectTrust } from "@/lib/ipc/dureFolderQuestions";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import type { Project, SshHostConfig } from "@/types";
 
 type Profiles = Parameters<typeof hostBackend>[1];
@@ -34,7 +35,7 @@ const KEY = "dure-projects-from-before-server-trust-v1";
  * left to ask of it: recorded anew, it would name projects registered since. */
 function toAsk(): readonly string[] | null {
 	try {
-		const entry = window.localStorage.getItem(KEY);
+		const entry = clientStorage.getItem(KEY);
 		if (entry === null) return null;
 		const stored: unknown = JSON.parse(entry);
 		return Array.isArray(stored) ? stored.filter((id) => typeof id === "string") : [];
@@ -45,7 +46,7 @@ function toAsk(): readonly string[] | null {
 
 function record(ids: readonly string[]): void {
 	try {
-		window.localStorage.setItem(KEY, JSON.stringify(ids));
+		clientStorage.setItem(KEY, JSON.stringify(ids));
 	} catch (error) {
 		console.error("[earlier projects]", error);
 	}

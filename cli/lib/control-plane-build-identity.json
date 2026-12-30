@@ -96,6 +96,7 @@
       "agent_runtime.transition.provider_move.when_idle.v1",
       "agent_runtime.transition.provider_move.terminal.v1",
       "agent_runtime.transition.provider_move.terminal.to_claude.v1",
+      "agent_runtime.transition.provider_move.terminal.at_rest.v1",
       "agent_runtime.transition.keep_current_login.v1",
       "agent_runtime.wake",
       "agent_runtime.wake.message.v1",
@@ -263,7 +264,8 @@
       "macos": [
         "agent_runtime.pr_review.person_answer.v1",
         "apps.relay.v1",
-        "backend.app_answers.v1"
+        "backend.app_answers.v1",
+        "macos_local_network.v1"
       ],
       "linux": [
         "account_usage.collect.claude.v1",

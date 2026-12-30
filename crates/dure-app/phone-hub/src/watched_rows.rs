@@ -49,7 +49,7 @@ use dure_hub_protocol::catalog::{
 use dure_hub_protocol::push::PushId;
 use dure_hub_protocol::question::SessionQuestion;
 use hmux_session_protocol::{
-    AgentApprovalRequest, AgentRuntimeAttention, AgentRuntimeLifecycle,
+    AgentApprovalRequest, AgentInputReason, AgentRuntimeAttention, AgentRuntimeLifecycle,
     is_program_status_format_char,
 };
 use serde::Deserialize as _;
@@ -752,6 +752,7 @@ impl WatchedRows {
                 presentation.signed_out = None;
                 presentation.switching_account = None;
                 presentation.terminal_dialog = None;
+                presentation.resume_choice = None;
                 presentation.held_prompts = None;
                 presentation.activity_at = chat.activity_at_ms;
                 // Its backend reports no error of a turn it repairs (#4529).
@@ -939,6 +940,13 @@ impl WatchedRows {
             presentation.at_limit = shows.at_limit.then_some(true);
             presentation.switching_account = shows.switching_account.then_some(true);
             presentation.terminal_dialog = shows.terminal_dialog.then_some(true);
+            presentation.resume_choice = if shows.terminal_dialog
+                && watched.reading.input_reason == Some(AgentInputReason::ResumeChoice)
+            {
+                watched.reading.attention_id.clone()
+            } else {
+                None
+            };
             presentation.held_prompts = shows.held_prompts;
             presentation.limit_resets_at_ms = shows.limit_resets_at_ms;
             presentation.activity_at =

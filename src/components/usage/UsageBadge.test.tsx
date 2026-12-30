@@ -32,8 +32,13 @@ const accountLoginIdentityMock = vi.fn();
 const openStartSignIn = vi.fn(async (_action: unknown) => ({ sessionId: "shell-1", ownerId: "owner-1", close: async () => {} }));
 const createAccountDirMock = vi.fn();
 const accountPreflightMock = vi.fn();
+const knownBackendLoginsMock = vi.fn();
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: vi.fn() }));
+vi.mock("@/lib/agents/backendLoginRegistry", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/agents/backendLoginRegistry")>()),
+	useKnownBackendLogins: (...args: unknown[]) => knownBackendLoginsMock(...args),
+}));
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
 	createAccountDir: (...args: unknown[]) => createAccountDirMock(...args),
@@ -58,7 +63,16 @@ vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null 
 
 import { ProviderUsageDetail } from "@/components/usage/ProviderUsageDetail";
 import { UsageBadge } from "@/components/usage/UsageBadge";
+import {
+	clearLoginIdentityCache,
+	rereadLoginIdentity,
+} from "@/lib/agents/loginIdentity";
+import { agentAccount } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
+import {
+	resolveProjectAccountsRowState,
+	savedEntryMatchesAccount,
+} from "@/lib/settings/projectAccountsModel";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { momentLabel } from "@/lib/ui/moment";
 import { useStore } from "@/store";
@@ -174,6 +188,7 @@ beforeEach(() => {
 	createAccountDirMock.mockResolvedValue("/accounts/new-work");
 	accountPreflightMock.mockResolvedValue(undefined);
 	collectorStatusMock.mockResolvedValue("not_installed");
+	knownBackendLoginsMock.mockReturnValue(undefined);
 	accountLoginIdentityMock.mockResolvedValue({
 		status: "authenticated",
 		email: null,
@@ -187,6 +202,7 @@ afterEach(() => {
 	useStore.setState({
 		accounts: [],
 		activeAccounts: {},
+		agents: [],
 		uiPrefs: {
 			...useStore.getState().uiPrefs,
 			hiddenUsageProviders: [],
@@ -1752,5 +1768,544 @@ describe("UsageBadge", () => {
 		expect(within(popover).getAllByText(/21%/)).toHaveLength(1);
 		expect(await screen.findByText(/재부착 관측 기준/)).toBeTruthy();
 		expect(screen.queryByText(/계정 귀속 기록이 없어/)).toBeNull();
+	});
+
+	it("explains local selection scope, distinguishes same-email workspaces and unknown identities, retains an active alias, exposes alternate sources, and places signed-out entries at the end", async () => {
+		rereadLoginIdentity("claude", undefined);
+		const now = Math.floor(Date.now() / 1000);
+		const thursdayReset = now + 3 * 86_400;
+		const workDir = "/accounts/claude-synth-work";
+		const personalDir = "/accounts/claude-synth-personal";
+		const unknownDir = "/accounts/claude-synth-unknown";
+		const expiredDir = "/accounts/claude-synth-expired";
+
+		knownBackendLoginsMock.mockImplementation(
+			(profileId: string, providerId: string) =>
+				profileId === "local" && providerId === "claude"
+					? {
+							readAtMs: now * 1000,
+							registry: {
+								policy: null,
+								profiles: [
+									{
+										providerId: "claude",
+										referenceId: "acc-synth-work",
+										credentialGeneration: "gen-synth-work",
+									},
+									{
+										providerId: "claude",
+										referenceId: "claude-synth-work",
+										credentialGeneration: "gen-synth-work",
+									},
+									{
+										providerId: "claude",
+										referenceId: "acc-synth-personal",
+										credentialGeneration: "gen-synth-personal",
+									},
+								],
+								defaultProviderIdentity: "user-synth:ws-work",
+								logins: new Map([
+									[
+										"gen-synth-work",
+										{
+											signedIn: true,
+											usage: null,
+											providerIdentity: "user-synth:ws-work",
+										},
+									],
+									[
+										"gen-synth-personal",
+										{
+											signedIn: true,
+											usage: null,
+											providerIdentity: "user-synth:ws-personal",
+										},
+									],
+								]),
+							},
+						}
+					: undefined,
+		);
+
+		accountLoginIdentityMock.mockImplementation(
+			(_providerId: string, dir?: string) => {
+				if (dir === undefined) {
+					return Promise.resolve({
+						status: "authenticated",
+						email: "alex@example.com",
+						plan: "Max",
+					});
+				}
+				if (dir === workDir) {
+					return Promise.resolve({
+						status: "authenticated",
+						email: "alex@example.com",
+						plan: "Max",
+					});
+				}
+				if (dir === personalDir) {
+					return Promise.resolve({
+						status: "authenticated",
+						email: "alex@example.com",
+						plan: "Pro",
+					});
+				}
+				if (dir === unknownDir) {
+					return Promise.resolve({
+						status: "unknown",
+						email: "alex@example.com",
+						plan: null,
+					});
+				}
+				if (dir === expiredDir) {
+					return Promise.resolve({
+						status: "unauthenticated",
+						email: "alex@example.com",
+						plan: null,
+					});
+				}
+				return Promise.resolve({ status: "unknown", email: null, plan: null });
+			},
+		);
+
+		mockUsage(
+			{},
+			{},
+			{
+				claudeLogins: [
+					servedLogin("claude-synth-work", {
+						capturedAt: now - 60,
+						source: "check",
+						fiveHour: { usedPercent: 18, resetsAt: now + 7_200 },
+						weekly: { usedPercent: 100, resetsAt: thursdayReset },
+					}),
+					servedLogin("acc-synth-personal", {
+						capturedAt: now - 60,
+						source: "check",
+						fiveHour: { usedPercent: 12, resetsAt: now + 7_200 },
+					}),
+				],
+			},
+		);
+
+		useStore.setState({
+			accounts: [
+				{
+					id: "acc-synth-expired",
+					provider: "claude",
+					name: "expired",
+					dir: expiredDir,
+				},
+				{
+					id: "acc-synth-work",
+					provider: "claude",
+					name: "work",
+					dir: workDir,
+				},
+				{
+					id: "claude-synth-work",
+					provider: "claude",
+					name: "work-alias",
+					dir: workDir,
+				},
+				{
+					id: "acc-synth-personal",
+					provider: "claude",
+					name: "personal",
+					dir: personalDir,
+				},
+				{
+					id: "acc-synth-unknown",
+					provider: "claude",
+					name: "sandbox",
+					dir: unknownDir,
+				},
+			],
+			activeAccounts: { claude: "claude-synth-work" },
+		});
+
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
+
+		// Popover header clarifies local computer scope before opening the menu.
+		expect(
+			screen.getByText(t("usage.account.selectedOnThisComputer")),
+		).toBeTruthy();
+
+		await openAccountMenu("Claude");
+
+		// Open menu explains local scope, project overrides, limits, and existing agents unchanged.
+		expect(
+			await screen.findByText(t("usage.account.selectionScopeNote")),
+		).toBeTruthy();
+
+		await waitFor(() => {
+			const rows = [
+				...document.querySelectorAll(
+					'[data-slot="claude-subscription-usage"]',
+				),
+			];
+			expect(rows).toHaveLength(4);
+			// Confirmed signed-out entry stands at the end, even though it appeared first in store.accounts.
+			expect(rows[3]?.getAttribute("data-signed-out")).toBe("true");
+		});
+
+		// Active alias is retained as checked and shows full weekly limit first in warning tone.
+		const activeRow = screen.getByRole("menuitemradio", {
+			name: "Claude Code alex@example.com · work-alias",
+		});
+		expect(activeRow.getAttribute("aria-checked")).toBe("true");
+		expect(
+			activeRow.querySelector('[data-slot="account-menu-secondary"]')
+				?.textContent,
+		).toBe("work-alias");
+		const firstLine = activeRow.querySelector(
+			'[data-slot="account-menu-detail"]',
+		);
+		expect(firstLine?.textContent).toContain("100%");
+		expect(firstLine?.querySelector(".text-status-warn")?.textContent).toBeTruthy();
+		expect(firstLine?.querySelector(".whitespace-nowrap")?.textContent).toBeTruthy();
+
+		// Different workspace and unknown identity stay separate and distinguished via secondary.
+		const personalRow = screen.getByRole("menuitemradio", {
+			name: "Claude Code alex@example.com · personal",
+		});
+		expect(
+			personalRow.querySelector('[data-slot="account-menu-secondary"]')
+				?.textContent,
+		).toBe("personal");
+		const unknownRow = screen.getByRole("menuitemradio", {
+			name: "Claude Code alex@example.com · sandbox",
+		});
+		expect(
+			unknownRow.querySelector('[data-slot="account-menu-secondary"]')
+				?.textContent,
+		).toBe("sandbox");
+
+		// Signed-out entry at the end keeps the existing sign-in action.
+		const signedOutRow = screen.getByRole("menuitem", {
+			name: "Claude Code 로그인 · expired",
+		});
+		expect(
+			signedOutRow.querySelector('[data-slot="account-menu-secondary"]')
+				?.textContent,
+		).toBe("expired");
+		expect(
+			signedOutRow.querySelector('[data-slot="account-menu-detail"]')?.className,
+		).toContain("text-status-warn");
+
+		// Trigger button also distinguishes the selected account.
+		expect(
+			document.querySelector('[data-slot="usage-account-trigger-secondary"]')
+				?.textContent,
+		).toBe("work-alias");
+
+		// The confirmed System login source merged into work-alias is visible directly under "Other logins"
+		// (no fold hiding its full limit) and the menu remains scrollable so the last sign-in stays reachable.
+		expect(
+			screen.getByText(t("usage.account.otherLogins")),
+		).toBeTruthy();
+		const menuContent = signedOutRow.closest('[data-slot="dropdown-menu-content"]');
+		expect(menuContent?.className).toContain("overflow-y-auto");
+		expect(menuContent?.className).toContain(
+			"max-h-(--radix-dropdown-menu-content-available-height)",
+		);
+		const altSystemRow = screen.getByRole("menuitem", {
+			name: `Claude Code alex@example.com · ${t("agents.account.defaultCli")}`,
+		});
+		fireEvent.click(altSystemRow);
+		expect(useStore.getState().activeAccounts.claude).toBeUndefined();
+	});
+
+	it("changes only local selection against a restricted project without moving any existing agent", async () => {
+		const workDir = "/accounts/claude-restricted-work";
+		const personalDir = "/accounts/claude-restricted-personal";
+		mockUsage({});
+		accountLoginIdentityMock.mockImplementation(
+			(_providerId: string, dir?: string) =>
+				Promise.resolve({
+					status: "authenticated",
+					email:
+						dir === workDir
+							? "team@example.com"
+							: dir === personalDir
+								? "team@example.com"
+								: null,
+					plan: null,
+				}),
+		);
+
+		const existingAgent = {
+			id: "agent-existing-1",
+			projectId: "proj-restricted",
+			name: "existing-worker",
+			provider: "claude" as const,
+			status: "running" as const,
+			createdAt: 1,
+			worktreePath: "/fixture/repo",
+			branch: "main",
+			sessionId: "session-existing-1",
+			sessionKind: "pty" as const,
+			accountId: "acc-r-work",
+			executionProfile: {
+				kind: "credential_reference" as const,
+				reference_id: "acc-r-work",
+				credential_generation: "gen-r-work",
+			},
+		};
+
+		useStore.setState({
+			accounts: [
+				{
+					id: "acc-r-work",
+					provider: "claude",
+					name: "work-only",
+					dir: workDir,
+				},
+				{
+					id: "acc-r-personal",
+					provider: "claude",
+					name: "personal-only",
+					dir: personalDir,
+				},
+			],
+			activeAccounts: { claude: "acc-r-work" },
+			agents: [existingAgent],
+		});
+
+		const restrictedAllowed = {
+			providerId: "claude" as const,
+			accountId: "acc-r-work",
+			providerIdentity: "u-work:org-work",
+		};
+		const restrictedProject = resolveProjectAccountsRowState({
+			projectId: "proj-restricted",
+			projectName: "Restricted Repo",
+			needsDetailRead: true,
+			detail: {
+				projectId: "proj-restricted",
+				restricted: true,
+				accounts: [restrictedAllowed],
+				outsideAgents: [],
+			},
+			readError: undefined,
+			isUnreadable: () => false,
+		});
+		expect(restrictedProject.restricted).toBe(true);
+		expect(restrictedProject.outsideAgents).toHaveLength(0);
+		expect(
+			savedEntryMatchesAccount(restrictedAllowed, {
+				providerId: "claude",
+				accountId: "acc-r-personal",
+				label: "personal-only",
+				providerIdentity: "u-work:org-personal",
+			}),
+		).toBe(false);
+
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
+		await openAccountMenu("Claude");
+
+		const personalRow = await screen.findByRole("menuitemradio", {
+			name: "Claude Code team@example.com · personal-only",
+		});
+		fireEvent.click(personalRow);
+
+		// Local selection updated, while the existing agent stays bound to its original account.
+		expect(useStore.getState().activeAccounts.claude).toBe("acc-r-personal");
+		const afterAgent = useStore.getState().agents[0];
+		expect(afterAgent?.accountId).toBe("acc-r-work");
+		expect(afterAgent?.executionProfile).toEqual(existingAgent.executionProfile);
+		expect(agentAccount(afterAgent!, false)?.id).toBe("acc-r-work");
+	});
+
+	it("keeps ring, readout, active identity, and menu aligned for a unique directory alias and refuses ambiguous folder aliases", async () => {
+		rereadLoginIdentity("claude", undefined);
+		const now = Math.floor(Date.now() / 1000);
+		const uniqueDir = "/accounts/claude-unique-alias";
+		const ambigDirA = "/root-a/claude-ambig-alias";
+		const ambigDirB = "/root-b/claude-ambig-alias";
+
+		accountLoginIdentityMock.mockImplementation(
+			(_providerId: string, dir?: string) =>
+				Promise.resolve({
+					status: "authenticated",
+					email:
+						dir === uniqueDir
+							? "alias@example.com"
+							: dir === ambigDirA
+								? "first@example.com"
+								: dir === ambigDirB
+									? "second@example.com"
+									: "system@example.com",
+					plan: null,
+				}),
+		);
+		mockUsage(
+			{},
+			{},
+			{
+				claudeLogins: [
+					servedLogin(null, {
+						capturedAt: now - 60,
+						source: "check",
+						fiveHour: { usedPercent: 11, resetsAt: now + 3_600 },
+					}),
+					servedLogin("acc-unique-target", {
+						capturedAt: now - 60,
+						source: "check",
+						fiveHour: { usedPercent: 64, resetsAt: now + 3_600 },
+					}),
+					servedLogin("acc-ambig-a", {
+						capturedAt: now - 60,
+						source: "check",
+						fiveHour: { usedPercent: 72, resetsAt: now + 3_600 },
+					}),
+				],
+			},
+		);
+
+		useStore.setState({
+			accounts: [
+				{
+					id: "acc-unique-target",
+					provider: "claude",
+					name: "unique-profile",
+					dir: uniqueDir,
+				},
+			],
+			activeAccounts: { claude: "claude-unique-alias" },
+		});
+
+		const uniqueView = render(<UsageBadge />);
+		await screen.findByLabelText(CLAUDE_METER);
+		// Ring, readout, identity, and checked menu item all agree on the unique directory alias.
+		expect(meterRing(CLAUDE_METER).dataset.pct).toBe("64");
+		fireEvent.click(screen.getByLabelText(CLAUDE_METER));
+		expect(await screen.findByText("alias@example.com")).toBeTruthy();
+		expect(
+			document.querySelector('[data-slot="usage-popover-limit"]')?.textContent,
+		).toContain("64%");
+		await openAccountMenu("Claude");
+		const checkedUnique = await screen.findByRole("menuitemradio", {
+			name: "Claude Code alias@example.com",
+		});
+		expect(checkedUnique.getAttribute("aria-checked")).toBe("true");
+		uniqueView.unmount();
+
+		// Ambiguous folder basename must never pick the first matching profile.
+		useStore.setState({
+			accounts: [
+				{ id: "acc-ambig-a", provider: "claude", name: "ambig-a", dir: ambigDirA },
+				{ id: "acc-ambig-b", provider: "claude", name: "ambig-b", dir: ambigDirB },
+			],
+			activeAccounts: { claude: "claude-ambig-alias" },
+		});
+		render(<UsageBadge />);
+		await screen.findByLabelText(CLAUDE_METER);
+		expect(meterRing(CLAUDE_METER).dataset.pct).toBe("11");
+		fireEvent.click(screen.getByLabelText(CLAUDE_METER));
+		expect(await screen.findByText("system@example.com")).toBeTruthy();
+		expect(
+			document.querySelector('[data-slot="usage-popover-limit"]')?.textContent,
+		).toContain("11%");
+		await openAccountMenu("Claude");
+		const checkedSystem = await screen.findByRole("menuitemradio", {
+			name: "Claude Code system@example.com",
+		});
+		expect(checkedSystem.getAttribute("aria-checked")).toBe("true");
+	});
+
+	it("offers the existing sign-in action when System login is the only login and confirmed signed out", async () => {
+		rereadLoginIdentity("codex", undefined);
+		mockUsage({});
+		accountLoginIdentityMock.mockResolvedValue({
+			status: "unauthenticated",
+			email: null,
+			plan: null,
+		});
+		seedAccounts([], {});
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(CODEX_METER));
+
+		const signInButton = await screen.findByRole("button", {
+			name: `Codex 로그인 · ${t("agents.account.defaultCli")}`,
+		});
+		expect(
+			signInButton.querySelector('[data-slot="account-menu-detail"]')?.className,
+		).toContain("text-status-warn");
+		fireEvent.click(signInButton);
+		expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command",
+			command: providerLoginCmd("codex", undefined),
+		});
+		expect(
+			await screen.findByRole("dialog", {
+				name: `Codex 로그인 · ${t("agents.account.defaultCli")}`,
+			}),
+		).toBeTruthy();
+	});
+
+	it("updates the trigger to the refreshed activeIdentity after signing in while the menu is closed, even if a later refresh fails", async () => {
+		const dir = "/accounts/claude-resignin-active";
+		mockUsage({});
+		accountLoginIdentityMock.mockImplementation(
+			(_providerId: string, requested?: string) =>
+				Promise.resolve(
+					requested === dir
+						? {
+								status: "unauthenticated",
+								email: "old@example.com",
+								plan: null,
+							}
+						: { status: "authenticated", email: "sys@example.com", plan: null },
+				),
+		);
+		useStore.setState({
+			accounts: [{ id: "acc-resignin", provider: "claude", name: "resignin", dir }],
+			activeAccounts: { claude: "acc-resignin" },
+		});
+
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
+		expect(await screen.findByText("old@example.com")).toBeTruthy();
+
+		// Open menu so useLoginIdentities retains the pre-sign-in snapshot, then click Sign in (menu closes).
+		await openAccountMenu("Claude");
+		const signInItem = await screen.findByRole("menuitem", {
+			name: "Claude Code 로그인 · resignin",
+		});
+		fireEvent.click(signInItem);
+		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+		// Sign-in finishes: parent useLoginIdentity refreshes to the new login while the menu remains closed.
+		accountLoginIdentityMock.mockImplementation(
+			(_providerId: string, requested?: string) =>
+				Promise.resolve(
+					requested === dir
+						? {
+								status: "authenticated",
+								email: "new@example.com",
+								plan: "Pro",
+							}
+						: { status: "authenticated", email: "sys@example.com", plan: null },
+				),
+		);
+		act(() => clearLoginIdentityCache("claude", dir));
+
+		await waitFor(() => expect(screen.getByText("new@example.com")).toBeTruthy());
+		expect(screen.getByText("Pro")).toBeTruthy();
+		expect(screen.queryByText("old@example.com")).toBeNull();
+
+		// If a subsequent invalidation refresh fails, the old snapshot never returns to mask activeIdentity.
+		accountLoginIdentityMock.mockImplementation(
+			(_providerId: string, requested?: string) =>
+				requested === dir
+					? Promise.reject(new Error("read failed"))
+					: Promise.resolve({ status: "authenticated", email: "sys@example.com", plan: null }),
+		);
+		act(() => clearLoginIdentityCache("claude", dir));
+		await waitFor(() => expect(screen.getByText("resignin")).toBeTruthy());
+		expect(screen.queryByText("old@example.com")).toBeNull();
 	});
 });

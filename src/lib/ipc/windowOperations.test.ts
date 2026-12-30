@@ -73,13 +73,27 @@ describe("the backend operations windows send", () => {
 	it("each need a capability the backend has", () => {
 		const { capabilities, platformCapabilities } = backendIdentity.identity;
 		const declared = new Set<string>(capabilities);
-		const answer = operations.local["agent_runtime.pr_review.person_answer.v1"];
-		expect(Object.entries(platformCapabilities).filter(([, names]) => names.includes(answer))
-			.map(([platform]) => platform).sort()).toEqual(["macos"]);
+		const macosOnly = [
+			operations.local["agent_runtime.pr_review.person_answer.v1"],
+			operations.local["macos_local_network.status"],
+			operations.local["macos_local_network.request"],
+		];
+		const uniqueMacosOnly = [...new Set(macosOnly)].sort();
+		for (const capability of uniqueMacosOnly) {
+			expect(
+				Object.entries(platformCapabilities)
+					.filter(([, names]) => names.includes(capability))
+					.map(([platform]) => platform)
+					.sort(),
+				capability,
+			).toEqual(["macos"]);
+		}
 		const asked = Object.values(operations).flatMap((listed) =>
 			Object.values(listed),
 		);
-		expect(asked.filter((capability) => !declared.has(capability))).toEqual([answer]);
+		expect(
+			[...new Set(asked.filter((capability) => !declared.has(capability)))].sort(),
+		).toEqual(uniqueMacosOnly);
 	});
 
 	it("are refused by the desktop under the codes the screens know", () => {

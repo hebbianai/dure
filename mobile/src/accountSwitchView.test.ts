@@ -34,6 +34,10 @@ function actions(overrides: Partial<AccountSheetActions> = {}): AccountSheetActi
     cancelSwitch: vi.fn(),
     confirm: vi.fn(),
     cancelConfirm: vi.fn(),
+    chooseMove: vi.fn(),
+    confirmMove: vi.fn(),
+    cancelMove: vi.fn(),
+    reloadMove: vi.fn(),
     ...overrides,
   };
 }
