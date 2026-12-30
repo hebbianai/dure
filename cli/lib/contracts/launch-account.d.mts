@@ -5,6 +5,7 @@ export type AccountChoice = "automatic" | "app_selected" | "fixed";
 export declare const UNPICKED_ACCOUNT_CHOICES: readonly AccountChoice[];
 export type AccountLimit = { window: "5h" | "weekly" | "usage"; scope?: string; resetsAtMs: number };
 export declare function validAccountLimit(limit: unknown): limit is AccountLimit;
+export declare function validAccountLimit(limit: unknown, options: { allowUnknownReset: boolean }): boolean;
 export type AccountNotice =
   | { reason: "planned" }
   | { reason: "first"; leftPercent: number; resetsAtMs?: number }

@@ -2821,16 +2821,66 @@ async fn a_notice_names_a_left_process_without_its_arguments() {
     restart_over_schedules(&mut state).await;
     old.end_provider();
     let typed = &deliverer.requests()[0].handoff;
-    assert!(
-        typed.contains(&format!("stopped none of them: sleep ({}). ", old.survives)),
-        "{typed}"
-    );
-    assert!(!typed.contains("621"), "{typed}");
+    left_process_notice_omits_argument(typed, old.survives, "621").unwrap();
     assert!(stored(
         root.path(),
         &format!("`ps -o pid,command -p {}`", old.survives)
     ));
     assert!(!stored(root.path(), "sleep 621"));
+}
+
+/// Checks that `notice` names the surviving `sleep` process with its exact PID
+/// and inspection command while omitting `argument` outside those two verified
+/// PID fields, so a PID such as 62108 containing `"621"` does not collide with
+/// the fixture's `sleep 621` argument (#5423).
+fn left_process_notice_omits_argument(
+    notice: &str,
+    pid: i32,
+    argument: &str,
+) -> Result<(), String> {
+    let named = format!("stopped none of them: sleep ({pid}). ");
+    if !notice.contains(&named) {
+        return Err(format!("missing `{named}` in: {notice}"));
+    }
+    let inspect = format!("`ps -o pid,command -p {pid}`");
+    if !notice.contains(&inspect) {
+        return Err(format!("missing `{inspect}` in: {notice}"));
+    }
+    let without_pid = notice
+        .replacen(&named, "stopped none of them: sleep (<pid>). ", 1)
+        .replacen(&inspect, "`ps -o pid,command -p <pid>`", 1);
+    if without_pid.contains(argument) {
+        return Err(format!(
+            "found `{argument}` outside PID fields in: {notice}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn left_process_notice_check_handles_pid_containing_the_argument() {
+    let correct = "Background processes of the previous session still run, and Dure \
+        stopped none of them: sleep (62108). `ps -o pid,command -p 62108` shows what each \
+        runs.";
+    assert_eq!(
+        left_process_notice_omits_argument(correct, 62108, "621"),
+        Ok(())
+    );
+
+    let leaked_in_name = "Background processes of the previous session still run, and Dure \
+        stopped none of them: sleep 621 (62108). `ps -o pid,command -p 62108` shows what \
+        each runs.";
+    assert!(left_process_notice_omits_argument(leaked_in_name, 62108, "621").is_err());
+
+    let leaked_elsewhere = format!("{correct} Command was sleep 621.");
+    assert!(left_process_notice_omits_argument(&leaked_elsewhere, 62108, "621").is_err());
+
+    let leaked_bare_argument = format!("{correct} arg=621");
+    assert!(left_process_notice_omits_argument(&leaked_bare_argument, 62108, "621").is_err());
+
+    let missing_inspect = "Background processes of the previous session still run, and Dure \
+        stopped none of them: sleep (62108).";
+    assert!(left_process_notice_omits_argument(missing_inspect, 62108, "621").is_err());
 }
 
 /// Whether the store under `root` holds `text` anywhere.
