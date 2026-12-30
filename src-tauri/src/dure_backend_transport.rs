@@ -18,10 +18,9 @@ pub(crate) use one_machine::OneMachine;
 #[cfg(test)]
 pub(crate) use operation_capability::operation_capability;
 use operation_capability::{
-    declared_form, operation_body_capability, schedule_account_keep, schedule_progress,
-    schedule_removal_pause,
-    turn_notice, window_may_send,
-    WindowRefusal,
+    account_usage_by_agent_optional, declared_form, operation_body_capability,
+    schedule_account_keep, schedule_progress, schedule_removal_pause, turn_notice, window_may_send,
+    WindowRefusal, ACCOUNT_USAGE_BY_AGENT, ACCOUNT_USAGE_BY_AGENT_OPERATION,
 };
 pub(crate) use proven_servers::ProvenServer;
 
@@ -195,6 +194,19 @@ impl<'a> SupportedOperation<'a> {
         body: &Value,
     ) -> Result<Vec<&'static str>, DureBackendTransportError> {
         let declared = &selected.profile.expected.capabilities;
+        if self.name == ACCOUNT_USAGE_BY_AGENT_OPERATION {
+            let mut required = required_capabilities(selected, ACCOUNT_USAGE_BY_AGENT)?;
+            if self.capability != ACCOUNT_USAGE_BY_AGENT {
+                required_capabilities(selected, self.capability)?;
+                required.push(self.capability);
+            }
+            for extra in account_usage_by_agent_optional(body, declared) {
+                if !required.contains(&extra) {
+                    required.push(extra);
+                }
+            }
+            return Ok(required);
+        }
         let mut required =
             required_capabilities(selected, declared_form(self.capability, declared))?;
         if let Some(selection) = self

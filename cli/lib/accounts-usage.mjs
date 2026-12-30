@@ -1,83 +1,18 @@
 import { agentLines, tokens as total } from "./account-model-use.mjs";
 import { cellWidth, fitCells } from "./session-tui-model.mjs";
 import { backendCapabilityUnsupported, CAPABILITY_MISSING } from "./backend-request-failure.mjs";
-import { isProviderModelSelection } from "./contracts/provider-launch-selection.mjs";
-import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import {
+  ACCOUNT_USAGE_BY_AGENT_CAPABILITY as CAPABILITY,
+  ACCOUNT_USAGE_BY_AGENT_COMPARE_CAPABILITY as COMPARE,
+  ACCOUNT_USAGE_BY_AGENT_MODELS_CAPABILITY as MODELS,
+  ACCOUNT_USAGE_BY_AGENT_OPERATION as OPERATION,
+  hasAccountUsageRows as hasRows,
+  omittedAccountUsageCalls as omittedCalls,
+  parseAccountUsageByAgentSnapshot,
+} from "./contracts/account-usage-by-agent.mjs";
 
-const CAPABILITY = "account_usage.by_agent.v1";
-const COMPARE = "account_usage.by_agent.compare.v1";
-const MODELS = "account_usage.by_agent.models.v1";
 const sources = { itself: "itself", forks: "its forks", unknown: "unknown" };
 const short = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
-const count = (n) => Number.isSafeInteger(n) && n >= 0;
-const validAgent = (id, name) => id === null ? name === null : isDureDomainIdV1(id) &&
-  typeof name === "string" && !/\p{Cc}/u.test(name);
-
-function breakdownOf(row) {
-  const parts = {};
-  for (const key of Object.keys(sources)) {
-    const { calls, input, cached, cacheWrite, output } = row.breakdown?.[key] ?? {};
-    if (![calls, input, cached, output].every(count) ||
-        !(row.cacheWrite === null ? cacheWrite === null : count(cacheWrite))) return null;
-    parts[key] = { calls, input, cached, cacheWrite, output };
-  }
-  for (const field of Object.keys(parts.itself)) {
-    if (row[field] !== null && parts.itself[field] + parts.forks[field] + parts.unknown[field] !== row[field]) return null;
-  }
-  return parts;
-}
-
-// Project only the fields this command can show, including for JSON.
-function usageRow(row, provider, account) {
-  const { providerId, accountId, agentId, agentName, calls, input, cached, cacheWrite,
-    output, firstAtMs, lastAtMs, uncertain } = row ?? {};
-  if (!["claude", "codex"].includes(providerId) || (provider && providerId !== provider) ||
-      (account && accountId !== account) || !(accountId === null || isDureDomainIdV1(accountId)) ||
-      !validAgent(agentId, agentName) ||
-      ![calls, input, cached, output, firstAtMs, lastAtMs].every(count) || firstAtMs > lastAtMs ||
-      !(cacheWrite === null || count(cacheWrite)) || typeof uncertain !== "boolean") return null;
-  const breakdown = row.breakdown === undefined ? undefined : breakdownOf(row);
-  if (breakdown === null) return null;
-  return { providerId, accountId, agentId, agentName, calls, input, cached, cacheWrite, output,
-    firstAtMs, lastAtMs, uncertain, breakdown };
-}
-
-function agentsOf(raw, providerId) {
-  if (!Array.isArray(raw)) return null;
-  const agents = [];
-  const ids = new Set();
-  const totals = new Map();
-  for (const rawAgent of raw) {
-    const { agentId, agentName, loginCount, uncertain, models: list } = rawAgent ?? {};
-    if (!validAgent(agentId, agentName) || ids.has(agentId) || !count(loginCount) ||
-        typeof uncertain !== "boolean" || !Array.isArray(list) || !list.length) return null;
-    ids.add(agentId);
-    const models = [];
-    const seen = new Set();
-    for (const entry of list) {
-      const { providerId: source, model, modelTokens, calls, input, cached, cacheWrite, output } = entry ?? {};
-      if (!["claude", "codex"].includes(source) || (providerId && source !== providerId) ||
-          !(model === null ? modelTokens === null :
-            isProviderModelSelection(model) && count(modelTokens)) ||
-          ![calls, input, cached, output].every(count) || !(cacheWrite === null || count(cacheWrite))) return null;
-      const breakdown = entry.breakdown && breakdownOf(entry);
-      const key = JSON.stringify([source, model]);
-      if (!breakdown || seen.has(key)) return null;
-      seen.add(key);
-      const row = { providerId: source, model, modelTokens, calls, input, cached, cacheWrite, output, breakdown };
-      if (model !== null) {
-        const sum = totals.get(key) ?? { reported: modelTokens, measured: 0 };
-        if (sum.reported !== modelTokens) return null;
-        sum.measured += total(row);
-        totals.set(key, sum);
-      }
-      models.push(row);
-    }
-    agents.push({ agentId, agentName, loginCount, uncertain, models });
-  }
-  for (const { reported, measured } of totals.values()) if (reported !== measured) return null;
-  return agents;
-}
 
 function table(pairs, index, complete) {
   const cells = [{ label: "AGENT", mark: "", figures: ["CALLS", "INPUT", "CACHED", "OUTPUT"] }];
@@ -156,37 +91,6 @@ function formatUsage(rows, hours, backend, providerId, result, legacy, olderMode
   return lines.join("\n");
 }
 
-function windowOf(result, providerId, accountId, models) {
-  // Older hosts can return complete figures without the continuation flag.
-  const { complete, resumable = false, fromMs, toMs } = result ?? {};
-  const unknownAccountCalls = accountId ? result?.unknownAccountCalls : undefined;
-  const rows = Array.isArray(result?.rows) && result.rows.map((row) => usageRow(row, providerId, accountId));
-  if (typeof complete !== "boolean" || typeof resumable !== "boolean" ||
-      (complete && resumable) || !count(fromMs) || !count(toMs) || fromMs > toMs ||
-      (unknownAccountCalls !== undefined && !count(unknownAccountCalls)) || !rows || rows.includes(null)) return null;
-  const agents = models ? agentsOf(result.agents, providerId) : undefined;
-  if (agents === null) return null;
-  return { fromMs, toMs, complete, resumable, rows, unknownAccountCalls, agents };
-}
-
-function snapshot(result, providerId, accountId, compare, models) {
-  if (result?.schemaVersion !== 1) return null;
-  const current = windowOf(result, providerId, accountId, models);
-  if (!current || !compare) return current;
-  const previous = windowOf(result.previous, providerId, accountId, models);
-  if (!previous || previous.toMs !== current.fromMs - 1 ||
-      current.fromMs - previous.fromMs !== current.toMs - current.fromMs) return null;
-  return { ...current, previous };
-}
-
-function hasRows(result) {
-  return result.rows.length || result.previous?.rows.length;
-}
-
-function omittedCalls(result) {
-  return (result.unknownAccountCalls ?? 0) + (result.previous?.unknownAccountCalls ?? 0);
-}
-
 export async function showUsage({ providerId, accountId, hours, compare, json }, { backend, requestBackend, output, refuse, now, sleep }) {
   const unsupported = backendCapabilityUnsupported(backend, CAPABILITY, "show usage by agent");
   if (unsupported) return refuse(unsupported);
@@ -201,7 +105,7 @@ export async function showUsage({ providerId, accountId, hours, compare, json },
     if (extended) requiredCapabilities.push(COMPARE);
     if (models) requiredCapabilities.push(MODELS);
     const request = {
-      operation: "account_usage.by_agent", requiredCapabilities,
+      operation: OPERATION, requiredCapabilities,
       body: { schemaVersion: 1, hours, ...(providerId && { providerId }), ...(accountId && { accountId }),
         ...(extended && compare && { compare: true }) },
     };
@@ -219,7 +123,12 @@ export async function showUsage({ providerId, accountId, hours, compare, json },
       if (best && error?.code === "backend_transport_timeout") break;
       throw error;
     }
-    const next = snapshot(response.result, providerId, accountId, extended && compare, models);
+    const next = parseAccountUsageByAgentSnapshot(response.result, {
+      providerId,
+      accountId,
+      compare: extended && compare,
+      models,
+    });
     if (!next) return refuse({ code: "backend_transport_malformed_response", message: "The backend returned invalid usage figures." });
     // Each response covers the whole window so far. A busy cache can
     // return no rows while an earlier request already found calls.

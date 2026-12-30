@@ -395,6 +395,16 @@ async fn an_unreadable_notice_does_not_keep_the_agent_from_stopping() {
     .await;
 }
 
+#[tokio::test]
+async fn an_unreadable_start_does_not_keep_the_agent_from_stopping() {
+    stop_agent(Stop::Unreadable(
+        "agent_spawn_receipts",
+        "receipt_json",
+        "receipt_json LIKE '%\"scout\"%'",
+    ))
+    .await;
+}
+
 enum Stop {
     /// A table, its JSON column and the row a newer version wrote there.
     Unreadable(&'static str, &'static str, &'static str),

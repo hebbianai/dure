@@ -29,6 +29,7 @@ async function owner(scope, issue, path) {
 
 export async function planHandOff({ opts, backend, registry, caller, brief, retryKey, projectPath,
   requestBackend = performBackendProfileRequest, environment = process.env, chooseOwner = owner, collect }) {
+  if (backend?.error) throw backend.error; // it hid the caller too, so name the real reason
   if (!caller || backend?.profile?.transport?.kind !== "local") refuse("Hand work off from an agent on its own backend.");
   if (!backend.profile.expected?.capabilities?.includes(operation)) refuse("Update this backend to hand work off with dure run.");
   if (!brief.trim() || runPromptRefusal(brief)) refuse("Give one task in at most 16 KiB.");
