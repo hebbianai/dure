@@ -716,6 +716,11 @@ async fn waits_for_ctrl_c() {
     if std::env::var_os(RUNS_UNTIL_CTRL_C).is_none() {
         return;
     }
+    // Git's shell has the programs it starts ignore Ctrl+C.
+    hebbian_bounded_process::console_interrupt::receives_ctrl_c(&mut std::process::Command::new(
+        "none",
+    ))
+    .unwrap();
     let ctrl_c = tokio::signal::windows::ctrl_c();
     // The test runner's own words may stand on the line before.
     println!("\n{}", json!({"type":"thread.started","thread_id":THREAD}));
