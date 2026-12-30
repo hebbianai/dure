@@ -602,28 +602,24 @@ async fn an_unnamed_or_renamed_agent_uses_the_right_title_and_subject() {
         .execute(&db)
         .await
         .unwrap();
+    let now = crate::now_ms().unwrap();
     for chat in [&unnamed, &renamed] {
         choose(&state, chat, json!({"agentId":manager})).await;
-        enqueue(&state, chat, "first", crate::now_ms().unwrap() - TWO_HOURS).await;
-        check(&state, chat, crate::now_ms().unwrap()).await;
+        enqueue(&state, chat, "first", now - TWO_HOURS).await;
+        check(&state, chat, now).await;
     }
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT json_extract(record_json,'$.common.title'), json_extract(record_json,'$.common.descriptionMarkdown') FROM workflow_interactions WHERE interaction_id GLOB 'message.queue-wait-*' ORDER BY rowid",
+    let rows: BTreeMap<String, String> = sqlx::query_as::<_, (String, String)>(
+        "SELECT json_extract(record_json,'$.common.title'), json_extract(record_json,'$.common.descriptionMarkdown') FROM workflow_interactions WHERE interaction_id GLOB 'message.queue-wait-*'",
     )
     .fetch_all(&db)
     .await
-    .unwrap();
+    .unwrap()
+    .into_iter()
+    .collect();
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].0, "Dure · worker-id");
+    assert!(rows["Dure · worker-id"].starts_with("worker-id has had 1 message waiting for 2 h."));
     assert!(
-        rows[0]
-            .1
-            .starts_with("worker-id has had 1 message waiting for 2 h.")
-    );
-    assert_eq!(rows[1].0, "Dure · New Name");
-    assert!(
-        rows[1]
-            .1
+        rows["Dure · New Name"]
             .starts_with("New Name (worker-2) has had 1 message waiting for 2 h.")
     );
 }
