@@ -1,7 +1,7 @@
 name: Backend tests on Windows
 
-# The backend's own tests (crates/dure-app/control-plane) on Windows, on main
-# every night. They take four machines about half an hour each, longer than a
+# The backend's own tests (`app:windows:test` in package.json names the crates)
+# on Windows, on main every night. They take four machines about half an hour each, longer than a
 # change should wait (#2866), so neither a pull request, the merge queue nor a
 # release waits for them. A red night opens an issue. To check a branch, dispatch
 # this workflow on it.
