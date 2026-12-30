@@ -1,5 +1,5 @@
 import { sameAgentExecutionProfile } from "./agent-runtime.mjs";
-import { validProviderNotice } from "./launch-provider.mjs";
+import { validProviderNotice, validProviderReason } from "./launch-provider.mjs";
 import { isDureDomainIdV1 } from "./protocol-identity.mjs";
 import { isProviderEffortSelection, isProviderModelSelection, validAutomaticSelection } from "./provider-launch-selection.mjs";
 import { exactKeys, exactKeysWithOptional, record } from "./wire-validation.mjs";
@@ -25,7 +25,7 @@ export function readLevelSelection(wanted, actual, notice) {
   const { providerId, executionProfile, model, effort } = actual;
   const pin = wanted.workLevel;
   const valid = validProviderNotice(provider) &&
-    exactKeys(decision, ["kind", "levelRevision", "reason", "effort"]) &&
+    record(decision) && validProviderReason(decision.reason) &&
     decision.kind === pin.kind && revision(decision.levelRevision) &&
     (pin.levelRevision === undefined || decision.levelRevision === pin.levelRevision) &&
     (pin.providerId === undefined || providerId === pin.providerId) &&
@@ -33,7 +33,7 @@ export function readLevelSelection(wanted, actual, notice) {
       sameAgentExecutionProfile(pin.executionProfile, executionProfile)) &&
     isProviderModelSelection(model) && validAutomaticSelection(providerId, executionProfile, model, model) &&
     isProviderEffortSelection(effort) && decision.effort === effort &&
-    (wanted.effort === undefined ? ["fixed", "plenty", "low"].includes(decision.reason)
+    (wanted.effort === undefined ? decision.reason !== "override"
       : decision.reason === "override" && effort === wanted.effort);
   if (valid) return { provider: providerId, model, effort, levelRevision: decision.levelRevision, notice };
 }

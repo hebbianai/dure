@@ -104,6 +104,30 @@ describe("shared New transport", () => {
 		await expect(client.suggestWorkLevel({ ...question, workLevel: { ...workLevel, levelRevision: 4 } }, authority)).rejects.toThrow();
 	});
 
+	it.each([
+		{ name: "a future reason", extra: { reason: "saved_capacity_v2" } },
+		{ name: "a future key", extra: { allocation: { version: 2 } } },
+	])("accepts $name in an effort notice without relaxing the requested effort", async ({ extra }) => {
+		const question = { workLevel: { kind: "easy" }, permissionOverride: "require_approvals" } as const;
+		const decision = { kind: "easy", levelRevision: 2, effort: "medium", reason: "fixed", ...extra };
+		const result = {
+			schemaVersion: 1, providerId: "codex", executionProfile: { kind: "provider_default" },
+			model: "fixture", effort: "medium", levelRevision: 2,
+			providerNotice: { reason: "only_login", workLevel: decision },
+		};
+		const client = createAgentStartClient(async () => response(result));
+		await expect(client.suggestWorkLevel(question, authority)).resolves.toMatchObject({
+			model: "fixture", effort: "medium", levelRevision: 2,
+		});
+		await expect(client.suggestWorkLevel({ ...question, effort: "medium" }, authority)).rejects.toThrow();
+		for (const reason of ["override", "bad code", "", null]) {
+			const other = createAgentStartClient(async () => response({
+				...result, providerNotice: { reason: "only_login", workLevel: { ...decision, reason } },
+			}));
+			await expect(other.suggestWorkLevel(question, authority)).rejects.toThrow();
+		}
+	});
+
 	it("does not retry a work level without its project or the required capabilities", async () => {
 		const invoke = vi.fn().mockRejectedValue({
 			code: "backend_transport_capability_missing",

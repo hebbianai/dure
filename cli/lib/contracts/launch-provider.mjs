@@ -9,6 +9,8 @@ const safeName = (name) => name == null || (typeof name === "string" && name.len
 const validTime = (at) => Number.isSafeInteger(at) && at > 0 && at <= 8.64e15;
 const validReason = (reason) => typeof reason === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(reason);
 
+export { validReason as validProviderReason };
+
 export function validProviderNotice(notice) {
   return exactKeysWithOptional(notice, ["reason"], ["accountName", "window", "leftPercent", "resetsAtMs", "leftOut"]) &&
     (notice.leftOut === undefined || (Array.isArray(notice.leftOut) &&

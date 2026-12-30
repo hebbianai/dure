@@ -11,7 +11,7 @@ export interface WorkLevelRequest {
 }
 
 export type WorkLevelNotice = ProviderNotice & {
-  workLevel: { kind: WorkLevel; levelRevision: number; reason: "fixed" | "plenty" | "low" | "override"; effort: string };
+  workLevel: { kind: WorkLevel; levelRevision: number; reason: string; effort: string };
 };
 
 export declare function validLevelRequest(value: unknown): value is WorkLevelRequest;
