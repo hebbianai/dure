@@ -211,7 +211,13 @@ cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --li
 cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --profile dev --test default_checkpoint <test name>
 ```
 
-The second starts real backends, so it [builds them optimized](#checks-and-review).
+The first builds the full library suite. For a smaller build of a known test,
+add `--features test-service` or `--features test-workflow` according to
+[its module](crates/dure-app/control-plane/src/workflow_tests.rs). Unmarked
+modules and tests outside that file run in `test-service`. To run the whole
+library in two builds, use `pnpm app:verify:library`.
+
+The second command starts real backends, so it [builds them optimized](#checks-and-review).
 
 `rust-version` in a package's `Cargo.toml` is the oldest Rust that builds the
 package with its locked dependencies, and clippy leaves out lints for newer
@@ -1069,9 +1075,8 @@ app for macOS too, and `hmux-client` as the phone builds it for iOS
 (`pnpm hmux:mobile`). `app:verify`
 checks the generated extension contracts and formats, lints and tests the
 `crates/dure-app` workspace and its provider driver; CI runs the lints
-and the tests side by side: it builds three sets of tests once
-(`pnpm app:verify:workspace`, `app:verify:library` and `app:verify:programs`) and runs
-them in [slices](docs/maintainers/ci.md#app-core-tests). A test that starts a real backend, or measures
+and the tests side by side. It builds the workspace, both parts of the control
+plane library and the other control plane test programs, then runs them in [slices](docs/maintainers/ci.md#app-core-tests). A test that starts a real backend, or measures
 its size, runs with `--profile dev`, which optimizes the backend as `cargo build`
 does; a plain `cargo test` leaves it unoptimized and much larger.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the

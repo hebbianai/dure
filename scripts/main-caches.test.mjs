@@ -76,7 +76,7 @@ test("names the job that keeps each cache on main, and only main's runs keep the
   ]);
   const main = "${{ github.ref == 'refs/heads/main' }}";
   // The sets of the app core build share one copy, and one of them saves it.
-  const oneOfMain = "${{ github.ref == 'refs/heads/main' && matrix.set == 'library' }}";
+  const oneOfMain = "${{ github.ref == 'refs/heads/main' && matrix.set == 'service' }}";
   for (const job of ["shared-protocol", "mobile-rust", "windows", "linux-lints", "app-build", "desktop"]) {
     const rust = workflow.jobs[job].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(MAIN_CACHES.some((cache) => cache.job === planKey(job) && cache.rustCache)).toBe(true);

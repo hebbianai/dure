@@ -1,6 +1,15 @@
 // Nobody reads the backend's error output on a normal start. What it has to say
 // is an event in its log (`backend_log/event.rs`).
 #![cfg_attr(not(test), deny(clippy::print_stderr))]
+// A partial library test build keeps fixtures that only the other part uses.
+#![cfg_attr(
+    all(
+        test,
+        any(feature = "test-service", feature = "test-workflow"),
+        not(all(feature = "test-service", feature = "test-workflow"))
+    ),
+    allow(dead_code, unused_imports)
+)]
 
 // The control plane trusts owner-only Unix sockets, files and process groups
 // throughout. A port to another platform belongs behind the existing

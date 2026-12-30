@@ -820,6 +820,39 @@ describe("architecture fitness baseline", () => {
     );
   });
 
+  test("charges each library build for shared, linked and unmarked source plus its own nested modules", () => {
+    const root = temporaryDirectory();
+    const source = "crates/dure-app/control-plane/src";
+    const files = {
+      "lib.rs": "mod workflow_tests;",
+      "workflow_tests.rs": [
+        '#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]',
+        "mod second;",
+        '#[cfg_attr(all(feature = "test-workflow", not(feature = "test-service")), path = "workflow_tests/fixture.rs")]',
+        '#[path = "first.rs"]',
+        "mod first;",
+        "mod new_tests;",
+      ].join("\n"),
+      "first.rs": 'include!("workflow_tests/fixture.rs");',
+      "workflow_tests/fixture.rs": "fn fixture() {}",
+      "workflow_tests/new_tests.rs": '#[path = "../../tests/support.rs"]\nmod linked;',
+      "../tests/support.rs": "fn linked() {}",
+      "workflow_tests/second.rs": "mod inside;",
+      "workflow_tests/second/inside.rs": "a".repeat(80),
+    };
+    for (const [file, content] of Object.entries(files)) write(root, `${source}/${file}`, content);
+    const limit = 18 * 1024 * 1024;
+    const shared = limit - Object.values(files).join("").length + files["first.rs"].length;
+    write(root, `${source}/product.rs`, "");
+    fs.truncateSync(path.join(root, source, "product.rs"), shared);
+    const committed = baseline(root);
+    expect(evaluateArchitectureFitness(root, committed)).toEqual([]);
+    fs.appendFileSync(path.join(root, source, "workflow_tests/fixture.rs"), "a");
+    expect(evaluateArchitectureFitness(root, committed)).toEqual([expect.stringContaining(`test-workflow tests have ${limit + 1}`)]);
+    fs.truncateSync(path.join(root, source, "first.rs"), 100);
+    expect(evaluateArchitectureFitness(root, committed)).toEqual([expect.stringContaining(`test-service tests have ${limit + 10}`)]);
+  });
+
   test("rejects versionless serializable extension DTOs", () => {
     const root = temporaryDirectory();
     write(
