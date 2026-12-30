@@ -1359,4 +1359,11 @@ export const settings: Record<string, string> = {
 	"settings.projectAccounts.loadFailed": "无法读取此项目的账号列表。",
 	"settings.projectAccounts.saveFailed": "无法保存此项目的账号列表：{error}",
 	"settings.projectAccounts.link": "此项目的账号…",
+	"settings.macosPerms.localNetwork.dontAllowNote": "如果 macOS 没有提示或你选择了“不允许”，请在系统设置 → 隐私与安全性 → 本地网络中开启每一个 Dure 开关。",
+	"settings.macosPerms.localNetworkNotice.title": "允许代理访问本地网络",
+	"settings.macosPerms.localNetworkNotice.body": "macOS 会询问一次是否允许 Dure 查找本地网络上的设备。允许后，即使 Dure 更新，这台 Mac 上的代理和终端也能访问本地网络中的其他设备。",
+	"settings.macosPerms.localNetworkNotice.continue": "继续",
+	"settings.macosPerms.localNetworkNotice.notNow": "暂不",
+	"settings.macosPerms.localNetworkNotice.openSettingsNote": "如果 macOS 没有提示或你选择了“不允许”，请在系统设置 → 隐私与安全性 → 本地网络中开启每一个 Dure 开关。",
+	"settings.macosPerms.localNetworkNotice.failed": "无法连接到 Dure 后端。请重试。",
 };

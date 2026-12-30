@@ -178,16 +178,21 @@ function offerBody(card: Extract<AgentUpdateCard, { kind: "offer" }>) {
 }
 
 /** Says on a Mac that macOS may stop those of `agents`, a card's, that run on
- * it from reaching other computers on the local network until they restart: it
- * goes by the app process that started them, which the update ended, and may
- * not ask (#4060). */
+ * it directly (not under Dure's session starter) from reaching other computers
+ * on the local network until they restart: macOS goes by the app process that
+ * started them, which the update ended, and may not ask (#4060). */
 function LocalNetworkLine({
 	agents,
 }: {
 	agents: readonly AgentUpdateCandidate[];
 }) {
-	if (!isMacPlatform() || agents.every((agent) => agent.hostId !== undefined))
-		return null;
+	if (!isMacPlatform()) return null;
+	const affected = agents.filter(
+		(agent) =>
+			agent.hostId === undefined &&
+			agent.hostLaunchMode !== "launchd_starter",
+	);
+	if (affected.length === 0) return null;
 	return (
 		<p className="mt-2 text-sm text-muted-foreground">
 			{t(

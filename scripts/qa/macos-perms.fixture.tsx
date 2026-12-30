@@ -1,11 +1,14 @@
-// Settings › macOS permissions (#3914) over canned macOS version and trust
-// states. `?scene=` selects `<state>` or `<state>-ko`:
-// `v26-not-allowed`, `v27-not-allowed`, `v273-not-allowed`, `v273-allowed`.
+// Settings › macOS permissions (#3914) and Local Network notice (#4060) over
+// canned states. `?scene=` selects `<state>` or `<state>-ko`:
+// `v26-not-allowed`, `v27-not-allowed`, `v273-not-allowed`, `v273-allowed`,
+// `local-network-notice-ask`, `local-network-notice-blocked`.
 import { createRoot } from "react-dom/client";
+import { LocalNetworkNotice } from "@/components/settings/LocalNetworkNotice";
 import { MacosPermsPage } from "@/components/settings/MacosPermsPage";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import type { MacosPermissions } from "@/lib/ipc";
+import type { LocalNetworkNoticeState } from "@/lib/settings/useLocalNetworkNotice";
 import "@/index.css";
 
 const asked = new URLSearchParams(location.search).get("scene") ?? "v273-not-allowed";
@@ -48,15 +51,43 @@ bridge.invoke = async (command, args = {}) => {
 	return original(command, args);
 };
 
+const noticeByScene: Record<string, LocalNetworkNoticeState> = {
+	"local-network-notice-ask": {
+		step: "ask",
+		busy: false,
+		failed: false,
+		onContinue: () => {},
+		onNotNow: () => {},
+		onOpenSettings: () => {},
+		onClose: () => {},
+	},
+	"local-network-notice-blocked": {
+		step: "blocked",
+		busy: false,
+		failed: false,
+		onContinue: () => {},
+		onNotNow: () => {},
+		onOpenSettings: () => {},
+		onClose: () => {},
+	},
+};
+
+const noticeScene = noticeByScene[scene];
 const root = document.getElementById("root");
 if (root) {
 	createRoot(root).render(
 		<TooltipProvider>
-			<div className="h-screen overflow-y-auto bg-surface-terminal px-5 pt-4 pb-11 text-foreground sm:px-9">
-				<div className="mx-auto flex max-w-2xl flex-col gap-6">
-					<MacosPermsPage />
+			{noticeScene ? (
+				<div className="relative h-screen w-screen bg-surface-terminal text-foreground">
+					<LocalNetworkNotice notice={noticeScene} />
 				</div>
-			</div>
+			) : (
+				<div className="h-screen overflow-y-auto bg-surface-terminal px-5 pt-4 pb-11 text-foreground sm:px-9">
+					<div className="mx-auto flex max-w-2xl flex-col gap-6">
+						<MacosPermsPage />
+					</div>
+				</div>
+			)}
 		</TooltipProvider>,
 	);
 }

@@ -135,6 +135,8 @@
 		"client_link.relay.ask": "client_link.relay.v1",
 		"client_link.relay.put": "client_link.relay.v1",
 		"client_link.relay.remove": "client_link.relay.v1",
+		"macos_local_network.request": "macos_local_network.v1",
+		"macos_local_network.status": "macos_local_network.v1",
 		"projects.reader": "projects.reader",
 		"projects.resolve": "projects.resolve",
 		"provider_credential_profile.clear_name": "provider_credential_profile.clear_name.v1",

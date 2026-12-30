@@ -59,6 +59,9 @@ export interface UiPrefs {
   onboardingDismissed: boolean;
   /** First-start cards already seen or skipped, kept after their work is removed. */
   firstStartHintsSeen?: import("@/lib/onboarding/firstStartHistory").FirstStartHint[];
+  /** Whether the one-time macOS Local Network notice has been answered
+   *  ("Continue" or "Not now"), or triggered from Settings (#4060). */
+  localNetworkNoticeAnswered?: boolean;
   /** What the "agents still run an older Dure" card offered on each backend
    *  when the person answered "Not now". The card comes back once a backend
    *  offers a newer release. */
@@ -185,6 +188,7 @@ export const UI_PREFS_KEYS = [
   "shortcutTerminalFirst",
   "onboardingDismissed",
   "firstStartHintsSeen",
+  "localNetworkNoticeAnswered",
   "agentUpdateNotNow",
   "agentUpdateAutomatic",
   "appUpdateBeta",

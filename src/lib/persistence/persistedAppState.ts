@@ -276,6 +276,7 @@ function normalizeCanonicalPersistedState(
   const agentUpdateNotNow = normalizeAgentUpdateNotNow(uiPrefs.agentUpdateNotNow);
   if (agentUpdateNotNow) uiPrefs.agentUpdateNotNow = agentUpdateNotNow;
   else delete uiPrefs.agentUpdateNotNow;
+  if (typeof uiPrefs.localNetworkNoticeAnswered !== "boolean") delete uiPrefs.localNetworkNoticeAnswered;
   if (typeof uiPrefs.agentUpdateAutomatic !== "boolean") delete uiPrefs.agentUpdateAutomatic;
   if (typeof uiPrefs.appUpdateBeta !== "boolean") delete uiPrefs.appUpdateBeta;
   const reminder = normalizeAppUpdateReminder(uiPrefs.appUpdateReminder);

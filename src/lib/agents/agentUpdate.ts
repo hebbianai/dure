@@ -136,6 +136,11 @@ export interface AgentUpdateCandidate {
 	profileId: string;
 	/** The SSH Host the agent runs on; absent on this computer. */
 	hostId?: string;
+	/** On macOS, whether this agent's live Host runs under Dure's pre-signed
+	 * session starter (`launchd_starter`), so app updates do not interrupt its
+	 * local network access (#4060). Absent for remote agents, direct launches,
+	 * and backends predating the field. */
+	hostLaunchMode?: "launchd_starter";
 	/** The release the agent's Host runs, as a person knows it. */
 	fromVersion: string;
 	/** The release a restart starts it on: the installed one when it was
@@ -171,7 +176,11 @@ export interface AgentHostAsk {
  *   watch pass;
  * - `unreleased`: a live Host on a build that isn't a Dure release. */
 export type AgentHostBuild =
-	| { readonly kind: "running"; readonly release: string }
+	| {
+			readonly kind: "running";
+			readonly release: string;
+			readonly hostLaunchMode?: "launchd_starter";
+	  }
 	| { readonly kind: "stopped" }
 	| { readonly kind: "unprobed" }
 	| { readonly kind: "unreleased" };
@@ -257,6 +266,9 @@ export function olderAgent(
 		name: agentDisplayName(agent).trim() || agent.id,
 		profileId: owner.profileId,
 		...(owner.hostId === undefined ? {} : { hostId: owner.hostId }),
+		...(read.build.hostLaunchMode === undefined
+			? {}
+			: { hostLaunchMode: read.build.hostLaunchMode }),
 		fromVersion: read.build.release,
 		toVersion,
 	};

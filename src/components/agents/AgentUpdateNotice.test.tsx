@@ -765,6 +765,30 @@ describe("Update agents after each update", () => {
 		).toBeTruthy();
 	});
 
+	it("omits the local-network line on a Mac when the agent left to the person runs under launchd_starter (#4060)", async () => {
+		setDesktopPlatform("macos");
+		seed(["Builder"]);
+		seedAgentHostBuild(useStore.getState().agents[0]!, {
+			kind: "running",
+			release: "0.2.142",
+			hostLaunchMode: "launchd_starter",
+		});
+		useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });
+		vi.mocked(agentUpdateBackend.update).mockResolvedValueOnce({
+			kind: "waiting",
+			reason: "scheduled_tasks",
+			message: "",
+		});
+		renderAutomatic();
+
+		expect(
+			await screen.findByRole("heading", {
+				name: t("agents.update.cardTitleOne"),
+			}),
+		).toBeTruthy();
+		expect(screen.queryByText(t("agents.update.cardLocalNetworkOne"))).toBeNull();
+	});
+
 	it("starts only once this computer's backend is known to wait for scheduled tasks", async () => {
 		seed(["Builder"]);
 		useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });
@@ -1007,6 +1031,47 @@ describe("Update agents for agents on servers", () => {
 		).toBeTruthy();
 
 		act(() => seedAgentHostBuild(builder, "0.2.153"));
+		expect(
+			within(await card(1)).queryByText(t("agents.update.cardLocalNetworkOne")),
+		).toBeNull();
+	});
+
+	it("omits the local-network line on a Mac when every local agent runs under launchd_starter, and keeps it if any runs directly (#4060)", async () => {
+		setDesktopPlatform("macos");
+		seed(["Starter", "Legacy"]);
+		const [starterAgent, legacyAgent] = useStore.getState().agents;
+		seedAgentHostBuild(starterAgent!, {
+			kind: "running",
+			release: "0.2.142",
+			hostLaunchMode: "launchd_starter",
+		});
+		seedAgentHostBuild(legacyAgent!, {
+			kind: "running",
+			release: "0.2.142",
+			hostLaunchMode: "launchd_starter",
+		});
+		renderCorner();
+
+		expect(
+			within(await card(2)).queryByText(t("agents.update.cardLocalNetworkMany")),
+		).toBeNull();
+		expect(
+			screen.queryByText(t("agents.update.cardLocalNetworkOne")),
+		).toBeNull();
+
+		// One local agent still runs without the starter: show the line.
+		act(() =>
+			seedAgentHostBuild(legacyAgent!, {
+				kind: "running",
+				release: "0.2.142",
+			}),
+		);
+		expect(
+			within(await card(2)).getByText(t("agents.update.cardLocalNetworkMany")),
+		).toBeTruthy();
+
+		// Update the legacy agent so only the starter agent remains: omit again.
+		act(() => seedAgentHostBuild(legacyAgent!, "0.2.150"));
 		expect(
 			within(await card(1)).queryByText(t("agents.update.cardLocalNetworkOne")),
 		).toBeNull();

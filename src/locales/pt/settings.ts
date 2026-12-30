@@ -1360,4 +1360,11 @@ export const settings: Record<string, string> = {
 	"settings.projectAccounts.loadFailed": "Não foi possível ler as contas deste projeto.",
 	"settings.projectAccounts.saveFailed": "Não foi possível salvar as contas deste projeto: {error}",
 	"settings.projectAccounts.link": "Contas deste projeto…",
+	"settings.macosPerms.localNetwork.dontAllowNote": "Se o macOS não perguntar ou você escolheu Não Permitir, ative cada entrada do Dure em Ajustes do Sistema → Privacidade e Segurança → Rede Local.",
+	"settings.macosPerms.localNetworkNotice.title": "Permita que os agentes acessem sua rede local",
+	"settings.macosPerms.localNetworkNotice.body": "O macOS pergunta uma vez se o Dure pode procurar dispositivos na sua rede local. Depois de permitir, os agentes e terminais neste Mac podem acessar outros dispositivos na rede mesmo após atualizações do Dure.",
+	"settings.macosPerms.localNetworkNotice.continue": "Continuar",
+	"settings.macosPerms.localNetworkNotice.notNow": "Agora não",
+	"settings.macosPerms.localNetworkNotice.openSettingsNote": "Se o macOS não perguntou ou você escolheu Não Permitir, ative cada entrada do Dure em Ajustes do Sistema → Privacidade e Segurança → Rede Local.",
+	"settings.macosPerms.localNetworkNotice.failed": "Não foi possível alcançar o backend do Dure. Tente novamente.",
 };
