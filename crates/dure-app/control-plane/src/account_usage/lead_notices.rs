@@ -130,7 +130,7 @@ async fn will_stay(
         .ok()?;
     let model = selected.model.as_ref().map(|m| m.as_str());
     let terminal = selected.interaction_profile == AgentInteractionProfileV1::NativeCli;
-    let project_key = if project_set.is_restricted() {
+    let project_key = if project_set.needs_check() {
         crate::project_accounts::project_id_for_agent(state, &selected.agent_id)
             .await
             .ok()
@@ -150,7 +150,7 @@ async fn will_stay(
     }
     let policy = match effective_policy {
         Some(policy) => policy,
-        None if project_set.is_restricted() => return Some(true),
+        None if project_set.needs_check() => return Some(true),
         None => state
             .store
             .provider_recovery_policy(provider)

@@ -1039,6 +1039,15 @@ async fn project_move_refuses_widening_and_disallowed_account_but_allows_narrowi
 
 #[tokio::test]
 async fn schedule_auto_pauses_after_three_project_account_refusals() {
+    blocked_schedule(false).await;
+}
+
+#[tokio::test]
+async fn keep_alone_blocks_a_scheduled_start() {
+    blocked_schedule(true).await;
+}
+
+async fn blocked_schedule(keep: bool) {
     let (_root, home, state) = project_accounts_fixture().await;
     let _dir = register_project_on(&state, &home, "proj-sched").await;
     let work = register_account(&state, "claude", "work-1", "claude-work-1").await;
@@ -1060,12 +1069,16 @@ async fn schedule_auto_pauses_after_three_project_account_refusals() {
         "claude_max",
     );
 
-    // Restrict proj-sched to `work-1`, while schedule tries to launch on `personal-1`.
-    write_set(
-        &home,
-        "proj-sched",
-        vec![allowed("claude", "work-1", Some(("uw", "org-co")))],
-    );
+    if keep {
+        keep_for(&home, "claude", "personal-1", "other");
+    } else {
+        // Restrict proj-sched to `work-1`, while schedule tries to launch on `personal-1`.
+        write_set(
+            &home,
+            "proj-sched",
+            vec![allowed("claude", "work-1", Some(("uw", "org-co")))],
+        );
+    }
     let _ = work;
 
     let schedule_id = ScheduleIdV1::new("sched-proj-accounts").unwrap();
@@ -1924,4 +1937,325 @@ async fn ancestor_chain_exceeding_limit_refuses_instead_of_silently_dropping_par
     .await
     .unwrap_err();
     assert_eq!(start_257.code, "agent_manager_chain_too_long");
+}
+
+use crate::project_accounts::keep_for;
+async fn kept_preview(kind: &str, parent: bool, auto: bool, with_set: bool) {
+    let (_root, home, state) = project_accounts_fixture().await;
+    for id in ["notes", "cedar"] {
+        register_project_on(&state, &home, id).await;
+    }
+    let work = register_account(&state, "claude", "work", "claude-work").await;
+    write_login(&home, "claude", Some("claude-work"), "u", "org", "team");
+    if auto {
+        state
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: work.provider_id.clone(),
+                    expected_revision: 0,
+                    idempotency_key: "global".into(),
+                    enabled: true,
+                    accounts: vec![ProviderRecoveryAccountV1 {
+                        profile: work.clone(),
+                        name: "work".into(),
+                    }],
+                    continue_after_reset: true,
+                    groups: vec![],
+                    go_on_with: None,
+                    terminals_go_on_with: None,
+                },
+                1,
+            )
+            .await
+            .unwrap();
+    }
+    keep_for(&home, "claude", "work", "notes");
+    for (project, other) in [("cedar", "notes"), ("notes", "cedar")] {
+        if with_set {
+            write_set(
+                &home,
+                project,
+                vec![allowed("claude", "work", Some(("u", "org")))],
+            );
+        }
+        let mut body = json!({
+            "schemaVersion":1, "idempotencyKey":format!("start-{project}"),
+            "projectId":project, "providerId":"claude",
+            "executionProfile":work.execution_profile(), "agentName":format!("start-{project}"),
+            "worktree":{"kind":kind},
+            "promptDigest":dure_app::AgentSpawnPromptDigestV1::sha256("hello")
+        });
+        if parent {
+            let agent = known_agent_on(&state, &format!("parent-{other}"), other, "claude").await;
+            body["parentAgent"] = json!({"agentId":agent});
+        }
+        let result = if auto {
+            request_over_test_connection(
+                state.clone(),
+                "agent_spawn.suggest_provider",
+                "agent_spawn.suggest_provider.v1",
+                json!({"schemaVersion":1,"projectId":project}),
+            )
+            .await
+        } else {
+            request_over_test_connection(
+                state.clone(),
+                "agent_spawn.preview",
+                "agent_spawn.preview.v2",
+                body,
+            )
+            .await
+        };
+        if project == "cedar" {
+            assert_eq!(
+                result["error"]["code"], PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
+                "{result}"
+            );
+            assert_eq!(
+                result["error"]["message"], "work is kept for notes.",
+                "{result}"
+            );
+        } else if kind == "project_root" && !auto {
+            assert_eq!(result["kind"], "dure.backend.response", "{result}");
+        } else {
+            assert_ne!(
+                result["error"]["code"], PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
+                "{result}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn keep_alone_checks_new_agent() {
+    kept_preview("project_root", false, false, false).await;
+}
+#[tokio::test]
+async fn keep_alone_checks_cloud_start() {
+    kept_preview("cloud", false, false, false).await;
+}
+#[tokio::test]
+async fn keep_alone_checks_auto() {
+    kept_preview("project_root", false, true, false).await;
+}
+#[tokio::test]
+async fn keep_reports_the_only_account_removed_from_auto_by_a_keep() {
+    kept_preview("project_root", false, true, true).await;
+}
+#[tokio::test]
+async fn keep_follows_the_helper_project_only() {
+    kept_preview("project_root", true, false, false).await;
+}
+
+#[tokio::test]
+async fn keep_damaged_record_matches_slot_and_current_alias_only() {
+    let (_root, home, state) = project_accounts_fixture().await;
+    let project = ProjectIdV1::new("notes").unwrap();
+    let path = keep_for(&home, "claude", "kept", "notes");
+    std::fs::write(path, b"broken").unwrap();
+    for (provider, id, user) in [
+        ("claude", "kept", "u"),
+        ("claude", "alias", "u"),
+        ("claude", "other", "v"),
+        ("codex", "kept", "u"),
+    ] {
+        let dir = format!("{provider}-{id}");
+        let account = register_account(&state, provider, id, &dir).await;
+        write_login(&home, provider, Some(&dir), user, "org", "team");
+        let set = project_accounts::effective_set_for_project(&state, &project).unwrap();
+        let result = project_accounts::check_account_start(
+            &state,
+            &set,
+            &account.provider_id,
+            &account.execution_profile(),
+            now_ms().unwrap(),
+            false,
+        )
+        .await;
+        if provider == "claude" && user == "u" {
+            assert_eq!(
+                result.unwrap_err().code,
+                PROJECT_ACCOUNTS_UNREADABLE_CODE_V1
+            );
+        } else {
+            result.unwrap();
+        }
+    }
+    let listed = request_over_test_connection(
+        state,
+        "account_keeps.list",
+        "account_keeps.v1",
+        json!({"schemaVersion":1}),
+    )
+    .await;
+    assert_eq!(
+        listed["result"]["unreadable"][0]["account"],
+        json!({"providerId":"claude","accountId":"kept"})
+    );
+}
+
+#[tokio::test]
+async fn keep_alone_filters_signed_out_switches_and_retains_source() {
+    let (_root, home, state) = project_accounts_fixture().await;
+    let claude = ProviderIdV1::new("claude").unwrap();
+    let mut accounts = Vec::new();
+    for id in ["a", "b"] {
+        let dir = format!("claude-{id}");
+        let profile = register_account(&state, "claude", id, &dir).await;
+        write_login(&home, "claude", Some(&dir), id, "org", "team");
+        accounts.push(ProviderRecoveryAccountV1 {
+            profile,
+            name: id.into(),
+        });
+    }
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: claude.clone(),
+                expected_revision: 0,
+                idempotency_key: "global".into(),
+                enabled: true,
+                accounts: accounts.clone(),
+                continue_after_reset: true,
+                groups: vec![],
+                go_on_with: None,
+                terminals_go_on_with: None,
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    for (agent, project, index) in [
+        ("cannot", "cedar", 0),
+        ("can", "notes", 0),
+        ("leave", "cedar", 1),
+    ] {
+        let agent = known_agent_on(&state, agent, project, "claude").await;
+        bind_native_terminal_agent(&state, &agent, project, &claude, &accounts[index].profile)
+            .await;
+    }
+    keep_for(&home, "claude", "b", "notes");
+    let rows = crate::phone_hub::recovery::recovery(&state, now_u64())
+        .await
+        .sign_out_moves;
+    assert!(!rows.contains_key("cannot"), "{rows:?}");
+    assert!(rows.contains_key("can"), "{rows:?}");
+    assert!(rows.contains_key("leave"), "{rows:?}");
+    let now = now_ms().unwrap();
+    for (name, expected) in [
+        ("cannot", vec!["a"]),
+        ("leave", vec!["a"]),
+        ("can", vec!["a", "b"]),
+    ] {
+        let agent = AgentIdV1::new(name).unwrap();
+        let (set, policy) =
+            project_accounts::effective_recovery_policy_for_agent(&state, &agent, &claude, now)
+                .await
+                .unwrap();
+        let policy = match policy {
+            Some(p) => p,
+            None => state
+                .store
+                .provider_recovery_policy(&claude)
+                .await
+                .unwrap()
+                .unwrap(),
+        };
+        assert!(!set.is_restricted());
+        assert_eq!(
+            policy
+                .accounts
+                .iter()
+                .map(|a| a.profile.reference_id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        if name == "cannot" {
+            let chosen = crate::agent_spawn_preview::candidate(
+                &state,
+                &claude,
+                &accounts[0].execution_profile(),
+                None,
+                now,
+                crate::agent_spawn_preview::Need::Move {
+                    agent: &agent,
+                    limit: None,
+                    offered: Some(&accounts[1].profile),
+                    terminal: true,
+                },
+            )
+            .await;
+            assert!(chosen.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn keep_write_requires_its_own_signature_bound_to_one_slot_once() {
+    let (_root, _home, state) = project_accounts_fixture().await;
+    let at = now_u64();
+    let account = allowed("claude", "work", None);
+    let make = |projects: &[&str], time| {
+        let bytes = dure_phone_hub::signed_answers::account_keep_bytes(
+            &state.scope_id,
+            SignedProjectAccount {
+                provider_id: "claude",
+                account_id: "work",
+                provider_identity: None,
+            },
+            projects,
+            time,
+        );
+        json!({"schemaVersion":1,"account":account,"projectIds":projects,"signed":sealed(1,&bytes,time)})
+    };
+    let send = |body| {
+        request_over_test_connection(
+            state.clone(),
+            "account_keeps.set",
+            "account_keeps.signed.v1",
+            body,
+        )
+    };
+    let body = make(&["notes"], at);
+    assert_eq!(
+        send(body.clone()).await["error"]["code"],
+        "project_accounts_no_key"
+    );
+    put_app_key(&state, 1);
+    let mut swapped = body.clone();
+    swapped["account"]["accountId"] = json!("other");
+    assert_eq!(
+        send(swapped).await["error"]["code"],
+        "project_accounts_not_signed"
+    );
+    let mut wrong = body.clone();
+    wrong["signed"] =
+        signed_set_body(&state, 1, "notes", std::slice::from_ref(&account), at)["signed"].clone();
+    assert_eq!(
+        send(wrong).await["error"]["code"],
+        "project_accounts_not_signed"
+    );
+    assert_eq!(send(body.clone()).await["kind"], "dure.backend.response");
+    assert_eq!(
+        send(body).await["error"]["code"],
+        "project_accounts_answer_used"
+    );
+    assert_eq!(
+        send(make(&[], at + 1)).await["kind"],
+        "dure.backend.response"
+    );
+    assert_eq!(
+        request_over_test_connection(
+            state,
+            "account_keeps.list",
+            "account_keeps.v1",
+            json!({"schemaVersion":1})
+        )
+        .await["result"]["records"],
+        json!([])
+    );
 }

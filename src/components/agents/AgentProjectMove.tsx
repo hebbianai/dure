@@ -29,6 +29,7 @@ import type {
 import { t } from "@/lib/i18n";
 import type { AgentProjectMovePlan } from "@/lib/ipc/dureAgentProjectMove";
 import {
+	keptForProjects,
 	isProjectAccountsMoveWidens,
 	isProjectAccountsNotAllowed,
 	projectAccountsGoesByOtherApp,
@@ -89,6 +90,7 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 	const [repairAvailable, setRepairAvailable] = useState(false);
 	const [outsideConfirm, setOutsideConfirm] = useState<{
 		readonly kind: "not_allowed" | "widens";
+		readonly keptFor?: string;
 		readonly projectId: string;
 		readonly otherApp?: boolean;
 	}>();
@@ -139,6 +141,7 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 					return;
 				}
 				setOutsideConfirm({
+					keptFor: keptForProjects(cause),
 					kind: isProjectAccountsMoveWidens(cause) ? "widens" : "not_allowed",
 					projectId,
 				});
@@ -351,7 +354,10 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 													agent:
 														prepared?.agentName ?? prepared?.agentId ?? "",
 												})
-											: t("agents.projectAccounts.moveNotAllowed", {
+											: t(outsideConfirm.keptFor
+													? "settings.accountKeep.move"
+													: "agents.projectAccounts.moveNotAllowed", {
+													projects: outsideConfirm.keptFor ?? "",
 													account:
 														prepared?.currentAccountLabel ??
 														t("common.systemDefault"),

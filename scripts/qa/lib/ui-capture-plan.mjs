@@ -101,7 +101,7 @@ const projectReaders = {
 
 const projectAccounts = {
   page: "scripts/qa/project-accounts.fixture.html",
-  scenes: ["settings", "editor", "other-app", "read-only", "confirm", "status"]
+  scenes: ["settings", "editor", "other-app", "read-only", "confirm", "status", "keep-row", "keep-picker", "keep-warning", "keep-move"]
     .flatMap((scene) => ["en", "ko"].map((lang) => `${scene}-${lang}`)),
   about: "Accounts for each project in Settings, in-place editor warnings, manual-move confirmations, and recovery/schedule status lines",
 };
@@ -142,7 +142,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "accounts-setup": {
     ...accountsSetup,
-    scenes: ["en", "ko", "dialog"],
+    scenes: ["en", "ko", "dialog", "keep", "keep-ko", "keep-menu", "keep-menu-ko"],
     viewport: { width: 720, height: 540 },
   },
   "accounts-setup-narrow": {

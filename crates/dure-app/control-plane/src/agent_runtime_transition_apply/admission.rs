@@ -529,6 +529,9 @@ async fn load_or_admit(
                 &source.agent_id,
                 provider,
                 profile,
+                // An account known by its ID alone gets its generation here.
+                target_provider.is_some()
+                    || profile.reference_id() != source.execution_profile.reference_id(),
             )
             .await
             {

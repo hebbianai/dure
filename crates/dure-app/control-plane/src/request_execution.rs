@@ -116,6 +116,7 @@ pub(super) fn policy_for(
         | signed_folder_trust::GIVE
         | signed_folder_trust::GIVE_PROJECTS
         | signed_folder_trust::TAKE_BACK
+        | project_accounts::KEEP_SET
         | project_accounts::SET
         | project_accounts::CLEAR
         | "agent_runtime.native_rehost.reconcile"

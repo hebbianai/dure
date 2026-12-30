@@ -1,5 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectAccountsSection } from "@/components/settings/ProjectAccountsSection";
 import type { ProjectAccountsPlaceState } from "@/components/settings/useProjectAccountsSettings";
@@ -112,9 +120,7 @@ describe("ProjectAccountsSection", () => {
 			/>,
 		);
 
-		expect(
-			screen.getByText(t("settings.projectAccounts.title")),
-		).toBeTruthy();
+		expect(screen.getByText(t("settings.projectAccounts.title"))).toBeTruthy();
 		expect(screen.getByText(t("common.backend.thisComputer"))).toBeTruthy();
 		expect(screen.getByText("Build Box")).toBeTruthy();
 
@@ -146,9 +152,7 @@ describe("ProjectAccountsSection", () => {
 		).toBeTruthy();
 
 		// Empty restricted set
-		expect(
-			screen.getByText(t("settings.projectAccounts.empty")),
-		).toBeTruthy();
+		expect(screen.getByText(t("settings.projectAccounts.empty"))).toBeTruthy();
 
 		// Unreadable record uses one Change… button (no one-click Allow any account)
 		expect(
@@ -252,9 +256,7 @@ describe("ProjectAccountsSection", () => {
 		vi.useFakeTimers();
 		try {
 			await act(async () => {
-				fireEvent.click(
-					screen.getByRole("button", { name: t("common.save") }),
-				);
+				fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
 			});
 			expect(screen.getByRole("status").textContent).toBe(
 				t("settings.projectAccounts.otherApp", {
@@ -447,8 +449,215 @@ describe("ProjectAccountsSection", () => {
 				name: t("settings.projectAccounts.change"),
 			}),
 		).toBeNull();
-		expect(
-			screen.queryByRole("button", { name: t("common.save") }),
-		).toBeNull();
+		expect(screen.queryByRole("button", { name: t("common.save") })).toBeNull();
 	});
+});
+
+it("shows keeps only on capable backends and warns before saving over a project choice", async () => {
+	const { setLang } = await import("@/lib/i18n");
+	setLang("en");
+	const place = samplePlaces()[0]!;
+	const onKeep = vi.fn().mockResolvedValue(undefined);
+	const view = render(
+		<ProjectAccountsSection places={[place]} mainWindow onKeep={onKeep} />,
+	);
+	expect(screen.queryByText("Keep for projects…")).toBeNull();
+	const places = [
+		{
+			...place,
+			keeps: {
+				records: [],
+				unreadable: [],
+				schedules: [
+					{
+						providerId: "claude",
+						accountId: "work",
+						projectId: "chosen-proj",
+						name: "Nightly",
+					},
+				],
+				agents: [],
+			},
+		},
+	];
+	view.rerender(
+		<ProjectAccountsSection
+			places={places}
+			mainWindow={false}
+			onKeep={onKeep}
+		/>,
+	);
+	expect(screen.queryByText("Keep for projects…")).toBeNull();
+	view.rerender(
+		<ProjectAccountsSection places={places} mainWindow onKeep={onKeep} />,
+	);
+	fireEvent.click(screen.getAllByText("Keep for projects…")[0]!);
+	fireEvent.click(screen.getByRole("checkbox", { name: "Any Project" }));
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	expect(onKeep).not.toHaveBeenCalled();
+	expect(
+		screen.getByText(
+			/Client App's accounts include Work\. While Work is kept for Any Project, Client App's agents can't use it\./,
+		),
+	).toBeTruthy();
+	expect(
+		screen.getByText(
+			"These schedules start on Work and won't run: Nightly. Choose another account for them.",
+		),
+	).toBeTruthy();
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() =>
+		expect(onKeep).toHaveBeenCalledWith(
+			"local",
+			expect.objectContaining({ accountId: "work" }),
+			["any-proj"],
+			false,
+		),
+	);
+});
+
+it("does not replace another app's key until a second answer when taking back a keep", async () => {
+	const place = {
+		...samplePlaces()[1]!,
+		keeps: {
+			records: [{ account: AVAILABLE[0]!, projectIds: ["srv-proj"] }],
+			agents: [],
+			schedules: [],
+			unreadable: [],
+		},
+	};
+	const onKeep = vi
+		.fn()
+		.mockRejectedValueOnce({ code: PROJECT_ACCOUNTS_OTHER_APP_CODE })
+		.mockResolvedValueOnce(undefined);
+	render(
+		<ProjectAccountsSection places={[place]} mainWindow onKeep={onKeep} />,
+	);
+	expect(
+		screen.getByText(
+			t("settings.accountKeep.state", { projects: "Server API" }),
+		),
+	).toBeTruthy();
+	fireEvent.click(screen.getAllByText(t("settings.accountKeep.button"))[0]!);
+	fireEvent.click(screen.getByRole("checkbox", { name: "Server API" }));
+	vi.useFakeTimers();
+	try {
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
+		});
+		expect(screen.getByRole("status").textContent).toBe(
+			t("settings.projectAccounts.otherApp", { server: "Build Box" }),
+		);
+		expect(onKeep).toHaveBeenCalledExactlyOnceWith(
+			"build-box",
+			AVAILABLE[0],
+			[],
+			false,
+		);
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(600);
+		});
+		await act(async () => {
+			fireEvent.click(
+				screen.getByRole("button", {
+					name: t("settings.projectAccounts.replaceAndSave"),
+				}),
+			);
+		});
+		expect(onKeep).toHaveBeenLastCalledWith(
+			"build-box",
+			AVAILABLE[0],
+			[],
+			true,
+		);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("keeps a removed account editable and preserves it when the project set is saved", async () => {
+	const { setLang } = await import("@/lib/i18n");
+	setLang("en");
+	const base = samplePlaces()[0]!;
+	const account = { providerId: "claude", accountId: "forgotten" };
+	const place = {
+		...base,
+		projects: base.projects.map((p) =>
+			p.projectId === "chosen-proj" ? { ...p, accounts: [account] } : p,
+		),
+		keeps: {
+			records: [{ account, projectIds: ["any-proj"] }],
+			agents: [],
+			schedules: [],
+			unreadable: [],
+		},
+	};
+	const onSave = vi.fn().mockResolvedValue(undefined);
+	const onKeep = vi.fn().mockResolvedValue(undefined);
+	render(
+		<ProjectAccountsSection
+			places={[place]}
+			mainWindow
+			initialEditingProjectId="chosen-proj"
+			onSave={onSave}
+			onKeep={onKeep}
+		/>,
+	);
+	expect(screen.getByText("forgotten is kept for Any Project.")).toBeTruthy();
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() =>
+		expect(onSave).toHaveBeenCalledWith(
+			"local",
+			"chosen-proj",
+			[account],
+			false,
+		),
+	);
+	expect(screen.getByText("Kept for Any Project")).toBeTruthy();
+	fireEvent.click(screen.getAllByText("Keep for projects…").slice(-1)[0]!);
+	fireEvent.click(screen.getByRole("checkbox", { name: "Any Project" }));
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() =>
+		expect(onKeep).toHaveBeenCalledWith("local", account, [], false),
+	);
+});
+
+it("names the account whose keep can't be read and lets the person clear it", async () => {
+	const { setLang } = await import("@/lib/i18n");
+	setLang("en");
+	const place = {
+		...samplePlaces()[0]!,
+		keeps: {
+			records: [],
+			agents: [],
+			schedules: [],
+			unreadable: [
+				{
+					fileName: "3f9a.json",
+					error: "corrupt",
+					account: { providerId: "claude", accountId: "work" },
+				},
+			],
+		},
+	};
+	const onKeep = vi.fn().mockResolvedValue(undefined);
+	render(
+		<ProjectAccountsSection places={[place]} mainWindow onKeep={onKeep} />,
+	);
+	const line = screen.getByText(
+		"Dure can't read which projects Work is kept for, so no agent moves onto it by itself. Choose them again.",
+	);
+	expect(screen.queryByText(/3f9a/)).toBeNull();
+	const row = line.closest<HTMLElement>("[data-slot=account-keep]")!;
+	expect(within(row).queryByText("Keep for projects…")).toBeNull();
+	fireEvent.click(within(row).getByText("Choose again…"));
+	fireEvent.click(within(row).getByRole("button", { name: "Save" }));
+	await waitFor(() =>
+		expect(onKeep).toHaveBeenCalledWith(
+			"local",
+			expect.objectContaining({ accountId: "work" }),
+			[],
+			false,
+		),
+	);
 });

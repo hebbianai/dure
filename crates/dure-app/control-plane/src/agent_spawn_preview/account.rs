@@ -183,7 +183,7 @@ pub(super) async fn choose(
     // is outside it, an automatic choice must pick an allowed login from the
     // project's set rather than starting on the disallowed one.
     if existing.is_none()
-        && project_set.is_restricted()
+        && project_set.needs_check()
         && choice.may_change()
         && crate::project_accounts::check_account_start(
             state,
@@ -203,8 +203,9 @@ pub(super) async fn choose(
         .await
         {
             request.execution_profile = profile;
-        } else if !(matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. })
-            && request.provider_id.as_str() == "antigravity")
+        } else if project_set.is_restricted()
+            && !(matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. })
+                && request.provider_id.as_str() == "antigravity")
             && crate::project_accounts::check_account_start(
                 state,
                 project_set,
@@ -657,7 +658,9 @@ async fn candidate_with_fallback(
         if !policy.enabled || !policy.shares(source) {
             return None;
         }
-        policy
+        crate::project_accounts::build_effective_policy(state, &project_set, &policy, now)
+            .await
+            .ok()?
     };
     if let Some(offered) = offered {
         policy

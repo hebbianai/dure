@@ -136,7 +136,7 @@ pub(crate) async fn read(state: &ServiceState, request: &BackendRequest) -> Answ
         .get_or_insert(ProviderLaunchPermissionOverrideV1::RequireApprovals);
     let project_set = match &settings.project_id {
         Some(project_id) => crate::project_accounts::effective_set_for_project(state, project_id)?,
-        None => dure_app::EffectiveAccountSetV1::Unrestricted,
+        None => crate::project_accounts::effective_set_in(&state.home, None)?,
     };
     state
         .provider_suggestions

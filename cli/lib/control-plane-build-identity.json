@@ -213,6 +213,8 @@
       "orchestration.dispatch.deadline_v1",
       "folder_trust.signed.v1",
       "folder_trust.projects.v1",
+      "account_keeps.v1",
+      "account_keeps.signed.v1",
       "project_accounts.v1",
       "project_accounts.signed.v1",
       "project_accounts.manual_move.v1",
