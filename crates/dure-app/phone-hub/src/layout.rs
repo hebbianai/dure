@@ -627,6 +627,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         detail_source: _,
         git: _,
         account: _,
+        provider_move: _,
         approval: _,
         question: _,
         agent_settings: _,

@@ -75,6 +75,7 @@ pub mod personal;
 pub mod phone_activity;
 mod places;
 mod prompt_images;
+pub mod provider_move;
 pub mod push;
 pub mod questions;
 mod record_images;

@@ -1,0 +1,302 @@
+/**
+ * Answering a phone that asked where an agent can go on with another provider,
+ * or pressed on it (#2857).
+ *
+ * The move and its Cancel are the computer's own (`agentCredentialPort`,
+ * `removeFromWaitingChange`). A phone never stops work and never answers a
+ * question for the person: every move asks the agent's backend to wait for the
+ * end of the turn, and what the computer would ask first is refused here.
+ *
+ * What the agent runs on, its mode and what waits for it are read from its
+ * backend for every question, not from this window's store, which hears of
+ * them later.
+ */
+
+import {
+	isMoveAsking,
+	isMoveAtLimit,
+	isSwitchNotFailed,
+	moveFolderQuestion,
+} from "@/lib/agents/accountSwitchFailure";
+import { inRecoveryGroup } from "@/lib/agents/accountRecoveryContract";
+import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import { agentWaitingChange } from "@/lib/agents/agentRuntimeAtRest";
+import { type AgentDisplayState, isFailedDisplayState } from "@/lib/agents/agentStateModel";
+import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
+import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
+import { providerMoveFailureReason, waitingMoveEnded } from "@/lib/agents/providerMove";
+import type {
+	HubProviderMoveDispatch,
+	HubProviderMoveReply,
+	ProviderMoveLoginReply,
+	ProviderMoveOfferReply,
+	ProviderMovePress,
+} from "@/lib/hub/providerMoveWire";
+import { answerBy } from "@/lib/hub/roundTripDispatch";
+import { createSessionAccountReads, type SessionAccountReadPorts } from "@/lib/hub/sessionAccountReads";
+import type { SessionAccountChoiceReply } from "@/lib/hub/sessionAccountWire";
+import { t } from "@/lib/i18n";
+import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
+import type { Agent, Provider } from "@/types";
+
+/** What the agent's backend says of it now. */
+export interface AgentOnItsBackend {
+	readonly provider: string;
+	readonly permissionMode: DureProviderPermissionModeV1;
+	readonly atRest?: AgentRuntimeAtRestV1;
+}
+
+export interface ProviderMovePorts extends SessionAccountReadPorts {
+	readonly agentForSession: (sessionId: string) => Agent | undefined;
+	readonly agentById: (agentId: string) => Agent | undefined;
+	readonly sessionIdOf: (agent: Agent) => string | undefined;
+	/** The provider its backend can move it to for a phone, if any. */
+	readonly target: (agent: Agent) => Provider | undefined;
+	/** Undefined for an agent that doesn't run. */
+	readonly inspect: (agent: Agent) => Promise<AgentOnItsBackend | undefined>;
+	/** What the agent does once it moved. */
+	readonly after: (agent: Agent) => ProviderMoveOfferReply["after"];
+	/** Moves it when its turn ends, or now at rest. */
+	readonly move: (agentId: string, provider: Provider, accountId: string | null) => Promise<AgentCredentialTransitionResult>;
+	/** Takes back exactly that waiting move, and fails where another waits. */
+	readonly cancel: (agentId: string, changeId: string) => Promise<unknown>;
+	readonly report: (requestId: string, reply: HubProviderMoveReply) => Promise<unknown>;
+	readonly now?: () => number;
+}
+
+/** Finished presses kept for retries after a lost answer, as for an account
+ * switch. */
+const REMEMBERED_PRESSES = 32;
+
+type Settled = Omit<HubProviderMoveReply, "offer" | "provider" | "session_id">;
+
+interface Press {
+	readonly agentId: string;
+	readonly settled: Promise<Settled>;
+}
+
+const refused = (detail: string, code: string): Settled => ({ outcome: "refused", detail, code });
+
+/** One login in the phone's document. It can be chosen only where nothing the
+ * computer would ask or refuse stands in the way. */
+function loginReply(choice: SessionAccountChoiceReply, onComputer: boolean): ProviderMoveLoginReply {
+	const { usage, separateLimits, signedOut } = choice;
+	const reason =
+		choice.outsideProject !== undefined
+			? "outside_project"
+			: signedOut
+				? "signed_out"
+				: onComputer
+					? "on_computer"
+					: usage && usage.usedPercent >= 100
+						? "at_limit"
+						: undefined;
+	return {
+		...(choice.accountId !== null && { account_id: choice.accountId }),
+		...(choice.label !== undefined && { label: choice.label }),
+		...(choice.unnamed && { unnamed: true }),
+		selectable: reason === undefined,
+		...(reason && { reason }),
+		...(usage && {
+			usage: {
+				used_percent: percent(usage.usedPercent),
+				window: usage.window,
+				...(usage.resetsIn !== undefined && { resets_in: usage.resetsIn }),
+			},
+		}),
+		...(separateLimits && {
+			separate_limits: separateLimits.map(({ name, usedPercent, window, resetsIn }) => ({
+				...(name !== undefined && { name }),
+				used_percent: percent(usedPercent),
+				...(window && { window }),
+				...(resetsIn !== undefined && { resets_in: resetsIn }),
+			})),
+		}),
+		...(signedOut && {
+			signed_out: {
+				...(signedOut.sinceMs !== undefined && { since_ms: signedOut.sinceMs }),
+				...(signedOut.lastSeen !== undefined && { last_seen: signedOut.lastSeen }),
+			},
+		}),
+		...(choice.loginExpiresAtMs !== undefined && { login_expires_at_ms: choice.loginExpiresAtMs }),
+		...(choice.outsideProject !== undefined && { outside_project: choice.outsideProject }),
+	};
+}
+
+const percent = (value: number) => Math.min(100, Math.max(0, Math.round(value)));
+
+function failure(error: unknown): Settled {
+	const message = error instanceof Error ? error.message : String(error);
+	if (isMoveAsking(error)) {
+		const question = moveFolderQuestion(error);
+		return { outcome: "asks_folder", detail: providerMoveFailureReason(message), ...(question && { folder_operation_id: question }) };
+	}
+	if (isSwitchNotFailed(error)) return { outcome: "in_progress", detail: providerMoveFailureReason(message) };
+	return refused(providerMoveFailureReason(message), isMoveAtLimit(error) ? "at_limit" : "failed");
+}
+
+/** What an agent does once it moved, by its state and why its turn failed.
+ * A turn that its login stopped goes on, as its backend decides it
+ * (`AgentTurnFailureReasonV1::account_recovery_cause`). */
+export function moveGoesOn(
+	state: AgentDisplayState,
+	stoppedBy: TurnFailureReason | undefined,
+): ProviderMoveOfferReply["after"] {
+	if (state === "signedOut") return "goes_on";
+	if (isFailedDisplayState(state)) {
+		return state === "limit" || stoppedBy === "usage_limit" || stoppedBy === "rate_limit" || stoppedBy === "authentication_failed"
+			? "goes_on"
+			: "waits_for_message";
+	}
+	return state === "waiting" || state === "exited" ? "waits_for_message" : "when_turn_ends";
+}
+
+export function createHubProviderMoveAnswerer(ports: ProviderMovePorts): (dispatch: HubProviderMoveDispatch) => Promise<void> {
+	const now = ports.now ?? Date.now;
+	const reads = createSessionAccountReads(ports, now, false);
+	const presses = new Map<string, Press>();
+
+	const missing = () => refused(t("sessions.hubAccountSwitch.sessionMissing"), "session_missing");
+	const unsupported = () => refused(t("sessions.hubProviderMove.unsupported"), "unsupported");
+	const unread = () => refused(t("sessions.hubProviderMove.unread"), "unread");
+
+	/** Where `agent` can go on, as its backend has it at this moment. */
+	async function offerOf(agent: Agent, on: AgentOnItsBackend, until: number): Promise<ProviderMoveOfferReply | undefined> {
+		const target = ports.target(agent);
+		if (!target || on.provider !== agent.provider) return undefined;
+		const base = {
+			agent_id: agent.id,
+			from_provider: agent.provider,
+			to_provider: target,
+			after: ports.after(agent),
+		};
+		const change = agentWaitingChange({ atRest: on.atRest, pendingCredentialSwitch: agent.pendingCredentialSwitch });
+		const waits = change !== undefined && change.cause === undefined;
+		if (waits && !change.moveTo) return { ...base, held: "other_change", logins: [] };
+		if (on.permissionMode === "plan") return { ...base, held: "plan", logins: [] };
+		// The same agent as on the other provider, with nothing of this one's.
+		const there: Agent = {
+			...agent,
+			provider: target,
+			credentialId: undefined,
+			accountId: undefined,
+			executionProfile: undefined,
+			atRest: undefined,
+			pendingCredentialSwitch: undefined,
+		};
+		const [own, other] = await Promise.all([reads.readRegistry(agent, until, false), reads.read(there, until)]);
+		if (!other) return undefined;
+		const grouped = (registry: typeof own, id: string | undefined) =>
+			inRecoveryGroup(registry?.policy?.groups, registry?.profiles, id);
+		// A login in a recovery group moves only inside its group.
+		const ownGrouped = grouped(own, agentCredentialReferenceId(agent));
+		const usable = new Map(reads.poolOf(there, other.registry)?.choices.map((choice) => [choice.id, choice.blocked === undefined]));
+		return {
+			...base,
+			logins: other.choices.map((choice) =>
+				loginReply(
+					choice,
+					ownGrouped ||
+						grouped(other.registry, choice.accountId ?? undefined) ||
+						(choice.accountId !== null && usable.get(choice.accountId) === false),
+				),
+			),
+			...(waits &&
+				change.moveTo && {
+					waiting: {
+						change_id: change.id,
+						...(change.moveTo.account.id !== null && { account_id: change.moveTo.account.id }),
+					},
+				}),
+			...(change?.moveTo &&
+				change.cause !== undefined && { ended: waitingMoveEnded(change.moveTo.provider, change.cause) }),
+		};
+	}
+
+	/** The answer with the agent as it stands after it. Its session may be
+	 * another than the one the phone named. */
+	async function answered(agentId: string, settled: Settled, until: number): Promise<HubProviderMoveReply> {
+		const agent = ports.agentById(agentId);
+		if (!agent) return settled;
+		const on = await reads.watch(
+			ports.inspect(agent).catch(() => undefined),
+			until,
+		);
+		const offer = on && (await reads.watch(offerOf(agent, on, until), until));
+		const sessionId = ports.sessionIdOf(agent);
+		return {
+			...settled,
+			provider: on?.provider ?? agent.provider,
+			...(sessionId !== undefined && { session_id: sessionId }),
+			...(offer && { offer }),
+		};
+	}
+
+	async function carryOut(press: ProviderMovePress, sessionId: string, until: number): Promise<Settled> {
+		const agent = ports.agentById(press.agent_id);
+		if (!agent) return missing();
+		const on = await ports.inspect(agent);
+		if (press.wish.kind === "cancel") {
+			const { change_id: id } = press.wish;
+			const waits = (now: AgentOnItsBackend | undefined) => {
+				const change = agentWaitingChange({ atRest: now?.atRest });
+				return change?.moveTo !== undefined && change.cause === undefined && change.id === id;
+			};
+			const gone = refused(t("sessions.hubProviderMove.notWaiting"), "not_waiting");
+			if (!waits(on)) return gone;
+			try {
+				await ports.cancel(agent.id, id);
+				return { outcome: "cancelled" };
+			} catch (error) {
+				// It was made, or another took its place, right before.
+				if (!waits(await ports.inspect(agent))) return gone;
+				throw error;
+			}
+		}
+		const { from_provider: from, to_provider: to, account_id: account } = press.wish;
+		if ((on?.provider ?? agent.provider) !== from) return { outcome: "already_elsewhere" };
+		if (!on || ports.sessionIdOf(agent) !== sessionId) return missing();
+		const offer = await offerOf(agent, on, until);
+		if (!offer) return ports.target(agent) ? unread() : unsupported();
+		if (offer.to_provider !== to) return unsupported();
+		if (offer.held || offer.waiting) return refused(t("sessions.hubProviderMove.held"), offer.held ?? "other_change");
+		const login = offer.logins.find((one) => (one.account_id ?? null) === account);
+		if (!login?.selectable) return refused(t("sessions.hubProviderMove.loginUnavailable"), login?.reason ?? "account_missing");
+		// The reads took time: an agent that moved meanwhile isn't switched to
+		// another login of the provider it is on now.
+		if (ports.agentById(agent.id)?.provider !== from) return { outcome: "already_elsewhere" };
+		const { kind } = await ports.move(agent.id, to as Provider, account);
+		return { outcome: kind === "scheduled" ? "scheduled" : "moved" };
+	}
+
+	async function decide(dispatch: HubProviderMoveDispatch, until: number): Promise<HubProviderMoveReply> {
+		const { press, session_id: sessionId } = dispatch;
+		if (!press) {
+			const agent = ports.agentForSession(sessionId);
+			if (!agent) return missing();
+			if (!ports.target(agent)) return unsupported();
+			const reply = await answered(agent.id, { outcome: "listed" }, until);
+			return reply.offer ? reply : { ...reply, ...unread() };
+		}
+		// A retry reaches its own press, also once that press replaced the
+		// session it named.
+		let running = presses.get(press.action_id);
+		if (!running) {
+			running = { agentId: press.agent_id, settled: carryOut(press, sessionId, until).catch(failure) };
+			presses.set(press.action_id, running);
+			for (const oldest of presses.keys()) {
+				if (presses.size <= REMEMBERED_PRESSES) break;
+				presses.delete(oldest);
+			}
+		}
+		const settled = await reads.watch(running.settled, until);
+		return settled ? answered(running.agentId, settled, until) : { outcome: "in_progress" };
+	}
+
+	return async (dispatch) => {
+		const until = answerBy(dispatch, now());
+		const reply = await decide(dispatch, until).catch((error: unknown): HubProviderMoveReply => failure(error));
+		await ports.report(dispatch.request_id, reply);
+	};
+}

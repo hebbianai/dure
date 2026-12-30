@@ -22,8 +22,8 @@ use super::trouble::{HubTrouble, report};
 use super::{
     agent_chat, agent_follow_pr, agent_mute, agent_read, agent_remove, agent_setting,
     agent_unfinished, attach, catalog, conversation, conversation_watch, fault_choice, file_diff,
-    folder_browser, git_status, personal, prompt_images, push, session_account, session_file,
-    start_agent,
+    folder_browser, git_status, personal, prompt_images, provider_move, push, session_account,
+    session_file, start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
@@ -427,6 +427,45 @@ pub(super) fn serve(
                 &hub.permission,
             )),
             "account_answer",
+        ),
+        HubRequest::ProviderMovesV1 { session_id } => {
+            write_provider_move(&mut tls, &hub, session_id, None);
+        }
+        HubRequest::MoveToProviderV1 {
+            session_id,
+            action_id,
+            agent_id,
+            from_provider,
+            to_provider,
+            account_id,
+        } => write_provider_move(
+            &mut tls,
+            &hub,
+            session_id,
+            Some(provider_move::ProviderMovePress {
+                action_id,
+                agent_id,
+                wish: provider_move::ProviderMoveWish::Move {
+                    from_provider,
+                    to_provider,
+                    account_id,
+                },
+            }),
+        ),
+        HubRequest::CancelProviderMoveV1 {
+            session_id,
+            action_id,
+            agent_id,
+            change_id,
+        } => write_provider_move(
+            &mut tls,
+            &hub,
+            session_id,
+            Some(provider_move::ProviderMovePress {
+                action_id,
+                agent_id,
+                wish: provider_move::ProviderMoveWish::Cancel { change_id },
+            }),
         ),
         HubRequest::MarkAgentReadV1 {
             agent_id,
@@ -1071,6 +1110,20 @@ fn launch(out: &mut impl Write, hub: &ServedHub<'_>, request: StartAgentRequest)
     write_launch(
         out,
         &start_agent::answer(hub.launches, request, &hub.permission),
+    );
+}
+
+fn write_provider_move(
+    out: &mut impl Write,
+    hub: &ServedHub<'_>,
+    session_id: String,
+    press: Option<provider_move::ProviderMovePress>,
+) {
+    let answer = provider_move::answer(hub.provider_moves, session_id, press, &hub.permission);
+    write_frame(
+        out,
+        dure_hub_protocol::provider_move::encode(&answer),
+        "provider_move_answer",
     );
 }
 

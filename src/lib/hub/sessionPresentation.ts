@@ -56,6 +56,9 @@ export interface SessionPresentation
 	readonly detailSource?: string;
 	/** Present only when the phone may read and switch this session's account. */
 	readonly account?: SessionAccountSummary;
+	/** The phone may let the agent go on with another provider (#2857): this
+	 * window answers it and the agent's backend can keep such a move. */
+	readonly providerMove?: true;
 	/** The approval the agent waits on, while the Host carries what its
 	 * provider asks (`pendingApproval`): the wait `displayState: "blocked"`
 	 * names, with the attention id an answer quotes. */
@@ -234,6 +237,7 @@ export function publishedWait(
 
 /** What the desktop knows of a row beyond its Spaces facets. */
 type PresentationRow = SpacesFacetSource & {
+	readonly providerMove?: boolean;
 	readonly now?: AgentNow;
 	readonly detail?: string;
 	readonly detailSource?: SpaceRowDetail["source"];
@@ -321,6 +325,7 @@ export function sessionPresentation(
 		detail: row.detail,
 		...(row.detail && row.detailSource ? { detailSource: row.detailSource } : {}),
 		...(account ? { account } : {}),
+		...(row.providerMove ? { providerMove: true as const } : {}),
 		...(row.approval ? { approval: row.approval } : {}),
 		...(row.question ? { question: row.question } : {}),
 		...(row.notificationsMuted ? { notificationsMuted: true } : {}),

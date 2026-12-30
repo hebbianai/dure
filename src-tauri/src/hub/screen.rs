@@ -106,6 +106,7 @@ mod tests {
     use super::*;
     use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
     use dure_hub_protocol::agent_setting::HubAgentSettingResult;
+    use dure_hub_protocol::provider_move::HubProviderMoveResult;
     use dure_hub_protocol::session_account::HubSessionAccountResult;
     use dure_hub_protocol::start_agent::HubStartAgentResult;
     use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
@@ -143,6 +144,7 @@ mod tests {
         answers_at_once_without_a_main_window::<HubFileDiffResult>();
         answers_at_once_without_a_main_window::<HubStartAgentResult>();
         answers_at_once_without_a_main_window::<HubSessionAccountResult>();
+        answers_at_once_without_a_main_window::<HubProviderMoveResult>();
         answers_at_once_without_a_main_window::<HubAgentSettingResult>();
         answers_at_once_without_a_main_window::<HubAgentRemoveResult>();
     }
