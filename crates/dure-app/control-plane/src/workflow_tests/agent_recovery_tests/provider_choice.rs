@@ -55,6 +55,12 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
     let home = state.descriptor.database_path.parent().unwrap();
     let dir = home.join("accounts/claude-west");
     dure_private_files::create_private_directory(&dir).unwrap();
+    // The fixture confirms both Claude logins. Its account record alone
+    // does not establish a stored login for the generation check.
+    dure_private_files::create_private_folders(&home.join(".claude")).unwrap();
+    for path in [&dir, &home.join(".claude")] {
+        crate::private_record::write_bytes(&path.join(".credentials.json"), b"{}").unwrap();
+    }
     let profile = state
         .credential_profiles
         .register(
