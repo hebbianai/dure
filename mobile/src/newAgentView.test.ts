@@ -1115,6 +1115,23 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 		expect(start).toHaveBeenCalledOnce();
 	});
 
+	it.each([
+		["en", "Codex Cloud didn't start this task. Codex said: “<b>Not today</b>”"],
+		["ko", "Codex Cloud에서 이 작업을 시작하지 못했어요. Codex의 답변은 “<b>Not today</b>”예요."],
+	] as const)("quotes an unknown refusal as text in %s", async (language, expected) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		const code = "cloud_start_refused";
+		const result = cloudResult("retry_required", code);
+		const refused = { ...result, cloudRefused: code, receipt: { ...result.receipt!,
+			recovery: { ...result.receipt!.recovery!, error_detail: "<b>Not today</b>" } } };
+		const view = await shown({ start: async () => answered<NewResult>(refused) });
+		view.send().click();
+		await settle();
+		expect(view.root.textContent).toContain(expected);
+		expect(view.root.querySelector("b")).toBeNull();
+		expect(view.root.textContent).toContain(t("new.changeSettings"));
+	});
+
 	it("offers the computer once the cloud surely has nothing of the task", async () => {
 		const refused = {
 			...cloudResult("retry_required", "cloud_usage_limit"),

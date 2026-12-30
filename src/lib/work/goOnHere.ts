@@ -8,6 +8,7 @@ import { removeAgentProjectionDurably } from "@/lib/agents/durableAgentRemoval";
 import { t } from "@/lib/i18n";
 import type { DureBackendResponse } from "@/lib/ipc/dureBackend";
 import { createDureAgentStopClient } from "@/lib/ipc/dureAgentStop";
+import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import { chooseCloudPlace, cloudProvider, discardStart, tellNoParent } from "./cloudPlace";
 import { keepNewAgentAttempt, type NewAgentAttempt, type PreparedNewAgent } from "./newAgentAttempt";
@@ -46,15 +47,26 @@ async function endRefused({ agentId, operationId }: RefusedStart): Promise<boole
 	return true;
 }
 
-/** Why the cloud surely never took the task of a start whose place Dure
- * chose; undefined when Dure can't tell. */
+/** A fresh reading of the original start, including on reopening New. */
 export async function refusedThere(
 	{ request, prepared }: NewAgentAttempt,
 	{ result }: DureBackendResponse,
 ): Promise<RefusedStart | undefined> {
-	const state = asRecord(result.receipt)?.state;
-	if (prepared.chosenPlace?.kind !== "cloud" || (state !== "retry_required" && state !== "failed")) return;
-	return refusedStart(await chooseCloudPlace(placeQuestion(request, prepared)));
+	const receipt = asRecord(result.receipt);
+	if (receipt?.state !== "retry_required" && receipt?.state !== "failed") return;
+	if (prepared.chosenPlace?.kind !== "cloud" &&
+		(!request.cloud || asRecord(receipt.recovery)?.error_code !== "cloud_start_refused")) return;
+	const refused = refusedStart(await chooseCloudPlace(placeQuestion(request, prepared)));
+	if (refused && refused.operationId === receipt.operationId && refused.agentId === asRecord(receipt.plan)?.agentId)
+		return refused;
+}
+
+export function otherLogin(attempt: NewAgentAttempt, refused?: RefusedStart): string | undefined {
+	if (!attempt.request.cloud || attempt.afterRefusal || refused?.code !== "cloud_start_refused") return;
+	const login = parseAgentExecutionProfileV1(refused.executionProfile);
+	if (isDureDomainIdV1(refused.alternative) &&
+		(login?.kind !== "credential_reference" || login.reference_id !== refused.alternative))
+		return refused.alternative;
 }
 
 /** The start that goes on here instead of `attempt`, kept in its place under
@@ -65,17 +77,38 @@ export async function goOnHere(
 	attempt: NewAgentAttempt,
 	answer: DureBackendResponse,
 	prepare: (request: StartNewAgentRequest) => Promise<PreparedNewAgent>,
-): Promise<{ next: NewAgentAttempt } | { said: string } | { proven: true } | undefined> {
-	const refused = await refusedThere(attempt, answer);
-	if (!refused) return;
-	const { request, prepared } = attempt;
+	startOn?: string,
+): Promise<{ next: NewAgentAttempt } | { said: string } | { proven: true; alternative?: string } | undefined> {
+	const { request } = attempt;
 	const cloud = cloudProvider(request.provider)?.name ?? request.provider;
+	const refused = await refusedThere(attempt, answer);
+	if (!refused) return startOn ? { said: t("work.place.sentAgain", { cloud }) } : undefined;
+	const alternative = otherLogin(attempt, refused);
+	// Room can change between showing the button and pressing it.
+	if (startOn ? startOn !== alternative : request.cloud) return { proven: true, alternative };
 	const limited = refused.code === "cloud_task_limit";
 	if (limited && (request.accountChoice !== "app_selected" || attempt.afterRefusal))
 		return { said: cloudTaskLimit(refused.alternative, useStore.getState().accounts) };
 	if (attempt.afterRefusal) return { proven: true };
+	return followRefusal(attempt, answer, refused, prepare, cloud, startOn);
+}
+
+/** Both a task limit and a person's choice use one replacement key. Only
+ * Dure's own choice may fall back to this computer. */
+async function followRefusal(
+	attempt: NewAgentAttempt,
+	answer: DureBackendResponse,
+	refused: RefusedStart,
+	prepare: (request: StartNewAgentRequest) => Promise<PreparedNewAgent>,
+	cloud: string,
+	startOn?: string,
+) {
+	const { request, prepared } = attempt;
 	try {
-		const here = { ...request, requestId: hereKey(request.requestId) };
+		const here: StartNewAgentRequest = {
+			...request, requestId: hereKey(request.requestId),
+			...(startOn ? { accountId: startOn, accountChoice: "fixed", cloud: undefined, cloudIfPossible: true } : {}),
+		};
 		const local = await prepare(here);
 		// The lead hears of the agent that has the task, not of this one's end.
 		if (prepared.body.parentClaim) await tellNoParent(refused.operationId).catch(() => {});
@@ -85,11 +118,13 @@ export async function goOnHere(
 		if (confirmed?.agentId !== refused.agentId || confirmed.operationId !== refused.operationId)
 			return { said: t("work.place.sentAgain", { cloud }) };
 		const login = parseAgentExecutionProfileV1(refused.executionProfile);
-		const other = limited ? await placeStart(here, local) : undefined;
+		const other = startOn || refused.code === "cloud_task_limit" ? await placeStart(here, local) : undefined;
 		const target = other?.body.executionProfile;
 		const again = other?.chosenPlace?.kind === "cloud" && target?.kind === "credential_reference" &&
 			target.credential_generation && (login?.kind !== "credential_reference" ||
 				target.credential_generation !== login.credential_generation);
+		if (startOn && (!again || target.reference_id !== startOn || confirmed.alternative !== startOn))
+			return { said: t("work.place.stays", { cloud }) };
 		const next: NewAgentAttempt = {
 			schemaVersion: 1,
 			request: here,
@@ -99,6 +134,7 @@ export async function goOnHere(
 				chosenPlace: { kind: "here", why: {
 					reason: "refused",
 					code: refused.code,
+					...(refused.detail ? { detail: refused.detail } : {}),
 					...(login?.kind === "credential_reference" ? { id: login.reference_id } : {}),
 				} },
 			},

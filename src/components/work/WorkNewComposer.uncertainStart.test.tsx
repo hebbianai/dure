@@ -2,8 +2,9 @@
 // New's box with its real start (#4292): what a start whose agent hasn't
 // confirmed the message leaves in it.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { t } from "@/lib/i18n";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { readNewAgentAttempt } from "@/lib/work/newAgentAttempt";
@@ -12,23 +13,30 @@ import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { WorkNewComposer } from "./WorkNewComposer";
 
-const backend = vi.hoisted(() => ({ start: vi.fn(), status: vi.fn(), route: vi.fn() }));
+const backend = vi.hoisted(() => ({ start: vi.fn(), status: vi.fn(), route: vi.fn(), choose: vi.fn(), discard: vi.fn() }));
 vi.mock("./useWorkNew", async () => {
 	const { useWorkNewStore } = await import("@/lib/work/workNewStore");
 	return {
-		useWorkNew: () => ({ ...useWorkNewStore(), projects: [], hosts: [], conversations: { rows: [] }, show: vi.fn() }),
+		useWorkNew: () => ({ ...useWorkNewStore(), projects: [], hosts: [], accounts: [{ provider: "codex", id: "other", name: "Research" }], conversations: { rows: [] }, show: vi.fn() }),
 	};
 });
 vi.mock("./useNewAgentName", () => ({ useNewAgentName: () => "Look at the cache" }));
 vi.mock("./useWorkConversations", () => ({ useRowName: () => "" }));
 vi.mock("./WorkNewRunLine", () => ({ WorkNewRunLine: ({ error }: { error?: string }) => <span>{error}</span> }));
-vi.mock("./WorkNewRecovery", () => ({ WorkNewRecovery: () => null }));
+vi.mock("@/components/agents/ProviderInstallCommandRow", () => ({ ProviderInstallGuidance: () => null }));
+vi.mock("@/lib/work/cloudPlace", async (original) => ({
+	...(await original<typeof import("@/lib/work/cloudPlace")>()),
+	chooseCloudPlace: backend.choose,
+	discardStart: backend.discard,
+}));
+vi.mock("@/lib/agents/durableAgentRemoval", () => ({ removeAgentProjectionDurably: async () => {} }));
 vi.mock("@/components/ssh/SshHostDialogs", () => ({ AddSshHostDialog: () => null, AddRemoteProjectDialog: () => null }));
 vi.mock("@/components/agents/quickDispatch/QuickDispatchFolderDialog", () => ({ QuickDispatchFolderDialog: () => null }));
 vi.mock("@/lib/spaces/projectAdd", () => ({ inspectLocalProject: vi.fn() }));
 vi.mock("@/lib/agents/projectBackend", () => ({ resolveProjectBackend: backend.route }));
 vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", () => ({
-	resolveAgentRuntimeCredentialPreparation: () => async () => ({ kind: "provider_default" }),
+	resolveAgentRuntimeCredentialPreparation: ({ action }: { action: { targetCredentialId: string } }) => async () =>
+		action.targetCredentialId === "other" ? other : { kind: "provider_default" },
 }));
 vi.mock("@/lib/ipc/dureAgentStart", () => ({
 	createAgentStartClient: () => ({ start: backend.start, status: backend.status }),
@@ -152,4 +160,101 @@ it("checks a kept start again by itself once this computer's backend is up (#441
 	await tell("up");
 	await tell(null);
 	expectFree();
+});
+
+const other = { kind: "credential_reference", reference_id: "other", credential_generation: "other-1" };
+const refused = { code: "cloud_start_refused", agentId: "agent-1", operationId: "start-1",
+	executionProfile: { kind: "provider_default" }, alternative: "other" };
+const proof = { kind: "cloud", refused };
+const button = () => screen.queryByRole("button", { name: "Start on Research" });
+
+async function refusedCloud(place: unknown) {
+	const language = currentLang();
+	setLang("en");
+	onTestFinished(() => setLang(language));
+	const cloud = { kind: "cloud" as const, environmentId: "asenvcfg_personal" };
+	useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, cloud, folderPath: "/repo" } }));
+	const call = uncertain(held);
+	const failed = call.result.receipt;
+	Object.assign(failed, { state: "retry_required", recovery: { kind: "retry_required", stage: "structured_prompt_delivery",
+		failed_attempt: 1, error_code: refused.code, error_detail: "<b>Try later</b>" } });
+	Object.assign(failed.plan, { launch: { interactionProfile: "structured_protocol" } });
+	Object.assign(failed.plan.request, { providerId: "codex", worktree: cloud, executionProfile: refused.executionProfile });
+	backend.start.mockResolvedValue(call);
+	backend.status.mockResolvedValue(call);
+	backend.choose.mockResolvedValue(place);
+	backend.discard.mockResolvedValue(true);
+	await send("Review this");
+	expectKept("Review this");
+	expect(document.body.textContent).toContain("Codex Cloud didn't start this task. Codex said: “<b>Try later</b>”");
+	expect(document.querySelector("b")).toBeNull();
+	expect(backend.start).toHaveBeenCalledOnce();
+	return failed;
+}
+
+it.each([{}, { ...proof, refused: { ...refused, alternative: undefined } }])(
+	"offers no other login without both room and proof (%j)", async (place) => {
+		await refusedCloud(place);
+		expect(button()).toBeNull();
+	},
+);
+
+it("restores a refusal, ends its agent and starts once on the named login in its own environment", async () => {
+	const failed = await refusedCloud(proof);
+	expect(button()).toBeTruthy();
+	const key = hereKey(readNewAgentAttempt()!.request.requestId);
+	cleanup();
+	useWorkNewStore.setState({ attempt: null });
+	useComposerDrafts.setState({ drafts: new Map() });
+	await act(async () => void render(<WorkNewComposer />));
+	const action = button()!;
+	expect(action).toBeTruthy();
+	const cloud = { kind: "cloud", environmentId: "asenvcfg_research" };
+	backend.choose.mockImplementation(async ({ idempotencyKey }) => idempotencyKey === key ? cloud : proof);
+	backend.start.mockImplementation(async (body) => {
+		expect(backend.discard).toHaveBeenCalledWith("start-1");
+		return { ...uncertain(held), result: { ...uncertain(held).result, receipt: { ...failed, state: "succeeded",
+			recovery: { kind: "none" }, plan: { ...failed.plan, request: { ...failed.plan.request, ...body } } } } };
+	});
+	await act(async () => { fireEvent.click(action); fireEvent.click(action); });
+	expect(backend.start).toHaveBeenCalledTimes(2);
+	expect(backend.discard).toHaveBeenCalledOnce();
+	expect(backend.choose.mock.lastCall?.[0]).toMatchObject({ idempotencyKey: key, accountFixed: true, executionProfile: other });
+	expect(backend.start.mock.lastCall?.[0]).toMatchObject({ idempotencyKey: key, executionProfile: other, worktree: cloud });
+	expect(readNewAgentAttempt()).toBeNull();
+});
+
+it("starts nothing when another message invalidates the proof", async () => {
+	await refusedCloud(proof);
+	backend.choose.mockResolvedValueOnce(proof).mockResolvedValue({ kind: "cloud" });
+	await act(async () => void fireEvent.click(button()!));
+	expect(backend.start).toHaveBeenCalledOnce();
+	expect(document.body.textContent).toContain(t("work.place.sentAgain", { cloud: "Codex Cloud" }));
+});
+
+it("never falls back here when the chosen login has no proven cloud environment", async () => {
+	await refusedCloud(proof);
+	backend.choose.mockResolvedValueOnce(proof).mockResolvedValueOnce(proof)
+		.mockResolvedValue({ kind: "here", why: { reason: "unused" } });
+	await act(async () => void fireEvent.click(button()!));
+	expect(backend.start).toHaveBeenCalledOnce();
+});
+
+it("keeps the refusal if the other login no longer has room", async () => {
+	await refusedCloud(proof);
+	backend.choose.mockResolvedValue({ ...proof, refused: { ...refused, alternative: undefined } });
+	await act(async () => void fireEvent.click(button()!));
+	expect(backend.discard).not.toHaveBeenCalled();
+	expect(backend.start).toHaveBeenCalledOnce();
+	expect(button()).toBeNull();
+	expect(document.body.textContent).toContain("Codex Cloud didn't start this task. Codex said: “<b>Try later</b>”");
+});
+
+it("does not end the agent if the proof has gone before the press", async () => {
+	await refusedCloud(proof);
+	backend.choose.mockResolvedValue({ kind: "cloud" });
+	await act(async () => void fireEvent.click(button()!));
+	expect(backend.discard).not.toHaveBeenCalled();
+	expect(backend.start).toHaveBeenCalledOnce();
+	expect(document.body.textContent).toContain(t("work.place.sentAgain", { cloud: "Codex Cloud" }));
 });

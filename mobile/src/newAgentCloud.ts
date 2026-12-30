@@ -33,8 +33,8 @@ export function cloudBlocked(draft: NewDraft, cloud: string): string | undefined
 }
 
 /** The next step that Dure's own words name for a cloud's code. */
-export function cloudStep(code = ""): string | undefined {
-	const step = code === "cloud_turn_failed" ? undefined : cloudTurnFailure(code);
+export function cloudStep(code = "", detail?: string): string | undefined {
+	const step = code === "cloud_turn_failed" ? undefined : cloudTurnFailure(code, detail);
 	return step && t(step.key, step.vars);
 }
 
@@ -69,7 +69,9 @@ export function cloudTrouble(result: NewResult): NewTrouble | undefined {
 	const code = recovery?.error_code ?? undefined;
 	const unknown = t(UNANSWERED.has(code) ? "new.cloud.unanswered" : "new.cloud.unknown", { cloud });
 	return {
-		next: cloudRefused !== undefined
+		next: code === "cloud_start_refused"
+			? cloudStep(code, recovery?.error_detail)!
+			: cloudRefused !== undefined
 			? refusal(cloudRefused, cloud, placeNotice?.account)
 			: code === "cloud_task_limit" ? [refusal(code, cloud, placeNotice?.account), unknown].join(" ") : unknown,
 		details: startStepDetails({

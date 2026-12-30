@@ -16,6 +16,9 @@ import {
 	waitingForServerSignIn,
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 import type { useWorkNewTerminal } from "./useWorkNewTerminal";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
+import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
+import { launchAccountName } from "@/lib/work/launchAccountNotice";
 import { t } from "@/lib/i18n";
 import type { useWorkNew } from "./useWorkNew";
 
@@ -27,6 +30,7 @@ export function WorkNewRecovery({
 	state,
 	cause,
 	failure,
+	onStartOn,
 	onInstalled,
 }: {
 	terminal: ReturnType<typeof useWorkNewTerminal>;
@@ -34,9 +38,12 @@ export function WorkNewRecovery({
 	cause: unknown;
 	/** The failed start in words, with its codes for a report. */
 	failure?: { text: string; details: string };
+	onStartOn?(account: string): void;
 	/** The missing CLI's installer finished, so the start can be sent again. */
 	onInstalled(): void;
 }) {
+	const other = cause instanceof DureAgentRunError && cause.details?.errorCode === "cloud_start_refused"
+		? cause.details.alternative : undefined;
 	const runInstall = useWorkProviderInstall(state.activeSpaceId);
 	const { intents, waiting } = terminal;
 	const host = state.hosts.find((host) => host.id === state.choices.hostId);
@@ -60,8 +67,13 @@ export function WorkNewRecovery({
 	return (
 		<div className="space-y-2 px-1 text-meta">
 			{failure && !guide ? (
-				<div role="status" className="pb-2">
+				<div role="status" className="pb-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
 					<FailureLine text={<QuickDispatchFailureText text={failure.text} />} details={failure.details} />
+					{onStartOn && isDureDomainIdV1(other) && (
+						<Button type="button" size="xs" variant="ghost" onClick={() => onStartOn(other)}>
+							{t("work.cloud.startOn", { account: launchAccountName(other, "codex", state.accounts) ?? other })}
+						</Button>
+					)}
 				</div>
 			) : (
 				cause !== undefined && (
