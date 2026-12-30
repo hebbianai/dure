@@ -729,8 +729,11 @@ describe("AccountsPage sign-in state", () => {
 		}
 	});
 
-	it("offers a further account of Codex alone on Windows and says so once (#1954)", async () => {
+	it("offers a further account of Codex and Claude alone on Windows and says so once (#1954)", async () => {
 		setDesktopPlatform("windows");
+		useStore.setState({ accounts: [
+			{ id: "agy", provider: "antigravity", name: "Work", dir: "/accounts/antigravity-work" },
+		] });
 		const { container } = render(<AccountsPage />);
 		await vi.waitFor(() => expect(container.querySelector('[data-provider="claude"]')).toBeTruthy());
 		expect(container.textContent?.split(t("settings.accounts.oneSignInOnWindows"))).toHaveLength(2);
@@ -738,7 +741,8 @@ describe("AccountsPage sign-in state", () => {
 		const section = (provider: string) =>
 			within(container.querySelector<HTMLElement>(`[data-provider="${provider}"]`)!);
 		expect(section("codex").getByRole("button", add)).toBeTruthy();
-		expect(section("claude").queryByRole("button", add)).toBeNull();
+		expect(section("claude").getByRole("button", add)).toBeTruthy();
+		expect(section("antigravity").queryByRole("button", add)).toBeNull();
 	});
 
 	it.each(["keyring", "auto"] as const)("reserves space only for a home that last reported %s", async (mode) => {
