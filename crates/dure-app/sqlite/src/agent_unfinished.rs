@@ -1,8 +1,8 @@
 //! Durable dismissals ("It's fine as it is") of unfinished-agent notices (#4859).
 
 use dure_app::{
-    AgentIdV1, AgentInteractionSessionIdV1, AgentUnfinishedDismissalV1, DomainStoreErrorV1,
-    OperationIdV1,
+    AgentIdV1, AgentInteractionSessionIdV1, AgentRuntimeTransitionRecordV1,
+    AgentUnfinishedDismissalV1, DomainStoreErrorV1, OperationIdV1,
 };
 use serde_json::Value;
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
@@ -160,6 +160,37 @@ impl SqliteDomainStore {
         })
     }
 
+    async fn committed_moves(
+        &self,
+        agent_id: &AgentIdV1,
+        operation: &'static str,
+    ) -> Result<Vec<String>, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT record_json FROM agent_runtime_transitions \
+             WHERE agent_id = ?1 AND state = 'committed' \
+             ORDER BY updated_at_ms DESC, rowid DESC LIMIT 32",
+        )
+        .bind(agent_id.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx(operation, error))
+    }
+
+    /// The agent's last 32 moves that took effect, newest first, back to one
+    /// that can't be read. A terminal that was started again is no move.
+    pub async fn committed_agent_moves(
+        &self,
+        agent_id: &AgentIdV1,
+    ) -> Result<Vec<AgentRuntimeTransitionRecordV1>, DomainStoreErrorV1> {
+        let records = self
+            .committed_moves(agent_id, "committed_agent_moves")
+            .await?;
+        Ok(records
+            .iter()
+            .map_while(|record| serde_json::from_str(record).ok())
+            .collect())
+    }
+
     /// Walks committed runtime transitions backwards from `current_epoch` to
     /// find the originating native `terminal_epoch` across account moves or
     /// resumes where no new turn has run on `current_epoch` (#4859).
@@ -168,15 +199,9 @@ impl SqliteDomainStore {
         agent_id: &AgentIdV1,
         current_epoch: &str,
     ) -> Result<Option<String>, DomainStoreErrorV1> {
-        let records: Vec<String> = sqlx::query_scalar(
-            "SELECT record_json FROM agent_runtime_transitions \
-             WHERE agent_id = ?1 AND state = 'committed' \
-             ORDER BY updated_at_ms DESC, rowid DESC LIMIT 32",
-        )
-        .bind(agent_id.as_str())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("terminal_origin_epoch", error))?;
+        let records = self
+            .committed_moves(agent_id, "terminal_origin_epoch")
+            .await?;
         let mut cur = current_epoch.to_owned();
         let mut origin: Option<String> = None;
         for raw in records {

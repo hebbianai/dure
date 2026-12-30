@@ -372,10 +372,11 @@ it.each([
 			["billing", "24"],
 			["You", "10"],
 			["ops", "5"],
-			["Others", "13"],
+			["1 other", "4"],
+			["No sender named", "9"],
 		],
 	},
-	{ kind: "only unknown senders", senders: [], rows: [["Others", "52"]] },
+	{ kind: "only unknown senders", senders: [], rows: [["No sender named", "52"]] },
 ])(
 	"lists $kind below the About message total",
 	async ({
@@ -567,6 +568,46 @@ it("an unconfirmed handover shows its own failure without sending compact", asyn
 	expect(screen.getByText("Start fresh with a handover")).toBeTruthy();
 	expect(readAgentLoad).toHaveBeenCalledTimes(1);
 });
+
+it.each([0, 30])(
+	"keeps the whole terminal total when %i inputs have headers",
+	async (named) => {
+		vi.mocked(readAgentLoad).mockResolvedValue({
+			...facts,
+			line: "messages",
+			messageCount: 46,
+			senders: named ? [{ kind: "agent", name: "planner", count: named }] : [],
+		});
+		render(
+			<>
+				<NativeAgentLoad
+					profile="local"
+					agent={managedAgentFixture({ provider: "codex" })}
+					runtime={{
+						activity: "working",
+						lifecycle: "running",
+						attention: "none",
+						terminalEpoch: "one",
+						revision: "1",
+						observedThroughOutputSeq: "1",
+						source: "provider_event",
+					}}
+				/>
+				<AgentLoadFacts profile="local" agentId="agent-1" />
+			</>,
+		);
+		const line = await screen.findByText("This agent got 46 messages in the last 3 hours.");
+		const unnamed = await screen.findByText("No sender named");
+		expect(unnamed.nextElementSibling?.textContent).toBe(String(46 - named));
+		if (named) {
+			expect(screen.getByText("planner").nextElementSibling?.textContent).toBe("30");
+			focusByKeyboard(line);
+			expect((await screen.findByRole("tooltip")).textContent).toBe(
+				"30 from planner and 16 with no sender named.",
+			);
+		} else expect(line.tabIndex).toBe(-1);
+	},
+);
 
 it("keeps a terminal handover failure visible when the agent ends", async () => {
 	vi.mocked(readAgentLoad).mockResolvedValue({
