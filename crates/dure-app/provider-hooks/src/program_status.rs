@@ -55,6 +55,29 @@ pub fn is_open_review(status: &ProgramStatusProjection) -> bool {
         })
 }
 
+/// Whether `status` is an open review that the Host already freed as `done`.
+#[must_use]
+pub fn is_freed_open_review(status: &ProgramStatusProjection) -> bool {
+    status.state == ProgramStatusState::Done
+        && status.blocked_kind.is_none()
+        && OPEN_REVIEWS.iter().any(|review| {
+            status.app.as_deref() == Some(review.app)
+                && status.message.as_deref() == Some(review.message)
+        })
+}
+
+/// Whether `status` says that `provider_id` is resting at its prompt before
+/// its first provider hook report in this process: Antigravity reports `idle`
+/// (or a resumed open review freed as `done`) with `app == "antigravity"` and
+/// emits no hook until its first turn. Other providers and hookless
+/// controller-turn providers are excluded.
+#[must_use]
+pub fn rests_before_first_report(provider_id: &str, status: &ProgramStatusProjection) -> bool {
+    provider_id == "antigravity"
+        && status.app.as_deref() == Some("antigravity")
+        && (status.state == ProgramStatusState::Idle || is_freed_open_review(status))
+}
+
 /// A hook-backed program keeps the Host's report delay. A controller
 /// turn requires a working report from the provider's own app first.
 struct TurnStatus {
@@ -352,6 +375,108 @@ mod tests {
         ] {
             let status = status(ProgramStatusState::Blocked, Some(kind), app, message);
             assert_eq!(is_open_review(&status), review, "{app}: {message}");
+        }
+    }
+
+    #[test]
+    fn only_agys_freed_review_matches_freed_open_review() {
+        assert!(is_freed_open_review(&status(
+            ProgramStatusState::Done,
+            None,
+            "antigravity",
+            "Approve plan",
+        )));
+        for non_match in [
+            ProgramStatusProjection {
+                state: ProgramStatusState::Done,
+                blocked_kind: None,
+                app: Some("antigravity".into()),
+                message: None,
+            },
+            status(
+                ProgramStatusState::Blocked,
+                Some(Permission),
+                "antigravity",
+                "Approve plan",
+            ),
+            status(
+                ProgramStatusState::Done,
+                Some(Permission),
+                "antigravity",
+                "Approve plan",
+            ),
+            status(
+                ProgramStatusState::Idle,
+                None,
+                "antigravity",
+                "Approve plan",
+            ),
+            status(ProgramStatusState::Done, None, "antigravity", "Other"),
+            status(
+                ProgramStatusState::Done,
+                None,
+                "claude-code",
+                "Approve plan",
+            ),
+        ] {
+            assert!(!is_freed_open_review(&non_match), "{non_match:?}");
+        }
+    }
+
+    #[test]
+    fn only_antigravity_rests_before_first_report_with_matching_app() {
+        let idle = ProgramStatusProjection {
+            state: ProgramStatusState::Idle,
+            blocked_kind: None,
+            app: Some("antigravity".into()),
+            message: None,
+        };
+        let freed = status(
+            ProgramStatusState::Done,
+            None,
+            "antigravity",
+            "Approve plan",
+        );
+        assert!(rests_before_first_report("antigravity", &idle));
+        assert!(rests_before_first_report("antigravity", &freed));
+
+        for (provider, status) in [
+            ("claude", idle.clone()),
+            ("codex", idle.clone()),
+            ("goose", idle.clone()),
+            ("claude", freed.clone()),
+            (
+                "antigravity",
+                ProgramStatusProjection {
+                    state: ProgramStatusState::Idle,
+                    blocked_kind: None,
+                    app: None,
+                    message: None,
+                },
+            ),
+            (
+                "antigravity",
+                ProgramStatusProjection {
+                    state: ProgramStatusState::Idle,
+                    blocked_kind: None,
+                    app: Some("goose".into()),
+                    message: None,
+                },
+            ),
+            (
+                "antigravity",
+                ProgramStatusProjection {
+                    state: ProgramStatusState::Done,
+                    blocked_kind: None,
+                    app: Some("antigravity".into()),
+                    message: None,
+                },
+            ),
+        ] {
+            assert!(
+                !rests_before_first_report(provider, &status),
+                "{provider}: {status:?}"
+            );
         }
     }
 

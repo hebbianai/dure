@@ -6,6 +6,7 @@ use dure_app::{
     ProviderIdV1, ProviderLaunchPermissionOverrideV1, ProviderLaunchRoomV1,
     ProviderRecoveryAccountV1, ProviderRecoveryStore,
 };
+use dure_provider_profile::login_evidence::ModelList;
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
@@ -132,8 +133,23 @@ async fn select(
 ) -> Result<(Candidate, Value), BackendDispatchError> {
     let now = crate::now_ms().map_err(|_| "agent_spawn_clock_unavailable")?;
     let mut candidates = Vec::new();
+    let mut skipped = None;
     for provider in state.agent_providers.provider_ids() {
         for (profile, account) in allowed_logins(state, provider, project_set, now).await? {
+            if project_set.needs_check()
+                && let Err(error) = crate::project_accounts::check_account_start(
+                    state,
+                    project_set,
+                    provider,
+                    &profile,
+                    now,
+                    false,
+                )
+                .await
+            {
+                skipped.get_or_insert(error);
+                continue;
+            }
             let candidate = Candidate {
                 provider_id: provider.clone(),
                 execution_profile: profile,
@@ -141,6 +157,11 @@ async fn select(
             };
             candidates.push((candidate, account));
         }
+    }
+    if candidates.is_empty()
+        && let Some(error) = skipped.take()
+    {
+        return Err(error);
     }
     if project_set.is_restricted() && candidates.is_empty() {
         let cross_project_helper = request
@@ -204,6 +225,11 @@ async fn select(
         .await
         .map_err(crate::agent_spawn_support::store_error)?;
     let Some((index, fresh)) = best.filter(|(_, fresh)| *fresh || sole_login(&logins)) else {
+        if !logins.iter().any(|v| v["reason"] == "limit")
+            && let Some(error) = skipped
+        {
+            return Err(error);
+        }
         return Err(no_room(logins, now));
     };
     let (index, mut notice) = choices.swap_remove(index);
@@ -314,14 +340,25 @@ async fn check(
     }
     let needs_catalog = model.is_some() || candidate.settings.effort.is_some();
     let mut inconclusive = false;
+    let mut refreshing = false;
     let source = lookup::Source::new(state, provider, profile);
     room.0.superseded_sign_out_at_ms = source.check_report(&login, now).await?;
     let listing = if suggestion {
+        // A managed profile's old list can only hint at an unnamed model.
+        // Explicit choices and the actual launch require their own checks.
+        let allow_hint = automatic_group && candidate.settings.effort.is_none();
         let models = source
-            .suggest(&login, now, needs_catalog, &mut room.0)
+            .suggest(&login, now, needs_catalog, allow_hint, &mut room.0)
             .await?;
         inconclusive = needs_catalog && models.is_none();
-        models
+        match models {
+            Some(ModelList::Current(list)) => Some(list),
+            Some(ModelList::Refreshing(list)) => {
+                refreshing = true;
+                Some(list)
+            }
+            None => None,
+        }
     } else if needs_catalog && provider.as_str() == "codex" {
         let runtime = state
             .structured_runtimes
@@ -377,14 +414,23 @@ async fn check(
         let effort = candidate.settings.effort.as_ref().map(|e| e.as_str());
         let chat = candidate.settings.interaction_preference.is_none();
         if automatic_group {
-            let id = gemini_model(&catalog, effort, chat).ok_or_else(unsupported)?;
+            let id = gemini_model(&catalog, effort, chat).ok_or_else(|| {
+                if refreshing {
+                    unconfirmed()
+                } else {
+                    unsupported()
+                }
+            })?;
             candidate.settings.model =
                 Some(dure_app::AgentSpawnModelSelectionV1::parse(id).map_err(|_| unsupported())?);
             if !supported(state, candidate) {
                 return Err(unsupported());
             }
         } else if !offers(&catalog, model, effort, chat) {
-            return Err(unsupported());
+            if !refreshing {
+                return Err(unsupported());
+            }
+            inconclusive = true;
         }
     }
     apply_check_result(room, inconclusive, automatic_group)
@@ -467,14 +513,17 @@ async fn allowed_logins(
         .provider_recovery_policy(provider)
         .await
         .map_err(store_error)?;
-    if project_set.is_restricted() {
+    if let Some(sets) = project_set.restrictions() {
+        // Enumerate the set first. Selection checks the complete boundary before
+        // probing room so it can explain a login taken out by a keep.
+        let grants = dure_app::EffectiveAccountSetV1::Restricted(sets.to_vec());
         let preferred = policy
             .as_ref()
             .map(|p| p.accounts.as_slice())
             .unwrap_or(&[]);
         return crate::project_accounts::allowed_start_logins(
             state,
-            project_set,
+            &grants,
             provider,
             preferred,
             system_login,
@@ -930,8 +979,10 @@ mod tests {
     fn provider_choice_requires_an_exact_model_effort_and_runtime() {
         let catalog = json!({"chatRuntimeVersion":"2.1.9", "models":[
             {"value":"large","supportedEffortLevels":["high"],"minimumRuntimeVersion":"2.1.10"},
-            {"value":"small","isDefault":true,"supportedEffortLevels":["low"]}
+            {"value":"small","isDefault":true,"supportedEffortLevels":["low"]},
+            {"value":"default","minimumRuntimeVersion":"2.1.10"}
         ]});
+        assert!(!offers(&catalog, Some("default"), None, true));
         assert!(offers(&catalog, Some("large"), Some("high"), false));
         assert!(!offers(&catalog, Some("large"), Some("high"), true));
         assert!(!offers(&catalog, Some("small"), Some("high"), true));

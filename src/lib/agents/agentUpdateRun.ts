@@ -1,6 +1,7 @@
 import {
 	type AgentUpdateCandidate,
 	type AgentUpdateRowState,
+	type AgentUpdateWaitReason,
 	holdsRun,
 	isPending,
 	updateOrder,
@@ -112,6 +113,10 @@ export interface AgentUpdateDependencies {
  * Host reported nothing new: text typed in the terminal changes no state
  * the app sees. A usage limit waits for its Host instead. */
 export const AGENT_UPDATE_RETRY_MS = 60_000;
+/** Longest wait between retries when an agent's restart keeps failing with
+ * no specific busy reason (`reason: null`, such as `host_reports_change`) at
+ * the same Host session and revision. */
+export const AGENT_UPDATE_RETRY_MAX_MS = 4 * 60 * 60_000;
 /** How long the agent the run stops at waits before it is looked at again
  * although its Host reported nothing new. */
 export const AGENT_UPDATE_CHECK_MS = 10_000;
@@ -135,8 +140,19 @@ const IDLE: AgentUpdateRunState = {
 let state: AgentUpdateRunState = IDLE;
 let dependencies: AgentUpdateDependencies | undefined;
 const listeners = new Set<() => void>();
-/** When each held-back agent was refused, and its Host's revision then. */
-const heldBack = new Map<string, { at: number; revision?: string }>();
+/** When each held-back agent was refused, its Host's session and revision
+ * then, what it waited for, and how many identical unnamed refusals occurred
+ * in a row at that Host state. */
+const heldBack = new Map<
+	string,
+	{
+		at: number;
+		session?: string;
+		revision?: string;
+		reason: AgentUpdateWaitReason | null;
+		refusals: number;
+	}
+>();
 /** When each agent that holds was last looked at, and its Host's revision
  * then. */
 const lastLook = new Map<string, { at: number; revision?: string }>();
@@ -383,15 +399,27 @@ function nextAgent(deps: AgentUpdateDependencies): AgentUpdateRow | undefined {
 			if (!held) return true;
 			// A limit holds until the agent's next turn, which moves its Host
 			// on, and scheduled tasks until it rests again: a minute alone
-			// changes nothing there.
+			// changes nothing there. Repeated unnamed refusals (`reason: null`,
+			// such as `host_reports_change`) back off exponentially until the
+			// Host session or revision changes.
+			const retryMs =
+				row.state.reason === null
+					? Math.min(
+							AGENT_UPDATE_RETRY_MS * 2 ** Math.min(held.refusals - 1, 8),
+							AGENT_UPDATE_RETRY_MAX_MS,
+						)
+					: AGENT_UPDATE_RETRY_MS;
 			if (
 				row.state.reason !== "agent_provider_limit" &&
 				row.state.reason !== "scheduled_tasks" &&
-				now - held.at >= AGENT_UPDATE_RETRY_MS
+				now - held.at >= retryMs
 			)
 				return true;
 			const host = deps.host(row.agentId);
-			return host.revision !== held.revision && host.resting.kind === "ready";
+			return (
+				(host.session !== held.session || host.revision !== held.revision) &&
+				host.resting.kind === "ready"
+			);
 		})
 		.map((row) => row.agentId);
 	if (due.length === 0) return undefined;
@@ -522,9 +550,19 @@ async function drive(): Promise<void> {
 				// the backend knows, such as unsent text.
 				if (next.restart && !heldBack.has(agentId))
 					deps.restartAnswered(next, outcome);
+				const host = deps.host(agentId);
+				const previous = heldBack.get(agentId);
+				const sameUnnamedRefusal =
+					outcome.reason === null &&
+					previous?.reason === null &&
+					previous.session === host.session &&
+					previous.revision === host.revision;
 				heldBack.set(agentId, {
 					at: deps.now(),
-					revision: deps.host(agentId).revision,
+					session: host.session,
+					revision: host.revision,
+					reason: outcome.reason,
+					refusals: sameUnnamedRefusal ? previous.refusals + 1 : 1,
 				});
 			} else {
 				heldBack.delete(agentId);
@@ -784,7 +822,11 @@ export function isAgentUpdateRunning(
 ): boolean {
 	return (
 		run.stoppedAt !== null ||
-		run.rows.some((row) => heldByAgentUpdate(row.state))
+		run.rows.some(
+			({ state }) =>
+				heldByAgentUpdate(state) ||
+				(state.kind === "updated" && state.waitingForAnswer),
+		)
 	);
 }
 

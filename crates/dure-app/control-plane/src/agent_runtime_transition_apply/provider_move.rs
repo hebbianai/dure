@@ -120,7 +120,7 @@ pub(super) async fn admit(
                 .and_then(|obs| obs.group_identity.as_deref()),
         );
     }
-    let mut target_identities = if project_set.is_restricted() {
+    let mut target_identities = if project_set.needs_check() {
         crate::project_accounts::observe_identities(
             state,
             target_provider,
@@ -145,7 +145,7 @@ pub(super) async fn admit(
             None => dure_app::ProviderRecoveryAccountIdentitiesV1::default(),
         }
     };
-    if target_policy.as_ref().is_some_and(|p| !p.groups.is_empty()) || project_set.is_restricted() {
+    if target_policy.as_ref().is_some_and(|p| !p.groups.is_empty()) || project_set.needs_check() {
         target_identities.insert_login(
             target_execution_profile,
             target_obs
@@ -198,6 +198,20 @@ pub(super) async fn admit(
             )
             .await?
             {
+                if let Some(reason) = project_set.keep_refusal(
+                    target_provider,
+                    target_execution_profile,
+                    &target_registered,
+                    &target_identities,
+                ) {
+                    return Err(crate::project_accounts::keep_error(
+                        state,
+                        target_provider,
+                        target_execution_profile,
+                        reason,
+                    )
+                    .await);
+                }
                 return Err(crate::project_accounts::not_allowed_for_set(
                     &project_set,
                     false,
@@ -292,17 +306,17 @@ async fn still_at_limit(
 }
 
 /// What a terminal must show before a move stops it: no unsent text of its
-/// person, and a conversation Dure can read, since the other provider is told
-/// nothing else of the work.
+/// person, where `unsent_in` is asked for it, and a conversation Dure can read,
+/// since the other provider is told nothing else of the work.
 pub(super) async fn admit_terminal(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     target_provider: &ProviderIdV1,
-    inspection: &HmuxSessionInspection,
+    unsent_in: Option<&HmuxSessionInspection>,
     conversation: Option<&str>,
 ) -> Result<(), crate::BackendDispatchError> {
     let target = dure_app::provider_display_name(target_provider.as_str());
-    if !inspection.is_exited_exact() && inspection.holds_unsent_text() {
+    if unsent_in.is_some_and(|shown| !shown.is_exited_exact() && shown.holds_unsent_text()) {
         return Err(
             source_busy(AgentBusyReason::InputPending, None).with_message(&format!(
                 "The agent's terminal has unsent text. Send or clear it, then go on with \

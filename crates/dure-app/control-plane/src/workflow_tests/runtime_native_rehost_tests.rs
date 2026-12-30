@@ -5127,26 +5127,43 @@ async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not
     )
     .unwrap();
 
-    state.stop_patience = UNKNOWN_STOP_PATIENCE;
-    let result = apply_on_heap(
-        &state,
-        "apply-rotated-account-a",
-        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+    // Kept for another project meanwhile: starting again on it is no switch,
+    // also when only the account's ID was known. A project's set still counts.
+    crate::project_accounts::keep_for(&state.home, "claude", "account-a", "elsewhere");
+    let project = ProjectIdV1::new("project-1").unwrap();
+    dure_provider_profile::write_project_accounts(
+        &state.home,
+        &dure_app::ProjectAllowedAccountsRecordV1 {
             schema_version: 1,
-            agent_id: agent_id.clone(),
-            target_interaction_profile: AgentInteractionProfileV1::NativeCli,
-            expected_source_revision: Some(1),
-            expected_operation_id: Some(repair_operation),
-            expected_journal_revision: None,
-            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
-            only_if_ended: false,
-            share_conversations: false,
-            target_execution_profile: Some(account_a_profile.clone()),
-            target_launch_selection: None,
-            target_provider_id: None,
+            project_id: project.clone(),
+            accounts: Vec::new(),
+            updated_at_ms: 1,
         },
     )
-    .await;
+    .unwrap();
+    state.stop_patience = UNKNOWN_STOP_PATIENCE;
+    let mut body = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        expected_source_revision: Some(1),
+        expected_operation_id: Some(repair_operation),
+        expected_journal_revision: None,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
+        share_conversations: false,
+        target_execution_profile: Some(account_a_profile.clone()),
+        target_launch_selection: None,
+        target_provider_id: None,
+    };
+    let refused = apply_on_heap(&state, "apply-outside-the-set", body.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1);
+    dure_provider_profile::clear_project_accounts(&state.home, &project).unwrap();
+    body.expected_source_revision = None;
+    body.expected_operation_id = None;
+    let result = apply_on_heap(&state, "apply-rotated-account-a", body).await;
     assert!(
         result.is_err(),
         "must not treat an older pre-rotation replacement as AlreadySelected for the rotated credential"

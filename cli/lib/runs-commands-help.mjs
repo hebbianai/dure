@@ -306,8 +306,8 @@ go under an agent of this computer that the app's Agent list holds:
 Only this computer records that, and it only changes where they are listed. Any other
 manager on another backend is refused, as is one of the agents or one below them; on
 one backend, so is a manager in another project when the app's Agent list names both.
-Each Run keeps the parent it was started with, which dure wait --children and child
-results follow.` },
+Child waits, results and open questions follow the move. Top level keeps the last
+recipient. --run-parent restores the starting parent. No permissions move.` },
     { about: ["queue"], text: `Queue lists work waiting in line on the selected backend, in order, with one
 line saying why each waits (computer room, login usage limit and reset time, or
 a removed account, model or permission). Start launches an item now when it

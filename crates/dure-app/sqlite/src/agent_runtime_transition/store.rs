@@ -122,6 +122,18 @@ impl AgentRuntimeTransitionStore for SqliteDomainStore {
         Box::pin(agent_runtime_transition::advance(&self.pool, request))
     }
 
+    fn discard_admitted_agent_runtime_transition<'a>(
+        &'a self,
+        operation_id: &'a OperationIdV1,
+        expected_journal_revision: i64,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(agent_runtime_transition::discard_admitted(
+            &self.pool,
+            operation_id,
+            expected_journal_revision,
+        ))
+    }
+
     fn supersede_agent_runtime_transition<'a>(
         &'a self,
         request: &'a dure_app::AgentRuntimeTransitionSupersedeRequestV1,

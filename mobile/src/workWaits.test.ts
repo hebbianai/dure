@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentApprovalChoice, PendingApproval } from "@/lib/agents/approvalRequest";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import type { PendingQuestion } from "@/lib/agents/questionRequest";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubProbe, HubProbeSession } from "./ipc";
@@ -16,6 +17,7 @@ const native = vi.hoisted(() => ({
 	hubAgentChatAction: vi.fn(),
 	prepareChatAlert: vi.fn(),
 	attachHubSession: vi.fn(),
+	detachSession: vi.fn(async () => {}),
 	pushActivations: vi.fn(),
 	pushAlertActions: vi.fn(),
 }));
@@ -941,6 +943,28 @@ describe("what waits on the Work list", () => {
 		expect(open.mock.calls.map(([source]) => source.session.session_id)).toEqual(["dialog"]);
 	});
 
+	it("explains the long conversation choice and opens only its terminal on a route without answers", () => {
+		const presentation = { terminalDialog: true, resumeChoice: "attention-9" } as const;
+		const { open, openTerminal, answerApproval } = draw([session("docs", "input", { presentation })]);
+		const card = document.querySelector<HTMLElement>('[data-needs-you="docs"]')!;
+		expect(card).not.toBeNull();
+		expect(card.querySelector(".needs-you__ask")?.textContent).toBe(
+			t("home.resumeChoice.question", { provider: PROVIDERS.claude.label }),
+		);
+		expect(card.querySelector(".needs-you__elsewhere")?.textContent).toBe(t("home.resumeChoice.effect"));
+		expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+			t("home.resumeChoice.terminal"),
+		]);
+		buttonIn(card, t("home.resumeChoice.terminal")).click();
+		expect(openTerminal.mock.calls.map(([source]) => source.session.session_id)).toEqual(["docs"]);
+		expect(open).not.toHaveBeenCalled();
+		expect(answerApproval).not.toHaveBeenCalled();
+
+		draw([session("docs", "waiting")]);
+		expect(document.querySelector('[data-needs-you="docs"]')).toBeNull();
+		expect(waits()).toHaveLength(0);
+	});
+
 	it("says how many messages unsent text holds", () => {
 		draw([
 			session("held", "input", { presentation: { heldPrompts: 6 } }),
@@ -1371,6 +1395,56 @@ describe("answering from home", () => {
 		expect(card()?.querySelector(".needs-you__problem")?.textContent).toBe(
 			t("chat.approval.changed"),
 		);
+	});
+
+	describe("the long conversation choice", () => {
+		beforeEach(() => {
+			native.hubOpen.mockResolvedValue(probe([session("approve-me", "input", {
+				question_answer: true,
+				presentation: { terminalDialog: true, resumeChoice: "resume-7" },
+			})]));
+		});
+
+		it("sends only the summary option past Face ID for this terminal and attention", async () => {
+			native.hubAgentQuestionAnswer.mockResolvedValue({ state: "written_to_pty" });
+			dispose = startApp(root);
+			await settle();
+			expect([...card()!.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+				t("home.resumeChoice.summary"), t("home.resumeChoice.terminal"),
+			]);
+			expect(native.hubAgentQuestionAnswer).not.toHaveBeenCalled();
+			press(t("home.resumeChoice.summary"));
+			await settle();
+			expect(biometric.authenticate).toHaveBeenCalledOnce();
+			expect(native.hubAgentQuestionAnswer.mock.calls).toEqual([[
+				"qa-hub",
+				{ boxId: "this-laptop", workspaceId: "qa", sessionId: "approve-me" },
+				"epoch-approve-me", "resume-7", "Resume this long conversation?", "Resume from summary",
+			]]);
+			expect(native.attachHubSession).not.toHaveBeenCalled();
+			expect(card()).toBeNull();
+		});
+
+		it("keeps a refused phone on the card and says how to allow answers", async () => {
+			native.hubAgentQuestionAnswer.mockResolvedValue({ state: "refused", code: "phone_not_allowed" });
+			dispose = startApp(root);
+			await settle();
+			press(t("home.resumeChoice.summary"));
+			await settle();
+			expect(native.attachHubSession).not.toHaveBeenCalled();
+			expect(card()?.querySelector(".needs-you__problem")?.textContent).toBe(t("answer.phoneNotAllowed"));
+		});
+
+		it("opens the terminal without a second answer when the menu or cursor moved", async () => {
+			native.hubAgentQuestionAnswer.mockResolvedValue({ state: "refused", code: "attention_changed" });
+			native.attachHubSession.mockReturnValueOnce(new Promise(() => {}));
+			dispose = startApp(root);
+			await settle();
+			press(t("home.resumeChoice.summary"));
+			await settle();
+			expect(native.hubAgentQuestionAnswer).toHaveBeenCalledOnce();
+			expect(native.attachHubSession).toHaveBeenCalledOnce();
+		});
 	});
 
 	describe("a terminal agent's question (#2011)", () => {

@@ -3,6 +3,12 @@ import {
 	newestDurableWrite,
 	takeDurableWrite,
 } from "@/lib/ipc/durableWrites";
+import {
+	clientStorage,
+	flushClientStorage,
+	isNativeClientStorageActive,
+	syncClientStorageFromNative,
+} from "@/lib/persistence/clientStorage";
 
 /** The one process every window talks to, which knows the newest write. */
 export interface DurableWriteNumberAuthority {
@@ -89,7 +95,16 @@ export class DurableWriteNumbers {
 
 	/** Waits for the newest write of `store`. Resolves with what a writing turn
 	 * calls once it has written, or failed to. */
-	async open(store: string, turn: DurableTurn): Promise<() => void> {
+	async open(
+		store: string,
+		turn: DurableTurn,
+	): Promise<() => Promise<void> | void> {
+		if (!this.options.storage && isNativeClientStorageActive()) {
+			if (turn === "glance" && !this.heard.has(store)) return () => {};
+			this.heard.delete(store);
+			await syncClientStorageFromNative();
+			return turn === "write" ? () => flushClientStorage(store) : () => {};
+		}
 		const authority = this.options.authority();
 		if (!authority) return () => {};
 		if (turn === "glance" && !this.heard.has(store)) return () => {};
@@ -132,7 +147,7 @@ export class DurableWriteNumbers {
 	}
 
 	private storage() {
-		return this.options.storage?.() ?? localStorage;
+		return this.options.storage?.() ?? clientStorage;
 	}
 
 	private shown(store: string): number {

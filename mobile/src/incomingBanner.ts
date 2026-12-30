@@ -200,6 +200,11 @@ export function renderIncoming(item: WorkItem, now: number, actions: IncomingAct
 	return holder;
 }
 
+/** The resume menu came from the terminal, so the last message predates its question. */
+function incomingMessage(item: WorkItem): string | undefined {
+	return item.card?.resumeChoice ? undefined : workItemWords(item);
+}
+
 function fillIncoming(card: HTMLElement, open: HTMLElement, item: WorkItem, now: number): void {
 	card.classList.toggle("incoming__card--waits", incomingWaits(item));
 	const view = item.view;
@@ -211,13 +216,14 @@ function fillIncoming(card: HTMLElement, open: HTMLElement, item: WorkItem, now:
 	const at = incomingTime(item);
 	if (at !== undefined) top.append(element("span", "incoming__time", compactTime(at, now)));
 	body.append(top);
-	const text = workItemWords(item);
+	const text = incomingMessage(item);
 	if (text !== undefined) {
 		const words = element("span", "incoming__words", text);
 		withMessageLang(words, text);
 		body.append(words);
 	} else if (item.card) {
 		const words = element("span", "incoming__words");
+		if (item.card.resumeChoice) words.classList.add("incoming__words--resume");
 		words.append(...drawParts(waitParts(item.card)));
 		body.append(words);
 	}
@@ -366,7 +372,7 @@ export function createIncomingBanner(options: {
 			shown = { item, over };
 			leaving = incomingWaits(item) ? undefined : setTimeout(take, PLAIN_CARD_MS);
 			place(true);
-			const text = workItemWords(item) ?? (item.card && waitParts(item.card).map((part) => part.text).join(""));
+			const text = incomingMessage(item) ?? (item.card && waitParts(item.card).map((part) => part.text).join(""));
 			said.textContent = [workItemName(item) ?? t("talk.agent"), text].filter(Boolean).join(": ");
 		},
 		place: () => place(),

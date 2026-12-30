@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import type { RecentListRow } from "@/lib/team/recentConversations";
 import { t } from "./i18n";
 import { createIncomingBanner, nextIncoming, PLAIN_CARD_MS, renderIncoming } from "./incomingBanner";
@@ -231,6 +232,16 @@ describe("createIncomingBanner", () => {
 			show,
 		};
 	}
+
+	it("shows and announces the resume question even with an earlier message in the conversation", () => {
+		const { say, root } = setup();
+		const item = agent("birch", "input");
+		const card = { ...item.card!, resumeChoice: { attentionId: "resume-7", canAnswer: true } };
+		say([{ ...item, card, talk: talkItem("birch", "birch", 2, 0).talk }]);
+		const question = t("home.resumeChoice.question", { provider: PROVIDERS.claude.label });
+		expect(root.querySelector(".incoming__words")?.textContent).toBe(question);
+		expect(document.querySelector(".incoming__said")?.textContent).toBe(`birch: ${question}`);
+	});
 
 	it("takes down an approval as soon as Work has its answer, before the next catalog", () => {
 		const { say, root, answers } = setup();

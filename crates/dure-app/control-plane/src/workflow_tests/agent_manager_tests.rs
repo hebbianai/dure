@@ -331,6 +331,8 @@ async fn a_choice_overrides_the_run_parent_without_changing_the_run() {
             "schemaVersion": 1,
             "managerChoice": { "runParent": true },
             "agents": [{ "agentId": worker_id, "changed": true }],
+            "noticeParents": { (worker_id.as_str()): "agent-lead" },
+            "names": { "agent-lead": "agent-lead" },
         })
     );
     assert_eq!(

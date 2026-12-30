@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { NewDraft, NewOffer } from "./newAgent";
 import {
+	accountSheetNotes,
 	filterOfferAccounts,
 	projectAccountsStartBlock,
 	reconcileDraftAccount,
@@ -205,6 +206,71 @@ describe("newAgentProjectAccounts (#4643)", () => {
 			projectAccountsStartBlock(draft(), unreadableOffer, "claude", "Mac Studio", "Client Portal"),
 		).toBe(
 			"Mac Studio의 Dure가 Client Portal 프로젝트의 계정 목록을 읽지 못해 에이전트를 시작할 수 없습니다. 그 컴퓨터의 설정 → 에이전트에서 다시 고르세요.",
+		);
+	});
+});
+
+describe("accounts kept for other projects (#3734)", () => {
+	const place = { kind: "no_project" } as const;
+	const withEntry = (
+		entry: NonNullable<NewOffer["projectAccounts"]>[string],
+		key = "proj-a",
+	): NewOffer => ({ ...OFFER, projectAccounts: { [key]: entry } });
+	const notes = (offer: NewOffer, input = draft(), project = "cedar") =>
+		accountSheetNotes(input, offer, "claude", "Studio", project);
+	const block = (offer: NewOffer, input = draft(), project = "cedar") =>
+		projectAccountsStartBlock(input, offer, "claude", "Studio", project);
+	const kept = [
+		{ accountId: "acct-work", keptFor: ["notes"] },
+		{ accountId: "acct-personal", keptFor: ["notes", "birch"] },
+	];
+
+	beforeEach(() => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "en" });
+	});
+
+	it("gives each kept account its line, and the project's own line only with a set", () => {
+		const lines = ["Work is kept for notes.", "Personal is kept for notes, birch."];
+		const entry = { allowed: ["default"], keptAccounts: kept };
+		expect(notes(withEntry({ ...entry, restricted: false }))).toEqual(lines);
+		expect(notes(withEntry(entry))).toEqual(["cedar uses only these accounts.", ...lines]);
+		// Without a project, nothing says "No project uses only these accounts."
+		const nowhere = withEntry({ ...entry, restricted: false }, "");
+		expect(notes(nowhere, draft({ place }), "No project")).toEqual(lines);
+		expect(filterOfferAccounts(nowhere, place).accounts.map((a) => a.label)).toEqual([
+			"Provider default",
+		]);
+	});
+
+	it("says nothing about a keep whose projects the computer can't name", () => {
+		const entry = {
+			allowed: ["default"],
+			restricted: false,
+			keptAccounts: [{ accountId: "acct-work", keptFor: [] }],
+		};
+		expect(notes(withEntry(entry))).toEqual([]);
+		expect(block(withEntry({ ...entry, allowed: [] }))).toBe(
+			"cedar has no account for Claude Code. Choose one in Dure on Studio, under Settings → Agents.",
+		);
+	});
+
+	it("puts the keeps before what to do when Start is blocked", () => {
+		const entry = {
+			allowed: [],
+			restricted: false,
+			keptAccounts: [{ accountId: "default", keptFor: ["notes"] }, kept[0]],
+		};
+		expect(block(withEntry(entry))).toBe(
+			"The default account is kept for notes. Work is kept for notes. cedar has no account for Claude Code. Choose one in Dure on Studio, under Settings → Agents.",
+		);
+		expect(block(withEntry(entry, ""), draft({ place }), "No project")).toBe(
+			"The default account is kept for notes. Work is kept for notes. There is no account for Claude Code here. Choose one in Dure on Studio, under Settings → Agents.",
+		);
+	});
+
+	it("doesn't call No project by a name when the accounts can't be read", () => {
+		expect(block(withEntry({ unreadable: true }, ""), draft({ place }), "No project")).toBe(
+			"Dure on Studio can't read which accounts may be used, so no agent can start here. Check them on that computer, under Settings → Agents.",
 		);
 	});
 });

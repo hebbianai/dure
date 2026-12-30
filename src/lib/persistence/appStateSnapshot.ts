@@ -1,4 +1,5 @@
 import { snapshotAppState as invokeSnapshotAppState } from "@/lib/ipc/persistence";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 
 let lastSnapshotTime = 0;
@@ -15,7 +16,7 @@ async function snapshotAppState(): Promise<void> {
 	}
 
 	try {
-		const raw = localStorage.getItem(DURABLE_APP_STORE_NAME);
+		const raw = clientStorage.getItem(DURABLE_APP_STORE_NAME);
 		if (!raw) return;
 
 		await invokeSnapshotAppState(raw);
@@ -37,7 +38,7 @@ export function snapshotAppStateOnStartup(): void {
  */
 export async function snapshotAppStateOnQuit(): Promise<void> {
 	try {
-		const raw = localStorage.getItem(DURABLE_APP_STORE_NAME);
+		const raw = clientStorage.getItem(DURABLE_APP_STORE_NAME);
 		if (!raw) return;
 
 		await invokeSnapshotAppState(raw);

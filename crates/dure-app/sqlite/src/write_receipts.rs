@@ -6,12 +6,13 @@
 //! by time. It keeps no record of its own: a trim cut short starts over and
 //! finds what is left.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use dure_app::DomainStoreErrorV1;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
 
+use crate::agent_recovery::UNFINISHED;
 use crate::agent_runtime_close::EFFECTIVE_CLOSE;
 use crate::agent_runtime_transition::ACTIVE_TRANSITION;
 use crate::error::map_sqlx;
@@ -24,12 +25,19 @@ pub const KEPT_SOURCE_RECEIPTS: i64 = 256;
 /// How long a client may repeat a view write it lost the reply to, such as a
 /// phone that was off for days. After that the write is a stale one.
 const CLIENT_VIEW_RECEIPT_KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long the newest `source_retained` runtime transition row of an Agent is
+/// kept for reclamation and local diagnostics before ordinary upkeep removes it.
+const RETAINED_TRANSITION_KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long older duplicate `source_retained` rows for the same Agent are kept
+/// to answer any in-flight replay before ordinary upkeep removes them.
+const RETAINED_DUPLICATE_KEPT_FOR: Duration = Duration::from_secs(60 * 60);
 
 /// How long a batch goes on removing. The commit comes on top.
 const BATCH_TIME: Duration = Duration::from_millis(20);
 const ROWS_PER_DELETE: i64 = 50;
 const STREAMS_PER_READ: i64 = 200;
 const VIEW_RECEIPTS_PER_READ: i64 = 500;
+const RETAINED_TRANSITIONS_PER_READ: i64 = 500;
 
 /// Whether the provider event `sequence` of a session's current runtime is too
 /// old to have a receipt, given the last one committed.
@@ -45,6 +53,17 @@ pub struct WriteReceiptTrim {
     streams: VecDeque<StreamKey>,
     streams_done: bool,
     view_receipts: VecDeque<i64>,
+    view_receipts_done: bool,
+    /// The oldest `agent_runtime_transitions` rowid scanned so far while
+    /// walking backward (`ORDER BY rowid DESC`).
+    retained_before_rowid: Option<i64>,
+    /// Agents whose newest `source_retained` row has already been seen on this
+    /// pass.
+    retained_seen_agents: BTreeSet<String>,
+    /// `(rowid, cutoff_ms)` pairs of spent `source_retained` rows queued for
+    /// deletion.
+    retained_transitions: VecDeque<(i64, i64)>,
+    retained_done: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -165,17 +184,36 @@ async fn next_batch(
 ) -> Result<WriteReceiptTrimStep, DomainStoreErrorV1> {
     let view_receipts_before =
         now_ms.saturating_sub(CLIENT_VIEW_RECEIPT_KEPT_FOR.as_millis() as i64);
-    if trim.streams.is_empty() && trim.view_receipts.is_empty() {
+    let retained_before = now_ms.saturating_sub(RETAINED_TRANSITION_KEPT_FOR.as_millis() as i64);
+    let retained_duplicate_before =
+        now_ms.saturating_sub(RETAINED_DUPLICATE_KEPT_FOR.as_millis() as i64);
+    if trim.streams.is_empty()
+        && trim.view_receipts.is_empty()
+        && trim.retained_transitions.is_empty()
+    {
         if !trim.streams_done {
             read_streams(pool, trim).await?;
             return Ok(WriteReceiptTrimStep::More);
         }
-        trim.view_receipts = read_view_receipts(pool, view_receipts_before).await?;
-        return Ok(if trim.view_receipts.is_empty() {
-            WriteReceiptTrimStep::Done
-        } else {
-            WriteReceiptTrimStep::More
-        });
+        if !trim.view_receipts_done {
+            trim.view_receipts = read_view_receipts(pool, view_receipts_before).await?;
+            if trim.view_receipts.is_empty() {
+                trim.view_receipts_done = true;
+            }
+            return Ok(WriteReceiptTrimStep::More);
+        }
+        if !trim.retained_done {
+            read_retained_transitions(pool, trim, retained_before, retained_duplicate_before)
+                .await?;
+            return Ok(
+                if trim.retained_done && trim.retained_transitions.is_empty() {
+                    WriteReceiptTrimStep::Done
+                } else {
+                    WriteReceiptTrimStep::More
+                },
+            );
+        }
+        return Ok(WriteReceiptTrimStep::Done);
     }
 
     if !is_checkpointed(pool).await? {
@@ -205,6 +243,8 @@ async fn next_batch(
             .execute(&mut *transaction)
             .await
             .map_err(|error| map_sqlx("trim_client_view_receipts", error))?;
+        } else if let Some((rowid, cutoff_ms)) = trim.retained_transitions.pop_front() {
+            delete_retained_transition(&mut transaction, rowid, cutoff_ms).await?;
         } else {
             break;
         }
@@ -287,4 +327,69 @@ async fn delete_source_receipts(
         .await
         .map(|deleted| deleted.rows_affected())
         .map_err(|error| map_sqlx("trim_source_receipts", error))
+}
+
+async fn read_retained_transitions(
+    pool: &SqlitePool,
+    trim: &mut WriteReceiptTrim,
+    retained_before: i64,
+    duplicate_before: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let rows: Vec<(i64, String, String, i64)> = sqlx::query_as(
+        "SELECT rowid, agent_id, state, updated_at_ms \
+         FROM agent_runtime_transitions \
+         WHERE (?1 IS NULL OR rowid < ?1) \
+         ORDER BY rowid DESC \
+         LIMIT ?2",
+    )
+    .bind(trim.retained_before_rowid)
+    .bind(RETAINED_TRANSITIONS_PER_READ)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| map_sqlx("read_spent_retained_transitions", error))?;
+    trim.retained_done = (rows.len() as i64) < RETAINED_TRANSITIONS_PER_READ;
+    for (rowid, agent_id, state, updated_at_ms) in rows {
+        trim.retained_before_rowid = Some(rowid);
+        if state != "source_retained" {
+            continue;
+        }
+        let cutoff = if trim.retained_seen_agents.insert(agent_id) {
+            retained_before
+        } else {
+            duplicate_before
+        };
+        if updated_at_ms < cutoff {
+            trim.retained_transitions.push_back((rowid, cutoff));
+        }
+    }
+    Ok(())
+}
+
+async fn delete_retained_transition(
+    connection: &mut SqliteConnection,
+    rowid: i64,
+    cutoff_ms: i64,
+) -> Result<u64, DomainStoreErrorV1> {
+    sqlx::query(AssertSqlSafe(format!(
+        "DELETE FROM agent_runtime_transitions \
+         WHERE rowid = ?1 \
+           AND state = 'source_retained' \
+           AND updated_at_ms < ?2 \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM agent_recoveries AS r \
+               WHERE r.agent_id = agent_runtime_transitions.agent_id \
+                 AND {UNFINISHED} \
+           ) \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM agent_runtime_transition_requests AS req \
+               WHERE req.agent_id = agent_runtime_transitions.agent_id \
+                 AND json_extract(req.outcome_json, '$.operationId') = agent_runtime_transitions.operation_id \
+           )"
+    )))
+    .bind(rowid)
+    .bind(cutoff_ms)
+    .execute(connection)
+    .await
+    .map(|deleted| deleted.rows_affected())
+    .map_err(|error| map_sqlx("trim_retained_transitions", error))
 }

@@ -651,6 +651,16 @@ async fn project_move_preview_requires_manual_override_and_leaves_permit_unconsu
 #[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn account_switch_without_override_is_refused_and_valid_override_passes_gate_and_is_single_use()
  {
+    exercise_account_switch(false, false).await;
+}
+
+#[tokio::test]
+async fn keep_alone_requires_the_same_once_only_move_proof() {
+    exercise_account_switch(true, false).await;
+    exercise_account_switch(true, true).await;
+}
+
+async fn exercise_account_switch(keep: bool, signed: bool) {
     let srv = ServerHarness::start().await;
     srv.register_project("proj-strict", "Strict").await;
     let work = srv.register_account("claude", "work", "gen-work").await;
@@ -663,7 +673,24 @@ async fn account_switch_without_override_is_refused_and_valid_override_passes_ga
     };
     srv.create_chat_agent("agent-switch", "proj-strict", "claude", work_exec)
         .await;
-    write_allowed(&srv.home, "proj-strict", &[("claude", "work")]);
+    if keep {
+        dure_provider_profile::project_accounts::write_account_keep(
+            &srv.home,
+            &dure_app::AccountKeepRecordV1 {
+                schema_version: 1,
+                account: dure_app::ProjectAllowedAccountV1 {
+                    provider_id: ProviderIdV1::new("claude").unwrap(),
+                    account_id: "personal".into(),
+                    provider_identity: None,
+                },
+                project_ids: vec![dure_app::ProjectIdV1::new("notes").unwrap()],
+                updated_at_ms: 1,
+            },
+        )
+        .unwrap();
+    } else {
+        write_allowed(&srv.home, "proj-strict", &[("claude", "work")]);
+    }
 
     let transition_caps = &[
         "agent_runtime.transition",
@@ -739,6 +766,41 @@ async fn account_switch_without_override_is_refused_and_valid_override_passes_ga
         PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1
     );
 
+    if signed {
+        write_app_key(&srv.home, 7);
+        let at = now_u64();
+        let bytes = project_accounts_manual_move_bytes(
+            &srv.scope_id,
+            "agent-switch",
+            SignedManualMoveTarget::Account {
+                provider_id: "claude",
+                account_id: "personal",
+            },
+            at,
+        );
+        let body = json!({
+            "schemaVersion":1, "agentId":"agent-switch","expectedSourceRevision":1,
+            "targetInteractionProfile":"structured_protocol","targetExecutionProfile":target_exec,
+            "sourceStopPolicy":"preserve","projectAccountsOverride":sealed(7,&bytes,at)
+        });
+        let response = srv
+            .call(
+                "sw-signed",
+                "agent_runtime.transition",
+                transition_caps,
+                body,
+            )
+            .await;
+        assert_ne!(
+            response["error"]["code"], PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
+            "{response}"
+        );
+        assert!(
+            srv.home.join("project-accounts-moves-last.json").exists(),
+            "{response}"
+        );
+        return;
+    }
     // 3. Valid local permit passes the project-accounts gate and is consumed at admission.
     let good_switch_token = "55555555555555555555555555555555";
     write_manual_move_permit(

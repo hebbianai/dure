@@ -801,6 +801,15 @@ async fn offer(
             &project_ids,
             &chosen,
             &observed_by_generation,
+            &projects
+                .projects()
+                .map(|p| {
+                    (
+                        p.projection().id.clone(),
+                        p.projection().display_name.clone(),
+                    )
+                })
+                .collect(),
             crate::now_ms().unwrap_or_default(),
         )
         .await;
@@ -999,7 +1008,7 @@ fn bound_offer(offer: &mut Value) {
             .collect();
         let filtered: serde_json::Map<String, Value> = map
             .iter()
-            .filter(|(id, _)| kept.contains(id.as_str()))
+            .filter(|(id, _)| id.is_empty() || kept.contains(id.as_str()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         if filtered.is_empty() {
@@ -1024,15 +1033,13 @@ async fn offer_project_accounts(
         String,
         crate::provider_login_observation::RegisteredLoginObservationV1,
     >,
+    project_names: &BTreeMap<String, String>,
     now_ms: i64,
 ) -> BTreeMap<String, Value> {
     match crate::project_accounts::any_records_exist(&state.home) {
         Ok(false) => return BTreeMap::new(),
         Err(_) => {
-            return project_ids
-                .iter()
-                .map(|project_id| (project_id.to_string(), json!({ "unreadable": true })))
-                .collect();
+            return unreadable_project_accounts(project_ids);
         }
         Ok(true) => {}
     }
@@ -1051,8 +1058,18 @@ async fn offer_project_accounts(
         project_ids,
         chosen,
         observed_by_generation,
+        project_names,
         default_identity.as_deref(),
     )
+}
+
+fn unreadable_project_accounts(project_ids: &[dure_app::ProjectIdV1]) -> BTreeMap<String, Value> {
+    project_ids
+        .iter()
+        .map(ToString::to_string)
+        .chain(std::iter::once(String::new()))
+        .map(|id| (id, json!({ "unreadable": true })))
+        .collect()
 }
 
 fn offer_project_accounts_in(
@@ -1064,17 +1081,13 @@ fn offer_project_accounts_in(
         String,
         crate::provider_login_observation::RegisteredLoginObservationV1,
     >,
+    project_names: &BTreeMap<String, String>,
     default_identity: Option<&str>,
 ) -> BTreeMap<String, Value> {
     let mut out = BTreeMap::new();
     match crate::project_accounts::any_records_exist(home) {
         Ok(false) => return out,
-        Err(_) => {
-            for project_id in project_ids {
-                out.insert(project_id.to_string(), json!({ "unreadable": true }));
-            }
-            return out;
-        }
+        Err(_) => return unreadable_project_accounts(project_ids),
         Ok(true) => {}
     }
     let mut identities = dure_app::ProviderRecoveryAccountIdentitiesV1::default();
@@ -1093,16 +1106,19 @@ fn offer_project_accounts_in(
             );
         }
     }
-    for project_id in project_ids {
-        let record = match dure_provider_profile::read_project_accounts(home, project_id) {
-            Ok(None) => continue,
-            Ok(Some(record)) => record,
+    // Project IDs are nonempty. The empty key covers No project and folders
+    // whose project isn't known until the computer resolves the start.
+    for project in project_ids.iter().map(Some).chain(std::iter::once(None)) {
+        let project_id = project.map_or("", dure_app::ProjectIdV1::as_str);
+        let set = match crate::project_accounts::effective_set_in(home, project) {
+            Ok(set) if !set.needs_check() => continue,
+            Ok(set) => set,
             Err(_) => {
                 out.insert(project_id.to_string(), json!({ "unreadable": true }));
                 continue;
             }
         };
-        let set = dure_app::EffectiveAccountSetV1::from_record(Some(record));
+
         let mut allowed = Vec::new();
         if dure_app::decide_account_start(
             &set,
@@ -1130,7 +1146,47 @@ fn offer_project_accounts_in(
                 allowed.push(profile.reference_id.clone());
             }
         }
-        out.insert(project_id.to_string(), json!({ "allowed": allowed }));
+        let mut result = json!({"allowed":allowed});
+        if !set.is_restricted() {
+            // Only keeps narrow this project. Without this field it has a set.
+            result["restricted"] = json!(false);
+        }
+        // An account outside the project's own set isn't missing for its keep.
+        let own_set = set.clone().without_keeps();
+        let mut seen = BTreeSet::new();
+        let mut kept = Vec::new();
+        for login in std::iter::once(AgentExecutionProfileV1::ProviderDefault).chain(
+            chosen
+                .iter()
+                .filter(|p| seen.insert(&p.credential_generation))
+                .map(|p| p.execution_profile()),
+        ) {
+            if dure_app::decide_account_start(&own_set, provider, &login, chosen, &identities)
+                != dure_app::ProjectAccountDecisionV1::Allowed
+            {
+                continue;
+            }
+            let Some(reason) = set.keep_refusal(provider, &login, chosen, &identities) else {
+                continue;
+            };
+            let projects = match reason {
+                dure_app::KeepRefusal::KeptFor(ids) => ids,
+                dure_app::KeepRefusal::Unreadable => &[],
+            };
+            // Names, never IDs: the phone's list of projects can be cut.
+            let names: Vec<_> = projects
+                .iter()
+                .filter_map(|id| project_names.get(id.as_str()))
+                .collect();
+            kept.push(json!({
+                "accountId":login.reference_id().unwrap_or(dure_app::PROVIDER_DEFAULT_ACCOUNT_ID_V1),
+                "keptFor":names
+            }));
+        }
+        if !kept.is_empty() {
+            result["keptAccounts"] = json!(kept);
+        }
+        out.insert(project_id.to_string(), result);
     }
     out
 }
@@ -1464,12 +1520,45 @@ mod tests {
             p_open.clone(),
         ];
 
+        let names = BTreeMap::from([("proj-restricted".into(), "Client App".into())]);
+
         // No records on disk -> empty map (field omitted).
         assert!(
-            offer_project_accounts_in(home, &provider, &all_ids, &chosen, &observed, None)
+            offer_project_accounts_in(home, &provider, &all_ids, &chosen, &observed, &names, None)
                 .is_empty()
         );
 
+        let path =
+            crate::project_accounts::keep_for(home, "claude", "acct-work", "proj-restricted");
+        let kept =
+            offer_project_accounts_in(home, &provider, &all_ids, &chosen, &observed, &names, None);
+        assert_eq!(
+            kept["proj-open"]["allowed"],
+            json!(["default", "acct-resigned"])
+        );
+        assert!(!kept.contains_key("proj-restricted"));
+        assert_eq!(kept[""], kept["proj-open"]);
+        // The phone gets the names, and that the project has no set of its own.
+        assert_eq!(kept["proj-open"]["restricted"], false);
+        assert_eq!(
+            kept["proj-open"]["keptAccounts"],
+            json!([{"accountId": "acct-work", "keptFor": ["Client App"]}])
+        );
+        // A project the computer can't name is left out, never sent as its ID.
+        let unnamed = offer_project_accounts_in(
+            home,
+            &provider,
+            &all_ids,
+            &chosen,
+            &observed,
+            &BTreeMap::new(),
+            None,
+        );
+        assert_eq!(
+            unnamed["proj-open"]["keptAccounts"],
+            json!([{"accountId": "acct-work", "keptFor": []}])
+        );
+        std::fs::remove_file(path).unwrap();
         // Write restricted, empty, and corrupt (unreadable) records; leave proj-open unrestricted.
         dure_provider_profile::write_project_accounts(
             home,
@@ -1505,7 +1594,8 @@ mod tests {
         let bad_path = dure_provider_profile::project_accounts_path(home, &p_unreadable);
         std::fs::write(&bad_path, b"{not json").unwrap();
 
-        let map = offer_project_accounts_in(home, &provider, &all_ids, &chosen, &observed, None);
+        let map =
+            offer_project_accounts_in(home, &provider, &all_ids, &chosen, &observed, &names, None);
         // acct-work matches its saved identity; acct-resigned does NOT match u-old\0org-co.
         assert_eq!(
             map.get("proj-restricted"),
@@ -1517,5 +1607,17 @@ mod tests {
             Some(&json!({"unreadable": true}))
         );
         assert!(!map.contains_key("proj-open"));
+
+        // Kept elsewhere, but only the accounts of its own set are named.
+        for account in ["acct-work", "acct-resigned"] {
+            crate::project_accounts::keep_for(home, "claude", account, "proj-open");
+        }
+        let names = BTreeMap::from([("proj-open".into(), "notes".into())]);
+        let map =
+            offer_project_accounts_in(home, &provider, &all_ids, &chosen, &observed, &names, None);
+        assert_eq!(
+            map["proj-restricted"],
+            json!({"allowed": [], "keptAccounts": [{"accountId": "acct-work", "keptFor": ["notes"]}]})
+        );
     }
 }

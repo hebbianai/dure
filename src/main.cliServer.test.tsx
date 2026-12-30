@@ -75,7 +75,8 @@ describe("WebView entry services", () => {
 	])("starts one CLI receipt authority for %s", async (_surface, url) => {
 		window.history.replaceState(null, "", url);
 
-		await import("./main");
+		const { appMainReady } = await import("./main");
+		await appMainReady;
 
 		expect(mocks.startCliServer).toHaveBeenCalledOnce();
 		expect(mocks.startSpaceWindowActions).not.toHaveBeenCalled();
@@ -84,7 +85,8 @@ describe("WebView entry services", () => {
 	it("listens for what other windows ask only in the window of a Space that is in its own window", async () => {
 		window.history.replaceState(null, "", "/?popout=held");
 
-		await import("./main");
+		const { appMainReady } = await import("./main");
+		await appMainReady;
 
 		expect(mocks.startSpaceWindowActions).toHaveBeenCalledExactlyOnceWith("held");
 		expect(mocks.startCliServer).toHaveBeenCalledOnce();
@@ -98,7 +100,8 @@ describe("WebView entry services", () => {
 		);
 		const { installQa } = await import("./qa");
 
-		await import("./main");
+		const { appMainReady } = await import("./main");
+		await appMainReady;
 
 		expect(mocks.startCliServer).not.toHaveBeenCalled();
 		expect(mocks.installAppRestartParticipant).not.toHaveBeenCalled();

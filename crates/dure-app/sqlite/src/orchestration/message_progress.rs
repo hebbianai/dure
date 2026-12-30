@@ -41,7 +41,7 @@ pub(crate) const CREATE_DELIVERY_EVENT_CURSOR_INDEX: &str = "CREATE INDEX IF NOT
     ON workflow_interaction_deliveries (authority_key, event_cursor)";
 
 pub(crate) const MESSAGE_PROGRESS_SQL: &str = concat!(
-    "SELECT json_extract(delivery.delivery_json, '$.receipt') AS receipt, ",
+    "SELECT delivery.authority_key AS authority_key, json_extract(delivery.delivery_json, '$.receipt') AS receipt, ",
     "json_extract(delivery.delivery_json, '$.observed_at_ms') AS observed, ",
     "json_extract(delivery.delivery_json, '$.acknowledged_at_ms') AS acknowledged ",
     "FROM workflow_interactions AS interaction ",
@@ -231,6 +231,10 @@ mod tests {
             migrated.schema_info().schema_version,
             CURRENT_STORE_SCHEMA_VERSION
         );
+        let defaults:(Option<String>,Option<String>,i64,i64)=sqlx::query_as(
+            "INSERT INTO child_result_terminal_deliveries(outcome_id,message_id) VALUES ('legacy','legacy') RETURNING operation_id,part_json,generation,waiting"
+        ).fetch_one(&migrated.pool).await.unwrap();
+        assert_eq!(defaults, (None, None, 0, 0));
         let outcome_a = "message.child-result.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
         let outcome_b = "message.child-result.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned();
         let batch = "message.child-results.cccccccccccccccccccccccccccccccc".to_owned();

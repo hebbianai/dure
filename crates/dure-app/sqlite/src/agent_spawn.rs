@@ -314,10 +314,12 @@ pub enum AgentSpawnListing<'a> {
     /// Runs whose operation ID, Agent ID or name equals this selector, or whose
     /// Agent somebody gave that name.
     Selected(&'a str),
-    /// Runs that recorded this exact Session as their parent.
+    /// Runs still reporting to this exact Session.
     ChildrenOfSession(&'a AgentSpawnParentV1),
-    /// Runs that recorded this Agent as their parent, or, without naming an
-    /// Agent, a Session that no Agent but this one and the Run's own ran in.
+    /// Original launches by this Agent, directly or through its unique
+    /// Session. Claim ownership survives notice transfers.
+    StartedByAgent(&'a AgentIdV1),
+    /// Runs whose notices this Agent receives now.
     ChildrenOfAgent(&'a AgentIdV1),
 }
 
@@ -328,6 +330,37 @@ pub(crate) async fn list_receipts(
     after: Option<&OperationIdV1>,
     listing: AgentSpawnListing<'_>,
 ) -> Result<Vec<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
+    Ok(list_with_routes(pool, after, listing, false).await?.0)
+}
+
+impl crate::SqliteDomainStore {
+    pub async fn child_receipts(
+        &self,
+        after: Option<&OperationIdV1>,
+        listing: AgentSpawnListing<'_>,
+    ) -> Result<
+        (
+            Vec<AgentSpawnJournalReceiptV1>,
+            std::collections::BTreeMap<dure_app::AgentIdV1, dure_app::AgentIdV1>,
+        ),
+        DomainStoreErrorV1,
+    > {
+        list_with_routes(&self.pool, after, listing, true).await
+    }
+}
+
+async fn list_with_routes(
+    pool: &SqlitePool,
+    after: Option<&OperationIdV1>,
+    listing: AgentSpawnListing<'_>,
+    include_routes: bool,
+) -> Result<
+    (
+        Vec<AgentSpawnJournalReceiptV1>,
+        std::collections::BTreeMap<dure_app::AgentIdV1, dure_app::AgentIdV1>,
+    ),
+    DomainStoreErrorV1,
+> {
     let mut connection = pool
         .acquire()
         .await
@@ -344,7 +377,12 @@ pub(crate) async fn list_receipts(
                 .ok_or_else(|| storage("missing_agent_spawn_receipt", "catalog receipt missing"))?;
             receipts.push(receipt);
         }
-        Ok(receipts)
+        let routes = if include_routes {
+            crate::SqliteDomainStore::notice_parents_on(&mut connection).await?
+        } else {
+            Default::default()
+        };
+        Ok((receipts, routes))
     }
     .await;
     finish_transaction(&mut connection, "list_agent_spawn_receipts", result).await

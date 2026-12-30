@@ -773,13 +773,25 @@ impl TerminalSurfaceAttachment {
         admits: impl FnOnce() -> bool,
     ) -> Result<InputReceipt, ClientError> {
         Self::answer_local_attention(catalog, expected, attention_id, timeout, |runtime| {
-            let place = offered_option(runtime, attention_id, question, option)
+            let runtime = runtime
+                .filter(|state| state.attention_id.as_deref() == Some(attention_id))
                 .ok_or_else(attention_response_changed)?;
-            let key = option_keys.get(place).copied().ok_or_else(|| {
-                attention_response_not_admitted(
-                    "this question's dialog takes no answer from here; nothing was written",
-                )
-            })?;
+            let key = if runtime.input_reason == Some(crate::AgentInputReason::ResumeChoice) {
+                // The Host recognizes this menu itself. A digit from a
+                // provider-reported question would not answer it.
+                if question != "Resume this long conversation?" || option != "Resume from summary" {
+                    return Err(attention_response_changed());
+                }
+                ("Enter", "Enter")
+            } else {
+                let place = offered_option(Some(runtime), attention_id, question, option)
+                    .ok_or_else(attention_response_changed)?;
+                option_keys.get(place).copied().ok_or_else(|| {
+                    attention_response_not_admitted(
+                        "this question's dialog takes no answer from here; nothing was written",
+                    )
+                })?
+            };
             if !admits() {
                 return Err(attention_response_not_admitted(
                     "the pending question takes no such answer from here; nothing was written",

@@ -47,6 +47,11 @@ const AGENT_START_QUEUE: &str = "agent_spawn.queue.v1";
 const PROJECT_ACCOUNTS: &str = "project_accounts.v1";
 /// Person-confirmed manual-move overrides outside a project's account set.
 const PROJECT_ACCOUNTS_MANUAL_MOVE: &str = "project_accounts.manual_move.v1";
+/// Per-agent usage detail (#5199, #5223, #5249). Older backends omit the breakdown.
+pub(super) const ACCOUNT_USAGE_BY_AGENT_OPERATION: &str = "account_usage.by_agent";
+pub(super) const ACCOUNT_USAGE_BY_AGENT: &str = "account_usage.by_agent.v1";
+const ACCOUNT_USAGE_BY_AGENT_COMPARE: &str = "account_usage.by_agent.compare.v1";
+const ACCOUNT_USAGE_BY_AGENT_MODELS: &str = "account_usage.by_agent.models.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -170,6 +175,11 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
                 == Some(true)
         },
         capability: "agent_spawn.start.v1",
+    },
+    BodyCapability {
+        operations: &["agent_manager.choose"],
+        applies: |body| body.get("caller").is_some(),
+        capability: "agent_manager.notices.v1",
     },
     BodyCapability {
         operations: &["agent_manager.links", "agent_manager.choose"],
@@ -322,6 +332,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.pointer("/atRest/goesOn").is_some(),
         capability: "agent_runtime.transition.at_rest.goes_on.v1",
     },
+    // A move to another provider that waits for its agent's rest (#2857): a
+    // backend with only the entry below never makes it. The first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| body.get("atRest").is_some() && body.get("targetProviderId").is_some(),
+        capability: "agent_runtime.transition.provider_move.when_idle.v1",
+    },
     // A change that waits for its agent's rest instead of being refused
     // while the agent is busy (#3902); an older backend refuses the field.
     // Before the two entries below, whose fields the same body may carry:
@@ -424,6 +441,11 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         capability: "provider_launch_defaults.features.v1",
     },
     BodyCapability {
+        operations: &[ACCOUNT_USAGE_BY_AGENT_OPERATION],
+        applies: |body| body.get("compare").is_some(),
+        capability: ACCOUNT_USAGE_BY_AGENT_COMPARE,
+    },
+    BodyCapability {
         operations: &["schedule.occurrences", "schedule.inspect"],
         applies: |body| {
             body.get("includeRuntime")
@@ -500,13 +522,14 @@ const LOCAL_PROFILE: &str = "local";
 /// provider conversations after confirmation (#4898), or answering a pull
 /// request for the person (#4940). Settings opens in a full window, the main
 /// one or one torn out.
-const FULL_WINDOWS_ONLY: [&str; 7] = [
+const FULL_WINDOWS_ONLY: [&str; 8] = [
     "agent_runtime.pr_review.person_answer.v1",
     "client_link.consent.ask",
     "client_link.consent.wait",
     "client_link.consent.put",
     "client_link.relay.ask",
     "client_link.relay.put",
+    "macos_local_network.request",
     "storage.conversations.remove",
 ];
 
@@ -583,6 +606,9 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | AGENT_START_QUEUE
                     | PROJECT_ACCOUNTS
                     | PROJECT_ACCOUNTS_MANUAL_MOVE
+                    | ACCOUNT_USAGE_BY_AGENT
+                    | ACCOUNT_USAGE_BY_AGENT_COMPARE
+                    | ACCOUNT_USAGE_BY_AGENT_MODELS
             ) && enabled_in_build(capability)
         })
 }
@@ -600,12 +626,46 @@ pub(super) fn schedule_progress(operation: &str, declared: &[String]) -> Option<
     .then_some(PROGRESS)
 }
 
+/// Which account keep stopped a scheduled run (#3734), beside the other forms
+/// of these reads. An older backend omits it.
+pub(super) fn schedule_account_keep(operation: &str, declared: &[String]) -> Option<&'static str> {
+    const KEEPS: &str = "account_keeps.v1";
+    (matches!(operation, "schedule.occurrences" | "schedule.inspect")
+        && declared.iter().any(|name| name == KEEPS))
+    .then_some(KEEPS)
+}
+
 /// Removal-paused state is independent of the target and runtime forms of
 /// `schedule.list` (#5213). Older backends omit it.
 pub(super) fn schedule_removal_pause(operation: &str, declared: &[String]) -> Option<&'static str> {
     const REMOVAL_PAUSE: &str = "schedule.removal_pause_v1";
     (operation == "schedule.list" && declared.iter().any(|name| name == REMOVAL_PAUSE))
         .then_some(REMOVAL_PAUSE)
+}
+
+/// Extra `account_usage.by_agent` capabilities declared by the backend (#5199, #5223, #5249).
+/// `compare.v1` enables the own/fork/unknown split even without `compare: true`;
+/// `models.v1` adds cross-login per-model aggregation only when `compare.v1` is also
+/// declared and no `accountId` filter is set.
+pub(super) fn account_usage_by_agent_optional(
+    body: &serde_json::Value,
+    declared: &[String],
+) -> Vec<&'static str> {
+    let mut extras = Vec::new();
+    let has_compare = declared
+        .iter()
+        .any(|name| name == ACCOUNT_USAGE_BY_AGENT_COMPARE);
+    if has_compare {
+        extras.push(ACCOUNT_USAGE_BY_AGENT_COMPARE);
+        if body.get("accountId").is_none()
+            && declared
+                .iter()
+                .any(|name| name == ACCOUNT_USAGE_BY_AGENT_MODELS)
+        {
+            extras.push(ACCOUNT_USAGE_BY_AGENT_MODELS);
+        }
+    }
+    extras
 }
 
 /// The missed word to continue a stopped turn (#4621), in every answer that
@@ -1026,6 +1086,8 @@ mod tests {
                 "client_link.relay.ask",
                 "client_link.relay.put",
                 "client_link.relay.remove",
+                "macos_local_network.request",
+                "macos_local_network.status",
                 "projects.reader",
                 "projects.resolve",
                 "provider_credential_profile.clear_name",
@@ -1066,6 +1128,7 @@ mod tests {
             super::CONVERSATION_HOLDER,
             super::FAULT_CHOICE,
             super::HEAVY_TURN,
+            "macos_local_network.v1",
             super::GEMINI_EXTENSION,
             "agent_runtime.native_session.resolve.v1",
             "agent_runtime.pr_review.person_answer.v1",
@@ -1214,13 +1277,19 @@ mod tests {
             Some("agent_runtime.transition.at_rest.goes_on.v1")
         );
         // Whatever else the body carries: the first match decides.
-        for body in [
-            serde_json::json!({"agentId": "agent-1", "atRest": {}}),
-            serde_json::json!({"agentId": "agent-1", "atRest": {}, "targetProviderId": "codex"}),
+        for (body, capability) in [
+            (
+                serde_json::json!({"agentId": "agent-1", "atRest": {}}),
+                "agent_runtime.transition.at_rest.v1",
+            ),
+            (
+                serde_json::json!({"agentId": "agent-1", "atRest": {}, "targetProviderId": "codex"}),
+                "agent_runtime.transition.provider_move.when_idle.v1",
+            ),
         ] {
             assert_eq!(
                 super::operation_body_capability(operation, &body),
-                Some("agent_runtime.transition.at_rest.v1")
+                Some(capability)
             );
         }
         assert_eq!(
@@ -1356,6 +1425,19 @@ mod tests {
                 selected.profile.expected.capabilities.pop();
             }
         }
+    }
+
+    #[test]
+    fn a_run_names_its_account_keep_where_the_backend_knows_keeps() {
+        let keeps = "account_keeps.v1";
+        let declared = [keeps.to_owned()];
+        for operation in ["schedule.occurrences", "schedule.inspect"] {
+            let named = super::schedule_account_keep(operation, &declared);
+            assert_eq!(named, Some(keeps));
+            assert_eq!(super::schedule_account_keep(operation, &[]), None);
+        }
+        let listed = super::schedule_account_keep("schedule.list", &declared);
+        assert_eq!(listed, None);
     }
 
     #[cfg(unix)]
@@ -1580,6 +1662,22 @@ mod tests {
             assert_eq!(
                 operation_body_capability(operation, &serde_json::json!({})),
                 super::operation_capability(operation)
+            );
+        }
+    }
+
+    #[test]
+    fn moving_notices_requires_an_explicit_caller_and_capability() {
+        for caller in [
+            serde_json::Value::Null,
+            serde_json::json!({"agentId":"parent"}),
+        ] {
+            assert_eq!(
+                super::operation_body_capability(
+                    "agent_manager.choose",
+                    &serde_json::json!({"caller":caller})
+                ),
+                Some("agent_manager.notices.v1")
             );
         }
     }
@@ -2056,6 +2154,15 @@ mod tests {
         assert!(
             super::window_may_send("project_accounts.clear", Some("server"), true, false).is_err()
         );
+        assert_eq!(
+            operation_capability("account_keeps.list"),
+            Some("account_keeps.v1")
+        );
+        assert_eq!(
+            operation_capability("account_keeps.set"),
+            Some("account_keeps.signed.v1")
+        );
+        assert!(super::window_may_send("account_keeps.set", Some("server"), true, false).is_err());
         // suggest_provider only requires project_accounts.v1 when projectId is sent.
         assert_eq!(
             super::operation_body_capability(
@@ -2097,5 +2204,121 @@ mod tests {
                 "{operation}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn account_usage_by_agent_negotiates_v1_compare_and_models_independently() {
+        use super::super::{
+            required_capabilities, serialize_request, ProfileEndpoint, SupportedOperation,
+        };
+        use dure_backend_client::test_support::ssh_selected;
+        use serde_json::{json, Value};
+
+        for capability in [
+            super::ACCOUNT_USAGE_BY_AGENT,
+            super::ACCOUNT_USAGE_BY_AGENT_COMPARE,
+            super::ACCOUNT_USAGE_BY_AGENT_MODELS,
+        ] {
+            assert!(
+                !super::requestable_capabilities().any(|name| name == capability),
+                "older hosts should not require {capability}"
+            );
+        }
+        assert_eq!(
+            super::window_may_send(
+                super::ACCOUNT_USAGE_BY_AGENT_OPERATION,
+                Some("server"),
+                true,
+                false
+            ),
+            Ok(())
+        );
+        let compare_body = json!({"schemaVersion": 1, "hours": 24, "compare": true});
+        let plain_body = json!({"schemaVersion": 1, "hours": 24});
+        let account_body =
+            json!({"schemaVersion": 1, "hours": 24, "accountId": "work", "compare": true});
+
+        // Host predating v1 fails immediately on v1 even when compare is requested.
+        let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let compare_op =
+            SupportedOperation::parse(super::ACCOUNT_USAGE_BY_AGENT_OPERATION, &compare_body)
+                .unwrap();
+        let err = compare_op.required(&selected, &compare_body).unwrap_err();
+        assert_eq!(err.code, "backend_transport_capability_missing");
+        assert_eq!(
+            err.details,
+            Some(json!({"capability": super::ACCOUNT_USAGE_BY_AGENT}))
+        );
+
+        // Host with v1 only refuses compare.v1 and accepts plain body with base capabilities only.
+        selected
+            .profile
+            .expected
+            .capabilities
+            .push(super::ACCOUNT_USAGE_BY_AGENT.into());
+        let base = required_capabilities(&selected, super::ACCOUNT_USAGE_BY_AGENT).unwrap();
+        let err = compare_op.required(&selected, &compare_body).unwrap_err();
+        assert_eq!(err.code, "backend_transport_capability_missing");
+        assert_eq!(
+            err.details,
+            Some(json!({"capability": super::ACCOUNT_USAGE_BY_AGENT_COMPARE}))
+        );
+        let plain_op =
+            SupportedOperation::parse(super::ACCOUNT_USAGE_BY_AGENT_OPERATION, &plain_body)
+                .unwrap();
+        assert_eq!(plain_op.required(&selected, &plain_body).unwrap(), base);
+
+        // Host with v1 + compare.v1 (without models.v1) sends base + compare.v1 on both bodies.
+        selected
+            .profile
+            .expected
+            .capabilities
+            .push(super::ACCOUNT_USAGE_BY_AGENT_COMPARE.into());
+        let mut with_compare = base.clone();
+        with_compare.push(super::ACCOUNT_USAGE_BY_AGENT_COMPARE);
+        assert_eq!(
+            compare_op.required(&selected, &compare_body).unwrap(),
+            with_compare
+        );
+        assert_eq!(
+            plain_op.required(&selected, &plain_body).unwrap(),
+            with_compare
+        );
+
+        // Host with v1 + compare.v1 + models.v1 appends models.v1 when unfiltered, omits for accountId.
+        selected
+            .profile
+            .expected
+            .capabilities
+            .push(super::ACCOUNT_USAGE_BY_AGENT_MODELS.into());
+        let mut with_models = with_compare.clone();
+        with_models.push(super::ACCOUNT_USAGE_BY_AGENT_MODELS);
+        let full = compare_op.required(&selected, &compare_body).unwrap();
+        assert_eq!(full, with_models);
+        let wire = serialize_request(
+            &selected,
+            "usage-1",
+            compare_op.name,
+            &compare_body,
+            &full,
+            None,
+        )
+        .unwrap();
+        let request: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(
+            request["expected"]["requiredCapabilities"],
+            json!(with_models)
+        );
+        let account_op =
+            SupportedOperation::parse(super::ACCOUNT_USAGE_BY_AGENT_OPERATION, &account_body)
+                .unwrap();
+        assert_eq!(
+            account_op.required(&selected, &account_body).unwrap(),
+            with_compare
+        );
     }
 }

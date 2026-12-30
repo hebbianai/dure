@@ -8,15 +8,16 @@ use dure_app::{
     AgentPendingRequestKindV1, AgentProviderRuntimeFenceV1, AgentQueueRuntimeRead,
     AgentQueuedInputPageV1, AgentQueuedInputRouteV1, AgentQueuedInputV1, AgentQueuedInputWaitV1,
     AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentRuntimeSelectionV1,
-    AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
-    AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, DomainStoreErrorV1,
-    DomainStoreFuture,
+    AgentStartTurnIntentV1, AgentTimelineCursorV1, AgentTimelineEpochV1, AgentTimelineItemBodyV1,
+    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTurnEffectReceiptV1,
+    AgentTurnEffectStateV1, DomainStoreErrorV1, DomainStoreFuture, ProviderIdV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use crate::SqliteDomainStore;
 use crate::agent_queued_steer::{Waiting, ended_unread_on, next_for_person_turn_on, next_on};
+use crate::agent_runtime_close::EFFECTIVE_CLOSE;
 use crate::agent_runtime_transition::{active_transition_on, selection_on};
 use crate::agent_timeline::{
     active_turn_for_session, append_item_on, binding_for_agent_on, pending_for_runtime,
@@ -96,7 +97,47 @@ fn conflict(id: &AgentClientMessageIdV1, reason: &str) -> DomainStoreErrorV1 {
     }
 }
 
+/// A requeued input can keep an earlier queue position than its receipt.
+pub struct QueuedInputPosition {
+    pub requested_at_ms: i64,
+    pub queued_sequence: i64,
+    pub cursor: AgentTimelineCursorV1,
+}
+
 impl SqliteDomainStore {
+    /// Read all waiting positions together, including ties across a handover.
+    /// Paging by sequence alone can skip inputs from another timeline.
+    pub async fn queued_input_positions(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+    ) -> Result<Vec<QueuedInputPosition>, DomainStoreErrorV1> {
+        let sql = format!(
+            "SELECT json_extract(queued.record_json, '$.intent.requestedAtMs'),
+                    queued.queued_sequence,
+                    json_extract(queued.record_json, '$.timelineCursor.epoch'),
+                    json_extract(queued.record_json, '$.timelineCursor.sequence')
+             {} ORDER BY queued.queued_sequence",
+            turn_inputs_sql()
+        );
+        sqlx::query_as::<_, (i64, i64, String, i64)>(sqlx::AssertSqlSafe(sql))
+            .bind(session.as_str())
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_queued_input_positions", error))?
+            .into_iter()
+            .map(|(requested_at_ms, queued_sequence, epoch, sequence)| {
+                let epoch = AgentTimelineEpochV1::new(epoch)
+                    .map_err(|error| corrupt_identifier("queued input epoch", error))?;
+                Ok(QueuedInputPosition {
+                    requested_at_ms,
+                    queued_sequence,
+                    cursor: AgentTimelineCursorV1 { epoch, sequence },
+                })
+            })
+            .collect()
+    }
+
     /// A canceled input (including a refused steer's fallback) stays withdrawn
     /// unless an edit is in the queue or has reached a turn. Read only indexed
     /// IDs and states, even when the provider has stopped. Domain IDs cannot
@@ -423,6 +464,32 @@ pub(crate) async fn cancel_pending_on(
             at_ms,
         )
         .await?;
+    }
+    Ok(())
+}
+
+/// Withdraws the handover to `binding`'s provider that an unsettled move left
+/// unread, when the Agent goes back to `source`, which it moved away from:
+/// that provider knows the work. What else waits comes along.
+pub(crate) async fn withdraw_handover_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    source: &ProviderIdV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    for (id, notice) in crate::remote_message_notices::waiting_on(connection, session).await? {
+        if notice.from_provider.as_ref() != Some(source)
+            || notice.provider.as_ref() != Some(&binding.provider_id)
+        {
+            continue;
+        }
+        if let Some(handover) = receipt_on(connection, session, &id).await?
+            && handover.state == AgentQueuedTurnStateV1::Queued
+        {
+            let canceled = AgentQueuedTurnStateV1::Canceled;
+            record_state_on(connection, binding, &handover.intent, canceled, at_ms).await?;
+        }
     }
     Ok(())
 }
@@ -855,9 +922,12 @@ async fn next_resting_handover_on(
         .map(|notice| (next, notice)))
 }
 
-/// The resting handovers in this timeline, newest first, which no provider
-/// read ahead of `input`; none where `input` is a command
-/// ([`provider_command`]).
+/// The handovers in this timeline, newest first and each once, which no
+/// provider read ahead of `input`: of a move that left the Agent at rest, and
+/// one whose own turn was refused or ended unread. None where `input` is a
+/// command ([`provider_command`]), and none that `input` or a newer one holds:
+/// a handover given again has a note ahead of it, and one of a later move holds
+/// the one before.
 pub(crate) async fn unread_handovers(
     pool: &SqlitePool,
     session: &AgentInteractionSessionIdV1,
@@ -872,10 +942,10 @@ pub(crate) async fn unread_handovers(
         return Ok(Vec::new());
     }
     let read = newest_read_turn_on(&mut connection, &binding).await?;
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(RESTING_HANDOVERS)
+    let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(HANDOVERS)
         .bind(session.as_str())
         .bind(binding.timeline_epoch.as_str())
-        .bind(read)
+        .bind(read.as_ref().map_or(0, |(started, _)| *started))
         .fetch_all(&mut *connection)
         .await
         .map_err(|error| map_sqlx("read_unread_handovers", error))?;
@@ -884,7 +954,7 @@ pub(crate) async fn unread_handovers(
     }
     let moves: Vec<(i64, &str)> = rows
         .iter()
-        .map(|(sequence, provider, _)| (*sequence, provider.as_str()))
+        .map(|(sequence, provider, ..)| (*sequence, provider.as_str()))
         .collect();
     let oldest = moves.last().map_or(0, |(sequence, _)| *sequence);
     // A turn ran on the provider of its own time.
@@ -892,14 +962,23 @@ pub(crate) async fn unread_handovers(
         let ran_on = moves.iter().find(|(moved, _)| *moved < started);
         ran_on.is_some_and(|(_, provider)| provider_command(provider, input))
     };
-    let read_until = read_turn_on(&mut connection, &binding, oldest, command).await?;
+    let later = read_turn_on(&mut connection, &binding, oldest, command).await?;
+    // A turn's start stands before the handover it was given itself.
+    let was_read = |at: i64, given: Option<&str>| {
+        let turns = [&read, &later].into_iter().flatten();
+        turns
+            .into_iter()
+            .any(|(started, message)| at < *started || given == Some(message.as_str()))
+    };
     let mut unread = Vec::new();
-    for (_, _, row) in rows
+    for (_, _, row, _) in rows
         .iter()
-        .take_while(|(sequence, ..)| *sequence > read_until)
+        .take_while(|(at, _, _, given)| !was_read(*at, given.as_deref()))
     {
         if let AgentTimelineItemBodyV1::Notice { markdown, .. } =
-            serde_json::from_str(row).map_err(|error| serialization("resting handover", error))?
+            serde_json::from_str(row).map_err(|error| serialization("handover", error))?
+            && !input.contains(&markdown)
+            && !unread.iter().any(|told: &String| told.contains(&markdown))
         {
             unread.push(markdown);
         }
@@ -907,15 +986,21 @@ pub(crate) async fn unread_handovers(
     Ok(unread)
 }
 
-/// The resting handovers after ?3, newest first, each with the provider the
-/// Agent moved to. No index holds them, so ?3 keeps a long conversation from
-/// being read whole.
-pub(crate) const RESTING_HANDOVERS: &str = "\
-    SELECT sequence, json_extract(body_json, '$.notice.provider'), body_json \
-    FROM agent_timeline_rows \
+/// The handovers after ?3, newest first, each with the provider the Agent
+/// moved to, but one whose own turn is being started: that one is on its way.
+/// No index holds them, so ?3 keeps a long conversation from being read whole.
+pub(crate) const HANDOVERS: &str = "\
+    SELECT sequence, json_extract(body_json, '$.notice.provider'), body_json, \
+      client_message_id \
+    FROM agent_timeline_rows AS handover \
     WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
-      AND turn_id IS NULL AND body_type = 'notice' \
+      AND body_type = 'notice' \
       AND json_extract(body_json, '$.notice.fromProvider') IS NOT NULL \
+      AND (turn_id IS NULL OR NOT EXISTS ( \
+        SELECT 1 FROM agent_turn_effects AS effect \
+        WHERE effect.interaction_session_id = handover.interaction_session_id \
+          AND effect.client_message_id = handover.client_message_id \
+          AND effect.state = 'prepared')) \
     ORDER BY sequence DESC";
 
 /// The newest turn between ?3 and ?4 that a provider accepted.
@@ -932,7 +1017,7 @@ pub(crate) const ACCEPTED_START: &str = "\
     ORDER BY started.sequence DESC LIMIT 1";
 
 /// Where the newest turn after `since` began that a provider accepted and
-/// read; 0 without one. A turn doesn't count whose provider's process ended
+/// read, and its message. A turn doesn't count whose provider's process ended
 /// without reading its message, whatever became of that message since, nor
 /// one whose message `command` takes, by where it stands and its text: that
 /// one was given no handover.
@@ -941,7 +1026,7 @@ async fn read_turn_on(
     binding: &AgentInteractionBindingV1,
     since: i64,
     command: impl Fn(i64, &str) -> bool,
-) -> Result<i64, DomainStoreErrorV1> {
+) -> Result<Option<(i64, AgentClientMessageIdV1)>, DomainStoreErrorV1> {
     let session = &binding.interaction_session_id;
     let mut started = accepted_start_on(connection, binding, since, i64::MAX).await?;
     while let Some((mut sequence, message)) = started {
@@ -958,11 +1043,11 @@ async fn read_turn_on(
             .await?
             .is_some_and(|effect| command(sequence, &effect.intent.input));
         if !commanded && !ended_unread_on(connection, binding, sequence, &message).await? {
-            return Ok(sequence);
+            return Ok(Some((sequence, message)));
         }
         started = older;
     }
-    Ok(0)
+    Ok(None)
 }
 
 async fn accepted_start_on(
@@ -987,13 +1072,13 @@ async fn accepted_start_on(
     Ok(Some((sequence, message)))
 }
 
-/// A turn whose provider had read every handover before it, 0 without one:
-/// what is looked for stands after it. A message like a command doesn't count
+/// A turn whose provider had read every handover before it: what is looked for
+/// stands after it. A message like a command doesn't count
 /// here whatever provider it went to, which only looks further back.
 async fn newest_read_turn_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
-) -> Result<i64, DomainStoreErrorV1> {
+) -> Result<Option<(i64, AgentClientMessageIdV1)>, DomainStoreErrorV1> {
     read_turn_on(connection, binding, 0, |_, input| input.starts_with('/')).await
 }
 
@@ -1469,10 +1554,30 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
     fn agents_with_queued_turns(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>> {
         Box::pin(async move {
             let eligible = not_unconfirmed_fallback_sql(1);
-            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!("SELECT DISTINCT session.agent_id FROM agent_queued_turns AS queued JOIN agent_interaction_sessions AS session USING (interaction_session_id) WHERE queued.state = 'queued' AND {eligible} ORDER BY session.agent_id")))
-                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                .fetch_all(&self.pool).await.map_err(|error| map_sqlx("read_queued_agents", error))?
-                .into_iter().map(|id| AgentIdV1::new(id).map_err(|error| corrupt_identifier("queued agent", error))).collect()
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+                "SELECT DISTINCT session.agent_id \
+                 FROM agent_queued_turns AS queued \
+                 JOIN agent_interaction_sessions AS session USING (interaction_session_id) \
+                 WHERE queued.state = 'queued' AND {eligible} \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM agent_runtime_selections AS selections \
+                       WHERE selections.agent_id = session.agent_id \
+                         AND selections.interaction_profile != 'structured_protocol' \
+                   ) \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM agent_runtime_selections AS selections \
+                       JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE} \
+                       WHERE selections.agent_id = session.agent_id AND closes.state = 'stopped' \
+                   ) \
+                 ORDER BY session.agent_id"
+            )))
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_queued_agents", error))?
+            .into_iter()
+            .map(|id| AgentIdV1::new(id).map_err(|error| corrupt_identifier("queued agent", error)))
+            .collect()
         })
     }
 

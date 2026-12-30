@@ -287,6 +287,22 @@ function bundleProcessGroups(processes, context, { readFile = readFileSync } = {
 }
 
 const HMUX_HOST_COMMAND = /^(?:\/[^\s]*|\/(?:(?!\s\/|\s-).)*)\/hmux-runtime(?:-[^\s/]+)?\s+internal-hmux-host$/;
+const CONTROL_PLANE_SERVE_COMMAND =
+  /^(?:\/[^\s]*|\/(?:(?!\s\/|\s-).)*)\/dure-control-plane(?:-[^\s/]+)?\s+serve(?:\s|$)/;
+
+function describeStarterLaunch(entry, byPid, context) {
+  const parent = byPid.get(entry.parentPid);
+  const parentBundle = parent && parent.pid !== entry.pid ? bundleProcess(parent.command) : null;
+  const viaStarter = Boolean(
+    parentBundle && classifyAppBundle(parentBundle.bundlePath, context) === "session_starter",
+  );
+  return {
+    processId: entry.pid,
+    launchMode: viaStarter ? "launchd_starter" : "direct",
+    starterProcessId: viaStarter ? parent.pid : null,
+    starterBundlePath: viaStarter ? parentBundle.bundlePath : null,
+  };
+}
 
 /**
  * Every live Hmux Host process and how it was started: through the macOS
@@ -298,19 +314,45 @@ function inspectSessionLaunches(processes, context) {
   const sessions = [];
   for (const entry of processes) {
     if (!HMUX_HOST_COMMAND.test(String(entry.command ?? ""))) continue;
-    const parent = byPid.get(entry.parentPid);
-    const parentBundle = parent && parent.pid !== entry.pid ? bundleProcess(parent.command) : null;
-    const viaStarter = Boolean(
-      parentBundle && classifyAppBundle(parentBundle.bundlePath, context) === "session_starter",
-    );
-    sessions.push({
-      processId: entry.pid,
-      launchMode: viaStarter ? "launchd_starter" : "direct",
-      starterProcessId: viaStarter ? parent.pid : null,
-      starterBundlePath: viaStarter ? parentBundle.bundlePath : null,
-    });
+    sessions.push(describeStarterLaunch(entry, byPid, context));
   }
   return sessions.sort((left, right) => left.processId - right.processId);
+}
+
+/**
+ * The live local backend (`dure-control-plane serve`) and how it was started:
+ * through the macOS launchd session starter (`launchd_starter`) or directly
+ * (`direct`). When `backendProcessId` is known from `control-plane.json`,
+ * inspect that exact process so a transient first `serve` waiting out its
+ * handoff window is never mistaken for the active backend. When the caller
+ * explicitly reports `backendRunning: false` (this `DURE_HOME` has no running
+ * backend), return `null` instead of matching another `DURE_HOME`'s backend.
+ */
+function inspectBackendLaunch(
+  processes,
+  context,
+  { backendProcessId = null, backendRunning = undefined } = {},
+) {
+  if (!Array.isArray(processes)) return null;
+  if (backendRunning === false) return null;
+  const byPid = new Map(processes.map((entry) => [entry.pid, entry]));
+  if (Number.isSafeInteger(backendProcessId) && backendProcessId > 0) {
+    const exact = byPid.get(backendProcessId);
+    if (exact && CONTROL_PLANE_SERVE_COMMAND.test(String(exact.command ?? ""))) {
+      return describeStarterLaunch(exact, byPid, context);
+    }
+    return null;
+  }
+  const matches = processes
+    .filter((entry) => CONTROL_PLANE_SERVE_COMMAND.test(String(entry.command ?? "")))
+    .map((entry) => describeStarterLaunch(entry, byPid, context))
+    .sort((left, right) => {
+      if (left.launchMode !== right.launchMode) {
+        return left.launchMode === "launchd_starter" ? -1 : 1;
+      }
+      return left.processId - right.processId;
+    });
+  return matches[0] ?? null;
 }
 
 /**
@@ -433,6 +475,8 @@ function sessionRuntime(processes, sessionProcessId, responsibleProcessId) {
 export function inspectRuntimeIdentity({
   home,
   appProcessId = null,
+  backendProcessId = null,
+  backendRunning = undefined,
   sessionProcessId = process.pid,
   responsibleProcessId = null,
   controlDirectory = null,
@@ -475,6 +519,9 @@ export function inspectRuntimeIdentity({
     state: processes ? "available" : "process_table_unavailable",
     currentBundlePath: context.currentBundlePath,
     app,
+    backend: processes
+      ? inspectBackendLaunch(processes, context, { backendProcessId, backendRunning })
+      : null,
     session,
     sessions: processes ? inspectSessionLaunches(processes, context) : [],
     otherBundles: processes ? bundleProcessGroups(processes, context, { readFile }) : [],

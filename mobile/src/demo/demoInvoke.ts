@@ -45,6 +45,7 @@ import type { AgentChatContextAnswer } from "../chatContextCommands";
 import type { HubAgentSettingKind } from "@/lib/hub/agentSettingWire";
 import type { RemoteSession } from "../sessions";
 import type { NewAnswer } from "../newAgent";
+import type { ProviderMoveAnswer } from "../providerMoveWire";
 import type { SessionAccountChoice, SessionAccountOutcome } from "../sessionAccountWire";
 import {
   BRANCHES,
@@ -666,6 +667,11 @@ const handlers: Record<string, Handler> = {
     }
     demoAccountOf.set(sessionId, target);
     return { outcome: "switched", accounts: demoAccounts(sessionId), detail: null, code: null };
+  },
+  // No demo row offers another provider.
+  hub_provider_move: (args): ProviderMoveAnswer => {
+    hubState(str(args, "id"));
+    return { outcome: "refused", code: "unsupported" };
   },
   // The demo computer applies a setting to its own agent row, the way the
   // desktop applies it to the Agent the row names.

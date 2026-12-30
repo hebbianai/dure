@@ -3,6 +3,7 @@
 import { containsCliControlCharacter } from "@/lib/cli/cliTextBoundary";
 import type { FileRevealPosition } from "@/lib/files/fileReveal";
 import type { FileTarget } from "@/lib/files/fileTarget";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { localFilePanePath } from "../../../cli/lib/contracts/local-file-pane.mjs";
 
 const STORAGE_KEY = "dure:file-presentation";
@@ -76,7 +77,7 @@ export function fileBaseName(path: string): string {
 type PresentationStorage = Pick<Storage, "getItem" | "setItem">;
 
 export function readFilePresentation(
-	storage: PresentationStorage = localStorage,
+	storage: PresentationStorage = clientStorage,
 ): FilePresentation | undefined {
 	try {
 		const stored = storage.getItem(STORAGE_KEY);
@@ -89,7 +90,7 @@ export function readFilePresentation(
 /** Store before announcing, so a window that subscribes late still reads the latest record. */
 export function storeFilePresentation(
 	presentation: FilePresentation,
-	storage: PresentationStorage = localStorage,
+	storage: PresentationStorage = clientStorage,
 ): void {
 	try {
 		storage.setItem(STORAGE_KEY, JSON.stringify(presentation));

@@ -11,6 +11,7 @@ import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import {
 	type AgentWaitingChangeEdit,
 	agentWaitingChange,
+	backendKeepsProviderMove,
 	backendWaitsForRest,
 	waitingChangeAsks,
 	waitingChangeRequest,
@@ -98,7 +99,7 @@ export interface AgentRuntimeTransitionRequest {
 	targetLaunchSelection?: DureAgentRuntimeLaunchSelectionTargetV1;
 	targetLaunchSelectionUpdate?: AgentRuntimeLaunchSelectionUpdateV1;
 	credentialAction?: AgentRuntimeCredentialAction;
-	/** Another provider a Chat agent goes on with, as the same agent: the
+	/** Another provider the agent goes on with, as the same agent: the
 	 * login `credentialAction` names is that provider's (#2857). */
 	targetProviderId?: Provider;
 	/** The person agreed that the accounts share their conversations. */
@@ -134,6 +135,9 @@ export interface AgentRuntimeAtRestRequest
 		| "beforeTransition"
 	> {
 	readonly edit: AgentWaitingChangeEdit;
+	/** The change it is about, where another may wait by now: then nothing
+	 * is changed. */
+	readonly expectedChangeId?: string;
 	/** The person confirmed that it applies at once, over the agent's work
 	 * when the agent is busy. That is the request it always was: it does not
 	 * wait, and it ends the change it was built on. */
@@ -173,7 +177,7 @@ export const transitionAgentRuntime = async (
  * gets the request every backend got before, and its busy answer is the
  * refusal it was. */
 export const transitionAgentRuntimeAtRest = (
-	{ edit, now, ...request }: AgentRuntimeAtRestRequest,
+	{ edit, now, expectedChangeId, ...request }: AgentRuntimeAtRestRequest,
 	observer?: AgentRuntimeTransitionObserver,
 ): Promise<AgentRuntimeAtRestOutcome> => {
 	const once = (
@@ -189,7 +193,7 @@ export const transitionAgentRuntimeAtRest = (
 					expectedSourceRevision,
 				},
 				observer,
-				{ edit, now },
+				{ edit, now, expectedChangeId },
 			),
 		);
 	if (!now) return once("preserve");
@@ -215,14 +219,14 @@ async function transitionOnce(
 		targetLaunchSelection,
 		targetLaunchSelectionUpdate: askedLaunchSelectionUpdate,
 		credentialAction: askedCredentialAction,
-		targetProviderId,
+		targetProviderId: askedProviderId,
 		shareConversations,
 		projectAccountsOverride,
 		keepCurrentLogin,
 		beforeTransition,
 	}: AgentRuntimeTransitionRequest,
 	observer?: AgentRuntimeTransitionObserver,
-	atRest?: Pick<AgentRuntimeAtRestRequest, "edit" | "now">,
+	atRest?: Pick<AgentRuntimeAtRestRequest, "edit" | "now" | "expectedChangeId">,
 ): Promise<AgentRuntimeAtRestOutcome> {
 	const initialAgent = resolveTargetAgent(agentId, backendProfileId);
 	// A setting edit names the conversation visible at invocation. Runtime
@@ -300,6 +304,9 @@ async function transitionOnce(
 			atRest.edit,
 			atRest.now === true,
 		);
+	if (atRest?.expectedChangeId !== undefined && kept?.changeId !== atRest.expectedChangeId) {
+		throw new Error("client_agent_runtime_transition_conflict");
+	}
 	// Asked to go on already: its backend tells the agent, so a second press
 	// that didn't see the change yet must not tell it too (#4621).
 	if (atRest?.edit.goesOn && kept?.goesOnFrom !== undefined && kept.cause === undefined) {
@@ -315,11 +322,13 @@ async function transitionOnce(
 	const targetLaunchSelectionUpdate = asked
 		? asked.targetLaunchSelectionUpdate
 		: askedLaunchSelectionUpdate;
+	const targetProviderId = asked ? asked.moveTo?.provider : askedProviderId;
+	const chosenAccount = asked?.moveTo?.account ?? asked?.account;
 	// A Chat starts on the login its agent runs on, unless another waits.
 	const credentialAction: AgentRuntimeCredentialAction | undefined = !asked
 		? askedCredentialAction
-		: asked.account
-			? { targetCredentialId: asked.account.id }
+		: chosenAccount
+			? { targetCredentialId: chosenAccount.id }
 			: asked.targetInteractionProfile === "structured_protocol"
 				? {
 						targetCredentialId:
@@ -332,14 +341,17 @@ async function transitionOnce(
 	const movesProvider =
 		targetProviderId !== undefined &&
 		targetProviderId !== initialAgent.provider;
-	// The Chat page can take the move into the store before its receipt comes
-	// back: the store then already shows what the receipt names.
+	// A read of the backend can take the move into the store before its receipt
+	// comes back: the store then already shows what the receipt names. A new
+	// terminal is known by its session, as it may name its conversation later.
 	const storeShowsMove = (result: DureAgentRuntimeTransitionResultV1) => {
 		if (!movesProvider) return false;
 		const current = resolveTargetAgent(agentId, backendProfileId);
 		return (
 			current.provider === result.providerId &&
-			current.conversationId === (result.providerConversationRef ?? undefined)
+			(result.interactionProfile === "native_cli"
+				? current.sessionId === result.sessionId
+				: current.conversationId === (result.providerConversationRef ?? undefined))
 		);
 	};
 	const commit = async (
@@ -352,7 +364,13 @@ async function transitionOnce(
 			if (storeShowsMove(result)) return { kind: "applied", result };
 			throw error;
 		}
-		if (!movesProvider) assertConversation(result.providerConversationRef);
+		// Nor does one that starts an agent this window still shows on the
+		// provider it had before, which only a stopped agent's can be.
+		if (
+			!movesProvider &&
+			(projectionContext?.agent.providerId ?? initialAgent.provider) === initialAgent.provider
+		)
+			assertConversation(result.providerConversationRef);
 		const projected = withAgentRuntimeProjectionContext(
 			result,
 			observation.routeAuthority,
@@ -552,7 +570,7 @@ async function transitionOnce(
 		atRest !== undefined &&
 		!atRest.now &&
 		sourceStopPolicy === "preserve" &&
-		(await backendWaitsForRest(observation.backendProfileId));
+		(await (asked?.moveTo ? backendKeepsProviderMove : backendWaitsForRest)(observation.backendProfileId));
 	if (assertSelectedAuthority) await assertSelectedAuthority();
 	beforeTransition?.();
 	const change = {

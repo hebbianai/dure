@@ -593,6 +593,7 @@ fn present_ended(shown: &mut SessionPresentation) {
     shown.at_limit = None;
     shown.switching_account = None;
     shown.terminal_dialog = None;
+    shown.resume_choice = None;
     shown.held_prompts = None;
 }
 
@@ -627,6 +628,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         detail_source: _,
         git: _,
         account: _,
+        provider_move: _,
         approval: _,
         question: _,
         agent_settings: _,
@@ -655,6 +657,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         at_limit: _,
         switching_account: _,
         terminal_dialog: _,
+        resume_choice: _,
         held_prompts: _,
         read: _,
         removable: _,

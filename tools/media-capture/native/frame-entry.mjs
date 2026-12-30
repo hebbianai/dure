@@ -76,7 +76,8 @@ async function boot() {
     windowLabel: label,
   });
   await import("../tauri-mock.js");
-  await import("/src/main.tsx");
+  const { appMainReady } = await import("/src/main.tsx");
+  await appMainReady;
   await applyNativeMediaFixture(scenario, { desktopId, surface });
   if (!nativeCenterHitTest()) {
     throw new Error("native media fixture center is not DOM hit-testable");

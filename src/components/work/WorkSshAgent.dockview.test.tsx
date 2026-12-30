@@ -10,7 +10,7 @@ import {
 } from "@testing-library/react";
 import { createDockview } from "dockview-react";
 import { expect, it, vi } from "vitest";
-import { SpacesPane } from "@/components/spaces/SpacesPane";
+import { useRepositoryQuickAdd } from "@/components/spaces/useRepositoryQuickAdd";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
@@ -158,25 +158,16 @@ it.each([
 				component: "ssh",
 				params: { hostId: host.id, cwd: project.path, sessionId: "shell" },
 			});
-			const sidebar = render(<SpacesPane />);
-			const buttons = screen.getAllByRole("button", {
-				name: t("spaces.desktop.addTo", { name: space.name }),
-			});
-			expect(buttons).toHaveLength(2);
-			fireEvent.keyDown(buttons[conversationId ? 0 : 1], { key: "Enter" });
-			const start = await screen.findByRole("menuitem", {
-				name: t("common.startNewAgent"),
-			});
-			fireEvent.keyDown(start, { key: "ArrowRight" });
-			const provider = await screen.findByRole("menuitem", { name: "Codex" });
-			const widths = provider
-				.closest('[role="menu"]')
-				?.className.split(/\s+/)
-				.filter((name) => /^(min-|max-)?w-/.test(name));
-			expect(widths).toEqual(["w-max", "min-w-56", "max-w-[calc(100vw-1rem)]"]);
-			fireEvent.click(provider);
+			const launcher = renderHook(() => useRepositoryQuickAdd());
+			await act(() =>
+				launcher.result.current.onAddRepositoryAgent(
+					space.id,
+					{ hostId: host.id, path: project.path },
+					"codex",
+				),
+			);
 			await waitFor(() => expect(api.activePanel?.api.component).toBe("agent"));
-			sidebar.unmount();
+			launcher.unmount();
 			expect(create).toHaveBeenCalledOnce();
 			const [agent] = useStore.getState().agents;
 			expect(agent.runtimeBinding).toMatchObject({

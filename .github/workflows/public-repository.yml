@@ -1136,7 +1136,8 @@ jobs:
     # the backend client's tests in app, and its two vitest files in the script
     # and frontend checks (#2866).
     runs-on: macos-15
-    # A hang stops here, as in the Hmux job.
+    # A build without main's cache takes most of it. A hung test stops at its
+    # step's own limit.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1185,7 +1186,14 @@ jobs:
             chmod 755 "$program"
           done
           printf 'HMUX_STAND_IN_RUNS=%s\n' "$runs" >> "$GITHUB_ENV"
+      - name: Build the desktop app's tests
+        # It also stages the mobile runtime, which tauri-build copies into the
+        # app: the tests' step stages nothing, so Cargo builds nothing again.
+        run: pnpm desktop:verify:ci:compile
       - name: Verify the desktop app
+        # The tests take under four minutes; a hung one fails here at ten, not
+        # at the job's limit (12-29: two runs on main held it for 30 each).
+        timeout-minutes: 10
         run: pnpm desktop:verify:ci
       - name: Check that no check ran the stand-in
         if: ${{ !cancelled() && steps.stand-in.outcome == 'success' }}

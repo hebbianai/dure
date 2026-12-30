@@ -137,6 +137,25 @@ async fn resume(running: bool) {
     }
     let body: crate::agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 =
         serde_json::from_value(request).unwrap();
+    if !running {
+        // Kept for another project meanwhile: the agent still goes on with its
+        // own account. A project's set that leaves the account out refuses it.
+        crate::project_accounts::keep_for(&state.home, "codex", "acc-test", "elsewhere");
+        let project = child.plan.request.project_id.clone();
+        dure_provider_profile::write_project_accounts(
+            &state.home,
+            &dure_app::ProjectAllowedAccountsRecordV1 {
+                schema_version: 1,
+                project_id: project.clone(),
+                accounts: Vec::new(),
+                updated_at_ms: 1,
+            },
+        )
+        .unwrap();
+        let error = apply(&state, "outside", body.clone()).await.unwrap_err();
+        assert_eq!(error.code, dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1);
+        dure_provider_profile::clear_project_accounts(&state.home, &project).unwrap();
+    }
     let receipt = apply(&state, "resume", body.clone()).await.unwrap();
     assert_eq!(apply(&state, "resume", body).await.unwrap(), receipt);
     let current = service.binding_for_agent(agent).await.unwrap().unwrap();

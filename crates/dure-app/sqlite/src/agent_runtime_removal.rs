@@ -208,6 +208,21 @@ impl crate::SqliteDomainStore {
         .map_err(|error| map_sqlx("read_agent_runtime_removal", error))
     }
 
+    /// The dispatch owns a stopped close, but has no removal plan.
+    pub async fn finish_dispatch_stop_links(
+        &self,
+        operation: &OperationIdV1,
+        at: i64,
+    ) -> Result<(), DomainStoreErrorV1> {
+        let mut tx = self
+            .begin_immediate_with_retry("finish_dispatch_stop_links")
+            .await?;
+        forget_links_on(&mut tx, operation, at).await?;
+        tx.commit()
+            .await
+            .map_err(|e| map_sqlx("finish_dispatch_stop_links", e))
+    }
+
     /// Called only after all frozen runtime roots and checkout cleanup finish.
     /// The Agent's read marks and its mute go with it.
     pub async fn finish_agent_runtime_removal(
@@ -235,13 +250,18 @@ impl crate::SqliteDomainStore {
                 "runtime removal is not stopped",
             ));
         }
+        forget_links_on(&mut transaction, operation, completed_at_ms).await?;
         crate::agent_read_marks::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_mutes::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_unfinished::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_kept_awake::forget_removed_on(&mut transaction, operation.as_str()).await?;
         for statement in [
+            // A queued start still needs its reservation to complete the
+            // hand-off and record each worker's move after the caller leaves.
             "DELETE FROM agent_hand_offs WHERE agent_id =
-             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
+             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM agent_start_queue
+                             WHERE idempotency_key = agent_hand_offs.request_key)",
             "DELETE FROM agent_context_actions WHERE agent_id =
              (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
             "DELETE FROM agents_following_checks WHERE agent_id =
@@ -292,4 +312,53 @@ fn conflict(intent: &AgentRuntimeCloseIntentV1, reason: &str) -> DomainStoreErro
         intent.source.agent_id.as_str(),
         reason,
     )
+}
+
+/// Both an explicit removal and a dispatch stop own the close. A plain
+/// runtime stop can still be resumed, so it keeps all links.
+pub(crate) async fn forget_links_on(
+    connection: &mut SqliteConnection,
+    operation: &OperationIdV1,
+    completed_at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    // Only the moving workers leave this parent's queue. Receipts
+    // already taken by a turn remain evidence of delivery.
+    let runs: Vec<(String,Option<String>)> = sqlx::query_as(
+            "SELECT runs.operation_id, coalesce(start.given_name, original.planned_agent_name, start.display_name,
+                json_extract(runs.receipt_json,'$.plan.request.parentAgent.agentId'))
+             FROM agent_notice_parents AS moved
+             JOIN agent_spawn_receipts AS runs ON moved.agent_id = runs.planned_agent_id
+             LEFT JOIN agents AS start ON start.agent_id = json_extract(runs.receipt_json,'$.plan.request.parentAgent.agentId')
+             LEFT JOIN agent_spawn_receipts AS original ON original.planned_agent_id=start.agent_id
+             WHERE moved.active = 1 AND moved.parent_id = (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)"
+        ).bind(operation.as_str()).fetch_all(&mut *connection).await
+            .map_err(|error|map_sqlx("removed_notice_parent",error))?;
+    for (run, start) in runs {
+        let run = OperationIdV1::new(run).map_err(|error| {
+            crate::error::corrupt_identifier("agent_spawn_receipts.operation_id", error)
+        })?;
+        crate::orchestration::child_transfers::detach_on(
+            connection,
+            &run,
+            start.as_deref().unwrap_or("The starting session"),
+            completed_at_ms,
+        )
+        .await?;
+        crate::child_result_notices::detach_on(connection, &run, None, completed_at_ms, true)
+            .await?;
+    }
+    // An ended worker still needs its active route for its stop and any
+    // in-flight deliveries. Release that route when its recipient leaves.
+    for statement in [
+            "DELETE FROM agent_notice_parents WHERE
+             parent_id = (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)
+             OR (active=0 AND agent_id = (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1))",
+            "DELETE FROM agent_manager_choices WHERE
+             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)
+             IN (agent_id, json_extract(record_json, '$.managerChoice.agentId'))",
+        ] {
+            sqlx::query(statement).bind(operation.as_str()).execute(&mut *connection).await
+                .map_err(|error| map_sqlx("forget_manager_links",error))?;
+        }
+    Ok(())
 }

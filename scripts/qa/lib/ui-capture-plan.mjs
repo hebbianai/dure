@@ -101,7 +101,7 @@ const projectReaders = {
 
 const projectAccounts = {
   page: "scripts/qa/project-accounts.fixture.html",
-  scenes: ["settings", "editor", "other-app", "read-only", "confirm", "status"]
+  scenes: ["settings", "editor", "other-app", "read-only", "confirm", "status", "keep-row", "keep-picker", "keep-warning", "keep-move"]
     .flatMap((scene) => ["en", "ko"].map((lang) => `${scene}-${lang}`)),
   about: "Accounts for each project in Settings, in-place editor warnings, manual-move confirmations, and recovery/schedule status lines",
 };
@@ -142,13 +142,25 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "accounts-setup": {
     ...accountsSetup,
-    scenes: ["en", "ko", "dialog"],
+    scenes: ["en", "ko", "dialog", "keep", "keep-ko", "keep-menu", "keep-menu-ko"],
     viewport: { width: 720, height: 540 },
   },
   "accounts-setup-narrow": {
     ...accountsSetup,
     scenes: ["en", "ko", "fr"],
     viewport: { width: 320, height: 680 },
+  },
+  "usage-account-menu": {
+    page: "scripts/qa/usage-account-menu.fixture.html",
+    viewport: { width: 420, height: 640 },
+    scenes: ["popover-en", "popover-ko", "open-en", "open-ko"],
+    about: "Desktop title-bar provider usage popover and account menu with local scope note, same-email workspaces, active alias, unknown identity, full limit warning, Other logins heading and signed-out sign-in row",
+  },
+  "usage-account-menu-narrow": {
+    page: "scripts/qa/usage-account-menu.fixture.html",
+    viewport: { width: 320, height: 680 },
+    scenes: ["open-en", "open-ko"],
+    about: "Desktop title-bar provider usage account menu in a narrow layout",
   },
   mail: {
     page: "scripts/qa/mail.fixture.html",
@@ -567,8 +579,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-go-on-menu": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 760 },
-    scenes: ["menu-title", "menu-row", "menu-plan", "menu-stop", "menu-project"].flatMap((state) => [state, `${state}-ko`]),
-    about: "A Chat at rest that another provider can go on with: its logins from the title's and the row's menu, why it can't go in Plan, and the questions before a move stops its work or leaves the project's accounts",
+    scenes: ["menu-title", "menu-row", "menu-plan", "menu-stop", "menu-wait", "menu-project"].flatMap((state) => [state, `${state}-ko`]),
+    about: "A Chat at rest that another provider can go on with: its logins from the title's and the row's menu, why it can't go in Plan, and the questions before a move stops its work, or waits for its end, or leaves the project's accounts",
   },
   "work-heavy-turn": {
     page: "scripts/qa/work-heavy-turn.fixture.html",
@@ -631,6 +643,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "team-progress", "team-progress-narrow", "team-progress-ko", "team-solo", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
     about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
   },
+  "work-side-move": {
+    page: "scripts/qa/work-side.fixture.html",
+    viewport: { width: 1200, height: 760 },
+    scenes: ["about-move", "about-move-failed"].flatMap((state) => [state, `${state}-ko`]),
+    about: "About for a working agent that goes on with another provider when its turn ends, and for one whose move wasn't made",
+  },
   "chat-dictation": {
     page: "scripts/qa/chat-dictation.fixture.html",
     viewport: { width: 640, height: 220 },
@@ -651,7 +669,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "macos-perms": {
     page: "scripts/qa/macos-perms.fixture.html",
-    viewport: { width: 760, height: 860 },
+    viewport: { width: 760, height: 960 },
     scenes: [
       "v26-not-allowed",
       "v27-not-allowed",
@@ -659,8 +677,10 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "v273-allowed",
       "v273-not-allowed-ko",
       "v273-allowed-ko",
+      "local-network-notice-ask",
+      "local-network-notice-blocked",
     ],
-    about: "Settings › macOS permissions on macOS 26, 27.0 and 27.3 before and after allowing",
+    about: "Settings › macOS permissions on macOS 26, 27.0 and 27.3 and the one-time macOS Local Network notice",
   },
   "macos-perms-narrow": {
     page: "scripts/qa/macos-perms.fixture.html",
@@ -673,6 +693,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 760 },
     scenes: ["none", "one", "three", "open", "answered", "three-ko", "answered-ko"],
     about: "A picture an agent sent again because it changed: sent once, with one and with two earlier versions folded, both open, and one the person answered, which stays with a line to the newer one",
+  },
+  "usage-by-agent": {
+    page: "scripts/qa/usage-by-agent.fixture.html",
+    viewport: { width: 780, height: 920 },
+    scenes: ["full-en", "full-ko", "partial-prior-en", "partial-prior-ko", "older-host-en", "older-host-ko"],
+    about: "Settings › Stats and usage › Usage by agent with own/fork/unknown split, model and login detail, incomplete prior span, and older-host fallback in English and Korean",
   },
 });
 

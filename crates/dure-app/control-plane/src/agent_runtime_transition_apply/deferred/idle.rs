@@ -12,7 +12,9 @@ use dure_app::{
 use serde::Serialize;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use super::{HibernateBodyV1, ObservedIdleV1, hibernate_locked, idle_policy, session_has_inbox};
+use super::{
+    HibernateBodyV1, ObservedIdleV1, hibernate_locked_with_repeat, idle_policy, session_has_inbox,
+};
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_runtime_transition_apply::left_work::{descendants, table_with};
@@ -124,16 +126,37 @@ pub(crate) struct IdleRuntime {
     /// refused (#2554). Shown with the policy's own Agents and backed off
     /// while it repeats; memory only, so a backend restart starts over.
     scheduled_refusals: std::sync::Mutex<BTreeMap<AgentIdV1, ScheduledRefusal>>,
+    /// Per terminal Agent, why its last automatic idle rest was refused.
+    /// Backed off exponentially while the same refusal repeats at the same
+    /// observed terminal state; memory only, so a backend restart starts over.
+    terminal_refusals: std::sync::Mutex<BTreeMap<AgentIdV1, TerminalRefusal>>,
     /// Per terminal Agent whose Host doesn't say when its failure began, as
     /// older ones don't: that failure and when this backend first saw it.
     /// Memory only, so a backend restart starts over.
     failures: std::sync::Mutex<BTreeMap<AgentIdV1, (String, Instant)>>,
+    /// Per terminal Agent resting before its provider's first report (such as a
+    /// resumed Antigravity terminal): its quiet `(terminal_epoch,
+    /// runtime_revision, output_seq)` stamp and when this backend first saw it
+    /// resting there. Any output, draft, or runtime change resets the clock.
+    before_first_report: std::sync::Mutex<BTreeMap<AgentIdV1, (String, Instant)>>,
+}
+
+/// What a refused idle hibernation of a scheduled Chat observed.
+pub(crate) struct ScheduledRefusalObservation<'a> {
+    pub(crate) reason_code: &'a str,
+    pub(crate) stored_retained_reason: Option<String>,
+    pub(crate) work: String,
+    pub(crate) position: String,
+    pub(crate) runtime_generation: &'a str,
 }
 
 /// A refused idle hibernation of a scheduled Chat.
 #[derive(Clone, Debug)]
 struct ScheduledRefusal {
     reason_code: String,
+    /// The `SourceRetained` reason recorded in the transition journal, when
+    /// the refusal came from a kept stop.
+    stored_retained_reason: Option<String>,
     /// A digest of what the refusal named, never the names themselves: a
     /// label can hold a command line.
     work: String,
@@ -143,6 +166,28 @@ struct ScheduledRefusal {
     /// The runtime it was refused on: a stop, a hibernation or a move ends
     /// that runtime, and with it the refusal.
     runtime_generation: String,
+    refusals: u32,
+    last_refused_ms: i64,
+}
+
+/// The observed idle state of a terminal Agent when a rest attempt was
+/// refused. A person's message, a new turn, a restart or an attention change
+/// changes this stamp and starts retries fresh.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct TerminalIdleStamp {
+    source_revision: i64,
+    terminal_epoch: String,
+    runtime_revision: u64,
+    turn_completed_count: Option<u64>,
+    attention_id: Option<String>,
+}
+
+/// A refused automatic idle rest of a terminal Agent.
+#[derive(Clone, Debug)]
+struct TerminalRefusal {
+    reason_code: String,
+    stored_retained_reason: Option<String>,
+    stamp: TerminalIdleStamp,
     refusals: u32,
     last_refused_ms: i64,
 }
@@ -182,11 +227,21 @@ async fn refusal_holds(
     )
 }
 
+/// How long a repeated refusal waits before the idle rule asks again:
+/// `base`, `2 * base`, `4 * base`, then every `8 * base` (with `base` capped
+/// at [`LONGEST_PAUSE`]). For the default 30-minute pause that is 30 minutes,
+/// 1 hour, 2 hours, then every 4 hours.
+pub(crate) fn refusal_backoff_ms(base: Duration, refusals: u32) -> i64 {
+    let base_ms = i64::try_from(base.min(LONGEST_PAUSE).as_millis())
+        .unwrap_or(i64::MAX)
+        .max(1);
+    base_ms.saturating_mul(1_i64 << refusals.clamp(1, 4).saturating_sub(1))
+}
+
 /// How long a repeated refusal waits before the schedule asks again:
 /// 30 minutes, 1 hour, 2 hours, then every 4 hours.
 pub(crate) fn scheduled_backoff_ms(refusals: u32) -> i64 {
-    const HALF_HOUR_MS: i64 = 30 * 60 * 1_000;
-    HALF_HOUR_MS << refusals.clamp(1, 4).saturating_sub(1)
+    refusal_backoff_ms(LONGEST_PAUSE, refusals)
 }
 
 #[derive(Serialize)]
@@ -265,7 +320,9 @@ impl IdleRuntime {
             admission: Mutex::new(()),
             status: Mutex::new(status),
             scheduled_refusals: std::sync::Mutex::new(BTreeMap::new()),
+            terminal_refusals: std::sync::Mutex::new(BTreeMap::new()),
             failures: std::sync::Mutex::new(BTreeMap::new()),
+            before_first_report: std::sync::Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -285,13 +342,62 @@ impl IdleRuntime {
         now.saturating_duration_since(seen.1)
     }
 
+    /// How long `agent_id` has quietly rested before its provider's first
+    /// report at `stamp`, as far as this backend saw. Any change to the stamp
+    /// starts the clock over.
+    pub(crate) fn rested_before_first_report_for(
+        &self,
+        agent_id: &AgentIdV1,
+        stamp: String,
+    ) -> Duration {
+        self.rested_before_first_report_at(agent_id, stamp, Instant::now())
+    }
+
+    fn rested_before_first_report_at(
+        &self,
+        agent_id: &AgentIdV1,
+        stamp: String,
+        now: Instant,
+    ) -> Duration {
+        let mut observed = self
+            .before_first_report
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seen = observed
+            .entry(agent_id.clone())
+            .or_insert_with(|| (stamp.clone(), now));
+        if seen.0 != stamp {
+            *seen = (stamp, now);
+        }
+        now.saturating_duration_since(seen.1)
+    }
+
+    /// Forgets a terminal Agent's before-first-report idle observation once it
+    /// rests, reports provider state, becomes active, or changes state.
+    pub(crate) fn clear_before_first_report(&self, agent_id: &AgentIdV1) {
+        self.before_first_report
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(agent_id);
+    }
+
+    /// Prunes before-first-report observations for agents that are no longer
+    /// candidates after a full scan sweep.
+    fn retain_before_first_report(&self, active: &BTreeSet<AgentIdV1>) {
+        self.before_first_report
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|agent_id, _| active.contains(agent_id));
+    }
+
     /// Whether the schedule may try to hibernate `agent_id` now: unless its
-    /// last try was refused at this same conversation position and that
-    /// refusal's backoff has not passed.
+    /// last try was refused at this same conversation position and runtime
+    /// generation and that refusal's backoff has not passed.
     pub(crate) fn scheduled_try_due(
         &self,
         agent_id: &AgentIdV1,
         position: &str,
+        runtime_generation: &str,
         now_ms: i64,
     ) -> bool {
         let refusals = self
@@ -300,21 +406,19 @@ impl IdleRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         refusals.get(agent_id).is_none_or(|refusal| {
             refusal.position != position
+                || refusal.runtime_generation != runtime_generation
                 || now_ms.saturating_sub(refusal.last_refused_ms)
                     >= scheduled_backoff_ms(refusal.refusals)
         })
     }
 
     /// Records a refused idle hibernation of a scheduled Chat. The same
-    /// reason, work and position count as a repeat; anything else starts
-    /// over.
+    /// reason, retained cause, work and position count as a repeat; anything
+    /// else starts over.
     pub(crate) fn record_scheduled_refusal(
         &self,
         agent_id: &AgentIdV1,
-        reason_code: &str,
-        work: String,
-        position: String,
-        runtime_generation: &str,
+        observation: ScheduledRefusalObservation<'_>,
         now_ms: i64,
     ) {
         let mut refusals = self
@@ -324,23 +428,43 @@ impl IdleRuntime {
         let repeats = refusals
             .get(agent_id)
             .filter(|last| {
-                last.reason_code == reason_code
-                    && last.work == work
-                    && last.position == position
-                    && last.runtime_generation == runtime_generation
+                last.reason_code == observation.reason_code
+                    && last.stored_retained_reason == observation.stored_retained_reason
+                    && last.work == observation.work
+                    && last.position == observation.position
+                    && last.runtime_generation == observation.runtime_generation
             })
             .map_or(0, |last| last.refusals);
         refusals.insert(
             agent_id.clone(),
             ScheduledRefusal {
-                reason_code: reason_code.to_owned(),
-                work,
-                position,
-                runtime_generation: runtime_generation.to_owned(),
+                reason_code: observation.reason_code.to_owned(),
+                stored_retained_reason: observation.stored_retained_reason,
+                work: observation.work,
+                position: observation.position,
+                runtime_generation: observation.runtime_generation.to_owned(),
                 refusals: repeats.saturating_add(1),
                 last_refused_ms: now_ms,
             },
         );
+    }
+
+    /// The `SourceRetained` reason already stored for `agent_id` at `position`
+    /// on `runtime_generation`, when a backed-off retry is due.
+    pub(crate) fn scheduled_retained_reason(
+        &self,
+        agent_id: &AgentIdV1,
+        position: &str,
+        runtime_generation: &str,
+    ) -> Option<String> {
+        self.scheduled_refusals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(agent_id)
+            .filter(|last| {
+                last.position == position && last.runtime_generation == runtime_generation
+            })
+            .and_then(|last| last.stored_retained_reason.clone())
     }
 
     /// What the last try to hibernate `agent_id` was refused with.
@@ -355,6 +479,79 @@ impl IdleRuntime {
     /// Forgets a Chat's refusal once it hibernated or works again.
     pub(crate) fn clear_scheduled_refusal(&self, agent_id: &AgentIdV1) {
         self.scheduled_refusals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(agent_id);
+    }
+
+    /// Whether an automatic idle rest of terminal `agent_id` at `stamp` may be
+    /// tried at `now_ms`. `Ok(prior_retained_reason)` means due now (with any
+    /// already-recorded `SourceRetained` reason for this exact stamp);
+    /// `Err(reason_code)` holds the Agent until the refusal's backoff elapses.
+    pub(crate) fn terminal_try_due(
+        &self,
+        agent_id: &AgentIdV1,
+        stamp: &TerminalIdleStamp,
+        after: Duration,
+        now_ms: i64,
+    ) -> Result<Option<String>, String> {
+        let refusals = self
+            .terminal_refusals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(refusal) = refusals.get(agent_id) else {
+            return Ok(None);
+        };
+        if &refusal.stamp != stamp {
+            return Ok(None);
+        }
+        if now_ms.saturating_sub(refusal.last_refused_ms)
+            < refusal_backoff_ms(after, refusal.refusals)
+        {
+            return Err(refusal.reason_code.clone());
+        }
+        Ok(refusal.stored_retained_reason.clone())
+    }
+
+    /// Records a refused automatic idle rest of a terminal Agent. The same
+    /// reason, retained cause and observed stamp count as a repeat; anything
+    /// else starts over.
+    pub(crate) fn record_terminal_refusal(
+        &self,
+        agent_id: &AgentIdV1,
+        reason_code: &str,
+        stored_retained_reason: Option<String>,
+        stamp: TerminalIdleStamp,
+        now_ms: i64,
+    ) {
+        let mut refusals = self
+            .terminal_refusals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let repeats = refusals
+            .get(agent_id)
+            .filter(|last| {
+                last.reason_code == reason_code
+                    && last.stored_retained_reason == stored_retained_reason
+                    && last.stamp == stamp
+            })
+            .map_or(0, |last| last.refusals);
+        refusals.insert(
+            agent_id.clone(),
+            TerminalRefusal {
+                reason_code: reason_code.to_owned(),
+                stored_retained_reason,
+                stamp,
+                refusals: repeats.saturating_add(1),
+                last_refused_ms: now_ms,
+            },
+        );
+    }
+
+    /// Forgets a terminal Agent's refusal once it rests, works again, or
+    /// changes state.
+    pub(crate) fn clear_terminal_refusal(&self, agent_id: &AgentIdV1) {
+        self.terminal_refusals
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(agent_id);
@@ -636,6 +833,9 @@ async fn look_at(
     let started = Instant::now();
     let policy_after = status.after_ms.map(Duration::from_millis);
     let full = candidates.len() == 64;
+    let whole_sweep = scan.cursor.is_none() && !full;
+    let sweep_agents: Option<BTreeSet<AgentIdV1>> =
+        whole_sweep.then(|| candidates.iter().cloned().collect());
     status.partial = scan.cursor.is_some() || full;
     let last = scan.cursor.take();
     let mut done = last;
@@ -700,6 +900,8 @@ async fn look_at(
     if ended_early || full {
         status.partial = true;
         scan.cursor = done;
+    } else if let Some(active) = sweep_agents {
+        state.runtime_idle.retain_before_first_report(&active);
     }
     // An Agent that is gone, or rests, is not looked at again.
     scan.looks
@@ -726,8 +928,9 @@ async fn look(state: &ServiceState, agent_id: &AgentIdV1, rule: IdleRule) -> (Lo
     (look, clock)
 }
 
-/// Holds a terminal Agent to `rule`. The Host keeps the idle clock, so
-/// nothing is kept here.
+/// Holds a terminal Agent to `rule`. The Host keeps the idle clock; repeated
+/// refusals at the same observed state back off exponentially and avoid adding
+/// duplicate stored rows until a turn, message or state change starts fresh.
 pub(crate) async fn look_at_terminal(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -738,9 +941,20 @@ pub(crate) async fn look_at_terminal(
         idle,
         source,
         process,
-    } = capture(state, agent_id).await?;
+        stamp,
+    } = match capture(state, agent_id).await {
+        Ok(captured) => captured,
+        Err(reason) => {
+            if !is_transient_capture_error(&reason) {
+                state.runtime_idle.clear_terminal_refusal(agent_id);
+                state.runtime_idle.clear_before_first_report(agent_id);
+            }
+            return Err(reason);
+        }
+    };
     let attempt = native_idle_attempt(&body, Some(rule.revision), rule.after, idle)?;
     let Some(attempt) = attempt else {
+        state.runtime_idle.clear_terminal_refusal(agent_id);
         return Ok(Look::Idle(idle));
     };
     // Nobody asked for this rest, so a message has to end it. A schedule
@@ -758,20 +972,65 @@ pub(crate) async fn look_at_terminal(
         ) {
             return Ok(Look::Held(Some(idle), FOLDER_GONE.into()));
         }
-        if let Some(process) = process
-            && command_runs_under(process).await?
-        {
-            let reason = "runtime_idle_command_running".to_owned();
-            return Ok(Look::Held(Some(idle), reason));
-        }
+    }
+    let now = crate::now_ms().map_err(|_| "runtime_idle_clock_unavailable".to_owned())?;
+    let prior_retained_reason = match state
+        .runtime_idle
+        .terminal_try_due(agent_id, &stamp, rule.after, now)
+    {
+        Ok(prior) => prior,
+        Err(reason) => return Ok(Look::Held(Some(idle), reason)),
+    };
+    if !rule.scheduled
+        && let Some(process) = process
+        && command_runs_under(process).await?
+    {
+        let reason = "runtime_idle_command_running".to_owned();
+        return Ok(Look::Held(Some(idle), reason));
     }
     if !state.is_mutation_authority() {
         return Err("runtime_idle_authority_unavailable".into());
     }
-    Ok(match rest(state, &attempt, body).await {
-        Ok(_) => Look::Rests(idle),
-        Err(error) => Look::Held(Some(idle), refusal_reason(&error).to_owned()),
-    })
+    Ok(
+        match rest_with_repeat(state, &attempt, body, prior_retained_reason.as_deref()).await {
+            Ok(_) => {
+                state.runtime_idle.clear_terminal_refusal(agent_id);
+                state.runtime_idle.clear_before_first_report(agent_id);
+                Look::Rests(idle)
+            }
+            Err(error) => {
+                let reason = refusal_reason(&error).to_owned();
+                if is_terminal_rest_refusal(&error) {
+                    let refused_at = crate::now_ms().unwrap_or(now);
+                    state.runtime_idle.record_terminal_refusal(
+                        agent_id,
+                        &reason,
+                        retained_reason_of(&error),
+                        stamp,
+                        refused_at,
+                    );
+                }
+                Look::Held(Some(idle), reason)
+            }
+        },
+    )
+}
+
+fn is_terminal_rest_refusal(error: &crate::BackendDispatchError) -> bool {
+    error.code == crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE
+        || error.code == "agent_runtime_source_busy"
+}
+
+fn is_transient_capture_error(code: &str) -> bool {
+    matches!(
+        code,
+        "runtime_idle_agent_busy"
+            | "runtime_idle_authority_unavailable"
+            | "runtime_idle_policy_unavailable"
+            | "runtime_idle_source_unavailable"
+            | "hmux_descriptor_timeout"
+            | "hmux_descriptor_unavailable"
+    )
 }
 
 /// How much later than its provider a shell starts at the earliest to be a
@@ -874,14 +1133,45 @@ async fn refuse_kept_awake(state: &ServiceState, agent_id: &AgentIdV1) -> Result
     }
 }
 
+/// The `SourceRetained` reason recorded by a failed stop, including a
+/// diagnostic `keptCause`, when `error` is `agent_runtime_source_retained`.
+pub(crate) fn retained_reason_of(error: &crate::BackendDispatchError) -> Option<String> {
+    if error.code != crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE {
+        return None;
+    }
+    error
+        .details
+        .as_ref()
+        .and_then(|details| {
+            details
+                .get("reasonCode")
+                .or_else(|| details.get("keptCause"))
+        })
+        .and_then(serde_json::Value::as_str)
+        .filter(|reason| !reason.is_empty())
+        .map(str::to_owned)
+}
+
 /// The stop every idle rule ends in, terminal or chat. The rule read the
 /// Agent's source under an earlier guard, so the Agent may be kept awake
 /// since: that is asked again here, under the guard that stops it, with
 /// [`refuse_what_a_rest_would_lose`].
+#[cfg(test)]
 pub(crate) async fn rest(
     state: &ServiceState,
     attempt_id: &str,
     body: HibernateBodyV1,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
+    rest_with_repeat(state, attempt_id, body, None).await
+}
+
+/// [`rest`], carrying any `SourceRetained` reason already stored for the same
+/// unchanged idle state so a backed-off retry discards a duplicate admitted row.
+pub(crate) async fn rest_with_repeat(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: HibernateBodyV1,
+    repeat_retained_reason: Option<&str>,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     let _guard = state.agent_operations.acquire(&body.agent_id).await;
     refuse_kept_awake(state, &body.agent_id).await?;
@@ -892,7 +1182,14 @@ pub(crate) async fn rest(
     {
         refuse_what_a_rest_would_lose(state, &selection, &authority).await?;
     }
-    hibernate_locked(state, attempt_id, body, AgentStartCauseV1::Request).await
+    hibernate_locked_with_repeat(
+        state,
+        attempt_id,
+        body,
+        AgentStartCauseV1::Request,
+        repeat_retained_reason,
+    )
+    .await
 }
 
 /// Refuses an Agent that would miss something in its sleep, which nobody asked
@@ -982,6 +1279,8 @@ struct Captured {
     source: AgentRuntimeSelectionV1,
     /// The process its Host runs the provider in.
     process: Option<u32>,
+    /// The observed state stamp used to back off repeated identical refusals.
+    stamp: TerminalIdleStamp,
 }
 
 async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured, String> {
@@ -1062,6 +1361,7 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
         .managed_stop_quiescence_fence()
         .map_err(str::to_owned)?;
     let elapsed = if attention == AgentRuntimeAttention::Error {
+        state.runtime_idle.clear_before_first_report(agent_id);
         refuse_what_recovery_continues(state, agent_id).await?;
         if inspection.controller_input_pending != Some(false) {
             return Err("hmux_semantic_idle_observation_unavailable".into());
@@ -1080,7 +1380,36 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
             }
         }
     } else {
-        inspection.semantic_idle_age().map_err(str::to_owned)?
+        match inspection.semantic_idle_age() {
+            Ok(age) => {
+                state.runtime_idle.clear_before_first_report(agent_id);
+                age
+            }
+            Err("hmux_semantic_idle_observation_unavailable")
+                if inspection.rests_before_first_report_for_idle() =>
+            {
+                let stamp = format!(
+                    "{}:{}:{}",
+                    inspection.terminal_epoch,
+                    fence.runtime_revision(),
+                    fence.observed_through_output_seq()
+                );
+                state
+                    .runtime_idle
+                    .rested_before_first_report_for(agent_id, stamp)
+            }
+            Err(reason) => {
+                state.runtime_idle.clear_before_first_report(agent_id);
+                return Err(reason.to_owned());
+            }
+        }
+    };
+    let stamp = TerminalIdleStamp {
+        source_revision: selection.revision,
+        terminal_epoch: inspection.terminal_epoch.clone(),
+        runtime_revision: fence.runtime_revision(),
+        turn_completed_count: inspection.turn_completed_count(),
+        attention_id: inspection.attention_id().map(str::to_owned),
     };
     Ok(Captured {
         body: HibernateBodyV1 {
@@ -1101,6 +1430,7 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
         idle: elapsed,
         source: *selection,
         process: inspection.live_provider_process(),
+        stamp,
     })
 }
 
@@ -1198,14 +1528,17 @@ mod tests {
         let refuse = |work: &str, at: i64| {
             idle.record_scheduled_refusal(
                 &agent,
-                "agent_background_work",
-                work.into(),
-                "epoch:5".into(),
-                "runtime-1",
+                ScheduledRefusalObservation {
+                    reason_code: "agent_background_work",
+                    stored_retained_reason: None,
+                    work: work.into(),
+                    position: "epoch:5".into(),
+                    runtime_generation: "runtime-1",
+                },
                 at,
             );
         };
-        assert!(idle.scheduled_try_due(&agent, "epoch:5", 0));
+        assert!(idle.scheduled_try_due(&agent, "epoch:5", "runtime-1", 0));
 
         let mut at = 0;
         for wait in [
@@ -1216,19 +1549,130 @@ mod tests {
             8 * HALF_HOUR,
         ] {
             refuse("work-a", at);
-            assert!(!idle.scheduled_try_due(&agent, "epoch:5", at + wait - 1));
-            assert!(idle.scheduled_try_due(&agent, "epoch:5", at + wait));
+            assert!(!idle.scheduled_try_due(&agent, "epoch:5", "runtime-1", at + wait - 1));
+            assert!(idle.scheduled_try_due(&agent, "epoch:5", "runtime-1", at + wait));
             at += wait;
         }
 
-        // New activity in the conversation: asked again at once.
-        assert!(idle.scheduled_try_due(&agent, "epoch:6", at + 1));
+        // New activity in the conversation or a rotated runtime generation:
+        // asked again at once.
+        assert!(idle.scheduled_try_due(&agent, "epoch:6", "runtime-1", at + 1));
+        assert!(idle.scheduled_try_due(&agent, "epoch:5", "runtime-2", at + 1));
         // Other work at the same position starts the backoff over.
         refuse("work-b", at);
-        assert!(idle.scheduled_try_due(&agent, "epoch:5", at + HALF_HOUR));
+        assert!(idle.scheduled_try_due(&agent, "epoch:5", "runtime-1", at + HALF_HOUR));
 
         idle.clear_scheduled_refusal(&agent);
-        assert!(idle.scheduled_try_due(&agent, "epoch:5", at + 1));
+        assert!(idle.scheduled_try_due(&agent, "epoch:5", "runtime-1", at + 1));
+    }
+
+    #[test]
+    fn terminal_refusal_backs_off_exponentially_and_resets_on_new_turn_or_reason_change() {
+        let idle = IdleRuntime::from_value(None);
+        let agent = AgentIdV1::new("terminal-agent").unwrap();
+        let after = Duration::from_secs(60);
+        let base_ms = 60_000_i64;
+        let stamp = |runtime_revision: u64, turns: u64| TerminalIdleStamp {
+            source_revision: 1,
+            terminal_epoch: "epoch-1".into(),
+            runtime_revision,
+            turn_completed_count: Some(turns),
+            attention_id: None,
+        };
+        let initial = stamp(3, 1);
+        assert_eq!(idle.terminal_try_due(&agent, &initial, after, 0), Ok(None));
+
+        let mut at = 0;
+        for wait in [base_ms, 2 * base_ms, 4 * base_ms, 8 * base_ms, 8 * base_ms] {
+            idle.record_terminal_refusal(
+                &agent,
+                "agent_runtime_source_retained",
+                Some("host_reports_change".into()),
+                initial.clone(),
+                at,
+            );
+            assert_eq!(
+                idle.terminal_try_due(&agent, &initial, after, at + wait - 1),
+                Err("agent_runtime_source_retained".into())
+            );
+            assert_eq!(
+                idle.terminal_try_due(&agent, &initial, after, at + wait),
+                Ok(Some("host_reports_change".into()))
+            );
+            at += wait;
+        }
+
+        // A new turn changes the stamp and starts fresh immediately without
+        // carrying the previous retained reason.
+        let after_turn = stamp(4, 2);
+        assert_eq!(
+            idle.terminal_try_due(&agent, &after_turn, after, at + 1),
+            Ok(None)
+        );
+
+        // A different retained reason at the same stamp resets the backoff.
+        idle.record_terminal_refusal(
+            &agent,
+            "agent_runtime_source_retained",
+            Some("host_still_starting".into()),
+            initial.clone(),
+            at,
+        );
+        assert_eq!(
+            idle.terminal_try_due(&agent, &initial, after, at + base_ms),
+            Ok(Some("host_still_starting".into()))
+        );
+
+        idle.clear_terminal_refusal(&agent);
+        assert_eq!(
+            idle.terminal_try_due(&agent, &initial, after, at + 1),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn before_first_report_idle_clock_advances_only_while_stamp_is_unchanged() {
+        let idle = IdleRuntime::from_value(None);
+        let agent = AgentIdV1::new("resumed-agy").unwrap();
+        let start = Instant::now();
+        assert_eq!(
+            idle.rested_before_first_report_at(&agent, "epoch-1:2:5".into(), start),
+            Duration::ZERO
+        );
+        assert_eq!(
+            idle.rested_before_first_report_at(
+                &agent,
+                "epoch-1:2:5".into(),
+                start + Duration::from_secs(12),
+            ),
+            Duration::from_secs(12)
+        );
+        // Typing or erasing a draft advances output_seq and resets the clock.
+        assert_eq!(
+            idle.rested_before_first_report_at(
+                &agent,
+                "epoch-1:2:7".into(),
+                start + Duration::from_secs(15),
+            ),
+            Duration::ZERO
+        );
+        assert_eq!(
+            idle.rested_before_first_report_at(
+                &agent,
+                "epoch-1:2:7".into(),
+                start + Duration::from_secs(20),
+            ),
+            Duration::from_secs(5)
+        );
+        idle.clear_before_first_report(&agent);
+        assert_eq!(
+            idle.rested_before_first_report_at(
+                &agent,
+                "epoch-1:2:7".into(),
+                start + Duration::from_secs(25),
+            ),
+            Duration::ZERO
+        );
     }
 
     #[test]

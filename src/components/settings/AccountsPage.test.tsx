@@ -117,6 +117,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 }));
 
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { AccountKeepsProvider } from "@/components/settings/AccountKeepRow";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { rereadLoginIdentity } from "@/lib/agents/loginIdentity";
 import { signInTitle } from "@/lib/agents/chat/chatSignIn";
@@ -2028,6 +2029,60 @@ it("offers recovery from System login and Add account on a server with one accou
 	expect(remote.getByRole("switch", { name: t("settings.recovery.title") })).toBeTruthy();
 	expect(remote.getByRole("checkbox", { name: "Office" })).toBeTruthy();
 	expect(remote.getByText(t("settings.recovery.oneAccount", { account: "Office" }))).toBeTruthy();
+});
+
+it.each(["local", "studio"])("keeps an account for projects from its menu on %s, and its row speaks only of a keep (#3734)", async (profileId) => {
+	setLang("en");
+	try {
+		const profile = { providerId: "codex", referenceId: "codex-Office", credentialGeneration: "north" };
+		useStore.setState({ accounts: [{ id: "codex-Office", name: "Office", provider: "codex", dir: "/tmp/office" }] });
+		useBackendLoginRegistriesMock.mockReturnValue(new Map([
+			["codex", { providerId: "codex", routeAuthority: { profileId }, profiles: [profile], policy: null, agentRan: null }],
+		]));
+		const office = { providerId: "codex" as const, accountId: "codex-Office", label: "Office" };
+		const system = { providerId: "codex" as const, accountId: "default", label: "System login" };
+		const onKeep = vi.fn(async () => {});
+		render(
+			<AccountKeepsProvider
+				canEdit
+				onKeep={onKeep}
+				places={[{
+					profileId,
+					loading: false,
+					availableAccounts: [system, office],
+					projects: ["notes", "cedar"].map((name) => ({
+						projectId: name, projectName: name, restricted: false, accounts: [], outsideAgents: [],
+					})),
+					keeps: {
+						records: [{ account: office, projectIds: ["notes"] }],
+						unreadable: [],
+						schedules: [],
+						agents: [{ ...system, projectId: "cedar", name: "Planner" }, { ...system, projectId: "cedar", name: "Scout" }],
+					},
+				}]}
+			>
+				<AccountsPage embedded target={{ route: "accounts", server: profileId, provider: "codex" }} />
+			</AccountKeepsProvider>,
+		);
+		const area = within(screen.getByText(PROVIDERS.codex.label).closest("section")!);
+		expect(await area.findByText("Kept for notes")).toBeTruthy();
+		expect(area.getAllByText(/^Kept for/)).toHaveLength(1);
+		expect(area.queryByText("Keep for projects…")).toBeNull();
+		const menus = area.getAllByTitle(t("settings.accounts.actionsMenu"));
+		expect(menus).toHaveLength(2);
+		fireEvent.pointerDown(menus[0], { button: 0, ctrlKey: false });
+		fireEvent.click(await screen.findByRole("menuitem", { name: "Keep for projects…" }));
+		fireEvent.click(await area.findByRole("checkbox", { name: "notes" }));
+		expect(area.getByText(
+			"Planner (cedar), Scout (cedar) are on this account now. They keep working and move off it at their next limit.",
+		)).toBeTruthy();
+		const picker = area.getByRole("checkbox", { name: "notes" }).closest("fieldset")!;
+		fireEvent.click(within(picker).getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(onKeep).toHaveBeenCalledExactlyOnceWith(profileId, system, ["notes"], false));
+		await waitFor(() => expect(area.queryByRole("checkbox", { name: "notes" })).toBeNull());
+	} finally {
+		setLang("ko");
+	}
 });
 
 it.each([

@@ -1,3 +1,4 @@
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { notifyCloseIntentCleared } from "@/lib/workspace/layout/closeIntentObservers";
 import {
   isExactPaneBindingSnapshot,
@@ -45,7 +46,7 @@ function writeIntent(intent: PaneCloseIntentV1): void {
   if (new TextEncoder().encode(encoded).byteLength > MAX_INTENT_BYTES) {
     throw new Error("pane_close_intent_too_large");
   }
-  localStorage.setItem(
+  clientStorage.setItem(
     paneCloseIntentStorageKey(intent.desktopId, intent.panelId),
     encoded,
   );
@@ -65,7 +66,7 @@ export function markPaneCloseIntent(
 }
 
 export function clearPaneCloseIntent(intent: PaneCloseIntentV1): void {
-  localStorage.removeItem(
+  clientStorage.removeItem(
     paneCloseIntentStorageKey(intent.desktopId, intent.panelId),
   );
   notifyCloseIntentCleared(intent.desktopId);
@@ -80,7 +81,7 @@ export function readPaneCloseIntent(
 
 function parseIntent(key: string): PaneCloseIntentV1 | null {
   try {
-    const encoded = localStorage.getItem(key) ?? "";
+    const encoded = clientStorage.getItem(key) ?? "";
     if (new TextEncoder().encode(encoded).byteLength > MAX_INTENT_BYTES) {
       return null;
     }
@@ -155,10 +156,10 @@ export function replayPaneCloseIntents(): void {
   try {
     for (
       let index = 0;
-      index < localStorage.length && intents.length < MAX_INTENTS;
+      index < clientStorage.length && intents.length < MAX_INTENTS;
       index += 1
     ) {
-      const key = localStorage.key(index);
+      const key = clientStorage.key(index);
       if (!key?.startsWith(KEY_PREFIX)) continue;
       const value = parseIntent(key);
       if (value) intents.push({ key, value });
@@ -191,7 +192,7 @@ export function replayPaneCloseIntents(): void {
       }
       // A moved, new, or retargeted pane is a newer generation and survives.
       // The exact crossed pane has now been reconciled from divergent layouts.
-      localStorage.removeItem(key);
+      clientStorage.removeItem(key);
     } catch {
       // Retain the journal when store persistence itself faults.
     }

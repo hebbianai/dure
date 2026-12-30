@@ -1,4 +1,4 @@
-//! `agent_spawn.children`: the Runs that record one parent, each with where
+//! `agent_spawn.children`: the Runs reporting to one parent, each with where
 //! it stands now. A parent that waits for its children (`dure wait
 //! --children`) reads this instead of observing each child itself, so a
 //! child settles by the same rule as the Messages its parent is sent.
@@ -10,7 +10,7 @@ use futures_util::future::join_all;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::agent_spawn_api::{run_entry, run_page};
+use crate::agent_spawn_api::{page, run_entry};
 use crate::agent_spawn_parents::session_agent;
 use crate::first_prompt::FirstPrompt;
 use crate::{
@@ -70,10 +70,23 @@ pub(crate) async fn list(
         _ => return Err(invalid()),
     };
     let (field, parent) = &asked;
-    let (receipts, next_cursor) = run_page(&state.store, body.after.as_ref(), listing).await?;
+    let (receipts, routes) = state
+        .store
+        .child_receipts(body.after.as_ref(), listing)
+        .await
+        .map_err(crate::agent_spawn_support::store_error)?;
+    let (receipts, next_cursor) = page(receipts);
+    let routes = &routes;
     // The children are read together, so a page takes as long as its slowest.
     let mut runs = join_all(receipts.iter().map(|receipt| async move {
         let mut run = run_entry(receipt);
+        // Do not leak the former parent beside the current one.
+        if routes.contains_key(&receipt.plan.agent_id)
+            && let Some(fields) = run.as_object_mut()
+        {
+            fields.remove("parent");
+            fields.remove("parentAgent");
+        }
         run[*field] = parent.clone();
         attach(state, receipt, &mut run, observe_prompt, true).await;
         run

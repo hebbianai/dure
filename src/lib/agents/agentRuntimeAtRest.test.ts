@@ -45,6 +45,31 @@ describe("the change that waits for an agent's rest (#3902)", () => {
 		});
 	});
 
+	it("keeps a move to another provider alone, and any other choice takes its place (#2857)", () => {
+		const moveTo = { provider: "codex", account: { id: "codex-work" } } as const;
+		const change = agentWaitingChange({
+			atRest: kept({ moveTo: { providerId: "codex", account: { id: "codex-work" } } }),
+		});
+		expect(change).toEqual({ id: "change-1", owner: "backend", moveTo });
+		// Applied now, it is the whole change; a model is asked for without it.
+		expect(waitingChangeRequest(change, {}, true)).toEqual({
+			targetInteractionProfile: "preserve",
+			moveTo,
+			replaces: "change-1",
+		});
+		const model = waitingChangeRequest(change, { settings: (base) => ({ ...base, model: "opus" }) });
+		expect(model.moveTo).toBeUndefined();
+		expect(model.replaces).toBe("change-1");
+		const taken = waitingChangeRequest(change, { moveTo: "drop" });
+		expect(taken).toEqual({ targetInteractionProfile: "preserve", replaces: "change-1" });
+		expect(waitingChangeAsks(taken)).toBe(false);
+		// The move takes the place of a model that waited.
+		expect(
+			waitingChangeRequest(agentWaitingChange({ atRest: kept({ model: { id: "opus" } }) }), { moveTo }),
+		).toEqual({ targetInteractionProfile: "preserve", moveTo, replaces: "change-1" });
+		expect(pendingAccountSwitch({ atRest: kept({ moveTo: { providerId: "codex", account: { id: null } } }) })).toBeUndefined();
+	});
+
 	it("still shows why one ended without applying, and that one no longer waits", () => {
 		const agent = { atRest: kept({ effort: { id: "low" } }, "deadline_passed") };
 		expect(agentWaitingChange(agent)?.cause).toBe("deadline_passed");

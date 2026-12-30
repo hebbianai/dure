@@ -149,6 +149,11 @@ async fn commit_to_chat(
     plan: &AgentRuntimeTransitionIntentV1,
 ) -> AgentProviderRuntimeFenceV1 {
     let source = chat_binding();
+    let earlier = store
+        .agent_interaction(&source.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
     let binding = store
         .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
             schema_version: 1,
@@ -161,12 +166,17 @@ async fn commit_to_chat(
                 provider_epoch: "provider-epoch-3".into(),
             },
             target_execution_profile: source.execution_profile,
-            provider_conversation_ref: source.provider_conversation_ref,
+            provider_conversation_ref: source.provider_conversation_ref.clone(),
             replaced_at_ms: 160,
-            target_provider_id: None,
+            target_provider_id: Some(source.provider_id)
+                .filter(|provider| *provider != earlier.provider_id),
         })
         .await
         .unwrap();
+    assert_eq!(
+        binding.timeline_epoch == earlier.timeline_epoch,
+        earlier.provider_conversation_ref == source.provider_conversation_ref,
+    );
     let runtime = binding.runtime.clone();
     commit(
         store,
@@ -363,8 +373,35 @@ async fn a_switch_that_keeps_the_chat_keeps_its_queue() {
 
 #[tokio::test]
 async fn input_for_an_agent_switching_to_chat_is_accepted_and_runs_after_the_commit() {
+    accepts_input_while_switching_to_chat(None).await;
+}
+
+/// The Chat the Agent had before its terminal held another conversation, and
+/// the terminal's opens a timeline of its own.
+#[tokio::test]
+async fn input_for_a_terminal_on_another_conversation_runs_in_its_chat() {
+    accepts_input_while_switching_to_chat(Some(
+        "UPDATE agent_interaction_sessions SET \
+         provider_conversation_ref = 'conversation-before-clear'",
+    ))
+    .await;
+    // It moved here from another provider in its terminal (#2857).
+    accepts_input_while_switching_to_chat(Some(
+        "UPDATE agent_interaction_sessions SET \
+         provider_id = 'codex', provider_conversation_ref = 'codex-thread'",
+    ))
+    .await;
+}
+
+async fn accepts_input_while_switching_to_chat(earlier_chat: Option<&'static str>) {
     let temp_dir = TempDir::new().unwrap();
     let store = agent_with_conversation(&temp_dir, &native_selection()).await;
+    if let Some(earlier_chat) = earlier_chat {
+        sqlx::query(earlier_chat)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+    }
     assert!(
         refused_as_unavailable(
             store
@@ -420,6 +457,12 @@ async fn input_for_an_agent_switching_to_chat_is_accepted_and_runs_after_the_com
         AgentQueuedTurnStateV1::Queued,
         "the next input waits for that turn"
     );
+    // The first runs once.
+    let again = store
+        .prepare_queued_agent_turn(&while_admitted.interaction_session_id, &runtime, 181)
+        .await
+        .unwrap();
+    assert!(again.is_none());
 }
 
 #[tokio::test]
@@ -583,4 +626,60 @@ async fn a_switch_does_not_queue_the_message_of_the_turn_it_cut_again() {
             .unwrap(),
         None
     );
+}
+
+#[tokio::test]
+async fn agents_with_queued_turns_skips_effectively_closed_chats_and_native_agents() {
+    let root = TempDir::new().unwrap();
+    let store = agent_with_conversation(&root, &chat_selection()).await;
+    let agent_id = chat_selection().agent_id;
+    store
+        .enqueue_agent_turn(&input("queued-1", 120), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.agents_with_queued_turns().await.unwrap(),
+        std::slice::from_ref(&agent_id)
+    );
+
+    // Effectively closed chat must not be scanned for queued turns.
+    sqlx::query(
+        "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, \
+         journal_revision, record_json, created_at_ms, updated_at_ms) \
+         VALUES ('close-queued-1', 'close-queued-key-1', ?1, 'stopped', 2, \
+                 '{\"intent\":{\"source\":{\"revision\":1}}}', 130, 140)",
+    )
+    .bind(agent_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert!(
+        store.agents_with_queued_turns().await.unwrap().is_empty(),
+        "an effectively closed chat must not wake queued-turn recovery"
+    );
+
+    // A reopened chat (higher selection revision) becomes eligible again.
+    sqlx::query(
+        "UPDATE agent_runtime_selections \
+         SET revision = 2, selected_by_operation_id = 'reopen-1' \
+         WHERE agent_id = ?1",
+    )
+    .bind(agent_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        store.agents_with_queued_turns().await.unwrap(),
+        std::slice::from_ref(&agent_id)
+    );
+
+    // A native_cli selection with leftover chat queue rows is also skipped.
+    sqlx::query(
+        "UPDATE agent_runtime_selections SET interaction_profile = 'native_cli' WHERE agent_id = ?1",
+    )
+    .bind(agent_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert!(store.agents_with_queued_turns().await.unwrap().is_empty());
 }

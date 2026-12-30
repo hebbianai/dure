@@ -1051,6 +1051,7 @@ pub(super) async fn flush_digests(
         }
         let _ = retry_queued_wake(state, &first).await;
         state.agent_runtime_changes.announce(agent);
+        state.compactions.queue_changed(agent);
     }
 }
 

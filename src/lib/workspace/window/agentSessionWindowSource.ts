@@ -1,5 +1,6 @@
 import { emitTo } from "@tauri-apps/api/event";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { inDurableTurn } from "@/lib/persistence/durableWriteCoordinator";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
@@ -174,14 +175,14 @@ export function rememberAgentSessionSource(
 	const normalized = normalizedSource(source);
 	try {
 		const previous = parseStoredSource(
-			localStorage.getItem(sourceStorageKey(agentId)),
+			clientStorage.getItem(sourceStorageKey(agentId)),
 		);
 		const open = Boolean(
 			previous?.open &&
 				previous.windowLabel === normalized.windowLabel &&
 				previous.paneOwnerId === normalized.paneOwnerId,
 		);
-		localStorage.setItem(
+		clientStorage.setItem(
 			sourceStorageKey(agentId),
 			JSON.stringify({ ...normalized, open }),
 		);
@@ -219,7 +220,7 @@ export function setAgentSessionSourceOpen(
 	open: boolean,
 ): void {
 	try {
-		localStorage.setItem(
+		clientStorage.setItem(
 			sourceStorageKey(agentId),
 			JSON.stringify({ ...normalizedSource(source), open }),
 		);
@@ -235,7 +236,7 @@ export function agentSessionSourceIsOpen(
 ): boolean {
 	try {
 		const stored = parseStoredSource(
-			localStorage.getItem(sourceStorageKey(agentId)),
+			clientStorage.getItem(sourceStorageKey(agentId)),
 		);
 		const normalized = normalizedSource(source);
 		return Boolean(
@@ -252,7 +253,7 @@ export function agentSessionSourceIsOpen(
 export function agentSessionWindowIsOpen(agentId: string): boolean {
 	try {
 		return (
-			parseStoredSource(localStorage.getItem(sourceStorageKey(agentId)))
+			parseStoredSource(clientStorage.getItem(sourceStorageKey(agentId)))
 				?.open === true
 		);
 	} catch {
@@ -267,7 +268,7 @@ const FOLLOWED_WINDOWS_KEY = "dure:agent-session-followed-windows";
 function followedSessionWindows(): Record<string, string> {
 	try {
 		const parsed: unknown = JSON.parse(
-			localStorage.getItem(FOLLOWED_WINDOWS_KEY) ?? "{}",
+			clientStorage.getItem(FOLLOWED_WINDOWS_KEY) ?? "{}",
 		);
 		return Object.fromEntries(
 			Object.entries(parsed && typeof parsed === "object" ? parsed : {}).filter(
@@ -284,7 +285,7 @@ const storeFollowedSessionWindow = inDurableTurn(FOLLOWED_WINDOWS_KEY, (
 	agentId: string | undefined,
 ): void => {
 	const { [windowLabel]: _previous, ...others } = followedSessionWindows();
-	localStorage.setItem(
+	clientStorage.setItem(
 		FOLLOWED_WINDOWS_KEY,
 		JSON.stringify(agentId ? { ...others, [windowLabel]: agentId } : others),
 	);
@@ -366,7 +367,7 @@ export function currentAgentSessionSource(
 ): AgentSessionSource {
 	try {
 		const remembered = parseStoredSource(
-			localStorage.getItem(sourceStorageKey(agentId)),
+			clientStorage.getItem(sourceStorageKey(agentId)),
 		);
 		if (remembered) return normalizedSource(remembered);
 	} catch {

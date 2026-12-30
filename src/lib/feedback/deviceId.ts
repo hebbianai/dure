@@ -8,6 +8,8 @@
 // (appPrefsStoreSlice/uiPrefs): it is a single opaque value with no
 // session/layout relationship, so it needs neither the store's multi-window
 // write coordination nor its versioned migrations.
+import { clientStorage } from "@/lib/persistence/clientStorage";
+
 const DEVICE_ID_STORAGE_KEY = "agent-ide-feedback-device-id-v1";
 
 /** RFC 4122 version-4 UUID built from `crypto.getRandomValues` (falling back
@@ -66,7 +68,7 @@ function generateFeedbackDeviceId(): string {
  * unpersisted one, which only means the intake sees a "new device" next run.
  */
 export function getOrCreateFeedbackDeviceId(
-	storage: Pick<Storage, "getItem" | "setItem"> = window.localStorage,
+	storage: Pick<Storage, "getItem" | "setItem"> = clientStorage,
 ): string {
 	try {
 		const existing = storage.getItem(DEVICE_ID_STORAGE_KEY);

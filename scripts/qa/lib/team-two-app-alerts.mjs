@@ -435,10 +435,23 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     await zoeInWork();
     const opened = await joiner.call("POST", "/execute/async", {
       script: `const done = arguments[arguments.length - 1];
-        const state = (JSON.parse(localStorage.getItem("agent-ide") || "{}").state) || {};
-        const desktop = state.activeSpaceId || (state.spaces && state.spaces[0] && state.spaces[0].id) || "qa";
-        window.__TAURI_INTERNALS__.invoke("open_desktop_window", { desktopId: desktop, title: "Dure" })
-          .then(() => done("opened on " + desktop), (error) => done("error " + error));`,
+        const readState = async () => {
+          try {
+            const snap = await window.__TAURI_INTERNALS__.invoke("client_storage_load_all");
+            if (snap && Array.isArray(snap.entries)) {
+              const meta = snap.entries.find((e) => e.key === "agent-ide:v2:meta");
+              const raw = snap.entries.find((e) => e.key === "agent-ide");
+              if (meta) return (JSON.parse(meta.value).state) || {};
+              if (raw) return (JSON.parse(raw.value).state) || {};
+            }
+          } catch {}
+          return (JSON.parse(localStorage.getItem("agent-ide") || "{}").state) || {};
+        };
+        readState().then((state) => {
+          const desktop = state.activeSpaceId || (state.spaces && state.spaces[0] && state.spaces[0].id) || "qa";
+          return window.__TAURI_INTERNALS__.invoke("open_desktop_window", { desktopId: desktop, title: "Dure" })
+            .then(() => "opened on " + desktop);
+        }).then(done, (error) => done("error " + error));`,
       args: [],
     });
     log(`zoe: second window: ${opened}`);

@@ -8,6 +8,10 @@ import { currentLang, ensureLangLoaded, setLang, type Lang } from "@/lib/i18n";
 const macosPermissions = vi.fn();
 const openPrivacyPane = vi.fn(async (_pane: string) => {});
 const requestPrivacyPrompt = vi.fn(async (_kind: string) => {});
+const requestMacosLocalNetwork = vi.fn(async () => ({
+	underStarter: false,
+	sent: false,
+}));
 
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
@@ -16,7 +20,12 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 	requestPrivacyPrompt: (kind: string) => requestPrivacyPrompt(kind),
 }));
 
+vi.mock("@/lib/ipc/macosLocalNetwork", () => ({
+	requestMacosLocalNetwork: () => requestMacosLocalNetwork(),
+}));
+
 import { MacosPermsPage } from "@/components/settings/MacosPermsPage";
+import { DEFAULT_UI_PREFS, useStore } from "@/store";
 
 const PERMS = {
 	microphone: false,
@@ -32,6 +41,9 @@ afterEach(() => {
 	macosPermissions.mockReset();
 	openPrivacyPane.mockClear();
 	requestPrivacyPrompt.mockClear();
+	requestMacosLocalNetwork.mockReset();
+	requestMacosLocalNetwork.mockResolvedValue({ underStarter: false, sent: false });
+	useStore.setState({ uiPrefs: { ...DEFAULT_UI_PREFS } });
 });
 
 describe("MacosPermsPage", () => {
@@ -243,6 +255,41 @@ describe("MacosPermsPage", () => {
 			const code = identity.querySelector("code");
 			expect(code?.textContent).toBe("dure diagnostics");
 			expect(code?.className).toContain("whitespace-nowrap");
+		} finally {
+			setLang(previous);
+		}
+	});
+
+	it("shows the Don't Allow note naming System Settings Local Network and each Dure entry (#4060)", async () => {
+		const previous = currentLang();
+		setLang("en");
+		try {
+			macosPermissions.mockResolvedValue(PERMS);
+			render(<MacosPermsPage />);
+			const note = await screen.findByText(/turn on each Dure entry under System Settings → Privacy & Security → Local Network/);
+			expect(note).toBeTruthy();
+		} finally {
+			setLang(previous);
+		}
+	});
+
+	it("routes Local network Request access through the backend under starter, and falls back to the app otherwise (#4060)", async () => {
+		const previous = currentLang();
+		setLang("en");
+		try {
+			macosPermissions.mockResolvedValue(PERMS);
+			requestMacosLocalNetwork.mockResolvedValueOnce({ underStarter: true, sent: false });
+			render(<MacosPermsPage />);
+			const buttons = await screen.findAllByRole("button", { name: "Request access" });
+			// Second Request access button belongs to Local network (first is Automation).
+			fireEvent.click(buttons[1]);
+			await waitFor(() => expect(requestMacosLocalNetwork).toHaveBeenCalledTimes(1));
+			expect(requestPrivacyPrompt).not.toHaveBeenCalled();
+			expect(useStore.getState().uiPrefs.localNetworkNoticeAnswered).toBe(true);
+
+			requestMacosLocalNetwork.mockResolvedValueOnce({ underStarter: false, sent: false });
+			fireEvent.click(buttons[1]);
+			await waitFor(() => expect(requestPrivacyPrompt).toHaveBeenCalledWith("local_network"));
 		} finally {
 			setLang(previous);
 		}

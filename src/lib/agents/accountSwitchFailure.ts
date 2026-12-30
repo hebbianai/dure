@@ -302,6 +302,12 @@ export function isMoveAsking(failure: unknown): boolean {
 	return failureCode(failure) === ASKS_FOLDER;
 }
 
+/** The folder question that move waits for, as its backend names it. */
+export function moveFolderQuestion(failure: unknown): string | undefined {
+	const id = failure instanceof AccountSwitchFailure && isMoveAsking(failure) ? failure.refusal?.details?.operationId : undefined;
+	return typeof id === "string" ? id : undefined;
+}
+
 /** Whether a move was kept because the other provider's login is still at its
  * limit, as the backend read it again (#2857). Nothing is wrong with it. */
 export function isMoveAtLimit(failure: unknown): boolean {

@@ -18,6 +18,7 @@ export interface AgentManagerLinkV1 {
 	/** Whether the parent is told nothing of the Agent (#4149); left out when
 	 * the backend doesn't say. */
 	readonly leadNotTold?: boolean;
+	readonly noticeParentId?: string;
 }
 
 /** What recording a link reads and writes of an Agent. */
@@ -51,20 +52,24 @@ export function withReportedAgentManagerLinks<A extends ManagerLinkedAgent>(
 			link.managerChoice === undefined
 				? agent.managerChoice
 				: (link.managerChoice ?? undefined);
+		const noticeParentId = link.leadNotTold === undefined && link.noticeParentId === undefined
+			? agent.noticeParentId : link.noticeParentId;
 		const leadNotTold = link.leadNotTold ?? agent.leadNotTold === true;
 		if (
 			!runParent &&
+			noticeParentId === agent.noticeParentId &&
 			leadNotTold === (agent.leadNotTold === true) &&
 			sameAgentManagerChoice(agent.managerChoice, managerChoice)
 		) {
 			return agent;
 		}
 		changed = true;
-		const { leadNotTold: _replaced, ...rest } = agent;
+		const { leadNotTold: _replaced, noticeParentId: _oldLead, ...rest } = agent;
 		return withManagerChoice(
 			{
 				...rest,
 				...(runParent ? { runParent } : {}),
+				...(noticeParentId ? { noticeParentId } : {}),
 				...(leadNotTold ? { leadNotTold } : {}),
 			} as A,
 			managerChoice,
@@ -88,6 +93,7 @@ function factsWhere(
 			? managerChoice.agentId
 			: undefined;
 	return {
+		...(link?.noticeParentId && test(link.noticeParentId) ? {noticeParentId:link.noticeParentId} : {}),
 		...(runParent && test(started) ? { runParent } : {}),
 		...(managerChoice !== undefined && test(chosen) ? { managerChoice } : {}),
 	};

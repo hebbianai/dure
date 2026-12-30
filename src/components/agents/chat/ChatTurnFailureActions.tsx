@@ -550,7 +550,11 @@ export function ChatTurnFailureActions({
 			: undefined;
 	const projectAccountsHold = held?.reason === "project_accounts";
 	const heldProject = held?.project ?? t("automations.project");
-	const projectAccountsNote = projectAccountsHold
+	const projectAccountsNote = projectAccountsHold && held?.detail
+        ? [held.detail, recovery?.continuesAtMs!==undefined && t("agents.chat.recovery.continuesAt",{
+            time: clockTimeLabel(recovery.continuesAtMs,currentLang()),
+        })].filter(Boolean).join(" ")
+        : projectAccountsHold
 		? recovery?.continuesAtMs !== undefined
 			? t("agents.chat.recovery.heldProjectAccountsAt", {
 					project: heldProject,

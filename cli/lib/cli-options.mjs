@@ -22,7 +22,7 @@ const launchOptions = {
 };
 export const RUN_OPTIONS = {
   ...launchOptions,
-  "--issue": 1, "--hand-off": 0, "--reporter": 1, "--when-room": 0, "--now": 0,
+  "--issue": 1, "--hand-off": 0, "--reporter": 1, "--with": 1, "--when-room": 0, "--now": 0,
   "--cloud": 0, "--cloud-if-possible": 0, "--here": 0, "--push": 0, "--no-push": 0, "--env": 1, "--list-environments": 0, "--lead": 0, "--merge-policy": 1,
 };
 export const SPAWN_OPTIONS = {
@@ -55,6 +55,9 @@ export function parseLaunchArgs(command, args) {
       return { error: `${token} is an option of dure run, not of dure spawn.` };
     }
     return { error: unknownMessageFlag(token, Object.keys(options), plannedSpawn ? null : "prompt") };
+  }
+  if (opts.workers && (!opts.handOff || opts.workers.some((id) => !id || id.startsWith("-")) || opts.workers.length > 32)) {
+    return { error: 'Use dure run --hand-off "BRIEF" --with CHILD... for up to 32 workers.' };
   }
   if (opts.reporters && (!opts.handOff || opts.reporters.some((id) => !id || id.startsWith("-")) || opts.reporters.length > 32)) {
     return { error: "Use --reporter AGENT with --hand-off for each agent reporting on this work (up to 32)." };
@@ -133,6 +136,11 @@ export function parseOpts(args, { run = false } = {}) {
     }
     else if (a === "--no-enter") opts.enter = false;
     else if (run && a === "--hand-off") opts.handOff = true;
+    else if (run && a === "--with") {
+      const workers = opts.workers ??= [];
+      if (!args[i + 1] || args[i + 1].startsWith("-")) workers.push("");
+      while (args[i + 1] && !args[i + 1].startsWith("-")) workers.push(args[++i]);
+    }
     else if (run && a === "--reporter") (opts.reporters ??= []).push(take(""));
     else if (run && a === "--issue") {
       const value = take("");

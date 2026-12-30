@@ -1,13 +1,83 @@
-// What a person reads when a backend leaves agents where they were after a
-// move (agentManagerChoiceState.ts): one sentence that says so, then why, in
-// the app's language. A refusal code the backend names maps to its own
-// sentence and any other to a general one, so no code is ever shown. A
-// backend that predates manager links offers the update check, which is the
-// fix.
-import type { AgentManagerMoveFailure } from "@/lib/agents/agentManagerChoiceState";
+// Work explains who hears from a worker after a move and why a move failed.
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
+import { sameAgentManagerChoice } from "@/lib/agents/relations/agentManagerLink";
+import { agentTitle } from "@/lib/agents/agentTitle";
+import type { MoveNotice } from "@/lib/ipc/dureAgentManager";
 import { t } from "@/lib/i18n";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
-import { showErrorToast } from "@/lib/toast";
+import { showErrorToast, showToast } from "@/lib/toast";
+import { useStore } from "@/store";
+
+/** Agents a backend left where they were: it predates manager links, or it
+ * refused the move with `code`. */
+export type AgentManagerMoveFailure = {
+	readonly agentIds: readonly string[];
+} & (
+	| { readonly reason: "backend_outdated" }
+	| {
+			readonly reason: "refused";
+			readonly code: string;
+			readonly details?: Record<string, unknown>;
+	  }
+);
+
+/** Only the confirmed move knows which parent will still hear from a worker.
+ * A later choice may already have replaced the optimistic placement. */
+export function reportManagerMoves(
+	moved: ReadonlySet<string>,
+	retained: ReadonlyMap<string, MoveNotice>,
+	choice: AgentManagerChoiceV1,
+): void {
+	const state = useStore.getState();
+	const agents = new Map(state.agents.map((agent) => [agent.id, agent]));
+	const lines: string[] = [];
+	for (const id of moved) {
+		const worker = agents.get(id);
+		if (!worker || !sameAgentManagerChoice(worker.managerChoice, choice))
+			continue;
+		const name = agentTitle(worker, state);
+		const notice = retained.get(id);
+		if (notice === "update" && !("topLevel" in choice)) {
+			const profile = agentBackendProfileId(worker);
+			const hostId = worker.runtimeBinding?.source === "ssh"
+				? worker.runtimeBinding.hostId
+				: state.projects.find((project) => project.id === worker.projectId)?.sshHostId ?? profile;
+			const host = profile === "local"
+				? t("common.backend.thisComputer").toLowerCase()
+				: state.sshHosts.find((entry) => entry.id === hostId)?.name || profile;
+			lines.push(t("agents.manager.update", { worker: name, host }));
+			continue;
+		}
+		const parent = typeof notice === "object" ? notice : undefined;
+		const reason = typeof notice === "string" ? notice : parent?.reason;
+		if (reason === "unsent" || (reason === "unchanged" && worker.leadNotTold)) {
+			lines.push(t("agents.manager.unsent", { worker: name }));
+			continue;
+		}
+		if (notice === "unchanged") {
+			lines.push(t("agents.manager.resultsStay", { worker: name }));
+			continue;
+		}
+		const started = worker.runParent && ("agentId" in worker.runParent
+			? worker.runParent.agentId : worker.runParent.leadAgentId);
+		const agentId = parent?.agentId ?? ("agentId" in choice ? choice.agentId : started);
+		const listed = agentId && agents.get(agentId);
+		const agent = parent?.name ?? (listed ? agentTitle(listed, state) : undefined);
+		if (reason === "unchanged") {
+			lines.push(agent && agent !== agentId
+				? t("agents.manager.unchangedWithParent", { worker: name, agent })
+				: t("agents.manager.unchanged", { worker: name }));
+		} else if (reason === "quiet") {
+			lines.push(t("agents.manager.quiet", { worker: name, agent: agent ?? agentId ?? t("common.unknown") }));
+		} else if ("topLevel" in choice) {
+			lines.push(parent
+				? t("agents.manager.atTopLevelWithParent", { worker: name, agent: agent ?? parent.agentId })
+				: t("agents.manager.atTopLevel", { worker: name }));
+		}
+	}
+	if (lines.length) showToast(lines.join("\n"), { ms: 6000 });
+}
 
 /** Each refusal `agent_manager.choose` names, as the reason a person reads. */
 const REFUSAL_REASONS: Readonly<Record<string, string>> = {
@@ -20,17 +90,30 @@ const REFUSAL_REASONS: Readonly<Record<string, string>> = {
 
 /** The sentence for agents a move left where they were. */
 function agentManagerMoveFailureText(failure: AgentManagerMoveFailure): string {
-	const reason = t(
-		failure.reason === "backend_outdated"
+	const named = failure.reason === "refused" &&
+		(failure.code === "agent_manager_steer_pending" || failure.code === "agent_manager_start_gone");
+	let reason: string;
+	if (named) {
+		const { workerName: worker, parentName: agent, workerId, parentId } = failure.details ?? {};
+		const gone = failure.code === "agent_manager_start_gone";
+		if (typeof worker !== "string" || !worker.trim() || worker === workerId) {
+			reason = t("agents.manager.refusal.other");
+		} else if (typeof agent === "string" && agent.trim() && agent !== parentId) {
+			const key = gone ? "agents.manager.refusal.startGone" : "agents.manager.refusal.steerPending";
+			reason = t(key, { worker, agent });
+		} else {
+			reason = gone
+				? t("agents.manager.refusal.startGoneWithoutParent", { worker })
+				: t("agents.manager.refusal.other");
+		}
+	} else {
+		reason = t(failure.reason === "backend_outdated"
 			? "agents.manager.backendOutdated"
-			: (REFUSAL_REASONS[failure.code] ?? "agents.manager.refusal.other"),
-	);
-	return failure.agentIds.length === 1
-		? t("agents.manager.moveFailed", { reason })
-		: t("agents.manager.moveManyFailed", {
-				n: failure.agentIds.length,
-				reason,
-			});
+			: (REFUSAL_REASONS[failure.code] ?? "agents.manager.refusal.other"));
+	}
+	if (failure.agentIds.length > 1)
+		return t("agents.manager.moveManyFailed", { n: failure.agentIds.length, reason });
+	return named ? reason : t("agents.manager.moveFailed", { reason });
 }
 
 /** Shows each failure as an error toast; an older backend's offers the

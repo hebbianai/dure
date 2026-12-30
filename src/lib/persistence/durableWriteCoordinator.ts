@@ -64,10 +64,21 @@ export class DurableWriteCoordinator {
 		const turn = numbers
 			? async () => {
 					const close = await numbers.open(storageKey, options.turn ?? "write");
+					let closed = false;
 					try {
-						return await operation();
-					} finally {
-						close();
+						const result = await operation();
+						closed = true;
+						await close();
+						return result;
+					} catch (error) {
+						if (!closed) {
+							try {
+								await close();
+							} catch {
+								// Keep the operation's error primary when operation already failed.
+							}
+						}
+						throw error;
 					}
 				}
 			: operation;

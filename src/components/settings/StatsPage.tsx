@@ -5,7 +5,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { BarChart3, Bot, CalendarDays, Clock, Database, GitPullRequestArrow, Recycle, Sparkles } from "lucide-react";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { Titled } from "@/components/ui/tooltip";
+import { AgentUsageSection } from "@/components/settings/AgentUsageSection";
 import { SettingsSection } from "@/components/settings/SettingsSection";
+import { Disclosure } from "@/components/ui/disclosure";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { ProviderUsageCard, type ProvStats } from "@/components/usage/ProviderUsageCard";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
@@ -148,10 +150,11 @@ function ScanStatusLine({
 
 /** 통계 및 사용량 페이지 — 상단 누적 통계 + 로그 스캔 기반 토큰 사용량. */
 export function StatsPage() {
-  const { stats, accounts, providers, savedScan, setUi, savedDays } = useStatsPageState();
+  const { stats, accounts, providers, savedScan, setUi, savedDays, sshHosts } = useStatsPageState();
   const days = normalizeScanDays(savedDays);
   const setDays = (n: number) => setUi({ usageScanDays: n });
   const [scope, setScope] = useState<UsageScope>("overview");
+  const [byAgentOpen, setByAgentOpen] = useState(false);
   const [data, setData] = useState<UsageStatsReport | null>(null);
   const [scan, setScan] = useState<ScanState>({ phase: "idle" });
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
@@ -469,6 +472,23 @@ export function StatsPage() {
                 </>
               )}
             </Card>
+
+            {/* On-demand per-agent usage detail (#5199): collapsed until opened. */}
+            <Disclosure
+              label={t("settings.stats.byAgent.title")}
+              data-section="usage-by-agent-disclosure"
+              open={byAgentOpen}
+              onOpenChange={setByAgentOpen}
+              summaryClassName="text-sm"
+              bodyClassName="mt-3 pl-0"
+            >
+              {byAgentOpen && (
+                <AgentUsageSection
+                  providerId={scope === "overview" ? undefined : scope}
+                  sshHosts={sshHosts}
+                />
+              )}
+            </Disclosure>
           </div>
         </SettingsSection>
 

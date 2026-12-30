@@ -35,6 +35,7 @@ import {
 	resolveAgentRuntimeProjectionProject,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
+import { transitionAgentRuntime } from "@/lib/agents/agentRuntimeTransitionAction";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -303,6 +304,39 @@ describe("runtime actions with separate IDE and backend project identities", () 
 			expect(useStore.getState().agents[0]).toEqual(agent);
 		},
 	);
+
+	it("starts a stopped agent on the provider it went on with, which this window hasn't heard of", async () => {
+		const context = { ...projectionContext, agent: { ...projectionContext.agent, providerId: "claude" as const } };
+		mocks.inspect.mockResolvedValue({
+			state: "closed",
+			agentId: agent.id,
+			operationId: "close-1",
+			stage: "stopped",
+			closedBy: "runtime_stop",
+			source: {
+				selectionRevision: 12,
+				interactionProfile: "native_cli",
+				launchSelection: source.launchSelection,
+			},
+			backend: source.backend,
+			backendProfileId: "local",
+			routeAuthority: source.routeAuthority,
+			projectionContext: context,
+		});
+		mocks.transition.mockResolvedValue({
+			...target,
+			executionProfile: { kind: "provider_default" },
+			providerId: "claude",
+			providerConversationRef: "claude-conversation",
+			projectionContext: context,
+		});
+		await transitionAgentRuntime({ agentId: agent.id, targetInteractionProfile: "preserve" });
+		expect(useStore.getState().agents[0]).toMatchObject({
+			provider: "claude",
+			sessionId: "session-2",
+			conversationId: "claude-conversation",
+		});
+	});
 
 	it("rejects a different backend route before preparing credentials", async () => {
 		mocks.inspect.mockResolvedValue({

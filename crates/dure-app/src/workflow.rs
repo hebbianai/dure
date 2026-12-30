@@ -1664,6 +1664,15 @@ mod tests {
         assert!(receipt.validate().is_err());
     }
 
+    /// `path` as this system writes an absolute one.
+    fn absolute(path: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{path}")
+        } else {
+            path.into()
+        }
+    }
+
     #[test]
     fn launch_request_requires_absolute_non_secret_paths() {
         let mut launch = WorkflowSessionLaunchRequestV1 {
@@ -1674,11 +1683,11 @@ mod tests {
             provider_id: ProviderIdV1::new("codex").unwrap(),
             provider_conversation_ref: None,
             permission_mode: ProviderPermissionModeV1::Default,
-            provider_executable: "/usr/bin/codex".into(),
+            provider_executable: absolute("/usr/bin/codex"),
             provider_arguments: Vec::new(),
             provider_resume: None,
             initial_prompt: None,
-            working_directory: "/tmp/workspace".into(),
+            working_directory: absolute("/tmp/workspace"),
             prelaunch_command: Some(
                 WorkflowSessionPrelaunchCommandV1::new("pnpm install").unwrap(),
             ),
@@ -1731,11 +1740,11 @@ mod tests {
             provider_id: ProviderIdV1::new("codex").unwrap(),
             provider_conversation_ref: None,
             permission_mode: ProviderPermissionModeV1::Default,
-            provider_executable: "/usr/bin/codex".into(),
+            provider_executable: absolute("/usr/bin/codex"),
             provider_arguments: Vec::new(),
             provider_resume: None,
             initial_prompt: None,
-            working_directory: "/tmp/workspace".into(),
+            working_directory: absolute("/tmp/workspace"),
             prelaunch_command: None,
             first_run_prompts: Vec::new(),
             unattended: false,

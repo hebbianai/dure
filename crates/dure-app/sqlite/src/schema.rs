@@ -2131,6 +2131,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_queue::QUEUED_ORDER,
     crate::agent_queue::context::CREATE,
     crate::agent_hand_offs::CREATE,
+    crate::agent_hand_offs::ADD_WORKERS,
     crate::agent_start_queue::CREATE_QUEUE,
     crate::agent_start_queue::CREATE_QUEUE_ORDER_INDEX,
     crate::agent_start_queue::CREATE_QUEUE_SETTINGS,
@@ -2143,6 +2144,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_kept_awake::CREATE_KEPT_AWAKE,
     crate::agent_runtime_at_rest::ADD_AT_REST_INTERACTION_PROFILE,
     crate::agent_runtime_at_rest::ADD_AT_REST_GOES_ON_FROM,
+    crate::agent_runtime_at_rest::ADD_AT_REST_MOVE_TO,
     crate::agent_sent_inputs::CREATE_SENT_INPUTS,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
@@ -2250,6 +2252,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
     crate::orchestration::wake_retries::CREATE_WAKE_POLICIES,
     crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES,
+    crate::agent_manager_choices::CREATE_NOTICE_PARENTS,
+    crate::agent_manager_choices::INDEX_NOTICE_PARENTS,
+    crate::agent_manager_choices::ONE_NOTICE_PARENT,
     crate::agent_recovery_pin::CREATE_PINS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
@@ -2301,6 +2306,13 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::child_result_notices::CREATE_ALL[0],
     crate::child_result_notices::CREATE_ALL[1],
     crate::orchestration::message_progress::CREATE_TERMINAL_CHILD_DELIVERIES,
+    crate::orchestration::child_transfers::ADD_RUN,
+    crate::orchestration::child_transfers::ADD_PART,
+    crate::orchestration::child_transfers::ADD_GENERATION,
+    crate::orchestration::child_transfers::ADD_WAITING,
+    crate::orchestration::child_transfers::BY_RUN,
+    crate::orchestration::child_transfers::BY_MESSAGE,
+    crate::orchestration::child_transfers::WAITING,
     crate::client_link_consents::CREATE_RELAY_CONSENTS,
     crate::remote_message_notices::CREATE_ALL[0],
     crate::remote_servers::CREATE_ALL[0],
@@ -4575,6 +4587,59 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     127,
                     &statements,
                     "migrate_v126_to_v127",
+                )
+                .await?;
+            }
+            127 => {
+                // A waiting change may take its Agent to another provider
+                // (#2857). Every row keeps NULL: it stays with its own.
+                let mut statements = Vec::new();
+                if !table_column_exists(pool, "agent_runtime_at_rest_changes", "move_to_json")
+                    .await?
+                {
+                    statements.push(crate::agent_runtime_at_rest::ADD_AT_REST_MOVE_TO);
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    127,
+                    128,
+                    &statements,
+                    "migrate_v127_to_v128",
+                )
+                .await?;
+            }
+            128 => {
+                let mut statements = vec![
+                    crate::agent_manager_choices::CREATE_NOTICE_PARENTS,
+                    crate::agent_manager_choices::INDEX_NOTICE_PARENTS,
+                    crate::agent_manager_choices::ONE_NOTICE_PARENT,
+                ];
+                if !table_column_exists(pool, "agent_hand_offs", "workers_json").await? {
+                    statements.push(crate::agent_hand_offs::ADD_WORKERS);
+                }
+                if !table_column_exists(pool, "child_result_terminal_deliveries", "operation_id")
+                    .await?
+                {
+                    statements.extend([
+                        crate::orchestration::child_transfers::ADD_RUN,
+                        crate::orchestration::child_transfers::ADD_PART,
+                        crate::orchestration::child_transfers::ADD_GENERATION,
+                        crate::orchestration::child_transfers::ADD_WAITING,
+                        crate::orchestration::child_transfers::BY_RUN,
+                        crate::orchestration::child_transfers::BY_MESSAGE,
+                        crate::orchestration::child_transfers::WAITING,
+                    ]);
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    128,
+                    129,
+                    &statements,
+                    "migrate_v128_to_v129",
                 )
                 .await?;
             }

@@ -45,6 +45,7 @@ use dure_hub_protocol::hello::{HubRequest, SourceControlAction};
 use dure_hub_protocol::personal::{PersonalAnswers, PersonalCommand, encode_command};
 use dure_hub_protocol::prompt_image::test_pictures::png;
 use dure_hub_protocol::prompt_image::{PromptImageHeader, PromptImageType, write_image};
+use dure_hub_protocol::provider_move::HubProviderMoveResult;
 use dure_hub_protocol::secret;
 use dure_hub_protocol::session_account::HubSessionAccountResult;
 use dure_hub_protocol::session_file::SessionFileResult;
@@ -117,6 +118,9 @@ kinds! {
     StartAgentInFolder => Write,
     SessionAccountsV1 => Read,
     SwitchSessionAccountV1 => Write,
+    ProviderMovesV1 => Read,
+    MoveToProviderV1 => Write,
+    CancelProviderMoveV1 => Write,
     ResumeSessionV1 => Write,
     ConversationTranscriptV1 => Read,
     ConversationImageV1 => Read,
@@ -219,6 +223,7 @@ asks_the_screen! {
     crate::file_diff::FileDiffRequest => HubFileDiffResult, HubFileDiffResult::refused("a".to_string(), "no");
     crate::start_agent::StartAgentRequest => HubStartAgentResult, HubStartAgentResult::refused_with_code("no", "no");
     crate::session_account::SessionAccountRequest => HubSessionAccountResult, HubSessionAccountResult::refused("no", "no");
+    crate::provider_move::ProviderMoveRequest => HubProviderMoveResult, HubProviderMoveResult::refused("no", "no");
     crate::agent_setting::AgentSettingRequest => HubAgentSettingResult, HubAgentSettingResult::applied();
     crate::agent_remove::AgentRemoveRequest => HubAgentRemoveResult, HubAgentRemoveResult::removed();
 }
@@ -682,6 +687,26 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             &[],
         ),
         with(
+            HubRequest::MoveToProviderV1 {
+                session_id: id("session"),
+                action_id: id("action"),
+                agent_id: id("agent"),
+                from_provider: id("claude"),
+                to_provider: id("codex"),
+                account_id: None,
+            },
+            &[],
+        ),
+        with(
+            HubRequest::CancelProviderMoveV1 {
+                session_id: id("session"),
+                action_id: id("action"),
+                agent_id: id("agent"),
+                change_id: id("change"),
+            },
+            &[],
+        ),
+        with(
             HubRequest::AgentPromptV1 {
                 box_id: BOX_ID.into(),
                 workspace_id: id("workspace"),
@@ -1049,6 +1074,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .launching(sides.clone(), Arc::default())
             .reporting_status(sides.clone())
             .switching_accounts(sides.clone())
+            .moving_providers(sides.clone())
             .resuming_sessions(sides.clone())
             .marking_reads(sides.clone())
             .changing_agent_settings(sides.clone())

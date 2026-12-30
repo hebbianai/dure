@@ -114,7 +114,14 @@ export interface NewOffer {
 	/** Per-project allowed account IDs (or unreadable marker) for the chosen provider. */
 	projectAccounts?: Record<
 		string,
-		{ allowed?: string[]; unreadable?: boolean }
+		{
+			allowed?: string[];
+			unreadable?: boolean;
+			/** False: no set of its own, only accounts others keep are missing. */
+			restricted?: boolean;
+			/** The accounts missing for a keep, with the names of its projects. */
+			keptAccounts?: { accountId: string; keptFor: string[] }[];
+		}
 	>;
 	agents: {
 		agentId: string;

@@ -96,16 +96,15 @@ export function agentRelationEdges(
 	return edges;
 }
 
-/** The Agent each of these Agents' Runs reports to: the one that started it,
- * wherever a person put it since. None for one started from a plain shell. */
+/** Waits and notices follow an explicit transfer, independent of the listing. */
 export function runReportsToOf(
 	agents: readonly RunParentedAgent[],
 ): (agent: RunParentedAgent) => string | undefined {
 	const sessionLeadOf = createAgentRunLeadResolver(agents);
 	return (agent) =>
-		agent.runParent && isAgentRunParentAgent(agent.runParent)
+		agent.noticeParentId ?? (agent.runParent && isAgentRunParentAgent(agent.runParent)
 			? agent.runParent.agentId
-			: sessionLeadOf(agent)?.id;
+			: sessionLeadOf(agent)?.id);
 }
 
 /** The manager feed can name a Run this client hasn't listed yet. Include

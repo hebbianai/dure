@@ -2,6 +2,7 @@ mod compaction;
 mod endings;
 mod late_inputs;
 mod login_wait;
+mod queue_wait;
 pub(super) mod stops;
 mod terminal_requests;
 
@@ -1404,6 +1405,8 @@ pub(super) struct RecordingCommands {
     pub(super) on_stop: StdMutex<Option<AgentProviderCommandFuture<'static>>>,
     inputs: StdMutex<Vec<String>>,
     steers: StdMutex<Vec<String>>,
+    pub(super) delayed: std::sync::OnceLock<crate::agent_conversation::TurnReplies>,
+    pub(super) accept_first: tokio::sync::Notify,
     /// The client message IDs of the steers it took, in order.
     steer_ids: StdMutex<Vec<String>>,
     lacks_steering: AtomicBool,
@@ -1430,12 +1433,24 @@ impl RecordingCommands {
         *self.steer_refusal.lock().unwrap() = Some(code);
     }
 
+    pub(super) fn read_steers(&self) {
+        self.steer_ids.lock().unwrap().clear();
+    }
+
     pub(super) fn drop_steers_on_stop(&self) {
         self.drops_steers.store(true, Ordering::SeqCst);
     }
 }
 
 impl AgentProviderCommands for RecordingCommands {
+    fn turn_replies(
+        &self,
+    ) -> Option<(&crate::agent_conversation::TurnReplies, std::time::Duration)> {
+        self.delayed
+            .get()
+            .map(|replies| (replies, std::time::Duration::from_millis(100)))
+    }
+
     fn stop_client(&self) -> AgentProviderCommandFuture<'_> {
         self.on_stop
             .lock()
@@ -1475,7 +1490,12 @@ impl AgentProviderCommands for RecordingCommands {
             .lock()
             .unwrap()
             .push(intent.client_message_id.to_string());
-        Box::pin(async { Ok(json!({ "accepted": true })) })
+        Box::pin(async move {
+            if self.delayed.get().is_some() && self.steers.lock().unwrap().len() == 1 {
+                self.accept_first.notified().await;
+            }
+            Ok(json!({ "accepted": true }))
+        })
     }
 
     fn answer_pending<'a>(
@@ -3063,16 +3083,16 @@ async fn a_lead_this_backend_has_no_runtime_of_pauses_its_children_and_does_not_
 }
 
 /// A Chat lead in a long turn, with linked children.
-pub(super) struct BusyLead {
+pub(crate) struct BusyLead {
     pub(super) lead: ChatConversation,
     pub(super) provider: Arc<RecordingCommands>,
     pub(super) children: Vec<AgentCheckpointBindingAuthorityV1>,
-    pub(super) runs: Vec<AgentSpawnJournalReceiptV1>,
+    pub(crate) runs: Vec<AgentSpawnJournalReceiptV1>,
     _repository: TempDir,
 }
 
 impl BusyLead {
-    pub(super) async fn start(state: &ServiceState, names: &[&str]) -> Self {
+    pub(crate) async fn start(state: &ServiceState, names: &[&str]) -> Self {
         let (mut lead, provider) = chat_coordinator(state).await;
         let lead_id = lead.binding.agent_id.clone();
         let repository = register_child_project(state).await;
@@ -3122,7 +3142,7 @@ impl BusyLead {
         }
     }
 
-    pub(super) fn report(
+    pub(crate) fn report(
         &self,
         state: &ServiceState,
         child: usize,
@@ -3140,7 +3160,7 @@ impl BusyLead {
         );
     }
 
-    async fn end_turn(&mut self, state: &ServiceState) {
+    pub(crate) async fn end_turn(&mut self, state: &ServiceState) {
         let completed = self.lead.lifecycle(
             "lead-completed-1",
             AgentTimelineLifecycleStateV1::TurnCompleted,
@@ -3987,7 +4007,7 @@ async fn a_v7_reader_reads_a_lead_with_notices_exactly_as_before_and_a_v8_reader
 }
 
 /// Where the person pressed Stop.
-enum StopFrom {
+pub(super) enum StopFrom {
     /// The desktop or the CLI, over the backend's connection.
     Connection,
     /// The phone, through the hub's chat.
@@ -4004,7 +4024,7 @@ async fn a_notice_claude_dropped_when_the_person_stopped_the_turn_on_the_phone_w
     a_dropped_notice_waits_again(StopFrom::Phone).await;
 }
 
-async fn interrupt_lead(
+pub(super) async fn interrupt_lead(
     state: &Arc<ServiceState>,
     binding: &AgentInteractionBindingV1,
     stop: StopFrom,

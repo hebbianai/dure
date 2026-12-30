@@ -45,6 +45,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::fixture_executable::write_fixture_executable;
 
+pub(crate) use dure_provider_runtime::fixture_store::sql;
 pub(crate) use {launch::*, prompt::*, requests::*, structured::*};
 
 /// The process's own home, which only a QA runner's own may be written to: a
@@ -753,7 +754,7 @@ fn open_service(
         runtime_idle: Default::default(),
         project_catalog_lock: Mutex::new(()),
         workflow_lock: Mutex::new(()),
-        agent_manager_lock: Mutex::new(()),
+        agent_manager_lock: tokio::sync::RwLock::new(()),
         request_slots: Arc::new(Semaphore::new(1)),
         stop_slots: Arc::new(Semaphore::new(1)),
         subscription_slots: Arc::new(Semaphore::new(1)),

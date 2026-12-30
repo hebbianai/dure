@@ -107,6 +107,7 @@ mod inbox_wake_policy;
 mod installation_identity;
 mod interaction_wake;
 pub mod macos_starter_cleanup;
+pub mod macos_starter_launch;
 // Hmux's own tests of the reporter use the rest of it.
 #[cfg(all(test, unix))]
 #[allow(dead_code)]
@@ -124,6 +125,9 @@ pub mod slow_statement_log;
 pub use dure_agent_transcripts::person_home;
 #[cfg(windows)]
 pub use managed_launch::managed_launch;
+/// Has this program send Ctrl+C to the one whose process ID follows.
+#[cfg(windows)]
+pub const SEND_CTRL_C: &str = "send-ctrl-c";
 pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
 mod managed_structured_runtime;
@@ -162,6 +166,7 @@ mod capability_wire;
 mod client_link;
 mod client_outbox;
 mod conversation_storage;
+mod macos_local_network;
 mod project_accounts;
 mod replacement;
 mod service_lifecycle;
@@ -884,7 +889,7 @@ struct ServiceState {
     project_catalog_lock: Mutex<()>,
     workflow_lock: Mutex<()>,
     /// Serializes `agent_manager.choose`, so crossing moves can't store a loop.
-    agent_manager_lock: Mutex<()>,
+    agent_manager_lock: tokio::sync::RwLock<()>,
     request_slots: Arc<Semaphore>,
     /// For requests to stop: work that never ends may hold every other slot.
     stop_slots: Arc<Semaphore>,
@@ -1007,7 +1012,11 @@ impl ServiceState {
     ) -> Result<OwnedSemaphorePermit, BackendDispatchError> {
         if !matches!(
             operation,
-            "backend.ping" | "backend.release" | "backend.scope" | "backend.shutdown"
+            "backend.ping"
+                | "backend.release"
+                | "backend.scope"
+                | "backend.shutdown"
+                | macos_local_network::STATUS_OPERATION
         ) && !dure_app::is_durable_agent_observation(operation)
             && !self.is_mutation_authority()
         {
@@ -2040,6 +2049,7 @@ async fn list_sessions(state: &ServiceState, body: SessionsListBody) -> Result<V
     }
     let mut sessions = catalog.sessions;
     session_chat_runtime::attach(state, &mut sessions).await;
+    macos_local_network::attach_host_launch_mode(&mut sessions).await;
     let mut response = json!({
         "schemaVersion": 1,
         "complete": true,
@@ -2383,7 +2393,7 @@ async fn apply_agent_spawn_once(
             receipt.plan.request.parent.as_ref(),
         )
         .await?;
-        if project_set.is_restricted()
+        if project_set.needs_check()
             || receipt
                 .plan
                 .request
@@ -2393,7 +2403,7 @@ async fn apply_agent_spawn_once(
         {
             let now = now_ms()
                 .map_err(|_| BackendDispatchError::from("agent_spawn_clock_unavailable"))?;
-            if project_set.is_restricted() {
+            if project_set.needs_check() {
                 project_accounts::check_account_start(
                     state,
                     &project_set,
@@ -2953,7 +2963,7 @@ async fn delegate_once(
         // effective project account set before launching.
         let coordinator_set =
             project_accounts::effective_set_for_agent(state, &request.coordinator.agent_id).await?;
-        if coordinator_set.is_restricted() {
+        if coordinator_set.needs_check() {
             let now =
                 now_ms().map_err(|_| BackendDispatchError::from("workflow_clock_unavailable"))?;
             project_accounts::check_account_start(
@@ -4621,6 +4631,14 @@ pub(crate) async fn dispatch_authorized(
             }
             Ok(json!({ "schemaVersion": 1, "scopeId": state.scope_id }))
         }
+        macos_local_network::STATUS_OPERATION => {
+            macos_local_network::status(&request.expected.required_capabilities, &request.body)
+                .await
+        }
+        macos_local_network::REQUEST_OPERATION => {
+            macos_local_network::request(&request.expected.required_capabilities, &request.body)
+                .await
+        }
         "backend.shutdown" => {
             let body: BackendShutdownBody = serde_json::from_value(request.body.clone())
                 .map_err(|_| "backend_shutdown_invalid".to_string())?;
@@ -4792,6 +4810,12 @@ pub(crate) async fn dispatch_authorized(
         }
         signed_folder_trust::TAKE_BACK => {
             boxed_operation(|| signed_folder_trust::take_back(state, &request.body)).await
+        }
+        project_accounts::KEEP_LIST => {
+            boxed_operation(|| project_accounts::list_keeps(state, &request.body)).await
+        }
+        project_accounts::KEEP_SET => {
+            boxed_operation(|| project_accounts::set_keep(state, &request.body)).await
         }
         project_accounts::GET => {
             boxed_operation(|| project_accounts::get(state, &request.body)).await
