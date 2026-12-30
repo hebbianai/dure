@@ -382,9 +382,9 @@ async fn terminal_load_counts_the_terminal_between_two_chat_periods() {
 }
 
 /// A terminal that was started again names an operation of its own, which is no
-/// move.
+/// move. What the Chat before it got stays counted once.
 #[tokio::test]
-async fn terminal_load_counts_a_terminal_whose_last_operation_is_no_move() {
+async fn terminal_load_counts_a_chat_once_after_its_terminal_was_started_again() {
     for provider in ["claude", "codex"] {
         let (root, _destination, mut state, _) = setup_provider_mode(
             vec![],
@@ -400,10 +400,25 @@ async fn terminal_load_counts_a_terminal_whose_last_operation_is_no_move() {
             .await
             .unwrap()
             .unwrap();
-        let start = crate::now_ms().unwrap();
+        deliver_to_chat(&state, &id, 20).await;
+        let start = crate::now_ms().unwrap() + 1;
+        let echoes: Vec<_> = (0..20)
+            .map(|n| {
+                let mut echo = input(provider, start - 1, &format!("Chat echo {n}"));
+                echo["uuid"] = json!(format!("echo-{n}"));
+                echo
+            })
+            .collect();
+        append(&root, provider, &echoes);
         move_to_terminal(&state, &binding, start).await;
-        let prompts: Vec<_> = (0..46).map(|n| input(provider, start + n, "Go")).collect();
+        let prompts: Vec<_> = (0..10).map(|n| input(provider, start + n, "Go")).collect();
         append(&root, provider, &prompts);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let body = json!({"schemaVersion":1,"agentId":id,"dayStartMs":start-60_000});
+        let count = async |state: &ServiceState| {
+            read(state, &body).await.unwrap()["load"]["messageCount"].clone()
+        };
+        assert_eq!(count(&state).await, 30, "{provider}");
         let pool = sqlx::SqlitePool::connect_with(
             sqlx::sqlite::SqliteConnectOptions::new()
                 .filename(&state.descriptor.database_path)
@@ -411,19 +426,20 @@ async fn terminal_load_counts_a_terminal_whose_last_operation_is_no_move() {
         )
         .await
         .unwrap();
-        sqlx::query("DELETE FROM agent_runtime_transitions")
-            .execute(&pool)
-            .await
-            .unwrap();
+        let updated = sqlx::query(
+            "UPDATE agent_runtime_selections SET revision = revision + 1, \
+             selected_by_operation_id = 'terminal-again', \
+             selection_json = json_set(selection_json, '$.revision', revision + 1, \
+             '$.selectedByOperationId', 'terminal-again')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
         pool.close().await;
+        assert_eq!(count(&state).await, 30, "{provider} started again");
         state.compactions = Default::default();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let body = json!({"schemaVersion":1,"agentId":id,"dayStartMs":start-60_000});
-        assert_eq!(
-            read(&state, &body).await.unwrap()["load"]["messageCount"],
-            46,
-            "{provider}"
-        );
+        assert_eq!(count(&state).await, 30, "{provider} after a restart");
     }
 }
 

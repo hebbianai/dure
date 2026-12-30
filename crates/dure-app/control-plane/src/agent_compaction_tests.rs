@@ -91,25 +91,29 @@ fn terminal_load_a_short_tail_does_not_hide_a_quiet_chat_journal() {
     let journal: Vec<_> = (0..46)
         .map(|n| (17 * 60 + 50) * minute + n * 13_000)
         .collect();
-    let mut episode = Episode::default();
-    episode.update("chat", &reader.stops, &journal, now);
-    let receipt = notice::Prior {
-        at,
-        agent: true,
-        hand_off: false,
-        started: at,
-        number: 1,
-        outcome: Advice::Accepted,
-    };
     let inputs: Vec<_> = journal
-        .into_iter()
-        .map(|at| messages::Arrival {
+        .iter()
+        .map(|&at| messages::Arrival {
             at,
             terminal: false,
         })
         .collect();
-    episode.restore(receipt, &reader, &inputs, now);
-    assert!(episode.needs_notice(now));
+    // Had the agent been in a terminal until 15:00, nobody could say that it
+    // was quiet before the tail.
+    for (terminal, needs) in [(None, true), (Some(at - WINDOW..15 * 60 * minute), false)] {
+        let mut episode = Episode::default();
+        episode.update("chat", &reader.stops, &journal, now);
+        let receipt = notice::Prior {
+            at,
+            agent: true,
+            hand_off: false,
+            started: at,
+            number: 1,
+            outcome: Advice::Accepted,
+        };
+        episode.restore(receipt, &reader, &inputs, terminal.as_slice(), now);
+        assert_eq!(episode.needs_notice(now), needs);
+    }
 }
 
 #[test]
@@ -166,7 +170,7 @@ fn terminal_load_distinguishes_a_byte_limit_from_three_observed_quiet_hours() {
                     number: 1,
                     outcome: Advice::Accepted,
                 };
-                episode.restore(receipt, &reader, &messages.replay(Vec::new()), now);
+                episode.restore(receipt, &reader, &messages.replay(Vec::new()), &[], now);
                 assert_eq!(
                     episode.needs_notice(now),
                     quiet,

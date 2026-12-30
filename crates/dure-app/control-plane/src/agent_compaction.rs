@@ -108,16 +108,22 @@ impl Episode {
         prior: notice::Prior,
         reader: &Reader,
         arrivals: &[messages::Arrival],
+        terminal: &[std::ops::Range<i64>],
         now: i64,
     ) {
         let mut intervals = Vec::new();
-        // Only a crossing that depends on the truncated transcript can
-        // bridge its missing prefix. The Chat journal has no such gap.
+        // The Chat journal has no gap. The missing start of a truncated
+        // transcript is bridged where a crossing depends on that transcript,
+        // or where the agent was in a terminal during the gap.
         let mut add = |start: i64, end, transcript| {
-            let continuous = transcript
-                && reader
-                    .limited_since()
-                    .is_some_and(|edge| prior.at < edge && start < edge + WINDOW);
+            let continuous = reader.limited_since().is_some_and(|edge| {
+                prior.at < edge
+                    && start < edge + WINDOW
+                    && (transcript
+                        || terminal
+                            .iter()
+                            .any(|period| period.start < edge && period.end > prior.at))
+            });
             intervals.push((if continuous { prior.at } else { start }, end));
         };
         for group in arrivals.windows(MESSAGE_LIMIT + 1) {
@@ -593,6 +599,9 @@ impl Track {
             else {
                 return false;
             };
+            if history.former_chat != self.history.former_chat {
+                self.messages = messages::Messages::default();
+            }
             self.history = history;
         }
         if chat.is_some() != self.chat.is_some() {
@@ -779,7 +788,8 @@ impl Track {
                 prior.sort_by_key(|p| (p.hand_off, matches!(p.outcome, Advice::Accepted), p.at));
                 let earlier = self.messages.replay(earlier);
                 for receipt in prior {
-                    self.episode.restore(receipt, &reader, &earlier, now);
+                    self.episode
+                        .restore(receipt, &reader, &earlier, &self.history.terminal, now);
                 }
                 self.recovered = true;
             }

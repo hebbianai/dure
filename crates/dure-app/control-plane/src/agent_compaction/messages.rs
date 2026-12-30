@@ -2,7 +2,7 @@
 use super::{AgentIdV1, Reader, ServiceState, WINDOW};
 use dure_app::{
     AgentInteractionBindingV1, AgentInteractionProfileV1, AgentNoticeKindV1,
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionStore,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
 };
 use dure_app_sqlite::DeliveredInput;
 use serde::Serialize;
@@ -58,40 +58,40 @@ impl History {
             revision: selection.revision,
             ..Self::default()
         };
-        let mut current = selection.clone();
+        let moves = state
+            .store
+            .committed_agent_moves(&selection.agent_id)
+            .await
+            .ok()?;
+        let mut profile = selection.interaction_profile;
         let mut end = i64::MAX;
-        while let Some(operation) = &current.selected_by_operation_id {
-            // A terminal that was started again, also on another account, is
-            // no move in this journal. It was a terminal before that too.
-            let Some(change) = state.store.agent_runtime_transition(operation).await.ok()? else {
-                break;
-            };
-            let source = change.intent.source;
-            if source.provider_id != current.provider_id
-                || source.agent_id != current.agent_id
-                || source.revision >= current.revision
-                || change.intent.provider_conversation_ref.as_option() != Some(conversation)
+        for change in moves {
+            let intent = change.intent;
+            if intent.source.provider_id != selection.provider_id
+                || intent.provider_conversation_ref.as_option() != Some(conversation)
             {
                 break;
             }
-            if source.interaction_profile != current.interaction_profile {
-                // Selection and transition commit share this timestamp.
-                // The instant of a switch belongs to the new runtime.
-                if current.interaction_profile == NativeCli {
-                    history.terminal.push(change.updated_at_ms..end);
-                    if selection.interaction_profile == NativeCli
-                        && history.former_chat.is_none()
-                        && let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
-                            change.intent.source_authority
-                    {
-                        history.former_chat = Some(binding);
-                    }
-                }
-                end = change.updated_at_ms;
+            let source = intent.source.interaction_profile;
+            if source == profile {
+                continue;
             }
-            current = source;
+            // Selection and transition commit share this timestamp.
+            // The instant of a switch belongs to the new runtime.
+            if profile == NativeCli {
+                history.terminal.push(change.updated_at_ms..end);
+                if selection.interaction_profile == NativeCli
+                    && history.former_chat.is_none()
+                    && let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
+                        intent.source_authority
+                {
+                    history.former_chat = Some(binding);
+                }
+            }
+            end = change.updated_at_ms;
+            profile = source;
         }
-        if current.interaction_profile == NativeCli {
+        if profile == NativeCli {
             history.terminal.push(i64::MIN..end);
         }
         Some(history)
