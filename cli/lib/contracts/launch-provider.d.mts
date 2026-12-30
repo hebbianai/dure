@@ -18,6 +18,7 @@ export type ProviderLogin = {
   accountName?: string;
   limit?: Omit<AccountLimit, "resetsAtMs"> & { resetsAtMs: number | null };
 };
+export declare function validProviderReason(value: unknown): value is string;
 export declare function validProviderNotice(value: unknown): value is ProviderNotice;
 export declare function providerRefusal(value: unknown): { logins?: ProviderLogin[]; services?: ProviderService[]; nextRoomAtMs?: number };
 export declare function allFullUntil(refusal: ReturnType<typeof providerRefusal>, now: number): number | undefined;
