@@ -488,6 +488,129 @@ async fn the_persons_message_waits_for_the_handover_to_another_provider() {
     }
 }
 
+/// A provider that takes over a stopped turn is given the handover in a turn of
+/// its own. Where it refuses that one, or ends without reading it, the agent
+/// knows nothing of the work: the handover goes with the next message, once.
+#[tokio::test]
+async fn a_handover_whose_own_turn_was_not_read_goes_with_the_next_message() {
+    let provider = |id| dure_app::ProviderIdV1::new(id).unwrap();
+    let limit = AgentTurnFailureReasonV1::UsageLimit;
+    let moved = AgentNoticeV1::provider_move(provider("claude"), provider("codex"), Some(limit));
+    const TOLD: &str = "What was said before.";
+    for (state, killed) in [
+        (AgentTurnEffectStateV1::Failed, false),
+        (AgentTurnEffectStateV1::Accepted, true),
+        (AgentTurnEffectStateV1::Accepted, false),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("handover-refused.sqlite")).await;
+        let unread = async |input| store.unread_handovers(&session(), input).await.unwrap();
+        provider_is_up(&store, 1, 1).await;
+        store
+            .queue_agent_input(
+                &notice_input("client-handover", TOLD),
+                None,
+                dure_app::AgentQueuedInputRouteV1::First(&moved),
+            )
+            .await
+            .unwrap();
+        store
+            .prepare_queued_agent_turn(&session(), &runtime(1), 111)
+            .await
+            .unwrap()
+            .expect("the handover begins a turn");
+        // On its way, it doesn't go with itself.
+        assert!(unread(TOLD).await.is_empty());
+        assert!(unread("").await.is_empty());
+
+        let receipt = json!({ "accepted": state == AgentTurnEffectStateV1::Accepted });
+        settle(&store, 1, "client-handover", state.clone(), receipt).await;
+        if killed {
+            host_records(&store, 1, 2, exited(KILLED)).await;
+            store
+                .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+                .await
+                .unwrap();
+            assert_eq!(waiting(&store).await, ["client-handover-queued"]);
+        }
+        let read = state == AgentTurnEffectStateV1::Accepted && !killed;
+        let expected: &[&str] = if read { &[] } else { &[TOLD] };
+        assert_eq!(unread("Go on.").await, expected, "{state:?}");
+        assert!(unread(TOLD).await.is_empty());
+        if killed {
+            // It is given again by itself, and read.
+            provider_is_up(&store, 2, 1).await;
+            store
+                .prepare_queued_agent_turn(&session(), &runtime(2), 170)
+                .await
+                .unwrap()
+                .expect("the handover waits again");
+            acknowledge(&store, 2, "client-handover-queued").await;
+            assert!(unread("Go on.").await.is_empty());
+        }
+    }
+}
+
+/// A handover whose answer was lost is given again with a note ahead of it, and
+/// one of a later move holds the one before. Either way it is said once.
+#[tokio::test]
+async fn a_handover_that_holds_an_earlier_one_is_said_alone() {
+    let provider = |id| dure_app::ProviderIdV1::new(id).unwrap();
+    let limit = AgentTurnFailureReasonV1::UsageLimit;
+    let moved = AgentNoticeV1::provider_move(provider("claude"), provider("codex"), Some(limit));
+    const TOLD: &str = "What was said before.";
+    const LATER: &str = "What was said since.\n\nWhat was said before.";
+    for lost in [true, false] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("handover-in-another.sqlite")).await;
+        let unread = async |input: &str| store.unread_handovers(&session(), input).await.unwrap();
+        let gives = async |message: &str, text: &str| {
+            store
+                .queue_agent_input(
+                    &notice_input(message, text),
+                    None,
+                    dure_app::AgentQueuedInputRouteV1::First(&moved),
+                )
+                .await
+                .unwrap();
+        };
+        let begins = async |at_ms| {
+            store
+                .prepare_queued_agent_turn(&session(), &runtime(1), at_ms)
+                .await
+                .unwrap()
+                .expect("a handover begins a turn")
+                .intent
+        };
+        let fails = async |message: &str, code: &str| {
+            let receipt = json!({ "errorCode": code });
+            settle(&store, 1, message, AgentTurnEffectStateV1::Failed, receipt).await;
+        };
+        provider_is_up(&store, 1, 1).await;
+        gives("client-handover", TOLD).await;
+        begins(111).await;
+        let again = if lost {
+            fails(
+                "client-handover",
+                dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+            )
+            .await;
+            begins(120).await
+        } else {
+            fails("client-handover", "provider_failed").await;
+            assert_eq!(unread("Go on.").await, [TOLD]);
+            gives("client-handover-2", LATER).await;
+            begins(120).await
+        };
+        assert!(again.input.contains(TOLD) && again.input != TOLD);
+        // The first one is unread, and goes with this turn already.
+        assert!(unread(&again.input).await.is_empty(), "lost: {lost}");
+        let message = again.client_message_id.as_str();
+        fails(message, dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE).await;
+        assert_eq!(unread("Go on.").await, [again.input], "lost: {lost}");
+    }
+}
+
 /// The person deletes the message that waits again, so another one is the
 /// first the new provider reads (#2857).
 #[tokio::test]
@@ -579,7 +702,7 @@ async fn a_long_conversation_is_not_read_whole_for_its_handovers() {
              AND lifecycle_state=? AND sequence>? AND sequence<?)",
         ),
         (
-            crate::agent_queue::RESTING_HANDOVERS,
+            crate::agent_queue::HANDOVERS,
             "(interaction_session_id=? AND timeline_epoch=? AND sequence>?)",
         ),
     ] {

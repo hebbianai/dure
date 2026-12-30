@@ -13,9 +13,10 @@ import {
 	listDureBackendProfilesIfAny,
 } from "@/lib/ipc/dureBackendProfiles";
 import { savedForBackend } from "@/lib/sessions/credentials/deferredCredentialSwitch";
-import type { Agent } from "@/types";
+import { type Agent, PROVIDERS, type Provider } from "@/types";
 import {
 	AGENT_RUNTIME_AT_REST_CAPABILITY,
+	AGENT_RUNTIME_MOVE_WHEN_IDLE_CAPABILITY,
 	agentRuntimeLaunchSelectionWith,
 	parseAgentRuntimeAtRest,
 } from "../../../cli/lib/contracts/agent-runtime.mjs";
@@ -30,14 +31,19 @@ export const AT_REST_CAPABILITY = AGENT_RUNTIME_AT_REST_CAPABILITY;
 export async function backendWaitsForRest(
 	profileId: string | undefined,
 	list: typeof listDureBackendProfilesIfAny = listDureBackendProfilesIfAny,
+	capability: string = AT_REST_CAPABILITY,
 ): Promise<boolean> {
 	if (profileId === undefined) return false;
 	try {
-		return backendProfileDeclares(profileId, await list(), AT_REST_CAPABILITY);
+		return backendProfileDeclares(profileId, await list(), capability);
 	} catch {
 		return false;
 	}
 }
+
+/** Whether it also keeps a move to another provider (#2857). */
+export const backendKeepsProviderMove = (profileId: string | undefined): Promise<boolean> =>
+	backendWaitsForRest(profileId, undefined, AGENT_RUNTIME_MOVE_WHEN_IDLE_CAPABILITY);
 
 /** A saved `atRest`, or none for anything this build can't read. */
 export const normalizeAgentRuntimeAtRest: (
@@ -62,6 +68,13 @@ interface ChosenValue {
 	readonly id: string | null;
 }
 
+/** Another provider an agent goes on with, on one of that provider's logins
+ * (#2857). It waits alone: any other choice takes its place. */
+interface WaitingProviderMove {
+	readonly provider: Provider;
+	readonly account: ChosenValue;
+}
+
 export interface AgentWaitingChange {
 	/** Names this exact change. A request built on it names it, so two
 	 * clients can't overwrite each other unseen. */
@@ -74,6 +87,7 @@ export interface AgentWaitingChange {
 	readonly effort?: ChosenValue;
 	/** It moves a terminal agent into Chat. */
 	readonly chat?: true;
+	readonly moveTo?: WaitingProviderMove;
 	/** The stop its agent is told to go on from once it applied, by its
 	 * backend's ID (#4621). */
 	readonly goesOnFrom?: string;
@@ -90,7 +104,7 @@ export function agentWaitingChange(
 ): AgentWaitingChange | undefined {
 	const kept = agent?.atRest;
 	if (kept) {
-		const { account, model, effort, interactionProfile } = kept.choice;
+		const { account, model, effort, interactionProfile, moveTo } = kept.choice;
 		return {
 			id: kept.changeId,
 			owner: "backend",
@@ -100,6 +114,10 @@ export function agentWaitingChange(
 			...(interactionProfile === "structured_protocol" && {
 				chat: true as const,
 			}),
+			...(moveTo &&
+				Object.keys(PROVIDERS).includes(moveTo.providerId) && {
+					moveTo: { provider: moveTo.providerId as Provider, account: moveTo.account },
+				}),
 			...(kept.goesOnFrom !== undefined && { goesOnFrom: kept.goesOnFrom }),
 			...(kept.cause !== undefined && { cause: kept.cause }),
 		};
@@ -156,6 +174,8 @@ export interface AgentWaitingChangeEdit {
 	readonly account?: ChosenValue | "drop";
 	readonly settings?: AgentRuntimeLaunchSelectionUpdateV1 | "drop";
 	readonly chat?: true | "drop";
+	/** Takes the place of whatever waits. */
+	readonly moveTo?: WaitingProviderMove | "drop";
 	/** With `settings`: the agent goes on from its limit with them. */
 	readonly goesOn?: true;
 }
@@ -166,6 +186,8 @@ export interface AgentWaitingChangeRequest {
 	 * already waited keeps what its person agreed to when they asked for it:
 	 * its backend holds that, and no client sends it again. */
 	readonly account?: ChosenValue;
+	/** Asked for alone, with no other part. */
+	readonly moveTo?: WaitingProviderMove;
 	/** Absent when the agent keeps the model and effort it runs on. */
 	readonly targetLaunchSelectionUpdate?: AgentRuntimeLaunchSelectionUpdateV1;
 	/** The waiting change this request was built on, which it replaces. */
@@ -188,6 +210,15 @@ export function waitingChangeRequest(
 ): AgentWaitingChangeRequest {
 	const kept = change?.owner === "backend" ? change : undefined;
 	const waits = kept?.cause === undefined || again ? kept : undefined;
+	// The move that waits is asked for again only where nothing else is chosen.
+	const moveTo = edit.moveTo ?? (Object.keys(edit).length === 0 ? waits?.moveTo : undefined);
+	if (moveTo && moveTo !== "drop") {
+		return {
+			targetInteractionProfile: "preserve",
+			moveTo,
+			...(kept && { replaces: kept.id }),
+		};
+	}
 	const account =
 		edit.account === "drop" ? undefined : (edit.account ?? waits?.account);
 	const chat = edit.chat === "drop" ? false : (edit.chat ?? waits?.chat === true);
@@ -218,6 +249,7 @@ export function waitingChangeRequest(
 export function waitingChangeAsks(request: AgentWaitingChangeRequest): boolean {
 	return (
 		request.account !== undefined ||
+		request.moveTo !== undefined ||
 		request.targetLaunchSelectionUpdate !== undefined ||
 		request.targetInteractionProfile === "structured_protocol"
 	);

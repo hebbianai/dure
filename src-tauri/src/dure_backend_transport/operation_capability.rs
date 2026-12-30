@@ -322,6 +322,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.pointer("/atRest/goesOn").is_some(),
         capability: "agent_runtime.transition.at_rest.goes_on.v1",
     },
+    // A move to another provider that waits for its agent's rest (#2857): a
+    // backend with only the entry below never makes it. The first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| body.get("atRest").is_some() && body.get("targetProviderId").is_some(),
+        capability: "agent_runtime.transition.provider_move.when_idle.v1",
+    },
     // A change that waits for its agent's rest instead of being refused
     // while the agent is busy (#3902); an older backend refuses the field.
     // Before the two entries below, whose fields the same body may carry:
@@ -598,6 +605,15 @@ pub(super) fn schedule_progress(operation: &str, declared: &[String]) -> Option<
         "schedule.list" | "schedule.occurrences" | "schedule.inspect"
     ) && declared.iter().any(|name| name == PROGRESS))
     .then_some(PROGRESS)
+}
+
+/// Which account keep stopped a scheduled run (#3734), beside the other forms
+/// of these reads. An older backend omits it.
+pub(super) fn schedule_account_keep(operation: &str, declared: &[String]) -> Option<&'static str> {
+    const KEEPS: &str = "account_keeps.v1";
+    (matches!(operation, "schedule.occurrences" | "schedule.inspect")
+        && declared.iter().any(|name| name == KEEPS))
+    .then_some(KEEPS)
 }
 
 /// Removal-paused state is independent of the target and runtime forms of
@@ -1214,13 +1230,19 @@ mod tests {
             Some("agent_runtime.transition.at_rest.goes_on.v1")
         );
         // Whatever else the body carries: the first match decides.
-        for body in [
-            serde_json::json!({"agentId": "agent-1", "atRest": {}}),
-            serde_json::json!({"agentId": "agent-1", "atRest": {}, "targetProviderId": "codex"}),
+        for (body, capability) in [
+            (
+                serde_json::json!({"agentId": "agent-1", "atRest": {}}),
+                "agent_runtime.transition.at_rest.v1",
+            ),
+            (
+                serde_json::json!({"agentId": "agent-1", "atRest": {}, "targetProviderId": "codex"}),
+                "agent_runtime.transition.provider_move.when_idle.v1",
+            ),
         ] {
             assert_eq!(
                 super::operation_body_capability(operation, &body),
-                Some("agent_runtime.transition.at_rest.v1")
+                Some(capability)
             );
         }
         assert_eq!(
@@ -1356,6 +1378,19 @@ mod tests {
                 selected.profile.expected.capabilities.pop();
             }
         }
+    }
+
+    #[test]
+    fn a_run_names_its_account_keep_where_the_backend_knows_keeps() {
+        let keeps = "account_keeps.v1";
+        let declared = [keeps.to_owned()];
+        for operation in ["schedule.occurrences", "schedule.inspect"] {
+            let named = super::schedule_account_keep(operation, &declared);
+            assert_eq!(named, Some(keeps));
+            assert_eq!(super::schedule_account_keep(operation, &[]), None);
+        }
+        let listed = super::schedule_account_keep("schedule.list", &declared);
+        assert_eq!(listed, None);
     }
 
     #[cfg(unix)]
@@ -2056,6 +2091,15 @@ mod tests {
         assert!(
             super::window_may_send("project_accounts.clear", Some("server"), true, false).is_err()
         );
+        assert_eq!(
+            operation_capability("account_keeps.list"),
+            Some("account_keeps.v1")
+        );
+        assert_eq!(
+            operation_capability("account_keeps.set"),
+            Some("account_keeps.signed.v1")
+        );
+        assert!(super::window_may_send("account_keeps.set", Some("server"), true, false).is_err());
         // suggest_provider only requires project_accounts.v1 when projectId is sent.
         assert_eq!(
             super::operation_body_capability(

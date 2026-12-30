@@ -135,6 +135,9 @@ pub(super) async fn admit_replacement(
             &current.intent.source.agent_id,
             successor_intent.target_provider_id(),
             &successor_intent.target_execution_profile,
+            successor_intent.moves_provider()
+                || successor_intent.target_execution_profile.reference_id()
+                    != current.intent.source.execution_profile.reference_id(),
         )
         .await?;
     }
@@ -154,7 +157,12 @@ pub(super) async fn admit_replacement(
     if let Some(provider) = body.provider_move_from(&current.intent.source.provider_id) {
         let source = &current.intent.source;
         Box::pin(crate::folder_questions::moves::admit(
-            state, source, provider, &move_id, body,
+            state,
+            source,
+            provider,
+            &move_id,
+            body,
+            crate::folder_questions::moves::Asks::ThePerson(at_rest.wait()),
         ))
         .await?;
     }

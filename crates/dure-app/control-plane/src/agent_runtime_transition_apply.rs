@@ -34,8 +34,8 @@ mod account_conversations;
 mod admission;
 mod at_rest;
 pub(crate) use at_rest::{
-    AgentRuntimeAtRestProjectionV1, Look, Tried, ask as ask_at_rest, holding as at_rest_holding,
-    settle_restarts, try_locked as try_at_rest_locked,
+    AgentRuntimeAtRestProjectionV1, AskedV1, Look, Tried, ask as ask_at_rest, ask_locked,
+    holding as at_rest_holding, settle_restarts, try_locked as try_at_rest_locked,
 };
 mod inspection;
 pub(crate) mod left_work;
@@ -44,6 +44,8 @@ mod provider_handover;
 mod provider_move;
 #[cfg(test)]
 mod provider_move_account_tests;
+#[cfg(test)]
+mod provider_move_at_rest_tests;
 #[cfg(test)]
 pub(crate) use inspection::AgentRuntimeInspectObservationV1;
 use inspection::inspect_projection_locked;
@@ -816,6 +818,27 @@ async fn start_structured_target(
         .map_err(TargetStartFailure::retryable)?;
     }
     native::retire_native_replacement_target(state, transition).await?;
+    // The provider an unsettled move left (#2857) may still run its Chat. An
+    // earlier try of this start stopped it before it took the Agent over.
+    let agent = &transition.intent.source.agent_id;
+    let current = dure_app::AgentTimelineStore::agent_interaction_for_agent(&*state.store, agent)
+        .await
+        .map_err(|error| TargetStartFailure::retryable(store_error(error)))?;
+    if let Some(left) = transition.left_with_another_provider()
+        && current.is_some_and(|current| {
+            current.interaction_session_id == left.interaction_session_id
+                && current.runtime == left.runtime
+        })
+    {
+        let runtime = state.structured_runtimes.resolve(&left.provider_id);
+        let runtime = runtime.ok_or_else(|| {
+            TargetStartFailure::retryable("agent_runtime_structured_profile_unavailable")
+        })?;
+        runtime
+            .stop_unrecorded(left)
+            .await
+            .map_err(|error| TargetStartFailure::retryable(error.code))?;
+    }
     let request = StructuredProviderOpenRequestV1 {
         agent_id: transition.intent.source.agent_id.clone(),
         execution_profile: transition.intent.target_execution_profile.clone(),

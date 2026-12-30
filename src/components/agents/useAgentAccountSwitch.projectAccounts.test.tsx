@@ -255,3 +255,23 @@ describe("useAgentAccountSwitch project accounts confirmation (#4643)", () => {
 		);
 	});
 });
+
+it("asks once about the keep when both boundaries refuse a move", async () => {
+	const { setLang } = await import("@/lib/i18n");
+	setLang("en");
+	mocks.switchPort.mockRejectedValueOnce(
+		new DureBackendRequestError(
+			PROJECT_ACCOUNTS_NOT_ALLOWED_CODE,
+			"personal is kept for notes.",
+			{ kind: "operation", disposition: "terminal" },
+			{ keptFor: ["notes"] },
+		),
+	);
+	render(<Harness />);
+	fireEvent.click(screen.getByRole("button", { name: "pick-personal" }));
+	expect(
+		await screen.findByText(
+			"Personal is kept for notes. Planner stays on it until you move it.",
+		),
+	).toBeTruthy();
+});

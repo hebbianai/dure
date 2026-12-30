@@ -29,7 +29,7 @@ export interface WaitingChangeTarget {
 	readonly backendProfileId?: string;
 }
 
-export type WaitingChangePart = "account" | "settings" | "chat";
+export type WaitingChangePart = "account" | "settings" | "chat" | "moveTo";
 
 /** Agents whose waiting change this window is taking a part out of. */
 const removing = new Set<string>();
@@ -38,6 +38,7 @@ const WITHOUT: Record<WaitingChangePart, AgentWaitingChangeEdit> = {
 	account: { account: "drop" },
 	settings: { settings: "drop" },
 	chat: { chat: "drop" },
+	moveTo: { moveTo: "drop" },
 };
 
 /** Takes `part` out of the change that waits for the agent's rest. What else

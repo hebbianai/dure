@@ -5,12 +5,8 @@ import {
 	fireEvent,
 	render,
 	screen,
-	waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { t } from "@/lib/i18n";
-import * as profiles from "@/lib/ipc/dureBackendProfiles";
-import { useStore } from "@/store";
 import { DesktopAddMenuButton } from "@/components/spaces/DesktopAddMenuButton";
 import { openBrowserPanelOnDesktop } from "@/lib/workspace/dock/openBrowserPanel";
 import {
@@ -47,7 +43,6 @@ describe("DesktopAddMenuButton", () => {
 		render(
 			<DesktopAddMenuButton
 				desktop={DESKTOP}
-				onAddAgent={vi.fn()}
 				onAddTerminal={vi.fn()}
 			/>,
 		);
@@ -60,7 +55,6 @@ describe("DesktopAddMenuButton", () => {
 		render(
 			<DesktopAddMenuButton
 				desktop={DESKTOP}
-				onAddAgent={vi.fn()}
 				onAddTerminal={vi.fn()}
 			/>,
 		);
@@ -75,7 +69,7 @@ describe("DesktopAddMenuButton", () => {
 	});
 
 	it('기본 트리거는 hover 전용이고 triggerClassName=""이면 항상 보인다', () => {
-		const props = { onAddAgent: vi.fn(), onAddTerminal: vi.fn() };
+		const props = { onAddTerminal: vi.fn() };
 		const { rerender } = render(
 			<DesktopAddMenuButton desktop={DESKTOP} {...props} />,
 		);
@@ -95,7 +89,6 @@ describe("DesktopAddMenuButton", () => {
 		render(
 			<DesktopAddMenuButton
 				desktop={DESKTOP}
-				onAddAgent={vi.fn()}
 				onAddTerminal={vi.fn()}
 			/>,
 		);
@@ -108,7 +101,7 @@ describe("DesktopAddMenuButton", () => {
 
 	it("leaves focus in the new terminal after the menu closes, and returns it on Escape", async () => {
 		render(<>
-			<DesktopAddMenuButton desktop={DESKTOP} onAddAgent={vi.fn()}
+			<DesktopAddMenuButton desktop={DESKTOP}
 				onAddTerminal={() => queueMicrotask(() => screen.getByRole("textbox").focus())} />
 			<textarea data-terminal-input="" />
 		</>);
@@ -122,13 +115,11 @@ describe("DesktopAddMenuButton", () => {
 		expect(document.activeElement).toBe(screen.getByRole("button", { name: "desktop 1에 추가" }));
 	});
 
-	it("offers only terminal, browser and simulator on this computer", async () => {
-		const onAddAgent = vi.fn();
+	it("offers only terminal, browser and simulator", async () => {
 		const onAddTerminal = vi.fn();
 		render(
 			<DesktopAddMenuButton
 				desktop={DESKTOP}
-				onAddAgent={onAddAgent}
 				onAddTerminal={onAddTerminal}
 			/>,
 		);
@@ -152,40 +143,6 @@ describe("DesktopAddMenuButton", () => {
 		expect(openMobileSimulatorPanelOnDesktop).toHaveBeenCalledExactlyOnceWith("d1");
 	});
 
-	it("blocks a second provider until the SSH start settles", async () => {
-		const previous = useStore.getState().sshHosts;
-		const catalog = vi.spyOn(profiles, "listDureBackendProfilesIfAny").mockResolvedValue([]);
-		const folder = { hostId: "dev", path: "/repo" };
-		let release!: () => void;
-		const pending = new Promise<void>((resolve) => { release = resolve; });
-		const start = vi.fn(() => pending);
-		const submenu = () => screen.findByRole("menuitem", { name: t("common.startNewAgent") });
-		try {
-			useStore.setState({ sshHosts: [{
-				id: folder.hostId, name: "Dev", user: "dev", auth: "auto", host: "dev.test", port: 22,
-			}] });
-			render(<DesktopAddMenuButton desktop={DESKTOP} sshFolder={folder} onAddAgent={start} onAddTerminal={vi.fn()} />);
-			openMenu();
-			fireEvent.keyDown(await submenu(), { key: "ArrowRight" });
-			fireEvent.click(await screen.findByRole("menuitem", { name: "Claude Code" }));
-			expect(start).toHaveBeenCalledExactlyOnceWith("d1", folder, "claude");
-			await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "desktop 1에 추가" })));
-			openMenu();
-			expect((await submenu()).getAttribute("aria-disabled")).toBe("true");
-			fireEvent.keyDown(await submenu(), { key: "ArrowRight" });
-			expect(screen.queryByRole("menuitem", { name: "Codex" })).toBeNull();
-			await act(async () => release());
-			fireEvent.keyDown(await submenu(), { key: "ArrowRight" });
-			const codex = await screen.findByRole("menuitem", { name: "Codex" });
-			await act(async () => { fireEvent.click(codex); });
-			expect(start).toHaveBeenCalledTimes(2);
-			expect(start).toHaveBeenLastCalledWith("d1", folder, "codex");
-		} finally {
-			catalog.mockRestore();
-			useStore.setState({ sshHosts: previous });
-		}
-	});
-
 	/** hover로 열어 둔 메뉴를 클릭하면 닫히던 문제(2026-08-31 사용자 제보):
 	 *  Radix 트리거의 토글이 hover-open과 부딪혀, 쓰려고 누른 클릭이 방금 열린
 	 *  메뉴를 도로 닫았다. 누르면 오히려 고정되고, 다시 누를 때 닫힌다. */
@@ -195,7 +152,6 @@ describe("DesktopAddMenuButton", () => {
 			render(
 				<DesktopAddMenuButton
 					desktop={DESKTOP}
-					onAddAgent={vi.fn()}
 					onAddTerminal={vi.fn()}
 				/>,
 			);
@@ -235,7 +191,6 @@ describe("DesktopAddMenuButton", () => {
 			render(
 				<DesktopAddMenuButton
 					desktop={DESKTOP}
-					onAddAgent={vi.fn()}
 					onAddTerminal={vi.fn()}
 				/>,
 			);

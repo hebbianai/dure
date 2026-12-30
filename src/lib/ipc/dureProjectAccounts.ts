@@ -7,7 +7,11 @@ import {
 	type DureBackendInvoke,
 	dureBackendCapabilityMissing,
 } from "@/lib/ipc/dureBackend";
-import { asRecord, nonEmptyString, nonNegativeInteger } from "@/lib/payloadGuards";
+import {
+	asRecord,
+	nonEmptyString,
+	nonNegativeInteger,
+} from "@/lib/payloadGuards";
 
 export const PROJECT_ACCOUNTS_CAPABILITY = "project_accounts.v1";
 export const PROJECT_ACCOUNTS_SIGNED_CAPABILITY = "project_accounts.signed.v1";
@@ -36,6 +40,7 @@ export interface ProjectAccountsOutsideAgentV1 {
 }
 
 export interface ProjectAccountsGetResultV1 {
+	readonly keptLogins?: readonly ProjectAllowedAccountV1[];
 	readonly projectId: string;
 	readonly restricted: boolean;
 	readonly accounts: readonly ProjectAllowedAccountV1[];
@@ -169,7 +174,17 @@ export async function readProjectAccounts(
 			if (!parsed) invalidResponse();
 			outsideAgents.push(parsed);
 		}
+		const keptLogins: ProjectAllowedAccountV1[] = [];
+		if (result.keptLogins !== undefined) {
+			if (!Array.isArray(result.keptLogins)) invalidResponse();
+			for (const value of result.keptLogins) {
+				const account = parseAllowedAccount(value);
+				if (!account) invalidResponse();
+				keptLogins.push(account);
+			}
+		}
 		return {
+			...(keptLogins.length ? { keptLogins } : {}),
 			projectId: result.projectId,
 			restricted: result.restricted,
 			accounts,
@@ -424,4 +439,122 @@ export function projectAccountsGoesByOtherApp(error: unknown): boolean {
 		(typeof rec.message === "string" &&
 			rec.message.includes(PROJECT_ACCOUNTS_OTHER_APP_CODE))
 	);
+}
+
+export interface AccountKeepRecord {
+	readonly account: ProjectAllowedAccountV1;
+	readonly projectIds: readonly string[];
+}
+interface AccountUse extends ProjectAllowedAccountV1 {
+	readonly projectId: string;
+	readonly name: string;
+}
+/** `account` is absent when no registered login has this file's name. */
+interface UnreadableAccountKeep extends ProjectAccountsUnreadableEntryV1 {
+	readonly account?: ProjectAllowedAccountV1;
+}
+export interface AccountKeeps {
+	readonly records: readonly AccountKeepRecord[];
+	readonly unreadable: readonly UnreadableAccountKeep[];
+	readonly agents: readonly AccountUse[];
+	readonly schedules: readonly AccountUse[];
+}
+
+export async function listAccountKeeps(
+	profileId: string,
+	invokeCommand?: DureBackendInvoke,
+): Promise<AccountKeeps | null> {
+	try {
+		const { result } = await requester(profileId, invokeCommand)(
+			"account_keeps.list",
+			{ schemaVersion: 1 },
+			{ kind: "complete_selected_snapshot" },
+		);
+		if (
+			result.schemaVersion !== 1 ||
+			!Array.isArray(result.records) ||
+			!Array.isArray(result.unreadable)
+		)
+			invalidResponse();
+		const records = result.records.map((value: unknown) => {
+			const r = asRecord(value);
+			const account = parseAllowedAccount(r?.account);
+			if (
+				!account ||
+				!Array.isArray(r?.projectIds) ||
+				!r.projectIds.length ||
+				!r.projectIds.every(nonEmptyString)
+			)
+				invalidResponse();
+			return { account, projectIds: r.projectIds };
+		});
+		const uses = (items: unknown): AccountUse[] => {
+			if (!Array.isArray(items)) invalidResponse();
+			return items.map((item: unknown) => {
+				const r = asRecord(item);
+				const account = parseAllowedAccount(item);
+				if (
+					!account ||
+					!nonEmptyString(r?.projectId) ||
+					!nonEmptyString(r?.name)
+				)
+					invalidResponse();
+				return { ...account, projectId: r.projectId, name: r.name };
+			});
+		};
+		const unreadable = result.unreadable.map((value: unknown) => {
+			const r = asRecord(value);
+			if (typeof r?.fileName !== "string" || typeof r.error !== "string")
+				invalidResponse();
+			const account = parseAllowedAccount(r.account);
+			return {
+				fileName: r.fileName,
+				error: r.error,
+				...(account && { account }),
+			};
+		});
+		return {
+			records,
+			unreadable,
+			agents: uses(result.agents),
+			schedules: uses(result.schedules),
+		};
+	} catch (error) {
+		if (dureBackendCapabilityMissing(error, "account_keeps.v1")) return null;
+		throw error;
+	}
+}
+
+export async function saveAccountKeep(
+	profileId: string,
+	account: ProjectAllowedAccountV1,
+	projectIds: readonly string[],
+	replace = false,
+) {
+	const body = {
+		account: {
+			providerId: account.providerId,
+			accountId: account.accountId,
+			...(account.providerIdentity
+				? { providerIdentity: account.providerIdentity }
+				: {}),
+		},
+		projectIds,
+	};
+	if (profileId === "local") await invoke<void>("account_keep_set", body);
+	else
+		await invoke<void>("server_account_keep_set", {
+			...body,
+			profileId,
+			replace,
+		});
+}
+
+export function keptForProjects(error: unknown): string | undefined {
+	const cause = asRecord(error);
+	const refusal = asRecord(cause?.refusal) ?? cause;
+	const names = asRecord(refusal?.details)?.keptFor;
+	return Array.isArray(names) && names.length && names.every(nonEmptyString)
+		? names.join(", ")
+		: undefined;
 }

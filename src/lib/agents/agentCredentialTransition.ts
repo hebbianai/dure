@@ -47,6 +47,7 @@ export function requestAgentCredentialTransition({
 	projectAccountsOverride,
 	stopAtRevision,
 	targetProviderId,
+	whenIdle,
 	keepCurrentLogin,
 }: {
 	agentId: string;
@@ -65,6 +66,8 @@ export function requestAgentCredentialTransition({
 	 * `targetCredentialId` (#2857): a conversation of its own there, so no
 	 * account shares one. */
 	targetProviderId?: Provider;
+	/** Its backend keeps that move until the agent's turn ends. */
+	whenIdle?: true;
 	/** End the switch that waits by keeping `targetCredentialId`, the login
 	 * the agent still runs on (#3836): never a switch. */
 	keepCurrentLogin?: true;
@@ -87,12 +90,12 @@ export function requestAgentCredentialTransition({
 			) {
 				throw sharingNotAgreed();
 			}
-			// A stop its person confirmed, a move to another provider and keeping
-			// the login a waiting switch left are the requests they were: none
-			// of them waits.
+			// A stop its person confirmed and keeping the login a waiting switch
+			// left are the requests they were: neither waits. A move to another
+			// provider does where its person chose the end of the turn.
 			const immediate =
 				stopAtRevision !== undefined ||
-				movesProvider ||
+				(movesProvider && !whenIdle) ||
 				keepCurrentLogin ||
 				projectAccountsOverride !== undefined;
 			try {
@@ -101,7 +104,10 @@ export function requestAgentCredentialTransition({
 						agentId,
 						...(backendProfileId !== undefined && { backendProfileId }),
 						...(shareConversations && { shareConversations }),
-						edit: { account: { id: targetCredentialId } },
+						edit:
+							movesProvider && targetProviderId
+								? { moveTo: { provider: targetProviderId, account: { id: targetCredentialId } } }
+								: { account: { id: targetCredentialId } },
 					});
 					if (outcome.kind === "waits") {
 						return {

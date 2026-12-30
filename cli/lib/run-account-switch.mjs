@@ -682,7 +682,8 @@ export async function collectRunAccountSwitch({
   // included); only the person in the Dure app can widen or change it.
   if (report.error?.remoteCode === "project_accounts_not_allowed") {
     return { ...applied, ok: false, state: "refused", execution: "refused", error: { ...report.error,
-      message: `${accountLabel ?? account} is not in this project's allowed account set` +
+      message: report.error.message?.includes(" is kept for ") ? report.error.message :
+        `${accountLabel ?? account} is not in this project's allowed account set` +
         `${anyway ? " (--anyway cannot bypass a project's account set)" : ""}. ` +
         "Only the person in the Dure app can widen a project's allowed accounts. Nothing was stopped or switched." } };
   }

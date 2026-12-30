@@ -90,6 +90,9 @@ function parsePayload(value, projectId) {
     restricted: value.restricted,
     accounts,
     outsideAgents,
+    ...(Array.isArray(value.keptAccounts) && { keptAccounts: value.keptAccounts.filter((entry) =>
+      boundedText(entry?.providerId, 64) && boundedText(entry.accountId, 160) &&
+      Array.isArray(entry.keptFor) && entry.keptFor.every(isDureDomainIdV1)) }),
     ...(value.updatedAtMs !== undefined ? { updatedAtMs: value.updatedAtMs } : {}),
   };
 }
@@ -194,6 +197,10 @@ export function formatProjectAccounts(report) {
     for (const entry of report.accounts) {
       lines.push(`${entry.providerId}\t${entry.accountId}`);
     }
+  }
+  for (const entry of report.keptAccounts ?? []) {
+    lines.push(entry.keptFor.length ? entry.accountId + " is kept for " + entry.keptFor.join(", ") + "."
+      : entry.accountId + " has an unreadable keep list.");
   }
   if (report.outsideAgents.length > 0) {
     lines.push("");

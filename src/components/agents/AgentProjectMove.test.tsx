@@ -767,3 +767,34 @@ it("confirms in place and authorizes manual override when project move widens or
 		runSpy.mockRestore();
 	}
 });
+
+it("asks once about the keep when moving to a project outside the keep", async () => {
+	const main = vi.spyOn(windows, "isMainWindow").mockReturnValue(true);
+	try {
+		f.prepare.mockResolvedValue({
+			agentId: "agent-1",
+			backendProfileId: "local",
+			agentName: "Planner",
+			currentProjectName: "Notes",
+			currentAccountLabel: "Personal",
+			projects: [{ id: "new", displayName: "Open Repo" }],
+			complete: true,
+			preview: f.preview,
+		});
+		f.preview.mockRejectedValueOnce(Object.assign(new Error("Personal is kept for Notes."), {
+			code: PROJECT_ACCOUNTS_NOT_ALLOWED_CODE,
+			details: { account: "Personal", keptFor: ["Notes"] },
+		}));
+		render(<AgentProjectMove port={port} />);
+		fireEvent.click(screen.getByRole("button", { name: t("agents.projectMove.title") }));
+		fireEvent.change(await screen.findByLabelText(t("agents.projectMove.destination")), {
+			target: { value: "new" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: t("agents.projectMove.preview") }));
+		expect(await screen.findByText(t("settings.accountKeep.move", {
+			account: "Personal", projects: "Notes", agent: "Planner",
+		}))).toBeTruthy();
+	} finally {
+		main.mockRestore();
+	}
+});

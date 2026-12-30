@@ -149,6 +149,11 @@ async fn commit_to_chat(
     plan: &AgentRuntimeTransitionIntentV1,
 ) -> AgentProviderRuntimeFenceV1 {
     let source = chat_binding();
+    let earlier = store
+        .agent_interaction(&source.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
     let binding = store
         .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
             schema_version: 1,
@@ -161,12 +166,17 @@ async fn commit_to_chat(
                 provider_epoch: "provider-epoch-3".into(),
             },
             target_execution_profile: source.execution_profile,
-            provider_conversation_ref: source.provider_conversation_ref,
+            provider_conversation_ref: source.provider_conversation_ref.clone(),
             replaced_at_ms: 160,
-            target_provider_id: None,
+            target_provider_id: Some(source.provider_id)
+                .filter(|provider| *provider != earlier.provider_id),
         })
         .await
         .unwrap();
+    assert_eq!(
+        binding.timeline_epoch == earlier.timeline_epoch,
+        earlier.provider_conversation_ref == source.provider_conversation_ref,
+    );
     let runtime = binding.runtime.clone();
     commit(
         store,
@@ -363,8 +373,35 @@ async fn a_switch_that_keeps_the_chat_keeps_its_queue() {
 
 #[tokio::test]
 async fn input_for_an_agent_switching_to_chat_is_accepted_and_runs_after_the_commit() {
+    accepts_input_while_switching_to_chat(None).await;
+}
+
+/// The Chat the Agent had before its terminal held another conversation, and
+/// the terminal's opens a timeline of its own.
+#[tokio::test]
+async fn input_for_a_terminal_on_another_conversation_runs_in_its_chat() {
+    accepts_input_while_switching_to_chat(Some(
+        "UPDATE agent_interaction_sessions SET \
+         provider_conversation_ref = 'conversation-before-clear'",
+    ))
+    .await;
+    // It moved here from another provider in its terminal (#2857).
+    accepts_input_while_switching_to_chat(Some(
+        "UPDATE agent_interaction_sessions SET \
+         provider_id = 'codex', provider_conversation_ref = 'codex-thread'",
+    ))
+    .await;
+}
+
+async fn accepts_input_while_switching_to_chat(earlier_chat: Option<&'static str>) {
     let temp_dir = TempDir::new().unwrap();
     let store = agent_with_conversation(&temp_dir, &native_selection()).await;
+    if let Some(earlier_chat) = earlier_chat {
+        sqlx::query(earlier_chat)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+    }
     assert!(
         refused_as_unavailable(
             store
@@ -420,6 +457,12 @@ async fn input_for_an_agent_switching_to_chat_is_accepted_and_runs_after_the_com
         AgentQueuedTurnStateV1::Queued,
         "the next input waits for that turn"
     );
+    // The first runs once.
+    let again = store
+        .prepare_queued_agent_turn(&while_admitted.interaction_session_id, &runtime, 181)
+        .await
+        .unwrap();
+    assert!(again.is_none());
 }
 
 #[tokio::test]

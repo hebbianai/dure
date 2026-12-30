@@ -3259,6 +3259,51 @@ async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
     fixture.close("provider-move").await;
 }
 
+/// Unsent text holds a move to Codex that waits (#2857), also at a limit, where
+/// a change of account goes over it. Once it is cleared the terminal moves, and
+/// its handover is typed once.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_move_that_waits_keeps_a_terminals_unsent_text_uses_real_hmux() {
+    use super::native_at_rest_tests::{ask, held, look};
+    use crate::agent_runtime_transition_apply::Tried;
+
+    let mut fixture = claude_at_a_limit("provider-move-waits", 3 * 60 * 60 * 1000).await;
+    let to_codex = codex_to_go_on_with(&mut fixture).await;
+    let (state, agent_id) = (&fixture.state, &fixture.agent_id);
+    let original = fixture.hmux.session(&fixture.source);
+    fixture.write_records(&[asked_for_semicolons()]);
+    let controller = hmux_client::LocalSessionCatalog::new(&fixture.hmux.discovery)
+        .open(&hmux_client::SessionSelector::new(
+            &fixture.source.session_id,
+            Some(fixture.source.workspace_id.clone()),
+        ))
+        .unwrap();
+    controller.send_input(b"ab".to_vec()).unwrap();
+
+    let waits = ask(state, "move-waits", &to_codex(), json!({}))
+        .await
+        .unwrap();
+    assert_eq!(waits["reasonCode"], "controller_input_pending", "{waits}");
+    assert_eq!(look(state, agent_id).await, Tried::Waits);
+    let running = fixture.hmux.session(&fixture.source);
+    assert!(running.same_generation(&original));
+    assert_eq!(fixture.hmux.requests().len(), 1);
+
+    controller.send_input(b"\x7f\x7f".to_vec()).unwrap();
+    assert_eq!(look(state, agent_id).await, Tried::Applied);
+    RealHmux::assert_exited(&original).await;
+    assert!(held(state, agent_id).await.is_none());
+    let requests = fixture.hmux.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].provider_id.as_str(), "codex");
+    let typed = fixture.prompts.requests();
+    assert_eq!(typed.len(), 1);
+    assert!(typed[0].handoff.contains("Export as CSV with semicolons."));
+    assert_eq!(look(state, agent_id).await, Tried::Nothing);
+    fixture.close("provider-move-waits").await;
+}
+
 /// Codex may not know the folder that Claude's terminal runs in (#2857). A move,
 /// the person's own or one at a limit, asks first and leaves the terminal
 /// running; Trust alone moves it, with its handover told once.

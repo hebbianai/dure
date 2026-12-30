@@ -1,5 +1,6 @@
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
+import { FOLDER_WAITING } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import { backendProfileDeclares, listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
@@ -34,6 +35,17 @@ export function goesOnElsewhere(provider: Provider, terminal: boolean): boolean 
 /** Why the person's press didn't move the agent, for the line that says so. */
 export function providerMoveFailureReason(error: string): string {
 	return credentialSwitchFailureDescription(error) || t("agents.account.switchFailed");
+}
+
+/** Why a move that waited for the turn's end was not made, from the code its
+ * backend kept: one without words of its own says how to try again. */
+export function waitingMoveEnded(provider: Provider, cause: string): string {
+	const to = PROVIDERS[provider].label;
+	if (cause === "agent_runtime_wake_at_limit") return t("agents.move.atLimit", { to });
+	if (cause === FOLDER_WAITING) return t("agents.move.folderUntrusted", { to });
+	if (cause === "deadline_passed") return t("agents.move.waitRanOut");
+	const words = credentialSwitchFailureDescription(cause);
+	return words && words !== cause ? words : t("agents.move.tryAgain", { to });
 }
 
 const TERMINAL_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.terminal.v1";
