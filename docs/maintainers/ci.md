@@ -227,8 +227,8 @@ off](ci-switches.md) without a merge.
 ## Backend tests on Windows
 
 [backend-on-windows.yml](../../.github/workflows/backend-on-windows.yml) runs the
-control plane's own tests on Windows every night, on four machines for about half
-an hour each. A change waits for none of them; a red night opens an issue. To check
+tests of the control plane and of the crates that start providers and keep their
+accounts on Windows every night, on four machines for about half an hour each. A change waits for none of them; a red night opens an issue. To check
 a branch, dispatch the workflow on it. On a Windows computer the same tests are
 `pnpm app:windows:test --lib --bins` and
 `pnpm app:windows:test --cargo-profile dev --test *`. A test that can't pass on
