@@ -1096,6 +1096,7 @@ async function openAllSessions(): Promise<HTMLElement> {
 // 그 증상은 이 파일 어디에서도 컴퓨터를 언급하지 않는 시험이 깨지는 모양으로
 // 나타난다.
 beforeEach(() => {
+  invocations.length = 0;
   hubFailures = [];
   hubRows = [];
   hubNewOffered = false;

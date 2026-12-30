@@ -108,12 +108,12 @@ describe("a phone lets an agent go on with another provider", () => {
 		expect(offer?.logins[0]).toMatchObject({ selectable: false, reason: "signed_out" });
 		expect(offer?.logins[1]).toMatchObject({ account_id: "codex-work", selectable: false, reason: "at_limit" });
 
-		const profile = (providerId: string, referenceId: string) => ({ schemaVersion: 1, providerId, referenceId, credentialGeneration: "g" });
+		const profile = (providerId: string, referenceId: string) => ({ schemaVersion: 1, providerId, referenceId, credentialGeneration: `generation-${referenceId}` });
 		const grouped = harness({
 			registry: async (_backend, provider) =>
 				({
 					profiles: provider === "codex" ? [profile("codex", "codex-work"), profile("codex", "codex-spare")] : [],
-					policy: provider === "codex" ? { groups: [{ name: "team", accounts: [profile("codex", "codex-spare")] }] } : null,
+					policy: provider === "codex" ? { groups: [{ name: "team", accounts: ["codex-spare"] }] } : null,
 					agentRan: null,
 					logins: null,
 				}) as never,
