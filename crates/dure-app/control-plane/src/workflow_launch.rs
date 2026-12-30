@@ -644,7 +644,8 @@ fn launch_prompt_state(
         .turn_completed_count
         .parse::<u64>()
         .is_ok_and(|count| count > 0);
-    if turn_completed {
+    // Only an agent at work on the prompt asks a question of its own.
+    if turn_completed || state.question_request.is_some() {
         LaunchPromptState::Settled(LaunchPromptObservation::TakenUp)
     } else if state.activity == hmux_client::AgentRuntimeActivity::Working {
         LaunchPromptState::TurnStarted
@@ -809,6 +810,30 @@ mod launch_prompt_tests {
                 hmux_client::AgentStartupGate::Login
             ))))
         );
+    }
+
+    /// Claude's first act can be a question to the person. That is no missing
+    /// sign-in, however soon after the prompt it comes.
+    #[test]
+    fn a_question_the_agent_asks_first_is_no_sign_in_gate() {
+        let mut asked = state(
+            Lifecycle::Running,
+            Activity::Waiting,
+            Attention::InputRequired,
+            "0",
+        );
+        asked.question_request = Some(Box::new(
+            serde_json::from_value(serde_json::json!({
+                "questions": [{ "question": "Which database?", "options": [{ "label": "SQLite" }] }]
+            }))
+            .unwrap(),
+        ));
+        let watch = LaunchPromptWatch::TurnStartUnrefusedFor(Duration::from_secs(8));
+        assert!(matches!(
+            launch_prompt_step(&asked, "terminal-1", watch),
+            LaunchPromptStep::Settled(Some(LaunchPromptObservation::TakenUp))
+        ));
+        assert_eq!(read(&asked), Some(Some(LaunchPromptObservation::TakenUp)));
     }
 
     #[test]
