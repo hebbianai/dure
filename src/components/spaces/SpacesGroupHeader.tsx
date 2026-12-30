@@ -20,14 +20,14 @@ import {
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { sidebarSectionLabelTone } from "@/components/sidebar/SidebarItems";
-import { DesktopAddMenuButton, type SpaceAgentStart } from "@/components/spaces/DesktopAddMenuButton";
+import { DesktopAddMenuButton } from "@/components/spaces/DesktopAddMenuButton";
 import { useIsActiveDesktop } from "@/components/spaces/useSpacesPaneState";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { openContextMenuFromKey } from "@/lib/ui/keyboardContextMenu";
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { Titled } from "@/components/ui/tooltip";
 
-export interface SpacesGroupHeaderProps extends SpaceAgentStart {
+export interface SpacesGroupHeaderProps {
   desktop: { readonly id: string; readonly name: string };
   /** 행 드래그가 이 섹션 위에 있을 때 한 단 진한 하이라이트 */
   isDropTarget: boolean;
@@ -105,8 +105,6 @@ export function SpacesGroupHeader({
   desktop,
   isDropTarget,
   onActivate,
-  sshFolder,
-  onAddAgent,
   onAddTerminal,
   canClose,
   attentionCount = 0,
@@ -160,8 +158,6 @@ export function SpacesGroupHeader({
           </h3>
           <DesktopAddMenuButton
             desktop={desktop}
-            sshFolder={sshFolder}
-            onAddAgent={onAddAgent}
             onAddTerminal={onAddTerminal}
           />
         </div>
