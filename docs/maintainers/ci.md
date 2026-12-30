@@ -101,11 +101,18 @@ list to edit. When a slice gets slow, give its set one more in the job's matrix.
 The checkout's path is compiled into the programs, so these jobs run on hosted
 machines in the merge queue too.
 
-To run one slice yourself:
+The control plane library runs in two sets. Only whole modules in
+[`workflow_tests.rs`](../../crates/dure-app/control-plane/src/workflow_tests.rs)
+choose a build. The `service` set also runs every test shared by both builds,
+including new modules without a feature. The 18 MiB check counts the larger
+build, including all shared fixtures. Plain `cargo test` still builds both
+sets in one program.
+
+To run the workflow set locally, use
 
 ```sh
-node scripts/app-core-tests.mjs build library
-node scripts/app-core-tests.mjs run library 1/2
+node scripts/app-core-tests.mjs build workflow
+node scripts/app-core-tests.mjs run workflow 1/1
 ```
 
 ## The required result
