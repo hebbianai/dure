@@ -2035,8 +2035,8 @@ it.each(["local", "studio"])("keeps an account for projects from its menu on %s,
 		useBackendLoginRegistriesMock.mockReturnValue(new Map([
 			["codex", { providerId: "codex", routeAuthority: { profileId }, profiles: [profile], policy: null, agentRan: null }],
 		]));
-		const office = { providerId: "codex", accountId: "codex-Office", label: "Office" };
-		const system = { providerId: "codex", accountId: "default", label: "System login" };
+		const office = { providerId: "codex" as const, accountId: "codex-Office", label: "Office" };
+		const system = { providerId: "codex" as const, accountId: "default", label: "System login" };
 		const onKeep = vi.fn(async () => {});
 		render(
 			<AccountKeepsProvider
