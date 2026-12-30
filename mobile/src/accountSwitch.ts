@@ -436,8 +436,9 @@ export function refusalText(
 ): string {
   const kept = code === "project_accounts_not_allowed" && detail?.match(/^(.+) is kept for (.+)\.$/);
   if (kept) {
-    const account = kept[1] === "default" ? t("account.default") : kept[1];
-    return t("account.keptFor", { account, projects: kept[2] });
+    return kept[1] === "default"
+      ? t("account.keptForDefault", { projects: kept[2] })
+      : t("account.keptFor", { account: kept[1], projects: kept[2] });
   }
   if (code === "phone_not_allowed" && context?.computer) {
     return t("account.refused.phoneNotAllowed", { computer: context.computer });

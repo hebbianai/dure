@@ -119,6 +119,7 @@ export const ko: Record<string, string> = {
   "new.moveFailed": "내용을 옮기지 못했습니다. 여기에 그대로 보관됩니다.",
   "new.truncated": "일부 항목만 표시됩니다. 전체 목록은 컴퓨터에서 확인하세요.",
   "account.keptFor": "{account} 계정은 {projects} 프로젝트 전용입니다.",
+  "account.keptForDefault": "기본 계정은 {projects} 프로젝트 전용입니다.",
   "new.projectAccounts.onlyThese": "{project} 프로젝트는 이 계정들만 씁니다.",
   "new.projectAccounts.noAccount": "{project} 프로젝트에 {provider} 계정이 없습니다. {computer}의 Dure에서 설정 → 에이전트로 가서 고르세요.",
   "new.projectAccounts.unreadable": "{computer}의 Dure가 {project} 프로젝트의 계정 목록을 읽지 못해 에이전트를 시작할 수 없습니다. 그 컴퓨터의 설정 → 에이전트에서 다시 고르세요.",

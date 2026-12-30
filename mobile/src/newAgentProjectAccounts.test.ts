@@ -261,10 +261,10 @@ describe("accounts kept for other projects (#3734)", () => {
 			keptAccounts: [{ accountId: "default", keptFor: ["notes"] }, kept[0]],
 		};
 		expect(block(withEntry(entry))).toBe(
-			"Provider default is kept for notes. Work is kept for notes. cedar has no account for Claude Code. Choose one in Dure on Studio, under Settings → Agents.",
+			"The default account is kept for notes. Work is kept for notes. cedar has no account for Claude Code. Choose one in Dure on Studio, under Settings → Agents.",
 		);
 		expect(block(withEntry(entry, ""), draft({ place }), "No project")).toBe(
-			"Provider default is kept for notes. Work is kept for notes. There is no account for Claude Code here. Choose one in Dure on Studio, under Settings → Agents.",
+			"The default account is kept for notes. Work is kept for notes. There is no account for Claude Code here. Choose one in Dure on Studio, under Settings → Agents.",
 		);
 	});
 

@@ -135,7 +135,9 @@ pub(super) async fn admit_replacement(
             &current.intent.source.agent_id,
             successor_intent.target_provider_id(),
             &successor_intent.target_execution_profile,
-            true,
+            successor_intent.moves_provider()
+                || successor_intent.target_execution_profile.reference_id()
+                    != current.intent.source.execution_profile.reference_id(),
         )
         .await?;
     }

@@ -605,7 +605,9 @@ export function createHubSessionAccountAnswerer(
 					}
 					return staleSettled();
 				}
+				// The person confirmed this for the agent's project of then.
 				if (
+					ports.agentById(agent.id)?.projectId !== projectId ||
 					!fresh?.restricted ||
 					fresh.keptLogins?.some(
 						(a) =>

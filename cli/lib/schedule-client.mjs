@@ -19,6 +19,7 @@ const SCHEDULE_INTERACTION_PREFERENCE_CAPABILITY = "schedule.interaction_prefere
 // with their occurrences.
 export const SCHEDULE_AGENT_TARGET_CAPABILITY = "schedule.agent_target_v1";
 const SCHEDULE_PROGRESS_CAPABILITY = "schedule.progress_v1";
+const ACCOUNT_KEEPS_CAPABILITY = "account_keeps.v1";
 const REMOVAL_PAUSE_CAPABILITY = "schedule.removal_pause_v1";
 const BLOCK_REASONS = {
   no_turn: "no turn started within 10 minutes",
@@ -166,10 +167,18 @@ function validCleanup(value) {
       exactKeys(value, ["agentId", "name", "revision"]) && typeof value.revision === "string" && /^[a-f0-9]{64}$/.test(value.revision));
 }
 
+/** The account a run was refused on, and the projects it is kept for. */
+function validAccountKeep(value) {
+  return exactKeys(value, ["account", "keptFor"]) && boundedText(value.account, 1024, SCHEDULE_TEXT) &&
+    Array.isArray(value.keptFor) && value.keptFor.length > 0 &&
+    value.keptFor.every((name) => boundedText(name, 1024, SCHEDULE_TEXT));
+}
+
 function validOccurrence(value, scheduleId, cleanup) {
   return (
     exactKeys(value, ["schemaVersion", "scheduleId", "scheduleRevision", "trigger", "idempotencyKey", "launchState",
       ...(value?.agentId === undefined ? [] : ["agentId"]),
+      ...(validAccountKeep(value?.accountKeep) ? ["accountKeep"] : []),
       ...(cleanup && validCleanup(value?.cleanup) ? ["cleanup"] : []),
       ...(value?.blockedReason === undefined ? [] : ["blockedReason"]),
       ...(value?.operationId === undefined ? [] : ["operationId"]),
@@ -391,6 +400,8 @@ export async function collectScheduleCommand(options = {}) {
     profile.expected?.capabilities?.includes(SCHEDULE_RUNTIME_CAPABILITY);
   const progress = ["list", "show", "occurrences", "inspect"].includes(normalized.action) &&
     profile.expected?.capabilities?.includes(SCHEDULE_PROGRESS_CAPABILITY);
+  const accountKeeps = ["occurrences", "inspect"].includes(normalized.action) &&
+    profile.expected?.capabilities?.includes(ACCOUNT_KEEPS_CAPABILITY);
   // Saving one always names it, so a backend that can't send refuses.
   const agentTargets = normalized.action === "put" ? normalized.agentId !== undefined
     : READS_A_SCHEDULE.has(normalized.action) && profile.expected?.capabilities?.includes(SCHEDULE_AGENT_TARGET_CAPABILITY);
@@ -404,6 +415,7 @@ export async function collectScheduleCommand(options = {}) {
           ...(includeRuntime ? [SCHEDULE_RUNTIME_CAPABILITY] : []),
           ...(agentTargets ? [SCHEDULE_AGENT_TARGET_CAPABILITY] : []),
           ...(progress ? [SCHEDULE_PROGRESS_CAPABILITY] : []),
+          ...(accountKeeps ? [ACCOUNT_KEEPS_CAPABILITY] : []),
           ...(["list", "show"].includes(normalized.action) && profile.expected?.capabilities?.includes(REMOVAL_PAUSE_CAPABILITY)
             ? [REMOVAL_PAUSE_CAPABILITY] : []),
           ...(normalized.cleanup ? [SCHEDULE_CLEANUP_CAPABILITY] : []),

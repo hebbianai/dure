@@ -700,22 +700,17 @@ pub(crate) async fn held_keep(
             .into_iter()
             .flatten(),
     );
-    for a in candidates {
-        if &a.profile.provider_id == provider && a.profile.is_login(&attempt.source_login()) {
+    for account in candidates {
+        let (provider, login) = (&account.profile.provider_id, account.execution_profile());
+        if provider == attempt.provider_id() && account.profile.is_login(&attempt.source_login()) {
             continue;
         }
-        if let Err(error) = check_account_start(
-            state,
-            &set,
-            &a.profile.provider_id,
-            &a.execution_profile(),
-            now,
-            false,
-        )
-        .await
-            && (error.details.is_some() || error.code == PROJECT_ACCOUNTS_UNREADABLE_CODE_V1)
-        {
-            return Some(error);
+        let Ok(registered) = state.store.provider_credential_profiles(provider).await else {
+            continue;
+        };
+        let identities = observe_identities(state, provider, &registered, &[&login], now).await;
+        if let Some(reason) = set.keep_refusal(provider, &login, &registered, &identities) {
+            return Some(keep_error(state, provider, &login, reason).await);
         }
     }
     None
@@ -1379,6 +1374,21 @@ pub(crate) async fn clear(
         "restricted": false,
         "cleared": cleared,
     }))
+}
+
+/// Puts a project called `id` into the catalog, so a keep can name it.
+#[cfg(test)]
+pub(crate) fn name_project(state: &ServiceState, id: &str) {
+    let folder = state.projects_catalog_path.parent().unwrap().join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let root = dunce::canonicalize(&folder).unwrap();
+    crate::project_catalog::register_project(
+        &state.projects_catalog_path,
+        id.into(),
+        id.into(),
+        root.to_str().unwrap().into(),
+    )
+    .unwrap();
 }
 
 #[cfg(test)]

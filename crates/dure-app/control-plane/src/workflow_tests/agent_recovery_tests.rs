@@ -6853,18 +6853,28 @@ mod project_accounts_tests {
         ));
         assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
         assert_eq!(selected_reference(&state, &agent).await, "default");
-        let read = request_over_test_connection(
-            state,
-            "agent_recovery.read",
-            "account_recovery.v1",
-            json!({"schemaVersion":1,"agentId":agent}),
-        )
-        .await;
-        assert_eq!(read["result"]["held"], "project_accounts", "{read}");
-        assert_eq!(
-            read["result"]["heldMessage"], "Shared account home is kept for notes.",
-            "{read}"
-        );
+        // Also when Dure knows no project of the keep, it says what holds it.
+        for (named, message) in [
+            (
+                false,
+                "Dure can't name the projects that keep Shared account home.",
+            ),
+            (true, "Shared account home is kept for notes."),
+        ] {
+            if named {
+                crate::project_accounts::name_project(&state, "notes");
+            }
+            let read = request_over_test_connection(
+                Arc::clone(&state),
+                "agent_recovery.read",
+                "account_recovery.v1",
+                json!({"schemaVersion":1,"agentId":agent}),
+            )
+            .await;
+            assert_eq!(read["result"]["held"], "project_accounts", "{read}");
+            assert_eq!(read["result"]["heldMessage"], message, "{read}");
+            assert_eq!(read["result"].get("heldDetail").is_some(), named, "{read}");
+        }
     }
 
     #[tokio::test]

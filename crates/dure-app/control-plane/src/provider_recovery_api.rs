@@ -501,7 +501,9 @@ pub(crate) async fn invoke(
                     .await
                 {
                     result["heldMessage"] = json!(error.message);
-                    result["heldDetail"] = json!(error.details);
+                    if let Some(details) = error.details {
+                        result["heldDetail"] = details;
+                    }
                 }
             } else if state
                 .native_limits
@@ -668,7 +670,9 @@ pub(crate) async fn invoke(
                                     .await
                         {
                             row["heldMessage"] = json!(error.message);
-                            row["accountKeep"] = json!(error.details);
+                            if let Some(details) = error.details {
+                                row["accountKeep"] = details;
+                            }
                         }
                         rows.push(row);
                     }

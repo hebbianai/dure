@@ -889,6 +889,59 @@ describe("createHubSessionAccountAnswerer", () => {
 		expect(own?.outsideProject).toBeUndefined();
 	});
 
+	it.each([["moves to another project", "project-2"], ["is gone", null]])(
+		"refuses a confirmed switch when the agent %s while the set is read again",
+		async (_name, projectId) => {
+			let now: Agent | undefined = agent();
+			let reads = 0;
+			const authorizeManualMove = vi.fn();
+			const switchAccount = vi.fn();
+			const { answer, replies } = harness({
+				agentForSession: () => now,
+				agentById: () => now,
+				projects: () => [
+					{ id: "project-1", name: "cedar", path: "/work/cedar", kind: "local" } as Project,
+				],
+				projectAccounts: async () => {
+					reads += 1;
+					if (reads === 2) now = projectId ? { ...agent(), projectId } : undefined;
+					return {
+						projectId: "project-1",
+						restricted: true,
+						accounts: [{ providerId: "claude", accountId: "acct-work" }],
+						outsideAgents: [],
+						updatedAtMs: 1,
+					};
+				},
+				authorizeManualMove,
+				switchAccount,
+			});
+			await answer(read);
+			const confirm = replies[0].accounts.find(
+				(choice) => choice.accountId === "acct-spare",
+			)!.outsideProjectConfirm!;
+			await answer({
+				...read,
+				switch: {
+					action_id: "press-moved",
+					account_id: "acct-spare",
+					confirm_outside_project: {
+						agent_id: confirm.agentId,
+						project_id: confirm.projectId,
+						project_name: confirm.projectName,
+						set_tag: confirm.setTag,
+					},
+				},
+			});
+			expect(replies[1]).toMatchObject({
+				outcome: "refused",
+				code: "project_accounts_not_allowed",
+			});
+			expect(authorizeManualMove).not.toHaveBeenCalled();
+			expect(switchAccount).not.toHaveBeenCalled();
+		},
+	);
+
 	it("marks choices outside the project's allowed accounts and uses dedicated refusal codes (#4643)", async () => {
 		const { answer, replies } = harness({
 			projects: () => [

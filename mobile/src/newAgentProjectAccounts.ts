@@ -185,15 +185,13 @@ function keepLines(draft: NewDraft, offer: NewOffer | undefined): string[] {
 		const names = Array.isArray(entry?.keptFor)
 			? entry.keptFor.filter((name) => typeof name === "string" && name.trim())
 			: [];
-		const label =
-			entry?.accountId === "default"
-				? t("new.providerDefault")
-				: offer?.accounts.find(
-						(each) => profileAccountId(each.executionProfile) === entry?.accountId,
-					)?.label;
-		return names.length > 0 && label
-			? [t("account.keptFor", { account: label, projects: names.join(", ") })]
-			: [];
+		if (names.length === 0) return [];
+		const projects = names.join(", ");
+		if (entry.accountId === "default") return [t("account.keptForDefault", { projects })];
+		const label = offer?.accounts.find(
+			(each) => profileAccountId(each.executionProfile) === entry.accountId,
+		)?.label;
+		return label ? [t("account.keptFor", { account: label, projects })] : [];
 	});
 }
 

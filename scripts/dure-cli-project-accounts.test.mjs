@@ -265,12 +265,38 @@ it("shows which entry is kept without rewriting the returned set", async () => {
   expect(report.keptAccounts[0].accountId).toBe("work");
 });
 
-it("names the keep that blocked a schedule", async () => {
-  const { occurrenceStatus } = await import("../cli/lib/schedule-client.mjs");
-  expect(occurrenceStatus({
-    launchState: "failed", errorCode: "project_accounts_not_allowed",
-    blockedReason: "project_accounts", accountKeep: { account: "Work", keptFor: ["notes"] },
-  })).toBe("Work is kept for notes.");
+it.each([
+  ["occurrences", { action: "occurrences" }],
+  ["inspect", { action: "inspect", idempotencyKey: "run" }],
+])("asks for and reads the keep that stopped a scheduled run: %s", async (action, command) => {
+  const { collectScheduleCommand, formatScheduleCommand } = await import("../cli/lib/schedule-client.mjs");
+  const run = {
+    schemaVersion: 2, scheduleId: "daily", scheduleRevision: 1, trigger: { kind: "manual" }, idempotencyKey: "run",
+    launchState: "failed", errorCode: "project_accounts_not_allowed", createdAtMs: 1, updatedAtMs: 1,
+  };
+  const ask = async (capabilities, accountKeep) => {
+    let named;
+    const report = await collectScheduleCommand({
+      ...command,
+      backend: { profile: { ...BACKEND_PROFILE, expected: { capabilities } } },
+      requestBackend: async (_profile, request) => {
+        named = request.requiredCapabilities.includes("account_keeps.v1");
+        const occurrence = accountKeep ? { ...run, accountKeep } : run;
+        return { backend: { id: "local" }, result: action === "inspect"
+          ? { schemaVersion: 1, occurrence, resultMarkdown: null }
+          : { schemaVersion: 1, occurrences: [occurrence] } };
+      },
+    });
+    return { named, report };
+  };
+  const current = await ask(["account_keeps.v1"], { account: "Work", keptFor: ["notes"] });
+  expect(current.named).toBe(true);
+  expect(formatScheduleCommand(current.report)).toContain("Work is kept for notes.");
+  const older = await ask([]);
+  expect(older.named).toBe(false);
+  expect(older.report.error).toBeUndefined();
+  const odd = await ask(["account_keeps.v1"], { account: "Work", keptFor: "notes" });
+  expect(odd.report.error.code).toBe("backend_schedule_payload_invalid");
 });
 
 it("reports a keep when moving an agent to a different project", async () => {

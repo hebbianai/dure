@@ -19,9 +19,14 @@ pub(super) async fn occurrences(
     state: &ServiceState,
     occurrences: &[ScheduleOccurrenceRecordV2],
     include_runtime: bool,
-    progress: bool,
-    cleanup: bool,
+    form: ScheduleForm,
 ) -> Value {
+    let ScheduleForm {
+        progress,
+        cleanup,
+        account_keeps,
+        ..
+    } = form;
     // One shared budget bounds the whole history read, including stale Hosts.
     let budget = if cleanup {
         super::cleanup::TIMEOUT
@@ -32,8 +37,9 @@ pub(super) async fn occurrences(
     let values: Vec<Value> = stream::iter(occurrences.to_vec())
         .map(|occurrence| async move {
             let mut value = json!(occurrence);
-            if occurrence.error_code.as_deref()
-                == Some(dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1)
+            if account_keeps
+                && occurrence.error_code.as_deref()
+                    == Some(dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1)
                 && let Ok(Some(target)) = state
                     .store
                     .schedule_occurrence_target(&occurrence.idempotency_key)
