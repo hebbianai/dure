@@ -85,4 +85,13 @@ describe("control plane library parts", () => {
     expect(windowsCommands(programs)).toEqual([[...first.slice(0, first.indexOf("--features")), ...programs]]);
     expect(scripts["app:windows:test"]).toContain("--example fixture_script && node scripts/app-core-tests.mjs windows");
   });
+
+  it("keeps every Windows filterset inside the second part, even when no test matches", () => {
+    const scope = `test(/^(?:${workflowPrefixes().join("|")})/)`;
+    for (const flag of [["-E", "none()"], ["--filterset", "none()"], ["--filterset=none()"], ["-Enone()"]]) {
+      const [first, second] = windowsCommands(["--lib", ...flag, "-E", "test(foo) | test(bar)", "--", "name"]);
+      expect(first.slice(-flag.length - 4)).toEqual([...flag, "-E", "test(foo) | test(bar)", "--", "name"]);
+      expect(second.slice(second.indexOf("-E"))).toEqual(["-E", `${scope} & ((none()) | (test(foo) | test(bar)))`, "--", "name"]);
+    }
+  });
 });

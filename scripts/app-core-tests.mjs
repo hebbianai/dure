@@ -137,6 +137,30 @@ function library() {
   }
 }
 
+// Nextest takes the union of -E expressions. Intersect that union with the
+// second part, leaving name filters and arguments after -- alone.
+function workflowArguments(args) {
+  const scope = `test(/^(?:${workflowPrefixes().join("|")})/)`;
+  const filters = [];
+  const rest = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") {
+      rest.push(...args.slice(i));
+      break;
+    }
+    if (arg === "-E" || arg === "--filterset" || arg === "--filter-expr") {
+      filters.push(args[++i]);
+    } else if (/^(-E.|--filter(set|-expr)=)/.test(arg)) {
+      filters.push(arg.replace(/^(-E=?|--filter(set|-expr)=)/, ""));
+    } else if (arg !== "--lib" && arg !== "--bins") {
+      rest.push(arg);
+    }
+  }
+  const expression = filters.length ? `${scope} & ((${filters.join(") | (")}))` : scope;
+  return ["--lib", "--features", "test-workflow", "-E", expression, ...rest];
+}
+
 export function windowsCommands(args) {
   const run = ["nextest", "run", ...BACKEND];
   const packages = ["dure-provider-runtime", "dure-provider-profile", "dure-provider-adapter", "dure-app"];
@@ -144,10 +168,9 @@ export function windowsCommands(args) {
   if (!args.includes("--lib") && args.some((arg) => ["--bins", "--bin", "--test"].includes(arg))) {
     return [[...backend, ...args]];
   }
-  const filter = `test(/^(?:${workflowPrefixes().join("|")})/)`;
   return [
     [...backend, "--features", "dure-control-plane/test-service", ...args],
-    [...run, "--lib", "--features", "test-workflow", "-E", filter, ...args.filter((arg) => !["--lib", "--bins"].includes(arg))],
+    [...run, ...workflowArguments(args)],
   ];
 }
 
