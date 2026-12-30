@@ -81,6 +81,16 @@ fn parse_args() -> Command {
         }
         std::process::exit(0);
     }
+    #[cfg(windows)]
+    if command == dure_control_plane::SEND_CTRL_C {
+        // Ends at once: it only joins another program's console to send it.
+        let process = arguments.next().and_then(|id| id.parse().ok());
+        let (Some(process), None) = (process, arguments.next()) else {
+            usage();
+        };
+        let sent = hebbian_bounded_process::console_interrupt::send_ctrl_c(process);
+        std::process::exit(i32::from(sent.is_err()));
+    }
     if command == "managed-claude-hook" {
         let runtime = match (arguments.next(), arguments.next(), arguments.next()) {
             (None, ..) => None,

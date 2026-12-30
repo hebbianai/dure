@@ -658,11 +658,29 @@ async fn a_missing_thread_id_reaches_the_failed_turn_before_acknowledgment_and_o
     }
 }
 
+/// Has this test program send Ctrl+C, as the backend's own does.
+#[cfg(windows)]
+pub(super) fn send_ctrl_c_with(sender: &mut Command, process: u32) {
+    sender
+        .args([
+            "--exact",
+            "managed_structured_runtime::codex_cloud::tests::sends_ctrl_c",
+        ])
+        .env(CTRL_C_TO, process.to_string());
+}
+
+#[cfg(windows)]
+const CTRL_C_TO: &str = "CODEX_CLOUD_TEST_CTRL_C_TO";
+
+#[cfg(windows)]
+#[test]
+fn sends_ctrl_c() {
+    if let Ok(process) = std::env::var(CTRL_C_TO) {
+        hebbian_bounded_process::console_interrupt::send_ctrl_c(process.parse().unwrap()).unwrap();
+    }
+}
+
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "a started Codex Cloud turn can't be stopped on Windows yet (#1954)"
-)]
 async fn stop_sends_ctrl_c_to_only_the_matching_cli() {
     let (temp, provider, binding) = client(&format!(
         r#"
