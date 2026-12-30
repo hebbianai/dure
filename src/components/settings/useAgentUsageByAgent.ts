@@ -31,6 +31,8 @@ export interface UseAgentUsageByAgentOptions {
 	readonly readUsage?: typeof readAccountUsageByAgent;
 }
 
+type ProfilesStatus = "loading" | "ready" | "failed";
+
 function defaultBackendId(
 	profiles: readonly DureBackendProfileSummary[],
 	preferred?: string,
@@ -60,42 +62,50 @@ export function useAgentUsageByAgent({
 	const [profiles, setProfiles] = useState<readonly DureBackendProfileSummary[]>(
 		[],
 	);
-	const [profilesLoaded, setProfilesLoaded] = useState(false);
+	const [profilesStatus, setProfilesStatus] =
+		useState<ProfilesStatus>("loading");
 	const [selectedBackendId, setSelectedBackendId] = useState<string | null>(
 		initialBackendId ?? null,
 	);
 	const [hours, setHours] = useState<AgentUsageHours>(initialHours);
 	const [state, setState] = useState<AgentUsageLoadState>({ phase: "loading" });
 
+	const profilesSeq = useRef(0);
 	const loadSeq = useRef(0);
 	const abortRef = useRef<AbortController | null>(null);
 
-	useEffect(() => {
-		let cancelled = false;
+	const loadProfiles = useCallback(() => {
+		const seq = ++profilesSeq.current;
+		setProfilesStatus("loading");
+		setState({ phase: "loading" });
 		void listProfiles()
 			.then((listed) => {
-				if (cancelled) return;
+				if (seq !== profilesSeq.current) return;
 				setProfiles(listed);
 				setSelectedBackendId((current) =>
 					defaultBackendId(listed, current ?? initialBackendId),
 				);
-				setProfilesLoaded(true);
+				setProfilesStatus("ready");
 				if (listed.length === 0) {
 					setState({ phase: "noBackend" });
 				}
 			})
 			.catch((error: unknown) => {
-				if (cancelled) return;
-				setProfilesLoaded(true);
+				if (seq !== profilesSeq.current) return;
+				setProfilesStatus("failed");
 				setState({
 					phase: "failed",
 					message: error instanceof Error ? error.message : String(error),
 				});
 			});
-		return () => {
-			cancelled = true;
-		};
 	}, [initialBackendId, listProfiles]);
+
+	useEffect(() => {
+		loadProfiles();
+		return () => {
+			profilesSeq.current += 1;
+		};
+	}, [loadProfiles]);
 
 	const load = useCallback(
 		(backendId: string, forHours: AgentUsageHours) => {
@@ -138,7 +148,7 @@ export function useAgentUsageByAgent({
 	);
 
 	useEffect(() => {
-		if (!profilesLoaded) return;
+		if (profilesStatus !== "ready") return;
 		if (!selectedBackendId) {
 			if (profiles.length === 0) setState({ phase: "noBackend" });
 			return;
@@ -148,12 +158,16 @@ export function useAgentUsageByAgent({
 			loadSeq.current += 1;
 			abortRef.current?.abort();
 		};
-	}, [hours, load, profiles.length, profilesLoaded, selectedBackendId]);
+	}, [hours, load, profiles.length, profilesStatus, selectedBackendId]);
 
 	const reload = useCallback(() => {
+		if (profilesStatus === "failed") {
+			loadProfiles();
+			return;
+		}
 		if (!selectedBackendId) return;
 		load(selectedBackendId, hours);
-	}, [hours, load, selectedBackendId]);
+	}, [hours, load, loadProfiles, profilesStatus, selectedBackendId]);
 
 	return {
 		profiles,

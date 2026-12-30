@@ -682,7 +682,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "usage-by-agent": {
     page: "scripts/qa/usage-by-agent.fixture.html",
-    viewport: { width: 780, height: 1080 },
+    viewport: { width: 780, height: 920 },
     scenes: ["full-en", "full-ko", "partial-prior-en", "partial-prior-ko", "older-host-en", "older-host-ko"],
     about: "Settings › Stats and usage › Usage by agent with own/fork/unknown split, model and login detail, incomplete prior span, and older-host fallback in English and Korean",
   },

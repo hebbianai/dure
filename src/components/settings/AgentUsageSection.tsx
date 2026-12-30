@@ -254,12 +254,14 @@ export function AgentUsageSection({
 						)}
 
 					{state.report.agents.length === 0 ? (
-						<span className="text-xs text-muted-foreground">
-							{t("settings.stats.byAgent.empty", {
-								backend: selectedBackendLabel,
-								span: spanLabel,
-							})}
-						</span>
+						state.report.currentComplete && (
+							<span className="text-xs text-muted-foreground">
+								{t("settings.stats.byAgent.empty", {
+									backend: selectedBackendLabel,
+									span: spanLabel,
+								})}
+							</span>
+						)
 					) : (
 						<div className="divide-y divide-border overflow-hidden rounded-[12px] border border-border">
 							{state.report.agents.map((agent) => (

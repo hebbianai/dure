@@ -243,6 +243,13 @@ describe("AgentUsageSection", () => {
 			'[data-agent-usage-row="agent-1234567890abcdef"]',
 		) as HTMLElement;
 		expect(within(row).getByText("Previous 48h: —")).toBeTruthy();
+		// Compact one-line split is visible while folded; full source table stays folded until opened.
+		expect(within(row).getByText("Itself 20 · Its forks 40")).toBeTruthy();
+		expect(within(row).queryByRole("table")).toBeNull();
+		fireEvent.click(within(row).getByText(t("settings.stats.byAgent.detailToggle")));
+		expect(
+			await within(row).findByText(t("settings.stats.byAgent.sourcesHeading")),
+		).toBeTruthy();
 		expect(within(row).getByText("Itself")).toBeTruthy();
 		expect(within(row).getByText("Its forks")).toBeTruthy();
 	});
@@ -407,5 +414,80 @@ describe("AgentUsageSection", () => {
 			await screen.findByText(t("settings.stats.byAgent.olderCompare")),
 		).toBeTruthy();
 		expect(screen.getByText("Finch")).toBeTruthy();
+	});
+
+	it("keeps listProfiles errors visible and retries profile listing, distinguishing an empty catalog", async () => {
+		listProfilesMock
+			.mockRejectedValueOnce(new Error("catalog unreadable"))
+			.mockResolvedValueOnce([LOCAL_PROFILE]);
+		const { unmount } = render(<AgentUsageSection />);
+
+		expect(await screen.findByText(/catalog unreadable/)).toBeTruthy();
+		expect(
+			screen.queryByText(t("settings.stats.byAgent.noBackend")),
+		).toBeNull();
+
+		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
+		expect(await screen.findByText("Finch")).toBeTruthy();
+		expect(listProfilesMock).toHaveBeenCalledTimes(2);
+		unmount();
+
+		listProfilesMock.mockResolvedValueOnce([]);
+		render(<AgentUsageSection />);
+		expect(
+			await screen.findByText(t("settings.stats.byAgent.noBackend")),
+		).toBeTruthy();
+	});
+
+	it("omits the empty-usage claim when the current window is incomplete and shows it when complete", async () => {
+		readUsageMock.mockResolvedValueOnce({
+			kind: "ready",
+			snapshot: makeSnapshot({
+				complete: false,
+				resumable: true,
+				rows: [],
+				agents: [],
+				previous: undefined,
+			}),
+			routeAuthority: ROUTE,
+			compareSupported: true,
+			modelsSupported: true,
+		});
+		const { unmount } = render(<AgentUsageSection initialHours={24} />);
+		expect(
+			await screen.findByText(/Some logs in the last 24h could not be read completely/),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(
+				t("settings.stats.byAgent.empty", {
+					backend: t("settings.stats.byAgent.localBackend"),
+					span: "24h",
+				}),
+			),
+		).toBeNull();
+		unmount();
+
+		readUsageMock.mockResolvedValueOnce({
+			kind: "ready",
+			snapshot: makeSnapshot({
+				complete: true,
+				resumable: false,
+				rows: [],
+				agents: [],
+				previous: undefined,
+			}),
+			routeAuthority: ROUTE,
+			compareSupported: true,
+			modelsSupported: true,
+		});
+		render(<AgentUsageSection initialHours={24} />);
+		expect(
+			await screen.findByText(
+				t("settings.stats.byAgent.empty", {
+					backend: t("settings.stats.byAgent.localBackend"),
+					span: "24h",
+				}),
+			),
+		).toBeTruthy();
 	});
 });

@@ -11,7 +11,10 @@ import {
 	missingWindowMetric,
 } from "@/lib/usage/agentUsageReport";
 import { fmtTokens } from "@/lib/usage/usageMeter";
-import type { AccountUsageTotals } from "../../../cli/lib/contracts/account-usage-by-agent.mjs";
+import {
+	type AccountUsageTotals,
+	accountUsageTokens,
+} from "../../../cli/lib/contracts/account-usage-by-agent.mjs";
 
 const UNAVAILABLE = "—";
 
@@ -65,6 +68,26 @@ function windowSummary(
 			: { tokens: UNAVAILABLE, calls: null };
 	}
 	return { tokens: fmtTokens(totals.totalTokens), calls: callsText(totals.calls) };
+}
+
+/** One-line inline split summary showing only non-zero parts when non-own calls exist. */
+function inlineSplitSummary(
+	current: AgentUsageWindowTotals | null,
+): string | null {
+	const parts = current?.breakdown;
+	if (!parts || (parts.forks.calls === 0 && parts.unknown.calls === 0)) {
+		return null;
+	}
+	const items = (
+		[
+			[parts.itself, t("settings.stats.byAgent.sourceItself")],
+			[parts.forks, t("settings.stats.byAgent.sourceForks")],
+			[parts.unknown, t("settings.stats.byAgent.sourceUnknown")],
+		] as const
+	)
+		.filter(([totals]) => totals.calls > 0 || accountUsageTokens(totals) > 0)
+		.map(([totals, label]) => `${label} ${fmtTokens(accountUsageTokens(totals))}`);
+	return items.length > 0 ? items.join(" · ") : null;
 }
 
 function MetricLine({
@@ -238,8 +261,8 @@ function MetricPair({
 }
 
 /** One agent's row inside the per-backend list: at-a-glance totals + prior span,
- * inline own/fork/unknown split when non-own calls exist, and expandable
- * model/login detail from the same response. */
+ * compact one-line own/fork/unknown split when non-own calls exist, and
+ * expandable source/model/login detail from the same response. */
 export function AgentUsageRow({
 	agent,
 	currentComplete,
@@ -264,11 +287,7 @@ export function AgentUsageRow({
 	const previousSummary = hasCompare
 		? windowSummary(agent.previous, previousComplete)
 		: null;
-	const hasDetail = agent.models.length > 0 || agent.logins.length > 0;
-	const detailLabel =
-		agent.models.length > 0
-			? t("settings.stats.byAgent.detailToggle")
-			: t("settings.stats.byAgent.detailLoginsOnly");
+	const splitSummary = inlineSplitSummary(agent.current);
 
 	const sourceRows: UsageMetricRowSpec[] = agent.hasSplit
 		? (
@@ -330,9 +349,13 @@ export function AgentUsageRow({
 		dataRow: `login:${entry.accountId ?? "unknown"}`,
 	}));
 
+	const hasDetail =
+		sourceRows.length > 0 || modelRows.length > 0 || loginRows.length > 0;
+	const detailLabel = t("settings.stats.byAgent.detailToggle");
+
 	return (
 		<div
-			className="flex flex-col gap-2.5 px-3.5 py-3"
+			className="flex flex-col gap-2 px-3.5 py-3"
 			data-agent-usage-row={agent.agentId ?? "unattributed"}
 		>
 			<div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1.5">
@@ -358,15 +381,22 @@ export function AgentUsageRow({
 							</Titled>
 						)}
 					</div>
-					{agent.knownLoginCount > 0 && (
-						<span className="text-[11px] text-muted-foreground">
-							{t(
-								agent.knownLoginCount === 1
-									? "settings.stats.byAgent.knownLoginsOne"
-									: "settings.stats.byAgent.knownLoginsMany",
-								{ n: agent.knownLoginCount },
+					{(agent.knownLoginCount > 0 || splitSummary) && (
+						<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
+							{agent.knownLoginCount > 0 && (
+								<span>
+									{t(
+										agent.knownLoginCount === 1
+											? "settings.stats.byAgent.knownLoginsOne"
+											: "settings.stats.byAgent.knownLoginsMany",
+										{ n: agent.knownLoginCount },
+									)}
+								</span>
 							)}
-						</span>
+							{splitSummary && (
+								<span data-agent-split-summary>{splitSummary}</span>
+							)}
+						</div>
 					)}
 				</div>
 
@@ -391,16 +421,6 @@ export function AgentUsageRow({
 				</div>
 			</div>
 
-			{sourceRows.length > 0 && (
-				<UsageMetricTable
-					labelHeader={t("settings.stats.byAgent.colSource")}
-					rows={sourceRows}
-					currentComplete={currentComplete}
-					previousComplete={previousComplete}
-					hasCompare={hasCompare}
-				/>
-			)}
-
 			{hasDetail && (
 				<Disclosure
 					label={detailLabel}
@@ -412,6 +432,16 @@ export function AgentUsageRow({
 				>
 					{detailOpen && (
 						<>
+							{sourceRows.length > 0 && (
+								<UsageMetricTable
+									heading={t("settings.stats.byAgent.sourcesHeading")}
+									labelHeader={t("settings.stats.byAgent.colSource")}
+									rows={sourceRows}
+									currentComplete={currentComplete}
+									previousComplete={previousComplete}
+									hasCompare={hasCompare}
+								/>
+							)}
 							{modelRows.length > 0 && (
 								<UsageMetricTable
 									heading={t("settings.stats.byAgent.modelsHeading")}

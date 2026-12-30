@@ -2184,7 +2184,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn account_usage_by_agent_negotiates_v1_compare_and_models_independently() {
-        use super::super::{serialize_request, ProfileEndpoint, SupportedOperation};
+        use super::super::{
+            required_capabilities, serialize_request, ProfileEndpoint, SupportedOperation,
+        };
         use dure_backend_client::test_support::ssh_selected;
         use serde_json::{json, Value};
 
@@ -2227,12 +2229,13 @@ mod tests {
             Some(json!({"capability": super::ACCOUNT_USAGE_BY_AGENT}))
         );
 
-        // Host with v1 only refuses compare.v1 and accepts plain body with v1 only.
+        // Host with v1 only refuses compare.v1 and accepts plain body with base capabilities only.
         selected
             .profile
             .expected
             .capabilities
             .push(super::ACCOUNT_USAGE_BY_AGENT.into());
+        let base = required_capabilities(&selected, super::ACCOUNT_USAGE_BY_AGENT).unwrap();
         let err = compare_op.required(&selected, &compare_body).unwrap_err();
         assert_eq!(err.code, "backend_transport_capability_missing");
         assert_eq!(
@@ -2242,47 +2245,35 @@ mod tests {
         let plain_op =
             SupportedOperation::parse(super::ACCOUNT_USAGE_BY_AGENT_OPERATION, &plain_body)
                 .unwrap();
-        assert_eq!(
-            plain_op.required(&selected, &plain_body).unwrap(),
-            vec![super::ACCOUNT_USAGE_BY_AGENT]
-        );
+        assert_eq!(plain_op.required(&selected, &plain_body).unwrap(), base);
 
-        // Host with v1 + compare.v1 (without models.v1) sends v1 + compare.v1 on both bodies.
+        // Host with v1 + compare.v1 (without models.v1) sends base + compare.v1 on both bodies.
         selected
             .profile
             .expected
             .capabilities
             .push(super::ACCOUNT_USAGE_BY_AGENT_COMPARE.into());
+        let mut with_compare = base.clone();
+        with_compare.push(super::ACCOUNT_USAGE_BY_AGENT_COMPARE);
         assert_eq!(
             compare_op.required(&selected, &compare_body).unwrap(),
-            vec![
-                super::ACCOUNT_USAGE_BY_AGENT,
-                super::ACCOUNT_USAGE_BY_AGENT_COMPARE,
-            ]
+            with_compare
         );
         assert_eq!(
             plain_op.required(&selected, &plain_body).unwrap(),
-            vec![
-                super::ACCOUNT_USAGE_BY_AGENT,
-                super::ACCOUNT_USAGE_BY_AGENT_COMPARE,
-            ]
+            with_compare
         );
 
-        // Host with v1 + compare.v1 + models.v1 includes models.v1 when unfiltered, omits for accountId.
+        // Host with v1 + compare.v1 + models.v1 appends models.v1 when unfiltered, omits for accountId.
         selected
             .profile
             .expected
             .capabilities
             .push(super::ACCOUNT_USAGE_BY_AGENT_MODELS.into());
+        let mut with_models = with_compare.clone();
+        with_models.push(super::ACCOUNT_USAGE_BY_AGENT_MODELS);
         let full = compare_op.required(&selected, &compare_body).unwrap();
-        assert_eq!(
-            full,
-            vec![
-                super::ACCOUNT_USAGE_BY_AGENT,
-                super::ACCOUNT_USAGE_BY_AGENT_COMPARE,
-                super::ACCOUNT_USAGE_BY_AGENT_MODELS,
-            ]
-        );
+        assert_eq!(full, with_models);
         let wire = serialize_request(
             &selected,
             "usage-1",
@@ -2293,23 +2284,13 @@ mod tests {
         )
         .unwrap();
         let request: Value = serde_json::from_slice(&wire).unwrap();
-        assert_eq!(
-            request["expected"]["requiredCapabilities"],
-            json!([
-                super::ACCOUNT_USAGE_BY_AGENT,
-                super::ACCOUNT_USAGE_BY_AGENT_COMPARE,
-                super::ACCOUNT_USAGE_BY_AGENT_MODELS,
-            ])
-        );
+        assert_eq!(request["expected"]["requiredCapabilities"], json!(with_models));
         let account_op =
             SupportedOperation::parse(super::ACCOUNT_USAGE_BY_AGENT_OPERATION, &account_body)
                 .unwrap();
         assert_eq!(
             account_op.required(&selected, &account_body).unwrap(),
-            vec![
-                super::ACCOUNT_USAGE_BY_AGENT,
-                super::ACCOUNT_USAGE_BY_AGENT_COMPARE,
-            ]
+            with_compare
         );
     }
 }
