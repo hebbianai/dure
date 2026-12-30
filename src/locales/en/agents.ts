@@ -1186,6 +1186,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.restart.stopsTurn": "Stops the current turn.",
 	"agents.restart.stopsBackground": "Stops its background work.",
 	"agents.restart.losesText": "Its unsent text is lost.",
+	"agents.restart.losesAnyText": "Any unsent text is lost.",
 	"agents.restart.dropsQuestion": "Drops the question that waits for you.",
 	"agents.restart.startsWith": "Starts with Dure {version}.",
 	"agents.restart.terminal": "Restart terminal",

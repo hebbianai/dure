@@ -1164,6 +1164,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.stopsTurn": "현재 턴을 중단합니다.",
 	"agents.restart.stopsBackground": "백그라운드 작업을 중단합니다.",
 	"agents.restart.losesText": "보내지 않은 글은 사라집니다.",
+	"agents.restart.losesAnyText": "보내지 않은 글이 있으면 사라집니다.",
 	"agents.restart.dropsQuestion": "기다리는 질문은 사라집니다.",
 	"agents.restart.startsWith": "Dure {version} 버전으로 시작합니다.",
 	"agents.restart.terminal": "터미널 다시 시작",

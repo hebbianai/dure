@@ -103,7 +103,7 @@ describe("restart menu", () => {
 	);
 
 	it("keeps an immediate way while the run stops at another agent", () => {
-		const detail = "Its unsent text is lost.";
+		const detail = "Any unsent text is lost.";
 		const ready = { kind: "ready", scheduled: false } as const;
 		expect(
 			agentRestartEntries({ ...local, held: { restart: true, state: ready } }),

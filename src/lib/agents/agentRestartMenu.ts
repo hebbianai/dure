@@ -109,7 +109,9 @@ export function agentRestartEntries(menu: RestartMenu): RestartEntry[] {
 	// stops at, may still hold a draft that only the backend sees.
 	const reason =
 		interruption(menu) ??
-		(held && isPending(held.state) ? "agents.restart.losesText" : undefined);
+		(held && isPending(held.state)
+			? "agents.restart.losesAnyText"
+			: undefined);
 	const turn = reason === "agents.restart.stopsTurn";
 
 	const entries: RestartEntry[] = [];

@@ -1157,6 +1157,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.stopsTurn": "Interrompt le tour en cours.",
 	"agents.restart.stopsBackground": "Arrête le travail en arrière-plan.",
 	"agents.restart.losesText": "Le texte non envoyé sera perdu.",
+	"agents.restart.losesAnyText": "Tout texte non envoyé sera perdu.",
 	"agents.restart.dropsQuestion": "La question en attente de votre réponse disparaîtra.",
 	"agents.restart.startsWith": "Démarrera avec Dure {version}.",
 	"agents.restart.terminal": "Redémarrer le terminal",

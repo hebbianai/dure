@@ -1158,6 +1158,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.stopsTurn": "現在のターンを中断します。",
 	"agents.restart.stopsBackground": "バックグラウンドの作業を中断します。",
 	"agents.restart.losesText": "未送信のテキストは失われます。",
+	"agents.restart.losesAnyText": "未送信のテキストがある場合は失われます。",
 	"agents.restart.dropsQuestion": "回答待ちの質問は消えます。",
 	"agents.restart.startsWith": "Dure {version} で起動します。",
 	"agents.restart.terminal": "ターミナルを再起動",
