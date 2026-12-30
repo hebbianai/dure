@@ -3,10 +3,11 @@
 #![cfg(windows)]
 
 use std::io::{BufRead as _, BufReader};
+use std::os::windows::process::CommandExt as _;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use hebbian_bounded_process::console_interrupt::{receives_ctrl_c, sends_ctrl_c};
+use hebbian_bounded_process::console_interrupt::{sends_ctrl_c, spawn_receiving_ctrl_c};
 
 /// Set for this test program when it is the one that receives it.
 const RECEIVES: &str = "SEND_CTRL_C_TEST_RECEIVES";
@@ -41,8 +42,8 @@ fn the_backends_program_sends_ctrl_c() {
         .args(["--exact", "receives", "--nocapture"])
         .env(RECEIVES, "1")
         .stdout(Stdio::piped());
-    receives_ctrl_c(&mut program).unwrap();
-    let mut program = program.spawn().unwrap();
+    let mut program =
+        spawn_receiving_ctrl_c(|flags| program.creation_flags(flags).spawn()).unwrap();
     let mut output = BufReader::new(program.stdout.take().unwrap()).lines();
     assert!(output.any(|line| line.unwrap() == "listening"));
     let process = program.id().to_string();

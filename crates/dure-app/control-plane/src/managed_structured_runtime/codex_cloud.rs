@@ -208,9 +208,6 @@ impl CodexCloud {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(windows)]
-        hebbian_bounded_process::console_interrupt::receives_ctrl_c(command.as_std_mut())
-            .map_err(|_| protocol_error("Could not launch Codex CLI."))?;
         // One exec per retry. Recheck the version if the CLI changes or
         // disappears between attempts, preserving its specific diagnostic.
         let version = std::fs::metadata(&self.program)
@@ -295,7 +292,13 @@ impl CodexCloud {
         } else {
             (intent.input.clone(), None)
         };
-        let mut child = match command.spawn() {
+        #[cfg(unix)]
+        let started = command.spawn();
+        #[cfg(windows)]
+        let started = hebbian_bounded_process::console_interrupt::spawn_receiving_ctrl_c(|flags| {
+            command.creation_flags(flags).spawn()
+        });
+        let mut child = match started {
             Ok(child) => child,
             Err(_) => {
                 if begins {

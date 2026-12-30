@@ -7,29 +7,43 @@
 use std::io;
 use std::os::windows::process::CommandExt as _;
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 
 use windows_sys::Win32::System::Console::{
     AttachConsole, CTRL_C_EVENT, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
 };
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, DETACHED_PROCESS};
 
-/// Gives the program `command` starts a console without a window that nothing
-/// but the program's own children share, in which it receives Ctrl+C.
+/// Starts a program that receives Ctrl+C, in a console without a window that
+/// nothing but its own children share: `spawn` gets the creation flags.
 ///
 /// A program started in a process group of its own, as Dure's backend is,
-/// ignores Ctrl+C and hands that on to its children. This ends that for the
-/// calling process, so it must have no use for ignoring it.
+/// ignores Ctrl+C and hands that on to its children. So the calling process
+/// stops ignoring it while `spawn` runs, and ignores it afterwards.
 ///
 /// # Errors
 ///
-/// Windows does not let this process receive Ctrl+C again.
-pub fn receives_ctrl_c(command: &mut Command) -> io::Result<()> {
+/// The program doesn't start, or Windows does not let this process receive
+/// Ctrl+C again.
+pub fn spawn_receiving_ctrl_c<T>(spawn: impl FnOnce(u32) -> io::Result<T>) -> io::Result<T> {
+    /// What this process does is one setting for all its threads.
+    static STARTS: Mutex<()> = Mutex::new(());
+
+    struct IgnoresAgain;
+    impl Drop for IgnoresAgain {
+        fn drop(&mut self) {
+            // SAFETY: without a handler the call only sets this process's mark.
+            unsafe { SetConsoleCtrlHandler(None, 1) };
+        }
+    }
+
+    let _one_at_a_time = STARTS.lock().unwrap_or_else(PoisonError::into_inner);
     // SAFETY: without a handler the call only clears this process's own mark.
     if unsafe { SetConsoleCtrlHandler(None, 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    command.creation_flags(CREATE_NO_WINDOW);
-    Ok(())
+    let _ignores_again = IgnoresAgain;
+    spawn(CREATE_NO_WINDOW)
 }
 
 /// Starts the process that calls [`send_ctrl_c`] without a console, so it can
@@ -62,7 +76,7 @@ pub fn send_ctrl_c(process: u32) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{receives_ctrl_c, send_ctrl_c, sends_ctrl_c};
+    use super::{send_ctrl_c, sends_ctrl_c, spawn_receiving_ctrl_c};
     use std::io::{BufRead as _, BufReader};
     use std::os::windows::process::CommandExt as _;
     use std::process::{Child, Command, Stdio};
@@ -95,8 +109,9 @@ mod tests {
     /// A program that says when it can be interrupted.
     fn listener() -> Child {
         let mut command = part("listen");
-        receives_ctrl_c(&mut command).unwrap();
-        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+        command.stdout(Stdio::piped());
+        let mut child =
+            spawn_receiving_ctrl_c(|flags| command.creation_flags(flags).spawn()).unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let mut line = String::new();
         while !line.contains("listening") {
@@ -135,14 +150,13 @@ mod tests {
                 std::process::exit(LEFT_ALONE);
             }
             Ok("backend") => {
-                // SAFETY: the handler only sets a flag.
-                assert_ne!(unsafe { SetConsoleCtrlHandler(Some(note), 1) }, 0);
                 let (mut meant, mut other) = (listener(), listener());
+                // It has no handler, so it would end here if it didn't ignore it.
+                assert!(interrupt(std::process::id()));
                 assert!(interrupt(meant.id()));
                 assert_eq!(meant.wait().unwrap().code(), Some(INTERRUPTED));
                 assert!(!interrupt(meant.id()), "it had ended");
                 assert_eq!(other.wait().unwrap().code(), Some(LEFT_ALONE));
-                assert!(!CAME.load(Ordering::SeqCst), "the sender's caller got it");
                 std::process::exit(INTERRUPTED);
             }
             Ok(process) => {

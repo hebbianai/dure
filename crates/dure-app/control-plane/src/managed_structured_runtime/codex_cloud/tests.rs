@@ -711,26 +711,22 @@ exit 130
 const RUNS_UNTIL_CTRL_C: &str = "CODEX_CLOUD_TEST_RUNS_UNTIL_CTRL_C";
 
 #[cfg(windows)]
-#[tokio::test]
-async fn waits_for_ctrl_c() {
+#[test]
+fn waits_for_ctrl_c() {
     if std::env::var_os(RUNS_UNTIL_CTRL_C).is_none() {
         return;
     }
-    // Git's shell has the programs it starts ignore Ctrl+C.
-    hebbian_bounded_process::console_interrupt::receives_ctrl_c(&mut std::process::Command::new(
-        "none",
-    ))
+    // Git's shell has the programs it starts ignore Ctrl+C, so this one waits
+    // where it doesn't. It ends with its shell when none comes.
+    hebbian_bounded_process::console_interrupt::spawn_receiving_ctrl_c(|_| {
+        let mut ctrl_c = tokio::signal::windows::ctrl_c()?;
+        // The test runner's own words may stand on the line before.
+        println!("\n{}", json!({"type":"thread.started","thread_id":THREAD}));
+        println!("{}", json!({"type":"turn.started"}));
+        ctrl_c.blocking_recv();
+        std::fs::write("stopped", "interrupted")
+    })
     .unwrap();
-    let ctrl_c = tokio::signal::windows::ctrl_c();
-    // The test runner's own words may stand on the line before.
-    println!("\n{}", json!({"type":"thread.started","thread_id":THREAD}));
-    println!("{}", json!({"type":"turn.started"}));
-    if timeout(Duration::from_secs(20), ctrl_c.unwrap().recv())
-        .await
-        .is_ok()
-    {
-        std::fs::write("stopped", "interrupted").unwrap();
-    }
 }
 
 #[tokio::test]
