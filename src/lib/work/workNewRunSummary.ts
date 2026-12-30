@@ -10,7 +10,8 @@ import type { BackendLaunchPermissionState } from "@/lib/settings/backendLaunchF
 import { PROVIDERS, type Provider } from "@/types";
 import { type CloudPlace, cloudWriter } from "./cloudPlace";
 import { checkoutLine } from "./newAgentCheckout";
-import type { NewAgentCheckout } from "./newAgentDraft";
+import { providerChoiceLabel, providerRoomLabel } from "./launchProviderNotice";
+import type { NewAgentCheckout, StartedNewAgent } from "./newAgentDraft";
 
 export interface WorkNewRunSummaryPart {
 	key: string;
@@ -20,6 +21,7 @@ export interface WorkNewRunSummaryPart {
 
 export interface WorkNewRunSummaryInput {
 	provider: Provider;
+	suggestion?: StartedNewAgent["providerNotice"];
 	hostId: string | null;
 	hostName: string;
 	hasRemoteHosts: boolean;
@@ -112,25 +114,31 @@ export function buildWorkNewRunSummary(
 		parts.push({ key: "environment", text: input.environmentName });
 	}
 
-	const selectedAccount = input.accountChoices.find(
-		(account) => account.id === input.accountId,
-	);
-	if (selectedAccount || input.accountChoices.length > 0) {
-		parts.push({
-			key: "account",
-			text: selectedAccount
-				? accountChoiceLabel(selectedAccount)
-				: t("agents.quickDispatch.defaultAccount"),
-		});
-	}
+	if (input.suggestion) {
+		const room = providerRoomLabel(input.suggestion);
+		parts.push({ key: "provider", text: providerChoiceLabel(input.suggestion) });
+		if (room) parts.push({ key: "room", text: room });
+	} else {
+		const selectedAccount = input.accountChoices.find(
+			(account) => account.id === input.accountId,
+		);
+		if (selectedAccount || input.accountChoices.length > 0) {
+			parts.push({
+				key: "account",
+				text: selectedAccount
+					? accountChoiceLabel(selectedAccount)
+					: t("agents.quickDispatch.defaultAccount"),
+			});
+		}
 
-	parts.push({ key: "provider", text: PROVIDERS[input.provider].label });
+		parts.push({ key: "provider", text: PROVIDERS[input.provider].label });
 
-	if (input.weeklyPercent != null) {
-		parts.push({
-			key: "weekly",
-			text: t("work.new.weekUse", { percent: input.weeklyPercent }),
-		});
+		if (input.weeklyPercent != null) {
+			parts.push({
+				key: "weekly",
+				text: t("work.new.weekUse", { percent: input.weeklyPercent }),
+			});
+		}
 	}
 
 	if (!input.cloud) {

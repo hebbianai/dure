@@ -50,6 +50,16 @@ beforeEach(() => {
 });
 
 describe("queueNewAgent", () => {
+	it("queues the Auto intent without freezing the suggested provider or account", async () => {
+		const body = { schemaVersion: 1, providerId: "auto", permissionOverride: "require_approvals",
+			idempotencyKey: "req-1", note: "Run tests", place: { kind: "project", projectId: "p" } };
+		mocks.prepareNewAgentStart.mockResolvedValue({ route, body });
+		mocks.enqueueAgentStart.mockResolvedValue({ kind: "queued" });
+		await queueNewAgent(baseRequest({ autoProvider: true, provider: "claude" }));
+		expect(mocks.enqueueAgentStart).toHaveBeenCalledOnce();
+		expect(mocks.enqueueAgentStart.mock.calls[0][1].start).toEqual(body);
+	});
+
 	it("reuses prepareNewAgentStart, forwards accountChoice when valid, and refreshes the queue", async () => {
 		mocks.prepareNewAgentStart.mockResolvedValue({
 			route,

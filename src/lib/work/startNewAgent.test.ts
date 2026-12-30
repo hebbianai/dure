@@ -46,6 +46,7 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => ({
 }));
 vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", () => ({
 	resolveAgentRuntimeCredentialPreparation: () => fixture.credential,
+	createRegisteredLoginPreparation: () => fixture.credential,
 }));
 vi.mock("@/lib/ipc/dureAgentManager", () => ({
 	setAgentName: fixture.rename,
@@ -178,6 +179,30 @@ describe("New's account preview", () => {
 		} });
 		return { ...call, result: { ...call.result, accountNotice } };
 	}
+
+	it("checks the generation from a manual refusal row before planning and never claims an Auto choice", async () => {
+		const sent = request({ accountChoice: "fixed", accountId: work.reference_id, permission: "require_approvals",
+			manualLogin: { ...work, kind: "credential_reference" } });
+		fixture.credential.mockResolvedValueOnce({ ...work, credential_generation: "replacement" });
+		await expect(startNewAgent(sent)).rejects.toBeInstanceOf(NewAgentNotStarted);
+		expect(fixture.request).not.toHaveBeenCalled();
+		fixture.credential.mockResolvedValueOnce(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, work)).mockResolvedValueOnce(planned(sent, work));
+		const launched = await startNewAgent(sent);
+		expect(launched.providerNotice).toBeUndefined();
+		expect(fixture.request.mock.calls[0]?.[1]).toMatchObject({ accountChoice: "fixed", prepareOnly: true });
+		expect(fixture.request.mock.calls[1]?.[1]).toMatchObject({ executionProfile: work, permissionOverride: "require_approvals" });
+	});
+
+	it("never resends a manual choice after a lost start reply and a missing receipt", async () => {
+		const sent = request({ accountChoice: "fixed", accountId: work.reference_id, permission: "require_approvals",
+			manualLogin: { ...work, kind: "credential_reference" } });
+		fixture.credential.mockResolvedValueOnce(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, work)).mockRejectedValueOnce(new Error("lost"));
+		await expect(startNewAgent(sent)).rejects.toThrow();
+		await expect(startNewAgent(sent)).rejects.toThrow();
+		expect(fixture.request).toHaveBeenCalledTimes(2);
+	});
 
 	it("names the provider default when it moves and when it is picked", async () => {
 		const own = { kind: "provider_default" } as const;
@@ -1382,5 +1407,118 @@ describe("New's shared start adapter", () => {
 		expect(started.place).toBe("/work/cedar");
 		expect(started.worktreePath).toBe("/work/cedar/.worktrees/review-3");
 		expect(started.cloud).toBeUndefined();
+	});
+});
+
+describe("Work Auto", () => {
+	const profile = { kind: "credential_reference", reference_id: "fixture", credential_generation: "gen-1" };
+	const notice = { reason: "room", window: "weekly", leftPercent: 77, accountName: "Work" };
+	const automatic = () => request({ autoProvider: true, accountChoice: "app_selected" });
+	function selection(key: string, patch = {}) {
+		const plan = response().result.receipt.plan;
+		return response({ plan: {
+			...plan,
+			providerLaunchDefaults: { permissionOverride: "require_approvals" },
+			request: { ...plan.request, idempotencyKey: key, providerId: "claude", executionProfile: profile,
+				permissionMode: "default", ...patch },
+		} });
+	}
+	const checking = () => new DureBackendRequestError(
+		"agent_spawn_provider_checking", "Checking", { kind: "operation", disposition: "retry_same" },
+	);
+	it("repeats only Auto preparation once with its key and applies only once", async () => {
+		const start = automatic();
+		const ready = selection(start.requestId);
+		fixture.request.mockRejectedValueOnce(checking())
+			.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
+			.mockResolvedValueOnce(ready);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const result = startNewAgent(start);
+			await vi.advanceTimersByTimeAsync(2999);
+			expect(fixture.request).toHaveBeenCalledOnce();
+			await vi.advanceTimersByTimeAsync(1);
+			await expect(result).resolves.toMatchObject({ providerNotice: { provider: "claude" } });
+			const calls = fixture.request.mock.calls.map(([, body]) => body);
+			expect(calls).toHaveLength(3);
+			expect(calls[0]).toEqual(calls[1]);
+			expect(calls[1]).toMatchObject({ idempotencyKey: start.requestId, prepareOnly: true });
+			expect(calls[2].prepareOnly).toBeUndefined();
+		} finally { vi.useRealTimers(); }
+	});
+	it.each([false, true])("unlocks the original draft on unfinished checks, cancelled %s", async (cancel) => {
+		const start = automatic();
+		const controller = new AbortController();
+		fixture.request.mockRejectedValue(checking());
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const result = startNewAgent(start, { signal: controller.signal, checking: vi.fn() }).catch((error) => error);
+			await vi.advanceTimersByTimeAsync(100);
+			if (cancel) controller.abort();
+			await vi.advanceTimersByTimeAsync(6100);
+			const error = await result;
+			expect(error).toBeInstanceOf(NewAgentNotStarted);
+			expect(error.draft.body).toBe(start.body);
+			expect(fixture.request).toHaveBeenCalledTimes(cancel ? 1 : 2);
+			expect(readNewAgentAttempt()).toBeFalsy();
+		} finally { vi.useRealTimers(); }
+	});
+	it("prepares on the target and applies exactly its answer with a single provider receipt", async () => {
+		const start = { ...automatic(), folderPath: "/work/cedar" };
+		fixture.lasting.mockResolvedValue({ kind: "cloud", setFor: "owner/cedar" });
+		const ready = selection(start.requestId);
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
+			.mockResolvedValueOnce(ready);
+		const result = await startNewAgent(start);
+		expect(fixture.credential).not.toHaveBeenCalled();
+		expect(fixture.request).toHaveBeenCalledTimes(2);
+		const [preview, apply] = fixture.request.mock.calls.map((call) => call[1]);
+		expect(preview).toMatchObject({ providerId: "auto", prepareOnly: true, permissionOverride: "require_approvals" });
+		expect(preview.executionProfile).toBeUndefined();
+		expect(preview.accountChoice).toBeUndefined();
+		expect(apply).toMatchObject({ providerId: "claude", executionProfile: profile, idempotencyKey: start.requestId,
+			permissionOverride: "require_approvals" });
+		expect(result.accountNotice).toBeUndefined();
+		expect(result.providerNotice).toEqual({ provider: "claude", notice });
+		expect(fixture.lasting).not.toHaveBeenCalled();
+		expect(result.cloudOffer).toBeUndefined();
+	});
+	it.each(["native_cli", "structured_protocol"])("enforces a terminal preference on a %s plan", async (interactionProfile) => {
+		const start = { ...automatic(), interactionPreference: "native_cli" as const };
+		const selected = selection(start.requestId, { interactionPreference: "native_cli" });
+		const ready = response({ plan: { ...selected.result.receipt.plan, launch: { interactionProfile } } });
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } });
+		if (interactionProfile === "native_cli") {
+			fixture.request.mockResolvedValueOnce(ready);
+			await expect(startNewAgent(start)).resolves.toMatchObject({ providerNotice: { provider: "claude" } });
+			expect(fixture.request).toHaveBeenCalledTimes(2);
+		} else {
+			await expect(startNewAgent(start)).rejects.toThrow();
+			expect(fixture.request).toHaveBeenCalledOnce();
+		}
+		for (const [, body] of fixture.request.mock.calls)
+			expect(body.interactionPreference).toBe("native_cli");
+	});
+	it.each([{ permissionMode: "skip_permissions" }, { model: "unexpected" }, { interactionPreference: "native_cli" },
+		{ executionProfile: { kind: "credential_reference", reference_id: "unbound" } }])(
+		"never applies an invalid selection %j", async (change) => {
+			const start = automatic();
+			const ready = selection(start.requestId, change);
+			fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } });
+			await expect(startNewAgent(start)).rejects.toThrow();
+			expect(fixture.request).toHaveBeenCalledTimes(1);
+		});
+	it("keeps the resolved account on a lost reply without preparing or applying again", async () => {
+		const start = automatic();
+		const ready = selection(start.requestId);
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
+			.mockRejectedValueOnce(new Error("lost"));
+		await expect(startNewAgent(start)).rejects.toThrow();
+		expect(readNewAgentAttempt()?.prepared.body.executionProfile).toEqual(profile);
+		await expect(startNewAgent(start)).rejects.toThrow();
+		expect(fixture.request).toHaveBeenCalledTimes(2);
+		fixture.status.mockResolvedValueOnce(ready);
+		expect((await startNewAgent({ ...start, checkOnly: true })).providerNotice).toEqual({ provider: "claude", notice });
+		expect(fixture.request).toHaveBeenCalledTimes(2);
 	});
 });
