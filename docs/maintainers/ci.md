@@ -181,14 +181,17 @@ They build only its unit tests: Cargo compiles the whole app once more for an
 integration test, an example or the program, so a new desktop test belongs in
 `src-tauri/src`. `Rust lints on Linux` compiles and lints everything else, for
 Linux and for macOS, and `pnpm verify:push:desktop`, which the nightly full
-verification runs, builds and links it on a Mac. CI builds the app's tests without debug info;
+verification runs, builds and links it on a Mac. The job builds the tests
+(`desktop:verify:ci:compile`) before it runs them (`desktop:verify:ci`), and the run
+has a 10-minute limit of its own, so a test that hangs fails in minutes.
+CI builds the app's tests without debug info;
 a failing test still names its file and line. For a backtrace with
 line numbers in the app's own code, run the test on a Mac:
 `pnpm hmux:runtime:stage:dev`, then
 `RUST_BACKTRACE=1 cargo test --manifest-path src-tauri/Cargo.toml --package dure <test>`.
-In CI, dispatch the workflow on a branch whose `desktop:verify:ci` drops
-`--config profile.test.debug=false` and sets `RUST_BACKTRACE=1`,
-which no job sets. These jobs use hosted runners with read-only repository permissions; they do
+In CI, dispatch the workflow on a branch whose `desktop:verify:ci` and
+`desktop:verify:ci:compile` drop `--config profile.test.debug=false`, and whose
+`desktop:verify:ci` sets `RUST_BACKTRACE=1`, which no job sets. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native
 desktop/mobile packaging and device acceptance remain separate checks.
 Pull requests that change the Linux packaging path, or the fake provider its
