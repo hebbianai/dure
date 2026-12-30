@@ -40,10 +40,13 @@ export function providerRefusal(value) {
   const { logins, services, nextRoomAtMs } = value;
   const validService = (entry) => exactKeys(entry, ["providerId", "reason"]) &&
     isDureDomainIdV1(entry.providerId) && validReason(entry.reason);
+  const servicesValid = Array.isArray(services) && services.every(validService);
+  // A broken list might hide a service that has room.
+  const canReportReset = !Object.hasOwn(value, "services") || servicesValid;
   return {
     ...(Array.isArray(logins) && logins.every(validLogin) ? { logins } : {}),
-    ...(Array.isArray(services) && services.every(validService) ? { services } : {}),
-    ...(validTime(nextRoomAtMs) ? { nextRoomAtMs } : {}),
+    ...(servicesValid ? { services } : {}),
+    ...(canReportReset && validTime(nextRoomAtMs) ? { nextRoomAtMs } : {}),
   };
 }
 
