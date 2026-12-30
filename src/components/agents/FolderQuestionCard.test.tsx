@@ -105,9 +105,11 @@ describe("the card that asks whether to trust a folder", () => {
 		expect(said()).toBe(
 			t("agents.folderTrust.effectCodexOwnLogin", { effect, where: t("agents.folderTrust.here") }),
 		);
+		expect(card().textContent).toContain(t("settings.trustedFolders.codexOwnLogin"));
 		cleanup();
 		render(show([question({ provider: "codex", account: "codex-work" })]));
 		expect(said()).toBe(effect);
+		expect(card().textContent).not.toContain(t("settings.trustedFolders.codexOwnLogin"));
 	});
 
 	it("says for a move that it waits for the answer, not that an agent starts", () => {
@@ -204,6 +206,18 @@ describe("the card that asks whether to trust a folder", () => {
 			useBackendCompatibilityStore.setState({
 				profiles: profiles as unknown as DureBackendProfileSummary[],
 			});
+		});
+
+		it("promises other Codex logins only when the server asks for shared trust", () => {
+			const effect = t("agents.folderTrust.effectCodex");
+			const where = t("agents.folderTrust.onServer", { server });
+			const said = (account: string | null) => {
+				render(show([question({ server, provider: "codex", account })]));
+				return document.getElementById(card().getAttribute("aria-describedby") ?? "")?.textContent;
+			};
+			expect(said("codex-work")).toBe(effect);
+			cleanup();
+			expect(said(null)).toBe(t("agents.folderTrust.effectCodexOwnLogin", { effect, where }));
 		});
 
 		it("names the server whole, and as where the trust holds", () => {
