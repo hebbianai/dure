@@ -9,6 +9,7 @@ export type ProviderNotice = {
   leftPercent?: number;
   resetsAtMs?: number | null;
 };
+export type ProviderService = { providerId: string; reason: string };
 export type ProviderLogin = {
   providerId: string;
   executionProfile: { kind: "provider_default" } |
@@ -18,7 +19,7 @@ export type ProviderLogin = {
   limit?: Omit<AccountLimit, "resetsAtMs"> & { resetsAtMs: number | null };
 };
 export declare function validProviderNotice(value: unknown): value is ProviderNotice;
-export declare function providerRefusal(value: unknown): { logins?: ProviderLogin[]; nextRoomAtMs?: number };
+export declare function providerRefusal(value: unknown): { logins?: ProviderLogin[]; services?: ProviderService[]; nextRoomAtMs?: number };
 export declare function allFullUntil(refusal: ReturnType<typeof providerRefusal>, now: number): number | undefined;
 export declare const PROVIDER_CHECKING: "agent_spawn_provider_checking";
 export declare function providerCheckIncomplete(code: unknown): boolean;

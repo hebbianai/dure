@@ -869,6 +869,7 @@ export function backendTransportErrorReport(error, profile) {
         ? { backgroundWork: typed.details.backgroundWork }
         : {}),
       ...(typed.details?.logins ? { logins: typed.details.logins } : {}),
+      ...(typed.details?.services ? { services: typed.details.services } : {}),
       ...(typed.details?.nextRoomAtMs ? { nextRoomAtMs: typed.details.nextRoomAtMs } : {}),
       ...(typed.details?.limitResetsAtMs !== undefined
         ? { limitResetsAtMs: typed.details.limitResetsAtMs }
