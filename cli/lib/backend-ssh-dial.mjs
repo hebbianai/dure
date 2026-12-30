@@ -46,10 +46,15 @@ const SSH_ENDINGS = Object.freeze({
 
 const WINDOWS = process.platform === "win32";
 
+const PIPES = "\\\\.\\pipe\\";
+
 function agentRuns() {
   if (WINDOWS) {
+    // Another address, as Git Bash's agent has, is nothing Windows' ssh can open.
+    const address = (process.env.SSH_AUTH_SOCK ?? `${PIPES}openssh-ssh-agent`).replaceAll("/", "\\").toLowerCase();
     try {
-      return readdirSync("\\\\.\\pipe\\").includes("openssh-ssh-agent");
+      return address.startsWith(PIPES) &&
+        readdirSync(PIPES).some((name) => name.toLowerCase() === address.slice(PIPES.length));
     } catch {
       return false;
     }
@@ -92,6 +97,9 @@ function loginFailure(profile, references, { identityPath }) {
   } else if (agentRuns()) {
     advice = "The server accepted no key. Dure tried the ssh-agent and the default keys in ~/.ssh. " +
       "Choose Key file for this Host, or use ssh-add to load a key with a passphrase.";
+  } else if (WINDOWS && process.env.SSH_AUTH_SOCK !== undefined) {
+    advice = "SSH_AUTH_SOCK names a key agent that Windows' ssh can't reach, and the server accepted none of the default keys in ~/.ssh. " +
+      "Choose Key file for this Host, or unset SSH_AUTH_SOCK, so that ssh asks Windows' OpenSSH Authentication Agent service.";
   } else {
     advice = "No ssh-agent is running here, and the server accepted none of the default keys in ~/.ssh. " +
       (WINDOWS
@@ -99,14 +107,39 @@ function loginFailure(profile, references, { identityPath }) {
         : "Choose Key file for this Host, or start an ssh-agent and load a key with a passphrase using ssh-add.");
   }
   if (!references.hostLink) return advice;
-  const hostId = profileHostLink(profile, references.hostLink)?.hostId ?? "<SSH host ID>";
-  return advice + ` After changing the Host, refresh this profile with \`dure profiles add ${profile.id} --host ${hostId}\`.`;
+  return `${advice} After changing the Host, refresh this profile with ${addsProfile(profile, references)}.`;
 }
+
+/** A server that shows another key than the pinned ones shows it again at the
+ * next try, so this says what to look at instead. */
+function serverKeyRefused(profile, references) {
+  return "The server's key isn't the one Dure trusts for it, so Dure didn't connect. " +
+    "The server may have been set up again, or something else answers at its address. " +
+    "Check the server's key in Dure. If you trust the new key there, " +
+    (references.hostLink
+      ? `refresh this profile with ${addsProfile(profile, references)}.`
+      : "run the same command again.");
+}
+
+function addsProfile(profile, references) {
+  const hostId = profileHostLink(profile, references.hostLink)?.hostId ?? "<SSH host ID>";
+  return `\`dure profiles add ${profile.id} --host ${hostId}\``;
+}
+
+/** What a failed ssh run tells a caller of the transport. */
+export const sshFailureDetails = (exchange) => ({
+  context: describeSshFailure(exchange),
+  ...(exchange.loginDenied && { login: "denied" }),
+  ...(exchange.serverKeyRefused && { serverKey: "refused" }),
+});
+
+/** Whether `describeSshFailure` says why ssh failed and what to do. */
+export const isExplained = (exchange) => exchange?.explanation !== undefined;
 
 /** How a failed ssh run ended and, when the result says, where it went.
  * ssh's own output stays withheld (`exchangeSshStdio`). */
 export function describeSshFailure(exchange) {
-  const ending = exchange?.loginFailure ?? (
+  const ending = exchange?.explanation ?? (
     exchange?.kind === "nonzero"
       ? exchange.signal
         ? `ssh was ended by ${exchange.signal}`
@@ -194,7 +227,8 @@ export async function exchangeOverSshProfile(
     return {
       ...(exchange ?? { kind: "unavailable" }),
       destination,
-      ...(exchange?.loginDenied && { loginFailure: loginFailure(profile, references, material) }),
+      ...(exchange?.loginDenied && { explanation: loginFailure(profile, references, material) }),
+      ...(exchange?.serverKeyRefused && { explanation: serverKeyRefused(profile, references) }),
     };
   } finally {
     material.dispose();
