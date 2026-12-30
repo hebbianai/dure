@@ -2689,3 +2689,9 @@ ALTER TABLE child_result_terminal_deliveries ADD COLUMN waiting INTEGER NOT NULL
 CREATE INDEX IF NOT EXISTS child_result_terminal_runs ON child_result_terminal_deliveries(operation_id);
 CREATE INDEX IF NOT EXISTS child_result_terminal_messages ON child_result_terminal_deliveries(message_id);
 CREATE INDEX IF NOT EXISTS child_result_terminal_waiting ON child_result_terminal_deliveries(operation_id) WHERE waiting = 1;
+
+-- step 129 -> 130 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS work_levels (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    document_json TEXT NOT NULL
+);
