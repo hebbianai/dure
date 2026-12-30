@@ -345,7 +345,7 @@ pub(crate) async fn server_account_keep_set<R: tauri::Runtime>(
         let machine = &machine;
         let body = json!({"schemaVersion":PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,"account":account,"projectIds":project_ids,"signed":signed});
         async move {
-            let _: Value = ask(machine, "account_keeps.set", body).await?;
+            let _: Value = ask(&machine, "account_keeps.set", body).await?;
             Ok(())
         }
     };
