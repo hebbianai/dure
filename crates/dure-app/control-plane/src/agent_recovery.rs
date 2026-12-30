@@ -1883,6 +1883,9 @@ async fn advance_locked(
         )
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
+    let dure_app_sqlite::RecoveryPreparation::Ready(prepared) = prepared else {
+        return Ok(AgentRecoveryHoldV1::Owned);
+    };
     let Some(record) = prepared else {
         if let (Some(failure), Some(reached)) = (&native, reached.as_ref()) {
             state.native_limits.decide(

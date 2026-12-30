@@ -243,6 +243,18 @@ async fn recovery_after_switch_waits_for_the_history_result_before_deciding() {
             ))
             .await
             .unwrap();
+        // Verification may finish after recovery looks but before the
+        // goal runs. This pass must still leave the failure to recovery.
+        let check = store.history_checks.start(interaction_binding());
+        let decision = store
+            .prepare_agent_recovery_with_policy(&goal.agent_id, 300, None, None)
+            .await
+            .unwrap();
+        drop(check);
+        assert!(matches!(
+            decision,
+            crate::RecoveryPreparation::CheckingHistory
+        ));
         let record = prepare(&store).await;
         let id = &record.attempt_id;
         switch(&store, &record, id).await;
