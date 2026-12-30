@@ -410,6 +410,7 @@ async fn waiting(
 /// waits, in its order and in the timeline the Chat shows. The handover, which
 /// says that the work moved away, goes. The conversation is the one it had.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn going_back_from_an_unsettled_move_takes_along_what_waits() {
     for case in ["commit refused", "start failed"] {
         let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
@@ -457,6 +458,7 @@ async fn going_back_from_an_unsettled_move_takes_along_what_waits() {
 /// that ends without a word goes on when it is tried again, and a login that
 /// is gone before the move is tried again doesn't hold the agent.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn going_back_goes_on_after_a_start_that_was_cut_off() {
     for case in ["start failed", "start unknown"] {
         let fixture = fixture(personal("user-claude"), personal("user-codex")).await;

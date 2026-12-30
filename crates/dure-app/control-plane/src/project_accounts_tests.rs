@@ -2027,6 +2027,7 @@ async fn kept_preview(kind: &str, parent: bool, auto: bool, with_set: bool) {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn keep_alone_checks_new_agent() {
     kept_preview("project_root", false, false, false).await;
 }
@@ -2043,6 +2044,7 @@ async fn keep_reports_the_only_account_removed_from_auto_by_a_keep() {
     kept_preview("project_root", false, true, true).await;
 }
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn keep_follows_the_helper_project_only() {
     kept_preview("project_root", true, false, false).await;
 }
