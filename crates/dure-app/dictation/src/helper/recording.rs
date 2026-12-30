@@ -159,13 +159,14 @@ impl Drop for HelperRecording {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
-
     use super::*;
     use crate::Format;
-    use crate::helper::wire::Teller;
+    use crate::helper::wire::{Teller, closes};
 
     const KEY: Key = [7; 32];
+    /// Enough for a busy Mac: a helper that Dure never ends fails the test
+    /// instead of hanging it.
+    const ENDS_WITHIN: Option<Duration> = Some(Duration::from_secs(10));
     const FORMAT: Format = Format {
         channels: 1,
         sample_rate: 16_000,
@@ -209,13 +210,13 @@ mod tests {
 
     #[test]
     fn everything_the_helper_sends_before_it_ends_is_heard() {
-        let (dure, mut helper) = UnixStream::pair().unwrap();
+        let (dure, helper) = UnixStream::pair().unwrap();
         let helper = std::thread::spawn(move || {
             let mut teller = Teller::new(helper.try_clone().unwrap(), &KEY);
             teller.tell(&Said::Opened(FORMAT)).unwrap();
             teller.tell(&Said::Sound(vec![0.5; 4])).unwrap();
             // Dure closes its side; what was on its way still arrives.
-            assert_eq!(helper.read(&mut [0u8; 1]).unwrap(), 0);
+            assert!(closes(&helper, ENDS_WITHIN));
             teller.tell(&Said::Sound(vec![0.25; 2])).unwrap();
         });
         let captured = follow(dure, &KEY).unwrap().finish().unwrap();
@@ -226,10 +227,7 @@ mod tests {
 
     #[test]
     fn the_longest_recording_ends_the_helper_and_keeps_its_sound() {
-        let (dure, mut helper) = UnixStream::pair().unwrap();
-        helper
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        let (dure, helper) = UnixStream::pair().unwrap();
         let mut teller = Teller::new(helper.try_clone().unwrap(), &KEY);
         let format = Format {
             channels: 1,
@@ -241,19 +239,19 @@ mod tests {
         teller.tell(&Said::Sound(vec![0.5; 1_200])).unwrap();
         let recording = follow(dure, &KEY).unwrap();
         // Nobody has finished or dropped the recording.
-        assert_eq!(helper.read(&mut [0u8; 1]).unwrap(), 0);
+        assert!(closes(&helper, ENDS_WITHIN));
         assert_eq!(recording.meter().ended(), Some(crate::Ended::Full));
         assert_eq!(recording.finish().unwrap().samples.len(), 1_200);
     }
 
     #[test]
     fn a_dropped_recording_ends_the_helper() {
-        let (dure, mut helper) = UnixStream::pair().unwrap();
+        let (dure, helper) = UnixStream::pair().unwrap();
         let mut teller = Teller::new(&helper, &KEY);
         teller.tell(&Said::Opened(FORMAT)).unwrap();
         teller.tell(&Said::Sound(vec![0.0; 4])).unwrap();
         drop(follow(dure, &KEY).unwrap());
-        assert_eq!(helper.read(&mut [0u8; 1]).unwrap(), 0);
+        assert!(closes(&helper, ENDS_WITHIN));
     }
 
     #[test]
@@ -341,12 +339,12 @@ mod tests {
     fn normal_finish_and_drop_record_no_faults() {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
-        let (dure, mut helper) = UnixStream::pair().unwrap();
+        let (dure, helper) = UnixStream::pair().unwrap();
         let worker = std::thread::spawn(move || {
             let mut teller = Teller::new(helper.try_clone().unwrap(), &KEY);
             teller.tell(&Said::Opened(FORMAT)).unwrap();
             teller.tell(&Said::Sound(vec![0.5; 4])).unwrap();
-            assert_eq!(helper.read(&mut [0u8; 1]).unwrap(), 0);
+            assert!(closes(&helper, ENDS_WITHIN));
         });
         let recording = follow_with_fault_sink(
             dure,

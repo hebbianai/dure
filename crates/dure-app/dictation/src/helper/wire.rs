@@ -7,6 +7,8 @@
 //! sure not to inherit.
 
 use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -47,6 +49,9 @@ impl Seal {
         nonce
     }
 }
+
+/// How long a close that macOS did not wake a read for keeps it waiting.
+const CLOSE_STEP: Duration = Duration::from_millis(250);
 
 /// More than a device hands over at once; a longer frame is no frame.
 const LONGEST_FRAME: usize = 4 * 1024 * 1024;
@@ -117,6 +122,32 @@ impl<R: Read> Hearer<R> {
         Said::decoded(&self.seal.open(&sealed)?)
             .ok_or_else(malformed)
             .map(Some)
+    }
+}
+
+/// Waits until the other end closes its side of `socket`, and tells whether
+/// it did: a word from it, a failed read or the end of `within` ends the wait
+/// too. macOS can note a close and still leave a read that already sleeps on
+/// the socket asleep, about once in a few thousand on a busy Mac. The next read
+/// sees it, so this reads in short steps. It sets the socket's read timeout.
+pub fn closes(socket: &UnixStream, within: Option<Duration>) -> bool {
+    if socket.set_read_timeout(Some(CLOSE_STEP)).is_err() {
+        return false;
+    }
+    let started = Instant::now();
+    let mut socket = socket;
+    loop {
+        match socket.read(&mut [0u8; 1]) {
+            Ok(0) => return true,
+            Ok(_) => return false,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) && within.is_none_or(|within| started.elapsed() < within) => {}
+            Err(_) => return false,
+        }
     }
 }
 
@@ -229,5 +260,25 @@ mod tests {
         for said in [&[3u8, 1, 2, 3][..], &[9], &[], &[0, 0, 0, 0, 0, 1, 0]] {
             assert_eq!(Said::decoded(said), None, "{said:?}");
         }
+    }
+
+    #[test]
+    fn a_close_ends_the_wait_and_so_do_a_word_and_the_time() {
+        let (dure, helper) = UnixStream::pair().unwrap();
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(CLOSE_STEP * 2);
+            dure.shutdown(std::net::Shutdown::Both).unwrap();
+        });
+        assert!(closes(&helper, Some(Duration::from_secs(10))));
+        closing.join().unwrap();
+
+        let (mut dure, helper) = UnixStream::pair().unwrap();
+        dure.write_all(&[1]).unwrap();
+        assert!(!closes(&helper, None));
+
+        let (_dure, helper) = UnixStream::pair().unwrap();
+        let started = Instant::now();
+        assert!(!closes(&helper, Some(Duration::ZERO)));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
