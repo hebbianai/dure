@@ -54,6 +54,8 @@ const MESSAGES = Object.freeze({
     "the backend transport reference could not be resolved",
   backend_transport_remote_error: "the backend rejected the request",
   backend_transport_ssh_failed: "the SSH backend transport failed",
+  backend_transport_ssh_missing:
+    "Windows' OpenSSH Client is missing; add it in Settings > System > Optional features, then try again",
   backend_transport_ssh_route_failed:
     "the route of the SSH config alias this backend profile follows didn't reach the server",
   backend_transport_ssh_route_refused:
@@ -62,6 +64,8 @@ const MESSAGES = Object.freeze({
     "the route of the SSH config alias this backend profile follows can't be resolved",
   backend_transport_ssh_route_unsupported:
     "this Dure's Hmux can't follow the SSH config route this backend profile takes; update Dure",
+  backend_transport_ssh_route_windows:
+    "Dure on Windows can't follow an SSH config alias yet; save this Host with the server's own address",
   backend_transport_ssh_unavailable: "the SSH executable is unavailable",
   backend_transport_timeout: "the backend request exceeded its deadline",
   backend_transport_unavailable: "the backend endpoint is unavailable",

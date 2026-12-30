@@ -13,15 +13,20 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
+import { insideClosedHome } from "./app-control-location.mjs";
+import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { pinnedHostKeys, pinsAKey } from "./backend-ssh-options.mjs";
 import { ROUTE_REPORT_FILE } from "./backend-ssh-route-command.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
+import { readVerifiedOwnerBytes } from "./fd-verified-read.mjs";
+import { realPath } from "./owner-file.mjs";
 import { beforeSignalEnds } from "./process-interrupt.mjs";
 
 const MAX_PATH_BYTES = 1024;
 const MAX_MATERIAL_BYTES = 1024 * 1024;
+const WINDOWS = process.platform === "win32";
 
 function unavailable() {
   throw new BackendTransportError("backend_transport_reference_unavailable");
@@ -91,7 +96,31 @@ function openOwnerOnlyRegular(filePath, maximumBytes) {
   }
 }
 
+/** Windows has no mode to read: the reader proves a plain file with one name
+ * that didn't change. `requireTrusted` answers for the files Dure trusts a
+ * server by, and ssh itself for the person's key. */
+function readWindowsRegular(filePath, maximumBytes, selected) {
+  let source;
+  try {
+    source = readVerifiedOwnerBytes(filePath, maximumBytes, { refuse: unavailable });
+    const digest = createHash("sha256").update(source).digest("hex");
+    if (selected && digest !== selected.digest) unavailable();
+    return { source, digest };
+  } catch {
+    source?.fill(0);
+    unavailable();
+  }
+}
+
+/** The catalogs and the pinned host keys say which server is the right one.
+ * On Unix each file's owner and mode vouch for it; on Windows the closed Dure
+ * home it must be in. */
+function requireTrusted(path, environment) {
+  if (WINDOWS && !insideClosedHome(path, environment)) unavailable();
+}
+
 function readOwnerOnlyRegular(filePath, maximumBytes, selected) {
+  if (WINDOWS) return readWindowsRegular(filePath, maximumBytes, selected);
   let opened;
   let buffer;
   try {
@@ -133,7 +162,7 @@ function readOwnerOnlyRegular(filePath, maximumBytes, selected) {
   }
 }
 
-export function readBackendSshCatalog(filePath, maximumBytes) {
+export function readBackendSshCatalog(filePath, maximumBytes, environment = process.env) {
   let read;
   try {
     try {
@@ -142,6 +171,7 @@ export function readBackendSshCatalog(filePath, maximumBytes) {
       if (error?.code === "ENOENT") return null;
       unavailable();
     }
+    requireTrusted(filePath, environment);
     read = readOwnerOnlyRegular(filePath, maximumBytes);
     return new TextDecoder("utf-8", { fatal: true }).decode(read.source);
   } catch {
@@ -171,12 +201,19 @@ export function selectBackendSshMaterial(path) {
   return Object.freeze({ path, snapshot, digest });
 }
 
+/** A known_hosts file as `selectBackendSshMaterial` selects a key. */
+export function selectKnownHosts(path, environment = process.env) {
+  assertMaterialPath(path);
+  requireTrusted(path, environment);
+  return selectBackendSshMaterial(path);
+}
+
 /**
  * A profile's pinned copy of host keys, selected as other material is. One
  * that is gone, or pins no key, throws what `notPinned()` throws instead: Dure
  * stopped trusting every key it held, or it was taken away (#2232).
  */
-export function selectPinnedKnownHosts(path, notPinned) {
+export function selectPinnedKnownHosts(path, notPinned, environment = process.env) {
   assertMaterialPath(path);
   try {
     lstatSync(path);
@@ -184,6 +221,7 @@ export function selectPinnedKnownHosts(path, notPinned) {
     if (error?.code === "ENOENT") notPinned();
     unavailable();
   }
+  requireTrusted(path, environment);
   const { source, snapshot, digest } = readOwnerOnlyRegular(
     path,
     MAX_MATERIAL_BYTES,
@@ -227,7 +265,7 @@ function release(root) {
  * path that is itself a link is refused, as when it was selected. */
 function checkedIdentity(material) {
   if (lstatSync(material.path).isSymbolicLink()) unavailable();
-  const path = realpathSync(material.path);
+  const path = WINDOWS ? realPath(material.path) : realpathSync(material.path);
   assertMaterialPath(path);
   readOwnerOnlyRegular(path, MAX_MATERIAL_BYTES, material).source.fill(0);
   return path;
@@ -238,16 +276,18 @@ function checkedIdentity(material) {
  * copy of the pinned host keys, and a link to the profile's key file
  * (`identityFile`), which `ssh` follows. `identityPath` is the key file itself,
  * for a program that opens it without following links. A connection owns its
- * folder until its child has terminated.
+ * folder until its child has terminated. On Windows, where an ordinary account
+ * can't make a link, `identityFile` is the key file itself too.
  */
-export function pinBackendSshMaterial({ identityFile, ...copied }) {
+export function pinBackendSshMaterial({ identityFile, ...copied }, environment = process.env) {
   const sources = [];
   let root;
   let disposed = false;
   const dispose = () => {
     if (disposed || root === undefined) return;
     try {
-      rmSync(root, { recursive: true, force: true });
+      // A scanner on Windows may hold a file for a moment.
+      rmSync(root, { recursive: true, force: true, maxRetries: WINDOWS ? 5 : 0 });
     } catch {
       unavailable();
     }
@@ -266,16 +306,25 @@ export function pinBackendSshMaterial({ identityFile, ...copied }) {
     const identityPath = identityFile && checkedIdentity(identityFile);
     // Like the Rust adapter, use a fixed parent so SSH option paths have no
     // environment-controlled whitespace or option expansion characters.
-    root = mkdtempSync("/tmp/dure-ssh-material-");
+    // Windows has no such folder: the copy goes into the Dure home, whose
+    // access list it inherits.
+    root = mkdtempSync(
+      WINDOWS
+        ? join(dirname(resolveBackendProfilesPath({ environment })), ".backend-ssh-material-")
+        : "/tmp/dure-ssh-material-",
+    );
     hold(root);
-    chmodSync(root, 0o700);
-    const metadata = lstatSync(root, { bigint: true });
-    if (
-      !metadata.isDirectory() ||
-      !currentUserOwns(metadata) ||
-      (metadata.mode & 0o777n) !== 0o700n
-    )
-      unavailable();
+    if (WINDOWS) requireTrusted(root, environment);
+    else {
+      chmodSync(root, 0o700);
+      const metadata = lstatSync(root, { bigint: true });
+      if (
+        !metadata.isDirectory() ||
+        !currentUserOwns(metadata) ||
+        (metadata.mode & 0o777n) !== 0o700n
+      )
+        unavailable();
+    }
     const paths = {};
     for (const [name, source] of sources) {
       const path = join(root, name);
@@ -284,8 +333,8 @@ export function pinBackendSshMaterial({ identityFile, ...copied }) {
       paths[name] = path;
     }
     if (identityPath) {
-      paths.identityFile = join(root, "identityFile");
-      symlinkSync(identityPath, paths.identityFile);
+      paths.identityFile = WINDOWS ? identityPath : join(root, "identityFile");
+      if (!WINDOWS) symlinkSync(identityPath, paths.identityFile);
       paths.identityPath = identityPath;
     }
     // Where the route command of a profile that follows an SSH config alias

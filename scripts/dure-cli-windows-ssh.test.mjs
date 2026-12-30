@@ -1,0 +1,146 @@
+// How `dure` reaches a server from Windows (#1954): which ssh it starts, how a
+// path reaches it, and what it says of a key that ssh passes over. The last
+// tests need Windows' own files, access lists and ssh.
+import { spawnSync } from "node:child_process";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { refusedKeyFile } from "../cli/lib/app-control-location.mjs";
+import { profileSshProgram, sshOptionPath } from "../cli/lib/backend-ssh-options.mjs";
+import { exchangeOverSshProfile } from "../cli/lib/backend-ssh-dial.mjs";
+import { selectKnownHosts } from "../cli/lib/backend-ssh-material.mjs";
+import { resolveBackendSshReferencesFromEnvironment } from "../cli/lib/backend-ssh-references.mjs";
+import { buildSshCommandArgv } from "../cli/lib/backend-transport.mjs";
+import { identityFileAuth, sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
+
+describe("the ssh of a backend profile", () => {
+  it("is Windows' own by its full path, and says when it is missing", async () => {
+    const own = "D:\\Windows\\System32\\OpenSSH\\ssh.exe";
+    const asked = { platform: "win32", systemRoot: "D:\\Windows" };
+    expect(profileSshProgram({ ...asked, exists: (path) => path === own })).toBe(own);
+    expect(profileSshProgram({ ...asked, exists: () => false })).toBeNull();
+    expect(profileSshProgram({ platform: "linux", exists: () => false })).toBe("ssh");
+
+    const pin = vi.fn();
+    const sshExchange = vi.fn();
+    await expect(
+      exchangeOverSshProfile(sshBackendProfile({}), { pin }, () => [], Buffer.alloc(0), { sshCommand: null, sshExchange }),
+    ).rejects.toMatchObject({
+      code: "backend_transport_ssh_missing",
+      message: expect.stringContaining("Settings > System > Optional features"),
+    });
+    expect(pin).not.toHaveBeenCalled();
+    expect(sshExchange).not.toHaveBeenCalled();
+  });
+
+  it("gets a Windows path quoted, and never one it would expand", () => {
+    expect(sshOptionPath("C:\\Users\\a b\\50% key", "win32")).toBe('"C:/Users/a b/50%% key"');
+    expect(sshOptionPath("C:\\Users\\${HOME}\\key", "win32")).toBeNull();
+    expect(sshOptionPath("/tmp/dure-ssh-material-x/identityFile", "linux")).toBe("/tmp/dure-ssh-material-x/identityFile");
+  });
+});
+
+describe("a key file that Windows' ssh passes over", () => {
+  const ME = "S-1-5-21-1-2-3-1001";
+  const OTHER = "S-1-5-21-1-2-3-1002";
+  const key = "C:\\Users\\me\\.ssh\\id";
+  const said = (owner, ...rules) =>
+    refusedKeyFile(key, {
+      systemRoot: "C:\\Windows",
+      run: () => ({ status: 0, stdout: [`${ME} ${owner} False`, ...rules].join("\r\n") }),
+    });
+
+  it("is named with the command that closes it, whatever it lets others do", () => {
+    const own = [`${ME} Allow 2032127`, "S-1-5-18 Allow 2032127", "S-1-5-32-544 Allow 2032127"];
+    expect(said(ME, ...own)).toBeUndefined();
+    expect(said("S-1-5-32-544", ...own, `${OTHER} Deny 1`)).toBeUndefined();
+    // Reading, writing, and only its attributes.
+    for (const rights of [131209, 278, 128]) {
+      const advice = said(ME, ...own, `${OTHER} Allow ${rights}`, "S-1-1-0 Allow 131209");
+      expect(advice).toContain(`can open the key file ${key} (${OTHER}, Everyone)`);
+      expect(advice).toContain(`icacls "${key}" /inheritance:r /grant:r "*${ME}:F" "*S-1-5-18:F" /remove:g "*${OTHER}" "*S-1-1-0"`);
+    }
+  });
+
+  it("is named as another account's, and nothing is said where the list can't be read", () => {
+    expect(said(OTHER, `${ME} Allow 2032127`)).toContain(`Another account on this computer owns the key file ${key}`);
+    expect(refusedKeyFile(key, { run: () => ({ status: 1, stdout: "" }) })).toBeUndefined();
+  });
+});
+
+describe.runIf(process.platform === "win32")("on Windows", () => {
+  const folders = [];
+  afterEach(() => {
+    for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  function saved({ knownHosts } = {}) {
+    // In the profile, as a person's Dure home is; the runner's temporary folder may not be.
+    const root = mkdtempSync(join(homedir(), "dure ssh 50% 키&("));
+    folders.push(root);
+    const home = join(root, ".dure");
+    mkdirSync(join(home, "backend-ssh"), { recursive: true });
+    const profile = sshBackendProfile({ id: "remote-a", auth: identityFileAuth("remote-a") });
+    const paths = {
+      known_hosts_file: knownHosts?.(root) ?? join(home, "backend-ssh", "remote-a.known_hosts"),
+      identity_file: join(root, "the key"),
+    };
+    writeFileSync(paths.known_hosts_file, "server ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA\n");
+    writeFileSync(paths.identity_file, "made up\n");
+    writeFileSync(join(home, "backend-ssh-references.json"), JSON.stringify({
+      schemaVersion: 1,
+      kind: "dure.backend_ssh_references",
+      references: [
+        { reference: profile.trust.reference, kind: "known_hosts_file", path: paths.known_hosts_file },
+        { reference: profile.auth.reference, kind: "identity_file", path: paths.identity_file },
+      ],
+    }));
+    const environment = { DURE_HOME: home };
+    return {
+      environment, home, paths, profile, root,
+      resolve: () => resolveBackendSshReferencesFromEnvironment(
+        { auth: profile.auth, profileId: profile.id, trust: profile.trust }, environment),
+    };
+  }
+
+  it("ssh reads both files under names with a space, a percent sign and Korean letters", () => {
+    const { home, paths, profile, resolve } = saved();
+    const material = resolve().pin();
+    try {
+      expect(dirname(dirname(material.knownHostsFile))).toBe(home);
+      expect(readFileSync(material.knownHostsFile)).toEqual(readFileSync(paths.known_hosts_file));
+      const [program, ...args] = buildSshCommandArgv(profile, material, "true", { sshCommand: profileSshProgram() });
+      expect(program).toMatch(/\\System32\\OpenSSH\\ssh\.exe$/i);
+      const shown = spawnSync(program, ["-G", ...args], { encoding: "utf8", windowsHide: true });
+      expect(shown.status, shown.stderr).toBe(0);
+      const value = (name) => shown.stdout.split(/\r?\n/).find((line) => line.startsWith(`${name} `))?.slice(name.length + 1);
+      const plain = (path) => path.replaceAll("\\", "/");
+      // -G prints the value before `%` is expanded, or after it, by version.
+      const either = (path) => [plain(path), plain(path).replaceAll("%", "%%")];
+      expect(either(material.knownHostsFile)).toContain(value("userknownhostsfile"));
+      expect(either(paths.identity_file)).toContain(value("identityfile"));
+    } finally {
+      material.dispose();
+    }
+    expect(readdirSync(home).filter((name) => name.startsWith(".backend-ssh-material-"))).toEqual([]);
+    expect(existsSync(paths.identity_file)).toBe(true);
+  });
+
+  it("host keys count only in the Dure home, and a key only as a plain file of its own", () => {
+    const outside = saved({ knownHosts: (root) => join(root, "known_hosts") });
+    expect(outside.resolve).toThrow(expect.objectContaining({ code: "backend_transport_reference_unavailable" }));
+    expect(() => selectKnownHosts(outside.paths.known_hosts_file, outside.environment)).toThrow();
+
+    const linked = saved();
+    linkSync(linked.paths.identity_file, join(linked.root, "second name"));
+    expect(linked.resolve).toThrow(expect.objectContaining({ code: "backend_transport_reference_unavailable" }));
+  });
+
+  it("a key that changed after it was chosen isn't used", () => {
+    const { paths, resolve } = saved();
+    const references = resolve();
+    writeFileSync(paths.identity_file, "another\n");
+    expect(() => references.pin()).toThrow(expect.objectContaining({ code: "backend_transport_reference_unavailable" }));
+  });
+});
