@@ -109,3 +109,11 @@ it.each(["macos", "linux"] as const)(
 		}
 	},
 );
+
+it("opens with the default shortcut as macOS sends it", () => {
+	setDesktopPlatform("macos");
+	useStore.setState({ shortcutOverrides: {} });
+	render(<PinpointLauncher />);
+	expect(fireEvent.keyDown(window, { ...old, key: "ı" })).toBe(false);
+	expect(screen.getByRole("dialog")).toBeTruthy();
+});

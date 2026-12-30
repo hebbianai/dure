@@ -317,7 +317,8 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		setError(message);
 		setInstalled(undefined);
 	});
-	const cannotStart = unsupported || (terminal.waiting
+	// A start that has no answer yet can always be asked about again.
+	const cannotStart = (unsupported && !state.attempt) || (terminal.waiting
 		? terminal.disabled
 		: Boolean(state.backendSetup) ||
 			(!state.attempt && (state.checkingBackend || Boolean(problem) || blocked || state.environments?.loading)));
