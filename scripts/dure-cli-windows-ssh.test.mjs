@@ -5,8 +5,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { refusedKeyFile } from "../cli/lib/app-control-location.mjs";
+import { keepAnswersComing } from "../cli/lib/backend-install.mjs";
 import { profileSshProgram, sshOptionPath } from "../cli/lib/backend-ssh-options.mjs";
 import { exchangeOverSshProfile } from "../cli/lib/backend-ssh-dial.mjs";
 import { selectKnownHosts } from "../cli/lib/backend-ssh-material.mjs";
@@ -38,6 +40,22 @@ describe("the ssh of a backend profile", () => {
     expect(sshOptionPath("C:\\Users\\a b\\50% key", "win32")).toBe('"C:/Users/a b/50%% key"');
     expect(sshOptionPath("C:\\Users\\${HOME}\\key", "win32")).toBeNull();
     expect(sshOptionPath("/tmp/dure-ssh-material-x/identityFile", "linux")).toBe("/tmp/dure-ssh-material-x/identityFile");
+  });
+});
+
+describe("a command that ends without reading its input", () => {
+  it("is heard of at once from Windows, by empty lines until the answer is there", async () => {
+    const input = new PassThrough();
+    const stop = keepAnswersComing(input, { platform: "win32", everyMs: 1 });
+    await vi.waitFor(() => expect(input.readableLength).toBeGreaterThan(2));
+    stop();
+    expect(input.read().toString()).toMatch(/^\n+$/);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(input.readableLength).toBe(0);
+
+    const elsewhere = new PassThrough();
+    keepAnswersComing(elsewhere, { platform: "linux", everyMs: 1 })();
+    expect(elsewhere.readableLength).toBe(0);
   });
 });
 
