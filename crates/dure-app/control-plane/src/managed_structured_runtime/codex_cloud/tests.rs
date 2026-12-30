@@ -718,12 +718,13 @@ fn waits_for_ctrl_c() {
     }
     // Git's shell has the programs it starts ignore Ctrl+C, so this one waits
     // where it doesn't. It ends with its shell when none comes.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
     hebbian_bounded_process::console_interrupt::spawn_receiving_ctrl_c(|_| {
         let mut ctrl_c = tokio::signal::windows::ctrl_c()?;
         // The test runner's own words may stand on the line before.
         println!("\n{}", json!({"type":"thread.started","thread_id":THREAD}));
         println!("{}", json!({"type":"turn.started"}));
-        ctrl_c.blocking_recv();
+        runtime.block_on(ctrl_c.recv());
         std::fs::write("stopped", "interrupted")
     })
     .unwrap();
