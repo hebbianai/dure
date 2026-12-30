@@ -88,6 +88,6 @@ mod tests {
 
         let aside = event_of(HubTrouble::TerminalRepliesSetAside, None);
         assert_eq!(aside.name(), "phone_terminal_replies_set_aside");
-        assert_eq!(aside.fields().count(), 0);
+        assert_eq!(aside.field_count(), 0);
     }
 }

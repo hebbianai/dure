@@ -38,13 +38,15 @@ async fn check(child: bool, reply: Reply) {
             .await
             .unwrap()
     });
-    let (client, incoming) =
-        crate::json_rpc_socket_client::JsonRpcSocketClient::connect(&path, Default::default())
-            .await
-            .unwrap();
+    let (client, incoming) = crate::timeline_bridge_test_support::JsonRpcSocketClient::connect(
+        &path,
+        Default::default(),
+    )
+    .await
+    .unwrap();
     let mut socket = accept.await.unwrap();
     let bridge = Arc::new(
-        crate::codex_timeline_bridge::CodexTimelineBridge::new(
+        crate::timeline_bridge_test_support::CodexTimelineBridge::new(
             binding.clone(),
             client.clone(),
             binding.provider_conversation_ref.clone().unwrap(),
@@ -60,7 +62,7 @@ async fn check(child: bool, reply: Reply) {
         .await
         .unwrap(),
     );
-    let handler = bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+    let handler = bridge.spawn(crate::timeline_bridge_test_support::HandedOverIncoming {
         early: vec![],
         incoming,
     });
@@ -483,7 +485,7 @@ async fn codex_bridge_on_socket(
     binding: &dure_app::AgentInteractionBindingV1,
     socket_name: &str,
 ) -> (
-    Arc<crate::codex_timeline_bridge::CodexTimelineBridge<crate::SqliteDomainStore>>,
+    Arc<crate::timeline_bridge_test_support::CodexTimelineBridge<crate::SqliteDomainStore>>,
     tokio_tungstenite::WebSocketStream<dure_backend_client::local_stream::LocalStream>,
     tokio::task::JoinHandle<()>,
 ) {
@@ -494,13 +496,15 @@ async fn codex_bridge_on_socket(
             .await
             .unwrap()
     });
-    let (client, incoming) =
-        crate::json_rpc_socket_client::JsonRpcSocketClient::connect(&path, Default::default())
-            .await
-            .unwrap();
+    let (client, incoming) = crate::timeline_bridge_test_support::JsonRpcSocketClient::connect(
+        &path,
+        Default::default(),
+    )
+    .await
+    .unwrap();
     let socket = accept.await.unwrap();
     let bridge = Arc::new(
-        crate::codex_timeline_bridge::CodexTimelineBridge::new(
+        crate::timeline_bridge_test_support::CodexTimelineBridge::new(
             binding.clone(),
             client,
             binding.provider_conversation_ref.clone().unwrap(),
@@ -516,7 +520,7 @@ async fn codex_bridge_on_socket(
         .await
         .unwrap(),
     );
-    let handler = bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+    let handler = bridge.spawn(crate::timeline_bridge_test_support::HandedOverIncoming {
         early: vec![],
         incoming,
     });
@@ -641,18 +645,16 @@ async fn codex_unanswered_inbox_start_waits_for_replacement_runtime_through_queu
         } else {
             vec![]
         };
-        bridge2
-            .reconcile_history(
-                json!({
-                    "thread": {
-                        "id": binding.provider_conversation_ref,
-                        "turns": turns,
-                    }
-                }),
-                0,
-            )
-            .await
-            .unwrap();
+        crate::timeline_bridge_test_support::reconcile_before_attach(
+            &bridge2,
+            json!({
+                "thread": {
+                    "id": binding.provider_conversation_ref,
+                    "turns": turns,
+                }
+            }),
+        )
+        .await;
         state
             .agent_conversation_runtimes
             .register_attached(state.agent_conversations.service(), &binding, bridge2)
@@ -722,10 +724,9 @@ async fn codex_unanswered_inbox_start_waits_for_replacement_runtime_through_queu
 
 #[tokio::test]
 async fn claude_unanswered_inbox_start_waits_for_replacement_runtime_through_queue_loop() {
-    use crate::claude_sdk_host_client::{
-        ClaudeDch1Client, ClaudeDch1QueryIdentity, encode_frame, read_frame,
-    };
+    use crate::claude_sdk_host_client::ClaudeDch1QueryIdentity;
     use crate::claude_timeline_bridge::ClaudeTimelineBridge;
+    use crate::timeline_bridge_test_support::{encode_frame, host_client, read_frame};
     use tokio::io::AsyncWriteExt;
 
     for arrived_in_history in [false, true] {
@@ -748,7 +749,7 @@ async fn claude_unanswered_inbox_start_waits_for_replacement_runtime_through_que
             relay_id: "relay-1".into(),
         };
         let (stream1, peer1) = crate::fixture_stream::pair().await;
-        let (client1, _events1, _terminal1) = ClaudeDch1Client::from_stream(stream1, "host-1");
+        let (client1, _events1, _terminal1) = host_client(stream1, "host-1");
         let bridge1 = Arc::new(
             ClaudeTimelineBridge::new(
                 Arc::new(AgentConversationService::new(state.store.clone())),
@@ -836,7 +837,7 @@ async fn claude_unanswered_inbox_start_waits_for_replacement_runtime_through_que
             .retire(session, &binding.runtime)
             .unwrap();
         let (stream2, peer2) = crate::fixture_stream::pair().await;
-        let (client2, _events2, _terminal2) = ClaudeDch1Client::from_stream(stream2, "host-2");
+        let (client2, _events2, _terminal2) = host_client(stream2, "host-2");
         let bridge2 = Arc::new(
             ClaudeTimelineBridge::new(
                 Arc::new(AgentConversationService::new(state.store.clone())),

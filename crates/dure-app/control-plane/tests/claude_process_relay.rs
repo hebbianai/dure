@@ -2,7 +2,7 @@
 
 // Only the executable permission check and the fixture writer are needed.
 #[allow(dead_code)]
-#[path = "../src/file_access.rs"]
+#[path = "../../provider-runtime/src/file_access.rs"]
 mod file_access;
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]

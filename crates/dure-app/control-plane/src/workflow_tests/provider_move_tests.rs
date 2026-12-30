@@ -37,6 +37,10 @@ pub(crate) struct ChatRuntime {
     pub(crate) opens: StdMutex<Vec<StructuredProviderOpenRequestV1>>,
     /// Fails its next start once the conversation is its own.
     pub(crate) fail_once_published: AtomicBool,
+    /// That failure proves that nothing of the start runs.
+    pub(crate) fails_with_proof: AtomicBool,
+    /// Stops of what a failed start may have left.
+    pub(crate) unrecorded_stops: AtomicUsize,
     /// This host has no program of the provider.
     missing: AtomicBool,
 }
@@ -49,6 +53,8 @@ impl ChatRuntime {
             stops: AtomicUsize::new(0),
             opens: StdMutex::new(Vec::new()),
             fail_once_published: AtomicBool::new(false),
+            fails_with_proof: AtomicBool::new(false),
+            unrecorded_stops: AtomicUsize::new(0),
             missing: AtomicBool::new(false),
         })
     }
@@ -63,6 +69,7 @@ impl ChatRuntime {
     async fn go_on(
         &self,
         request: StructuredProviderOpenRequestV1,
+        transition: &AgentRuntimeTransitionRecordV1,
     ) -> Result<AgentInteractionBindingV1, StructuredProviderRuntimeErrorV1> {
         // Each start is a runtime of its own.
         let start = {
@@ -85,6 +92,19 @@ impl ChatRuntime {
         {
             existing
         } else {
+            // A real runtime takes over the Chat its transition names alone.
+            let named = match &transition.replacement_authority {
+                Some(AgentRuntimeReplacementAuthorityV1(authority)) => authority,
+                None => &transition.intent.source_authority,
+            };
+            if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = named
+                && *binding != existing
+            {
+                return Err(StructuredProviderRuntimeErrorV1::new(
+                    StructuredProviderRuntimeErrorKindV1::RuntimeConflict,
+                    "fixture_chat_conflict",
+                ));
+            }
             self.store
                 .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
                     schema_version: 1,
@@ -105,7 +125,15 @@ impl ChatRuntime {
                 .map_err(|_| Self::unavailable())?
         };
         if self.fail_once_published.swap(false, Ordering::SeqCst) {
-            return Err(Self::unavailable());
+            return Err(if self.fails_with_proof.load(Ordering::SeqCst) {
+                StructuredProviderRuntimeErrorV1::new(
+                    StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired,
+                    "fixture_chat_start_failed",
+                )
+                .with_failed_binding(target)
+            } else {
+                Self::unavailable()
+            });
         }
         Ok(target)
     }
@@ -137,10 +165,10 @@ impl StructuredProviderRuntime for ChatRuntime {
     fn open_replacement<'a>(
         &'a self,
         request: StructuredProviderOpenRequestV1,
-        _: &'a AgentRuntimeTransitionRecordV1,
+        transition: &'a AgentRuntimeTransitionRecordV1,
         _: hmux_client::ProviderStateEnvironment,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
-        Box::pin(self.go_on(request))
+        Box::pin(self.go_on(request, transition))
     }
     fn stop_replacement_source<'a>(
         &'a self,
@@ -157,6 +185,21 @@ impl StructuredProviderRuntime for ChatRuntime {
     }
     fn stop_current<'a>(&'a self, _: &'a AgentInteractionBindingV1) -> StructuredStopFuture<'a> {
         Box::pin(async { Ok(StructuredStop::fixture()) })
+    }
+    fn stop_unrecorded<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        self.unrecorded_stops.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            // It finds the program by the Chat the agent has now.
+            let agent = &binding.agent_id;
+            let current = self.store.agent_interaction_for_agent(agent).await;
+            match current.unwrap() {
+                Some(current) if current.provider_id.as_str() == self.provider => Ok(()),
+                _ => Err(Self::unavailable()),
+            }
+        })
     }
 }
 
@@ -966,13 +1009,7 @@ async fn at_a_limit_a_chat_goes_on_with_the_provider_its_person_allowed() {
 }
 
 pub(crate) async fn sql(state: &ServiceState, statement: &'static str) {
-    let pool = sqlx::SqlitePool::connect_with(
-        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
-    )
-    .await
-    .unwrap();
-    sqlx::query(statement).execute(&pool).await.unwrap();
-    pool.close().await;
+    crate::service_fixture::sql(&state.store, statement).await;
 }
 
 /// Another provider that can't take the agent takes nothing from it: it
@@ -1257,6 +1294,9 @@ async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
             "{last_read:?}: {attempts:?}"
         );
         assert_eq!(selected_provider(&state).await, "claude", "{last_read:?}");
+        let mover = agent();
+        let by_itself = state.store.agent_changed_provider_by_itself(&mover, None);
+        assert!(by_itself.await.unwrap());
         assert_eq!(fixture.codex.stops.load(Ordering::SeqCst), 1);
         assert_eq!(opens.len(), 1);
         assert_eq!(opens[0].permission_mode, ProviderPermissionModeV1::Default);
@@ -1582,6 +1622,7 @@ async fn a_wait_for_the_other_provider_is_for_one_login_and_only_while_allowed()
 /// An agent that an earlier version left waiting for its reset, with a Claude
 /// Code login already allowed, keeps its wait: what was set aside stays so.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_codex_chat_that_already_waits_for_its_reset_keeps_its_wait() {
     let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     make_fixture_mutation_authority(&mut fixture.state);
@@ -1633,10 +1674,10 @@ async fn a_codex_chat_that_already_waits_for_its_reset_keeps_its_wait() {
     assert_eq!(fixture.codex.stops.load(Ordering::SeqCst), 0);
 }
 
-/// Chats go both ways by themselves; a terminal goes back to Claude Code only
-/// by its person's press, and no other provider's agent goes anywhere.
+/// Chats and terminals go both ways by themselves, and no other provider's
+/// agent goes anywhere.
 #[tokio::test]
-async fn recovery_moves_chats_both_ways_and_no_terminal_back_to_claude() {
+async fn recovery_moves_agents_between_claude_and_codex_alone() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let selection = fixture.state.store.agent_runtime_selection(&agent()).await;
     let mut selection = selection.unwrap().unwrap();
@@ -1653,10 +1694,7 @@ async fn recovery_moves_chats_both_ways_and_no_terminal_back_to_claude() {
         assert!(takes(&selection, "codex", &fixture.codex_login));
         selection.provider_id = ProviderIdV1::new("codex").unwrap();
         selection.execution_profile = fixture.codex_login.clone();
-        assert_eq!(
-            takes(&selection, "claude", &claude_login),
-            view == StructuredProtocol
-        );
+        assert!(takes(&selection, "claude", &claude_login));
         selection.provider_id = ProviderIdV1::new("gemini").unwrap();
         assert!(!takes(&selection, "claude", &claude_login));
     }

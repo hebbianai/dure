@@ -88,18 +88,18 @@ export function GoOnByItself({
 			? executionProfile.credential_generation
 			: null;
 	const fits =
-		generation !== null && stoppedAtLimit(stoppedBy) && goesOnByItself(from, list);
+		generation !== null && stoppedAtLimit(stoppedBy) && goesOnByItself(from);
 	const [declaredBy, setDeclaredBy] = useState<string>();
 	useEffect(() => {
 		if (!fits) return;
 		let shown = true;
-		void backendDeclares(backendProfileId, goesOnCapabilities(target)).then((declares) => {
+		void backendDeclares(backendProfileId, goesOnCapabilities(target, list)).then((declares) => {
 			if (shown && declares) setDeclaredBy(backendProfileId);
 		});
 		return () => {
 			shown = false;
 		};
-	}, [fits, backendProfileId, target]);
+	}, [fits, backendProfileId, target, list]);
 	const offered = fits && declaredBy === backendProfileId;
 	const allowed = useBackendLoginNames(
 		offered ? backendProfileId : undefined,

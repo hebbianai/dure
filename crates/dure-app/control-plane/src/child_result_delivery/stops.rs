@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::hmux_build_info::confirms_stop;
-use crate::structured_provider_runtime::StructuredStop;
+use crate::structured_provider_runtime::{StopAuthority, StructuredStop};
 use dure_app::{
     AgentRuntimeSelectionV1, AgentSpawnJournalStore, AgentTimelineCursorV1, ClientOutboxStateV1,
 };
@@ -93,10 +93,16 @@ impl RestingChat {
         binding: &AgentInteractionBindingV1,
         stopped: &StructuredStop,
     ) -> Option<RestingTurn> {
-        if stopped.outcome != hmux_client::ManagedStopOutcome::Stopped
-            || !confirms_stop(state, stopped.host_build_version.as_deref()?).await
-        {
+        if stopped.outcome != hmux_client::ManagedStopOutcome::Stopped {
             return None;
+        }
+        match stopped.authority.as_ref()? {
+            StopAuthority::Host { build_version } => {
+                if !confirms_stop(state, build_version).await {
+                    return None;
+                }
+            }
+            StopAuthority::CloudBackend => {}
         }
         // The stop ended whatever work its provider had started.
         let ChatReading { page, outcome, .. } = read_chat(state, binding, false).await.ok()??;

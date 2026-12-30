@@ -3056,7 +3056,8 @@ async fn a_move_to_another_provider_keeps_the_conversation_and_both_providers_ro
 }
 
 /// A replacement that names another provider starts that provider's own
-/// conversation: it can't name one to resume.
+/// conversation: without a move of the Agent's to go back from, it can't name
+/// one to resume.
 #[tokio::test]
 async fn a_move_to_another_provider_never_resumes_a_named_conversation() {
     let temp_dir = TempDir::new().unwrap();
@@ -3078,7 +3079,7 @@ async fn a_move_to_another_provider_never_resumes_a_named_conversation() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error, DomainStoreErrorV1::InvalidRecord { .. }),
+        matches!(error, DomainStoreErrorV1::IdentityConflict { .. }),
         "{error:?}"
     );
     assert_eq!(tail(&store).await.binding, source);

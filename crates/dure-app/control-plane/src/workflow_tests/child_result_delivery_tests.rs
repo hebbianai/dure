@@ -1401,6 +1401,7 @@ async fn a_chat_child_whose_session_ended_is_reported_once_and_keeps_reporting()
 #[derive(Default)]
 pub(super) struct RecordingCommands {
     pub(super) answers: StdMutex<Option<Vec<serde_json::Value>>>,
+    pub(super) on_stop: StdMutex<Option<AgentProviderCommandFuture<'static>>>,
     inputs: StdMutex<Vec<String>>,
     steers: StdMutex<Vec<String>>,
     pub(super) delayed: std::sync::OnceLock<crate::agent_conversation::TurnReplies>,
@@ -1443,6 +1444,14 @@ impl AgentProviderCommands for RecordingCommands {
         self.delayed
             .get()
             .map(|replies| (replies, std::time::Duration::from_millis(100)))
+    }
+
+    fn stop_client(&self) -> AgentProviderCommandFuture<'_> {
+        self.on_stop
+            .lock()
+            .unwrap()
+            .take()
+            .expect("unexpected cloud stop")
     }
 
     fn start_turn<'a>(

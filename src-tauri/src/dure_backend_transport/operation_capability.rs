@@ -63,6 +63,17 @@ fn enabled_in_build(capability: &str) -> bool {
     capability != REMOTE_CLOUD || *REMOTE_WRITER
 }
 
+/// Whether a policy names a Claude account in `list`.
+fn names_claude(body: &serde_json::Value, list: &str) -> bool {
+    let accounts = body.get(list).and_then(serde_json::Value::as_array);
+    accounts.is_some_and(|accounts| {
+        accounts.iter().any(|account| {
+            let provider = account.pointer("/profile/providerId");
+            provider.and_then(serde_json::Value::as_str) == Some("claude")
+        })
+    })
+}
+
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
@@ -181,24 +192,17 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         capability: "browser.profile_recovery.v1",
     },
     // Accounts of other providers an agent goes on with at a limit (#2857):
-    // back to Claude, then terminal agents, then Chats. A backend with one of
-    // these also has those below it. The first match wins.
+    // terminals back to Claude, Chats back there, then terminal agents, then
+    // Chats. A backend with one of these also has those below it. The first
+    // match wins.
     BodyCapability {
         operations: &["provider_recovery.put"],
-        applies: |body| {
-            ["goOnWith", "terminalsGoOnWith"].iter().any(|list| {
-                body.get(list)
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|accounts| {
-                        accounts.iter().any(|account| {
-                            account
-                                .pointer("/profile/providerId")
-                                .and_then(serde_json::Value::as_str)
-                                == Some("claude")
-                        })
-                    })
-            })
-        },
+        applies: |body| names_claude(body, "terminalsGoOnWith"),
+        capability: "account_recovery.terminals_go_on_with.to_claude.v1",
+    },
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| names_claude(body, "goOnWith"),
         capability: "account_recovery.go_on_with.to_claude.v1",
     },
     BodyCapability {
@@ -210,6 +214,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["provider_recovery.put"],
         applies: |body| body.get("goOnWith").is_some(),
         capability: "account_recovery.go_on_with.v1",
+    },
+    // The terminal a start replaces, whose Agent may have come to Claude by
+    // itself.
+    BodyCapability {
+        operations: &["agent_runtime.conversation_account.inspect"],
+        applies: |body| body.get("session").is_some(),
+        capability: "account_recovery.terminals_go_on_with.to_claude.v1",
     },
     // A backend with recovery groups also has account recovery and
     // continuing after a reset.
@@ -1808,19 +1819,38 @@ mod tests {
             Some("account_recovery.terminals_go_on_with.v1")
         );
         // Claude in either list asks for the backend that goes back there.
-        for list in ["goOnWith", "terminalsGoOnWith"] {
+        for (list, to_claude) in [
+            ("goOnWith", "account_recovery.go_on_with.to_claude.v1"),
+            (
+                "terminalsGoOnWith",
+                "account_recovery.terminals_go_on_with.to_claude.v1",
+            ),
+        ] {
             let naming = |provider: &str| {
                 let mut body = serde_json::json!({"goOnWith": [], "terminalsGoOnWith": []});
                 body[list] = serde_json::json!([{"profile": {"providerId": provider}}]);
                 operation_body_capability("provider_recovery.put", &body)
             };
-            assert_eq!(
-                naming("claude"),
-                Some("account_recovery.go_on_with.to_claude.v1")
-            );
+            assert_eq!(naming("claude"), Some(to_claude));
             assert_eq!(
                 naming("codex"),
                 Some("account_recovery.terminals_go_on_with.v1")
+            );
+        }
+        // Only that backend knows a start by the terminal it replaces.
+        for (body, capability) in [
+            (
+                serde_json::json!({ "session": {} }),
+                "account_recovery.terminals_go_on_with.to_claude.v1",
+            ),
+            (
+                serde_json::json!({ "conversationId": "one" }),
+                "agent_runtime.projection.inspect",
+            ),
+        ] {
+            assert_eq!(
+                operation_body_capability("agent_runtime.conversation_account.inspect", &body),
+                Some(capability)
             );
         }
         // Keeping one agent on its account is part of the same boundary.

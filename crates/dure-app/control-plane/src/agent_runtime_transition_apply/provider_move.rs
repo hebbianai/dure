@@ -377,23 +377,17 @@ fn starts_moved_agents(
 /// Whether recovery can move the Agent of `source` to `provider` on `login` by
 /// itself: it takes a moved Agent, and has the Agent's permission mode or a
 /// stricter one. Recovery asks before it stops anything; `admit` checks the
-/// organizations too. Chats go both ways between Claude Code and Codex; a
-/// terminal goes back to Claude Code by its person's press alone so far.
+/// organizations too. Agents go both ways between Claude Code and Codex.
 pub(crate) fn takes_agent(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     provider: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
 ) -> bool {
-    let by_itself = match (source.provider_id.as_str(), provider.as_str()) {
-        ("claude", _) => true,
-        ("codex", "claude") => {
-            source.interaction_profile == AgentInteractionProfileV1::StructuredProtocol
-        }
-        _ => false,
-    };
-    by_itself
-        && starts_moved_agents(state, source, provider)
+    matches!(
+        (source.provider_id.as_str(), provider.as_str()),
+        ("claude", _) | ("codex", "claude")
+    ) && starts_moved_agents(state, source, provider)
         && launch_selection(&state.agent_providers, source, provider, login, None).is_ok()
 }
 
@@ -443,6 +437,7 @@ fn launch_selection(
                         hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                     account_moved: false,
                     launch_features: &Default::default(),
+                    names_default_mode: false,
                 })
                 .map(|plan| plan.is_some()),
         };

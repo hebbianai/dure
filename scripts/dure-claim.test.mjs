@@ -56,8 +56,8 @@ function harness(result, { environment = {}, cwd = worktree, now = 61_000, legac
   const requestBackend = vi.fn(async (_profile, { operation, body }) => ({
     result: typeof result === "function" ? result(operation, body) : result,
   }));
-  const resolveBackend = vi.fn(async () => ({
-    profile: { id: "local", expected: { capabilities: legacy ? ["work_claim.v1"] : ["work_claim.v1", perIssue] } },
+  const resolveBackend = vi.fn(async ({ backend = "local" }) => ({
+    profile: { id: backend, expected: { capabilities: legacy ? ["work_claim.v1"] : ["work_claim.v1", perIssue] } },
     transportOptions: { deadlineMs: 2_500 },
   }));
   const output = vi.fn();
@@ -321,6 +321,27 @@ describe("dure claim", () => {
     );
   });
 
+  it("releases a stale overlap in the repository and backend that reported it", async () => {
+    const cwd = join(root, "other");
+    git(root, "init", "--quiet", cwd);
+    const held = record({ holder: "lead", issue: "2" });
+    const check = harness((_, body) => ({
+      claim: record(body.claim), recorded: false, overlaps: [{ held, reasons: ["issue"], paths: [] }],
+    }), { cwd, now: 90_000_000 });
+    expect(await check.run("claim", ["worker", "--check", "--issue", "2", "--repo", "../repo", "--backend", "office"]))
+      .toBe(CLAIM_OVERLAP_EXIT_CODE);
+
+    // Both repositories have a lead working on #2. Follow the printed command from the same directory.
+    const release = harness((_, body) => ({ released: record({ ...held.claim, repository: body.repository }) }), { cwd });
+    const command = check.text().split("To release it, run ")[1];
+    expect(await release.run("claim", command.split(" ").slice(2))).toBe(0);
+    expect(release.requestBackend.mock.calls[0]).toMatchObject([
+      { id: "office" },
+      { operation: "work_claim.release", body: { repository, holder: "lead", issue: "2" } },
+      {},
+    ]);
+  });
+
   it("claims for a named holder with only what was given, and checks without recording", async () => {
     const run = harness(
       { schemaVersion: 1, claim: record({ holder: "engine-2" }), recorded: false, overlaps: [] },
@@ -419,6 +440,16 @@ describe("dure claim", () => {
       expect(await outside.run("claim", ["--release", "--json"])).toBe(0);
       expect(outside.requests()).toEqual([list(), release("session-old")]);
       expect(JSON.parse(outside.text())).toEqual({ schemaVersion: 1, released: earlier });
+    });
+
+    it("keeps the selected repository and backend in every suggested release command", async () => {
+      const { earlier, helper } = held();
+      mkdirSync(join(worktree, "Source Files"));
+      const run = harness(backend([earlier, helper]), { cwd: main });
+      expect(await run.run("claim", ["--release", "--repo", "../repo-engine/Source Files", "--backend", "office"])).toBe(0);
+      const scope = "--repo '../repo-engine/Source Files' --backend office";
+      expect(run.text()).toContain(`dure claim --release session-old --issue 2 ${scope}`);
+      expect(run.text()).toContain(`dure claim --release 'engine helper' ${scope}`);
     });
 
     it("names the claims for this checkout with their commands instead of choosing one", async () => {

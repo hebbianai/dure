@@ -8,7 +8,8 @@ import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { changeRow, noChoices, organizeWorkRows, withGroupFolded } from "@/lib/work/workSections";
 import type { WorkRow } from "@/components/work/useWorkConversations";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
+import { formatMoment } from "@/lib/ui/moment";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
@@ -282,6 +283,55 @@ describe("messages in the Work list's search (#3270)", () => {
 		search("the pool");
 		await paused();
 		expect(found().getByRole("button").textContent).toContain(shown[0].split(" · ").slice(-1)[0]);
+	});
+
+	it.each([
+		["en", "last message Dec 24"],
+		["ko", "마지막 메시지 12월 24일"],
+	] as const)("dates an unlisted agent by its newest message even when only an older one matches in %s", async (lang, detail) => {
+		const previous = currentLang();
+		setLang(lang);
+		try {
+			vi.setSystemTime(new Date(2027, 0, 10));
+			const source = { profile: "ssh-studio", server: "Studio" };
+			const unlisted = (id: string, day: number): WorkRow => {
+				const direct = row(id, "Fixer", "p-dure", "Done.").direct!;
+				const atMs = new Date(2026, 11, day, 15, 40).getTime();
+				return {
+					key: `${source.profile}\n${id}`,
+					waits: false,
+					atMs,
+					direct: {
+						...direct, source, key: `${source.profile} ${direct.conversation}`,
+						newest: { ...direct.newest, seq: 2, atMs },
+					},
+				};
+			};
+			listed.rows = listed.every = [unlisted("one", 24), unlisted("two", 22)];
+			listed.sources.push({ ...source, state: "ready", notSent: [] });
+			answers[source.profile] = finds({ ...hit("dm-one", 1, "the pool"), createdAtMs: new Date(2026, 11, 1).getTime() });
+			open();
+			search("pool");
+			await paused();
+			expect(found().getByText(`one · Studio · ${detail}`)).toBeTruthy();
+		} finally {
+			setLang(previous);
+		}
+	});
+
+	it("keeps the branch on the listed conversation when a second one shares its row key", async () => {
+		const listedRow = row("fixer", "Fixer", "p-dure", "Done.");
+		listedRow.agent!.app = { ...listedRow.agent!.app, branch: "agent/fix" };
+		const direct = { ...listedRow.direct!, key: "local dm-other", conversation: "dm-other" };
+		listed.rows = listed.every = [listedRow, { key: listedRow.key, waits: false, direct }];
+		answers.local = finds(hit("dm-fixer", 1, "pool"), hit("dm-other", 1, "pool"));
+		useWorkConversationStore.setState({ query: "pool" });
+		render(<WorkConversationList />);
+		await paused();
+		const [first, second] = found().getAllByRole("button");
+		const when = formatMoment("date", { month: "short", day: "numeric" }, direct.newest.atMs);
+		expect(within(first).getByText("one · agent/fix")).toBeTruthy();
+		expect(within(second).getByText(`one · ${t("work.search.lastMessage", { when })}`)).toBeTruthy();
 	});
 
 	it("shows the opened match as picked, until the person picks something else", async () => {

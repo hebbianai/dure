@@ -19,8 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-mod model_name;
-pub(crate) use model_name::{
+pub(crate) use dure_provider_runtime::agent_turn_model::{
     CLAUDE_MODEL_FAMILIES, is_claude_dated_release, split_model_window_suffix,
 };
 

@@ -1,4 +1,4 @@
-include!("../../src/codex_timeline_bridge/pending.rs");
+include!("../../../provider-runtime/src/codex_timeline_bridge/pending.rs");
 
 mod tests {
     use super::*;
