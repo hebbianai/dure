@@ -121,6 +121,7 @@ fn to_wire(entry: AgentUnfinishedV1) -> Option<(String, SessionUnfinished)> {
     ))
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

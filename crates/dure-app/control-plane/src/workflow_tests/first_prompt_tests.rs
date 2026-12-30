@@ -101,6 +101,7 @@ async fn line(state: &ServiceState, direct: &dure_team::id::ResourceId) -> Value
     page["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"].clone()
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_the_agent_never_got_says_why_and_is_not_sent_again_by_itself() {
     for (reason, told) in [
@@ -123,6 +124,7 @@ async fn a_message_the_agent_never_got_says_why_and_is_not_sent_again_by_itself(
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_held_message_that_was_typed_has_no_line_then_or_after_a_restart() {
     let note = HeldNote::sent(json!({ "state": "held" })).await;
@@ -131,6 +133,7 @@ async fn a_held_message_that_was_typed_has_no_line_then_or_after_a_restart() {
     assert_eq!(note.line_after_a_restart().await, Value::Null);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_held_message_whose_host_stopped_may_not_have_been_received() {
     let note = HeldNote::sent(json!({ "state": "held" })).await;
@@ -140,6 +143,7 @@ async fn a_held_message_whose_host_stopped_may_not_have_been_received() {
 
 /// What an older Host leaves out, and what this backend doesn't know, read as
 /// before a Host could say: the message was taken.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_host_that_does_not_say_leaves_a_held_message_as_taken() {
     for said in [
@@ -155,6 +159,7 @@ async fn a_host_that_does_not_say_leaves_a_held_message_as_taken() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn why_an_old_terminal_let_a_message_go_is_not_said_of_the_agents_next_one() {
     let note = HeldNote::sent(json!({ "state": "held" })).await;
@@ -166,6 +171,7 @@ async fn why_an_old_terminal_let_a_message_go_is_not_said_of_the_agents_next_one
 
 /// Pressed twice, Send again posts the words twice under one client id. The
 /// agent is given them once.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_sent_again_twice_is_typed_once() {
     let outcomes = vec![held(), DeliveryOutcome::Succeed];
@@ -207,6 +213,7 @@ fn message() -> InboxMessage {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_without_a_line_is_typed_once_more_when_its_agent_never_got_it() {
     for (answer, typed) in [
@@ -243,6 +250,7 @@ async fn a_message_without_a_line_is_typed_once_more_when_its_agent_never_got_it
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_held_delegation_records_loss_without_making_up_a_write_receipt() {
     for answer in [
@@ -315,11 +323,13 @@ async fn complete_held_task(answer: FirstPrompt) {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_worker_completes_a_held_delegation_after_the_host_types_it() {
     complete_held_task(FirstPrompt::Written).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_worker_completes_a_held_delegation_after_a_second_send() {
     complete_held_task(FirstPrompt::LetGo(WriteFailed)).await;
@@ -352,6 +362,7 @@ fn worker_report(
     .unwrap();
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_worker_still_holding_the_prompt_corrects_a_remembered_unknown() {
     let (_root, state, _, _) =
@@ -370,6 +381,7 @@ async fn a_worker_still_holding_the_prompt_corrects_a_remembered_unknown() {
     assert_eq!(read["firstPrompt"]["state"], "held");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_completed_worker_after_restart_can_show_its_lost_first_prompt() {
     let (_root, state, _, _) =
@@ -418,6 +430,7 @@ async fn a_completed_worker_after_restart_can_show_its_lost_first_prompt() {
     assert!(delegation_receipt(&next, task).await.is_ok());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_worker_busy_after_loss_reports_the_first_prompt_as_history() {
     let (_root, state, _, _) =
@@ -451,6 +464,7 @@ async fn a_worker_busy_after_loss_reports_the_first_prompt_as_history() {
     assert_eq!(shown["settlement"]["state"], "working", "{shown}");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn sessions_show_keeps_a_first_prompt_when_the_session_is_gone() {
     let (_root, state, _, _) =
@@ -478,6 +492,7 @@ async fn sessions_show_keeps_a_first_prompt_when_the_session_is_gone() {
     assert_eq!(read["session"]["terminal_epoch"], session.terminal_epoch);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_unread_worker_does_not_end_a_first_prompt_wait() {
     for answer in [FirstPrompt::LetGo(WriteFailed), FirstPrompt::Unknown] {
@@ -511,6 +526,7 @@ async fn an_unread_worker_does_not_end_a_first_prompt_wait() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_first_prompt_query_only_reports_a_proven_absence() {

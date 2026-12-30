@@ -2,14 +2,18 @@ use super::*;
 use crate::agent_start;
 use std::sync::Weak;
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[path = "cloud_place_tests.rs"]
 #[cfg(unix)]
 mod cloud_place_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[path = "cloud_resume_tests.rs"]
 #[cfg(unix)]
 mod cloud_resume;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[path = "folder_question_tests.rs"]
 mod folder_questions;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[path = "team_personal_initial_reply_tests.rs"]
 pub(super) mod personal_replies;
 
@@ -170,6 +174,7 @@ async fn messages(state: &ServiceState, conversation: Value) -> Vec<Value> {
         .clone()
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_registered_project_uses_run_and_keeps_the_persons_first_note_once() {
     let (_root, state, _, _) = backend().await;
@@ -205,6 +210,7 @@ async fn a_registered_project_uses_run_and_keeps_the_persons_first_note_once() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_agent_nobody_named_is_called_by_its_task() {
     let launches = vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed];
@@ -247,6 +253,7 @@ async fn an_agent_nobody_named_is_called_by_its_task() {
     assert_eq!(given(&sent).await.1, None);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_name_in_plain_words_is_kept_and_makes_the_handle() {
     let (_root, state, _, _) = backend().await;
@@ -304,6 +311,7 @@ async fn a_name_in_plain_words_is_kept_and_makes_the_handle() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_nested_plain_folder_is_registered_exactly_when_sent() {
     let (root, state, _, _) = backend().await;
@@ -334,6 +342,7 @@ async fn a_nested_plain_folder_is_registered_exactly_when_sent() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn no_project_owns_a_folder_without_registering_a_project_or_repository() {
     let (_root, state, _, _) = backend().await;
@@ -367,6 +376,7 @@ async fn no_project_owns_a_folder_without_registering_a_project_or_repository() 
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn names_are_reserved_by_the_backend_before_an_agent_launches() {
     let (_root, state, _, _) = backend().await;
@@ -387,6 +397,7 @@ async fn names_are_reserved_by_the_backend_before_an_agent_launches() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_peer_without_the_start_capability_refuses_before_any_effect() {
     let (_root, state, _, _) = backend().await;
@@ -400,6 +411,7 @@ async fn a_peer_without_the_start_capability_refuses_before_any_effect() {
     assert!(!state.agent_directory_root.exists());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn restart_after_preparation_reuses_the_plan_and_keeps_one_message() {
     let (root, mut state, launcher, _) = backend().await;
@@ -462,6 +474,7 @@ async fn restart_after_preparation_reuses_the_plan_and_keeps_one_message() {
     assert_eq!(status["place"], sent["place"]);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn opening_the_manager_feed_finds_a_child_started_while_work_was_closed() {
     let (root, state, _, _) = backend_launching(vec![LaunchOutcome::Succeed; 2]).await;
@@ -474,6 +487,7 @@ async fn opening_the_manager_feed_finds_a_child_started_while_work_was_closed() 
     assert_manager_snapshot(state, child["receipt"]["plan"]["agentId"].clone()).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn opening_the_manager_feed_names_a_resting_child_until_stopped_or_removed() {
     let (root, state, _, _) = backend().await;
@@ -499,6 +513,7 @@ async fn opening_the_manager_feed_names_a_resting_child_until_stopped_or_removed
     assert!(state.store.current_run_children().await.unwrap().is_empty());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn opening_the_manager_feed_finds_a_terminal_behind_a_provider_dialog() {
     use super::child_result_delivery_tests::{apply_registered_child, register_child_project};
@@ -566,6 +581,7 @@ async fn assert_manager_snapshot(state: ServiceState, child_id: Value) {
     task.await.unwrap().unwrap();
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn apply_cannot_skip_a_persons_note_after_a_reports_to_preview() {
     let (_root, state, launcher, _) = backend().await;
@@ -595,6 +611,7 @@ async fn apply_cannot_skip_a_persons_note_after_a_reports_to_preview() {
     assert_eq!(launcher.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn preparation_and_provider_refusal_leave_no_folder_registration_or_note() {
     let (root, state, launcher, _) = backend().await;
@@ -672,6 +689,7 @@ async fn preparation_and_provider_refusal_leave_no_folder_registration_or_note()
 
 /// A login Codex says is signed out refuses a Chat while nothing is recorded,
 /// so trying again leaves no second Run or conversation (#3532).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn a_signed_out_chat_login_leaves_no_run_folder_or_conversation() {
@@ -757,6 +775,7 @@ fi
     assert!(launcher.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_unregistered_current_directory_is_used_exactly_and_home_uses_no_project() {
     let (root, state, _, _) = backend().await;
@@ -786,6 +805,7 @@ async fn an_unregistered_current_directory_is_used_exactly_and_home_uses_no_proj
     assert!(!state.agent_directory_root.exists());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn a_linked_home_uses_no_project_without_creating_the_folder_during_preparation() {
@@ -823,6 +843,7 @@ async fn a_linked_home_uses_no_project_without_creating_the_folder_during_prepar
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn a_current_directory_under_a_linked_agents_folder_stays_no_project() {
@@ -874,6 +895,7 @@ fn client_note(key: &str, place: Value) -> Value {
     request
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_agent_origin_requires_its_capability_and_only_accepts_true() {
     assert!(control_plane_capabilities().contains(&"agent_spawn.started_by_agent.v1".to_string()));
@@ -894,6 +916,7 @@ async fn an_agent_origin_requires_its_capability_and_only_accepts_true() {
     assert!(launcher.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_retry_keeps_the_remote_caller_when_its_lookup_fails_but_rejects_another() {
     let (root, state, launcher, _) = backend().await;
@@ -923,6 +946,7 @@ async fn a_retry_keeps_the_remote_caller_when_its_lookup_fails_but_rejects_anoth
     assert_eq!(launcher.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_retry_cannot_add_a_remote_caller_when_its_lookup_recovers() {
     let (root, state, launcher, _) = backend().await;
@@ -938,6 +962,7 @@ async fn a_retry_cannot_add_a_remote_caller_when_its_lookup_recovers() {
     assert_eq!(launcher.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_parent_client_owns_the_order_and_name_even_in_a_desktop_place() {
     let folder = tempfile::tempdir().unwrap();
@@ -978,6 +1003,7 @@ async fn a_parent_client_owns_the_order_and_name_even_in_a_desktop_place() {
 /// What another agent orders, or a script says of its own start, starts with
 /// nobody there to answer (#4452). A person's New is attended, also when it
 /// reports to another agent.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn only_what_another_agent_or_a_script_orders_starts_unattended() {
     let reports_to = |mut request: Value| {
@@ -1017,6 +1043,7 @@ async fn only_what_another_agent_or_a_script_orders_starts_unattended() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_client_child_receives_the_original_file_without_a_work_note() {
     let (root, state, launcher, _) = backend().await;
@@ -1058,6 +1085,7 @@ async fn a_client_child_receives_the_original_file_without_a_work_note() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn work_keeps_the_original_note_and_uses_the_existing_file_uploader_once() {
     let (root, state, launcher, _) = backend().await;
@@ -1090,6 +1118,7 @@ async fn work_keeps_the_original_note_and_uses_the_existing_file_uploader_once()
     assert_eq!(launcher.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn restart_after_launch_before_note_delivery_resumes_one_message_without_another_launch() {
     let (root, mut state, launcher, deliverer) = backend().await;
@@ -1146,6 +1175,7 @@ async fn restart_after_launch_before_note_delivery_resumes_one_message_without_a
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn released_plan_reader_accepts_legacy_and_new_without_new_persisted_fields() {
     let (_root, state, _, _) = backend().await;
@@ -1189,6 +1219,7 @@ async fn released_plan_reader_accepts_legacy_and_new_without_new_persisted_field
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn new_and_run_cannot_launch_remote_cloud_with_only_the_shipped_writers() {
     use dure_app::AgentSpawnJournalStore;
@@ -1245,6 +1276,7 @@ async fn new_and_run_cannot_launch_remote_cloud_with_only_the_shipped_writers() 
     assert!(!repository.path().join(".worktrees").exists());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn new_cloud_reaches_work_without_a_local_agent_or_worktree() {
@@ -1294,18 +1326,21 @@ echo '{"type":"turn.completed"}'
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn codex_cloud_reports_a_lost_client_once_and_resumes_only_on_send_after_restart() {
     lost_codex_cloud_client(NextTurn::Explicit).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn codex_cloud_tells_the_lead_even_when_queued_input_started_the_next_turn() {
     lost_codex_cloud_client(NextTurn::Running).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn codex_cloud_tells_the_lead_even_when_the_queued_turn_already_finished() {
@@ -1608,6 +1643,7 @@ fi
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn codex_cloud_recovers_one_lost_turn_on_restart() {
@@ -1616,6 +1652,7 @@ async fn codex_cloud_recovers_one_lost_turn_on_restart() {
 
 /// The launch is refused without the folder, but its lost turn must not
 /// read as working until someone resumes the agent.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn codex_cloud_ends_a_lost_turn_even_when_its_folder_is_gone() {
@@ -1734,6 +1771,7 @@ fn project_note(key: &str) -> Value {
 }
 
 /// The three places New offers in a repository (#4174), as it asks for them.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn new_starts_in_the_checkout_the_worktree_or_from_the_commit_it_names() {
     let (_root, state, launcher, _) = backend_launching(vec![
@@ -1832,6 +1870,7 @@ async fn phone_recent_page(phone: &crate::phone_hub::test_support::Phone, limit:
     read["answer"]["with"].clone()
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_match_the_desktop_cutoff_and_folder_wait() {
@@ -1868,6 +1907,7 @@ async fn phone_failed_starts_match_the_desktop_cutoff_and_folder_wait() {
     state.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_without_a_direct_message_never_appear() {
@@ -1904,6 +1944,7 @@ async fn phone_failed_starts_without_a_direct_message_never_appear() {
     state.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_with_fifty_conversations_in_five_thousand_runs() {
@@ -1951,6 +1992,7 @@ async fn phone_failed_starts_with_fifty_conversations_in_five_thousand_runs() {
     state.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_refill_the_page_and_isolate_broken_records() {
@@ -2008,6 +2050,7 @@ async fn phone_failed_starts_refill_the_page_and_isolate_broken_records() {
     state.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_wake_the_personal_watch_on_failure_and_discard() {
@@ -2029,6 +2072,7 @@ async fn phone_failed_starts_wake_the_personal_watch_on_failure_and_discard() {
     state.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_follow_the_run_with_and_without_a_screen() {
@@ -2107,6 +2151,7 @@ async fn phone_failed_starts_follow_the_run_with_and_without_a_screen() {
     state.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn phone_failed_starts_include_chat_before_its_runtime_is_recorded() {
@@ -2133,6 +2178,7 @@ async fn phone_failed_starts_include_chat_before_its_runtime_is_recorded() {
     state.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_removed_on_desktop_leave_no_conversation_row() {
@@ -2153,6 +2199,7 @@ async fn phone_failed_starts_removed_on_desktop_leave_no_conversation_row() {
 }
 
 /// A failed start could not be removed: nothing but its own retry took it (#3532).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktree() {
     let (_root, state, launcher, _) =
@@ -2198,6 +2245,7 @@ async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktre
 /// Work's list tries a failed start again with only what the backend keeps:
 /// the Run's record and the first message as its conversation holds it
 /// (#3532).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_failed_start_goes_on_with_the_message_its_conversation_kept() {
     let (_root, state, launcher, _) = backend_launching(vec![
@@ -2279,6 +2327,7 @@ const NO_REGISTRATION: &str = "CREATE TRIGGER no_registration BEFORE INSERT ON a
 
 /// Only the start's own request says the name, and a retry from Work goes on
 /// without it (#3745).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_start_that_failed_before_its_agent_was_registered_keeps_its_name() {
     for (typed, called, by_person) in [
@@ -2319,6 +2368,7 @@ async fn a_start_that_failed_before_its_agent_was_registered_keeps_its_name() {
 
 /// The Agent a new one reports to counts as the one who named it. A person who
 /// did says so before the launch, and it stays theirs whatever comes of it.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_person_names_a_planned_agent_that_reports_to_another() {
     use dure_app::AgentNamedByV1::{Agent, Person};
@@ -2376,6 +2426,7 @@ async fn a_person_names_a_planned_agent_that_reports_to_another() {
 }
 
 /// A start that ends without registering its Agent leaves no name behind.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_abandoned_start_leaves_no_name() {
     let (_root, state, _, _) = backend().await;
@@ -2408,6 +2459,7 @@ async fn an_abandoned_start_leaves_no_name() {
     assert_eq!(kept_names(&state).await, [waiting.as_str()]);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_failed_child_can_be_discarded_without_a_work_note() {
     let (_root, state, launcher, _) =
@@ -2439,6 +2491,7 @@ async fn a_failed_child_can_be_discarded_without_a_work_note() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_run_left_at_its_plan_is_discarded() {
     let (_root, state, launcher, _) = backend().await;
@@ -2454,6 +2507,7 @@ async fn a_run_left_at_its_plan_is_discarded() {
 
 /// A backend that ends inside a stage leaves a Run no retry goes on with by
 /// itself. An interrupted discard leaves the same.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_run_cut_off_inside_a_stage_is_discarded() {
     let (_root, state, launcher, _) = backend().await;
@@ -2481,6 +2535,7 @@ async fn a_run_cut_off_inside_a_stage_is_discarded() {
 }
 
 /// A discard can come between a start's plan and its note.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_start_whose_run_was_discarded_after_its_plan_keeps_no_note() {
     let (_root, state, launcher, _) = backend().await;
@@ -2507,6 +2562,7 @@ async fn a_start_whose_run_was_discarded_after_its_plan_keeps_no_note() {
 
 /// Only the provider's Chat runtime can say that a failed Chat left nothing
 /// running.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_chat_is_discarded_once_its_runtime_says_nothing_runs() {
@@ -2543,6 +2599,7 @@ async fn a_failed_chat_is_discarded_once_its_runtime_says_nothing_runs() {
 }
 
 /// Whichever of a start and a discard comes first, the other is refused.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_discard_and_a_late_start_never_both_happen() {
     let (_root, state, launcher, _) = backend_launching(vec![
@@ -2597,6 +2654,7 @@ async fn a_discard_and_a_late_start_never_both_happen() {
 
 /// A launch can fail after its provider started. Ending that Run would leave
 /// the provider running with nothing that names it.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_run_whose_provider_started_unrecorded_is_not_discarded() {
     use hmux_client::recovery_journal::managed_create_ledger::{self, ManagedCreateLedgerState};
@@ -2679,6 +2737,7 @@ async fn a_run_whose_provider_started_unrecorded_is_not_discarded() {
 
 /// A launch that Hmux really began leaves its record unfinished, and a retry
 /// leaves another for its successor. Both are settled by a discard (#3532).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux; run pnpm test:hmux-failed-start"]
@@ -2733,6 +2792,7 @@ async fn a_start_whose_host_failed_twice_is_discarded_with_real_hmux() {
     assert!(!is_here(&state, &run).await);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn shutdown_refuses_new_before_launch() {
     let (_root, state, launcher, _) = backend().await;
@@ -2755,6 +2815,7 @@ async fn shutdown_refuses_new_before_launch() {
     assert!(launcher.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn shutdown_replays_a_successful_start_and_still_checks_the_request() {
     let (_root, state, launcher, _) = backend().await;

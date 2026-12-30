@@ -1,6 +1,9 @@
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod interaction_progress;
 pub(crate) mod new_agent_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod phone_new_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[path = "project_accounts_tests.rs"]
 mod project_accounts_tests;
 mod project_move_tests;
@@ -57,96 +60,157 @@ use crate::fixture_executable::write_fixture_executable;
 use crate::service_fixture::{invoke_fixture_orchestration as invoke_orchestration, *};
 use convergence::{HANG_DEADLINE, clock_advances, eventually};
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod admitted_login_check_tests;
 mod agent_conversation_activity_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod agent_conversation_history_tests;
 mod agent_conversation_recovery_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod agent_goal_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod agent_lifecycle_tests;
 mod agent_manager_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod agent_mute_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod agent_name_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod agent_read_tests;
 pub(crate) mod agent_recovery_tests;
 mod agent_stake_tests;
 mod child_limit_stop_tests;
 pub(crate) mod child_result_delivery_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod child_result_policy_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod claude_goal_smoke;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod client_link_delivery_tests;
 mod client_link_tests;
 mod client_outbox_tests;
 mod convergence;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod conversation_lookup_tests;
 mod conversation_resume_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod deliver_input_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod desktop_operations_tests;
 mod dispatch_stop_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod event_canary_tests;
 mod first_prompt_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod gateway_relay_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod graph_runtime_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod heavy_turn_tests;
 pub(super) mod hmux_query;
 mod inbox_digest_tests;
 mod kept_notice_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod lead_limit_notice_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod mail_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod managed_create_reconcile_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod managed_rehost_sweep_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod message_sender_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod native_default_profile_tests;
 mod native_group_limit_tests;
 mod native_limit_dialog_tests;
 mod native_passing_fault_tests;
 mod native_session_lookup_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod notice_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod notice_versions_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod orchestration_completion_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod orchestration_interaction_answer_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod orchestration_interaction_open_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod orchestration_observation_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod phone_hub_authority_tests;
 mod phone_hub_chat_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod phone_hub_seat_tests;
 mod phone_resume_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod prompt_recovery_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod pull_request_claim_tests;
 mod real_hmux;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod refused_start_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod reread_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod run_conversation_observation_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_close_recovery_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_close_retirement_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_close_successor_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_idle_policy_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_native_rehost_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_preflight_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_recovery_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_stop_disposition_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_transition_conversation_tests;
 mod runtime_transition_deferred_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_transition_fresh_tests;
 mod runtime_transition_hmux_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_transition_in_place_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_transition_noop_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_transition_repair_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_transition_resume_tests;
 pub(crate) mod schedule_runtime_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod secret_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod spawn_children_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod spawn_destination_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod spawn_host_check_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod spawn_parent_agent_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod spawn_parent_claim_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod spawn_send_delivery_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod storage_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod storage_warning_tests;
 mod team_personal_files_tests;
 mod team_personal_phone_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod team_personal_route_tests;
 mod team_personal_tests;
 mod terminal_inbox_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod work_claim_tests;
 mod worktree_trust;
 
@@ -262,6 +326,7 @@ fn binding_ensure_request(
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn legacy_exact_native_binding_recovers_without_inventing_credential_generation() {
     let (root, state, _, _, _) = fixture_with_source_launch_authority(
@@ -351,6 +416,7 @@ async fn legacy_exact_native_binding_recovers_without_inventing_credential_gener
     assert_eq!(authority.binding.binding_generation, 2);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn legacy_rehost_binding_moves_the_hidden_dispatch_without_a_second_run() {
     let (root, state, launcher, prompt_deliverer, _) = fixture_with_source_launch_authority(
@@ -788,6 +854,7 @@ async fn legacy_rehost_binding_moves_the_hidden_dispatch_without_a_second_run() 
     assert_eq!(prompt_deliverer.requests().len(), delivery_count + 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn fresh_backend_adopts_one_exact_legacy_runtime_with_its_bootstrap_identity() {
     let (root, state, _, _, _) = fixture_with_source_launch_authority(
@@ -907,6 +974,7 @@ async fn fresh_backend_adopts_one_exact_legacy_runtime_with_its_bootstrap_identi
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn legacy_native_selection_recovers_after_binding_only_crash() {
     let (root, state, _, _, _) = fixture_with_source_launch_authority(
@@ -976,6 +1044,7 @@ async fn legacy_native_selection_recovers_after_binding_only_crash() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn legacy_empty_provider_state_does_not_claim_provider_default() {
     let (root, state, _, _, _) = fixture_with_source_launch_authority(
@@ -1015,6 +1084,7 @@ async fn legacy_empty_provider_state_does_not_claim_provider_default() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn explicit_provider_state_removal_proves_provider_default() {
     let provider_state_environment = ProviderStateEnvironment::from_mutations(
@@ -1052,6 +1122,7 @@ async fn explicit_provider_state_removal_proves_provider_default() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn legacy_private_provider_state_without_launch_reference_stays_unmanaged() {
     let provider_state_environment = ProviderStateEnvironment::new(BTreeMap::from([(
@@ -1108,6 +1179,7 @@ async fn legacy_private_provider_state_without_launch_reference_stays_unmanaged(
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn legacy_launch_reference_without_its_provider_environment_stays_unmanaged() {
     let (root, state, _, _, _) = fixture_with_source_launch_authority(
@@ -1149,6 +1221,7 @@ async fn legacy_launch_reference_without_its_provider_environment_stays_unmanage
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn legacy_duplicate_runtime_owner_is_a_terminal_binding_conflict() {
     let (root, state, _, _, _) = fixture_with_source_launch_authority(
@@ -1250,6 +1323,7 @@ async fn legacy_duplicate_runtime_owner_is_a_terminal_binding_conflict() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn selected_native_runtime_binding_only_accepts_its_current_authority() {
     let agent_id = AgentIdV1::new("selected-runtime-agent").unwrap();
@@ -1325,6 +1399,7 @@ async fn selected_native_runtime_binding_only_accepts_its_current_authority() {
 
 /// An executable over the bound is refused for its size, not as one that
 /// cannot run: a debug control plane resolves its own executable (#1246).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[test]
 fn an_oversized_executable_is_refused_for_its_size() {
     let directory = tempfile::tempdir().unwrap();
@@ -1342,6 +1417,7 @@ fn an_oversized_executable_is_refused_for_its_size() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[test]
 fn the_fake_stop_runtime_reads_each_request_before_it_answers() {
     use std::io::Write as _;
@@ -1382,6 +1458,7 @@ fn the_fake_stop_runtime_reads_each_request_before_it_answers() {
     assert_eq!(fs::read(&stop_calls).unwrap(), b"x");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn native_credential_replacement_persists_the_advanced_successor_and_journaled_target() {
@@ -1791,6 +1868,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
 // A CLI from before #2455 drops the replacement intent once the source went
 // silent, and one that acknowledged the stop and then hung is silent too
 // (#1995). So the backend that took its place sees for itself that it is gone.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_backend_takes_authority_only_once_the_one_it_replaced_is_gone() {
     let (_root, mut state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
@@ -1825,6 +1903,7 @@ async fn a_backend_takes_authority_only_once_the_one_it_replaced_is_gone() {
 
 // Work that never ends may hold every request slot. Without one of its own, a
 // stop would be refused for good, and no newer backend could take over (#1995).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_busy_backend_can_still_be_stopped_and_one_without_authority_says_whose_data_it_has() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
@@ -1840,6 +1919,7 @@ async fn a_busy_backend_can_still_be_stopped_and_one_without_authority_says_whos
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn replaced_backend_still_serves_durable_observations_but_rejects_mutations() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
@@ -1870,6 +1950,7 @@ async fn replaced_backend_still_serves_durable_observations_but_rejects_mutation
     assert_eq!(mutation["error"]["code"], "recovering");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn native_transition_converges_a_missing_conversation_from_exact_hmux_identity() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2052,6 +2133,7 @@ async fn native_transition_converges_a_missing_conversation_from_exact_hmux_iden
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn native_transition_refreshes_quiescence_after_an_idle_redraw_refuses_stop() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2297,6 +2379,7 @@ async fn native_transition_refreshes_quiescence_after_an_idle_redraw_refuses_sto
     assert_ne!(first_request.stop_id(), second_request.stop_id());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn native_transition_same_quiescence_refusal_is_not_replayed() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2628,6 +2711,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
     assert!(actual_request.expected_quiescence().is_none());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn runtime_recovery_attaches_each_stable_runtime_once_then_sleeps() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2705,6 +2789,7 @@ async fn runtime_recovery_attaches_each_stable_runtime_once_then_sleeps() {
     let _ = recovery.await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn runtime_recovery_authority_waits_for_operations_admitted_after_startup() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2871,11 +2956,13 @@ async fn runtime_recovery_authority_waits_for_operations_admitted_after_startup(
     let _ = recovery.await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn spawn_preview_can_project_the_canonical_root_without_persisting_it_in_the_plan() {
     assert_spawn_preview_can_project_root(true).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn spawn_preview_can_project_a_plain_folder_without_git() {
     assert_spawn_preview_can_project_root(false).await;
@@ -2938,6 +3025,7 @@ async fn assert_spawn_preview_can_project_root(with_git: bool) {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn initial_native_spawn_prepares_the_selected_provider_profile_before_launch() {
@@ -3031,6 +3119,7 @@ async fn initial_native_spawn_prepares_the_selected_provider_profile_before_laun
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn one_dispatch_binds_one_exact_session_and_replay_does_not_launch_again() {
     let (_root, state, launcher, prompt_deliverer, activity_observer) = fixture_with_observation(
@@ -3090,6 +3179,7 @@ async fn one_dispatch_binds_one_exact_session_and_replay_does_not_launch_again()
     assert_eq!(activity_requests[0].input_baseline_output_sequence, "8");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn bound_prompt_recovery_does_not_reconstruct_launch_only_inputs() {
     let (root, state, _launcher, _prompt_deliverer, _activity_observer) =
@@ -3196,6 +3286,7 @@ async fn bound_prompt_recovery_does_not_reconstruct_launch_only_inputs() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn one_dispatch_persists_the_advanced_successor_generation() {
     let (_root, state, launcher, _prompt_deliverer, _activity_observer) = fixture_with_observation(
@@ -3251,6 +3342,7 @@ async fn one_dispatch_persists_the_advanced_successor_generation() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn legacy_successor_effective_launch_self_heals_from_the_exact_hmux_receipt() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Advanced {
@@ -3293,6 +3385,7 @@ async fn legacy_successor_effective_launch_self_heals_from_the_exact_hmux_receip
     assert_eq!(repaired.session.as_ref(), Some(&session));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn legacy_successor_effective_launch_requires_an_exact_hmux_receipt() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Advanced {
@@ -3323,6 +3416,7 @@ async fn legacy_successor_effective_launch_requires_an_exact_hmux_receipt() {
     assert_eq!(raw.effective_launch_idempotency_key, None);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn legacy_successor_effective_launch_rejects_a_prepared_root_key_before_writing() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Advanced {
@@ -3355,6 +3449,7 @@ async fn legacy_successor_effective_launch_rejects_a_prepared_root_key_before_wr
     assert_eq!(raw.effective_launch_idempotency_key, None);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn explicit_source_permission_overrides_provider_default_and_replays_once() {
     let (_root, state, launcher, _prompt_deliverer, _activity_observer) =
@@ -3404,6 +3499,7 @@ async fn explicit_source_permission_overrides_provider_default_and_replays_once(
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn source_permission_generation_mismatch_fails_before_launch_or_persistence() {
     let (_root, state, launcher, _prompt_deliverer, _activity_observer) =
@@ -3429,6 +3525,7 @@ async fn source_permission_generation_mismatch_fails_before_launch_or_persistenc
     assert!(launcher.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn workflow_show_reads_only_the_exact_active_receipt() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -3480,6 +3577,7 @@ async fn workflow_show_reads_only_the_exact_active_receipt() {
     assert_eq!(error.code, "workflow_identity_conflict");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn worker_done_requires_the_exact_session_and_replays_one_completion() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -3563,6 +3661,7 @@ async fn worker_done_requires_the_exact_session_and_replays_one_completion() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn dispatch_context_batch_resolves_the_same_exact_context() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -3616,6 +3715,7 @@ async fn dispatch_context_batch_resolves_the_same_exact_context() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn closed_reporting_agent_candidate_is_terminal_without_mutating_dispatch() {
     for (label, advance, expected_code, expected_disposition) in [
@@ -3878,6 +3978,7 @@ async fn closed_reporting_agent_candidate_is_terminal_without_mutating_dispatch(
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn dispatch_context_batch_rejects_invalid_bounds_and_duplicates() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -3963,6 +4064,7 @@ async fn dispatch_context_batch_rejects_invalid_bounds_and_duplicates() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn event_read_batch_matches_the_scalar_receipt() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
@@ -4044,6 +4146,7 @@ async fn event_read_batch_matches_the_scalar_receipt() {
     assert_eq!(batch["receipt"]["results"][0]["receipt"], scalar["receipt"]);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn event_read_batch_rejects_invalid_bounds_and_correlations_as_terminal() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
@@ -4098,6 +4201,7 @@ async fn event_read_batch_rejects_invalid_bounds_and_correlations_as_terminal() 
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn event_read_route_batch_preserves_order_and_isolates_authority_failures() {
     let (root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
@@ -4336,6 +4440,7 @@ async fn event_read_route_batch_preserves_order_and_isolates_authority_failures(
     assert_eq!(invalid_nested["receipt"]["results"][2]["outcome"], "read");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn event_read_route_batch_rejects_the_whole_envelope_before_service_calls() {
     let (root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
@@ -4403,6 +4508,7 @@ async fn event_read_route_batch_rejects_the_whole_envelope_before_service_calls(
     fault_pool.close().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn dispatch_context_batch_isolates_an_invalid_session_item() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -4432,6 +4538,7 @@ async fn dispatch_context_batch_isolates_an_invalid_session_item() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn active_dispatch_rebinds_to_one_rehost_successor_and_replays() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -4576,6 +4683,7 @@ async fn active_dispatch_rebinds_to_one_rehost_successor_and_replays() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn active_dispatch_rebinds_after_idempotency_schema_defaults_evolve() {
     let (root, state, _launcher, _prompt_deliverer) =
@@ -4663,6 +4771,7 @@ async fn active_dispatch_rebinds_after_idempotency_schema_defaults_evolve() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pty_rebind_rejects_a_successor_paired_with_the_prepared_root_before_writing() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -4711,6 +4820,7 @@ async fn pty_rebind_rejects_a_successor_paired_with_the_prepared_root_before_wri
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn current_pty_dispatch_with_an_effective_key_does_not_require_the_hmux_ledger() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Advanced {
@@ -4772,6 +4882,7 @@ async fn current_pty_dispatch_with_an_effective_key_does_not_require_the_hmux_le
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn projected_dispatch_reconciles_from_durable_rehost_lineage() {
     let (root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -4850,6 +4961,7 @@ async fn projected_dispatch_reconciles_from_durable_rehost_lineage() {
     assert_eq!(reconciled["receipt"]["target"], json!(target));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn completed_projected_dispatch_reconciles_before_one_successor_enrollment() {
     let (root, state, launcher, prompt_deliverer) =
@@ -5093,6 +5205,7 @@ async fn completed_projected_dispatch_reconciles_before_one_successor_enrollment
     assert!(prompt_deliverer.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn stalled_or_failed_activity_is_durable_and_never_resends_the_prompt() {
     for (outcome, expected_state, expected_code) in [
@@ -5137,6 +5250,7 @@ async fn stalled_or_failed_activity_is_durable_and_never_resends_the_prompt() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn uncertain_response_stays_starting_and_replays_the_same_hmux_identity() {
     let (_root, state, launcher, prompt_deliverer) = fixture(vec![
@@ -5169,6 +5283,7 @@ async fn uncertain_response_stays_starting_and_replays_the_same_hmux_identity() 
     assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn coordinator_mismatch_fails_before_workflow_or_hmux_mutation() {
     let (_root, state, launcher, _prompt_deliverer) = fixture(Vec::new()).await;
@@ -5187,6 +5302,7 @@ async fn coordinator_mismatch_fails_before_workflow_or_hmux_mutation() {
     assert!(launcher.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn target_runtime_and_provider_preflight_fail_before_persistence() {
     let (_root, state, launcher, _prompt_deliverer) = fixture(Vec::new()).await;
@@ -5224,6 +5340,7 @@ async fn target_runtime_and_provider_preflight_fail_before_persistence() {
     assert!(launcher.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn definitive_hmux_refusal_is_durable_and_recoverable_without_relaunch() {
     let (_root, state, launcher, _prompt_deliverer) =
@@ -5241,6 +5358,7 @@ async fn definitive_hmux_refusal_is_durable_and_recoverable_without_relaunch() {
     assert_eq!(launcher.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn uncertain_prompt_write_is_never_replayed() {
     let (_root, state, launcher, prompt_deliverer) = fixture_with_delivery(
@@ -5267,6 +5385,7 @@ async fn uncertain_prompt_write_is_never_replayed() {
     assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn definitive_prompt_refusal_is_recorded_without_replay() {
     let (_root, state, launcher, prompt_deliverer) = fixture_with_delivery(
@@ -5293,6 +5412,7 @@ async fn definitive_prompt_refusal_is_recorded_without_replay() {
     assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn existing_exact_session_creates_one_durable_reporting_run_without_pty_delivery() {
     let (root, state, launcher, prompt_deliverer) =
@@ -5465,6 +5585,7 @@ async fn existing_exact_session_creates_one_durable_reporting_run_without_pty_de
     assert_eq!(idempotency_error.code, "orchestration_idempotency_conflict");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn durable_inbox_current_reconcile_ignores_a_shared_pty_create_authority() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -5541,6 +5662,7 @@ async fn durable_inbox_current_reconcile_ignores_a_shared_pty_create_authority()
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn durable_inbox_rebind_moves_only_the_session_without_a_create_receipt() {
     let (_root, state, _launcher, _prompt_deliverer) =
@@ -5619,6 +5741,7 @@ async fn durable_inbox_rebind_moves_only_the_session_without_a_create_receipt() 
     assert_eq!(persisted, target);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn mixed_durable_and_drainable_pty_rebind_uses_the_exact_target_create_key() {
     let (_root, mut state, _launcher, _prompt_deliverer) =
@@ -5786,6 +5909,7 @@ async fn mixed_durable_and_drainable_pty_rebind_uses_the_exact_target_create_key
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn completed_reporting_dispatch_drains_before_returning_one_successor() {
     let (root, state, launcher, prompt_deliverer) =
@@ -6122,6 +6246,7 @@ async fn completed_reporting_dispatch_drains_before_returning_one_successor() {
     assert!(prompt_deliverer.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn observed_completed_dispatch_remains_available_for_successor_enrollment() {
     let (_root, state, _launcher, _prompt_deliverer) =
@@ -6286,6 +6411,7 @@ async fn prepare_exact_session_message(state: &ServiceState) -> (Value, Value) {
     (context, body)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn empty_event_read_does_not_persist_unchanged_orchestration_state() {
     let (root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
@@ -6431,6 +6557,7 @@ async fn empty_event_read_does_not_persist_unchanged_orchestration_state() {
     fault_pool.close().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn event_read_batch_persists_once_and_rolls_back_observation_and_acknowledgement_together() {
     let (root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
@@ -6599,6 +6726,7 @@ async fn event_read_batch_persists_once_and_rolls_back_observation_and_acknowled
     fault_pool.close().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn exact_session_decision_answer_derives_authority_after_validating_opaque_fences() {
     let (_root, state, _launcher, prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -6826,6 +6954,7 @@ async fn exact_session_decision_answer_derives_authority_after_validating_opaque
     assert_eq!(generic_replay["receipt"]["idempotent"], true);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn exact_existing_session_persists_then_wakes_once_without_replaying_message_content() {
     let (root, state, launcher, prompt_deliverer) =
@@ -7006,6 +7135,7 @@ async fn exact_existing_session_persists_then_wakes_once_without_replaying_messa
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_wake_refused_by_a_busy_worker_is_delivered_once_the_worker_can_take_it() {
     let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -7078,6 +7208,7 @@ async fn a_wake_refused_by_a_busy_worker_is_delivered_once_the_worker_can_take_i
 /// spent held does not count against its 24-hour retry window: a message
 /// opened more than a day ago is still delivered once the hold ends, while
 /// one that waited as long for any other reason is not retried again.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_wake_held_at_a_provider_limit_keeps_its_retry_window() {
     for (refusal, retried) in [
@@ -7134,6 +7265,7 @@ async fn a_wake_held_at_a_provider_limit_keeps_its_retry_window() {
 /// A worker's acknowledgement also reads the Events after its cursor. A
 /// message that arrived while the worker was finishing that turn is then read
 /// but not handled, and nothing else wakes the idle worker for it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_deferred_wake_retries_until_the_worker_acknowledges_its_message() {
     let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -7241,6 +7373,7 @@ async fn a_deferred_wake_retries_until_the_worker_acknowledges_its_message() {
 /// prompts only for that current conversation, so a wake aimed at the id the
 /// Agent was bound with would be refused on every retry while the worker sits
 /// idle.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_wake_targets_the_conversation_its_session_runs_now() {
     let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -7334,6 +7467,7 @@ async fn a_wake_targets_the_conversation_its_session_runs_now() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn completed_exact_session_receives_updates_without_reopening_its_dispatch() {
     let (root, state, launcher, prompt_deliverer) = fixture_with_delivery(
@@ -7559,6 +7693,7 @@ async fn completed_exact_session_receives_updates_without_reopening_its_dispatch
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn uncertain_exact_session_wake_is_never_replayed() {
     let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -7594,6 +7729,7 @@ async fn uncertain_exact_session_wake_is_never_replayed() {
     assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn busy_exact_session_keeps_the_durable_message_queued_without_input() {
     let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -7619,6 +7755,7 @@ async fn busy_exact_session_keeps_the_durable_message_queued_without_input() {
     assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn production_sqlite_orchestration_store_conforms_to_the_human_decision_loop_without_pty_delivery()
  {

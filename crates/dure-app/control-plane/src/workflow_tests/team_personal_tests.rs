@@ -196,6 +196,7 @@ fn feature_missing(feature: &str) -> Value {
     json!({ "refused": "feature_missing", "why": { "feature": feature } })
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn retired_personal_operations_are_unsupported() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -218,6 +219,7 @@ async fn retired_personal_operations_are_unsupported() {
 
 /// A workspace nobody switched is off, and asking founds nothing. One that
 /// an older app switched keeps its choice, also for the next backend.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn status_preserves_the_stored_choice_without_blocking_messages() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -282,6 +284,7 @@ async fn status_preserves_the_stored_choice_without_blocking_messages() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_agents_channel_post_offers_no_choices() {
     let (_root, state) = turned_on().await;
@@ -296,6 +299,7 @@ async fn an_agents_channel_post_offers_no_choices() {
     assert_eq!(page[0].get("choices"), None);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn only_the_newest_direct_question_offers_choices_on_the_page_and_watch() {
     use super::team_personal_files_tests::direct_with;
@@ -376,6 +380,7 @@ async fn only_the_newest_direct_question_offers_choices_on_the_page_and_watch() 
 
 /// The person makes a channel and adds an agent this backend runs. The
 /// agent posts as itself, the person reads it, and nothing is signed.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_agent_of_this_backend_posts_and_its_person_reads_it() {
     let (_root, state) = turned_on().await;
@@ -421,6 +426,7 @@ async fn an_agent_of_this_backend_posts_and_its_person_reads_it() {
 /// says its turn is for a delivery the host never gave it, it is refused:
 /// no turn started with that delivery, so nothing is done in a sender's
 /// name. With the home's records unread, the second post would go through.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_agent_works_for_what_its_home_records_its_turn_is_for() {
     let (_root, state) = turned_on().await;
@@ -459,6 +465,7 @@ async fn an_agent_works_for_what_its_home_records_its_turn_is_for() {
 /// Only an agent this backend runs comes in, and only once its person adds
 /// it. One of another backend, or none at all, is refused: as the agent a
 /// request names, and as the agent its person registers.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn only_an_agent_this_backend_runs_comes_into_the_workspace() {
     let (_root, state) = turned_on().await;
@@ -497,6 +504,7 @@ async fn only_an_agent_this_backend_runs_comes_into_the_workspace() {
 /// Session its agent left for another (a process left there still names
 /// it), one two agents are bound to, and an agent this backend doesn't run
 /// whatever Session comes with it.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_terminal_speaks_as_its_agent_and_the_persons_own_shell_as_the_person() {
     let (_root, state) = turned_on().await;
@@ -585,6 +593,7 @@ async fn a_terminal_speaks_as_its_agent_and_the_persons_own_shell_as_the_person(
 /// What only a backend says on its own, who manages an agent and what
 /// became of a delivery, comes from no request: neither its person's nor an
 /// agent's.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn what_only_a_backend_says_is_taken_from_no_request() {
     let (_root, state) = turned_on().await;
@@ -612,6 +621,7 @@ async fn what_only_a_backend_says_is_taken_from_no_request() {
 /// Nobody else comes in: no invite, no join, no membership log, and nobody
 /// put in a channel who is not its person. What would let a second person
 /// in is not offered there.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn nobody_else_comes_into_the_personal_workspace() {
     let (_root, state) = turned_on().await;
@@ -647,6 +657,7 @@ async fn nobody_else_comes_into_the_personal_workspace() {
 
 /// The team link's operations reach none of it: the hosted list never shows
 /// it, and freezing or deleting it by its id finds nothing hosted.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_hosted_organizations_operations_never_reach_the_personal_workspace() {
     let (_root, state) = turned_on().await;
@@ -682,6 +693,7 @@ pub(super) async fn watch(state: &ServiceState, cursor: Option<&Value>) -> Value
 /// A window's watch starts with a gap, hears of what is logged as soon as it
 /// is, and with nothing to tell answers so after a few seconds with a cursor
 /// to go on from.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_window_hears_at_once_of_what_is_logged() {
     let (_root, state) = turned_on().await;
@@ -716,6 +728,7 @@ async fn a_window_hears_at_once_of_what_is_logged() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_personal_watch_refuses_an_agent_claim() {
     let (_root, state) = turned_on().await;

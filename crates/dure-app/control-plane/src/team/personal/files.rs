@@ -440,6 +440,7 @@ fn forget_received(store: &TeamStore, received: &Path) {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::local_name;

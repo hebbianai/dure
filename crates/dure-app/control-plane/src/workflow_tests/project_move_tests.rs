@@ -282,6 +282,7 @@ async fn apply(state: &ServiceState, plan: Value) -> Result<Value, BackendDispat
     .await
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn project_move_resumes_exact_history_at_destination_and_replays_one_writer() {
@@ -410,6 +411,7 @@ async fn project_move_resumes_exact_history_at_destination_and_replays_one_write
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn project_move_rejects_stale_preview_missing_history_and_unproven_stop_before_launch() {
     for boundary in [
@@ -479,6 +481,7 @@ async fn project_move_rejects_stale_preview_missing_history_and_unproven_stop_be
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn project_move_failed_start_keeps_source_workspace_and_journaled_repair() {
@@ -527,6 +530,7 @@ async fn project_move_failed_start_keeps_source_workspace_and_journaled_repair()
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn project_move_failed_start_rolls_back_through_existing_runtime_repair() {
@@ -590,6 +594,7 @@ async fn project_move_failed_start_rolls_back_through_existing_runtime_repair() 
     assert_eq!(launcher.requests().len(), 2);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn project_move_post_start_rejection_retains_target_before_uncertain_cleanup() {
@@ -704,6 +709,7 @@ fn write_idle_inspection(state: &mut ServiceState, revision: &str, output: &str,
     .unwrap();
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn project_move_live_preview_pins_idle_revision_and_output_without_stopping() {
     let (_root, _destination, mut state, launcher) = setup(Vec::new()).await;
@@ -733,6 +739,7 @@ async fn project_move_live_preview_pins_idle_revision_and_output_without_stoppin
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn project_move_does_not_substitute_a_later_idle_observation_before_or_after_admission() {
@@ -770,6 +777,7 @@ async fn project_move_does_not_substitute_a_later_idle_observation_before_or_aft
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn claude_project_move_keeps_exact_history_and_account_at_destination_after_reconnect() {
@@ -832,6 +840,7 @@ async fn claude_project_move_keeps_exact_history_and_account_at_destination_afte
 /// A move leaves Claude's record under the folder the conversation started in.
 /// Only the folder Hmux recorded for the ended session says where the next one
 /// starts, and without that it starts at the root (#2062).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_goes_on_where_the_ended_claude_session_ran() {
@@ -904,6 +913,7 @@ async fn a_restart_goes_on_where_the_ended_claude_session_ran() {
 /// Retrying a restart after an uncertain target launch keeps the subfolder
 /// frozen at transition admission even if that subfolder is removed before the
 /// retry (#2062).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_retry_keeps_its_admitted_subfolder_when_the_folder_disappears() {
@@ -1076,6 +1086,7 @@ async fn setup_sleeping_claude_subfolder_agent(
 /// A sleeping Agent whose frozen subfolder disappeared while it rested clears
 /// that folder when its wake is authorized and wakes at the checkout root
 /// (#2062).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_sleeping_agent_whose_subfolder_disappeared_wakes_at_the_root() {
@@ -1112,6 +1123,7 @@ async fn a_sleeping_agent_whose_subfolder_disappeared_wakes_at_the_root() {
 /// Once wake authorization clears a missing subfolder, a retry after an
 /// uncertain first launch still sends the checkout root even if the subfolder
 /// is recreated before the retry (#2062).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_sleeping_agent_wake_retry_stays_at_the_root_when_the_subfolder_returns() {
@@ -1176,6 +1188,7 @@ async fn a_sleeping_agent_wake_retry_stays_at_the_root_when_the_subfolder_return
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn claude_project_move_refuses_old_cli_before_any_stop_or_launch() {
     let (root, _destination, state, launcher) = setup_provider(Vec::new(), "claude").await;
@@ -1244,6 +1257,7 @@ impl BackgroundConversation {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn project_move_logs_why_a_probe_failed_without_changing_the_refusal() {
     let (root, _destination, mut state, _) = BackgroundConversation::new().setup(Vec::new()).await;
@@ -1317,6 +1331,7 @@ async fn project_move_logs_why_a_probe_failed_without_changing_the_refusal() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "background sessions aren't seen yet (#1954)")]
 async fn background_previews_have_their_own_conversation_to_find_in_the_process_table() {
@@ -1334,6 +1349,7 @@ async fn background_previews_have_their_own_conversation_to_find_in_the_process_
 
 /// From 2.1.285 `--resume` can open Claude's own background session in its old
 /// folder, so a move needs proof that none runs (#3893).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "background sessions aren't seen yet (#1954)")]
 async fn a_claude_terminal_moves_only_when_no_background_session_runs_its_conversation() {
@@ -1413,6 +1429,7 @@ async fn a_claude_terminal_moves_only_when_no_background_session_runs_its_conver
 
 /// A session goes on in the account it began on after Dure switched the
 /// conversation to another one, and only that account's list shows it (#3893).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "background sessions aren't seen yet (#1954)")]
 async fn a_background_session_on_an_account_the_conversation_left_holds_the_move_back() {
@@ -1485,6 +1502,7 @@ async fn a_background_session_on_an_account_the_conversation_left_holds_the_move
 
 /// The person can send the conversation to the background between the preview
 /// and the stop, which then keeps the running source.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "background sessions aren't seen yet (#1954)")]
 async fn a_background_session_that_starts_before_the_stop_keeps_the_source() {
@@ -1537,6 +1555,7 @@ async fn a_background_session_that_starts_before_the_stop_keeps_the_source() {
 }
 
 /// Or while it is stopped, before the launch.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "background sessions aren't seen yet (#1954)")]
 async fn a_background_session_that_starts_after_the_stop_keeps_the_target_from_starting() {
@@ -1583,6 +1602,7 @@ async fn a_background_session_that_starts_after_the_stop_keeps_the_target_from_s
 
 /// A client asks before it offers a move, and hears the preview's own refusal
 /// (#3893). A version that can't be read is no reason to withhold the move.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "background sessions aren't seen yet (#1954)")]
 async fn a_claude_terminal_says_before_a_preview_that_its_version_cannot_move() {
@@ -1625,6 +1645,7 @@ async fn a_claude_terminal_says_before_a_preview_that_its_version_cannot_move() 
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn concurrent_asks_whether_an_agent_can_move_share_one_version_probe() {
     let (root, _destination, state, _) = setup_provider(Vec::new(), "claude").await;
@@ -1646,6 +1667,7 @@ async fn concurrent_asks_whether_an_agent_can_move_share_one_version_probe() {
     assert_eq!(fs::read_to_string(probes).unwrap(), "x");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() {
@@ -1711,8 +1733,11 @@ async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() 
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod chat_move;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod occupied_target;
 pub(super) use source_busy::write_restart_inspection_for;
 mod source_busy;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod structured;

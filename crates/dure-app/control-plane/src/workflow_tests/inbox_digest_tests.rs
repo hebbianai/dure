@@ -71,6 +71,7 @@ async fn retry_at(state: &ServiceState, now: i64, attempted: &mut HashMap<String
     crate::interaction_wake::retry_queued_wakes(state, now, attempted).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn eight_work_wakes_for_an_exited_session_leave_the_retry_round_to_a_live_agent() {
     let reasons = [
@@ -140,6 +141,7 @@ async fn eight_work_wakes_for_an_exited_session_leave_the_retry_round_to_a_live_
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_backlog_held_by_unsent_text_reaches_the_worker_as_one_digest() {
     // Five opens and two retries are held; the third retry is written. The
@@ -256,6 +258,7 @@ async fn a_backlog_held_by_unsent_text_reaches_the_worker_as_one_digest() {
 /// (#2009), each with the name this backend has for its sender Agent, and no
 /// more than the wake stands for. A reference no wake names, or one that is
 /// only a prefix, names nothing.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_names_a_wakes_messages_with_their_senders_names() {
     let outcomes = std::iter::repeat_with(held)
@@ -326,6 +329,7 @@ async fn a_phone_names_a_wakes_messages_with_their_senders_names() {
     assert!(prefix.is_empty());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_held_backlog_under_five_gets_one_wake_and_the_rest_wait_for_its_read() {
     // Four opens are held and the first retry is written; the fake deliverer
@@ -391,6 +395,7 @@ async fn queued_until_read(state: &ServiceState) -> usize {
         .len()
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn messages_sent_before_the_worker_reads_its_wake_take_no_wake_of_their_own() {
     // One wake is written; the fake deliverer panics on any prompt after it.
@@ -433,6 +438,7 @@ async fn messages_sent_before_the_worker_reads_its_wake_take_no_wake_of_their_ow
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_the_last_read_did_not_return_gets_its_own_wake() {
     let outcomes = vec![DeliveryOutcome::Succeed; 3];
@@ -465,6 +471,7 @@ async fn a_message_the_last_read_did_not_return_gets_its_own_wake() {
     assert_eq!(woken["messages"][0]["text"], "Update 2.");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_wake_no_delivery_has_stands_for_nothing_here() {
     let (_root, state, _launcher, _deliverer) =
@@ -573,6 +580,7 @@ pub(super) async fn resume_inbox(
 /// Moving a worker's inbox to a new Session re-queues unread Messages once
 /// (`session_rebound`) so the new Session is woken once for the backlog,
 /// while already-read Messages are not re-announced (#2429).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn rebind_reannounces_unread_messages_once_and_skips_read_messages() {
     let (_root, state, _launcher, deliverer) =
@@ -677,6 +685,7 @@ async fn rebind_reannounces_unread_messages_once_and_skips_read_messages() {
 
 /// Flushing a Session's queued wakes delivers a held wake immediately when
 /// its turn ends, instead of waiting for the 30 s–5 min retry timer (#2410).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn flush_session_wakes_bypasses_the_retry_timer_when_the_session_is_ready() {
     let (_root, state, _launcher, deliverer) = fixture_with_delivery(
@@ -715,5 +724,6 @@ async fn flush_session_wakes_bypasses_the_retry_timer_when_the_session_is_ready(
     assert_eq!(deliverer.requests().len(), 2);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[path = "../../tests/workflow_tests/inbox_wake_policy.rs"]
 mod inbox_wake_policy;

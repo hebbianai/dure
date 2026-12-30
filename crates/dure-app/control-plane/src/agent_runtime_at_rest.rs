@@ -411,6 +411,7 @@ pub(crate) async fn before_prompt(
         .await
         .is_none_or(Tried::restarted)
 }
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};

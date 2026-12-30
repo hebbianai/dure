@@ -183,6 +183,7 @@ pub(crate) fn name_for_test(root: &Path) {
     Names::make(root).unwrap();
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use std::fs;

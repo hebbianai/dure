@@ -698,6 +698,7 @@ fn strip_ordered_list_prefix(line: &str) -> Option<&str> {
         .map(str::trim_start)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

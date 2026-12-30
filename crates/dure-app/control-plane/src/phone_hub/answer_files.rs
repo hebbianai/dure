@@ -572,6 +572,7 @@ impl Found {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

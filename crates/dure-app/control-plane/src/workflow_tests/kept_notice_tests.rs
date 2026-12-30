@@ -126,6 +126,7 @@ async fn until(what: &str, mut reached: impl AsyncFnMut() -> bool) {
 /// The lead's first check on #2651: a backend on a server, with no phone
 /// paired and no app connected, hosts its personal workspace by itself and
 /// keeps what its agent says. Its switch stays off, as nobody turned it on.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_with_no_phone_and_no_app_keeps_what_its_agent_says() {
     let (_root, state) = backend().await;
@@ -201,6 +202,7 @@ async fn a_server_with_no_phone_and_no_app_keeps_what_its_agent_says() {
     hub.await.unwrap();
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_late_older_desktop_read_does_not_release_a_held_push() {
     let (_root, state) = hosting().await;
@@ -235,6 +237,7 @@ async fn a_late_older_desktop_read_does_not_release_a_held_push() {
 /// This computer's pace and day hold back only the alert: past them an
 /// agent's notice is kept all the same, and the agent is told. The sender's
 /// own budget still refuses, with nothing kept.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn past_this_computers_limits_an_agents_notice_is_kept_without_an_alert() {
     let (root, state) = hosting().await;
@@ -305,6 +308,7 @@ async fn past_this_computers_limits_an_agents_notice_is_kept_without_an_alert() 
     assert_eq!(unread, [Some(2), Some(3), Some(3), Some(3)], "{page}");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_first_notice_past_the_day_alerts_once_for_work_and_the_next_sender_joins_the_summary()
 {
@@ -381,6 +385,7 @@ async fn the_first_notice_past_the_day_alerts_once_for_work_and_the_next_sender_
 /// three messages since alert past this computer's spent day, and spend
 /// none of it. Another agent starts a summary and the fourth joins the
 /// next one. Their answers still name the day limit.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_to_the_person_alerts_past_this_computers_day() {
     use super::team_personal_tests::{command, post};
@@ -436,6 +441,7 @@ async fn an_answer_to_the_person_alerts_past_this_computers_day() {
 /// the rest is spent, a notice that asks nothing joins the Work summary,
 /// and its answer says how much is kept for questions. A question still
 /// alerts by itself, until the whole day is spent.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_alerts_from_the_share_of_the_day_kept_for_it() {
     let (root, state) = hosting().await;
@@ -480,6 +486,7 @@ async fn a_question_alerts_from_the_share_of_the_day_kept_for_it() {
 /// agent's may be as long as a message, and what alerts and the feed carry
 /// is its beginning, with what looks like a secret taken out there and in
 /// what is kept. An app that has alerts turned off leaves it kept, unalerted.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_agents_notice_is_kept_and_its_alert_carries_the_beginning() {
     let (_root, state) = hosting().await;
@@ -545,6 +552,7 @@ async fn only_an_agents_notice_is_kept_and_its_alert_carries_the_beginning() {
 /// kept. One longer than an alert carries is then shown nowhere rather than
 /// in part, and costs nothing: neither the agent's budget nor this
 /// computer's day. A short one is shown as before.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_notice_that_could_not_be_kept_is_shown_whole_or_not_at_all() {
     let (root, state) = backend().await;
@@ -575,6 +583,7 @@ async fn a_notice_that_could_not_be_kept_is_shown_whole_or_not_at_all() {
 /// one the agent's notices are kept in. An agent it does not run is refused.
 /// Once the agent is removed, the list still names it, by the name it last
 /// had, and says it is gone.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_person_opens_an_agents_conversation_which_stays_once_it_is_gone() {
     let (_root, state) = hosting().await;
@@ -622,6 +631,7 @@ async fn the_person_opens_an_agents_conversation_which_stays_once_it_is_gone() {
 /// its seat in the sidebar the screen published, which holds a name a person
 /// gave it there, never the name it was started with. With no seat, by its
 /// record. Once it is gone, the name it was shown by last stays.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_list_names_an_agent_as_the_desktop_shows_it() {
     use dure_hub_protocol::catalog::SessionPresentation;
@@ -691,6 +701,7 @@ async fn remove(state: &ServiceState, chat: &ChatConversation) {
 /// names them. The backend finds the uploader as it finds a notice's
 /// sender. A file another agent uploaded is never carried: the notice is
 /// then not kept, and its words alone are shown nowhere.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agents_notice_carries_the_files_it_uploaded() {
     use super::team_personal_files_tests::{PLAN, upload};
@@ -782,6 +793,7 @@ async fn an_agents_notice_carries_the_files_it_uploaded() {
 /// the question, open, in the agent's words. A question the host refuses is
 /// kept nowhere and shown nowhere, and the receipt says why. Only an agent's
 /// notice, which is kept, asks.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
     let (_root, state) = hosting().await;
@@ -856,6 +868,7 @@ async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
 /// where the agent runs, and the agent names the newest decision it read.
 /// Nothing is held for an agent that names none, as one from before does,
 /// nor for a question that asks leave.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_waits_until_its_agent_read_what_the_person_decided() {
     let (root, state) = hosting().await;
@@ -983,6 +996,7 @@ async fn runs_in(state: &ServiceState, folder: &Path) {
 /// worktrees share, also for an agent in a folder deep inside it. A folder
 /// whose name the host can't keep names none, and its question goes out as
 /// ever.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_s_project_is_its_repository_and_one_without_a_name_goes_out() {
     let (root, state) = hosting().await;
@@ -1030,6 +1044,7 @@ async fn a_question_s_project_is_its_repository_and_one_without_a_name_goes_out(
 /// follow-up notices in the same conversation, and caps the desktop-receipt
 /// wait when the backend response budget is already spent so a kept message
 /// never times out the CLI (#3042).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agents_notice_reports_step_timings_and_caps_desktop_wait_on_spent_budget() {
     let (_root, state) = hosting().await;
@@ -1085,6 +1100,7 @@ async fn an_agents_notice_reports_step_timings_and_caps_desktop_wait_on_spent_bu
 /// A question that says what its agent goes on with passes once its time
 /// came with no answer (#2843): the route passes it, and its agent is told
 /// once, in its own words. The person may still choose on its card.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_whose_time_came_passes_and_its_agent_is_told_once() {
     use crate::phone_hub::personal_route::{Route, Runtimes, pass};
@@ -1176,6 +1192,7 @@ async fn a_question_whose_time_came_passes_and_its_agent_is_told_once() {
 /// A question whose agent can't be told when its time comes, as while it
 /// launches, stays open and is looked at again a minute later; it passes
 /// once its agent can hear it (#2843).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_whose_agent_cannot_hear_it_yet_waits_and_is_looked_at_again() {
     use crate::agent_inbox::AgentInbox;

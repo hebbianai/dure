@@ -1104,6 +1104,7 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
     })
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

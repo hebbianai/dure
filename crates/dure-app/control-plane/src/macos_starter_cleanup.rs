@@ -168,6 +168,7 @@ pub fn reap_orphaned_jobs() {
 #[cfg(not(target_os = "macos"))]
 pub fn reap_orphaned_jobs() {}
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

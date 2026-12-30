@@ -45,6 +45,7 @@ fn refused(result: Result<Value, BackendDispatchError>) -> String {
 /// of one move, read back with each Agent's Run parent, and announced to the
 /// clients that show it. Choosing again changes nothing and announces
 /// nothing.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_choice_is_recorded_read_back_and_announced() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -139,6 +140,7 @@ async fn a_choice_is_recorded_read_back_and_announced() {
 /// this backend doesn't know, the manager among the Agents moved, or one
 /// below an Agent moved. A manager in another of this backend's projects is
 /// a manager like a Run parent there. Nothing of a refused move is recorded.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_choice_that_cannot_hold_is_refused_whole() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -219,6 +221,7 @@ async fn a_choice_that_cannot_hold_is_refused_whole() {
 /// An Agent without a choice is managed by the parent its Run recorded, and
 /// a choice overrides that parent without changing the Run. Following a Run
 /// parent up also refuses a loop.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_choice_overrides_the_run_parent_without_changing_the_run() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -353,6 +356,7 @@ async fn a_choice_overrides_the_run_parent_without_changing_the_run() {
 
 /// Two crossing moves sent at once can't both pass the loop check: they are
 /// checked one at a time, so the second sees the first and is refused.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn crossing_moves_sent_at_once_never_store_a_loop() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -450,6 +454,7 @@ async fn with_servers() -> (tempfile::TempDir, ServiceState) {
 /// Issue #2823: an agent of a server goes under one of this computer's and
 /// out again, by this computer's record, which its clients are told of. The
 /// manager has to be an agent here, and the server keeps its own top level.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_agent_of_a_server_goes_under_one_of_this_computers() {
     let (_root, state) = with_servers().await;
@@ -500,6 +505,7 @@ async fn an_agent_of_a_server_goes_under_one_of_this_computers() {
 
 /// A server can have an agent with the ID of one here: what is recorded of
 /// the one changes nothing of the other.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_servers_agent_with_an_id_of_this_computers_changes_nothing_here() {
     let (_root, state) = with_servers().await;
@@ -528,6 +534,7 @@ async fn a_servers_agent_with_an_id_of_this_computers_changes_nothing_here() {
 /// profile is pinned to that: it keeps the server's ID and what is under it.
 /// Pointed at another Dure home or host, or pinning another key, it loses
 /// both, also once it points back.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_move_outlives_an_update_of_the_server_and_no_other_move_of_its_profile() {
     let (_root, state) = with_servers().await;
@@ -566,6 +573,7 @@ async fn a_move_outlives_an_update_of_the_server_and_no_other_move_of_its_profil
 
 /// A profile that was removed and added again, pointing where it did, has
 /// none of what was kept for it, whether this backend ran meanwhile or not.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_removed_profile_takes_its_moves_along() {
     let (_root, state) = with_servers().await;
@@ -578,6 +586,7 @@ async fn a_removed_profile_takes_its_moves_along() {
 /// Two profiles of one backend show the same moves. They are of one only when
 /// each's server proves itself to the other and serves it: not two Dure homes
 /// of one account, and not where one pins a key the other doesn't.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn profiles_of_one_server_share_its_moves() {
     const BOTH: [(&str, &str); 2] = [HOST_KEY, OTHER_KEY];
@@ -617,6 +626,7 @@ async fn profiles_of_one_server_share_its_moves() {
 /// An app of the version before asks this backend for the recorded Runs by
 /// an operation that is gone. It reads that refusal as a backend that keeps
 /// none, and leaves each nested Run where it last showed it (#2823).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_app_of_the_version_before_is_told_the_old_read_is_unsupported() {
     let (_root, state) = with_servers().await;

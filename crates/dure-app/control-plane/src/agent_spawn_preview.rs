@@ -1,4 +1,5 @@
 mod account;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(all(test, unix))]
 mod occupied_folder_tests;
 mod provider;
@@ -793,6 +794,7 @@ pub(crate) fn occupied_spawn_refusal_with_alternative(
     refused
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[test]
 fn windows_account_refusal_is_terminal() {
     let check = crate::runtime_login_failures::WINDOWS_ACCOUNT_REFUSAL;

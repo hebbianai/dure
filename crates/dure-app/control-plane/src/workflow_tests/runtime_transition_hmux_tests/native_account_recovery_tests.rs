@@ -423,6 +423,7 @@ pub(super) async fn recovery_rows(state: &ServiceState, agent_id: &AgentIdV1) ->
         .count()
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_usage_limit_switches_account_and_continues_uses_real_hmux() {
@@ -649,6 +650,7 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
 /// the same kind of plan and continues the conversation there (#1716). One
 /// stored with its account ID alone moves too while its login is older than
 /// its Host, and stays where its account's folder was replaced since.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_terminal_agent_moves_from_the_login_it_was_started_on_uses_real_hmux() {
@@ -793,6 +795,7 @@ async fn a_terminal_agent_moves_from_the_login_it_was_started_on_uses_real_hmux(
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
@@ -947,6 +950,7 @@ exec sleep 300
 /// by process ID and program, not of the helper that ended with the provider
 /// (#4681).
 // It ends the server its provider left with a Unix signal.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
@@ -1074,6 +1078,7 @@ async fn native_limit_move_names_the_server_the_stopped_session_left_uses_real_h
 /// a typed limit: the real stop ends the session unfenced, the chosen
 /// account resumes the conversation, and the new session goes on with the
 /// turn (#2662).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_account_switch_at_a_used_up_account_goes_past_its_dialog_uses_real_hmux() {
@@ -1175,6 +1180,7 @@ async fn native_account_switch_at_a_used_up_account_goes_past_its_dialog_uses_re
 /// default Preserve switch is refused while the provider asks a question, and
 /// moves the same conversation to the chosen account once it is stopped at
 /// its sign-in.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_account_switch_moves_a_signed_out_agent_uses_real_hmux() {
@@ -1427,6 +1433,7 @@ const TEN_MINUTES_MS: i64 = 10 * 60 * 1000;
 
 /// A question on the next account is a wait for a person, not a runtime that
 /// failed to start. While it stands the owner sleeps, and the answer wakes it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn an_unanswered_question_after_a_move_wakes_recovery_once_answered_uses_real_hmux() {
@@ -1449,6 +1456,7 @@ async fn an_unanswered_question_after_a_move_wakes_recovery_once_answered_uses_r
 }
 
 /// A long wait outlives a Host that does not answer one look.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_failed_look_at_the_host_keeps_the_continuation_uses_real_hmux() {
@@ -1466,6 +1474,7 @@ async fn a_failed_look_at_the_host_keeps_the_continuation_uses_real_hmux() {
 /// A person who answered and finished a turn between two looks continued the
 /// conversation, though the Host shows it at rest again. That holds right
 /// after the switch as well as long after it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_turn_after_the_answer_supersedes_the_continuation_uses_real_hmux() {
@@ -1491,6 +1500,7 @@ async fn a_turn_after_the_answer_supersedes_the_continuation_uses_real_hmux() {
 /// A person who typed right after the switch continued the conversation, even
 /// when their turn ends while the runtime could still be starting. A turn
 /// nobody saw begin is the provider's own, and the continuation still goes out.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_turn_seen_running_after_a_move_supersedes_the_continuation_uses_real_hmux() {
@@ -1731,6 +1741,7 @@ async fn wake_hold_until(
     .await
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn an_inbox_wake_is_held_only_until_a_recorded_reset_uses_real_hmux() {
@@ -1775,6 +1786,7 @@ async fn an_inbox_wake_is_held_only_until_a_recorded_reset_uses_real_hmux() {
     .unwrap();
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_usage_limit_continues_after_the_reset_uses_real_hmux() {
@@ -1863,6 +1875,7 @@ async fn a_limit_with_a_recorded_reset_waits_for_it_without_typing() {
 /// shows the same stop again. A look at the Host in between leaves the wait
 /// to that turn's end, and the wait outlives the prompt (#2466).
 // Its provider reads its states from a Unix named pipe.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
@@ -2332,6 +2345,7 @@ async fn a_turn_after_the_limit(
 /// Once the limit reset, Claude Code runs a cron job's prompt as a real turn.
 /// Its end leaves the interrupted task to recovery, while the end of a turn a
 /// person started ends the wait (#2487).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_scheduled_turn_keeps_the_wait_a_persons_ends_it_uses_real_hmux() {
@@ -2470,6 +2484,7 @@ async fn a_second_limit(
 /// turn the conversation finished since the last wait still makes the next
 /// limit a new one, which waits for its own reset. Refused again with nothing
 /// finished, the terminal waits for a person (#3611).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_limit_after_a_finished_turn_waits_with_a_cron_job_scheduled_uses_real_hmux() {
@@ -2488,6 +2503,7 @@ async fn a_limit_after_a_finished_turn_waits_with_a_cron_job_scheduled_uses_real
     assert_eq!(hold, Err("agent_recovery_accounts_exhausted"));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
@@ -2564,6 +2580,7 @@ async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
 /// anything runs, the same switch is refused. A switch whose launch was
 /// refused that way, as 0.2.138 refused it, resumes, and the resumed session
 /// is told the same way.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux() {
@@ -2934,6 +2951,7 @@ async fn held(state: &ServiceState, agent_id: &AgentIdV1) -> Option<String> {
 /// Once its person allowed it, a Claude terminal at its limit goes on in a
 /// Codex terminal by itself (#2857): not for a stop from before that, and not
 /// while text stands unsent in it, which says why it waits.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_terminal_goes_on_in_codexs_terminal_by_itself_uses_real_hmux() {
@@ -3009,6 +3027,7 @@ async fn a_terminal_goes_on_in_codexs_terminal_by_itself_uses_real_hmux() {
 /// A terminal that may not go on elsewhere stays, and never says that it only
 /// waits for its unsent text: its conversation can't be read, or a recovery
 /// group keeps its account's work apart.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_terminal_that_may_not_go_on_elsewhere_stays_uses_real_hmux() {
@@ -3050,6 +3069,7 @@ async fn a_terminal_that_may_not_go_on_elsewhere_stays_uses_real_hmux() {
 
 /// A usage reading taken while the move waits for unsent text says that the
 /// limit is over: the terminal stays, also once the text is gone.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_waiting_move_ends_with_its_limit_uses_real_hmux() {
@@ -3104,6 +3124,7 @@ async fn a_waiting_move_ends_with_its_limit_uses_real_hmux() {
 
 /// The permission taken back while the move waits for unsent text ends the
 /// move: once the text is gone, the terminal is as it was.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_permission_taken_back_ends_a_waiting_move_uses_real_hmux() {
@@ -3144,6 +3165,7 @@ async fn a_permission_taken_back_ends_a_waiting_move_uses_real_hmux() {
 /// A Claude terminal at its limit goes on in a Codex terminal by its person's
 /// own act (#2857): refused, with nothing stopped, while its conversation
 /// can't be read, and else handed over once from the transcript.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
@@ -3262,6 +3284,7 @@ async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
 /// Unsent text holds a move to Codex that waits (#2857), also at a limit, where
 /// a change of account goes over it. Once it is cleared the terminal moves, and
 /// its handover is typed once.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_move_that_waits_keeps_a_terminals_unsent_text_uses_real_hmux() {
@@ -3306,6 +3329,7 @@ async fn a_move_that_waits_keeps_a_terminals_unsent_text_uses_real_hmux() {
 
 /// A terminal at rest is told of its work and, last of all, to wait (#2857):
 /// moving it starts nothing, also where its last turn never finished.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_resting_terminal_is_told_to_wait_uses_real_hmux() {
@@ -3344,6 +3368,7 @@ async fn a_resting_terminal_is_told_to_wait_uses_real_hmux() {
 /// Codex may not know the folder that Claude's terminal runs in (#2857). A move,
 /// the person's own or one at a limit, asks first and leaves the terminal
 /// running; Trust alone moves it, with its handover told once.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_terminal_whose_folder_codex_may_not_trust_stays_until_answered_uses_real_hmux() {
@@ -3438,6 +3463,7 @@ fn named_modes(request: &WorkflowSessionLaunchRequestV1) -> Vec<&str> {
 /// Claude terminal by itself (#2857). Nobody chose a permission mode there, so
 /// each start names Default, whatever the account's settings store, until its
 /// person picks one.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
@@ -3635,6 +3661,7 @@ async fn a_codex_terminal_goes_on_in_claudes_by_itself_uses_real_hmux() {
 /// terminal runs on while its conversation can't be read or Claude may not trust
 /// the folder. Claude's own settings pick the permission mode, as for any
 /// terminal a person starts.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
@@ -3791,6 +3818,7 @@ async fn a_terminal_goes_back_to_claudes_terminal_uses_real_hmux() {
 
 /// Trust given once a terminal's program has exited by itself starts no other.
 // It ends the program with a Unix signal.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
@@ -3822,6 +3850,7 @@ async fn a_terminal_that_exits_takes_its_folder_question_with_it_uses_real_hmux(
 
 /// After a change whose new session didn't start, a move to Codex (#2857) is
 /// refused while the conversation can't be read, and goes on once it can.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_terminals_move_after_a_failed_change_needs_its_conversation_uses_real_hmux() {
@@ -3901,6 +3930,7 @@ async fn a_terminals_move_after_a_failed_change_needs_its_conversation_uses_real
 /// and the source never starts again. Where the new terminal's Host still
 /// holds what it is told as that backend quits too, the next one says that it
 /// may not have arrived.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_terminals_move_cut_off_after_its_stop_finishes_in_codexs_terminal_uses_real_hmux() {

@@ -678,6 +678,7 @@ fn new_notice_id() -> Result<AgentClientMessageIdV1, BackendDispatchError> {
         .map_err(|_| BackendDispatchError::from("child_result_notice_invalid"))
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

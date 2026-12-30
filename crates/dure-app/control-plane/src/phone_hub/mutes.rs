@@ -48,6 +48,7 @@ fn answer(set: Option<Result<AgentMuteWriteV1, SetRefusal>>) -> Option<HubAgentS
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

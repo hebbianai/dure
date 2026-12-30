@@ -83,6 +83,7 @@ fn stage_error(receipt: &Value) -> Option<&str> {
         .or_else(|| receipt["recovery"]["error_code"].as_str())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn spawn_resumes_an_exact_conversation_in_a_new_terminal_agent() {
     let (_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -142,6 +143,7 @@ async fn spawn_resumes_an_exact_conversation_in_a_new_terminal_agent() {
 /// A conversation that started in a worktree resumes there. The CLI names the
 /// worktree only by its folder (`--worktree`); the plan freezes that checkout,
 /// and its printed Apply replays the same plan after work moved the checkout.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn spawn_resumes_a_conversation_in_the_worktree_its_folder_names() {
     let (_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -310,6 +312,7 @@ fn succeeding(starts: usize) -> Vec<LaunchOutcome> {
 
 /// The start finds the folder once at preview and names it when asked, while
 /// the Agent's workspace stays the checkout.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn spawn_resumes_a_claude_conversation_in_the_subfolder_it_started_in() {
@@ -355,6 +358,7 @@ async fn spawn_resumes_a_claude_conversation_in_the_subfolder_it_started_in() {
 /// A retry after an uncertain launch must send the exact same Hmux working
 /// directory even when the subfolder disappears or appears between tries, so
 /// Hmux reconciles to the running session instead of stopping it (#2062).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn spawn_retry_after_uncertain_launch_keeps_frozen_subfolder_even_when_folder_is_gone() {
@@ -413,6 +417,7 @@ async fn spawn_retry_after_uncertain_launch_keeps_frozen_subfolder_even_when_fol
 
 /// Claude finds a conversation by its ID from the root too, so a start that
 /// can't use the recorded folder is neither refused nor put anywhere else.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn spawn_resumes_any_other_claude_conversation_at_the_root() {
@@ -474,6 +479,7 @@ async fn spawn_resumes_any_other_claude_conversation_at_the_root() {
     starts_at(&below, request).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn spawn_refuses_a_held_conversation_and_the_same_apply_resumes_after_it_exits() {
     let (_root, state, launcher, _) = fixture(vec![
@@ -523,6 +529,7 @@ async fn spawn_refuses_a_held_conversation_and_the_same_apply_resumes_after_it_e
 /// Real Hmux holds the conversation's single-writer reservation: a second
 /// Agent is refused while the first runs, the first keeps running, and the
 /// refused Apply resumes the conversation once the first has stopped.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux; run pnpm test:hmux-conversation-resume"]
 async fn conversation_resume_uses_real_hmux() {
@@ -619,6 +626,7 @@ async fn started_providers(arguments: &Path, count: usize) -> String {
     .unwrap_or_else(|_| panic!("provider {count} must actually start"))
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn shutdown_refuses_an_exact_resume_before_launch() {
     let (_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;

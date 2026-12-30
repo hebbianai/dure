@@ -131,6 +131,7 @@ pub(super) async fn remove(state: &ServiceState, agent_id: &AgentIdV1) {
         .unwrap();
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_lead_counts_its_agents_its_goal_and_what_waits_in_its_queue() {
     let (_root, state, _launcher, _prompt_deliverer) =
@@ -196,6 +197,7 @@ async fn a_chat_lead_counts_its_agents_its_goal_and_what_waits_in_its_queue() {
 /// A worker whose brief the Host holds, as behind a first-run question, goes on
 /// once a person answers, so its lead manages it. One whose provider never
 /// started is nothing to lose.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_worker_counts_from_its_start_whatever_its_launch_came_to() {
     let (_root, mut state, _launcher, _prompt_deliverer) = fixture_with_delivery(
@@ -236,6 +238,7 @@ async fn a_worker_counts_from_its_start_whatever_its_launch_came_to() {
 
 /// An answer to the Agent's own question waits in the same inbox. The question
 /// itself is the Agent's own record.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_answer_the_agent_has_not_read_is_at_stake() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -284,6 +287,7 @@ async fn an_answer_the_agent_has_not_read_is_at_stake() {
     assert_eq!(stake(&state, agent_id.as_str()).await, at_stake(0, None, 0));
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_terminal_agent_counts_the_messages_it_has_not_read() {
     let (_root, state, _launcher, _prompt_deliverer) =
@@ -309,6 +313,7 @@ async fn a_terminal_agent_counts_the_messages_it_has_not_read() {
     assert_eq!(stake(&state, "coordinator-1").await, at_stake(0, None, 0));
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_stake_of_an_unknown_agent_or_a_wrong_request_is_refused() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;

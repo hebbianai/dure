@@ -747,5 +747,6 @@ pub(super) async fn native_final_turns(
     .map_err(|_| "agent_runtime_native_history_unavailable".into())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests;

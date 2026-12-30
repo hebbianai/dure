@@ -145,6 +145,7 @@ impl HostAbsences {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use dure_app::{AGENT_CHECKPOINT_SCHEMA_VERSION_V1, RuntimeKindIdV1, SessionBindingRecordV1};

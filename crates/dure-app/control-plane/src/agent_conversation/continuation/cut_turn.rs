@@ -671,6 +671,7 @@ fn one_line(text: &str, chars: usize) -> String {
     format!("{kept}…")
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use dure_app::{

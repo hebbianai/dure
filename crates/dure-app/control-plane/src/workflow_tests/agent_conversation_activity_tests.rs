@@ -125,6 +125,7 @@ async fn assert_quiet(feed: &mut ActivityFeed, state: &ServiceState) {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_agent_reports_each_state_once_without_a_pane_and_exits_only_when_stopped() {
     let chat = chat_agent().await;
@@ -331,6 +332,7 @@ async fn a_chat_agent_reports_each_state_once_without_a_pane_and_exits_only_when
     assert_eq!(snapshot[0].lifecycle, ActivityLifecycle::Exited);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn dropped_announcements_are_answered_with_a_fresh_snapshot() {
     let chat = chat_agent().await;
@@ -443,6 +445,7 @@ pub(super) fn host_chat_runtime(state: &mut ServiceState, runtime: HostingChatRu
 /// conversation says it is doing (#1791), as the app reads it. The Agent
 /// comes with the name this backend records for it, so a listing names a
 /// Chat Run no app lists as `dure ls` names a terminal Run (#2003).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
     let (_root, state, binding, relay) = hosted_chat().await;
@@ -521,6 +524,7 @@ async fn hosted_chat() -> (
     (_root, state, binding, relay)
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_row_marks_a_turn_finished_while_the_same_input_waits() {
     use dure_app::AgentTimelineLifecycleStateV1::{TurnCompleted, TurnStarted};
@@ -607,6 +611,7 @@ async fn a_chat_row_marks_a_turn_finished_while_the_same_input_waits() {
 /// that doesn't report the fact and one that doesn't answer in time leave the
 /// field out, and the listing never waits on a provider past its deadline.
 /// During a turn no provider is asked (#2723).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_row_carries_the_background_work_its_provider_reports() {
     let ChatAgent {
@@ -676,6 +681,7 @@ async fn a_chat_row_carries_the_background_work_its_provider_reports() {
 /// A row whose conversation waits on a failed turn says why it failed, as a
 /// terminal row's Host does, and when the limit it stopped at resets (#2672).
 /// The next turn clears both.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_row_stopped_at_its_providers_limit_says_so_and_when_it_resets() {
     let ChatAgent {
@@ -734,6 +740,7 @@ async fn a_chat_row_stopped_at_its_providers_limit_says_so_and_when_it_resets() 
 /// row of that Session names the Agent from the runtime's launch record, so a
 /// sender reaches the conversation and never writes into the relay's
 /// terminal (#1893). A Session the record does not name stays unnamed.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_relay_whose_chat_runtime_is_not_attached_yet_names_its_agent() {
     let ChatAgent {
@@ -781,6 +788,7 @@ async fn a_relay_whose_chat_runtime_is_not_attached_yet_names_its_agent() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_agent_whose_runtime_is_changing_is_starting() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -808,6 +816,7 @@ fn announces(
 /// A conversation that could not be read as it changed may wait on a person
 /// and change no more. It is read again soon, whether nothing else happens
 /// or another one streams.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_conversation_that_could_not_be_read_is_read_again() {
     for streaming in [false, true] {
@@ -867,6 +876,7 @@ async fn a_conversation_that_could_not_be_read_is_read_again() {
 
 /// Streamed text is taken as it comes, also while changes are gathered: left
 /// in the channel it would fill it, and cost a fresh snapshot.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn streamed_text_is_taken_as_it_comes() {
     let chat = chat_agent().await;
@@ -898,6 +908,7 @@ async fn streamed_text_is_taken_as_it_comes() {
 /// not still connecting: the activity tier reports `exited` and `observe_agent`
 /// reports `stopped`, while `chat_runtime` keeps it distinct from a stopped
 /// agent so the phone still lists it (#2439).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_parked_repair_required_chat_agent_reads_as_exited_not_connecting() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -988,6 +999,7 @@ async fn a_parked_repair_required_chat_agent_reads_as_exited_not_connecting() {
 /// A hibernated (dormant) Chat agent is stopped until input wakes it, never
 /// still connecting: `chat_runtime` reports `Dormant`, the activity tier
 /// reports `exited` and `observe_agent` reports `stopped`.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_dormant_hibernated_chat_agent_reads_as_exited_not_connecting() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -1089,6 +1101,7 @@ async fn a_dormant_hibernated_chat_agent_reads_as_exited_not_connecting() {
 /// names the runtime's code beside it. The reading lasts for that exact
 /// binding: a changed binding reads as its timeline says, and so does the
 /// conversation once a runtime registers, its prompt still queued.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_error() {
     let ChatAgent {
@@ -1401,6 +1414,7 @@ async fn subscribe_activity(
 /// The since form, the whole way over the backend's socket: a subscriber
 /// that asks for it is told when an open request began, as its provider left
 /// it undated. One that asks for the wait form alone is not (#4149).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_subscriber_that_asks_for_the_since_form_hears_when_a_request_began() {
     let chat = chat_agent().await;
@@ -1429,6 +1443,7 @@ async fn a_subscriber_that_asks_for_the_since_form_hears_when_a_request_began() 
 }
 
 /// A failed turn is dated the same way (#4550), and only in the since form.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_subscriber_that_asks_for_the_since_form_hears_when_a_turn_failed() {
     let chat = chat_agent().await;
@@ -1464,6 +1479,7 @@ async fn a_subscriber_that_asks_for_the_since_form_hears_when_a_turn_failed() {
 /// Why a turn failed goes only to a subscriber that asks for the failure form
 /// (#4550): the reason, and the class and status the provider gave, which
 /// stand in rows of their own before the failure. Its words stay here.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_subscriber_that_asks_for_the_failure_form_hears_why_a_turn_failed() {
     let chat = chat_agent().await;
@@ -1515,6 +1531,7 @@ async fn a_subscriber_that_asks_for_the_failure_form_hears_why_a_turn_failed() {
 /// A turn Dure closed because nobody knows whether the agent has its prompt
 /// says so itself, with the code its row has: a reader needs no other fact to
 /// tell it from one that failed (#4817).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_failure_no_one_confirmed_names_that_as_its_cause() {
     let code = dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE;
@@ -1559,6 +1576,7 @@ async fn a_failure_no_one_confirmed_names_that_as_its_cause() {
 /// what a prompt waiting on a person waits on, in the record it opens with
 /// and in each change, and is sent the record without it once a runtime
 /// registers. One that doesn't require it opens with no wait.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_subscriber_that_asks_for_the_wait_form_hears_what_a_prompt_waits_on() {
     let ChatAgent {
@@ -1653,6 +1671,7 @@ async fn a_subscriber_that_asks_for_the_wait_form_hears_what_a_prompt_waits_on()
 /// A turn that a passing fault cut off is no error while recovery gets to
 /// take it up (#4529). When it doesn't, the feed says so without another
 /// change of the conversation.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_passing_fault_nobody_repairs_becomes_an_error_by_itself() {
     let chat = chat_agent().await;

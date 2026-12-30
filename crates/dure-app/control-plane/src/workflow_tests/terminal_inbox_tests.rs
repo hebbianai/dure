@@ -90,6 +90,7 @@ async fn occurrence(state: &ServiceState) -> dure_app::ScheduleOccurrenceRecordV
 /// refusal while the person's unsent text is open leaves it to the sender's
 /// next try; once typed, it is never typed again, however often it is handed
 /// on.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_terminal_without_an_inbox_is_given_the_message_as_typed_text_once() {
     let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -267,6 +268,7 @@ async fn check_views(
     assert_eq!(read["answer"]["with"]["messages"][0], *message);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn typing_and_retrying_a_refusal_never_read_as_uncertain() {
     use crate::phone_hub::personal_delivery::annotate;
@@ -331,6 +333,7 @@ async fn edit(state: &ServiceState, dm: &dure_team::id::ResourceId) {
     assert_eq!(result["reply"]["reply"], "done", "{result}");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_clears_uncertainty_on_pages_events_and_phones() {
     let outcomes = vec![DeliveryOutcome::Fail("hmux_prompt_timeout", true)];
@@ -374,6 +377,7 @@ async fn an_answer_clears_uncertainty_on_pages_events_and_phones() {
 
 /// A later message in a turn can hold up settlement. The Host's answer
 /// for the first one already distinguishes a lost receipt from acceptance.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_completed_attempt_can_be_uncertain_before_the_release_settles() {
     use crate::phone_hub::personal_route::hand_only;
@@ -405,6 +409,7 @@ async fn a_completed_attempt_can_be_uncertain_before_the_release_settles() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn deleting_while_typing_keeps_the_confirmation_without_a_notice() {
     let (_root, _repository, state, agent, prompts, release) =
@@ -459,6 +464,7 @@ async fn deleting_while_typing_keeps_the_confirmation_without_a_notice() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_sending_agent_can_read_the_uncertain_recipient_of_its_post() {
     use super::team_personal_tests::{add, notes};
@@ -491,6 +497,7 @@ async fn a_sending_agent_can_read_the_uncertain_recipient_of_its_post() {
 
 /// A message a crash interrupted is not typed again, so it starts no turn
 /// the next request would wait for.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn an_interrupted_message_holds_up_nobody_elses() {
     use super::team_personal_tests::{add, notes};
@@ -804,47 +811,56 @@ async fn handover_while_typing(when: Handover) {
     hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn handover_records_a_terminal_delivery_that_finishes_within_the_grace() {
     handover_while_typing(Handover::FirstDelivery).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn handover_records_both_messages_released_when_a_turn_ends() {
     handover_while_typing(Handover::TurnEnd).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_later_refusal_keeps_the_first_confirmed_release_across_replacement() {
     handover_while_typing(Handover::LaterRefusal).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_prompt_kept_by_the_host_for_start_is_accepted() {
     handover_while_typing(Handover::HeldForStart).await;
 }
 
 /// The same process hosts again, retaining its `TypedMessages`.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn handover_preserves_the_typing_claim_when_the_host_outlasts_the_grace() {
     handover_while_typing(Handover::LateReceipt).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_replacement_skips_the_late_prompt_and_types_the_waiting_message_once() {
     handover_while_typing(Handover::Replacement).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_crash_during_typing_leaves_only_the_in_flight_message_unconfirmed() {
     handover_while_typing(Handover::Crash).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_replacement_retries_a_prompt_the_host_refused_before_writing() {
     handover_while_typing(Handover::Refused).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_prompt_the_host_may_have_written_can_be_sent_again_by_the_person() {
     handover_while_typing(Handover::NoConfirmation).await;
@@ -853,6 +869,7 @@ async fn a_prompt_the_host_may_have_written_can_be_sent_again_by_the_person() {
 /// A schedule's prompt takes a turn of its own: a terminal agent that works,
 /// or waits on its person, is not given it. Its occurrence waits, and the
 /// prompt is typed once the agent is at rest.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_schedules_prompt_is_typed_only_while_the_terminal_agent_is_at_rest() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -901,6 +918,7 @@ async fn a_schedules_prompt_is_typed_only_while_the_terminal_agent_is_at_rest() 
 /// recovery finishes it, and the schedule asks for no second one. A backend
 /// that is being replaced wakes nothing, and an agent another operation holds
 /// is left to it until a later tick.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_schedules_prompt_wakes_an_agent_that_hibernated_in_its_terminal() {
     let (_root, mut state, launcher, asleep, _worktree) =
@@ -965,6 +983,7 @@ async fn a_schedules_prompt_wakes_an_agent_that_hibernated_in_its_terminal() {
 /// An agent whose program doesn't say before its first turn that it rests at
 /// its prompt could be started for nothing: it sleeps on, and the prompt waits
 /// for the person who wakes it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_schedules_prompt_leaves_asleep_an_agent_it_could_not_prompt_at_once() {
     let (_root, mut state, _launcher, asleep, _worktree) =
@@ -989,6 +1008,7 @@ async fn a_schedules_prompt_leaves_asleep_an_agent_it_could_not_prompt_at_once()
 /// occurrence says when the limit resets, beside the code a client that
 /// predates it reads as asleep, and the first tick after the reset wakes the
 /// agent.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_schedules_prompt_wakes_a_sleeping_agent_only_once_its_logins_limit_resets() {
     let (_root, mut state, launcher, asleep, _worktree) =
@@ -1029,6 +1049,7 @@ async fn a_schedules_prompt_wakes_a_sleeping_agent_only_once_its_logins_limit_re
 /// it from the limit its turn stops at. Recovery that only continues after a
 /// reset moves nothing, and none moves an agent a person kept on its account:
 /// both sleep on until the reset.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_schedules_prompt_wakes_an_agent_at_its_limit_that_recovery_may_move() {
     let (_root, mut state, launcher, asleep, _worktree) =
@@ -1105,6 +1126,7 @@ async fn a_schedules_prompt_wakes_an_agent_at_its_limit_that_recovery_may_move()
 /// schedule asked for that one start: later ticks ask for no other, and
 /// recovery retries none, until the agent is repaired. A start that failed on
 /// the agent's own login reads as a sign-in.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_prompt_for_an_agent_that_could_not_be_started_says_so_and_starts_it_once() {
     let (_root, mut state, launcher, asleep, _worktree) =
@@ -1164,6 +1186,7 @@ async fn a_prompt_for_an_agent_that_could_not_be_started_says_so_and_starts_it_o
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_scheduled_prompt_says_why_first_setup_keeps_its_agent_asleep() {
     let (_root, mut state, launcher, asleep, _) =
@@ -1234,6 +1257,7 @@ pub(super) async fn failed_checks(
     events
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pull_request_terminal_retries_a_known_refusal_and_never_retypes_an_uncertain_message() {
     let outcomes = vec![
@@ -1290,6 +1314,7 @@ async fn pull_request_terminal_retries_a_known_refusal_and_never_retypes_an_unce
     assert!(!requests[1].handoff.contains("untrusted"));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pull_request_durable_inbox_recognizes_the_same_message_before_the_sender_records_it() {
     let (_root, mut state, _, prompts) =
@@ -1321,6 +1346,7 @@ async fn pull_request_durable_inbox_recognizes_the_same_message_before_the_sende
     assert_eq!(prompts.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pull_request_busy_terminal_never_reserves_a_typing_attempt() {
     let (_root, _repo, state, agent, prompts, _) = terminal(vec![], 0).await;
@@ -1370,6 +1396,7 @@ async fn pull_request_busy_terminal_never_reserves_a_typing_attempt() {
     assert!(prompts.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pull_request_sleeping_at_a_limit_waits_for_the_agent() {
     let (_root, mut state, launcher, asleep, _worktree) =
@@ -1398,6 +1425,7 @@ async fn pull_request_sleeping_at_a_limit_waits_for_the_agent() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pull_request_a_held_first_prompt_is_uncertain_until_written() {
     use crate::first_prompt::{FirstPrompt, settle_all};
@@ -1427,6 +1455,7 @@ async fn pull_request_a_held_first_prompt_is_uncertain_until_written() {
     assert_eq!(status().await, "told");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pull_request_chat_cannot_follow_a_project_root_run() {
     let (_root, _repo, state, agent, _, _) = terminal(vec![], 0).await;
@@ -1441,6 +1470,7 @@ async fn pull_request_chat_cannot_follow_a_project_root_run() {
     assert!(!state.store.follows_checks(&agent).await.unwrap());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pull_request_busy_terminal_host_lookup_backs_off_until_runtime_change() {
     let (_root, _repo, state, agent, prompts, _) =
@@ -1467,6 +1497,7 @@ async fn pull_request_busy_terminal_host_lookup_backs_off_until_runtime_change()
     assert_eq!(prompts.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pull_request_same_answers_and_refusals_keep_the_growing_pause() {
     let (_root, _repo, state, agent, _, _) = terminal(vec![], 0).await;
@@ -1497,6 +1528,7 @@ async fn pull_request_same_answers_and_refusals_keep_the_growing_pause() {
     assert_eq!(failures.expire_pause(&agent), 15);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pull_request_failed_start_requires_repair_and_backs_off() {
     let (_root, mut state, launcher, asleep, _worktree) =
@@ -1523,6 +1555,7 @@ async fn pull_request_failed_start_requires_repair_and_backs_off() {
     assert_eq!(failures.expire_pause(agent), 15);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pull_request_review_is_told_once_even_after_an_edit_and_restart() {
     use crate::pull_requests::tests::{observe_reviews, review};
@@ -1559,6 +1592,7 @@ async fn pull_request_review_is_told_once_even_after_an_edit_and_restart() {
     assert!(!due[0].message().markdown.contains("#pullrequestreview-1"));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pull_request_reviews_in_an_uncertain_terminal_batch_are_never_typed_again() {
     use crate::pull_requests::tests::{observe_reviews, review};
@@ -1630,6 +1664,7 @@ async fn restart_after_lost_review_receipt() -> (TempDir, ServiceState, String, 
     (root, next, url, id)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pull_request_session_inbox_recovers_a_dismissed_review_without_new_feedback() {
     use crate::pull_requests::tests::{observe_reviews, review};
@@ -1656,6 +1691,7 @@ async fn pull_request_session_inbox_recovers_a_dismissed_review_without_new_feed
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pull_request_session_inbox_survives_a_crash_before_regrouping_with_a_new_review() {
     use crate::pull_requests::tests::{observe_reviews, review};

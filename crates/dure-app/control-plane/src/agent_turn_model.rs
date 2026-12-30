@@ -361,6 +361,7 @@ fn names_model(provider: &str, selected: &str, ran: &str) -> bool {
     selected == ran || is_claude_dated_release(selected, ran)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

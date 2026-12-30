@@ -289,6 +289,7 @@ impl Claude {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_typed_limit_waits_for_the_selected_models_full_week() {
     let mut claude = claude().await;
@@ -329,6 +330,7 @@ async fn a_typed_limit_waits_for_the_selected_models_full_week() {
 /// is on. With no account it can move to, the attempt ends and nothing is
 /// typed into the dialog. The attempt is stored in the shape a typed limit
 /// has, which an older backend reads.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn claudes_limit_dialog_moves_the_agent_and_is_never_typed_into() {
     let mut claude = claude().await;
@@ -384,6 +386,7 @@ async fn claudes_limit_dialog_moves_the_agent_and_is_never_typed_into() {
 /// message apart from the dialog, so each pass has the owner look again,
 /// until a look 10 s after the first one still finds none: then it stays so
 /// for its episode. The next dialog after Claude's message is the limit.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn only_a_dialog_after_claudes_limit_message_is_the_limit() {
     let mut claude = claude().await;
@@ -437,6 +440,7 @@ async fn only_a_dialog_after_claudes_limit_message_is_the_limit() {
 /// Claude may show its dialog before its message is in the records, or the
 /// records may not be readable at the first look: the owner looks again on
 /// the next pass, and the Agent moves once the message is there.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_limit_message_written_after_the_dialog_still_moves_the_agent() {
     for unreadable in [false, true] {
@@ -477,6 +481,7 @@ async fn a_limit_message_written_after_the_dialog_still_moves_the_agent() {
 /// waits for a newer reading, which decides it. Claude's readings come from
 /// more than one file, so each pass asks the owner, which answers from the
 /// reading alone, without a look at the Host or a write, until one is newer.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_limit_dialog_waits_for_a_reading_that_finds_its_model_used_up() {
     let mut claude = claude().await;
@@ -516,6 +521,7 @@ async fn a_limit_dialog_waits_for_a_reading_that_finds_its_model_used_up() {
 /// the episode ends or a newer reading clears it (#4592). Nothing moves the
 /// Agent or types into the dialog, and turning recovery on while it stands
 /// picks it up immediately.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn with_recovery_off_a_limit_dialog_is_listed_until_its_episode_ends() {
     for disabled_policy in [false, true] {
@@ -608,6 +614,7 @@ async fn with_recovery_off_a_limit_dialog_is_listed_until_its_episode_ends() {
 /// With recovery on for Claude, an agent pinned to its account is not moved
 /// (its attempt stops `Exhausted` with `pinned: true`), and its open limit
 /// dialog stays listed in `limitsReached` until the episode ends.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_pinned_claude_agent_at_its_limit_dialog_is_listed_in_limits_reached() {
     let mut claude = claude().await;
@@ -648,6 +655,7 @@ async fn a_pinned_claude_agent_at_its_limit_dialog_is_listed_in_limits_reached()
 /// the limit, and once a reading finds its model used up the owner moves the
 /// Agent, never typing there. The episode stays the dialog's: the attempt
 /// keeps its attention, in the shape a typed limit has.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_turn_a_closed_limit_dialog_stood_over_moves_the_agent() {
     let mut claude = claude().await;
@@ -696,6 +704,7 @@ async fn the_turn_a_closed_limit_dialog_stood_over_moves_the_agent() {
 /// dialog over that very turn: any other working turn is not read at all,
 /// whatever its records and the reading say. Once the person writes to the
 /// conversation, the message no longer stands.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn only_the_turn_a_dialog_stood_over_is_read_as_working_at_the_limit() {
     let mut claude = claude().await;
@@ -729,6 +738,7 @@ async fn only_the_turn_a_dialog_stood_over_is_read_as_working_at_the_limit() {
 /// A limit stop with no account to move to is one attempt, which the person
 /// hears of once, whether its dialog is open or closed: the turn the dialog
 /// stood over is the dialog's episode.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_limit_stop_with_nowhere_to_go_stays_one_attempt_once_its_dialog_closes() {
     let mut claude = claude().await;
@@ -754,6 +764,7 @@ async fn a_limit_stop_with_nowhere_to_go_stays_one_attempt_once_its_dialog_close
 /// A provider whose turn holds only prompts it scheduled for later rests,
 /// as an attempt reads it, so the turn a dialog stood over is no limit stop
 /// once only those are left.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn only_scheduled_prompts_after_a_dialog_are_not_read_as_its_turn() {
     let mut claude = claude().await;
@@ -778,6 +789,7 @@ async fn only_scheduled_prompts_after_a_dialog_are_not_read_as_its_turn() {
 /// stands at it: its limit message is the conversation's latest word, and
 /// the reading keeps the model waiting, as the switch's admission reads it.
 /// Otherwise it stays held, without a switch admission would refuse.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_held_limit_attempt_starts_only_while_claude_stands_at_its_limit() {
     let mut claude = claude().await;

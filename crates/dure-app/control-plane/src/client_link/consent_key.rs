@@ -357,6 +357,7 @@ mod keychain {
         })
     }
 
+    #[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
     #[cfg(test)]
     mod tests {
         use security_framework::os::macos::keychain::CreateOptions;
@@ -427,6 +428,7 @@ mod keychain {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]

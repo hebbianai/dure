@@ -173,6 +173,7 @@ pub(crate) async fn end_refused(
     proven().await
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

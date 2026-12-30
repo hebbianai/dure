@@ -80,6 +80,7 @@ fn record(left: Vec<(OsString, io::Error)>) {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

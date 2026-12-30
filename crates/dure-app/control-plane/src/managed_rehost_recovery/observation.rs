@@ -175,6 +175,7 @@ impl RehostWatches {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[test]
 fn an_operation_gone_before_the_identity_read_is_no_longer_pending() {

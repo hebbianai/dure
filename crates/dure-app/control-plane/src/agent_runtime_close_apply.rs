@@ -526,6 +526,7 @@ fn retry(code: &'static str) -> BackendDispatchError {
     BackendDispatchError::from(code).with_disposition(BackendFailureDispositionV1::RetrySame)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

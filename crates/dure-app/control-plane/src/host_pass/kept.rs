@@ -217,6 +217,7 @@ fn record_finish<T>(known: &mut Known<T>, unchanged: &BTreeSet<AgentIdV1>, compl
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use dure_app::{

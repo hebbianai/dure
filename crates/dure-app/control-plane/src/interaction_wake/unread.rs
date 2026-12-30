@@ -25,6 +25,7 @@ pub(super) fn waits_for_earlier_read(backlog: &InboxBacklog, claimed_at_ms: i64)
         .is_some_and(|written_at_ms| claimed_at_ms - written_at_ms < UNREAD_WAKE_WINDOW_MS)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

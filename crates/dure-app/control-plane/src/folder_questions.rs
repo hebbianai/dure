@@ -29,6 +29,7 @@ use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_s
 
 pub(crate) mod delegated;
 pub(crate) mod moves;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod moves_tests;
 

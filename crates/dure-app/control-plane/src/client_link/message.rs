@@ -451,6 +451,7 @@ fn short_hex(digest: &[u8]) -> String {
         .collect()
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

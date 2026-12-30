@@ -1,5 +1,6 @@
 pub use dure_provider_runtime::provider_credential_profile::*;
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(all(test, windows))]
 mod tests {
     use dure_app::ProviderIdV1;

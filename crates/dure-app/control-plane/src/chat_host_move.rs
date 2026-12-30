@@ -363,6 +363,7 @@ fn move_attempt(binding: &AgentInteractionBindingV1, tried_at: i64) -> String {
     format!("chat-host-move-{:x}", digest.finalize())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

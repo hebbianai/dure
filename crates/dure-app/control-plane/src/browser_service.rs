@@ -25,11 +25,14 @@ use dure_browser_engine::{
 
 pub(crate) const OPERATION: &str = "browser.resource";
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod active_target_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod construction_tests;
 mod creation;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod desktop_tests;
 mod image;
@@ -37,6 +40,7 @@ mod installation;
 mod profiles;
 mod request;
 mod results;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod results_tests;
 mod storage_workspace;

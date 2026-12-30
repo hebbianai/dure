@@ -136,6 +136,7 @@ fn conversations(home: &Path, personal: Option<&Path>) -> PathBuf {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

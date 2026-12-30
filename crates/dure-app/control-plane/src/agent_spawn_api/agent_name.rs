@@ -61,6 +61,7 @@ fn name_supplied(recorded: bool, idempotency_key: &str, agent_name: &str) -> boo
             || agent_name.ends_with(&format!("-{}", key_digest(idempotency_key))))
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

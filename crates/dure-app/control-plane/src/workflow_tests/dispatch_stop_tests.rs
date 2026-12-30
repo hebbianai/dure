@@ -27,8 +27,10 @@ use hmux_client::recovery_journal::managed_create_ledger::{
     checkpoint_retirement_exact, finalize_retirement_exact,
 };
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod checkout_tests;
 pub(super) mod schedule_prune;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod shell_checkout_tests;
 
 #[derive(Clone, Copy)]
@@ -914,6 +916,7 @@ async fn create_native_run(
     .await
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn dispatch_stop_preview_is_inert_and_exactly_replays() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -942,6 +945,7 @@ async fn dispatch_stop_preview_is_inert_and_exactly_replays() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn dispatch_stop_cancels_an_admitted_replacement_before_stopping_the_source() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -1034,6 +1038,7 @@ async fn dispatch_stop_cancels_an_admitted_replacement_before_stopping_the_sourc
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn dispatch_stop_terminalizes_a_source_stopped_transition_without_starting_its_target() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -1129,6 +1134,7 @@ async fn dispatch_stop_terminalizes_a_source_stopped_transition_without_starting
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn dispatch_stop_reuses_a_matching_stopped_runtime_tombstone() {
     let (root, state, _, _) = fixture(Vec::new()).await;
@@ -1192,6 +1198,7 @@ async fn dispatch_stop_reuses_a_matching_stopped_runtime_tombstone() {
     assert_eq!(runtime_close_count(&state, &seed.agent_id).await, 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn dispatch_stop_closes_an_exact_repair_required_transition() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -1304,6 +1311,7 @@ async fn dispatch_stop_closes_an_exact_repair_required_transition() {
     assert_eq!(stop_count.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn retired_native_runtime_converges_past_a_stale_active_dispatch() {
     let (root, state, _, _) = fixture(Vec::new()).await;
@@ -1373,6 +1381,7 @@ async fn retired_native_runtime_converges_past_a_stale_active_dispatch() {
 /// conversation its Host verified. The stop asks the exact Session's Host
 /// before it freezes the source, and the stopped Agent keeps the conversation
 /// that `dure runs resume` offers to continue.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn dispatch_stop_keeps_the_conversation_the_exact_host_names() {
     let (root, state, _, _) = fixture(Vec::new()).await;
@@ -1452,6 +1461,7 @@ async fn dispatch_stop_keeps_the_conversation_the_exact_host_names() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn retryable_spawn_with_a_committed_runtime_can_be_stopped_without_resuming() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -1506,6 +1516,7 @@ async fn retryable_spawn_with_a_committed_runtime_can_be_stopped_without_resumin
     assert!(seed.checkout.is_dir());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn live_runtime_without_exact_stop_receipt_is_retained_by_runtime_close() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -1552,6 +1563,7 @@ async fn live_runtime_without_exact_stop_receipt_is_retained_by_runtime_close() 
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn runtime_close_rejects_a_stop_planned_for_a_replaced_native_generation() {
     let (root, state, _, _) = fixture(Vec::new()).await;
@@ -1598,6 +1610,7 @@ async fn runtime_close_rejects_a_stop_planned_for_a_replaced_native_generation()
     assert!(seed.checkout.is_dir());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn terminal_stop_exactly_replays_after_its_retained_session_becomes_active() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -1641,6 +1654,7 @@ async fn terminal_stop_exactly_replays_after_its_retained_session_becomes_active
     assert_eq!(replay, applied);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn exact_run_create_replays_after_runtime_close_admission() {
     let (root, state, _, _) = fixture(Vec::new()).await;
@@ -1692,6 +1706,7 @@ async fn exact_run_create_replays_after_runtime_close_admission() {
     assert_eq!(replay["receipt"]["context"], first["receipt"]["context"]);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn authorized_stop_blocks_a_later_run_creation_atomically() {
     let (root, state, _, _) = fixture(Vec::new()).await;
@@ -1757,6 +1772,7 @@ async fn authorized_stop_blocks_a_later_run_creation_atomically() {
     assert_eq!(inspection["receipt"]["outcome"], "unassigned");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn fresh_exact_preview_supersedes_a_stale_plan_without_effects() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -1901,6 +1917,7 @@ async fn fresh_exact_preview_supersedes_a_stale_plan_without_effects() {
     assert!(!seed.checkout.exists());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn dispatch_stop_apply_and_status_exactly_replay_after_restart() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -1958,6 +1975,7 @@ async fn dispatch_stop_apply_and_status_exactly_replay_after_restart() {
     assert_eq!(preview_replay["receipt"], applied["receipt"]);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn preview_wire_shape_preserves_legacy_remove_owned_and_tags_preserve() {
     {
@@ -1998,6 +2016,7 @@ async fn preview_wire_shape_preserves_legacy_remove_owned_and_tags_preserve() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn dispatch_stop_apply_serializes_plan_to_authorize_on_the_agent_lock() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2040,6 +2059,7 @@ async fn dispatch_stop_apply_serializes_plan_to_authorize_on_the_agent_lock() {
     assert_eq!(stop_count.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn source_retained_terminal_preserves_the_owned_checkout() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2076,6 +2096,7 @@ async fn source_retained_terminal_preserves_the_owned_checkout() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn checkout_replacement_preserves_the_same_path_successor() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2134,6 +2155,7 @@ async fn checkout_replacement_preserves_the_same_path_successor() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn preserve_stops_a_dure_owned_agent_without_observing_or_removing_git() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2222,6 +2244,7 @@ async fn stop_with_a_question(
 /// A Run its dispatch stop removes has its open questions to the person
 /// withdrawn at once, as an agent removed from the app does (#2843): the
 /// stop owns its runtime close without a removal plan of its own.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dispatch_stop_withdraws_the_runs_open_questions() {
     let (status, question) = stop_with_a_question(None).await;
@@ -2231,6 +2254,7 @@ async fn a_dispatch_stop_withdraws_the_runs_open_questions() {
 
 /// A stop whose provider kept its source leaves the agent running: what it
 /// asks the person stays open (#2843).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_that_keeps_its_source_keeps_the_runs_questions() {
     use structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::SourceBusy;
@@ -2239,6 +2263,7 @@ async fn a_stop_that_keeps_its_source_keeps_the_runs_questions() {
     assert_eq!(question, "open");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn preserve_stops_an_adopted_project_root_without_observing_or_removing_git() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2315,6 +2340,7 @@ async fn preserve_stops_an_adopted_project_root_without_observing_or_removing_gi
     assert!(unavailable_git_metadata.is_dir());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn remove_owned_refuses_an_adopted_project_root_without_effects() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2340,6 +2366,7 @@ async fn remove_owned_refuses_an_adopted_project_root_without_effects() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_same_preview_request_cannot_replay_another_workspace_disposition() {
     let (root, state, _, _) = fixture(Vec::new()).await;
@@ -2371,6 +2398,7 @@ async fn the_same_preview_request_cannot_replay_another_workspace_disposition() 
     assert!(seed.checkout.is_dir());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn restart_recovery_drives_the_authorized_parent_before_its_child_projection() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2486,6 +2514,7 @@ async fn restart_recovery_drives_the_authorized_parent_before_its_child_projecti
     assert!(!seed.checkout.exists());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn restart_recovery_finalizes_preserve_without_git_observation() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2608,6 +2637,7 @@ fn dispatch_stop_request(
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn dispatch_stop_status_reads_the_backend_owned_journal() {
     let (_root, state, _, _) = fixture(Vec::new()).await;

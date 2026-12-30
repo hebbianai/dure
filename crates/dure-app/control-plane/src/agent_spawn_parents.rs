@@ -231,6 +231,7 @@ fn session_key(session: &AgentSpawnParentV1) -> (String, String) {
     (session.workspace_id.clone(), session.session_id.clone())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

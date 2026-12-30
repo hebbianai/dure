@@ -1026,6 +1026,7 @@ pub(super) fn background_work_in_projects(
     })
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

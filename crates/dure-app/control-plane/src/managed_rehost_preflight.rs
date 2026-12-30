@@ -137,6 +137,7 @@ fn provider_unavailable(command: &[String]) -> Option<Value> {
     }))
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

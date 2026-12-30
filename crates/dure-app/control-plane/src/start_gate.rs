@@ -69,6 +69,7 @@ pub(crate) async fn close(root: &Path, timeout: Duration) -> Result<Closing, Con
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

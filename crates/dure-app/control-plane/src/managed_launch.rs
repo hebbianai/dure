@@ -322,6 +322,7 @@ fn apply_hook(agent: &mut Command, entry: &Path, node: io::Result<PathBuf>) -> i
     Ok(())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

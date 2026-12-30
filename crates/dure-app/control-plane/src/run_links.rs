@@ -343,6 +343,7 @@ pub(crate) async fn waits_for_a_child(
     Ok(false)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use dure_app::{

@@ -182,6 +182,7 @@ pub(super) async fn active_switch(state: &ServiceState) -> Option<AgentRuntimeTr
 
 /// An account switch and a hibernation refuse a busy source up front, each
 /// with the reason the Host shows, and stop nothing.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn switch_and_hibernate_busy_refusals_name_the_host_evidence_and_change_nothing() {
     for (runtime, pending, expected) in busy_cases() {
@@ -231,6 +232,7 @@ async fn switch_and_hibernate_busy_refusals_name_the_host_evidence_and_change_no
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn project_move_preview_names_why_a_live_source_is_not_idle() {
     let mut cases = busy_cases();
@@ -249,6 +251,7 @@ async fn project_move_preview_names_why_a_live_source_is_not_idle() {
 
 /// Scheduled prompts alone hold everything but a restart someone asked for
 /// into a Terminal session, which can be told about them.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn only_a_requested_terminal_restart_goes_ahead_over_scheduled_prompts() {
     let (_root, _destination, mut state, launcher) = setup(Vec::new()).await;
@@ -301,6 +304,7 @@ async fn only_a_requested_terminal_restart_goes_ahead_over_scheduled_prompts() {
 /// A hibernation that wakes after its stop is a restart someone asked for,
 /// such as an update: it goes ahead over scheduled prompts, which a plain
 /// hibernation refuses, and records them for the new session's notice.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_hibernation_that_wakes_after_its_stop_goes_ahead_over_scheduled_prompts() {
@@ -330,6 +334,7 @@ async fn a_hibernation_that_wakes_after_its_stop_goes_ahead_over_scheduled_promp
 /// longer waits for the limit itself, but it and a plain hibernation still
 /// wait for work beside it, which runs without the provider, and for unsent
 /// input. Busy anywhere else, each keeps its rule (the tests above).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn at_the_limit_a_switch_goes_at_once_and_a_restart_waits_only_for_work_beside_it() {
@@ -455,6 +460,7 @@ fn read_login_of(
 /// What ran stopped on the limit, so the new session goes on with it, as
 /// after a typed limit. Prompts scheduled for later carry over as at any
 /// switch, and a hibernation keeps its rule (#2662).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_switch_goes_at_once_when_the_reading_says_its_model_is_used_up() {
     let dialog = json!({"attention": "input_required", "attention_id": "dialog-1",
@@ -616,6 +622,7 @@ async fn a_switch_goes_at_once_when_the_reading_says_its_model_is_used_up() {
 /// "Extra usage", is no model: the model is unknown, not the turn's. A model
 /// the agent moved off, a `/model` since its latest turn, or no model at all,
 /// keep the switch waiting, as another model's full window does (#2662).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_switch_counts_the_model_its_conversation_runs() {
     let dialog = json!({"attention": "input_required", "attention_id": "dialog-1",
@@ -768,6 +775,7 @@ fn record_turns_ending(root: &std::path::Path, turns: &[Turn], last_ms: i64) {
 /// of the limit, also after a later change that carried the model over. A
 /// turn written since counts again, and so do the turns before a change that
 /// carried their model over (#2662).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_switch_counts_the_model_dure_relaunched_the_agent_with() {
     let dialog = json!({"attention": "input_required", "attention_id": "dialog-1",
@@ -869,6 +877,7 @@ async fn a_switch_counts_the_model_dure_relaunched_the_agent_with() {
 
 /// A move after Dure relaunched the Agent with a model of its own launches
 /// with that model, not with the one its turns before ran (#2662).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_after_a_relaunch_launches_with_its_model() {
@@ -1028,6 +1037,7 @@ async fn relaunched_with(state: &ServiceState, relaunch: Relaunch, at_ms: i64) {
 /// the account the Agent runs on is no way past that account's limit, so it
 /// waits at the dialog whatever the reading says. A change to another
 /// account goes at once, as a person's switch does (#2662).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_change_that_waits_for_rest_goes_over_a_used_up_reading_only_to_another_account() {
@@ -1234,6 +1244,7 @@ fn record_wakeup_pending_only_as_of(root: &std::path::Path, asked_at_ms: i64) {
 /// resume with no turn since. Each is refused and nothing stops; a limit is
 /// such an error. Without the field, each answers as before, and a limit
 /// alone no longer holds it (#2662).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_that_waits_for_scheduled_tasks_takes_no_agent_that_may_hold_them() {
@@ -1323,6 +1334,7 @@ async fn a_restart_that_waits_for_scheduled_tasks_takes_no_agent_that_may_hold_t
 /// the work it started, so its Host reports plain waiting (#1714). An idle
 /// hibernation, which nobody asked for, then takes no agent whose records
 /// name work still pending; one a person asks for goes ahead.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_idle_hibernation_takes_no_agent_whose_records_name_pending_work() {
@@ -1374,6 +1386,7 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_name_pending_work() {
 /// #3928: an agent whose last turn failed rests too, and its rest keeps why.
 /// Its idle time is counted from when this backend saw the failure: a Host
 /// counts none after one, so nothing it says about that is used.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_idle_hibernation_after_a_failed_turn_keeps_the_failure() {
@@ -1416,6 +1429,7 @@ async fn an_idle_hibernation_after_a_failed_turn_keeps_the_failure() {
 
 /// An agent somebody keeps awake (#3928) is not even asked to rest, however
 /// long its Host has seen it idle.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_idle_hibernation_takes_no_agent_kept_awake() {
@@ -1443,6 +1457,7 @@ async fn an_idle_hibernation_takes_no_agent_kept_awake() {
 
 /// Only the records name a wake that a Claude agent scheduled for itself
 /// (#3928): while they can't be read, no idle rule takes it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
@@ -1470,6 +1485,7 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
 
 /// No message can wake a Cursor terminal, so one that a person started stays
 /// awake (#3928). An Antigravity terminal rests.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_idle_terminal_that_no_message_wakes_stays_awake() {
@@ -1502,6 +1518,7 @@ async fn an_idle_terminal_that_no_message_wakes_stays_awake() {
 
 /// An adopted session's account can lack its generation (#3928). Its records
 /// are those of the folder registered for that account.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn the_records_of_an_account_without_a_generation_can_be_read() {
     use agent_runtime_transition_apply::source_background_work::work_records_readable;
@@ -1542,6 +1559,7 @@ async fn the_records_of_an_account_without_a_generation_can_be_read() {
 
 /// A child's result wakes only an agent that has an inbox (#3928), so one
 /// without stays awake while a child of its may still report.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_idle_hibernation_takes_no_agent_that_would_miss_its_childs_result() {
@@ -1598,6 +1616,7 @@ async fn an_idle_hibernation_takes_no_agent_that_would_miss_its_childs_result() 
 /// not ask for, and asked the same way again it replays. A restart admitted
 /// that way records no scheduled prompts, so its stop ends none. Only a
 /// restart may wait for them.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_asked_both_ways_under_one_attempt_is_a_conflict() {
@@ -1657,6 +1676,7 @@ fn stop_background_update_request(state: &ServiceState, attempt: &str) -> Backen
 /// admits a session whose foreground turn is over and only background work
 /// remains, while still refusing an active foreground turn, open attention,
 /// unsent typed text, or starting state.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_stopping_background_work_admits_only_when_foreground_turn_settled() {
@@ -1769,6 +1789,7 @@ async fn a_restart_stopping_background_work_admits_only_when_foreground_turn_set
 
 /// `stopBackgroundWork` is part of the request's identity and is valid only
 /// with `wakeAfterStop: true` and without `scheduledWorkHolds: true`.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_stopping_background_work_rejects_invalid_and_conflicting_attempts() {
@@ -1817,6 +1838,7 @@ async fn a_restart_stopping_background_work_rejects_invalid_and_conflicting_atte
 
 /// A person's list goes with the restart that ends background work alone, and
 /// holds process IDs with their start times as text and nothing else (#4681).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_list_of_processes_goes_only_with_the_restart_that_ends_background_work() {
     let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
@@ -1859,6 +1881,7 @@ async fn a_list_of_processes_goes_only_with_the_restart_that_ends_background_wor
 /// IDs, start times and programs, never their arguments, and only while such a
 /// restart would be admitted (#4681).
 // The process it leaves behind is told apart by its Unix process session.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn the_processes_a_restart_would_stop_are_named_without_their_arguments() {
@@ -1902,6 +1925,7 @@ async fn the_processes_a_restart_would_stop_are_named_without_their_arguments() 
 
 /// `endedConversation` goes with `wakeAfterStop` alone, and always says
 /// whether there is a conversation. A session that runs is refused.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_start_of_an_ended_session_rejects_other_options_and_a_missing_answer() {
     let (_root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
@@ -1960,6 +1984,7 @@ async fn a_start_of_an_ended_session_rejects_other_options_and_a_missing_answer(
 /// Even after admission with `stopBackgroundWork: true`, if a foreground turn
 /// starts before the stop runs, `admit_stop` retains the source rather than
 /// stopping an active turn.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_stopping_background_work_retains_source_if_turn_starts_before_stop() {
@@ -2008,6 +2033,7 @@ async fn a_restart_stopping_background_work_retains_source_if_turn_starts_before
 /// The stop ends a provider that still holds exactly what the switch was
 /// admitted over: a job that fired or was deleted since is not named to the
 /// next session as scheduled.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_switch_admitted_over_other_scheduled_prompts_stops_nothing() {
     let (_root, _destination, mut state, launcher) = setup(Vec::new()).await;
@@ -2039,6 +2065,7 @@ fn scheduled_prompt() -> dure_app::AgentRuntimeScheduledPromptV1 {
 /// the session's first prompt once the provider can take it, and here holds
 /// it. A target that did not start was told nothing, and the Resume that
 /// restarts the Agent as it was carries the same notice the same way.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_line() {
@@ -2222,6 +2249,7 @@ async fn restart_over_schedules(state: &mut ServiceState) -> AgentRuntimeTransit
 
 /// Claude deletes old transcripts by itself. A session started again after
 /// that begins empty, and hears that instead of what carried over (#4047).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_that_finds_no_transcript_is_told_that_its_messages_are_gone() {
@@ -2245,6 +2273,7 @@ async fn a_restart_that_finds_no_transcript_is_told_that_its_messages_are_gone()
 /// An agent whose session ended is told so by what the record of that end
 /// says: nothing where its Host wrote the exit and had heard of no
 /// conversation, for then nothing was said in it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_ended_session_is_told_of_gone_messages_unless_nothing_was_said() {
@@ -2344,6 +2373,7 @@ async fn schedule_notice(state: &ServiceState, admitted: &AgentRuntimeTransition
     value["receipt"]["scheduleNotice"].clone()
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn only_a_missed_schedule_notice_can_be_sent_again_once_to_its_own_terminal() {
@@ -2427,6 +2457,7 @@ async fn only_a_missed_schedule_notice_can_be_sent_again_once_to_its_own_termina
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn schedule_notice_stays_quiet_if_the_inbox_commits_before_a_wake_error() {
@@ -2464,6 +2495,7 @@ async fn schedule_notice_stays_quiet_if_the_inbox_commits_before_a_wake_error() 
 
 /// A notice the Host neither wrote nor holds is left as a Message in the
 /// inbox the commit moved to the new session, which wakes it to read it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
@@ -2530,6 +2562,7 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
 /// can hold a secret: the inbox is stored, and so is the terminal's
 /// conversation once it is opened as a Chat (#4681).
 // The process it leaves behind is told apart by its Unix process session.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn a_notice_names_a_left_process_without_its_arguments() {
@@ -2683,6 +2716,7 @@ impl Drop for LeavingProvider {
 /// A notice the new session's Host held and let go was never given, so it is
 /// left in the inbox too. One that was typed is not repeated, and one nobody
 /// can say of is not either: the pane says that it may have been missed.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_held_notice_the_new_session_never_got_is_left_in_its_inbox() {
@@ -2726,6 +2760,7 @@ async fn a_held_notice_the_new_session_never_got_is_left_in_its_inbox() {
 /// the wakeup it had set (2.1.353). The new session is told that the job
 /// carried over, once, and handed the call that sets the wakeup again, with
 /// the time left; one whose time came during the restart is due now.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_restart_hands_the_wakeup_it_drops_to_the_new_session() {
@@ -2928,6 +2963,7 @@ async fn start_a_terminal(
 /// The answer to the switch names what it ended, also when it is asked again.
 /// A later request for the runtime that is already selected ended nothing, so
 /// its answer names nothing.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn only_the_switch_that_ended_a_schedule_reports_it() {
     let (_root, _destination, mut state, _launcher) = setup(Vec::new()).await;
@@ -2956,11 +2992,17 @@ async fn only_the_switch_that_ended_a_schedule_reports_it() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod message_wake;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod restored_session;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod session_agents;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod stopped_turn;
 // Its left processes are told apart by their Unix process sessions.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 mod switch_processes;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod turn_model;

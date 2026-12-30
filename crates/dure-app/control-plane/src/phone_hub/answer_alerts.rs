@@ -465,6 +465,7 @@ fn first_line(answer: &str) -> Option<String> {
     })
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[path = "answer_alerts_tests.rs"]
 mod tests;

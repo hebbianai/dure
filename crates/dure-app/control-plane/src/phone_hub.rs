@@ -2255,6 +2255,7 @@ fn expect_schema(body: &Value) -> Result<(), BackendDispatchError> {
     parse::<SchemaOnly>(body).map(|_| ())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[path = "phone_hub_tests.rs"]
 mod tests;

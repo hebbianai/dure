@@ -707,6 +707,7 @@ fn launch_prompt_step(
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod launch_prompt_tests {
     use super::*;
@@ -1034,6 +1035,7 @@ mod launch_prompt_tests {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod permission_tests {
     use super::managed_create::managed_launch_command;
@@ -2311,6 +2313,7 @@ fn prompt_failure(
     })
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod prompt_delivery_integration_tests {
     use super::*;
@@ -2753,6 +2756,7 @@ mod prompt_delivery_integration_tests {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(all(test, unix))]
 mod late_host_tests {
     use super::*;

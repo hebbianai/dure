@@ -510,6 +510,7 @@ pub(crate) async fn record_in_claude(
 /// The agent stays the same agent: the same conversation, now on Codex in a
 /// conversation of its own, on the login named, in the mode it had, and
 /// told first what the person asked and what was done.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
@@ -676,6 +677,7 @@ async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
 
 /// A terminal keeps its person's unsent text, also at its limit, where a
 /// change of account goes over it; and it never goes on in a Chat.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_terminal_with_unsent_text_or_asked_into_a_chat_is_left_as_it_was() {
     let terminal = AgentInteractionProfileV1::NativeCli;
@@ -750,6 +752,7 @@ async fn a_terminal_with_unsent_text_or_asked_into_a_chat_is_left_as_it_was() {
 
 /// Between terminals an agent goes on between Claude Code and Codex alone, and
 /// any other move is refused before its terminal is looked at.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_terminal_goes_on_with_no_other_provider() {
     let terminal = AgentInteractionProfileV1::NativeCli;
@@ -791,6 +794,7 @@ async fn a_terminal_goes_on_with_no_other_provider() {
 /// target: a backend that ends after the source stopped and Codex took the
 /// conversation, but before the move committed, finishes it on Codex when
 /// it starts again, and never stops the source a second time.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_cut_by_a_backend_restart_finishes_on_the_target_provider() {
@@ -938,6 +942,7 @@ async fn stopped_at_a_limit_allowing(
 /// sees the same one line as after their own move. The failed input isn't
 /// sent again, since the handover goes on with it, also when the backend
 /// ended before the handover was given.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn at_a_limit_a_chat_goes_on_with_the_provider_its_person_allowed() {
@@ -1038,6 +1043,7 @@ pub(crate) async fn sql(state: &ServiceState, statement: &'static str) {
 
 /// Another provider that can't take the agent takes nothing from it: it
 /// still waits for its own reset.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_provider_that_cant_start_leaves_the_wait_for_the_reset() {
     let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
@@ -1059,6 +1065,7 @@ async fn a_provider_that_cant_start_leaves_the_wait_for_the_reset() {
 
 /// Taking the permission back before the move takes the move back, not the
 /// wait for the reset the agent would have had without it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_permission_taken_back_leaves_the_wait_for_the_reset() {
     let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
@@ -1111,6 +1118,7 @@ async fn a_permission_taken_back_leaves_the_wait_for_the_reset() {
 /// An account in a recovery group shares agents within that group only, so on
 /// either side it keeps the agent from another provider: it waits for its own
 /// reset, and no switch is tried (#4643).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn at_a_limit_an_account_in_a_group_goes_to_no_other_provider() {
     let group = |account: &str| {
@@ -1187,6 +1195,7 @@ async fn at_a_limit_an_account_in_a_group_goes_to_no_other_provider() {
 
 /// What a person allowed is a provider, not a company's work: the move
 /// Dure makes keeps the organization rule, and a refused one stops nothing.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn at_a_limit_a_company_agent_stays_where_another_login_is_not_the_companys() {
     for codex in [personal("user-codex"), company("org-other"), None] {
@@ -1206,6 +1215,7 @@ async fn at_a_limit_a_company_agent_stays_where_another_login_is_not_the_company
 
 /// No Chat that takes a moved agent has Plan, and only the person picks a
 /// wider mode.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn an_agent_in_plan_is_not_moved_by_itself() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
@@ -1234,6 +1244,7 @@ async fn an_agent_in_plan_is_not_moved_by_itself() {
 /// allowed, in the mode it has. Where Claude Code's last reading, however old,
 /// says its limit is used up too, the agent stays for its own reset: nothing
 /// sends it to and fro between two providers at their limits.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
@@ -1341,6 +1352,7 @@ async fn at_a_limit_a_codex_chat_goes_on_with_claude_only_where_it_has_room() {
 /// A press never moves an agent onto a limit: the login is read again, and
 /// while it is still used up nothing is stopped. With room, or where it can't be
 /// read, it moves.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_press_moves_no_agent_to_a_login_still_at_its_limit() {
@@ -1377,6 +1389,7 @@ async fn a_press_moves_no_agent_to_a_login_still_at_its_limit() {
 /// that is the other provider's, it goes there once a new reading shows room.
 /// Still full, or not read in time, it goes on at its own reset, which such a
 /// wait doesn't use up.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_agent_at_both_limits_goes_on_where_the_first_one_resets() {
@@ -1482,6 +1495,7 @@ async fn an_agent_at_both_limits_goes_on_where_the_first_one_resets() {
 /// limit doesn't end it while that one isn't read again. And an agent is said
 /// to go there only while it may: not once the permission is taken back or its
 /// person keeps it on its account.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_wait_for_the_other_provider_is_for_one_login_and_only_while_allowed() {
@@ -1645,6 +1659,7 @@ async fn a_wait_for_the_other_provider_is_for_one_login_and_only_while_allowed()
 
 /// An agent that an earlier version left waiting for its reset, with a Claude
 /// Code login already allowed, keeps its wait: what was set aside stays so.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_codex_chat_that_already_waits_for_its_reset_keeps_its_wait() {
@@ -1700,6 +1715,7 @@ async fn a_codex_chat_that_already_waits_for_its_reset_keeps_its_wait() {
 
 /// Chats and terminals go both ways by themselves, and no other provider's
 /// agent goes anywhere.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn recovery_moves_agents_between_claude_and_codex_alone() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
@@ -1746,6 +1762,7 @@ pub(crate) async fn answer(state: &ServiceState, question: &Value, outcome: &str
     try_answer(state, question, outcome).await.unwrap()["receipt"]["status"].clone()
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod project_accounts_tests {
     use super::*;
 

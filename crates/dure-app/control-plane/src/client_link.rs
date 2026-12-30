@@ -2027,6 +2027,7 @@ pub(crate) async fn holding_relay(
     Ok(reach::relay_for(&state.home, consent, &relays, named)?.cloned())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use serde_json::Value;

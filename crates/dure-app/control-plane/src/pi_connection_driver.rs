@@ -220,6 +220,7 @@ impl Relay for State {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[test]
 fn compaction_edges_wake_the_pi_session_without_a_message() {

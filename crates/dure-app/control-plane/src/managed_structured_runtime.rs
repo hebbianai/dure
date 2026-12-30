@@ -63,6 +63,7 @@ mod binding;
 #[cfg(any(windows, test))]
 mod launch_name;
 mod managed_connection_driver;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod managed_connection_driver_tests;
 mod managed_create_checkpoint;
@@ -2031,22 +2032,30 @@ fn record_replaced(retired: &AgentInteractionBindingV1, cause: ReplaceCause) {
     ));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[path = "managed_structured_runtime/tests.rs"]
 mod tests;
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod allocation_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod move_availability_tests;
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod antigravity_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod conformance_support;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod opencode_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod pi_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod provider_move_tests;

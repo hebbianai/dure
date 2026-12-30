@@ -168,6 +168,7 @@ pub(super) fn sender(
     Some(sender)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[test]
 fn only_attention_outcomes_carry_the_child_request_wake_key() {

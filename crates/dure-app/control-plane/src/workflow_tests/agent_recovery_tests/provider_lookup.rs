@@ -106,6 +106,7 @@ impl ProviderCredentialProfileLaunchPreparer for SlowLogins {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn provider_suggestion_four_recent_logins_need_no_slow_probe_and_sign_out_wins() {
     let (_root, mut state, _, _) =
@@ -143,6 +144,7 @@ fn install(state: &mut Arc<ServiceState>) -> (Arc<SlowLogins>, BackendRequest) {
     (logins, wire)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn provider_suggestion_a_late_answer_only_confirms_the_login_that_stayed_signed_in() {
     let (_root, mut state, _, _) =
@@ -173,6 +175,7 @@ async fn provider_suggestion_a_late_answer_only_confirms_the_login_that_stayed_s
     assert_eq!(logins.probes.load(Ordering::SeqCst), 3);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn provider_suggestion_rechecks_a_replaced_generation_under_the_same_reference() {
     let (_root, mut state, _, _) =
@@ -279,6 +282,7 @@ impl Probe {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn provider_suggestion_allows_a_late_codex_process_answer_without_extending_the_question() {
@@ -309,6 +313,7 @@ echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
     assert_eq!(logins.probes.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn provider_suggestion_forgets_a_positive_after_each_preparation_or_listing_reports_sign_out()
 {
@@ -394,6 +399,7 @@ async fn provider_suggestion_forgets_a_positive_after_each_preparation_or_listin
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn provider_suggestion_observes_a_report_until_a_newer_credential_or_usage_reading() {
     for credential in [false, true] {
@@ -433,6 +439,7 @@ async fn provider_suggestion_observes_a_report_until_a_newer_credential_or_usage
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn provider_suggestion_keeps_a_known_last_hour_on_a_recently_confirmed_login() {
     let (_root, mut state, _, _) =

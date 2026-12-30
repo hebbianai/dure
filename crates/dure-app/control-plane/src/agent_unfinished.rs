@@ -2186,6 +2186,7 @@ pub(crate) fn last_sentence(text: &str) -> Option<String> {
     })
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

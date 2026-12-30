@@ -1248,6 +1248,7 @@ pub(super) fn without_secret_cards(value: &mut Value) {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

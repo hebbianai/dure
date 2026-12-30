@@ -182,6 +182,7 @@ fn form() -> AskResponse {
 /// Two answers to one question, as a double tap or two phones send them:
 /// the same one again posts once, and another is told the question was
 /// answered, through the hub. The question keeps the first answer.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_answer_to_a_question_hears_that_it_was_answered() {
     let backend = backend().await;
@@ -223,6 +224,7 @@ async fn a_second_answer_to_a_question_hears_that_it_was_answered() {
 /// A phone replies in words to the older of two agent messages: the backend
 /// keeps the sequence reference, desktop reads it back, and retrying with the
 /// same `client_id` posts once without a duplicate (#4837).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_replies_to_an_earlier_message_and_retries_without_duplicate() {
     let backend = backend().await;
@@ -274,6 +276,7 @@ async fn a_phone_replies_to_an_earlier_message_and_retries_without_duplicate() {
 
 /// A phone reads what the desktop reads, and answers as the person. The same
 /// answer sent again is kept once, and a phone that was removed writes nothing.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_reads_and_answers_as_the_person() {
     let backend = backend().await;
@@ -306,6 +309,7 @@ async fn a_phone_reads_and_answers_as_the_person() {
     assert_eq!(offers_personal(), kept, "{features:?}");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn phone_hub_search_finds_an_older_direct_reply_and_excludes_channels() {
     let backend = backend().await;
@@ -360,6 +364,7 @@ pub(super) async fn personal_request(phone: &Phone, document: Value) -> Personal
     .unwrap()
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn two_phones_open_one_first_conversation_and_send_the_first_message() {
@@ -467,6 +472,7 @@ async fn two_phones_open_one_first_conversation_and_send_the_first_message() {
 }
 
 /// Looking for messages makes no place for them.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn looking_for_messages_makes_no_place_for_them() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -484,6 +490,7 @@ async fn looking_for_messages_makes_no_place_for_them() {
 
 /// Whoever turns the hub on or off holds it while its phones are let go. A
 /// phone's request is answered meanwhile, so neither waits for the other.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_is_answered_while_the_hub_is_held() {
     let backend = backend().await;
@@ -496,6 +503,7 @@ async fn a_phone_is_answered_while_the_hub_is_held() {
 
 /// A phone's watch tells of a message, and of one read on the computer, which
 /// the list counts. It ends with the workspace.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phones_watch_tells_what_was_said_and_read() {
     let backend = backend().await;
@@ -531,6 +539,7 @@ async fn a_phones_watch_tells_what_was_said_and_read() {
 /// desktop to read it: read there, it is not sent. Read on a phone, or read
 /// nowhere, as when the desktop lost its connection, it goes once the wait is
 /// over (#2968).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_desktops_read_holds_back_the_phones_push() {
     let backend = backend().await;
@@ -575,6 +584,7 @@ fn lost(document: &Value, read: &impl serde::Serialize) -> Vec<String> {
 /// Everything the wire lets a phone ask and do is an operation of this
 /// backend's, and nothing a phone says in it is passed over: the core reads a
 /// command without a word about a field it doesn't know.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn everything_a_phone_may_ask_is_answered_here() {
     let backend = backend().await;
@@ -669,6 +679,7 @@ async fn everything_a_phone_may_ask_is_answered_here() {
 
 /// This backend gives a file in pieces. A phone gets them joined, and where it
 /// names another message or file, the backend's refusal.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_phone_reads_a_file_whole_in_one_answer() {
     let backend = backend().await;
@@ -708,6 +719,7 @@ async fn a_phone_reads_a_file_whole_in_one_answer() {
 
 /// A phone sends a file in long parts. The answer to one is lost, and it sends
 /// that part again: the file is whole, and an answer carries it.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_phone_sends_a_file_though_an_answer_is_lost() {
     let backend = backend().await;

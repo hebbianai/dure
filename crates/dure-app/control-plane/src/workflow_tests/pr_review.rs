@@ -50,6 +50,7 @@ fn live(c: char) -> HeadRevision {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[test]
 fn pr_review_needs_an_open_non_draft_with_a_fresh_full_head() {
     let mut pull: HeadPullRequest =
@@ -77,6 +78,7 @@ fn pr_review_needs_an_open_non_draft_with_a_fresh_full_head() {
     assert!(readable(Some(&pull)).is_err());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn pr_review_asks_a_terminal_once_then_checks_the_process_and_the_new_head() {
     let (_root, _repo, state, reader, prompts, _) =
@@ -174,6 +176,7 @@ async fn pr_review_asks_a_terminal_once_then_checks_the_process_and_the_new_head
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn pr_review_answers_are_delivered_once_with_the_original_reason() {
     for reason in [None, Some("결제 내역"), Some("  \"quoted\"\nnext line  ")] {
@@ -210,6 +213,7 @@ async fn pr_review_answers_are_delivered_once_with_the_original_reason() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn pr_review_wakes_a_sleeping_reader_once() {
     let (_root, mut state, launcher, asleep, _worktree) =
@@ -268,6 +272,7 @@ async fn pr_review_wakes_a_sleeping_reader_once() {
     assert!(prompts.requests()[0].handoff.contains(&"a".repeat(40)));
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn pr_review_excludes_self_and_both_directions_of_the_recorded_line_but_allows_siblings() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -364,6 +369,7 @@ async fn pr_review_excludes_self_and_both_directions_of_the_recorded_line_but_al
 }
 
 // A reader answers only on Linux and macOS.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn pr_review_dispatch_requires_the_reader_process_and_the_opening_agents_live_head() {
@@ -534,6 +540,7 @@ async fn removed(state: &ServiceState, reader: &AgentIdV1) {
     pool.close().await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn pr_review_busy_reader_waits_one_tick_without_asking_github_and_recovers_after_restart() {
     let (_root, _repo, state, reader, prompts, _) =
@@ -587,6 +594,7 @@ async fn pr_review_busy_reader_waits_one_tick_without_asking_github_and_recovers
     assert_eq!(prompts.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn pr_review_changed_answers_survive_a_crash_before_the_inbox_and_reader_removal() {
     let (_root, _repo, state, author, prompts, _) =
@@ -638,6 +646,7 @@ async fn pr_review_changed_answers_survive_a_crash_before_the_inbox_and_reader_r
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn pr_review_replacement_retarget_and_uncertain_terminal_require_an_explicit_request() {
     let (_root, _repo, state, reader, prompts, _) = terminal(
@@ -710,6 +719,7 @@ async fn pr_review_replacement_retarget_and_uncertain_terminal_require_an_explic
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn pr_review_decide_carries_the_last_yes_through_a_real_merge_but_never_a_resolved_conflict()
 {
@@ -859,6 +869,7 @@ async fn make_due(state: &ServiceState) {
     pool.close().await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn pr_review_refuses_a_parent_session_with_several_possible_leads() {
     use super::child_result_delivery_tests::{
@@ -881,6 +892,7 @@ async fn pr_review_refuses_a_parent_session_with_several_possible_leads() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn pr_review_neither_typing_nor_a_held_first_prompt_repeats_a_question_or_answer() {
     use crate::first_prompt::{FirstPrompt, settle_all};
@@ -941,6 +953,7 @@ async fn pr_review_neither_typing_nor_a_held_first_prompt_repeats_a_question_or_
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn pr_review_a_removed_recipient_is_cancelled() {
     let (_root, mut state, _, _) = fixture(vec![]).await;
@@ -968,6 +981,7 @@ async fn pr_review_a_removed_recipient_is_cancelled() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[tokio::test]
 async fn pr_review_a_resting_terminal_must_be_wakeable_by_a_message() {
@@ -991,5 +1005,6 @@ async fn pr_review_a_resting_terminal_must_be_wakeable_by_a_message() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 mod automatic;

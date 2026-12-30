@@ -185,6 +185,7 @@ async fn read(
 /// The person sends their agent a file and the agent sends one back, each
 /// in parts. Each reads the other's through the message that carries it, in
 /// pieces, and a file is what its bytes say it is, whatever its name.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_person_and_an_agent_send_each_other_files() {
     let (_root, state) = turned_on().await;
@@ -244,6 +245,7 @@ async fn the_person_and_an_agent_send_each_other_files() {
 /// An upload goes on only as its beginning said: a name and a size the
 /// rules take, in order, no more bytes than it named, and the bytes it
 /// named. Anything else is refused, and it ends with nothing kept.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_upload_is_kept_only_as_its_beginning_said() {
     let (_root, state) = turned_on().await;
@@ -353,6 +355,7 @@ async fn an_upload_is_kept_only_as_its_beginning_said() {
 /// A phone sends longer parts, which its computer cuts into these. When the
 /// answer to one is lost, all of it comes again: what is there already is not
 /// written twice, and the rest goes on from there.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_long_part_sent_again_goes_on_from_what_is_there() {
     const PIECE: usize = 128 * 1024;

@@ -448,6 +448,7 @@ async fn changed_account(
     Ok(then.execution_profile.reference_id() != current.execution_profile.reference_id())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

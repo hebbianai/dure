@@ -234,6 +234,7 @@ pub(crate) fn ensure(home: &Path) -> Result<BackendRuntimeRoot, ControlPlaneErro
     })
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

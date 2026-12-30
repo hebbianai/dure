@@ -60,6 +60,7 @@ fn load(root: &Path) -> Result<Option<String>, ControlPlaneError> {
     Ok(Some(record.scope_id))
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

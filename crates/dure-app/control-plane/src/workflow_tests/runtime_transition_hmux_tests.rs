@@ -1,28 +1,44 @@
 use super::*;
 use real_hmux::RealHmux;
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod delegate_checkout_tests;
 pub(super) mod native_account_recovery_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod native_at_rest_chat_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod native_at_rest_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod native_binding_conversation_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod native_close_retirement_tests;
 // It ends processes with Unix signals.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 mod native_conversation_resume_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod native_deferred_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod native_ended_agent_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod native_publication_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod native_question_answers_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod native_run_rehost_tests;
 // It holds a lock as only Unix lets it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 mod native_shared_conversation_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod native_stop_conversation_tests;
 // It suspends and ends processes with Unix signals.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(unix)]
 mod native_unanswering_source_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod phone_hub_native_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod project_move_smoke;
 mod state_reporter;
 
@@ -79,6 +95,7 @@ fn install_chat_runtime(
     manager
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-runtime-transition"]
 async fn runtime_transition_uses_real_hmux() {
@@ -88,6 +105,7 @@ async fn runtime_transition_uses_real_hmux() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-runtime-selection"]
 async fn runtime_selection_uses_real_hmux() {
@@ -112,6 +130,7 @@ async fn runtime_selection_uses_real_hmux() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run the auto-edit control-plane smoke"]
 async fn runtime_auto_edit_selection_uses_real_hmux() {
@@ -125,6 +144,7 @@ async fn runtime_auto_edit_selection_uses_real_hmux() {
     .await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-runtime-transition"]
 async fn an_ended_conversation_goes_on_in_the_same_agent_and_a_running_one_is_left_alone() {

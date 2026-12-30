@@ -284,6 +284,7 @@ fn event_body(topic: &str, request_id: &str, event: AgentChangeEvent) -> Value {
     body
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -243,6 +243,7 @@ const WORDS_WITHOUT_CODE: &str = "allow messages from agents on the server build
 /// On Linux and Windows a terminal gives consent with the profile's host
 /// typed. The consent keeps where the profile points and the host key it
 /// pins, and holds until either changes; anyone may withdraw it.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_terminal_gives_consent_that_holds_for_where_the_profile_points() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -290,6 +291,7 @@ async fn a_terminal_gives_consent_that_holds_for_where_the_profile_points() {
 /// A terminal's consent is refused for a host that isn't the profile's, or
 /// none, with a code, which only a backend chooses, and for a profile that
 /// isn't remote or doesn't exist.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_terminals_consent_that_cannot_be_what_it_says_is_refused() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -319,6 +321,7 @@ async fn a_terminals_consent_that_cannot_be_what_it_says_is_refused() {
 
 /// A profile that now points at another host, port, user, endpoint or
 /// backend has no consent, even with the same host key pinned.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn consent_holds_only_where_the_profile_pointed() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -367,6 +370,7 @@ pub(super) fn pinned(mut profile: Value, home: &str, generation: &str) -> Value 
 /// still holds, a relay's too, the same records as they were sealed. Only
 /// that name may differ: at another Dure home, or with another host key, the
 /// backend is another place, and what the person turned off stays off.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn consents_and_relays_outlive_an_update_of_their_backends() {
     const HOME_A: &str = "/tmp/d.1000/b.aaaaaaaaaaaaaaaa";
@@ -460,6 +464,7 @@ async fn consents_and_relays_outlive_an_update_of_their_backends() {
 /// an update, their sockets differ, and they are one backend all the same:
 /// a second consent is refused while the first holds, and replaces one that
 /// lapsed, so the two never hold side by side.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_second_profile_pinned_before_an_update_is_still_the_same_backend() {
     const HOME: &str = "/tmp/d.1000/b.aaaaaaaaaaaaaaaa";
@@ -503,6 +508,7 @@ async fn a_second_profile_pinned_before_an_update_is_still_the_same_backend() {
 /// After an update, one of a server's two Hosts is pinned again before the
 /// other. Messages turned off on either then are off on both, also once the
 /// other is pinned again, and no Run started through either comes back.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn messages_turned_off_before_the_other_host_is_pinned_again_stay_off() {
     const HOME: &str = "/tmp/d.1000/b.aaaaaaaaaaaaaaaa";
@@ -575,6 +581,7 @@ async fn messages_turned_off_before_the_other_host_is_pinned_again_stay_off() {
 /// account and Dure home each, so their sockets share a folder's name. Their
 /// host keys tell them apart: both consents and the relay between them hold,
 /// before and after either is updated.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn two_servers_at_one_address_stay_two_backends() {
     const HOME: &str = "/tmp/d.1000/b.aaaaaaaaaaaaaaaa";
@@ -613,6 +620,7 @@ async fn two_servers_at_one_address_stay_two_backends() {
 /// How this backend asks is the platform's, whoever is at the screen and
 /// however it was started: a Mac always asks at the prompt, takes no typed
 /// host and honours no terminal's consent.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_mac_always_asks_at_the_prompt() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -638,6 +646,7 @@ async fn a_mac_always_asks_at_the_prompt() {
 /// with fixed words naming the server from its own catalog, the agents it
 /// opens up and a code it chose for that one prompt. `ask` answers with the
 /// code once the prompt is showing; `wait` gives the consent.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_backend_asks_at_the_systems_prompt_with_its_own_code() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -683,6 +692,7 @@ async fn the_backend_asks_at_the_systems_prompt_with_its_own_code() {
 /// A prompt the person didn't pass gives no consent, and nothing falls back
 /// to another way of asking. A prompt that ends at once is told by `ask`
 /// itself, before any code is given; a later one by `wait`.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_prompt_that_is_not_passed_gives_no_consent() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -713,6 +723,7 @@ async fn a_prompt_that_is_not_passed_gives_no_consent() {
 /// The store counts a prompt as refused before it is shown. A backend
 /// stopped while its prompt is open, and started again, shows no other until
 /// that prompt couldn't still be open and its pause is over.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_prompt_is_counted_before_it_is_shown() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -742,6 +753,7 @@ async fn a_prompt_is_counted_before_it_is_shown() {
 /// After a refusal the pause doubles with each in a row, and a pass ends the
 /// run but still pauses. A prompt that couldn't be shown leaves the run as
 /// it was, with no pause.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_pause_grows_with_refusals_and_a_pass_ends_the_run() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -795,6 +807,7 @@ async fn the_pause_grows_with_refusals_and_a_pass_ends_the_run() {
 /// ending other than a pass counts as a refusal: a late "couldn't show it",
 /// as when the system's own prompt process is stopped, keeps the claim and
 /// its pause.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_prompt_that_ends_unshown_after_its_code_was_given_counts_as_refused() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -817,6 +830,7 @@ async fn a_prompt_that_ends_unshown_after_its_code_was_given_counts_as_refused()
 
 /// A pause stamped further ahead than any prompt could have set, as after
 /// the clock moved back, costs at most one pause.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_pause_from_the_future_costs_at_most_one_pause() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -852,6 +866,7 @@ async fn a_pause_from_the_future_costs_at_most_one_pause() {
 
 /// One prompt is open at a time: a second ask while it is open is told so
 /// and shows nothing. Only the latest ask can be waited for.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_second_ask_while_the_prompt_is_open_is_busy() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -875,6 +890,7 @@ async fn a_second_ask_while_the_prompt_is_open_is_busy() {
 /// honours only consent given at its prompt: a terminal's can have come
 /// from an agent that sent the host itself. A terminal backend shows no
 /// prompt.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_backend_that_shows_the_prompt_honours_only_consent_given_there() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -907,6 +923,7 @@ async fn a_backend_that_shows_the_prompt_honours_only_consent_given_there() {
 /// Consents of profiles the catalog no longer has are forgotten whenever
 /// consents are read, so a profile added again under the same ID starts
 /// without one.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn consent_for_a_removed_profile_is_forgotten() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -950,6 +967,7 @@ async fn holds(state: &ServiceState, profile: &str) -> bool {
 
 /// A consent written into the backend's store by hand, or one whose fields
 /// were changed there, never holds: only this backend's key seals one.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_consent_written_into_the_store_never_holds() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -1001,6 +1019,7 @@ async fn a_consent_written_into_the_store_never_holds() {
 /// Every change seals the consents left under a new key: a row saved from
 /// before the person narrowed or withdrew a consent, and written back,
 /// doesn't hold. Consents a change leaves alone still do.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_consent_saved_from_before_a_change_never_holds_again() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -1045,6 +1064,7 @@ async fn a_consent_saved_from_before_a_change_never_holds_again() {
 /// Without a key the backend honours no consent; the next consent makes
 /// one, and only it holds. With a key it can't read, it honours none, gives
 /// none and shows no prompt for one, and withdrawing still works.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_new_consent_key_drops_every_consent() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -1088,6 +1108,7 @@ async fn a_new_consent_key_drops_every_consent() {
 /// the next change replaces it, so a saved copy of the withdrawn consent,
 /// written back once the key can be read again, never holds, and the next
 /// consent starts from none.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_consent_withdrawn_without_its_key_never_comes_back() {
     let (root, state, _, _) = fixture(Vec::new()).await;
@@ -1143,6 +1164,7 @@ async fn a_consent_withdrawn_without_its_key_never_comes_back() {
 /// A store that takes the new key but not the consents under it: the
 /// consent isn't given, the words say none holds, a withdrawal still holds
 /// and says the others stopped, and the rows from before never hold again.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn consents_lost_after_the_key_changed_are_said_lost() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -1193,6 +1215,7 @@ async fn consents_lost_after_the_key_changed_are_said_lost() {
 /// where a person works. It runs only with `DURE_SHOW_THE_REAL_PROMPT=1`
 /// and `--ignored`. Nobody answers, so after the wait the prompt closes as
 /// declined, and the next ask is paused without a prompt.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(target_os = "macos")]
 #[ignore = "shows the system's prompt"]
 #[tokio::test]
@@ -1736,6 +1759,7 @@ async fn stays_parked(state: &ServiceState, log: &Mutex<RemoteLog>) {
 /// where the last read ended, so each later read waits on the remote for
 /// the read's whole wait instead of coming back at once. Only consents that
 /// hold have a link, and the listing shows it.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_link_reads_on_without_fetching_a_waiting_message_again() {
     let (_root, state, log) = linked(Remote::OneUnsettled).await;
@@ -1767,6 +1791,7 @@ async fn a_link_reads_on_without_fetching_a_waiting_message_again() {
 
 /// A connection that breaks reconnects and reads on from where it was: the
 /// waiting message is not fetched again.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_cursor_lasts_across_reconnects() {
     let (_root, state, log) = linked(Remote::BreaksAfterAnswering).await;
@@ -1785,6 +1810,7 @@ async fn the_cursor_lasts_across_reconnects() {
 /// Answers that come back at once with nothing (another reader of the same
 /// client takes the remote's hold, or the remote doesn't wait) slow the
 /// link down to one read a wait.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn answers_with_nothing_that_come_back_at_once_slow_the_link() {
     let (_root, state, log) = linked(Remote::EmptyAtOnce).await;
@@ -1799,6 +1825,7 @@ async fn answers_with_nothing_that_come_back_at_once_slow_the_link() {
 
 /// Withdrawing a consent stops its link at once, the read in flight with
 /// it.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_withdrawal_stops_the_read_in_flight() {
     let (_root, state, log) = linked(Remote::Silent).await;
@@ -1828,6 +1855,7 @@ async fn a_withdrawal_stops_the_read_in_flight() {
 /// doubles, up to the longest, and after eight failures in a row the link
 /// parks until the consents change or the sweep. It says why, in this
 /// computer's words.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_unreachable_backend_is_tried_less_often_then_left() {
     let (_root, state, log) = linked(Remote::Unreachable).await;
@@ -1850,6 +1878,7 @@ async fn an_unreachable_backend_is_tried_less_often_then_left() {
 
 /// A backend whose profile can't keep messages for this computer isn't
 /// tried again and again: the link parks at once.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_unsupported_backend_parks_at_once() {
     let (_root, state, log) = linked(Remote::Unsupported).await;
@@ -1868,6 +1897,7 @@ async fn an_unsupported_backend_parks_at_once() {
 
 /// A page with more entries than a page holds is not read: the remote is
 /// not trusted.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_page_past_its_bounds_is_not_read() {
     let (_root, state, log) = linked(Remote::TooMany).await;
@@ -1884,6 +1914,7 @@ async fn a_page_past_its_bounds_is_not_read() {
 
 /// A backend that isn't the mutation authority keeps no link: the one that
 /// is does.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn only_the_mutation_authority_links() {
     let (_root, state, log) = linked_as(Remote::OneUnsettled, false).await;
@@ -1897,6 +1928,7 @@ async fn only_the_mutation_authority_links() {
 /// A link belongs to the consent it connected under. When the profile is
 /// pointed elsewhere and consent is given there, the old link's read in
 /// flight is cut at once, and the new link dials the new place.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_replaced_consent_cuts_its_links_read_and_links_anew() {
     let (_root, state, log) = linked(Remote::Silent).await;
@@ -1925,6 +1957,7 @@ async fn a_replaced_consent_cuts_its_links_read_and_links_anew() {
 
 /// A parked link begins again the next time the keeper looks: a consent
 /// change is enough.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_parked_link_tries_again_when_a_consent_changes() {
     let (_root, state, log) = linked(Remote::Unsupported).await;
@@ -1945,6 +1978,7 @@ async fn a_parked_link_tries_again_when_a_consent_changes() {
     keeper.abort();
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[test]
 fn a_refused_login_parks_immediately_but_a_connection_failure_retries() {
     let failure = |details| {
@@ -1961,6 +1995,7 @@ fn a_refused_login_parks_immediately_but_a_connection_failure_retries() {
     assert_eq!(json!(denied), "unreachable");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 #[test]
 fn auto_parks_only_without_an_agent_and_default_keys() {
@@ -2000,6 +2035,7 @@ fn auto_parks_only_without_an_agent_and_default_keys() {
 
 /// A key added to the same agent or accepted on the server leaves no
 /// local trace. Retry after 5, 10, 20, ... minutes, at most an hour apart.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_refused_login_retries_less_often_up_to_an_hour() {
     let timing = crate::client_link::LinkTiming {
@@ -2029,6 +2065,7 @@ async fn a_refused_login_retries_less_often_up_to_an_hour() {
 
 /// A laptop comes back online while its agent is still locked: the failures
 /// of the outage don't lengthen the first wait after a refusal.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_refused_login_after_an_outage_is_retried_after_one_sweep() {
     let timing = crate::client_link::LinkTiming {
@@ -2053,6 +2090,7 @@ async fn a_refused_login_after_an_outage_is_retried_after_one_sweep() {
     keeper.abort();
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_refused_login_retries_at_once_after_consent_is_turned_off_and_on() {
     let (_root, state, log) = linked(Remote::LoginDenied).await;
@@ -2072,6 +2110,7 @@ async fn a_refused_login_retries_at_once_after_consent_is_turned_off_and_on() {
 }
 
 /// An unrelated change never shortens the wait. A profile change does.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_refused_login_retries_early_only_for_a_changed_profile() {
     let (_root, state, log) = linked(Remote::LoginDenied).await;
@@ -2106,6 +2145,7 @@ async fn a_refused_login_retries_early_only_for_a_changed_profile() {
 
 /// A sweep gives a link that parked after failing one try, not another
 /// eight: an offline backend costs one try a sweep.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_sweep_gives_a_parked_link_one_try() {
     let (_root, state, log) = linked(Remote::Unreachable).await;
@@ -2142,6 +2182,7 @@ fn phases(state: &ServiceState) -> [Option<crate::client_link::LinkPhase>; 2] {
 
 /// One link reads a backend that two profiles have consent for: over the
 /// wider scope, and where they are alike, the older consent.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn one_link_reads_a_backend_with_two_consents() {
     for (scopes, reader) in [
@@ -2165,6 +2206,7 @@ async fn one_link_reads_a_backend_with_two_consents() {
 /// beside its own, and claims its generation, never takes that one's place.
 /// While the stricter one can't reach it, the other reads, and isn't stopped
 /// for each try.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_profile_that_pins_fewer_keys_is_read() {
     use crate::client_link::LinkPhase::{Parked, Reading};
@@ -2218,6 +2260,7 @@ async fn the_profile_that_pins_fewer_keys_is_read() {
 /// While its link can't reach the backend, the other profile's takes over,
 /// under its own scope: an agent only the wider consent opens up gets nothing.
 /// It stays while it runs, and a restart begins with the wider one again.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn another_profile_takes_over_from_a_link_that_parked_under_its_own_scope() {
     use crate::client_link::LinkPhase::{Parked, Reading};
@@ -2273,6 +2316,7 @@ async fn another_profile_takes_over_from_a_link_that_parked_under_its_own_scope(
 
 /// What was delivered over one profile and not reported before its link
 /// parked is reported by the other's, and isn't given again.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_delivery_the_first_link_never_reported_is_reported_by_the_next() {
     let (_root, state, log) = linked_twice(Remote::Carrying, ("any", "any"), FAST).await;
@@ -2308,6 +2352,7 @@ async fn a_delivery_the_first_link_never_reported_is_reported_by_the_next() {
 /// Every entry a remote hands out spends its profile's budget, even one this
 /// computer can't report: a remote that keeps inventing entries is read only
 /// as fast as that budget allows.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_remote_that_keeps_inventing_entries_is_read_as_its_budget_allows() {
     let (_root, state, log) = linked(Remote::Inventing).await;
@@ -2326,6 +2371,7 @@ async fn a_remote_that_keeps_inventing_entries_is_read_as_its_budget_allows() {
 /// consent opens up reaches it, one for an agent that isn't here and one
 /// this computer can't read are reported as not delivered, and nothing is
 /// held.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_link_delivers_what_it_reads_and_reports_each_entry() {
     let (_root, state, log) = linked(Remote::Carrying).await;
@@ -2379,6 +2425,7 @@ async fn a_link_delivers_what_it_reads_and_reports_each_entry() {
 
 /// A report that fails is made again on the next connection: nothing
 /// decided goes unreported, and nothing is delivered twice.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn what_a_failed_report_carried_is_reported_on_the_next_connection() {
     let (_root, state, log) = linked(Remote::Carrying).await;
@@ -2402,6 +2449,7 @@ async fn what_a_failed_report_carried_is_reported_on_the_next_connection() {
 
 /// However many messages one agent can't take yet, they wait: none is
 /// reported as not delivered, and the link reads on for others.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn messages_an_agent_cant_take_yet_all_wait() {
     a_flood_waits_for_its_recipient(Remote::Flooding).await;
@@ -2410,6 +2458,7 @@ async fn messages_an_agent_cant_take_yet_all_wait() {
 /// Messages for an agent that is starting wait together, and it is looked for
 /// again in the next pass: once it turns out not to be here, each is reported
 /// as not delivered, in order.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn messages_for_a_starting_agent_wait_until_it_is_known() {
     use super::client_link_delivery_tests::{consented, namesake};
@@ -2451,6 +2500,7 @@ async fn messages_for_a_starting_agent_wait_until_it_is_known() {
 /// 40 messages at once for one agent all reach its inbox, in order, at the
 /// pace its budget allows, and a message for another agent, sent after them,
 /// doesn't wait for the last of them.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn forty_messages_at_once_all_arrive_and_hold_back_no_other_agent() {
     use super::client_link_delivery_tests::{consented, coordinator};
@@ -2532,6 +2582,7 @@ async fn forty_messages_at_once_all_arrive_and_hold_back_no_other_agent() {
 /// Each remote agent is its own sender here, for grouping its Messages
 /// (#1799), and never its own allowance: a flood from 23 agents of one
 /// backend is read and held exactly as one from a single agent, within the budgets of the profile and of the agent it is for.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn many_remote_agents_of_one_backend_share_its_budgets() {
     a_flood_waits_for_its_recipient(Remote::FloodingFromMany).await;
@@ -2581,6 +2632,7 @@ async fn a_flood_waits_for_its_recipient(remote: Remote) {
 /// latest held result is given, to the Run's parent, and the older one is
 /// reported as not delivered; a result of a Run this computer never started
 /// is reported as not delivered.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_link_gives_a_parent_only_the_latest_result_of_its_run() {
     let (_root, state, log) = linked(Remote::Reporting).await;
@@ -2631,6 +2683,7 @@ async fn a_link_gives_a_parent_only_the_latest_result_of_its_run() {
 
 /// Without consent for a server, no link brings what a child there reports, so
 /// its parent here is told nothing (#4149). Clients hear when that changes.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_agents_links_say_whether_its_reports_reach_its_parent_here() {
     let (_root, state, _log) = linked(Remote::OneUnsettled).await;
@@ -2717,6 +2770,7 @@ async fn an_agents_links_say_whether_its_reports_reach_its_parent_here() {
 /// A parent without steering, busy while 20 of its Runs there end, holds every
 /// result: two wait as its queued input, the other 18 are held, none is
 /// refused.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_busy_parent_holds_the_result_of_every_run() {
     let (_root, state, log) = linked(Remote::Finishing).await;
@@ -2862,6 +2916,7 @@ async fn relays(state: &ServiceState) -> Vec<(String, bool)> {
 /// through this computer, one way. It is given beside both profiles' own
 /// consents, with the host of the backend written into typed, and names
 /// both ends as their profiles pointed. The listing says relays pass here.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_relay_goes_one_way_and_only_beside_both_consents() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -2923,6 +2978,7 @@ async fn a_relay_goes_one_way_and_only_beside_both_consents() {
 /// Withdrawing the relay ends it alone; withdrawing either profile's
 /// consent ends every relay to or from it, and giving that consent again
 /// doesn't bring them back.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn withdrawing_either_profile_or_the_pair_ends_the_relay() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -2967,6 +3023,7 @@ async fn withdrawing_either_profile_or_the_pair_ends_the_relay() {
 /// A relay row written into the store by hand, changed there, or saved from
 /// before a change and written back, never holds: only this backend's key
 /// seals one, under a label of its own.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_relay_written_into_the_store_never_holds() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -3032,6 +3089,7 @@ async fn a_relay_written_into_the_store_never_holds() {
 
 /// A relay holds only while both profiles point where they did and pin
 /// what they did.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_relay_holds_only_where_both_profiles_pointed() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -3079,6 +3137,7 @@ async fn a_relay_holds_only_where_both_profiles_pointed() {
 
 /// A backend that asks at the prompt honours no relay a terminal gave,
 /// even beside profile consents given at its prompt.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_mac_honours_no_relay_a_terminal_gave() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -3110,6 +3169,7 @@ async fn a_mac_honours_no_relay_a_terminal_gave() {
 /// consent is: words naming both servers and the way messages go, a code
 /// the backend chose, the same pause before the next prompt, and no typed
 /// host taken. Only consent given there holds.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -3166,6 +3226,7 @@ async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
 /// and turned off on any of them they are off. Each answer names the others.
 /// Two that were on before this rule both hold, and are withdrawn together,
 /// on either.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_second_profile_of_one_backend_is_refused_consent_until_the_first_is_withdrawn() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -3246,6 +3307,7 @@ async fn a_second_profile_of_one_backend_is_refused_consent_until_the_first_is_w
 /// A consent that lapsed doesn't come back when its profile points there
 /// again, once another was given for that place or messages from there were
 /// turned off, whatever either profile pins.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_lapsed_consent_never_holds_again_beside_another_for_its_backend() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -3295,6 +3357,7 @@ async fn turn_off(state: &ServiceState, profile: &str) {
 
 /// The person isn't asked for what would be refused: no prompt shows for a
 /// second profile of one backend, and none of the pause is spent.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn no_prompt_shows_for_a_second_profile_of_one_backend() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -3328,6 +3391,7 @@ async fn no_prompt_shows_for_a_second_profile_of_one_backend() {
 /// Two profiles that reach one backend are no pair to relay between: one
 /// backend under another host name, which expects the same generation, or
 /// the same place.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_relay_between_two_profiles_of_one_backend_is_refused() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -3597,6 +3661,7 @@ async fn two_servers_with_a_relay(state: &ServiceState, a2_pins: &[(&str, &str)]
 /// A relay is for two backends, whichever of their profiles the link reads
 /// and the sender names, also in the time after an update of B when only one
 /// of its profiles is pinned again. It goes one way.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_relay_goes_by_the_two_backends_and_not_by_their_profiles() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -3632,6 +3697,7 @@ async fn a_relay_goes_by_the_two_backends_and_not_by_their_profiles() {
 /// person let in, to the link as its consent was given: not one that claims
 /// its generation, nor one whose profile points at the right server only now.
 /// While that can't be told, the message waits.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_relay_is_only_for_the_server_that_proved_itself() {
     // `remote-a2` also trusts a key that `remote-a` doesn't, and its server may
@@ -3672,6 +3738,7 @@ async fn a_relay_is_only_for_the_server_that_proved_itself() {
 
 /// A server and its copy share host keys, account and Dure home. Once either
 /// was updated they are two backends to relay between.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_relay_goes_between_a_server_and_its_copy() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -3692,6 +3759,7 @@ async fn a_relay_goes_between_a_server_and_its_copy() {
 /// names the profile of A it was given for, though the sender names another of
 /// B and the link reads A over another. Turned off between any two profiles of
 /// the two backends, it is off.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_relay_goes_over_the_profiles_it_was_given_for() {
     use crate::client_link::Relayed;
@@ -3779,6 +3847,7 @@ async fn wait_for_settlements(
 }
 
 // Exercise the waiting policy without spending three seconds of wall time.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(start_paused = true)]
 async fn a_slow_relay_settlement_ends_the_wait_as_soon_as_it_arrives() {
     use dure_app::ClientOutboxOutcomeV1::Unsupported;
@@ -3802,6 +3871,7 @@ async fn a_slow_relay_settlement_ends_the_wait_as_soon_as_it_arrives() {
 /// computer's name for A, its agent, the entry's digest and this computer as
 /// B knows it; the relay's own budgets hold the rest back: 6 for one agent on
 /// B, then one more for each the budget gives back.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_relay_goes_to_the_agent_on_b_within_its_budgets() {
     use crate::client_link::Relayed;
@@ -3841,6 +3911,7 @@ async fn a_relay_goes_to_the_agent_on_b_within_its_budgets() {
 
 /// Without the relay's own consent, beside both profiles', nothing is
 /// relayed: each relay settles not delivered.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn nothing_is_relayed_without_the_relays_consent() {
     use crate::client_link::Relayed;
@@ -3864,6 +3935,7 @@ async fn nothing_is_relayed_without_the_relays_consent() {
 /// as not holding, and every relay settles not delivered without reaching
 /// B. No gate is left held: a withdrawal after them, which closes A's, B's
 /// and the relay's gates, completes.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_relay_settles_not_delivered_once_a_repin_makes_a_and_b_one_backend() {
     use crate::client_link::Relayed;
@@ -3924,6 +3996,7 @@ async fn a_relay_settles_not_delivered_once_a_repin_makes_a_and_b_one_backend() 
 
 /// Withdrawing B's consent, or the relay's, while relays are held settles
 /// them not delivered, and nothing more goes to B.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn withdrawing_one_side_mid_hold_settles_the_held_relays_not_delivered() {
     use crate::client_link::Relayed;
@@ -3968,6 +4041,7 @@ async fn withdrawing_one_side_mid_hold_settles_the_held_relays_not_delivered() {
 
 /// An older B, whose profile doesn't list relays, gets none: each settles
 /// unsupported.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_older_b_settles_relays_unsupported() {
     use crate::client_link::Relayed;
@@ -3980,6 +4054,7 @@ async fn an_older_b_settles_relays_unsupported() {
 
 /// Relays that wait only for the pace are never reported as not delivered,
 /// however long they wait: the limit in age is for a B that can't take them.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn relays_that_wait_for_the_pace_are_not_let_go() {
     use crate::client_link::Relayed;
@@ -4008,6 +4083,7 @@ async fn relays_that_wait_for_the_pace_are_not_let_go() {
 /// A relay is given up only when B, asked again, still can't take it: one
 /// that B couldn't take once and then waited for the pace is not let go, and
 /// each one B takes starts the time over.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_relay_b_could_not_take_once_is_not_let_go_for_the_pace() {
     use crate::client_link::Relayed;
@@ -4045,6 +4121,7 @@ async fn a_relay_b_could_not_take_once_is_not_let_go_for_the_pace() {
 
 /// B refuses its link before A has anything to relay. A must not keep
 /// trying the same login while B's link is parked.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_refused_login_on_the_link_also_stops_relays() {
     use crate::client_link::Relayed;
@@ -4073,6 +4150,7 @@ async fn a_refused_login_on_the_link_also_stops_relays() {
 
 /// The relay can be the first to learn that the server no longer accepts
 /// the key. A read on the old connection does not prove a new login works.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_refused_login_on_a_relay_stops_other_relays_and_reconnects() {
     use crate::client_link::Relayed;
@@ -4130,6 +4208,7 @@ async fn a_refused_login_on_a_relay_stops_other_relays_and_reconnects() {
 
 /// A relay B can't take is held only so long, from the read that handed it
 /// out at the earliest, and then reported as not delivered.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn held_relays_are_bounded_in_age() {
     use crate::client_link::Relayed;
@@ -4160,6 +4239,7 @@ async fn held_relays_are_bounded_in_age() {
 
 /// A withdrawal keeps its gate closed until the store changed: no delivery
 /// begins under it meanwhile, and none after.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_gate_stays_closed_while_its_change_runs() {
     let links = Arc::new(crate::client_link::Links::new(
@@ -4192,6 +4272,7 @@ async fn a_gate_stays_closed_while_its_change_runs() {
 /// each expecting its own generation, are two backends, and a relay between
 /// them is given; one backend under two host names expects one generation,
 /// and a relay between its two profiles is refused.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn real_backends_are_told_apart_by_place_and_generation_not_by_name() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -4328,6 +4409,7 @@ async fn consents_and_relay(state: &ServiceState) {
 /// relay to or from it, the way a withdrawal does: added again under the
 /// same ID, pointing where it did and pinning what it did, before anything
 /// read the consents meanwhile, it starts with none (#2202).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_profile_removed_and_added_again_as_it_was_starts_without_consent_or_relay() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -4369,6 +4451,7 @@ async fn a_profile_removed_and_added_again_as_it_was_starts_without_consent_or_r
 /// Removals recorded while no consent is kept are taken out at the next
 /// read, key or none: the record doesn't fill up for someone who never gave
 /// one (#2202).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn removals_with_no_consent_kept_are_taken_out_at_the_next_read() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -4381,6 +4464,7 @@ async fn removals_with_no_consent_kept_are_taken_out_at_the_next_read() {
 /// A profile removed and added again as it was while this backend was down
 /// finds its record waiting: its old consent and relays never hold again,
 /// and a consent given after the record is handled holds (#2202).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_profile_removed_and_added_again_while_the_backend_was_down_starts_without_consent() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -4417,6 +4501,7 @@ async fn a_profile_removed_and_added_again_while_the_backend_was_down_starts_wit
 /// and relay back: none holds, each says why, and none is recorded until the
 /// record is repaired. A withdrawal still goes, retiring the key as without
 /// one, so a saved copy of its row never holds again (#2202).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_record_of_removals_that_cant_be_read_holds_every_consent_back() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -4456,6 +4541,7 @@ async fn a_record_of_removals_that_cant_be_read_holds_every_consent_back() {
 /// The repair drops every consent and relay consent and empties the record,
 /// so no consent from before holds, whatever the record named; one given
 /// afterwards holds (#2202).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_repair_drops_every_consent_and_empties_the_record() {
     let (_root, state, _, _) = fixture(Vec::new()).await;

@@ -359,6 +359,7 @@ impl Conversation {
 /// state: the feed says it only once.
 pub(super) type Untold = BTreeMap<AgentIdV1, AgentActivityV1>;
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[path = "chat_watch_tests.rs"]
 pub(super) mod tests;

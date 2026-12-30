@@ -1232,6 +1232,7 @@ async fn retry_queued_wake(
     Ok(still_at_limit_menu.then_some(context.target.authority))
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

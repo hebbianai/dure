@@ -219,6 +219,7 @@ pub(super) fn description(senders: &[Sender], count: usize) -> String {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[test]
 fn agent_load_identifies_the_person_and_agents_explicitly() {

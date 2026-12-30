@@ -152,6 +152,7 @@ impl UsageHttp for BackendHttp {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[path = "claude_host_tests.rs"]
 mod tests;

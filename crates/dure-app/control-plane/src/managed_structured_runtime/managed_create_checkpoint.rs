@@ -392,6 +392,7 @@ fn cleanup_owner_file(path: &std::path::Path) {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

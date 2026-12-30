@@ -1,6 +1,8 @@
 use super::*;
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod ended_chat;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod resume_wait;
 
 struct DeterministicCodexRecoveryRuntime {
@@ -238,6 +240,7 @@ fn recovery_request(
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn exact_codex_recovery_rotates_one_dead_runtime_generation() {
     let (_root, state, expected, attach_count) =
@@ -265,6 +268,7 @@ async fn exact_codex_recovery_rotates_one_dead_runtime_generation() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_projection_needs_no_native_restart_journal() {
     let (_root, state, binding, _) =
@@ -285,6 +289,7 @@ async fn a_chat_projection_needs_no_native_restart_journal() {
 /// `dure runs resume` sends the binding the runtime projection reported as
 /// recover's exact fence, and requires the capability saying that recover
 /// relaunches a provider that ended.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_projected_chat_binding_fences_a_recover_that_requires_provider_exit() {
     let (_root, state, expected, attach_count) =
@@ -316,6 +321,7 @@ async fn the_projected_chat_binding_fences_a_recover_that_requires_provider_exit
     assert_ne!(recovered.runtime, expected.runtime);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn stale_credential_recovery_never_reaches_the_provider_process() {
     let current_profile = AgentExecutionProfileV1::CredentialReference {
@@ -346,6 +352,7 @@ async fn stale_credential_recovery_never_reaches_the_provider_process() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn exact_recovery_queued_behind_a_credential_switch_has_zero_provider_effects() {
     let (_root, state, expected, attach_count) =
@@ -919,6 +926,7 @@ async fn queue_input(state: &ServiceState, binding: &AgentInteractionBindingV1, 
         .unwrap();
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_failed_chat_relaunch_retries_on_the_same_conversation_and_delivers_once() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -959,6 +967,7 @@ async fn assert_retry_reason(state: &ServiceState, binding: &AgentInteractionBin
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_failed_chat_relaunch_stays_parked_after_the_retry_until_resume() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -994,6 +1003,7 @@ async fn a_failed_chat_relaunch_stays_parked_after_the_retry_until_resume() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_parked_chat_whose_resume_needs_sign_in_keeps_its_timed_check() {
     for rotated in [false, true] {
@@ -1038,6 +1048,7 @@ async fn a_parked_chat_whose_resume_needs_sign_in_keeps_its_timed_check() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn queued_work_does_not_repeat_a_refused_stop_or_retry_a_missing_folder() {
     use structured_provider_runtime::StructuredProviderRuntimeErrorKindV1 as Kind;
@@ -1076,6 +1087,7 @@ async fn queued_work_does_not_repeat_a_refused_stop_or_retry_a_missing_folder() 
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -1108,6 +1120,7 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn schedule_prune_accepts_a_single_proven_update_but_not_an_unknown_earlier_change() {
     use crate::agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate_locked};
@@ -1166,6 +1179,7 @@ async fn schedule_prune_accepts_a_single_proven_update_but_not_an_unknown_earlie
 /// the same conversation, marked as moving while it does. Asked again right after,
 /// it stays: the move counts as activity, and it is quiet for less than
 /// five minutes.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_quiet_chat_on_an_older_host_moves_at_once() {
     use crate::agent_runtime_transition_apply::deferred::idle::{IdleRule, Look};
@@ -1223,6 +1237,7 @@ async fn a_quiet_chat_on_an_older_host_moves_at_once() {
 /// The move's loop ends for good once no older build's Host is left, and
 /// doesn't go on at all when there is none as the backend starts: those
 /// Hosts all started before this backend, so none comes back (#2553).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_move_loop_ends_once_no_older_host_is_left() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -1323,6 +1338,7 @@ async fn newest_session_row(
 /// all, with the reason. The store granted the start with the stop, so
 /// recovery finishes the move once it can start, here or in the next
 /// backend.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_move_whose_start_fails_reads_as_stopped_until_recovery_finishes_it() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -1393,6 +1409,7 @@ async fn a_move_whose_start_fails_reads_as_stopped_until_recovery_finishes_it() 
 /// A move whose start fails with nothing started, as the Claude runtime
 /// reports a sign-in that is gone, leaves the Chat reading as stopped, with
 /// the reason (#2553): its start needs repair, as for any restart.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_move_whose_start_needs_repair_reads_as_stopped() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -1431,6 +1448,7 @@ async fn a_move_whose_start_needs_repair_reads_as_stopped() {
 /// A move whose stop fails and says nothing of the Chat, as when the older
 /// Host does not answer, writes no row (#2553): its Query may still run
 /// there, and its own end writes the row once recovery's stop goes through.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_move_whose_stop_fails_writes_no_row() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -1476,6 +1494,7 @@ async fn a_move_whose_stop_fails_writes_no_row() {
 /// a Chat that stopped while its conversation reads as running: the next
 /// backend writes the withheld row as it starts, once, and its recovery
 /// starts the Chat (#2553).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_move_cut_off_by_the_backends_end_reads_as_stopped_in_the_next() {
     use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
@@ -1571,6 +1590,7 @@ async fn a_move_cut_off_by_the_backends_end_reads_as_stopped_in_the_next() {
 
 /// A message that comes between a move's stop and its start reaches the
 /// Chat once, after the start, on the new runtime (#2553).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_in_the_middle_of_a_move_is_delivered_once_after_it() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -1618,6 +1638,7 @@ async fn a_message_in_the_middle_of_a_move_is_delivered_once_after_it() {
 /// A Chat the Host refused, as when it is busy, moves on a later try
 /// (#2553): each try is its own attempt, so the refused one doesn't stand in
 /// for it.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_refused_move_moves_on_a_later_try() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -1640,6 +1661,7 @@ async fn a_refused_move_moves_on_a_later_try() {
 }
 
 /// "Keep awake" (#3928) is about resting: a restart onto this build goes ahead.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_kept_awake_still_moves_to_this_build() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -1658,6 +1680,7 @@ async fn a_chat_kept_awake_still_moves_to_this_build() {
 
 /// A Chat with a turn running stays on the older build's host, however long
 /// ago it began (#2553).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_with_a_turn_running_stays_on_the_older_host() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -1737,6 +1760,7 @@ pub(super) async fn provider_ends(
 /// the relaunched provider is told so once, so it goes on (#3099). Before,
 /// the turn read as running until the person wrote again, and then the agent
 /// waited for them.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_turn_whose_provider_ended_is_cut_off_and_relaunched_without_a_message() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -1972,6 +1996,7 @@ async fn provider_is_killed_and_resumed(
 ///
 /// A provider that ends on that message too is told of the cut, as before:
 /// the message is not given a third time.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_its_provider_was_killed_before_reading_is_given_again_once() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -2029,6 +2054,7 @@ async fn a_message_its_provider_was_killed_before_reading_is_given_again_once() 
 /// Another agent's message came while the person's stood unread in its turn,
 /// and waited behind it. The message given again keeps its place: it runs
 /// first, and the other goes on waiting for its turn (#3633).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_given_again_runs_before_input_that_was_queued_behind_it() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -2071,6 +2097,7 @@ async fn a_message_given_again_runs_before_input_that_was_queued_behind_it() {
 /// replacement queues both again in the order they were sent: the relaunched
 /// provider is given the first, and the second waits behind it for a
 /// provider that takes none in the middle of a turn.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_steered_into_a_turn_its_provider_never_read_is_given_again_behind_the_first() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -2120,6 +2147,7 @@ async fn sender_deletes(state: &ServiceState, binding: &AgentInteractionBindingV
 /// is gone no longer holds back the one steered in behind it. Where the turn
 /// held nothing else the agent hears nothing, as of a message taken back,
 /// and is not told of the cut.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_deleted_while_its_turn_held_it_is_not_given_again() {
     for (steered, deleted, given) in [
@@ -2175,6 +2203,7 @@ async fn a_message_deleted_while_its_turn_held_it_is_not_given_again() {
 /// the message's place and without its words, and those who watch the
 /// conversation are told to read again. The conversation keeps the row as
 /// it was written.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_deleted_while_its_turn_held_it_reads_as_deleted_to_a_client() {
     use crate::agent_conversation_api::AgentConversationChangeV1::Changed;
@@ -2274,6 +2303,7 @@ async fn a_message_deleted_while_its_turn_held_it_reads_as_deleted_to_a_client()
 /// messages open the message of the cut turn was not given again (#3633).
 /// Nothing starts in that moment. Once the conversation is back the message
 /// given again runs first, and the input goes on waiting behind it.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn input_that_waits_is_not_started_on_a_provider_whose_exit_was_recorded() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -2324,6 +2354,7 @@ async fn input_that_waits_is_not_started_on_a_provider_whose_exit_was_recorded()
 /// that is gone either. It waits in the queue, and the conversation says so,
 /// never that it was sent. Once the conversation is back it runs in a turn
 /// of its own, after the turn of the message given again (#3633).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_sent_once_the_providers_exit_was_recorded_waits_in_the_queue() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -2505,6 +2536,7 @@ fn stopped_turn() -> [(String, dure_app::AgentTimelineLifecycleStateV1); 2] {
 /// turn as stopped all the same: Dure kept the Stop when it was asked. The
 /// relaunched provider is given nothing, neither the message again nor the
 /// notice that a turn was cut off (#3633).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_turn_the_person_stopped_is_not_given_again_when_its_provider_never_acted() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -2542,6 +2574,7 @@ async fn a_turn_the_person_stopped_is_not_given_again_when_its_provider_never_ac
 /// Once the provider is killed and the conversation is back, it is what the
 /// agent is given, in a turn of its own, and the message of the stopped turn
 /// is not given (#3633).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_sent_after_a_stop_is_given_in_a_turn_of_its_own() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -2592,6 +2625,7 @@ async fn a_message_sent_after_a_stop_is_given_in_a_turn_of_its_own() {
 /// back with the turn ended as stopped, and its provider is given nothing,
 /// where it was told that its turn was cut off and given the message again
 /// (#3633).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_stop_asked_while_no_provider_was_there_ends_the_turn_as_stopped() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -2636,6 +2670,7 @@ async fn a_stop_asked_while_no_provider_was_there_ends_the_turn_as_stopped() {
 /// of a Stop that could not happen, so what the person sends next still joins
 /// the turn. Kept, the Stop would hold every later message back until a turn
 /// nothing can stop ended by itself.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_stop_asked_of_a_provider_that_has_none_keeps_nothing_from_its_turn() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -2658,6 +2693,7 @@ async fn a_stop_asked_of_a_provider_that_has_none_keeps_nothing_from_its_turn() 
 /// A client reads whether the running turn can be stopped from the provider's
 /// own answer, beside the page: only a provider without a Stop is told of
 /// (#4082).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_read_says_when_the_provider_has_no_stop() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -2700,6 +2736,7 @@ async fn a_read_says_when_the_provider_has_no_stop() {
 /// that replacement queued the message again. It waits there through the
 /// failed launches, and the Resume that holds gives it to the provider:
 /// once, and without the notice that a turn was cut off (#3633).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_resume_whose_launch_fails_does_not_use_up_the_message_given_again() {
     use dure_app::AgentQueuedTurnStore;
@@ -2767,6 +2804,7 @@ async fn a_resume_whose_launch_fails_does_not_use_up_the_message_given_again() {
 /// The notice that a turn was cut off is input like any other. A provider
 /// killed before it read the notice never heard of the cut, so the next
 /// replacement queues the notice again, once (#3633).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_cut_notice_its_provider_was_killed_before_reading_is_given_again_once() {
     const NOTICE: &str = "Your last turn was cut off before it finished: Dure restarted this \
@@ -2822,6 +2860,7 @@ async fn a_cut_notice_its_provider_was_killed_before_reading_is_given_again_once
 /// does a person's (#3633): the relaunched provider is given the same words
 /// in place of the notice that its turn was cut off, in a turn that records
 /// them as that notice again.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_remote_message_its_provider_was_killed_before_reading_is_given_again_as_its_notice() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -2978,6 +3017,7 @@ async fn a_cut_message_is_not_given_again(cut: NotUnread) {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_its_provider_had_begun_to_answer_is_not_given_again() {
     a_cut_message_is_not_given_again(NotUnread::Answered).await;
@@ -3075,6 +3115,7 @@ async fn dure_only_loses_the_provider_of_a_turn(
 /// told only that its turn was cut off, so the message read as sent and was
 /// never answered. The notice of the cut now holds the message, whole, and
 /// is given under the message's second ID.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of_its_cut() {
     let told = dure_only_loses_the_provider_of_a_turn(None, None).await;
@@ -3109,6 +3150,7 @@ async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of
 /// and neither was answered (#3633). The notice now holds each, whole and in
 /// the order sent, under the second ID of the first, and the conversation
 /// shows them once, in the turn the notice began.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn two_messages_whose_provider_dure_only_lost_are_given_again_in_the_notice_of_their_cut() {
     let told = dure_only_loses_the_provider_of_a_turn(Some(true), None).await;
@@ -3141,6 +3183,7 @@ async fn two_messages_whose_provider_dure_only_lost_are_given_again_in_the_notic
 /// The sender of the first of two such messages deleted it while the turn
 /// held both (#4937). The notice of the cut gives the other alone, under that
 /// one's second ID: a deleted message's words are in no later input.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_notice_of_a_cut_leaves_out_a_message_deleted_while_its_turn_held_it() {
     let deleted = Some("message-taken");
@@ -3168,6 +3211,7 @@ async fn the_notice_of_a_cut_leaves_out_a_message_deleted_while_its_turn_held_it
 /// among the others. It now goes on with the messages that are left, under
 /// the second ID of the first of them, and leaves the queue where none is
 /// left: the agent hears nothing then, and is not told of the cut again.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_notice_of_a_cut_that_waits_leaves_out_a_message_deleted_since() {
     use dure_app::AgentQueuedTurnStore as _;
@@ -3324,6 +3368,7 @@ async fn the_notice_of_a_cut_that_waits_leaves_out_a_message_deleted_since() {
 /// decides whether to send it again. Sent again, as a new message with its
 /// words, it reaches the agent alone: neither the notice nor the deleted
 /// words come with it.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_notice_that_cannot_go_on_without_a_deleted_message_is_withdrawn() {
     use dure_app::AgentQueuedTurnStore as _;
@@ -3422,6 +3467,7 @@ async fn a_notice_that_cannot_go_on_without_a_deleted_message_is_withdrawn() {
 /// not told that it was delivered, and decides whether to send it again, so
 /// the agent is told of that cut in the plain words, and the turn stays as
 /// it was.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_turn_with_a_message_its_provider_never_acknowledged_is_told_of_in_the_plain_words() {
     let told = dure_only_loses_the_provider_of_a_turn(Some(false), None).await;
@@ -3443,6 +3489,7 @@ async fn a_turn_with_a_message_its_provider_never_acknowledged_is_told_of_in_the
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_its_provider_never_acknowledged_is_not_given_again() {
     a_cut_message_is_not_given_again(NotUnread::Unacknowledged).await;
@@ -3450,6 +3497,7 @@ async fn a_message_its_provider_never_acknowledged_is_not_given_again() {
 
 /// A message the person queued after a cut turn is what the relaunched
 /// provider takes: the agent is not told of the cut as well (#3099).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_queued_after_a_cut_turn_runs_in_place_of_its_notice() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -3477,6 +3525,7 @@ async fn a_message_queued_after_a_cut_turn_runs_in_place_of_its_notice() {
 
 /// A provider that ends between turns is relaunched when input comes, as
 /// before: nothing is cut off.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_provider_that_ends_between_turns_waits_for_the_next_message() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -3513,6 +3562,7 @@ async fn relaunch_is_refused_while_input_waits(
 /// The input that waits for a refused relaunch is not left without a wake:
 /// once the hold on that runtime ends, the relaunch is asked for again with
 /// no other event (hebbianai/dure#670).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_refused_relaunch_is_asked_again_once_its_hold_ends() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(true).await;
@@ -3539,6 +3589,7 @@ async fn a_refused_relaunch_is_asked_again_once_its_hold_ends() {
 /// failure, so the conversation reads as waiting on an error, and so does
 /// `dure wait`; nothing is settled by it. Signed in again, the next attach
 /// starts that input.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn input_behind_a_login_recovery_could_not_reattach_on_waits_on_it_until_signed_in() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(true).await;
@@ -3604,6 +3655,7 @@ async fn input_behind_a_login_recovery_could_not_reattach_on_waits_on_it_until_s
 /// before it relaunches (Claude) leaves the binding as it was; one that
 /// finds it after (Codex, whose provider is gone) has written the
 /// conversation's new binding, and the reading is for that one.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_resume_refused_for_the_login_reads_its_queued_input_as_waiting_on_it() {
     for checked_after_relaunch in [false, true] {
@@ -3688,6 +3740,7 @@ async fn a_resume_refused_for_the_login_reads_its_queued_input_as_waiting_on_it(
 /// only after it wrote the conversation's new binding (Codex, whose provider
 /// is gone): the input queued for it reads as waiting on that login, for
 /// the new binding, as when the login is refused first (#2662).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn input_behind_a_login_refused_after_its_relaunch_waits_on_it() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(true).await;
@@ -3731,6 +3784,7 @@ async fn input_behind_a_login_refused_after_its_relaunch_waits_on_it() {
 /// A client's recover (the composer's Resume, `dure runs resume`) relaunches
 /// the provider outside runtime recovery. The input that waited for it
 /// starts then, not when the hold on the refused relaunch ends.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_client_recover_starts_the_input_that_waited_for_the_runtime() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(true).await;
@@ -3852,6 +3906,7 @@ async fn assert_woken_for(
 /// Input queued for a hibernated Chat Agent, as `dure send` through the app
 /// queues it, wakes the Agent and starts there, without anyone waking it by
 /// hand (#2071).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn queued_input_wakes_a_hibernated_headless_chat() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -3872,6 +3927,7 @@ async fn queued_input_wakes_a_hibernated_headless_chat() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_failed_chat_wake_gets_one_successor_and_keeps_the_message() {
     use dure_app::AgentQueuedTurnStore;
@@ -3999,6 +4055,7 @@ async fn hibernated_on_forgotten_account() -> (
     (root, state, binding, runtime, loops, hibernation, login)
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_failed_chat_wake_on_a_forgotten_account_retries_without_input() {
@@ -4054,6 +4111,7 @@ async fn a_failed_chat_wake_on_a_forgotten_account_retries_without_input() {
 /// A hibernated Agent on an account the person forgot wakes on it, since a
 /// wake targets the Agent's own login (#3202). A switch there is another
 /// target and takes only a registered account.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_hibernated_agent_wakes_on_its_forgotten_account() {
@@ -4101,6 +4159,7 @@ async fn a_hibernated_agent_wakes_on_its_forgotten_account() {
 /// A Message the backend writes for a hibernated Chat Agent, such as a
 /// child's result, reaches its conversation instead of waiting for the Agent
 /// to run again, and wakes it (#2071).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_backend_message_reaches_and_wakes_a_hibernated_chat() {
     a_message_reaches_and_wakes_a_hibernated_chat(crate::agent_inbox::InboxMessage {
@@ -4120,6 +4179,7 @@ async fn a_backend_message_reaches_and_wakes_a_hibernated_chat() {
 /// A remote backend's message (#1799), heard only in a turn of its own,
 /// reaches and wakes a hibernated Chat Agent the same way, and the turn it
 /// wakes for begins with this computer's line naming that backend.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_remote_message_reaches_and_wakes_a_hibernated_chat() {
     let sender = dure_app::AgentIdV1::new("agent-remote-1").unwrap();
@@ -4149,6 +4209,7 @@ async fn a_remote_message_reaches_and_wakes_a_hibernated_chat() {
 /// A schedule's prompt (#3508) takes a turn of its own. Nothing runs a
 /// hibernated Chat Agent's conversation, so the prompt waits in the queue
 /// that starts its runtime, and wakes the Agent the same way.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_schedules_prompt_reaches_and_wakes_a_hibernated_chat() {
     a_message_reaches_and_wakes_a_hibernated_chat(crate::agent_inbox::InboxMessage {
@@ -4167,6 +4228,7 @@ async fn a_schedules_prompt_reaches_and_wakes_a_hibernated_chat() {
 
 /// A Chat's wake stays its queue's. What a schedule's prompt asks of an
 /// Agent asleep in a terminal asks nothing of a hibernated Chat.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_scheduled_prompts_terminal_wake_leaves_a_hibernated_chat_asleep() {
     use agent_runtime_transition_apply::deferred::wake_for_kept_message;
@@ -4209,6 +4271,7 @@ async fn a_message_reaches_and_wakes_a_hibernated_chat(message: crate::agent_inb
 /// A message sent while a terminal Agent switches to chat waits in the
 /// conversation and starts on the chat the switch commits, as it does for a
 /// chat whose provider is relaunched (#1365).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn input_queued_while_a_terminal_switches_to_chat_starts_on_the_new_chat() {
     let (_root, mut state, binding, _) = codex_conversation_fixture(
@@ -4429,6 +4492,7 @@ pub(super) fn iso_ms(ms: u64) -> String {
 /// Chat whose records name one stays where it is, and is asked again; once
 /// its records show the wakeup fired, it is moved, here by a runtime that
 /// refuses to start for its own reason.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_with_a_pending_wakeup_stays_until_it_has_fired() {
     use std::io::Write as _;

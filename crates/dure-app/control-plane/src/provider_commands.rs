@@ -163,6 +163,7 @@ fn provider_credential_launch_error(
     error
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod provider_credential_profile_tests {
     use super::*;

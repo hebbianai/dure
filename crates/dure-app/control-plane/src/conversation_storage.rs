@@ -308,6 +308,7 @@ pub(crate) fn current_wall_ms() -> Result<i64, crate::BackendDispatchError> {
     now_ms().map_err(|_| crate::BackendDispatchError::from("backend_clock_invalid"))
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

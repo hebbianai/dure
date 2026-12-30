@@ -195,6 +195,7 @@ pub(crate) fn retained_reason(error: &BackendDispatchError) -> Option<&str> {
         .filter(|reason| !reason.is_empty())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

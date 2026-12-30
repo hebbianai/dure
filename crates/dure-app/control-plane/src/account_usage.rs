@@ -471,6 +471,7 @@ async fn refresh_now<R: AccountUsageReader>(
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[path = "account_usage/tests.rs"]
 mod tests;

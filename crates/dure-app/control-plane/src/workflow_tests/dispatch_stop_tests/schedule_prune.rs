@@ -109,6 +109,7 @@ async fn terminal_with_conversation(
     (root, state, seed, path, host)
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_manual_start_has_a_name_but_no_revision() {
     let (root, state, _, _) = fixture(Vec::new()).await;
@@ -120,6 +121,7 @@ async fn a_manual_start_has_a_name_but_no_revision() {
     assert!(fact.get("revision").is_none());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_idle_terminal_is_bound_to_the_exact_host_revision() {
     let (_root, state, seed, path, mut host) = terminal().await;
@@ -154,6 +156,7 @@ async fn an_idle_terminal_is_bound_to_the_exact_host_revision() {
     assert_eq!(runtime_close_count(&state, &seed.agent_id).await, 0);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_working_or_unreadable_terminal_stays() {
     let (_root, state, _, path, mut host) = terminal().await;
@@ -164,6 +167,7 @@ async fn a_working_or_unreadable_terminal_stays() {
     assert_eq!(cleanup(&state).await["reason"], "unreadable");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn terminal_agents_keep_the_worktree_and_manager_protections() {
     let (_root, state, seed, _, _) = terminal().await;
@@ -176,6 +180,7 @@ async fn terminal_agents_keep_the_worktree_and_manager_protections() {
     assert_eq!(cleanup(&state).await["reason"], "manager");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn only_an_opted_in_reader_can_confirm_the_timed_agent_and_keep_its_history() {
     let (_root, state, seed, _) = scheduled().await;
@@ -210,6 +215,7 @@ async fn only_an_opted_in_reader_can_confirm_the_timed_agent_and_keep_its_histor
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_turn_starting_after_preview_keeps_the_agent_even_on_the_same_binding() {
     let (_root, state, seed, mut chat) = scheduled().await;
@@ -241,6 +247,7 @@ async fn a_turn_starting_after_preview_keeps_the_agent_even_on_the_same_binding(
     assert_eq!(runtime_close_count(&state, &seed.agent_id).await, 0);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_unanswered_question_is_idle_but_answering_it_changes_the_revision() {
     use dure_app::{AgentPendingRequestKindV1, AgentTimelineLifecycleStateV1};
@@ -280,6 +287,7 @@ async fn an_unanswered_question_is_idle_but_answering_it_changes_the_revision() 
     assert_eq!(runtime_close_count(&state, &seed.agent_id).await, 0);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_later_message_counts_even_when_it_is_no_longer_queued() {
     let (_root, state, seed, mut chat) = scheduled().await;
@@ -309,6 +317,7 @@ async fn a_later_message_counts_even_when_it_is_no_longer_queued() {
     assert_eq!(cleanup(&state).await["reason"], "input");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_manager_keeps_its_children() {
     let (_root, state, seed, _) = scheduled().await;
@@ -319,6 +328,7 @@ async fn a_manager_keeps_its_children() {
     assert_eq!(cleanup(&state).await["reason"], "manager");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_same_checkout_check_protects_untracked_files_and_unmerged_commits() {
     let (_root, state, seed, _) = scheduled().await;
@@ -355,6 +365,7 @@ async fn prune(state: &ServiceState, seed: &DispatchStopSeed) {
     assert_eq!(cleanup(state).await["reason"], "removed");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn recording_the_host_conversation_in_preview_does_not_change_the_terminal() {
     let (_root, state, seed, _, _) = terminal_with_conversation(None).await;
@@ -362,6 +373,7 @@ async fn recording_the_host_conversation_in_preview_does_not_change_the_terminal
     prune(&state, &seed).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_terminal_whose_last_turn_came_from_a_person_stays() {
     let (_root, state, _, path, mut host) = terminal().await;
@@ -371,6 +383,7 @@ async fn a_terminal_whose_last_turn_came_from_a_person_stays() {
     assert_eq!(cleanup(&state).await["reason"], "input");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_deleted_schedule_still_owns_its_retained_timed_runs() {
     let (_root, state, seed, _) = scheduled().await;
@@ -391,6 +404,7 @@ async fn a_deleted_schedule_still_owns_its_retained_timed_runs() {
     assert!(seed.checkout.is_dir());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_renamed_agent_stays_even_when_seen_under_its_new_name() {
     let (_root, state, seed, _) = scheduled().await;
@@ -411,6 +425,7 @@ async fn a_renamed_agent_stays_even_when_seen_under_its_new_name() {
     assert!(fact.get("revision").is_none());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_open_goal_stays_even_while_paused() {
     use dure_app::{AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalWriter};
@@ -446,6 +461,7 @@ async fn an_open_goal_stays_even_while_paused() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_terminal_with_an_inbox_message_stays_even_after_reading_it() {
     let (_root, state, seed, _, _) = terminal().await;
@@ -481,6 +497,7 @@ async fn a_terminal_with_an_inbox_message_stays_even_after_reading_it() {
     refused_stop(&state, &seed, body).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_runs_open_decision_keeps_its_terminal() {
     let (_root, state, seed, _, _) = terminal().await;
@@ -504,6 +521,7 @@ async fn a_runs_open_decision_keeps_its_terminal() {
     assert_eq!(row["cleanup"]["reason"], "decision");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_with_provider_background_work_stays() {
     let (_root, mut state, _, chat) = scheduled().await;
@@ -515,6 +533,7 @@ async fn a_chat_with_provider_background_work_stays() {
     assert_eq!(cleanup(&state).await["reason"], "working");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_hung_provider_cannot_extend_the_observation_deadline() {
     let (_root, mut state, _, chat) = scheduled().await;
@@ -536,6 +555,7 @@ async fn a_hung_provider_cannot_extend_the_observation_deadline() {
     assert!(row.get("cleanup").is_none());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_sleeping_chat_needs_a_completed_turn_and_can_lose_its_checkout_before_prune() {
     use dure_app::AgentTimelineLifecycleStateV1::{TurnCompleted, TurnStarted};
@@ -604,6 +624,7 @@ pub(in crate::workflow_tests) async fn register_chat(
     register_run(state, &seed, false).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_with_its_own_recurring_prompt_stays() {
     let (root, state, agent, _) =
@@ -646,6 +667,7 @@ async fn refused_stop(state: &ServiceState, seed: &DispatchStopSeed, body: Value
     assert_eq!(runtime_close_count(state, &seed.agent_id).await, 0);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_agent_somebody_keeps_awake_stays_until_that_is_lifted() {
     for terminal_run in [false, true] {
@@ -714,16 +736,19 @@ async fn personal_question(terminal_run: bool) {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sleeping_chat_keeps_its_personal_question_until_answered() {
     personal_question(false).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_terminal_keeps_its_personal_question_and_the_answer_as_input() {
     personal_question(true).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_unreadable_personal_workspace_protects_chat_and_terminal_even_after_preview() {
     for terminal_run in [false, true] {
@@ -735,6 +760,7 @@ async fn an_unreadable_personal_workspace_protects_chat_and_terminal_even_after_
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_asleep_at_the_usage_limit_can_be_pruned_without_a_completed_turn() {
     use dure_app::AgentTimelineLifecycleStateV1::{TurnFailed, TurnStarted};
@@ -769,6 +795,7 @@ pub(in crate::workflow_tests) async fn record_limit(state: &ServiceState) {
         .unwrap();
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_second_finished_terminal_turn_counts_as_input_even_when_dure_typed_it() {
     let (_root, state, seed, path, mut host) = terminal().await;
@@ -807,6 +834,7 @@ async fn first_note(state: &ServiceState, seed: &DispatchStopSeed) -> dure_team:
     conversation
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_launch_prompt_alone_does_not_protect_a_terminal() {
     let (_root, state, seed, _, _) = terminal().await;
@@ -851,16 +879,19 @@ async fn terminal_followup(taken: bool) {
     refused_stop(&state, &seed, body).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_terminal_that_took_a_work_message_at_its_limit_stays() {
     terminal_followup(true).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_terminal_with_a_work_message_still_waiting_stays() {
     terminal_followup(false).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_provider_hanging_after_preview_cannot_hold_up_manager_choices() {
     let (_root, mut state, seed, chat) = scheduled().await;
@@ -881,6 +912,7 @@ async fn a_provider_hanging_after_preview_cannot_hold_up_manager_choices() {
     .expect("a failed confirmation must release the manager lock");
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_work_channel_message_counts_only_for_the_addressed_terminal() {
     use team_personal_tests::{add, command, notes, post};

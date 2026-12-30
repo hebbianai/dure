@@ -961,6 +961,7 @@ pub(super) async fn report_current_for_test(state: &ServiceState, id: &AgentIdV1
     report_current(state, id, &slot, now_ms().unwrap(), false).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1025,6 +1026,7 @@ mod tests {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod load_tests {
     use super::*;
@@ -1063,6 +1065,7 @@ mod load_tests {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tracking_tests {
     use super::*;
@@ -1147,6 +1150,7 @@ pub(super) async fn verify_unblocked_for_test(state: &ServiceState, id: &AgentId
     .expect("another agent can report while the first terminal is blocked");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[path = "agent_compaction_tests.rs"]
 pub(super) mod checks;

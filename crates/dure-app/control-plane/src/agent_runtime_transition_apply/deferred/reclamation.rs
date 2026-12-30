@@ -156,6 +156,7 @@ pub(super) async fn observe(state: &ServiceState) -> ReclamationObservation {
     observation
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

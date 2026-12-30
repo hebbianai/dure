@@ -444,6 +444,7 @@ pub(crate) async fn session_root(
         .ok_or("started_before")
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

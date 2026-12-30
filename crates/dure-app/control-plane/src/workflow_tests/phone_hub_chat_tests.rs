@@ -67,6 +67,7 @@ pub(super) async fn send_to(
 
 /// A phone that has a chat open is cut off at once when it is removed, alone or
 /// with all of a server's phones, and whoever does it waits no longer.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_removed_phones_open_watch_ends_at_once() {
@@ -127,6 +128,7 @@ async fn a_removed_phones_open_watch_ends_at_once() {
     state.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_lists_reads_watches_and_messages_a_chat_agent_with_no_app() {
@@ -198,6 +200,7 @@ async fn a_phone_lists_reads_watches_and_messages_a_chat_agent_with_no_app() {
     state.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn one_chat_alert_press_reaches_the_provider_once_even_when_the_answers_race() {
@@ -280,6 +283,7 @@ async fn one_chat_alert_press_reaches_the_provider_once_even_when_the_answers_ra
 /// Their message from their paired phone, through this backend's hub, lifts
 /// it. An agent's or a scheduled run's message, which the backend's inbox
 /// gives the agent, does not.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn the_persons_message_from_their_phone_lifts_their_pause_and_an_inbox_one_does_not() {
@@ -335,6 +339,7 @@ async fn the_persons_message_from_their_phone_lifts_their_pause_and_an_inbox_one
 
 /// An agent whose provider ended keeps its place: the message waits in its
 /// conversation, which is what makes the backend start the provider again.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_chat_agent_whose_provider_ended_is_still_listed_and_keeps_the_message() {
@@ -444,6 +449,7 @@ async fn a_busy_agent_queues_the_message(no_steer: NoSteer) {
     state.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_message_to_a_busy_agent_without_a_mid_turn_channel_waits_in_its_queue() {
@@ -452,12 +458,14 @@ async fn a_message_to_a_busy_agent_without_a_mid_turn_channel_waits_in_its_queue
 
 /// The issue's case: the conversation keeps the refused steer, and the queue
 /// takes no ID that already has a turn effect.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_message_whose_steer_was_refused_as_unsupported_waits_in_its_queue() {
     a_busy_agent_queues_the_message(NoSteer::Refused("steer_unsupported")).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_message_whose_steer_came_as_the_turn_ended_waits_in_its_queue() {
@@ -467,6 +475,7 @@ async fn a_message_whose_steer_came_as_the_turn_ended_waits_in_its_queue() {
 /// The list reads each Agent's runtime only for those that may be on chat, so
 /// a computer with many finished conversations answers as fast as one with
 /// none. An Agent between runtimes is still one of them.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn only_agents_that_may_be_on_chat_are_read_for_the_list() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -525,6 +534,7 @@ async fn only_agents_that_may_be_on_chat_are_read_for_the_list() {
     assert!(possible().await.is_empty());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_agent_whose_runtime_is_changing_may_be_on_chat() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -537,6 +547,7 @@ async fn an_agent_whose_runtime_is_changing_may_be_on_chat() {
 /// A terminal Agent that ran on chat once keeps that conversation's record.
 /// While it changes from one terminal to another (it hibernates, or takes
 /// another model) no chat runtime comes: a message would wait forever.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_terminal_agent_with_an_old_conversation_is_never_on_chat_while_it_changes() {
@@ -668,6 +679,7 @@ impl AgentProviderCommands for StalledCommands {
 /// A provider that never answers holds neither the phone nor the hub: the
 /// phone is told that the message is not confirmed, a second press does not
 /// send it again, and the hub still turns off.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_provider_that_never_answers_holds_neither_the_phone_nor_the_hub() {
@@ -696,6 +708,7 @@ async fn a_provider_that_never_answers_holds_neither_the_phone_nor_the_hub() {
 /// While another backend takes over, this one still answers phones, and
 /// changes no agent: the desktop's same request is refused too. The same press
 /// works once a backend may write again.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_backend_that_is_being_replaced_takes_no_message_from_a_phone() {
@@ -724,6 +737,7 @@ async fn a_backend_that_is_being_replaced_takes_no_message_from_a_phone() {
 
 /// An agent whose records do not agree is not read as one that is not there:
 /// the phone is told the list may be short, and still gets the others.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn an_agent_that_cannot_be_read_is_reported_beside_the_others() {
@@ -888,6 +902,7 @@ impl dure_phone_hub::agent_chat::ChatBackend for Interleaved {
 /// starts, and the second press steers into it before the first reaches the
 /// backend. The backend finds the message under the press's IDs, and the
 /// agent hears it once.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_press_sent_again_before_the_first_reaches_the_backend_is_heard_once() {
     use dure_phone_hub::agent_chat::{AgentChatSink as _, BackendAgentChats, ChatAction};
@@ -958,6 +973,7 @@ async fn the_same_press_sent_again_before_the_first_reaches_the_backend_is_heard
 
 /// An approval that waits is the person's to answer: a message from their
 /// phone goes into the running turn, and the approval still waits (#2133).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_message_from_the_phone_leaves_a_waiting_approval_alone() {
@@ -1011,6 +1027,7 @@ async fn recorded_removal(state: &ServiceState) -> dure_app::AgentRuntimeRemoval
 
 /// The list offers it, the press removes it once however often it is sent, and
 /// the record names the phone (#3587).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_paired_phone_removes_an_agent_once_and_the_record_names_it() {
@@ -1064,6 +1081,7 @@ async fn a_paired_phone_removes_an_agent_once_and_the_record_names_it() {
 /// What the desktop's Remove runs here is what the phone's runs: once the
 /// desktop removed the agent, a phone's old row removes nothing, and the
 /// record names no phone.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_cannot_remove_what_the_desktop_removed() {
@@ -1092,6 +1110,7 @@ async fn a_phone_cannot_remove_what_the_desktop_removed() {
 
 /// A provider that keeps its process keeps the agent. The same press hears
 /// that again without another stop, and a new press may try once more.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn an_agent_that_does_not_stop_stays_and_can_be_removed_later() {
@@ -1118,6 +1137,7 @@ async fn an_agent_that_does_not_stop_stays_and_can_be_removed_later() {
 /// A Chat agent that rests is listed as one that ended, with since when it
 /// rests (#3928). One that a schedule started is left out, so sleeping runs
 /// never flood the mobile Work list (#3595). The phone reads both.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_resting_chat_agent_is_listed_unless_a_schedule_started_it() {

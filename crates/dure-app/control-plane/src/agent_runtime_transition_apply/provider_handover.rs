@@ -98,6 +98,7 @@ pub(super) async fn read_terminal(
     (!bodies.is_empty()).then_some(bodies)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_provider_move_continues_a_failed_turn_longer_than_the_handover_pages() {

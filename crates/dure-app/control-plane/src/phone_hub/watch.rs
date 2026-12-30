@@ -900,6 +900,7 @@ pub(super) fn muted(layout: &SidebarLayout, key: &str, agent_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[path = "watch_tests.rs"]
 mod tests;

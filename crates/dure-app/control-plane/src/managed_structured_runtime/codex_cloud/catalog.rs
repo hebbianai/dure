@@ -136,6 +136,7 @@ async fn published(http: &impl UsageHttp, login: &Tokens) -> Option<Vec<Value>> 
     Some(items)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

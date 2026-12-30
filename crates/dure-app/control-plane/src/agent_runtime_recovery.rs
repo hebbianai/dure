@@ -194,6 +194,7 @@ fn failed_restart_reason(provider: &str, detail: Option<&str>) -> String {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[test]
 fn a_failed_restart_quotes_the_provider_and_never_the_driver() {
@@ -1057,6 +1058,7 @@ async fn relaunch_cause(
     })
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

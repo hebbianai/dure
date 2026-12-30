@@ -266,6 +266,7 @@ fn live_generation(row: &Value) -> Option<WorkflowSessionGenerationV1> {
     })
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

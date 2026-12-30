@@ -1,6 +1,7 @@
 pub(crate) use dure_provider_runtime::provider_model_catalog::*;
 
 // Provider conformance runs these against the backend's installed programs.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use serde_json::json;

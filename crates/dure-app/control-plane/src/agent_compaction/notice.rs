@@ -222,6 +222,7 @@ pub(super) fn manager_notice(id: &AgentIdV1, seconds: i64) -> String {
     )
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod notice_tests {
     use super::*;

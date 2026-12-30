@@ -1469,6 +1469,7 @@ async fn drain(state: &ServiceState, job: &mut Action) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[test]
 fn a_message_goes_only_where_it_is_meant_for_or_the_person_sends_it() {
     for (meant, runs, same_provider, got_handover, elsewhere) in [
@@ -1491,6 +1492,7 @@ fn a_message_goes_only_where_it_is_meant_for_or_the_person_sends_it() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[test]
 fn handover_must_fit_the_first_prompt_before_the_source_can_stop() {
     let fits = "a".repeat(HANDOVER_LIMIT);

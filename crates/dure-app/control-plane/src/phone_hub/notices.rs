@@ -2044,6 +2044,7 @@ async fn stream(
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[path = "notices_tests.rs"]
 mod tests;

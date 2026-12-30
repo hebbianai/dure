@@ -160,6 +160,7 @@ fn load(path: &Path) -> Ids {
         .unwrap_or_default()
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[path = "notice_record_tests.rs"]
 mod tests;

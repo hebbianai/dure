@@ -1,9 +1,16 @@
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod compaction;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod endings;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod late_inputs;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod login_wait;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod queue_wait;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 pub(super) mod stops;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod terminal_requests;
 
 use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
@@ -249,6 +256,7 @@ pub(super) async fn parent_message(
         .clone()
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_child_outcome_reaches_its_parent_once_as_a_durable_message() {
     let (_root, state, launcher, prompt_deliverer) = fixture_with_delivery(
@@ -393,6 +401,7 @@ async fn a_child_outcome_reaches_its_parent_once_as_a_durable_message() {
     assert!(state.run_links.is_settled(&child.operation_id));
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_terminal_child_is_inspected_again_only_once_the_host_pass_reads_it_changed() {
     let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -499,6 +508,7 @@ fn exited_parent_session() -> Value {
     })
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_child_whose_parent_exited_is_not_reported() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -793,6 +803,7 @@ impl ChatConversation {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
     let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -1008,6 +1019,7 @@ pub(super) fn run_chat_provider(
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn enabling_turn_notices_waits_for_the_chat_childs_background_work() {
     use super::child_result_policy_tests::set_policy;
@@ -1047,6 +1059,7 @@ async fn enabling_turn_notices_waits_for_the_chat_childs_background_work() {
 /// work is: its parent hears of the turn once that work ends, though nothing
 /// in the conversation changes then, and only once. A provider that doesn't
 /// answer in time tells nothing, and is asked again after a while (#2723).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_childs_parent_hears_its_turn_once_its_background_work_ends() {
     let (_root, mut state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -1141,6 +1154,7 @@ async fn a_chat_childs_parent_hears_its_turn_once_its_background_work_ends() {
 /// provider reads working before the conversation records that turn, which
 /// holds the turn before; its parent then hears of the turn Claude ran, with
 /// that turn's answer, and of the one before it not at all.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_childs_parent_hears_the_turn_its_provider_began_by_itself() {
     let (_root, mut state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -1260,6 +1274,7 @@ async fn a_chat_childs_parent_hears_the_turn_its_provider_began_by_itself() {
 /// A chat child whose provider session ended outside a stop is not resting:
 /// its parent hears so once per ending, and still hears from it once a
 /// resume started the provider again.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_child_whose_session_ended_is_reported_once_and_keeps_reporting() {
     let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -1754,6 +1769,7 @@ impl BusyCoordinator {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -1904,6 +1920,7 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     assert!(prompt_deliverer.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_parent_whose_provider_takes_no_input_mid_turn_gets_the_outcome_after_the_turn() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -1971,6 +1988,7 @@ async fn a_chat_parent_whose_provider_takes_no_input_mid_turn_gets_the_outcome_a
     assert!(prompt_deliverer.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_outcome_whose_steer_its_provider_refused_is_queued_once_under_a_second_id() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -2071,6 +2089,7 @@ async fn an_outcome_whose_steer_its_provider_refused_is_queued_once_under_a_seco
     assert!(prompt_deliverer.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_parent_agent_moved_into_its_terminal_reads_outcomes_in_its_session_inbox() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -2165,6 +2184,7 @@ pub(super) async fn coordinator_moved_session(state: &ServiceState) {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_run_that_recorded_only_its_leads_session_reports_where_the_lead_runs_now() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -2207,6 +2227,7 @@ async fn a_run_that_recorded_only_its_leads_session_reports_where_the_lead_runs_
     assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_moved_lead_hears_what_an_old_run_does_next_not_what_it_did_weeks_ago() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -2299,6 +2320,7 @@ pub(super) fn report_claude_child(
     fs::write(path, shown.to_string()).unwrap();
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_child_whose_first_prompt_failed_reports_its_error_to_its_parent() {
     let (_root, mut state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -2340,6 +2362,7 @@ async fn a_child_whose_first_prompt_failed_reports_its_error_to_its_parent() {
 
 /// An earlier backend never told of such a Run, so what an old one did then is
 /// no news, and what it does next is, for a lead here or on another computer.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_old_run_whose_first_prompt_failed_is_not_caught_up_on() {
     for parent in [
@@ -2385,6 +2408,7 @@ async fn an_old_run_whose_first_prompt_failed_is_not_caught_up_on() {
 
 /// What a computer was told of such a Run goes on after a restart, so no
 /// question it waits on stays there once the child went on.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_computer_told_of_an_old_run_whose_first_prompt_failed_hears_the_rest() {
     let (_root, mut state, _, _) = fixture_with_delivery(
@@ -2422,6 +2446,7 @@ async fn a_computer_told_of_an_old_run_whose_first_prompt_failed_hears_the_rest(
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn old_news_is_no_news_either_once_an_unreachable_lead_is_back() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -2471,6 +2496,7 @@ async fn old_news_is_no_news_either_once_an_unreachable_lead_is_back() {
     assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_moved_lead_hears_an_old_run_that_still_works_or_waits_for_someone() {
     // What the Run shows when the control plane first reads it, and then.
@@ -2586,6 +2612,7 @@ impl MovedIntoChat {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_lead_that_moved_into_chat_hears_again_only_what_it_had_not_read() {
     let mut read = MovedIntoChat::after(true).await;
@@ -2598,6 +2625,7 @@ async fn a_lead_that_moved_into_chat_hears_again_only_what_it_had_not_read() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_dialog_over_a_turn_the_lead_read_in_its_terminal_stays_in_its_chat() {
     let mut lead = MovedIntoChat::after(true).await;
@@ -2631,6 +2659,7 @@ async fn a_dialog_over_a_turn_the_lead_read_in_its_terminal_stays_in_its_chat() 
 
 /// A child moved to a new Host stops there at Claude's one-time question,
 /// before its first turn on that Host.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_lead_hears_that_its_moved_child_asks_about_code_mode() {
     let mut lead = MovedIntoChat::after(true).await;
@@ -2662,6 +2691,7 @@ async fn a_lead_hears_that_its_moved_child_asks_about_code_mode() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_session_two_agents_ran_in_names_no_lead() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -2789,6 +2819,7 @@ async fn a_lead_hears_its_children_once_it_runs_again(gone: Value) {
 /// Agent, such as an attach to a provider that is slow to answer (#2512). A
 /// terminal child's own result waits for its operation, which may be
 /// replacing that terminal.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_busy_agent_holds_up_no_other_childs_result() {
     let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -2858,6 +2889,7 @@ async fn a_busy_agent_holds_up_no_other_childs_result() {
 /// No Agent reads as gone, nor its terminal as its own, before that is sure: a
 /// launch and a restart record the runtime last, and a removal's stop can
 /// still be refused.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_agent_reads_as_gone_only_once_it_is() {
     let (_root, state, _launcher, _prompt_deliverer) =
@@ -2917,6 +2949,7 @@ async fn an_agent_reads_as_gone_only_once_it_is() {
 
 /// The same for a lead in Chat that a restarted backend still attaches to: its
 /// provider isn't registered yet, so the result waits in its queue.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_result_is_queued_for_a_chat_lead_that_is_still_attaching() {
     let (_root, state, _launcher, _prompt_deliverer) =
@@ -2958,11 +2991,13 @@ async fn a_result_is_queued_for_a_chat_lead_that_is_still_attaching() {
     drop(attach);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_lead_whose_session_exited_hears_its_children_once_it_runs_again() {
     a_lead_hears_its_children_once_it_runs_again(exited_parent_session()).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_lead_whose_host_is_gone_after_a_reboot_hears_its_children_once_it_runs_again() {
     let mut rebooted = exited_parent_session();
@@ -2971,6 +3006,7 @@ async fn a_lead_whose_host_is_gone_after_a_reboot_hears_its_children_once_it_run
     a_lead_hears_its_children_once_it_runs_again(rebooted).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_lead_whose_host_missed_a_probe_hears_its_child_a_moment_later() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -3026,6 +3062,7 @@ async fn a_lead_whose_host_missed_a_probe_hears_its_child_a_moment_later() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_lead_this_backend_has_no_runtime_of_pauses_its_children_and_does_not_end_them() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -3212,6 +3249,7 @@ fn announced(
     told
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_busy_chat_lead_keeps_one_notice_of_its_childrens_results_not_one_queued_input_each() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -3305,6 +3343,7 @@ async fn a_busy_chat_lead_keeps_one_notice_of_its_childrens_results_not_one_queu
     assert!(prompt_deliverer.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_new_result_reaches_the_running_turn_while_the_ones_that_waited_keep_their_place() {
     let (_root, state, _launcher, _) =
@@ -3384,6 +3423,7 @@ async fn a_new_result_reaches_the_running_turn_while_the_ones_that_waited_keep_t
     assert_eq!(lead.queue(&state).await.len(), 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_notice_the_person_withdrew_or_an_earlier_backend_delivered_is_not_sent_again() {
     let (_root, state, _launcher, _) =
@@ -3479,6 +3519,7 @@ async fn a_notice_the_person_withdrew_or_an_earlier_backend_delivered_is_not_sen
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_restarted_control_plane_still_takes_a_child_that_works_again_out_of_the_waiting_notice()
 {
@@ -3518,6 +3559,7 @@ async fn a_restarted_control_plane_still_takes_a_child_that_works_again_out_of_t
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_child_back_in_the_notice_after_leaving_it_is_heard_in_a_notice_of_its_own() {
     let (_root, state, _launcher, _) =
@@ -3591,6 +3633,7 @@ async fn a_child_back_in_the_notice_after_leaving_it_is_heard_in_a_notice_of_its
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_dialog_after_a_heard_turn_is_reported_when_a_restarted_control_plane_first_misses_it() {
     let (_root, state, _launcher, _) =
@@ -3624,6 +3667,7 @@ async fn a_dialog_after_a_heard_turn_is_reported_when_a_restarted_control_plane_
     assert!(steered[2].starts_with("Your child Run **work-5** has a dialog open"));
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_wait_that_ends_on_the_turn_its_parent_heard_leaves_the_notice() {
     let (_root, state, _launcher, _) =
@@ -3665,6 +3709,7 @@ async fn a_wait_that_ends_on_the_turn_its_parent_heard_leaves_the_notice() {
     assert_eq!(lead.provider.inputs().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_dialog_within_a_turn_and_the_end_of_it_each_reach_the_parent_once() {
     let (_root, state, _launcher, _) =
@@ -3702,6 +3747,7 @@ async fn a_dialog_within_a_turn_and_the_end_of_it_each_reach_the_parent_once() {
     assert!(messages[1].starts_with("Your child Run **work-5** finished a turn"));
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_heard_dialog_that_closes_on_the_heard_turn_repeats_nothing_nor_after_a_restart() {
     let (_root, state, _launcher, _) =
@@ -3740,6 +3786,7 @@ async fn a_heard_dialog_that_closes_on_the_heard_turn_repeats_nothing_nor_after_
     assert!(lead.queue(&state).await.is_empty());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_restarted_control_plane_keeps_a_waiting_dialog_in_its_place() {
     let (_root, state, _launcher, _) =
@@ -3839,6 +3886,7 @@ fn as_main_showed_it(mut read: Value) -> Value {
     read
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_v7_reader_reads_a_lead_with_notices_exactly_as_before_and_a_v8_reader_reads_them_typed()
 {
@@ -3995,11 +4043,13 @@ enum StopFrom {
     Phone,
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_notice_claude_dropped_when_the_person_stopped_the_turn_waits_again() {
     a_dropped_notice_waits_again(StopFrom::Connection).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notice_claude_dropped_when_the_person_stopped_the_turn_on_the_phone_waits_again() {
     a_dropped_notice_waits_again(StopFrom::Phone).await;
@@ -4092,6 +4142,7 @@ async fn a_dropped_notice_waits_again(stop: StopFrom) {
     assert_eq!(lead.provider.steered().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_notice_out_of_date_is_withdrawn_also_while_its_lead_is_stopped() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture_with_delivery(
@@ -4125,6 +4176,7 @@ async fn a_notice_out_of_date_is_withdrawn_also_while_its_lead_is_stopped() {
 /// Stopping a turn before the provider reads a steered notice brings back
 /// only the child outcomes that were actually in that notice, never an
 /// outcome that only counted as heard without being sent (#2425).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn stopping_a_turn_does_not_bring_back_an_outcome_that_only_counted_as_heard() {
     use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
@@ -4200,6 +4252,7 @@ async fn stopping_a_turn_does_not_bring_back_an_outcome_that_only_counted_as_hea
 /// the lead already heard (for example, while the lead was still in a
 /// terminal before moving into Chat without a restart), handing the heard
 /// turn to the new part keeps the dialog from being told twice (#2425).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_new_chat_notice_part_keeps_the_turn_already_heard_in_terminal() {
     use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
@@ -4286,6 +4339,7 @@ async fn a_new_chat_notice_part_keeps_the_turn_already_heard_in_terminal() {
 /// When a terminal child's Host record is gone (`not_found`, archived in
 /// `host_absences`), child-result delivery tells the parent it exited and
 /// stops retrying, and settlement reports `exited` (#2180).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_terminal_child_with_an_archived_host_absence_reports_exited_and_stops_retrying() {
     let (_root, state, _launcher, _) =
@@ -4331,6 +4385,7 @@ async fn a_terminal_child_with_an_archived_host_absence_reports_exited_and_stops
     assert_eq!(lead.provider.steered().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_held_first_prompt_is_listed_and_only_loss_tells_the_parent_even_after_restart() {
     for said in [
@@ -4431,11 +4486,13 @@ async fn a_held_first_prompt_is_listed_and_only_loss_tells_the_parent_even_after
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn after_a_lost_first_prompt_the_parent_hears_the_question_answer_and_exit() {
     after_a_second_send(true).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_first_prompt_loss_already_followed_by_a_turn_is_told_once_before_the_turn() {
     after_a_second_send(false).await;
@@ -4517,6 +4574,7 @@ async fn after_a_second_send(question: bool) {
     parent_message(&state, &context, &id).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_silent_first_prompt_host_does_not_delay_its_sibling() {
     let (_root, mut state, _, _) = fixture_with_delivery(
@@ -4578,12 +4636,14 @@ async fn a_silent_first_prompt_host_does_not_delay_its_sibling() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_parent_hears_one_first_prompt_loss_then_a_request_turn_and_exit() {
     second_send_sequence(true, "approval_required").await;
     second_send_sequence(true, "input_required").await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_inbox_parent_hears_one_first_prompt_loss_then_approval_turn_and_exit_after_restart() {
     second_send_sequence(false, "approval_required").await;
@@ -4722,6 +4782,7 @@ async fn second_send_sequence(chat: bool, request: &str) {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_first_prompt_loss_precedes_work_a_question_or_an_answer_already_seen() {
     for (activity, attention, turns, second) in [
@@ -4810,6 +4871,7 @@ async fn a_first_prompt_loss_precedes_work_a_question_or_an_answer_already_seen(
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_first_prompt_loss_only_reports_the_exit_if_the_agent_ended_before_delivery() {
     for (reason, restart) in [
@@ -4902,6 +4964,7 @@ async fn a_first_prompt_loss_only_reports_the_exit_if_the_agent_ended_before_del
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_unread_first_prompt_after_restart_and_a_resumed_child_keep_their_settlements() {
     let (_root, mut state, _, _) = fixture_with_delivery(
@@ -5006,6 +5069,7 @@ async fn delivery_pass(state: &ServiceState, deliveries: &mut ChildResultDeliver
         .unwrap();
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_kept_held_reading_does_not_hide_the_first_prompt_loss_at_exit() {
     use crate::first_prompt::{FirstPrompt, settle_all};
@@ -5045,6 +5109,7 @@ async fn a_kept_held_reading_does_not_hide_the_first_prompt_loss_at_exit() {
     assert_eq!(prompts.requests().len(), before + 1);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_unread_approval_survives_a_first_prompt_loss_on_restart() {
     for policy in ["all", "none"] {
@@ -5076,6 +5141,7 @@ async fn an_unread_approval_survives_a_first_prompt_loss_on_restart() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_lead_loses_the_queued_approval_when_only_the_told_loss_remains() {
     let (_root, mut state, _) = held_child_fixture().await;
@@ -5117,6 +5183,7 @@ async fn a_chat_lead_loses_the_queued_approval_when_only_the_told_loss_remains()
 }
 
 /// An agent also asks while it starts, with its first prompt still held.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_lead_hears_the_loss_after_a_question_from_the_start() {
     for (restart, queued) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -5175,6 +5242,7 @@ async fn a_chat_lead_hears_the_loss_after_a_question_from_the_start() {
 }
 
 /// A Run has one entry waiting for its lead's computer, which may sleep.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_sleeping_computer_loses_neither_the_question_nor_the_loss_behind_it() {
     let (_root, mut state, _) = held_child_fixture().await;
@@ -5234,6 +5302,7 @@ async fn a_sleeping_computer_loses_neither_the_question_nor_the_loss_behind_it()
     assert_eq!(next(&state, false).await, Value::Null);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn old_first_prompt_loss_and_the_turn_or_exit_behind_it_are_old_news() {
     let here = json!({"parent":{"sessionId":PARENT_SESSION,"workspaceId":PARENT_WORKSPACE}});

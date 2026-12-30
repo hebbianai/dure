@@ -231,6 +231,7 @@ impl LimitedChild {
 /// With recovery off, nothing continues a child its provider's weekly limit
 /// stopped, so its lead is told at once, with the reset the provider named
 /// and that the reset alone starts nothing.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_lead_hears_when_the_limit_that_stopped_its_child_resets() {
     let mut run = LimitedChild::new().await;
@@ -266,6 +267,7 @@ async fn a_lead_hears_when_the_limit_that_stopped_its_child_resets() {
 /// A client reads which login a limit is about beside the page, so that the
 /// Agent's move to another one never credits it there (#4493). A failure no
 /// account answers names none.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_read_names_the_login_a_limit_is_about() {
     for (reason, named) in [("usage_limit", true), ("provider_error", false)] {
@@ -300,6 +302,7 @@ async fn a_read_names_the_login_a_limit_is_about() {
 }
 
 /// A failure that is no limit reads as it did.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_child_that_failed_for_another_reason_is_not_said_to_be_at_a_limit() {
     let mut run = LimitedChild::new().await;
@@ -315,6 +318,7 @@ async fn a_child_that_failed_for_another_reason_is_not_said_to_be_at_a_limit() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_lead_hears_once_for_repeated_observations_of_a_terminal_limit() {
     for provider in ["opencode", "kilocode"] {
@@ -336,6 +340,7 @@ async fn a_lead_hears_once_for_repeated_observations_of_a_terminal_limit() {
 
 /// A Claude terminal's provider error may be one recovery goes on after, so
 /// its lead hears of it only once recovery had the time to take it up.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_lead_hears_of_a_claude_terminals_error_once_recovery_left_it() {
     let mut run = LimitedChild::of("claude").await;
@@ -351,6 +356,7 @@ async fn a_lead_hears_of_a_claude_terminals_error_once_recovery_left_it() {
 
 /// While recovery goes on after the error the lead hears nothing, and once
 /// when it gives up (#4529).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_lead_hears_once_that_recovery_gave_up_on_a_passing_fault() {
     let mut run = LimitedChild::of("claude").await;
@@ -405,6 +411,7 @@ async fn a_lead_hears_once_that_recovery_gave_up_on_a_passing_fault() {
 /// With recovery on, what it does with the stop decides what the lead
 /// hears, so the lead is told once it has decided: here, that it continues
 /// the child by itself after the reset.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_lead_hears_of_a_limit_once_recovery_has_decided_what_it_does() {
     let mut run = LimitedChild::new().await;
@@ -449,6 +456,7 @@ async fn a_lead_hears_of_a_limit_once_recovery_has_decided_what_it_does() {
 
 /// Recovery that never decides keeps a lead from hearing only for a moment.
 /// Then the lead is told of the limit, and nothing of what recovery does.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_recovery_that_does_not_decide_never_silences_the_stop() {
     let mut run = LimitedChild::new().await;
@@ -472,6 +480,7 @@ async fn a_recovery_that_does_not_decide_never_silences_the_stop() {
 /// Recovery may continue a child while the parent is still kept from
 /// hearing of its stop. A child that works again is no news, even when the
 /// change was not announced before its next reading.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_child_recovery_continued_meanwhile_is_not_said_to_have_failed() {
     let mut run = LimitedChild::new().await;
@@ -496,6 +505,7 @@ async fn a_child_recovery_continued_meanwhile_is_not_said_to_have_failed() {
 /// A terminal child's Host says why its turn failed, and not when the limit
 /// resets; this machine's usage readings do, where the app wrote them. Text
 /// someone left at the child's prompt changes neither.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_terminal_child_at_its_limit_names_the_reset_this_machine_read() {
     for (read, unsent_text) in [(true, false), (true, true), (false, false)] {
@@ -570,6 +580,7 @@ async fn a_terminal_child_at_its_limit_names_the_reset_this_machine_read() {
 /// A Chat child that a passing fault cut off is no news while recovery gets to
 /// repair it (#4529). When it doesn't, its lead hears once, though nothing in
 /// the conversation changed.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_lead_hears_once_of_a_cut_off_chat_nobody_repairs() {
     let mut run = LimitedChild::new().await;

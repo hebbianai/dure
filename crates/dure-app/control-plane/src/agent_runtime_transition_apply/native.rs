@@ -1808,6 +1808,7 @@ pub(super) fn legacy_target_launch_idempotency_key(
     Ok(identity.launch_idempotency_key)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

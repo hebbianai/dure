@@ -50,6 +50,7 @@ fn event_of(trouble: HubTrouble, errno: Option<i32>) -> Event {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

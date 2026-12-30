@@ -287,6 +287,7 @@ fn now_and_an_hour() -> (i64, i64) {
 
 pub(super) const NOBODY: [&str; 0] = [];
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn with_recovery_off_a_groups_limit_is_listed_until_its_episode_ends() {
     let mut agy = agy("gemini-4-neon").await;
@@ -350,6 +351,7 @@ async fn with_recovery_off_a_groups_limit_is_listed_until_its_episode_ends() {
 /// Whoever tells of the stop reads the same usage as recovery, also before
 /// recovery looked at it, and says what recovery does once it decided. An
 /// error with room left in the model's group is no limit (#2672).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_groups_limit_is_told_with_its_reset_and_what_recovery_does() {
     let (now_s, resets_s) = now_and_an_hour();
@@ -380,6 +382,7 @@ async fn a_groups_limit_is_told_with_its_reset_and_what_recovery_does() {
 }
 
 /// A Chat's row names the group beside the reset, by the same reading (#4621).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_chat_row_names_the_group_whose_limit_stopped_it() {
     let (now_s, resets_s) = now_and_an_hour();
@@ -453,6 +456,7 @@ async fn a_chat_row_names_the_group_whose_limit_stopped_it() {
 
 /// A terminal's limit is listed with its reset also when the group's name
 /// can't be shown, and then without a name (#4621).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_groups_limit_is_listed_without_a_name_that_cannot_be_shown() {
     let (now_s, resets_s) = now_and_an_hour();
@@ -474,6 +478,7 @@ async fn a_groups_limit_is_listed_without_a_name_that_cannot_be_shown() {
 /// Only a model with no family word belongs to no group for good. A model no
 /// group of the reading names waits for a newer reading, like a group with
 /// room.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn only_a_model_without_a_family_word_is_never_a_limit() {
     let (now_s, resets_s) = now_and_an_hour();
@@ -510,6 +515,7 @@ async fn only_a_model_without_a_family_word_is_never_a_limit() {
 /// An episode no reading decided is decided again once a newer reading
 /// arrives: the pass wakes the owner only after the app wrote its readings,
 /// and the owner looks at the Host only when the account's reading is newer.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_newer_usage_reading_decides_an_open_error_again() {
     let mut agy = agy("gemini-4-neon").await;
@@ -550,6 +556,7 @@ async fn a_newer_usage_reading_decides_an_open_error_again() {
 /// A reading taken before the error may no longer show the model's group at
 /// all: its only window reset since. That is no answer, so the next reading
 /// decides it.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_group_a_stale_reading_no_longer_shows_is_decided_by_a_newer_one() {
     let mut agy = agy("gemini-4-neon").await;
@@ -585,6 +592,7 @@ async fn a_group_a_stale_reading_no_longer_shows_is_decided_by_a_newer_one() {
 /// The conversation cannot move to another account, so with recovery on a
 /// group's limit waits for its reset on the same account, even when the
 /// policy lists another account to switch to.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn with_recovery_on_a_groups_limit_waits_on_its_own_account() {
     let mut agy = agy("gemini-4-neon").await;
@@ -656,6 +664,7 @@ async fn with_recovery_on_a_groups_limit_waits_on_its_own_account() {
 /// account, gets the one continuation prompt while its Host still shows the
 /// error with no reason. The attempt is the shape a typed limit stores, as
 /// one an older backend wrote would be.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_groups_passed_reset_continues_the_same_conversation_once() {
     let mut agy = agy("gemini-4-neon").await;
@@ -723,6 +732,7 @@ async fn a_groups_passed_reset_continues_the_same_conversation_once() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_terminal_failure_wakes_again_after_a_restart_ends() {
     use super::managed_rehost_sweep_tests::{reserve, start};
@@ -883,6 +893,7 @@ async fn a_terminal_failure_wakes_again_after_a_restart_ends() {
 /// A model picked inside agy counts from the next prompt on, though that turn
 /// ran out of quota before a reply: the group of the picked model is judged,
 /// not that of the model Dure started the agent with.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn the_group_of_a_model_picked_inside_the_terminal_is_judged() {
     let (now_s, resets_s) = now_and_an_hour();
@@ -933,6 +944,7 @@ async fn the_group_of_a_model_picked_inside_the_terminal_is_judged() {
 /// `dismiss_limit_menu` is never called. Once Dure's own reading shows the
 /// limit has reset, person activity still holds the menu; once quiet, Dure
 /// dismisses the menu and delivers waiting messages in order (#5049).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn antigravity_limit_menu_holds_wakes_until_reset_then_dismisses_and_delivers_in_order() {
     use std::collections::HashMap;
@@ -1132,6 +1144,7 @@ async fn antigravity_limit_menu_holds_wakes_until_reset_then_dismisses_and_deliv
 /// Post-reset native account recovery (`continue_after_reset`) closes
 /// Antigravity's limit menu with bare Escape only after the reset and holds
 /// `Owned` while a person is active in the menu (#5049).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn antigravity_recovery_dismisses_limit_menu_only_after_reset_and_respects_person_activity() {
     let mut agy = agy("gemini-neon").await;
@@ -1198,6 +1211,7 @@ async fn antigravity_recovery_dismisses_limit_menu_only_after_reset_and_respects
 /// A passing-fault recovery retry (`ProviderError`) whose backoff expired must
 /// never be treated as a usage-limit reset or press Escape on an open limit
 /// menu (#5049).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn passing_fault_backoff_never_dismisses_antigravity_limit_menu() {
     let mut agy = agy("gemini-neon").await;
@@ -1247,6 +1261,7 @@ async fn passing_fault_backoff_never_dismisses_antigravity_limit_menu() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod limit_menu_reading_tests {
     use crate::limit_menu::{
         LimitMenuResetReading, MAX_FRESH_ROOM_AGE_MS, POST_OPEN_ROOM_GRACE_MS, evaluate_reading,

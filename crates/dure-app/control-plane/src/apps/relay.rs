@@ -172,6 +172,7 @@ async fn exchange(stream: &mut BufReader<LocalStream>, query: &super::Query) -> 
     serde_json::from_slice(&bytes.0).ok()
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

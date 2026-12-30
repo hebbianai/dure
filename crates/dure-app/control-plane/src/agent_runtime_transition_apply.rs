@@ -42,8 +42,10 @@ pub(crate) mod left_work;
 pub(crate) mod project_move;
 mod provider_handover;
 mod provider_move;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod provider_move_account_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod provider_move_at_rest_tests;
 #[cfg(test)]
@@ -1304,6 +1306,7 @@ pub(crate) fn refusal_reason(error: &super::BackendDispatchError) -> &str {
         .unwrap_or(&error.code)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

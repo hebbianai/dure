@@ -253,6 +253,7 @@ pub(crate) async fn settle_all(state: &ServiceState, answer: FirstPrompt) -> usi
     count
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

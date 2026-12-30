@@ -173,6 +173,7 @@ impl Claude {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
     let claude = cut_off().await;
@@ -239,6 +240,7 @@ async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
 }
 
 /// A busy computer: the Host answers too late just when recovery looks.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_host_that_answers_too_late_ends_no_wait_and_one_that_is_gone_does() {
     let mut claude = cut_off().await;
@@ -284,6 +286,7 @@ async fn a_host_that_answers_too_late_ends_no_wait_and_one_that_is_gone_does() {
 
 /// A laptop moved to another network: the answers of all its agents were cut,
 /// and none goes on before the new network reached the provider once.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn after_a_change_of_network_every_agent_goes_on_once_the_provider_answers() {
     let mut claude = cut_off().await;
@@ -354,6 +357,7 @@ async fn after_a_change_of_network_every_agent_goes_on_once_the_provider_answers
     assert_eq!(told, ["g-session", "h-session", "i-session"]);
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn after_five_tries_in_a_row_the_agent_stays_stopped_and_that_is_news() {
     let mut claude = cut_off().await;
@@ -401,6 +405,7 @@ async fn after_five_tries_in_a_row_the_agent_stays_stopped_and_that_is_news() {
 
 /// The Host counts no turn while a cron job is scheduled; Claude's records
 /// say that one finished after the try, so the next fault is a first one.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_turn_that_finished_after_a_try_ends_the_row() {
     let mut claude = cut_off().await;
@@ -425,6 +430,7 @@ async fn a_turn_that_finished_after_a_try_ends_the_row() {
 }
 
 /// The Host calls each of these a provider error too.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_error_that_does_not_pass_or_is_old_is_left_to_a_person() {
     for record in [
@@ -447,6 +453,7 @@ async fn an_error_that_does_not_pass_or_is_old_is_left_to_a_person() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn nothing_is_typed_over_a_person() {
     // Text waits at the prompt.
@@ -488,6 +495,7 @@ async fn nothing_is_typed_over_a_person() {
 }
 
 /// "Go on now" ends the wait, though not the look whether the provider answers.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_person_makes_it_go_on_before_its_time() {
     let claude = cut_off().await;
@@ -517,6 +525,7 @@ async fn a_person_makes_it_go_on_before_its_time() {
 
 /// A phone's press counts as the desktop's does (#4529): only for the attempt
 /// that waits, only while the phone is paired, and once.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_settles_only_the_attempt_that_waits() {
@@ -588,6 +597,7 @@ async fn a_phone_settles_only_the_attempt_that_waits() {
 }
 
 /// "Leave it stopped" holds for this error, however often the Host shows it.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_person_leaves_it_stopped() {
     let claude = cut_off().await;
@@ -614,6 +624,7 @@ async fn a_person_leaves_it_stopped() {
 
 /// Recovery gives an attempt up by itself too, such as when the Host could not
 /// be read for a moment. Nobody chose that, so its error is news.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_attempt_recovery_gave_up_calls_the_person() {
     let claude = cut_off().await;
@@ -634,6 +645,7 @@ async fn an_attempt_recovery_gave_up_calls_the_person() {
 
 /// The backend restarted in an outage of more than an hour, and the agent then
 /// goes on: that is no news either.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_agent_that_goes_on_after_a_long_outage_calls_nobody() {
     let mut claude = cut_off().await;
@@ -651,6 +663,7 @@ async fn an_agent_that_goes_on_after_a_long_outage_calls_nobody() {
 
 /// No phone is called for an error recovery has yet to take up, or goes on
 /// after; one it never took up calls after the time it had.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_error_calls_nobody_until_recovery_said_what_it_does() {
     let claude = cut_off().await;
@@ -670,6 +683,7 @@ async fn an_error_calls_nobody_until_recovery_said_what_it_does() {
 /// Codex's driver reports a provider error only for a fault that passes, so
 /// recovery needs no record to go on after it; a program whose error says
 /// nothing of that stays stopped.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_codex_terminal_goes_on_too_and_other_programs_do_not() {
     let mut claude = cut_off().await;

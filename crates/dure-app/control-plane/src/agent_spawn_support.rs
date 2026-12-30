@@ -26,6 +26,7 @@ pub(super) fn store_error(error: DomainStoreErrorV1) -> String {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

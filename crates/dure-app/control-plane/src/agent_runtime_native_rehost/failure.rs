@@ -108,6 +108,7 @@ pub(super) fn retirement_error(error: StructuredProviderRuntimeErrorV1) -> Backe
     failure
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

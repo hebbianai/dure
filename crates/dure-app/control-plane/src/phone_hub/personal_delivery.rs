@@ -1289,6 +1289,7 @@ fn terminal_wait_reason(runtime: &AgentRuntimeState) -> &'static str {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::terminal_wait_reason;

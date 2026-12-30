@@ -602,6 +602,7 @@ pub(super) fn exact_directory(path: &Path) -> Result<PathBuf, Error> {
     Ok(canonical)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod workspace_folder_tests {
     use super::*;

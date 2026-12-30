@@ -1,12 +1,19 @@
 use super::*;
 use dure_app::AgentSpawnJournalStore;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod claude;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 pub(super) mod conversation;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 pub(super) mod late_prompt;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod lifecycle;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod progress;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod target;
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn schedule_permission_defaults_are_inherited_only_without_an_override() {
     for permission in [None, Some("default"), Some("skip_permissions")] {
@@ -56,6 +63,7 @@ async fn schedule_permission_defaults_are_inherited_only_without_an_override() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn schedule_starts_on_the_chat_runtime_wherever_the_provider_has_one() {
     type Registry = fn() -> AgentProviderRegistry;
@@ -137,6 +145,7 @@ async fn schedule_starts_on_the_chat_runtime_wherever_the_provider_has_one() {
     }
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn failed_schedule_launch_records_the_failed_stage_code() {
     let (root, state, launcher, _) =
@@ -173,6 +182,7 @@ async fn failed_schedule_launch_records_the_failed_stage_code() {
 
 /// Without the app, the chat runtime opens the provider; one with no login on
 /// that host refuses there, and the occurrence must say so.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn headless_schedule_records_the_chat_runtime_refusal() {
     let (root, mut state, launcher, _) = fixture(Vec::new()).await;
@@ -214,12 +224,14 @@ async fn headless_schedule_records_the_chat_runtime_refusal() {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 #[ignore = "requires DURE_QA_HMUX_BIN and DURE_QA_HMUX_RUNTIME; run pnpm test:hmux-schedule"]
 async fn schedule_run_uses_real_hmux() {
     assert_schedule_run_uses_real_hmux(false).await;
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 #[ignore = "requires DURE_QA_HMUX_BIN and DURE_QA_HMUX_RUNTIME; run pnpm test:hmux-schedule"]
 async fn project_root_schedule_run_uses_real_hmux() {
@@ -350,6 +362,7 @@ async fn assert_schedule_run_uses_real_hmux(project_root: bool) {
     assert_eq!(result.as_deref(), Some("Retained from a real Hmux run."));
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn due_schedule_reuses_the_spawn_saga_once_per_minute() {
     let (root, state, launcher, prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -610,6 +623,7 @@ pub(super) async fn prepare_schedule(root: &TempDir, state: &ServiceState) {
         .unwrap();
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn schedule_launch_replay_survives_a_new_backend_generation_and_head() {
     let (root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -708,6 +722,7 @@ async fn prepare_plain_schedule(root: &TempDir, state: &ServiceState) {
     );
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn plain_directory_schedule_reuses_launch_after_restart_and_response_loss() {
     let (root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -752,6 +767,7 @@ async fn plain_directory_schedule_reuses_launch_after_restart_and_response_loss(
     assert!(!root.path().join(".git").exists());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn project_resolve_uses_the_run_catalog_without_registering_an_app_identity() {
     let (root, state, _, _) = fixture(vec![]).await;
@@ -801,6 +817,7 @@ async fn project_resolve_uses_the_run_catalog_without_registering_an_app_identit
     assert!(absent["project"].is_null());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn first_setup_records_why_a_terminal_schedule_did_not_start() {
     let (root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -830,6 +847,7 @@ async fn first_setup_records_why_a_terminal_schedule_did_not_start() {
     assert!(launcher.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn shutdown_refuses_schedule_creation_but_keeps_old_schedules_editable() {
     use schedule_runtime::{ScheduleForm, invoke};

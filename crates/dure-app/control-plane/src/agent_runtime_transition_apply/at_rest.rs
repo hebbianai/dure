@@ -1625,6 +1625,7 @@ async fn go_back(
     Ok(if first { Tried::Ended } else { Tried::Nothing })
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

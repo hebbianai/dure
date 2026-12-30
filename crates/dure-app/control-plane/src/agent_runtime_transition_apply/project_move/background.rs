@@ -600,6 +600,7 @@ fn is_or_opens(argument: &str, conversation: &str) -> bool {
                 == Some(conversation)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

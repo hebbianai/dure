@@ -240,6 +240,7 @@ pub(super) async fn materialize(
     Ok(created)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;

@@ -44,6 +44,7 @@ pub(super) fn named_commit<'a>(answer: &'a str, branch: &str) -> Option<&'a str>
     .then_some(commit)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 #[test]
 fn an_answer_names_one_full_commit_on_its_own_branch() {

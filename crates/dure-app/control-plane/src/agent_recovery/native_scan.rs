@@ -269,6 +269,7 @@ fn provider_error(runtime: &AgentRuntimeState) -> Option<String> {
         .flatten()
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use dure_app::{AgentNativeTurnFailureV1, AgentRecoveryStopV1, AgentRecoveryStore};

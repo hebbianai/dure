@@ -1046,6 +1046,7 @@ async fn prune_worktree_trust_hourly(state: Arc<ServiceState>) {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]

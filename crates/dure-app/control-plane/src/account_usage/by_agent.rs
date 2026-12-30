@@ -485,6 +485,7 @@ async fn collect(
     .map_err(|_| FAILED.into())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

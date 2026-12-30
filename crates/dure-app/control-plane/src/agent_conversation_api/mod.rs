@@ -5,6 +5,7 @@ pub(crate) use subscription::{
     write_subscription_event,
 };
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use serde_json::json;

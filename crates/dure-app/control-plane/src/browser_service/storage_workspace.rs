@@ -2,6 +2,7 @@ use super::{BackendDispatchError, DomainStore, SqliteDomainStore};
 use dure_app::{ProjectIdV1, ProjectRecordV1, WorkspaceIdV1, WorkspaceRecordV1};
 use std::path::Path;
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests;
 

@@ -726,6 +726,7 @@ fn version(value: &Value) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(version)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

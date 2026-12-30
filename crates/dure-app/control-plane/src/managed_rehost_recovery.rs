@@ -88,6 +88,7 @@ use crate::{BackendFailureDispositionV1, HmuxToolchainIdentity, ServiceState};
 mod before_stop;
 mod observation;
 pub(crate) use observation::{PendingNativeRehost, RehostWatches, pending_native_rehost};
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests;
 

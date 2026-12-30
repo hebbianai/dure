@@ -1211,6 +1211,7 @@ async fn publish(
     .map_err(|_| conflict())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod credential_contract_tests {
     use super::*;

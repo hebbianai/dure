@@ -20,6 +20,7 @@ pub(super) fn to_hmux(value: ProviderPermissionModeV1) -> PermissionMode {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

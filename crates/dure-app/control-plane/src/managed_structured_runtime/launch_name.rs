@@ -51,6 +51,7 @@ fn kept(directory: &Path) -> Result<Option<String>, Error> {
     Ok(Some(name))
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

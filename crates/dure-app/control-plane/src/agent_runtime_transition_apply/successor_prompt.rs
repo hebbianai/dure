@@ -1142,6 +1142,7 @@ fn short_digest(text: &str) -> String {
         .collect()
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

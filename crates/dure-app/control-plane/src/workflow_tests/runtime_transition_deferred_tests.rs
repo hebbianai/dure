@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn deferred_api_reuses_stop_recovery_and_observation_only_replay() {
     use agent_runtime_transition_apply::deferred::{HibernateBodyV1, WakeBodyV1, hibernate, wake};
@@ -199,6 +200,7 @@ async fn deferred_api_reuses_stop_recovery_and_observation_only_replay() {
 /// stop keeps its granted wake in the journal for recovery, so a retry of
 /// the same request moves nothing again, and the same attempt asked the
 /// other way is a conflict.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_hibernation_that_wakes_after_its_stop_restarts_the_same_conversation_once() {
     use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
@@ -360,6 +362,7 @@ async fn a_hibernation_that_wakes_after_its_stop_restarts_the_same_conversation_
 /// asleep, and the request is told so (#2694): the first time, and on a
 /// replay after that answer was lost, which reads it back from the journal
 /// and stops nothing again.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_restart_whose_wake_is_refused_says_so_again_on_a_replay() {
     use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
@@ -454,6 +457,7 @@ async fn a_restart_whose_wake_is_refused_says_so_again_on_a_replay() {
 /// A Run whose first turn never started has no provider conversation to wake.
 /// Hibernate names that reason as terminal instead of an invalid journal
 /// record that asks the caller to retry, and leaves the source running.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn hibernate_names_a_source_without_a_resumable_conversation() {
     use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
@@ -528,6 +532,7 @@ async fn hibernate_names_a_source_without_a_resumable_conversation() {
     ));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn deferred_driver_does_not_launch_on_repeated_drive_or_reopened_store() {
     let (root, mut state, launcher, _) = fixture(Vec::new()).await;
@@ -713,6 +718,7 @@ async fn is_recovery_candidate(state: &ServiceState, agent_id: &AgentIdV1) -> bo
 /// #653: the worktree was removed while the Agent slept, and the project
 /// checkout is still there. One start attempt records the typed failure, so
 /// the Agent shows its repair path and recovery stops retrying it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_woken_native_agent_whose_worktree_was_removed_needs_repair() {
     let (_root, state, launcher, woken, worktree) =
@@ -752,6 +758,7 @@ async fn a_woken_native_agent_whose_worktree_was_removed_needs_repair() {
 /// A folder that may come back keeps the wake retrying: when the project
 /// checkout is gone too, as on an unmounted volume, nothing proves the
 /// worktree was removed.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_woken_native_agent_retries_while_its_project_checkout_is_out_of_reach() {
     let (_root, state, launcher, woken, worktree) =
@@ -856,6 +863,7 @@ async fn native_before_sleep(
     (root, state, launcher, source, worktree)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_refuses_a_terminal_switch_and_recovery_before_stopping_the_source() {
@@ -890,6 +898,7 @@ async fn first_setup_refuses_a_terminal_switch_and_recovery_before_stopping_the_
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn first_setup_keeps_a_terminal_asleep_on_a_message_and_a_wake() {
     use agent_runtime_transition_apply::deferred::{WakeBodyV1, wake, wake_for_kept_message};
@@ -972,24 +981,28 @@ async fn agy_login(
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_terminal_replay_refuses_before_stop_and_allows_repair_after_stop() {
     replay_first_setup_move(AgentInteractionProfileV1::NativeCli, true).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_chat_to_terminal_replay_can_be_repaired_after_stop() {
     replay_first_setup_move(AgentInteractionProfileV1::StructuredProtocol, true).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_refused_terminal_replacement_leaves_the_repair_available() {
     replay_first_setup_move(AgentInteractionProfileV1::NativeCli, false).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_refused_chat_to_terminal_replacement_leaves_the_repair_available() {
@@ -1174,6 +1187,7 @@ async fn replay_first_setup_move(mode: AgentInteractionProfileV1, replay: bool) 
     assert_eq!(launcher.requests().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn shutdown_allows_native_hibernation_but_refuses_wake() {
     use agent_runtime_transition_apply::deferred::{HibernateBodyV1, WakeBodyV1, hibernate, wake};

@@ -258,6 +258,7 @@ fn heard_rest(interface: AgentInterface, evidence: Option<&RestingTurn>) -> bool
             (Some((epoch, count)), Some((other, told))) if epoch == other && told > count)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

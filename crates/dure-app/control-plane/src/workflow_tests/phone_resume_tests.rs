@@ -101,6 +101,7 @@ async fn offered(state: &Arc<ServiceState>, value: &Value) -> bool {
     .unwrap()
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn phone_resume_requires_one_terminal_binding_with_a_known_conversation() {
     let (_root, _dest, state, _) = ended("codex", advanced()).await;
@@ -136,6 +137,7 @@ async fn phone_resume_requires_one_terminal_binding_with_a_known_conversation() 
     assert!(!offered(&backend, &row).await);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_two_phones_and_a_lost_answer_start_one_exact_conversation() {
@@ -181,6 +183,7 @@ async fn phone_resume_two_phones_and_a_lost_answer_start_one_exact_conversation(
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_rechecks_the_source_after_a_desktop_resume_has_the_lock() {
@@ -216,6 +219,7 @@ async fn phone_resume_rechecks_the_source_after_a_desktop_resume_has_the_lock() 
     backend.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn phone_resume_rechecks_permission_after_waiting_for_the_agent() {
     use dure_phone_hub::permission::PhonePermission;
@@ -235,6 +239,7 @@ async fn phone_resume_rechecks_permission_after_waiting_for_the_agent() {
     assert!(launcher.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_refuses_sign_in_and_stops_and_reports_removal_and_launch_failure() {
@@ -277,6 +282,7 @@ async fn phone_resume_refuses_sign_in_and_stops_and_reports_removal_and_launch_f
     backend.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_refuses_a_session_that_does_not_belong_to_the_agent() {
@@ -296,6 +302,7 @@ async fn phone_resume_refuses_a_session_that_does_not_belong_to_the_agent() {
     backend.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_another_press_replaces_a_rejected_wake_once() {
@@ -370,6 +377,7 @@ async fn phone_resume_another_press_replaces_a_rejected_wake_once() {
     backend.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_reports_a_start_under_recovery_as_retryable() {
@@ -393,6 +401,7 @@ async fn phone_resume_reports_a_start_under_recovery_as_retryable() {
     backend.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_refuses_a_recorded_close_even_if_the_host_reports_a_failure() {
@@ -412,6 +421,7 @@ async fn phone_resume_refuses_a_recorded_close_even_if_the_host_reports_a_failur
     backend.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_keeps_the_account_change_waiting_for_rest() {
@@ -476,6 +486,7 @@ async fn phone_resume_keeps_the_account_change_waiting_for_rest() {
     backend.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn phone_resume_one_owner_lookup_for_a_hundred_ended_sessions() {
     use crate::phone_hub::resumes::LOOKUPS;
@@ -502,6 +513,7 @@ async fn phone_resume_one_owner_lookup_for_a_hundred_ended_sessions() {
     .unwrap();
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn phone_resume_a_slow_lookup_leaves_the_flag_for_the_next_list() {
     use crate::phone_hub::resumes::{LOOKUP_DELAY, OFFER_BUDGET};
@@ -523,6 +535,7 @@ async fn phone_resume_a_slow_lookup_leaves_the_flag_for_the_next_list() {
     .unwrap();
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn phone_resume_test_budget_allows_a_lookup_longer_than_fifty_ms() {
     use crate::phone_hub::resumes::LOOKUP_DELAY;
@@ -541,6 +554,7 @@ async fn phone_resume_test_budget_allows_a_lookup_longer_than_fifty_ms() {
     .unwrap();
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn phone_resume_slow_store_gives_each_row_a_turn_on_successive_lists() {
     use crate::phone_hub::resumes::STALL_AFTER_FIRST;
@@ -594,6 +608,7 @@ async fn phone_resume_slow_store_gives_each_row_a_turn_on_successive_lists() {
     .unwrap();
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_sends_only_an_actionable_reason_for_a_failed_start() {
@@ -630,6 +645,7 @@ async fn phone_resume_sends_only_an_actionable_reason_for_a_failed_start() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_missing_profile_reports_an_unavailable_account_before_launch() {
@@ -651,6 +667,7 @@ async fn phone_resume_missing_profile_reports_an_unavailable_account_before_laun
     backend.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_reports_the_second_rejection_on_a_new_press() {
@@ -683,6 +700,7 @@ async fn phone_resume_reports_the_second_rejection_on_a_new_press() {
     backend.phone_hub.shutdown().await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_resume_resumes_ended_unfinished_terminal_without_failure_and_refuses_after_dismissal()

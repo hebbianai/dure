@@ -28,9 +28,11 @@ use crate::workspace_git::{
     WorkspaceAcquireRequest, WorkspaceAcquirer, WorkspaceFuture, WorkspaceHandle,
 };
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[path = "agent_spawn_project_records_tests.rs"]
 mod project_records;
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[path = "agent_spawn_checkout_tests.rs"]
 mod checkout_registration;
 
@@ -362,6 +364,7 @@ fn existing_structured_source() -> (
     (agent, workspace, selection, binding)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn exact_resume_adopts_the_source_workspace_through_the_shared_acquirer() {
     let root = tempfile::tempdir().unwrap();
@@ -471,6 +474,7 @@ async fn exact_resume_adopts_the_source_workspace_through_the_shared_acquirer() 
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn structured_spawn_uses_one_chat_runtime_and_typed_prompt_effect() {
     let root = tempfile::tempdir().unwrap();
@@ -577,6 +581,7 @@ async fn structured_spawn_uses_one_chat_runtime_and_typed_prompt_effect() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn native_preflight_rejection_names_the_failed_provider_check() {
     // A headless Run pins the native CLI. Without the app-published provider
@@ -624,6 +629,7 @@ async fn native_preflight_rejection_names_the_failed_provider_check() {
     ));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_start_whose_cli_is_missing_records_nothing_and_goes_through_once_it_is_there() {
     let root = tempfile::tempdir().unwrap();
@@ -674,6 +680,7 @@ async fn a_start_whose_cli_is_missing_records_nothing_and_goes_through_once_it_i
     assert_eq!(recorded().await, 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[test]
 fn unattended_launches_unpin_the_terminal_only_without_the_native_integration() {
     let codex = ProviderIdV1::new("codex").unwrap();
@@ -705,6 +712,7 @@ fn unattended_launches_unpin_the_terminal_only_without_the_native_integration() 
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn native_preference_pins_the_pty_launch_even_when_structured_exists() {
     // Basic interface mode creates agents as terminal panes (owner decision
@@ -737,6 +745,7 @@ async fn native_preference_pins_the_pty_launch_even_when_structured_exists() {
     ));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn codex_structured_spawn_applies_through_the_common_chat_launcher() {
     let root = tempfile::tempdir().unwrap();
@@ -747,6 +756,7 @@ async fn codex_structured_spawn_applies_through_the_common_chat_launcher() {
     assert!(!store.agent_runs_in_cloud(&run.plan.agent_id).await.unwrap());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn claude_cloud_replacement_never_repeats_an_abandoned_background_steer() {
     use crate::timeline_bridge_test_support::{
@@ -780,6 +790,7 @@ async fn claude_cloud_replacement_never_repeats_an_abandoned_background_steer() 
 /// fails), where the conversation runs says whether its turn can be stopped.
 /// A Stop that can't happen is not kept: it would hold every later message
 /// back until the turn ended by itself (#4082).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn only_a_claude_cloud_turn_has_no_stop_while_its_runtime_is_away() {
     use crate::agent_conversation_api::{
@@ -839,6 +850,7 @@ async fn only_a_claude_cloud_turn_has_no_stop_while_its_runtime_is_away() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn recent_cloud_runs_are_unique_latest_first_and_scoped_to_the_exact_login() {
     let root = tempfile::tempdir().unwrap();
@@ -1372,6 +1384,7 @@ async fn register_project(store: &SqliteDomainStore) {
         .unwrap();
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn dedicated_worktree_plan_is_authorized_for_the_workspace_boundary() {
     let root = tempfile::tempdir().unwrap();
@@ -1402,6 +1415,7 @@ async fn dedicated_worktree_plan_is_authorized_for_the_workspace_boundary() {
     assert_eq!(authorized, planned);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn skip_permissions_is_authorized_for_the_runtime_boundary() {
     let root = tempfile::tempdir().unwrap();
@@ -1497,6 +1511,7 @@ async fn skip_permissions_is_authorized_for_the_runtime_boundary() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() {
     let root = tempfile::tempdir().unwrap();
@@ -1591,6 +1606,7 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
     ));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn native_exact_resume_reaches_the_existing_launcher_and_durable_binding() {
     let root = tempfile::tempdir().unwrap();
@@ -1765,6 +1781,7 @@ fn provider_default_state_environment() -> ProviderStateEnvironment {
     .unwrap()
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn apply_journals_runtime_launch_and_persists_reasoning_effort() {
     let root = tempfile::tempdir().unwrap();
@@ -1856,6 +1873,7 @@ async fn apply_journals_runtime_launch_and_persists_reasoning_effort() {
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn brief_waits_for_sign_in() {
     use crate::fixture_executable::write_fixture_executable;
@@ -1954,6 +1972,7 @@ exit 1
     assert!(detail.contains("default amp account") && detail.contains("amp login"));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn launch_argument_prompt_never_crosses_the_pty_delivery_path() {
     let root = tempfile::tempdir().unwrap();
@@ -2009,6 +2028,7 @@ async fn launch_argument_prompt_never_crosses_the_pty_delivery_path() {
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 0);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn launch_argument_prompt_enforces_the_current_byte_boundary() {
     let root = tempfile::tempdir().unwrap();
@@ -2070,6 +2090,7 @@ async fn launch_argument_prompt_enforces_the_current_byte_boundary() {
     )));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn authority_divergence_is_rejected_before_journal_progress() {
     let root = tempfile::tempdir().unwrap();
@@ -2124,6 +2145,7 @@ async fn authority_divergence_is_rejected_before_journal_progress() {
     assert_eq!(unchanged, planned);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn backend_successor_can_resume_the_exact_persisted_operation() {
     let root = tempfile::tempdir().unwrap();
@@ -2144,6 +2166,7 @@ async fn backend_successor_can_resume_the_exact_persisted_operation() {
     assert_eq!(resumed, planned);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn runtime_response_loss_reconciles_one_advanced_successor() {
     let root = tempfile::tempdir().unwrap();
@@ -2239,6 +2262,7 @@ async fn runtime_response_loss_reconciles_one_advanced_successor() {
     assert_eq!(authority.terminal_epoch, session.terminal_epoch);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn runtime_launch_failure_is_journaled_before_client_retry() {
     let root = tempfile::tempdir().unwrap();
@@ -2297,6 +2321,7 @@ async fn runtime_launch_failure_is_journaled_before_client_retry() {
 /// not be recorded. The receipt names the running session and the store's
 /// cause, and a retry with the same request binds that session through its
 /// launch key instead of leaving it orphaned.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_binding_lost_after_launch_names_the_running_session_and_binds_it_on_retry() {
     let root = tempfile::tempdir().unwrap();
@@ -2433,6 +2458,7 @@ async fn a_binding_lost_after_launch_names_the_running_session_and_binds_it_on_r
 /// A single transient `Busy` on the checkpoint binding read after the provider
 /// has started retries that read once and binds the exact returned generation
 /// without relaunching the provider or resending its prompt (#2884).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_single_busy_binding_read_after_launch_binds_the_session_without_relaunching() {
     let root = tempfile::tempdir().unwrap();
@@ -2481,6 +2507,7 @@ async fn a_single_busy_binding_read_after_launch_binds_the_session_without_relau
 /// When both the initial binding read and its single bounded retry see `Busy`,
 /// the spawn still reports `RetryRequired` so a retry with the original launch
 /// key can finish binding (#2884).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_sustained_busy_binding_read_still_offers_recovery_with_the_original_launch_key() {
     let root = tempfile::tempdir().unwrap();
@@ -2580,6 +2607,7 @@ async fn a_sustained_busy_binding_read_still_offers_recovery_with_the_original_l
 
 /// Retrying a transient busy read still enforces existing ownership checks and
 /// never overwrites a conflicting owner of the exact session generation (#2884).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_busy_binding_read_retry_never_overwrites_another_owner_of_the_exact_session() {
     let root = tempfile::tempdir().unwrap();
@@ -2691,6 +2719,7 @@ async fn a_busy_binding_read_retry_never_overwrites_another_owner_of_the_exact_s
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn concurrent_apply_uses_the_journal_fence_and_crosses_each_boundary_once() {
     let root = tempfile::tempdir().unwrap();
@@ -2743,6 +2772,7 @@ async fn concurrent_apply_uses_the_journal_fence_and_crosses_each_boundary_once(
 /// provider stays silent the spawn must say so — 2026-09-01 it reported
 /// `succeeded` for an agent that had been handed nothing, because the stage
 /// committed on the write receipt alone.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_prompt_the_provider_never_answered_is_not_a_successful_spawn() {
     let root = tempfile::tempdir().unwrap();
@@ -2797,6 +2827,7 @@ async fn a_prompt_the_provider_never_answered_is_not_a_successful_spawn() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn uncertain_prompt_delivery_is_durable_and_never_replayed() {
     let root = tempfile::tempdir().unwrap();
@@ -2854,6 +2885,7 @@ async fn uncertain_prompt_delivery_is_durable_and_never_replayed() {
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn prompt_failure_before_any_write_can_retry_the_persisted_stage() {
     let root = tempfile::tempdir().unwrap();
@@ -2927,6 +2959,7 @@ async fn prompt_failure_before_any_write_can_retry_the_persisted_stage() {
 /// selected profile, so for a launch that carries its prompt, as
 /// Antigravity's does, it tells the Host the agent needs input instead of
 /// leaving `dure ls` to show a merely waiting agent.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn claude_spawn_into_an_untrusted_folder_reports_the_trust_prompt_to_the_host() {
     let root = tempfile::tempdir().unwrap();
@@ -3092,6 +3125,7 @@ impl AgentSpawnProviderStatePreparer for RepositoryTrustPreparer {
 
 /// The trust reaches the provider's record before the launch reads it, so the
 /// receipt names no question. A folder Dure did not make takes on nothing.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_worktree_dure_made_is_trusted_before_its_agent_starts() {
     let dedicated = dedicated_request().worktree;
@@ -3145,6 +3179,7 @@ async fn a_worktree_dure_made_is_trusted_before_its_agent_starts() {
 /// read as Claude's own stop at sign-in and refuse the brief; Claude reports
 /// the dialog itself. It sends the brief, records the gate with where the
 /// brief stands, and never sends it again.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn claude_leaves_its_brief_with_the_host_behind_the_trust_prompt() {
     let root = tempfile::tempdir().unwrap();
@@ -3232,6 +3267,7 @@ async fn claude_leaves_its_brief_with_the_host_behind_the_trust_prompt() {
 /// A Host that predates the hold writes nothing behind the trust prompt and
 /// says so. The delivery stays retryable, and once the person trusts the
 /// folder the retry types the brief into the same session.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn claude_retries_its_brief_after_trust_on_a_host_that_cannot_hold_it() {
     let root = tempfile::tempdir().unwrap();
@@ -3310,6 +3346,7 @@ async fn claude_retries_its_brief_after_trust_on_a_host_that_cannot_hold_it() {
 /// account's answer where Claude runs and raises the person's wait while
 /// Claude is silent behind it; the Hub watches for that wait once the Host
 /// holds the brief, and reports nothing itself.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn claude_leaves_its_brief_with_the_host_behind_the_code_mode_question() {
     let root = tempfile::tempdir().unwrap();
@@ -3394,6 +3431,7 @@ async fn claude_leaves_its_brief_with_the_host_behind_the_code_mode_question() {
 /// Behind Claude's own sign-in, which it shows before it reads anything on an
 /// account never signed in, a typed brief is held the same way: the receipt
 /// names the sign-in, and Claude never read the brief, so Dure types it later.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn claude_leaves_its_brief_with_the_host_behind_a_sign_in() {
     let root = tempfile::tempdir().unwrap();
@@ -3450,6 +3488,7 @@ async fn claude_leaves_its_brief_with_the_host_behind_a_sign_in() {
 /// A launch that names the Code Mode question, held while the Host shows no
 /// wait for it within the watch (a long setup command, say), keeps the plain
 /// hold: still never sent again, and naming no question it did not see.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_held_brief_names_no_question_the_host_did_not_show() {
     let root = tempfile::tempdir().unwrap();
@@ -3504,6 +3543,7 @@ async fn a_held_brief_names_no_question_the_host_did_not_show() {
 
 /// A brief the Host holds while no gate the Hub knows of stops the agent,
 /// such as a dialog open in its terminal, is never sent again either.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_brief_the_host_holds_without_a_known_gate_is_never_sent_again() {
     let root = tempfile::tempdir().unwrap();
@@ -3554,6 +3594,7 @@ async fn a_brief_the_host_holds_without_a_known_gate_is_never_sent_again() {
 /// Claude reports it ready. Whether the login holds shows only once Claude
 /// runs the brief: a turn that got past sign-in, or a Host that shows nothing
 /// in time, keeps the delivery's own claim.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn claude_spawn_into_a_trusted_folder_claims_the_prompt_unless_sign_in_fails() {
     for launcher in [
@@ -3614,6 +3655,7 @@ async fn claude_spawn_into_a_trusted_folder_claims_the_prompt_unless_sign_in_fai
 /// 8 s). The inbox opens only for a Session an Agent binds, so a
 /// binding recorded after the watch left every such Run without an inbox and
 /// `dure send --track` refused it (f-XHEFD).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn claude_spawn_binds_its_agent_before_watching_the_launch_prompt() {
     let root = tempfile::tempdir().unwrap();
@@ -3653,6 +3695,7 @@ async fn claude_spawn_binds_its_agent_before_watching_the_launch_prompt() {
 
 /// Claude's first act can be a question to the person, seconds after its
 /// brief. That is no missing sign-in: the agent is at work on the brief.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn claude_spawn_that_asks_the_person_first_claims_the_prompt() {
     let root = tempfile::tempdir().unwrap();
@@ -3692,6 +3735,7 @@ async fn claude_spawn_that_asks_the_person_first_claims_the_prompt() {
 /// `input_required`. The Run must not end `succeeded` for an agent that did
 /// nothing, and the Hub must not type the brief again into a session that
 /// cannot run it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn claude_spawn_whose_first_turn_failed_at_sign_in_does_not_claim_the_prompt() {
     let root = tempfile::tempdir().unwrap();
@@ -3799,6 +3843,7 @@ async fn claude_spawn_whose_first_turn_failed_at_sign_in_does_not_claim_the_prom
 /// driver reports that screen to the Host as `input_required` before any
 /// turn. A Run whose brief rode the launch command must not end `succeeded`
 /// while Codex has read nothing.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn codex_spawn_stopped_at_the_sign_in_screen_does_not_claim_the_prompt() {
     let root = tempfile::tempdir().unwrap();
@@ -3904,6 +3949,7 @@ async fn codex_spawn_stopped_at_the_sign_in_screen_does_not_claim_the_prompt() {
 /// Codex asks about hooks that are new or changed before it reads the prompt
 /// its launch command carried (#2613). The Run says so by the delivery's error
 /// code alone: the launch stage keeps the shape released readers know.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn codex_spawn_stopped_at_its_question_about_hooks_neither_claims_nor_retypes_the_prompt() {
     let root = tempfile::tempdir().unwrap();
@@ -3978,6 +4024,7 @@ async fn codex_spawn_stopped_at_its_question_about_hooks_neither_claims_nor_rety
 /// A Codex that starts its first turn took the brief up. A Host that shows
 /// neither a turn nor the sign-in screen in time proves nothing either way,
 /// so the receipt keeps the launch's own claim rather than inventing a gate.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn codex_spawn_claims_the_launch_prompt_unless_the_host_shows_the_sign_in_screen() {
     for launcher in [
@@ -4026,6 +4073,7 @@ async fn codex_spawn_claims_the_launch_prompt_unless_the_host_shows_the_sign_in_
 
 /// A prompt that could not ride the launch is typed and confirmed through the
 /// prompt-activity path; the launch has no carried prompt to watch for.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn codex_spawn_without_a_carried_prompt_does_not_wait_on_the_host() {
     let root = tempfile::tempdir().unwrap();
@@ -4064,6 +4112,7 @@ async fn codex_spawn_without_a_carried_prompt_does_not_wait_on_the_host() {
 /// typed. One the Host holds for the provider's own start report is sent at
 /// once. One the Host would admit on the agent's process alone could reach
 /// the question, so it waits until the gate reads answered.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[test]
 fn a_gated_prompt_is_sent_only_where_the_host_holds_it_or_the_gate_is_answered() {
     let gate = |launch_prompt_carried| AgentSpawnStartupGateV1 {
@@ -4082,6 +4131,7 @@ fn a_gated_prompt_is_sent_only_where_the_host_holds_it_or_the_gate_is_answered()
     assert_eq!(prompt_stopped_at_gate(&gate(false), false, true), None);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[test]
 fn each_provider_names_its_own_folder_trust_question() {
     for (provider, lead) in [
@@ -4120,6 +4170,7 @@ fn each_provider_names_its_own_folder_trust_question() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[test]
 fn spawn_preparation_preserves_the_windows_account_refusal() {
     use crate::provider_credential_profile::{
@@ -4142,6 +4193,7 @@ fn spawn_preparation_preserves_the_windows_account_refusal() {
 
 /// A spawn refused because an account's login is readable by others says so,
 /// instead of a bare "unavailable"; other failures keep their code.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[test]
 fn a_refused_account_login_names_its_check() {
     use crate::provider_credential_profile::{
@@ -4181,11 +4233,13 @@ fn a_refused_account_login_names_its_check() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_late_first_setup_is_named_only_by_prompt_delivery() {
     launch_at_first_setup(true).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn first_setup_without_a_task_leaves_the_question_to_antigravity() {
     launch_at_first_setup(false).await;

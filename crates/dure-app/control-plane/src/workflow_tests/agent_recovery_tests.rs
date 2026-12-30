@@ -1,9 +1,15 @@
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod chat_limits;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod parent_account;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod passing_fault;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod provider_choice;
 mod provider_lookup;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod quota_group;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 pub(crate) mod recovery_group_identity;
 
 use super::*;
@@ -609,6 +615,7 @@ async fn end_recovery_source(
         .unwrap();
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_ended_chat_rebinds_after_a_limit_without_starting_or_resending() {
@@ -714,6 +721,7 @@ async fn an_ended_chat_rebinds_after_a_limit_without_starting_or_resending() {
     assert_eq!(last_start(&reopened, &agent_id).await.0, "request");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn an_unavailable_chat_is_not_assumed_exited_or_started_by_account_recovery() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
@@ -745,6 +753,7 @@ async fn an_unavailable_chat_is_not_assumed_exited_or_started_by_account_recover
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn an_ended_chat_with_recovery_off_keeps_its_account_and_stays_down() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
@@ -786,6 +795,7 @@ async fn an_ended_chat_with_recovery_off_keeps_its_account_and_stays_down() {
     assert!(runtime.commands.inputs.lock().unwrap().is_empty());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn closing_an_ended_chat_discards_its_deferred_recovery_account() {
@@ -849,6 +859,7 @@ async fn closing_an_ended_chat_discards_its_deferred_recovery_account() {
     assert!(runtime.commands.inputs.lock().unwrap().is_empty());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn queued_work_still_starts_an_ended_chat_on_the_recovered_account() {
@@ -891,6 +902,7 @@ async fn queued_work_still_starts_an_ended_chat_on_the_recovered_account() {
     assert_eq!(inputs[0].input, message.input);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn account_recovery_worker_starts_without_any_mounted_client() {
@@ -933,6 +945,7 @@ async fn account_recovery_worker_starts_without_any_mounted_client() {
     assert_eq!(last_start(&state, &agent_id).await.0, "account_recovery");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn reopened_backend_resumes_after_committed_switch_without_launching_again() {
@@ -972,6 +985,7 @@ async fn reopened_backend_resumes_after_committed_switch_without_launching_again
     assert_eq!(receipt.continuation.unwrap().intent.input, record.input);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn schedule_prune_leaves_a_turn_held_by_recovery_and_a_chat_moved_to_another_account() {
@@ -1004,6 +1018,7 @@ async fn schedule_prune_leaves_a_turn_held_by_recovery_and_a_chat_moved_to_anoth
 /// another account, where the old account's limit does not hold (#2672). A
 /// move recovery makes still ends in the turn sent again; after anyone
 /// else's, the agent waits for work.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_agent_on_another_account_is_past_the_limit_that_stopped_it() {
@@ -1073,6 +1088,7 @@ async fn an_agent_on_another_account_is_past_the_limit_that_stopped_it() {
 /// it continue there, unasked (#2790): the commit queues one input of Dure's,
 /// which starts the turn once the new runtime is idle. A move recovery makes
 /// is continued by recovery's own resend alone.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_persons_switch_continues_the_chat_turn_its_limit_stopped() {
@@ -1262,6 +1278,7 @@ async fn refuse_at_limit(
 /// own: it would count against the new account. Once due, the attempt
 /// resends once and never waits twice
 /// (`a_reported_reset_resends_once_on_the_same_account_and_never_waits_twice`).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_continued_turn_the_new_account_refuses_waits_once_for_that_accounts_reset() {
@@ -1316,6 +1333,7 @@ async fn a_continued_turn_the_new_account_refuses_waits_once_for_that_accounts_r
 /// A message the person sends to the stopped Chat before its switch lands
 /// is what runs on the new account. It continues the agent, so Dure's notice
 /// would only start a second turn after it, and is not sent.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_message_the_person_sent_before_the_switch_runs_instead_of_its_notice() {
@@ -1367,6 +1385,7 @@ async fn a_message_the_person_sent_before_the_switch_runs_instead_of_its_notice(
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn duplicate_recovery_requests_share_the_runtime_and_turn_effects() {
@@ -1392,6 +1411,7 @@ async fn duplicate_recovery_requests_share_the_runtime_and_turn_effects() {
     assert_eq!(runtime.commands.inputs.lock().unwrap().len(), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn failed_account_recovery_does_not_launch_or_resend_again() {
@@ -1427,6 +1447,7 @@ async fn failed_account_recovery_does_not_launch_or_resend_again() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn pending_recovery_does_not_reopen_a_conversation_closed_by_a_person() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
@@ -1486,6 +1507,7 @@ async fn pending_recovery_does_not_reopen_a_conversation_closed_by_a_person() {
     assert!(runtime.commands.inputs.lock().unwrap().is_empty());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn pending_recovery_survives_startup_reattachment_of_the_same_source_conversation() {
@@ -1548,6 +1570,7 @@ async fn pending_recovery_survives_startup_reattachment_of_the_same_source_conve
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn recovery_configuration_is_shared_and_replays_without_overwriting_newer_direction() {
     let (_root, state, runtime, _) = recovery_fixture(false).await;
@@ -1619,6 +1642,7 @@ async fn recovery_configuration_is_shared_and_replays_without_overwriting_newer_
 /// The accounts of other providers an agent goes on with are answered beside
 /// the policy, in both answers: a released app refuses a policy with a key it
 /// doesn't know (#2857).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn the_policy_keeps_the_shape_released_apps_read() {
     let (_root, state, _, _) = recovery_fixture(false).await;
@@ -1652,6 +1676,7 @@ async fn the_policy_keeps_the_shape_released_apps_read() {
 
 /// An app publishes its whole selection, and `provider_recovery.get` serves
 /// each app's selected account to a client that starts a Run without it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn recovery_get_serves_the_account_each_app_last_selected() {
     let (_root, state, _, _) = recovery_fixture(false).await;
@@ -1703,6 +1728,7 @@ async fn recovery_get_serves_the_account_each_app_last_selected() {
 /// `provider_credential_profile.rename` keeps the name with the login, and
 /// `provider_recovery.get` serves it by credential generation. Two logins of
 /// one provider never share a name.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_login_keeps_the_name_a_person_gave_it_for_every_client() {
     let (_root, state, _, _) = recovery_pool_fixture(&["work", "home"], &[], |_, _| false).await;
@@ -1804,6 +1830,7 @@ async fn a_login_keeps_the_name_a_person_gave_it_for_every_client() {
 /// `provider_credential_profile.forget` forgets one account ID and keeps its
 /// folder (#3202). Forgetting it again, or a name that is no ID, forgets
 /// nothing and says so, never as an error.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn forgetting_an_account_over_the_wire_is_idempotent_and_keeps_its_folder() {
     let (root, state, _, _) = recovery_pool_fixture(&["work", "home"], &[], |_, _| false).await;
@@ -1871,6 +1898,7 @@ async fn forgetting_an_account_over_the_wire_is_idempotent_and_keeps_its_folder(
 
 /// Recovery never moves an Agent onto an account the person forgot, though
 /// the recovery policy still lists it (#3202).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_never_moves_an_agent_onto_a_forgotten_account() {
@@ -1905,6 +1933,7 @@ async fn recovery_never_moves_an_agent_onto_a_forgotten_account() {
     assert_eq!(selected_reference(&state, &agent_id).await, "working");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn first_setup_in_accounts_is_observed_on_the_server_by_login() {
     for provider in ["antigravity", "codex"] {
@@ -1969,6 +1998,7 @@ async fn first_setup_in_accounts_is_observed_on_the_server_by_login() {
 /// `provider_recovery.get` serves what this host observes about each
 /// registered login, by the rules recovery acts on, only to a caller that
 /// asks behind its capability, and never names the profile directory.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn recovery_get_serves_each_login_observation_when_asked() {
     let (_root, state, _, _) = recovery_pool_fixture(&["signed-out", "spare"], &[], |_, home| {
@@ -2077,6 +2107,7 @@ async fn recovery_get_serves_each_login_observation_when_asked() {
 /// the login's usage: a credential written, or a usage reading, since. The
 /// provider confirms the login throughout, so a list may show what it learned
 /// a moment ago, but that never hides a new sign-in.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn recovery_get_drops_a_signed_out_report_the_login_has_outlived() {
     let (_root, state, _, _) = recovery_pool_fixture(&["work"], &[], |state, home| {
@@ -2192,6 +2223,7 @@ async fn agent_ran(state: &Arc<ServiceState>) -> Vec<String> {
 /// login an Agent ran on over one with equal headroom that none did: the
 /// latter may open on its provider's one-time notices, which wait for a
 /// person.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_serves_and_prefers_the_logins_an_agent_ran_on() {
@@ -2256,6 +2288,7 @@ async fn recovery_serves_and_prefers_the_logins_an_agent_ran_on() {
     assert_eq!(agent_ran(&state).await, ["ran"]);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn independent_clients_observe_the_same_retained_recovery_and_canonical_send_receipt() {
@@ -2317,6 +2350,7 @@ async fn independent_clients_observe_the_same_retained_recovery_and_canonical_se
 
 /// A native terminal Agent has no conversation binding. The continuation
 /// loop still runs account recovery for it and is not an error.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn continuation_advances_an_agent_without_a_conversation() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -2463,6 +2497,7 @@ async fn selected_reference(state: &ServiceState, agent_id: &AgentIdV1) -> Strin
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_target_that_fails_to_start_moves_the_conversation_to_the_next_account() {
@@ -2516,6 +2551,7 @@ async fn a_target_that_fails_to_start_moves_the_conversation_to_the_next_account
 /// (#2662). So does one whose target waited for the next start: the kept
 /// source left none to start. One kept for the login it switches to sets
 /// that account aside and takes the next, as its first pass does.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_kept_source_read_again_records_why_it_was_kept() {
@@ -2646,6 +2682,7 @@ async fn a_kept_source_read_again_records_why_it_was_kept() {
 /// sets that account aside and takes the next, as a target that failed to
 /// start does. Kept for the Chat's own login, it stops recovery with why and
 /// sets nothing aside, as before (#2662).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_switch_kept_for_the_chosen_login_takes_the_next_account() {
@@ -2693,6 +2730,7 @@ async fn a_switch_kept_for_the_chosen_login_takes_the_next_account() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_tries_each_account_once_when_every_target_fails() {
@@ -2732,6 +2770,7 @@ async fn recovery_tries_each_account_once_when_every_target_fails() {
 /// failure, and this runtime refuses the target the same way. The attempt
 /// stops with that failure's code, tries no other account and sets none
 /// aside, so a later recovery may still use them all.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_launch_failure_every_account_meets_stops_without_setting_accounts_aside() {
@@ -2771,6 +2810,7 @@ async fn a_launch_failure_every_account_meets_stops_without_setting_accounts_asi
     assert!(runtime.commands.inputs.lock().unwrap().is_empty());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_skips_signed_out_full_and_same_logins_the_app_observed() {
@@ -2838,6 +2878,7 @@ async fn recovery_skips_signed_out_full_and_same_logins_the_app_observed() {
 /// while its weekly window over every model has headroom; an agent on
 /// another model gets it first, though the other account is fresher: the rest
 /// of its week is lost sooner, and work that needs Fable can't use it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
@@ -2922,6 +2963,7 @@ async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
 
 /// The chat's own suggestion needs a reading of the window the agent stopped
 /// at: an account read for all models only can be full for this one.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_suggested_account_was_read_for_the_limit_the_agent_stopped_at() {
@@ -2977,6 +3019,7 @@ async fn a_suggested_account_was_read_for_the_limit_the_agent_stopped_at() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_skips_a_login_its_provider_reports_signed_out() {
@@ -3015,6 +3058,7 @@ async fn recovery_skips_a_login_its_provider_reports_signed_out() {
 /// read what its background work returned, and the same limit refuses it
 /// too (#2790). That newer stop is where the conversation stopped: the same
 /// step gives it an attempt of its own, which continues it after its reset.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_turn_claude_ran_on_its_own_that_the_limit_refused_is_continued_after_its_reset() {
     let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
@@ -3332,6 +3376,7 @@ async fn a_turn_claude_began_after_the_limit(
 /// A cron job that fires in a Chat between the reset and the continuation runs
 /// a turn that neither resumes the interrupted task nor says that a person
 /// took over (#2487).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_turn_a_chat_scheduled_keeps_its_wait_for_the_reset() {
     use crate::agent_recovery::AgentRecoveryHoldV1::{Owned, Released, WaitsUntil};
@@ -3398,6 +3443,7 @@ async fn a_turn_a_chat_scheduled_keeps_its_wait_for_the_reset() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
@@ -3522,6 +3568,7 @@ async fn assert_backend_start_restores(
     recovery.abort();
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_backend_start_restores_an_ended_chat_whose_turn_waits_for_the_reset() {
     let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
@@ -3535,6 +3582,7 @@ async fn a_backend_start_restores_an_ended_chat_whose_turn_waits_for_the_reset()
 }
 
 /// The last backend chose the other account and ended before the switch.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_backend_start_restores_an_ended_chat_whose_turn_moves_to_another_account() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
@@ -3549,6 +3597,7 @@ async fn a_backend_start_restores_an_ended_chat_whose_turn_moves_to_another_acco
     assert_backend_start_restores(&state, &runtime, &agent_id).await;
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn the_continuation_worker_resends_once_on_the_same_account_after_the_reset() {
     let reset_at_ms = now_ms().unwrap() - 5 * 60 * 1000;
@@ -3580,6 +3629,7 @@ async fn the_continuation_worker_resends_once_on_the_same_account_after_the_rese
 /// provider refuses it and the person takes it back from the queue. The
 /// failure is the same one: the recovery goes on, and at the reset the agent
 /// is given the message that opened the turn (#4399).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_recovery_goes_on_after_the_follow_up_its_failure_named_was_refused() {
     let now = now_ms().unwrap();
@@ -3673,6 +3723,7 @@ async fn a_recovery_goes_on_after_the_follow_up_its_failure_named_was_refused() 
 /// effort from its next turn keeps waiting, and at the reset the runtime
 /// that took the pick goes on, with no restart (#2718). The stored attempt still names the
 /// selection it failed at: the in-place change leads from it to the pick.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_pick_taken_in_place_keeps_the_wait_and_the_runtime_that_took_it_goes_on() {
     let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
@@ -3791,6 +3842,7 @@ async fn a_pick_taken_in_place_keeps_the_wait_and_the_runtime_that_took_it_goes_
 /// The switch that sets every login aside before any apply waits for the
 /// reported reset instead and then resends on the unchanged runtime; a
 /// target that failed after its source stopped still stops recovery.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_switch_with_every_login_set_aside_waits_for_the_reset_instead() {
@@ -3957,6 +4009,7 @@ const BOUNDARY_CASES: &[BoundaryCase] = &[
 /// Recovery moves an agent only within its login's organization, between
 /// two personal plans, or within a group the policy names. A refused move
 /// leaves the agent on its account, says why, and launches nothing.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
@@ -4126,6 +4179,7 @@ async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
 /// agents only with accounts it stands in a group with, before same-org and
 /// two-personal-plans rules. A refused group move reports `held:
 /// "outside_group"` and `"{C} isn't in a group with {A}."`.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_group_boundary_table_for_limit_and_signed_out() {
@@ -4399,6 +4453,7 @@ async fn recovery_group_boundary_table_for_limit_and_signed_out() {
 /// moves A to C, reports `held: "outside_group"` with C's one-sentence refusal
 /// and what B and D each need; and `agent_spawn_preview::candidate` respects
 /// the group boundary in both directions.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_group_stopped_reports_what_each_group_account_needs_and_put_warns() {
@@ -4563,6 +4618,7 @@ async fn recovery_group_stopped_reports_what_each_group_account_needs_and_put_wa
 /// letting queued human input go first, returns `None` from both
 /// `agent_spawn_preview::candidate` paths, and moves to `acc-b` once the
 /// accounts can be read again (#4643).
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_attempt() {
@@ -4908,6 +4964,7 @@ async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_at
 /// reported reset when the policy continues after one, and otherwise stops,
 /// saying it was kept there. A pin set after the attempt chose a target
 /// still keeps it, since the target is checked again before the move.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
     let pin = |state: &Arc<ServiceState>, agent_id: &AgentIdV1, pinned: Option<bool>| {
@@ -5017,6 +5074,7 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
     assert_eq!(waits["result"]["kept"], json!([]), "{waits}");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan() {
@@ -5196,6 +5254,7 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
 /// Nobody picked the account: the week that would be lost first is used
 /// first, though the selected account has room. A picked account stays, and
 /// so does the selected one for a client that can't say why it changed.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first() {
@@ -5349,6 +5408,7 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
@@ -5545,6 +5605,7 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn launch_account_default_requires_a_known_boundary_and_cloud_destination() {
@@ -5643,6 +5704,7 @@ async fn launch_account_default_requires_a_known_boundary_and_cloud_destination(
 /// One press moves the whole group to the account it named, though each agent
 /// that arrives there leaves less room for the next one. A busy one is offered
 /// the same account again.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn one_press_moves_every_agent_of_a_limit_to_the_offered_account() {
@@ -5739,6 +5801,7 @@ async fn one_press_moves_every_agent_of_a_limit_to_the_offered_account() {
 
 /// A group that names the default login doesn't say whose login that is. While
 /// it has room, a start from the phone leaves it only when its plan is known.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
@@ -5813,6 +5876,7 @@ async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_it() {
@@ -5870,6 +5934,7 @@ async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_i
 /// Nobody named the model of a task Dure itself sends to the cloud, so a login
 /// with any used-up window is passed over for the next one, not taken or
 /// answered with "no room".
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_cloud_choice_passes_over_a_login_with_a_used_up_model() {
@@ -5957,6 +6022,7 @@ async fn a_cloud_choice_passes_over_a_login_with_a_used_up_model() {
 
 /// An environment belongs to its login, so Codex takes another account only
 /// where an earlier cloud task of the same project ran with it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn codex_cloud_takes_another_account_only_where_the_project_ran_before() {
@@ -6067,6 +6133,7 @@ async fn pending_login_switch(
     (admitted, accounts)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn only_a_persons_switch_replaces_an_admitted_account_and_replays_once() {
@@ -6152,6 +6219,7 @@ async fn only_a_persons_switch_replaces_an_admitted_account_and_replays_once() {
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn keeping_the_login_replays_without_stopping_or_launching() {
     use agent_runtime_transition_apply::{AgentRuntimeTransitionApplyBodyV1, apply};
@@ -6247,6 +6315,7 @@ async fn switched(state: &Arc<ServiceState>, agent_id: &AgentIdV1) -> AgentRecov
     record
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_late_start_after_an_account_move_keeps_the_goal_active() {
@@ -6366,6 +6435,7 @@ async fn a_late_start_after_an_account_move_keeps_the_goal_active() {
     peer.abort();
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn agent_usage_follows_a_committed_login_change_and_keeps_unknown_calls_separate() {
@@ -6455,6 +6525,7 @@ async fn agent_usage_follows_a_committed_login_change_and_keeps_unknown_calls_se
     assert_eq!(list["result"]["cloudAgentIds"], json!([]));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn agent_usage_waits_for_a_concurrent_scan_and_prefers_the_bound_claude_copy() {
     let (_root, state, _, agent) = recovery_pool_fixture_on(
@@ -6531,6 +6602,7 @@ async fn agent_usage_waits_for_a_concurrent_scan_and_prefers_the_bound_claude_co
     check(&read().await);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn first_setup_keeps_chat_when_moving_to_a_terminal() {
     let (_root, state, runtime, agent) = recovery_pool_fixture_on(
@@ -6598,6 +6670,7 @@ async fn first_setup_keeps_chat_when_moving_to_a_terminal() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_allows_chat_recovery_on_an_unfinished_login() {
@@ -6650,6 +6723,7 @@ async fn first_setup_allows_chat_recovery_on_an_unfinished_login() {
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn first_setup_on_the_default_login_allows_chat_resume() {
     let (_root, state, runtime, agent) = recovery_pool_fixture_on(
@@ -6692,6 +6766,7 @@ async fn first_setup_on_the_default_login_allows_chat_resume() {
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_excludes_even_the_login_with_the_most_room() {
@@ -6726,6 +6801,7 @@ async fn first_setup_excludes_even_the_login_with_the_most_room() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn first_setup_allows_chat_to_sleep_and_wake() {
     use agent_runtime_transition_apply::deferred::{HibernateBodyV1, WakeBodyV1, hibernate, wake};
@@ -6792,6 +6868,7 @@ async fn first_setup_allows_chat_to_sleep_and_wake() {
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn schedule_prune_keeps_a_sleeping_blocked_chat_waiting_for_a_reset() {
     use dispatch_stop_tests::schedule_prune::{cleanup, record_limit, register_chat};
@@ -6811,6 +6888,7 @@ async fn schedule_prune_keeps_a_sleeping_blocked_chat_waiting_for_a_reset() {
     assert_eq!(cleanup(&state).await["reason"], "working");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod project_accounts_tests {
     use super::*;
     use crate::project_accounts::keep_for;

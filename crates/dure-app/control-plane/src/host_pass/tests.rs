@@ -594,6 +594,7 @@ fn woken(wakes: &mut tokio::sync::mpsc::UnboundedReceiver<AgentIdV1>) -> Vec<Str
         .collect()
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn without_a_widening_reader_the_pass_reads_only_recovery_candidates() {
     let mut hosts = FakeHosts::new().await;
@@ -610,6 +611,7 @@ async fn without_a_widening_reader_the_pass_reads_only_recovery_candidates() {
     assert_eq!(recorder.last(), (true, names(&["a", "c"])));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_widening_reader_reads_every_open_native_agent_and_recovery_still_reads_its_own() {
     let mut hosts = FakeHosts::new().await;
@@ -640,6 +642,7 @@ async fn a_widening_reader_reads_every_open_native_agent_and_recovery_still_read
     assert_eq!(woken(&mut wakes), names(&["a"]));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn an_unreadable_authority_of_an_agent_only_the_widening_lists_skips_only_that_agent() {
     let mut hosts = FakeHosts::new().await;
@@ -690,6 +693,7 @@ async fn an_unreadable_authority_of_an_agent_only_the_widening_lists_skips_only_
 
 /// Hmux refuses a batch that names a session twice, so Agents bound to one
 /// session, such as legacy duplicates, share one target.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn agents_bound_to_one_session_are_probed_as_one_target() {
     let mut hosts = FakeHosts::new().await;
@@ -719,6 +723,7 @@ async fn agents_bound_to_one_session_are_probed_as_one_target() {
 
 /// More Agents than one batch takes: the store lists them in pages, and the
 /// pass probes each once, in two batches.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn more_agents_than_a_batch_are_listed_in_pages_and_probed_in_two_batches() {
     let mut hosts = FakeHosts::new().await;
@@ -742,6 +747,7 @@ async fn more_agents_than_a_batch_are_listed_in_pages_and_probed_in_two_batches(
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn each_pass_begins_one_agent_further_and_reads_every_agent_once() {
     let mut hosts = FakeHosts::new().await;
@@ -776,6 +782,7 @@ async fn read_in(pass: &mut HostPass, recorder: &mut Recorder, hosts: &FakeHosts
     assert_eq!(recorder.last(), (true, names(order)));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_host_that_does_not_answer_gives_no_reading() {
     let mut hosts = FakeHosts::new().await;
@@ -821,6 +828,7 @@ async fn a_host_that_does_not_answer_gives_no_reading() {
 /// that does not, as recovery, sees nothing of it. A wait is not work. It
 /// moves no rotation, and with nobody working it asks nobody and probes
 /// nothing.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn the_quick_pace_reads_only_the_working_agents_for_the_readers_that_read_between() {
     let mut hosts = FakeHosts::new().await;
@@ -897,6 +905,7 @@ async fn the_quick_pace_reads_only_the_working_agents_for_the_readers_that_read_
 /// Two readers read between passes, and one sits a quick read out, as the
 /// phone hub's watch does while a screen is attached or its task is behind.
 /// The working Agent keeps its quick pace for that reader.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_reader_that_sits_a_quick_read_out_keeps_its_quick_pace() {
     let mut hosts = FakeHosts::new().await;
@@ -941,6 +950,7 @@ async fn a_reader_that_sits_a_quick_read_out_keeps_its_quick_pace() {
 /// to read at once, and the Agents the pass read working at the quick pace,
 /// all before the next pass. Nudges for one session that come before the
 /// loop takes them are one read.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn the_loop_reads_a_nudged_agent_at_once_and_the_working_ones_at_the_quick_pace() {
     let mut hosts = FakeHosts::new().await;
@@ -983,6 +993,7 @@ async fn the_loop_reads_a_nudged_agent_at_once_and_the_working_ones_at_the_quick
 /// Asked for a whole pass, as when a phone comes to look while no reader
 /// reads for it, the loop takes one at once, and the next a whole interval
 /// later. Asking again within the interval takes none.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn the_loop_takes_a_whole_pass_when_asked_and_no_more_than_its_pace() {
     let mut hosts = FakeHosts::new().await;
@@ -1023,6 +1034,7 @@ async fn the_loop_takes_a_whole_pass_when_asked_and_no_more_than_its_pace() {
 /// A working Agent is kept for the quick pace only for a reader that reads
 /// between passes: with none, as while the watch does not run, the loop
 /// never wakes for it.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn no_working_agent_is_kept_without_a_reader_that_reads_it_between() {
     let mut hosts = FakeHosts::new().await;
@@ -1053,6 +1065,7 @@ fn probed_in_order(hosts: &FakeHosts) -> Vec<Vec<String>> {
 /// Host whose record is stale, that the batch did not reach, or whose record
 /// names another generation is probed again. Resume publishes a new
 /// generation, which the next pass probes at once.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_host_gone_for_good_archives_its_agent_until_it_resumes() {
     let mut hosts = FakeHosts::new().await;
@@ -1122,6 +1135,7 @@ async fn a_host_gone_for_good_archives_its_agent_until_it_resumes() {
 /// them in 7 batches; every later one only the 117 whose Host may still
 /// answer, in one. A restarted backend, which starts with no archive, and a
 /// pass a day later each probe all of them once more.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn archived_agents_leave_the_probe_batches() {
     let mut hosts = FakeHosts::new().await;
@@ -1171,6 +1185,7 @@ async fn archived_agents_leave_the_probe_batches() {
 /// A Host that answers `stale_transport` may still come back (a slow or
 /// capped Host reads so too), so however often the pass reads it, it records
 /// no absence and probes it again.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_stale_transport_host_writes_no_absence() {
     let mut hosts = FakeHosts::new().await;
@@ -1192,6 +1207,7 @@ async fn a_stale_transport_host_writes_no_absence() {
 /// read its exact Host gone. A managed rehost may still have left a successor
 /// to publish, which it looks for in the rehost journal, as it does for a
 /// Host it reads gone itself.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn the_idle_scan_shows_no_archived_session_but_looks_for_its_successor() {
     use crate::agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
@@ -1248,6 +1264,7 @@ async fn the_idle_scan_shows_no_archived_session_but_looks_for_its_successor() {
 /// A healthy reading proves an absence wrong, as when a backend read the
 /// wrong discovery root: a nudged read of the archived Agent's session, which
 /// lists nothing, drops the absence, and the next pass lists the Agent again.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_healthy_reading_drops_an_absence() {
     let mut hosts = FakeHosts::new().await;
@@ -1320,6 +1337,7 @@ pub(crate) fn healthy_with_conversation(
 /// (such as Claude's `/clear`) and later exits on its own keeps the newer
 /// conversation on its checkpoint binding (#2366), even with no recovery
 /// policy and no paired phone.
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn host_pass_follows_provider_conversation_changes_across_clear_and_self_exit() {
     let mut hosts = FakeHosts::new().await;
@@ -1397,6 +1415,7 @@ async fn host_pass_follows_provider_conversation_changes_across_clear_and_self_e
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn host_pass_ignores_mismatched_or_malformed_provider_conversation_identity() {
     let mut hosts = FakeHosts::new().await;
@@ -1492,6 +1511,7 @@ async fn host_pass_ignores_mismatched_or_malformed_provider_conversation_identit
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn host_pass_skips_conversation_write_while_agent_operation_lock_is_held() {
     let mut hosts = FakeHosts::new().await;
@@ -1545,6 +1565,7 @@ async fn host_pass_skips_conversation_write_while_agent_operation_lock_is_held()
     );
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn host_pass_hands_converged_conversation_to_readers_in_the_same_pass() {
     struct ConversationCapture(Vec<Option<String>>);
@@ -1585,6 +1606,7 @@ async fn host_pass_hands_converged_conversation_to_readers_in_the_same_pass() {
     assert_eq!(capture.0, vec![Some("conv-fresh".into())]);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_subscription_nudges_once_for_the_seed_and_coalesces_changes_without_quick_probes() {
     let mut hosts = FakeHosts::new().await;
@@ -1625,6 +1647,7 @@ async fn a_subscription_nudges_once_for_the_seed_and_coalesces_changes_without_q
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn ten_minutes_of_rest_replay_every_pass_and_probe_three_times() {
     let mut hosts = FakeHosts::new().await;
@@ -1656,6 +1679,7 @@ async fn ten_minutes_of_rest_replay_every_pass_and_probe_three_times() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_change_without_a_taker_waits_for_a_reader_without_starting_a_probe() {
     let mut hosts = FakeHosts::new().await;
@@ -1680,6 +1704,7 @@ async fn a_change_without_a_taker_waits_for_a_reader_without_starting_a_probe() 
     assert!(pass.subscriptions.changes().is_empty());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_burst_during_the_gap_reads_the_last_state_once() {
     let mut hosts = FakeHosts::new().await;
@@ -1719,6 +1744,7 @@ async fn a_burst_during_the_gap_reads_the_last_state_once() {
     assert!(pass.working.is_empty(), "the last state was resting");
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_missed_nudged_read_retries_at_the_quick_pace_until_it_answers() {
     for initial in [working(), resting(1)] {
@@ -1751,6 +1777,7 @@ async fn a_missed_nudged_read_retries_at_the_quick_pace_until_it_answers() {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_change_during_the_phone_lookup_also_reaches_the_child_reader() {
     let mut hosts = FakeHosts::new().await;
@@ -1779,6 +1806,7 @@ async fn a_change_during_the_phone_lookup_also_reaches_the_child_reader() {
     assert_eq!(hosts.probes(), [["a"]]);
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_change_only_reader_gets_the_retry_even_if_it_skips_ordinary_quick_reads() {
     let mut hosts = FakeHosts::new().await;
@@ -1811,6 +1839,7 @@ async fn a_change_only_reader_gets_the_retry_even_if_it_skips_ordinary_quick_rea
     assert!(!pass.needs_quick());
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn one_session_change_reaches_a_child_on_the_second_binding() {
     let mut hosts = FakeHosts::new().await;
@@ -1849,6 +1878,7 @@ async fn one_session_change_reaches_a_child_on_the_second_binding() {
     assert_eq!(state.child_hosts.take_due(), Due::These([second].into()));
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[tokio::test]
 async fn a_listed_pass_frees_ended_nudges_and_keeps_live_sessions_and_waiters() {
     let hosts = FakeHosts::new().await;

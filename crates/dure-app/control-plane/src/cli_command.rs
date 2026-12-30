@@ -60,6 +60,7 @@ fn cli_around(directory: &Path) -> Option<(PathBuf, PathBuf)> {
         .find(|(script, node)| script.is_file() && node.is_file())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -217,6 +217,7 @@ fn runtime_error(error: impl std::fmt::Display) -> BackendDispatchError {
         .with_disposition(crate::BackendFailureDispositionV1::RetrySame)
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

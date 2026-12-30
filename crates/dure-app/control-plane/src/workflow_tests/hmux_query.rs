@@ -88,6 +88,7 @@ impl QueryLock {
 #[cfg(unix)]
 pub(crate) mod blocked_worker;
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[cfg(unix)]
 mod process_group_tests {
     use super::{QUERY_TIMEOUT, blocked_worker::Worker};

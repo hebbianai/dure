@@ -789,6 +789,7 @@ pub(crate) async fn add_status(
     Ok(())
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

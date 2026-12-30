@@ -93,6 +93,7 @@ async fn resolve(state: &Arc<ServiceState>, body: Value) -> Value {
     request_over_test_connection(Arc::clone(state), OPERATION, OPERATION, body).await
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_live_session_resolves_to_its_bound_agent_over_the_backend_wire() {
     let (_root, state, launcher, _prompt_deliverer) = fixture(Vec::new()).await;
@@ -152,6 +153,7 @@ async fn a_live_session_resolves_to_its_bound_agent_over_the_backend_wire() {
     assert!(launcher.requests().is_empty());
 }
 
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn session_resolution_is_a_durable_observation_during_authority_handoff() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;

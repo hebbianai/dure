@@ -132,6 +132,7 @@ fn agent_folder(root: &Path, project_root: &Path) -> Result<(), RuntimeWorkspace
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

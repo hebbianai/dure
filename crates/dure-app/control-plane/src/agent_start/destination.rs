@@ -580,6 +580,7 @@ fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
     })
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -57,6 +57,7 @@ fn send_body(sender: Value, text: &str) -> Value {
 /// An agent of this backend leaves a message, the one linked computer reads
 /// it with the sender this backend names, and its settlement is what the
 /// sender then sees.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_message_is_left_read_and_settled() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -177,6 +178,7 @@ async fn a_message_is_left_read_and_settled() {
 
 /// A send past a bound says which one, how many wait there and since when, and
 /// when that computer last read this backend.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_full_outbox_says_what_fills_it() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -216,6 +218,7 @@ async fn a_full_outbox_says_what_fills_it() {
 
 /// Only an agent this backend has can leave a message, and the request
 /// can't name a sender of its own.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_process_that_is_no_agent_here_sends_nothing() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -253,6 +256,7 @@ async fn a_process_that_is_no_agent_here_sends_nothing() {
 /// unless it names another, and may send to that agent itself by its
 /// Agent ID (`parent`). Without such a parent, `parent` is refused; with a
 /// recipient, or another computer named, it is an invalid request.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_run_started_from_a_computer_sends_there_and_to_its_parent() {
     let (_root, state, _launcher, _prompts) =
@@ -347,6 +351,7 @@ async fn a_run_started_from_a_computer_sends_there_and_to_its_parent() {
 
 /// A read with nothing waiting answers as soon as a message is left, not
 /// when its wait runs out.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_waiting_read_answers_when_a_message_is_left() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -378,6 +383,7 @@ async fn a_waiting_read_answers_when_a_message_is_left() {
 }
 
 /// A read can't hold a request longer than its wait bound allows.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_read_longer_than_its_bound_is_refused() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -389,6 +395,7 @@ async fn a_read_longer_than_its_bound_is_refused() {
 
 /// Outbox reads are admitted from their own pool of four slots, apart from
 /// ordinary requests and conversation subscriptions.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn reads_take_the_outbox_pool_not_the_request_slots() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -415,6 +422,7 @@ async fn reads_take_the_outbox_pool_not_the_request_slots() {
 
 /// A computer has one read waiting: a newer read takes the place, the older
 /// one answers at once, and the newer one gets the next message.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_newer_read_takes_over_from_the_waiting_one() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -459,6 +467,7 @@ async fn a_newer_read_takes_over_from_the_waiting_one() {
 
 /// A send for another computer wakes a waiting read, which finds nothing of
 /// its own and waits on until its time is up.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_wake_for_another_computer_keeps_the_read_waiting() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -494,6 +503,7 @@ async fn a_wake_for_another_computer_keeps_the_read_waiting() {
 /// The whole response to a page of the largest messages, envelope and a
 /// full capability list of the longest names included, fits the CLI's
 /// 256 KiB response bound.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_full_page_fits_the_response_bound_with_its_envelope() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -525,6 +535,7 @@ async fn a_full_page_fits_the_response_bound_with_its_envelope() {
 }
 
 /// An agent here can't send a child's result: only this backend leaves one.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn an_agent_cannot_send_a_child_result() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -547,6 +558,7 @@ async fn an_agent_cannot_send_a_child_result() {
 /// isn't linked; once it is, each outcome is left for the agent by its ID,
 /// and a newer one replaces one still waiting. The entry carries what the
 /// child did, never words for the computer to show.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_run_started_from_a_computer_leaves_its_results_for_that_agent() {
     let (_root, state, _launcher, _prompts) =
@@ -634,6 +646,7 @@ async fn a_run_started_from_a_computer_leaves_its_results_for_that_agent() {
 /// A child stopped at its provider's limit leaves what this backend knows of
 /// the limit for the computer to quote: an outcome alone says only `error`
 /// (#2672).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_result_left_for_a_computer_says_which_limit_stopped_the_child() {
     let (_root, state, _launcher, _prompts) =
@@ -679,6 +692,7 @@ async fn a_result_left_for_a_computer_says_which_limit_stopped_the_child() {
 
 /// A child at Claude's one-time question leaves what it asks for the computer
 /// to quote: the outcome alone says only `input_required` (#3392).
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_result_left_for_a_computer_says_that_the_child_asks_about_code_mode() {
     let (_root, state, _launcher, _prompts) =
@@ -737,6 +751,7 @@ async fn a_result_left_for_a_computer_says_that_the_child_asks_about_code_mode()
 /// A Run started by an agent on a computer records that agent as its
 /// `parentClient`: validated and kept in the Run's request. A computer ID
 /// that isn't one is refused.
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[tokio::test]
 async fn a_run_records_a_parent_client() {
     let (_root, state, _, _) = fixture(Vec::new()).await;

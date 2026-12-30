@@ -1609,6 +1609,7 @@ fn failure_of(
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests {
     use dure_backend_client::ProfileEndpoint;

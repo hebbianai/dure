@@ -384,5 +384,6 @@ pub(crate) async fn expire_daily(backend_root: PathBuf) {
     }
 }
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[cfg(test)]
 mod tests;
