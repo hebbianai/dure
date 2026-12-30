@@ -29,7 +29,7 @@ const toCodex: ProviderMoveOffer = {
 	logins: [
 		{ selectable: true, usage: { used_percent: 8, window: "five_hour", resets_in: "3h 10m" } },
 		{ account_id: "codex-work", label: "work", selectable: true, usage: { used_percent: 31, window: "weekly", resets_in: "5d 2h" } },
-		{ account_id: "codex-spare", label: "spare", selectable: false, reason: "signed_out", signed_out: { last_seen: "login_expired" } },
+		{ account_id: "codex-spare", label: "spare", selectable: false, reason: "signed_out", signed_out: { last_seen: "login_refused" } },
 		{ account_id: "codex-personal", label: "personal", selectable: false, reason: "outside_project", outside_project: "cedar" },
 	],
 };

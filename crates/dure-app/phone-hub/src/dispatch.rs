@@ -429,7 +429,7 @@ pub(super) fn serve(
             "account_answer",
         ),
         HubRequest::ProviderMovesV1 { session_id } => {
-            write_provider_move(&mut tls, &hub, session_id, None);
+            write_provider_move(&mut tls, hub, session_id, None);
         }
         HubRequest::MoveToProviderV1 {
             session_id,
@@ -440,7 +440,7 @@ pub(super) fn serve(
             account_id,
         } => write_provider_move(
             &mut tls,
-            &hub,
+            hub,
             session_id,
             Some(provider_move::ProviderMovePress {
                 action_id,
@@ -459,7 +459,7 @@ pub(super) fn serve(
             change_id,
         } => write_provider_move(
             &mut tls,
-            &hub,
+            hub,
             session_id,
             Some(provider_move::ProviderMovePress {
                 action_id,

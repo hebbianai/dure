@@ -143,13 +143,12 @@ export function moveGoesOn(
 	state: AgentDisplayState,
 	stoppedBy: TurnFailureReason | undefined,
 ): ProviderMoveOfferReply["after"] {
-	if (state === "signedOut") return "goes_on";
-	if (isFailedDisplayState(state)) {
-		return state === "limit" || stoppedBy === "usage_limit" || stoppedBy === "rate_limit" || stoppedBy === "authentication_failed"
-			? "goes_on"
-			: "waits_for_message";
-	}
-	return state === "waiting" || state === "exited" ? "waits_for_message" : "when_turn_ends";
+	if (state === "waiting") return "waits_for_message";
+	// A program that only asks for its sign-in at the start stopped no turn.
+	if (!isFailedDisplayState(state) && state !== "signedOut" && state !== "exited") return "when_turn_ends";
+	return state === "limit" || stoppedBy === "usage_limit" || stoppedBy === "rate_limit" || stoppedBy === "authentication_failed"
+		? "goes_on"
+		: "waits_for_message";
 }
 
 export function createHubProviderMoveAnswerer(ports: ProviderMovePorts): (dispatch: HubProviderMoveDispatch) => Promise<void> {
@@ -185,20 +184,33 @@ export function createHubProviderMoveAnswerer(ports: ProviderMovePorts): (dispat
 			atRest: undefined,
 			pendingCredentialSwitch: undefined,
 		};
-		const [own, other] = await Promise.all([reads.readRegistry(agent, until, false), reads.read(there, until)]);
-		if (!other) return undefined;
-		const grouped = (registry: typeof own, id: string | undefined) =>
-			inRecoveryGroup(registry?.policy?.groups, registry?.profiles, id);
+		const [own, other] = await Promise.all([reads.readRegistry(agent, until, false), reads.read(there, until, true)]);
+		// Without both registries nothing says which logins are signed out or
+		// in a group: the phone asks again.
+		if (!own || !other?.registry) return undefined;
+		const { registry } = other;
+		const grouped = ({ policy, profiles }: typeof registry, id: string | undefined) =>
+			inRecoveryGroup(policy?.groups, profiles, id);
 		// A login in a recovery group moves only inside its group.
 		const ownGrouped = grouped(own, agentCredentialReferenceId(agent));
-		const usable = new Map(reads.poolOf(there, other.registry)?.choices.map((choice) => [choice.id, choice.blocked === undefined]));
+		const usable = new Map(reads.poolOf(there, registry)?.choices.map((choice) => [choice.id, choice.blocked === undefined]));
+		// The provider's own login is listed only where something was read of it:
+		// an agent moved to one that never signed in would only wait there.
+		const listed = other.choices.filter(
+			(choice) =>
+				choice.accountId !== null ||
+				choice.signedOut ||
+				choice.usage ||
+				choice.separateLimits ||
+				registry.defaultProviderIdentity !== undefined,
+		);
 		return {
 			...base,
-			logins: other.choices.map((choice) =>
+			logins: listed.map((choice) =>
 				loginReply(
 					choice,
 					ownGrouped ||
-						grouped(other.registry, choice.accountId ?? undefined) ||
+						grouped(registry, choice.accountId ?? undefined) ||
 						(choice.accountId !== null && usable.get(choice.accountId) === false),
 				),
 			),
@@ -228,7 +240,8 @@ export function createHubProviderMoveAnswerer(ports: ProviderMovePorts): (dispat
 		return {
 			...settled,
 			provider: on?.provider ?? agent.provider,
-			...(sessionId !== undefined && { session_id: sessionId }),
+			// This window still holds the session it had on the other provider.
+			...(sessionId !== undefined && (!on || on.provider === agent.provider) && { session_id: sessionId }),
 			...(offer && { offer }),
 		};
 	}
@@ -291,6 +304,8 @@ export function createHubProviderMoveAnswerer(ports: ProviderMovePorts): (dispat
 			}
 		}
 		const settled = await reads.watch(running.settled, until);
+		// One that was under way already is asked for anew by the next press.
+		if (settled?.outcome === "in_progress") presses.delete(press.action_id);
 		return settled ? answered(running.agentId, settled, until) : { outcome: "in_progress" };
 	}
 

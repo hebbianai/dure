@@ -39,7 +39,9 @@ export async function providerMoveSection(asked: Promise<ProviderMoveAnswer>, wa
             timer = setTimeout(() => resolve(undefined), waitMs);
           }),
         ]));
-    if (answer?.offer) return { kind: "offer", offer: answer.offer };
+    // No login, nothing that waits and no reason: there is nothing to say.
+    const offer = answer?.offer;
+    if (offer) return offer.logins.length || offer.held || offer.waiting ? { kind: "offer", offer } : undefined;
     // The agent changed since the row was drawn: it can't go anywhere now, or
     // runs in a session the list hasn't told yet.
     if (answer?.code === "unsupported" || answer?.code === "session_missing") return undefined;
@@ -120,7 +122,11 @@ export function moveNotice(offer: ProviderMoveOffer, wish: ProviderMoveWish, ans
     case "moved":
       return { tone: "done", text: t("move.moved", { provider }) };
     case "scheduled":
-      return answer.offer?.waiting ? undefined : { tone: "waiting", text: t("move.waits", { provider }) };
+      if (answer.offer?.waiting) return undefined;
+      // A lost answer read again: the move was cancelled or ended meanwhile.
+      return answer.offer
+        ? { tone: "done", text: t("move.stays", { name: session, provider: from }) }
+        : { tone: "waiting", text: t("move.waits", { provider }) };
     case "cancelled":
       return { tone: "done", text: t("move.stays", { name: session, provider: from }) };
     case "in_progress":

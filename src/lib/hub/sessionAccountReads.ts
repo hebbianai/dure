@@ -142,7 +142,7 @@ export function createSessionAccountReads(
 
 	/** The choices with the registry they came from; null when a remote
 	 * backend didn't say which logins it has. */
-	async function read(agent: Agent, until: number) {
+	async function read(agent: Agent, until: number, ofAnotherProvider = false) {
 		const [usage, registry, projectAccounts] = await Promise.all([
 			remoteBackendOf(agent) === undefined &&
 			sessionAccountUsageObservable(agent, ports.projects())
@@ -160,6 +160,7 @@ export function createSessionAccountReads(
 				nowSec: now() / 1000,
 				agentRan: registry?.agentRan ?? null,
 				defaultProviderIdentity: registry?.defaultProviderIdentity,
+				ofAnotherProvider,
 				projectAccounts,
 			}),
 		};

@@ -47,7 +47,7 @@ function harness(overrides: Partial<ProviderMovePorts> = {}) {
 		usage: async () => {
 			throw new Error("usage is advisory");
 		},
-		registry: async () => ({ profiles: [], policy: null, agentRan: null, logins: null }),
+		registry: async () => ({ profiles: [], policy: null, agentRan: null, logins: null, defaultProviderIdentity: "openai:person" }),
 		target: (agent) => (agent.provider === "claude" ? "codex" : "claude"),
 		inspect: async () => state.on,
 		after: () => "waits_for_message",
@@ -75,8 +75,8 @@ const cancelOf = (change_id: string): ProviderMovePress => ({
 });
 
 describe("a phone lets an agent go on with another provider", () => {
-	it("lists the other provider's logins, each with its own yes", async () => {
-		const { ask } = harness({
+	it("lists the other provider's logins, and none that the computer would refuse or ask about as a choice", async () => {
+		const { ask, move } = harness({
 			projectAccounts: async () =>
 				({
 					projectId: "project-1",
@@ -84,15 +84,55 @@ describe("a phone lets an agent go on with another provider", () => {
 					accounts: [{ providerId: "codex", accountId: "codex-work" }],
 				}) as never,
 		});
-		// A project's accounts are read at the backend that hosts the agent.
 		const { offer, outcome } = await ask();
 		expect(outcome).toBe("listed");
 		expect(offer).toMatchObject({ agent_id: "agent-1", from_provider: "claude", to_provider: "codex", after: "waits_for_message" });
-		expect(offer?.logins.map((login) => login.account_id)).toEqual([undefined, "codex-work", "codex-spare"]);
-		for (const login of offer?.logins ?? []) {
-			expect(login.selectable).toBe(login.reason === undefined);
-			expect(login).not.toHaveProperty("outside_project_confirm");
-		}
+		expect(offer?.logins).toEqual([
+			{ selectable: false, reason: "outside_project", outside_project: "cedar" },
+			{ account_id: "codex-work", label: "Work", selectable: true },
+			{ account_id: "codex-spare", label: "Spare", selectable: false, reason: "outside_project", outside_project: "cedar" },
+		]);
+		expect(await ask(goOn("press-1", "codex-spare"))).toMatchObject({ outcome: "refused", code: "outside_project" });
+		expect(move).not.toHaveBeenCalled();
+	});
+
+	it("marks a login at its limit, a signed-out default and one in a recovery group", async () => {
+		const usage = async () =>
+			({
+				codexLogins: [
+					{ credentialId: null, usage: { signedOut: { lastSeen: "not_signed_in" } } },
+					{ credentialId: "codex-work", usage: { weekly: { usedPercent: 100, resetsAtMs: Date.now() + 86_400_000, capturedAtMs: Date.now() }, capturedAtMs: Date.now() } },
+				],
+			}) as never;
+		const { offer } = await harness({ usage }).ask();
+		expect(offer?.logins[0]).toMatchObject({ selectable: false, reason: "signed_out" });
+		expect(offer?.logins[1]).toMatchObject({ account_id: "codex-work", selectable: false, reason: "at_limit" });
+
+		const profile = (providerId: string, referenceId: string) => ({ schemaVersion: 1, providerId, referenceId, credentialGeneration: "g" });
+		const grouped = harness({
+			registry: async (_backend, provider) =>
+				({
+					profiles: provider === "codex" ? [profile("codex", "codex-work"), profile("codex", "codex-spare")] : [],
+					policy: provider === "codex" ? { groups: [{ name: "team", accounts: [profile("codex", "codex-spare")] }] } : null,
+					agentRan: null,
+					logins: null,
+				}) as never,
+		});
+		const { offer: inGroup } = await grouped.ask();
+		expect(inGroup?.logins.find((login) => login.account_id === "codex-spare")).toMatchObject({ selectable: false, reason: "on_computer" });
+		// Nothing was read of the default login: it isn't there to choose.
+		expect(inGroup?.logins.some((login) => login.account_id === undefined)).toBe(false);
+	});
+
+	it("asks to try again rather than list logins whose registry didn't answer", async () => {
+		const { ask, move } = harness({
+			registry: async () => {
+				throw new Error("offline");
+			},
+		});
+		expect(await ask()).toMatchObject({ outcome: "refused", code: "unread" });
+		expect(await ask(goOn())).toMatchObject({ outcome: "refused", code: "unread" });
+		expect(move).not.toHaveBeenCalled();
 	});
 
 	it("moves once, however often the same press arrives, and names the new session", async () => {
@@ -113,7 +153,10 @@ describe("a phone lets an agent go on with another provider", () => {
 	it("goes by the backend where this window hasn't heard of a move yet", async () => {
 		const { ask, state, move } = harness();
 		state.on = { provider: "codex", permissionMode: "default" };
-		expect(await ask(goOn())).toMatchObject({ outcome: "already_elsewhere", provider: "codex" });
+		const reply = await ask(goOn());
+		expect(reply).toMatchObject({ outcome: "already_elsewhere", provider: "codex" });
+		// The session this window knows is the one the agent left.
+		expect(reply).not.toHaveProperty("session_id");
 		expect(move).not.toHaveBeenCalled();
 	});
 
@@ -127,6 +170,23 @@ describe("a phone lets an agent go on with another provider", () => {
 	it("says that an agent which began to work moves when its turn ends", async () => {
 		const { ask } = harness({ move: async () => ({ kind: "scheduled", conversationId: null }) });
 		expect(await ask(goOn())).toMatchObject({ outcome: "scheduled", provider: "claude", session_id: "session-1" });
+	});
+
+	it("lets a retry that arrives during the move reach that same move", async () => {
+		let finish!: () => void;
+		const slow = vi.fn(
+			() =>
+				new Promise<{ kind: "completed"; conversationId: null }>((resolve) => {
+					finish = () => resolve({ kind: "completed", conversationId: null });
+				}),
+		);
+		const { ask } = harness({ move: slow });
+		const first = ask(goOn());
+		await vi.waitFor(() => expect(slow).toHaveBeenCalledOnce());
+		const second = ask(goOn());
+		finish();
+		expect((await Promise.all([first, second])).map((reply) => reply.outcome)).toEqual(["moved", "moved"]);
+		expect(slow).toHaveBeenCalledOnce();
 	});
 
 	it("keeps an agent in Plan, or with another change that waits, where it is", async () => {
@@ -200,7 +260,9 @@ describe("what the agent does once it moved", () => {
 		expect(moveGoesOn("limit", undefined)).toBe("goes_on");
 		expect(moveGoesOn("error", "usage_limit")).toBe("goes_on");
 		expect(moveGoesOn("error", "authentication_failed")).toBe("goes_on");
-		expect(moveGoesOn("signedOut", undefined)).toBe("goes_on");
+		expect(moveGoesOn("signedOut", "authentication_failed")).toBe("goes_on");
+		expect(moveGoesOn("signedOut", undefined)).toBe("waits_for_message");
+		expect(moveGoesOn("exited", undefined)).toBe("waits_for_message");
 		expect(moveGoesOn("error", "provider_error")).toBe("waits_for_message");
 		expect(moveGoesOn("waiting", undefined)).toBe("waits_for_message");
 		expect(moveGoesOn("working", undefined)).toBe("when_turn_ends");

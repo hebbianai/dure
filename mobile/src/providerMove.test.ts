@@ -190,6 +190,7 @@ describe("what the sheet says of an answer", () => {
   it("leaves a move that waits to its own row, and says it here when that row is missing", () => {
     const waiting = offer({ waiting: { change_id: "change-1" } });
     expect(say({ outcome: "scheduled", offer: waiting })).toBeUndefined();
+    expect(say({ outcome: "scheduled", offer: offer() })?.text).toBe(t("move.stays", { name: "cedar", provider: "Claude Code" }));
     expect(say({ outcome: "scheduled" })?.text).toBe(t("move.waits", { provider }));
     expect(moveSectionAfter(offered(), { outcome: "scheduled" })).toEqual({ kind: "failed" });
     expect(moveSectionAfter(offered(), { outcome: "in_progress" })).toEqual(offered());

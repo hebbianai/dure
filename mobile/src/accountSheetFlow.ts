@@ -42,6 +42,9 @@ export interface AccountSheetPorts {
   readonly showFolderQuestion: (hubId: string, operationId: string) => void;
 }
 
+/** The section as it stands: its own read may have ended during a switch. */
+const moveOf = ({ stage }: AccountSheet) => (stage.kind === "ready" ? stage.move : undefined);
+
 export function createAccountSheetFlow(ports: AccountSheetPorts) {
   /**
    * The account sheet (#287). Unlike the info sheet it does not close when
@@ -218,7 +221,7 @@ export function createAccountSheetFlow(ports: AccountSheetPorts) {
     try {
       const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sheet.sessionId, actionId, accountId, confirmOutsideProject);
       const next = await resolveAccountSwitchAnswer({ answer, accounts, accountId, confirmOutsideProject, notice, reloadAccounts: () => ipc.hubSessionAccounts(sheet.hubId, sheet.sessionId) });
-      updateAccountSheet(open, (current) => ({ ...current, press: { key, actionId, keep: retryKeepsPress(answer) }, stage: { kind: "ready", ...next, move } }));
+      updateAccountSheet(open, (current) => ({ ...current, press: { key, actionId, keep: retryKeepsPress(answer) }, stage: { kind: "ready", ...next, move: moveOf(current) } }));
       if (answer.outcome !== "refused") {
         // The row's account line comes from the catalog; ask for it again. And
         // a switch that waits or was taken back changes what else may be asked.
@@ -228,7 +231,7 @@ export function createAccountSheetFlow(ports: AccountSheetPorts) {
     } catch (error) {
       updateAccountSheet(open, (current) => ({
         ...current,
-        stage: { kind: "ready", accounts, move, notice: { tone: "error", text: describeError(error) } },
+        stage: { kind: "ready", accounts, move: moveOf(current), notice: { tone: "error", text: describeError(error) } },
       }));
     }
   }
