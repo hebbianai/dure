@@ -712,15 +712,20 @@ fn an_answer_taken_back_leaves_no_copy_whose_origin_is_unknown() {
             phone: None,
             at_ms: 7,
         };
-        let names = ["work", "lost", "answered"];
-        for name in names {
+        let names = ["work", "lost", "answered", "fresh"];
+        for name in &names[..3] {
             assert_eq!(prepare(name), Ok(false));
         }
-        let alone = answer(Some("codex-answered"));
-        assert_eq!(
-            grant_folder_trust(&dure, &homes.home, &alone, || Ok(())),
-            Ok(true)
-        );
+        // One login is answered before its first start.
+        std::fs::create_dir_all(account("fresh")).unwrap();
+        std::fs::write(account("fresh").join("config.toml"), "# its own\n").unwrap();
+        for alone in ["codex-answered", "codex-fresh"] {
+            assert_eq!(
+                grant_folder_trust(&dure, &homes.home, &answer(Some(alone)), || Ok(())),
+                Ok(true)
+            );
+        }
+        assert_eq!(prepare("fresh"), Ok(true));
         let share = || {
             if project {
                 grant_project_trust(&dure, &homes.home, folder, 7, || Ok(())).unwrap();
@@ -732,16 +737,57 @@ fn an_answer_taken_back_leaves_no_copy_whose_origin_is_unknown() {
         for name in names {
             assert_eq!(prepare(name), Ok(true), "{name}");
         }
-        for name in ["lost", "answered"] {
+        for name in ["lost", "answered", "fresh"] {
             std::fs::remove_file(account(name).join(".dure-written-settings-v2")).unwrap();
         }
         take_back_folder_trust(&dure, &homes.home, &answer(None)).unwrap();
         assert_eq!(prepare("work"), Ok(false));
         assert_eq!(prepare("lost"), Ok(false));
         assert_eq!(prepare("answered"), Ok(true));
+        assert_eq!(prepare("fresh"), Ok(true));
         share();
         for name in names {
             assert_eq!(prepare(name), Ok(true), "{name} after a new answer");
         }
     }
+}
+
+/// A launch that read the person's settings before the answer went, and then
+/// broke off, still puts its copy in place.
+#[cfg(unix)]
+#[test]
+fn taking_an_answer_back_waits_for_a_launch_under_way() {
+    let homes = Homes::new();
+    let dure = homes.home.join(".dure");
+    let own = homes.home.join(".codex/config.toml");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, "# mine\n").unwrap();
+    let account = dure.join("accounts/codex-work");
+    std::fs::create_dir_all(&account).unwrap();
+    let grant = FolderTrustGrant {
+        provider: "codex".into(),
+        account: None,
+        folder: homes.project.to_str().unwrap().into(),
+        answered_on: TrustAnsweredOn::Window,
+        phone: None,
+        at_ms: 7,
+    };
+    grant_folder_trust(&dure, &homes.home, &grant, || Ok(())).unwrap();
+    let trusted = std::fs::read(&own).unwrap();
+    let settings = account.join("config.toml");
+    std::fs::write(&settings, "# its own\n").unwrap();
+    let launch = crate::lock_profile(&dure.join("accounts"), "codex-work").unwrap();
+    std::thread::scope(|scope| {
+        let taken = scope.spawn(|| take_back_folder_trust(&dure, &homes.home, &grant));
+        while std::fs::read(&own).unwrap() == trusted {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::fs::write(&settings, &trusted).unwrap();
+        drop(launch);
+        assert_eq!(taken.join().unwrap(), Ok(()));
+    });
+    assert_eq!(
+        workspace_trusted("codex", &account, &homes.project).unwrap(),
+        Ok(false)
+    );
 }
