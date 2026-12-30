@@ -92,6 +92,7 @@ export function readBackendSshRoute(profileId, environment) {
   const source = readBackendSshCatalog(
     backendSshRoutesPath(environment),
     MAX_BACKEND_SSH_ROUTES_BYTES,
+    environment,
   );
   const alias = source === null ? undefined : parseBackendSshRoutes(source).get(profileId);
   return alias === undefined ? undefined : Object.freeze({ sshConfigAlias: alias });

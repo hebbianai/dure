@@ -125,7 +125,7 @@ async function readFacts(host) {
   if (exchange?.kind !== "success") {
     if (exchange?.loginDenied) {
       throw new BackendRemoveError("backend_remove_ssh_failed", {
-        message: `${describeSshFailure(exchange)} Nothing there was removed or changed.`,
+        message: `Nothing was removed or changed there. ${describeSshFailure(exchange)}`,
       });
     }
     // ssh ends with 255 when it got no connection. A script that took too long
