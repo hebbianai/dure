@@ -51,6 +51,16 @@ pub fn follow_with_fault_sink(
     key: &Key,
     on_fault: Option<FaultSink>,
 ) -> Result<Box<dyn Recording>, DictationError> {
+    try_follow(stream, key, on_fault)?.ok_or_else(|| stopped(io::ErrorKind::UnexpectedEof.into()))
+}
+
+/// No first message means the peer left, including when it rejected the
+/// socket's identity. A response, even a refusal, belongs to this turn.
+pub(super) fn try_follow(
+    stream: UnixStream,
+    key: &Key,
+    on_fault: Option<FaultSink>,
+) -> Result<Option<Box<dyn Recording>>, DictationError> {
     stream
         .set_read_timeout(Some(ANSWER_TIMEOUT))
         .map_err(stopped)?;
@@ -66,7 +76,8 @@ pub fn follow_with_fault_sink(
         Some(Said::NotAllowed) => return Err(DictationError::MicrophoneNotAllowed),
         Some(Said::NoMicrophone) => return Err(DictationError::MicrophoneMissing),
         Some(Said::Failed(detail)) => return Err(DictationError::MicrophoneUnavailable(detail)),
-        Some(Said::Sound(_)) | None => {
+        None => return Ok(None),
+        Some(Said::Sound(_)) => {
             return Err(stopped(io::ErrorKind::UnexpectedEof.into()));
         }
     };
@@ -121,7 +132,7 @@ pub fn follow_with_fault_sink(
         reader: Some(reader),
     };
     recording.heard.wait_for_input(SOUND_TIMEOUT)?;
-    Ok(Box::new(recording))
+    Ok(Some(Box::new(recording)))
 }
 
 impl HelperRecording {
