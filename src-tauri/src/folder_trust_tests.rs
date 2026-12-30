@@ -192,8 +192,9 @@ fn the_card_says_what_trust_covers() {
         let account = person.account(provider);
         // As a start does before it launches.
         prepare_provider_default_profile_state(provider, dure_home, home);
-        // Dure has no account beside the person's own login on Windows yet.
-        if cfg!(unix) {
+        // Antigravity can't have a second account on Windows yet.
+        let shared = cfg!(unix) || provider == "claude";
+        if shared {
             carry_account_trust(provider, &account, dure_home, home, folder).unwrap();
         }
         carry_repository_trust(provider, home, dure_home, home, folder, &worktree).unwrap();
@@ -209,7 +210,7 @@ fn the_card_says_what_trust_covers() {
             trusts(home, &worktree) && words.contains("worktrees"),
             "{words}"
         );
-        assert_eq!(trusts(&account, folder), cfg!(unix), "{provider}");
+        assert_eq!(trusts(&account, folder), shared, "{provider}");
         assert!(words.contains("accounts {where} too"), "{words}");
         assert_eq!(trusts(home, &inner), inner_too, "{provider}");
         assert_eq!(
