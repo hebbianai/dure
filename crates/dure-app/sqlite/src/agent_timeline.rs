@@ -1307,31 +1307,63 @@ fn fingerprint<T: Serialize>(value: &T) -> Result<String, DomainStoreErrorV1> {
 pub(crate) async fn apply_provider_event(
     store: &crate::SqliteDomainStore,
     event: &AgentProviderEventCommitV1,
+    settled: Option<dure_app::AgentHistorySettled>,
 ) -> Result<AgentTimelineCommitReceiptV1, DomainStoreErrorV1> {
     event.validate()?;
-    if event
-        .mutations
-        .iter()
-        .any(|mutation| matches!(mutation, AgentTimelineMutationV1::SettleHistory { .. }))
-    {
-        crate::agent_history_index::prepare(store, &event.interaction_session_id).await?;
+    let mut pending = None;
+    if let Some(at) = event.mutations.iter().find_map(|mutation| match mutation {
+        AgentTimelineMutationV1::SettleHistory { settled_at_ms } => Some(*settled_at_ms),
+        _ => None,
+    }) {
+        let id = &event.interaction_session_id;
+        let mut conn = store
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_agent_history_tail", error))?;
+        let binding = validate_current_runtime(&mut conn, id, &event.event.runtime).await?;
+        let tail = timeline_cursor_on(&mut conn, &binding).await?;
+        // Only a standalone settlement has no other mutations to order with
+        // the check. Synchronous callers still get the final result on return.
+        let defer = settled.is_some()
+            && event.mutations.len() == 1
+            && crate::agent_history_index::needs_backfill(&mut conn, &binding, &tail).await?;
+        drop(conn);
+        if defer {
+            pending = Some((binding, tail, at));
+        } else {
+            crate::agent_history_index::prepare(store, id, &tail).await?;
+        }
     }
     let mut connection = store
         .pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("apply_agent_provider_event", error))?;
-    let result = apply_provider_event_on(&mut connection, event).await?;
+    let result = apply_provider_event_on(&mut connection, event, pending.is_some()).await?;
     connection
         .commit()
         .await
         .map_err(|error| map_sqlx("apply_agent_provider_event", error))?;
+    if !result.duplicate
+        && let (Some((binding, tail, at)), Some(notify)) = (pending, settled)
+    {
+        let store = store.clone();
+        tokio::spawn(async move {
+            match finish_history(&store, &binding, &tail, at).await {
+                Ok(Some(cursor)) => notify(cursor),
+                Ok(None) => {}
+                Err(_) => log::warn!("Chat history remains incomplete until the next attachment"),
+            }
+        });
+    }
     Ok(result)
 }
 
 async fn apply_provider_event_on(
     connection: &mut SqliteConnection,
     event: &AgentProviderEventCommitV1,
+    defer_history: bool,
 ) -> Result<AgentTimelineCommitReceiptV1, DomainStoreErrorV1> {
     let binding = validate_current_runtime(
         connection,
@@ -1562,7 +1594,9 @@ async fn apply_provider_event_on(
             }
             AgentTimelineMutationV1::SettleHistory { settled_at_ms } => {
                 // The binding a view reads changes with it.
-                timeline_changed |= settle_history_on(connection, &binding, *settled_at_ms).await?;
+                let current = required_binding(connection, &binding.interaction_session_id).await?;
+                timeline_changed |=
+                    settle_history_on(connection, &current, *settled_at_ms, defer_history).await?;
             }
             AgentTimelineMutationV1::AcceptInput {
                 client_message_id,
@@ -2594,6 +2628,33 @@ async fn has_history_boundary(
         .map_err(|error| map_sqlx("agent_history_hydration_authority", error))
 }
 
+/// Only the runtime that reconciled this history may finish its check.
+/// A crash leaves an incomplete binding and a resumable indexed prefix.
+async fn finish_history(
+    store: &crate::SqliteDomainStore,
+    binding: &AgentInteractionBindingV1,
+    tail: &AgentTimelineCursorV1,
+    at: i64,
+) -> Result<Option<AgentTimelineCursorV1>, DomainStoreErrorV1> {
+    let id = &binding.interaction_session_id;
+    crate::agent_history_index::prepare(store, id, tail).await?;
+    let mut tx = store
+        .begin_immediate_with_retry("finish_agent_history")
+        .await?;
+    let current = required_binding(&mut tx, id).await?;
+    let changed = current.same_history_authority(binding)
+        && settle_history_on(&mut tx, &current, at, false).await?;
+    let cursor = if changed {
+        Some(timeline_cursor_on(&mut tx, &current).await?)
+    } else {
+        None
+    };
+    tx.commit()
+        .await
+        .map_err(|error| map_sqlx("finish_agent_history", error))?;
+    Ok(cursor)
+}
+
 /// Settles the history a runtime reconciled through its own events: complete
 /// unless a row marks provider history the timeline leaves out, such as the
 /// boundary of a window, of a message too large to read or of a replay gap.
@@ -2601,12 +2662,11 @@ async fn has_history_boundary(
 /// earlier attach reconciled.
 async fn settle_history_on(
     connection: &mut SqliteConnection,
-    binding: &AgentInteractionBindingV1,
+    current: &AgentInteractionBindingV1,
     settled_at_ms: i64,
+    defer: bool,
 ) -> Result<bool, DomainStoreErrorV1> {
-    // An earlier mutation of the same event may have revised the binding.
-    let current = required_binding(connection, &binding.interaction_session_id).await?;
-    let complete = !omits_provider_history(connection, &current).await?;
+    let complete = !defer && !omits_provider_history(connection, current).await?;
     if current.history_complete == complete {
         return Ok(false);
     }

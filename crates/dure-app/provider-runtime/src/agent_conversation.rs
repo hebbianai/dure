@@ -396,6 +396,18 @@ pub struct AgentConversationService<S> {
     accepted_inputs: Arc<std::sync::OnceLock<AcceptedInput>>,
 }
 
+impl<S> Clone for AgentConversationService<S> {
+    fn clone(&self) -> Self {
+        Self {
+            store: self.store.clone(),
+            notifications: self.notifications.clone(),
+            state_notifications: self.state_notifications.clone(),
+            backend_home: self.backend_home.clone(),
+            accepted_inputs: self.accepted_inputs.clone(),
+        }
+    }
+}
+
 impl<S> AgentConversationService<S>
 where
     S: AgentTimelineStore + 'static,
@@ -606,7 +618,26 @@ where
         &self,
         event: &AgentProviderEventCommitV1,
     ) -> Result<AgentTimelineCommitReceiptV1, AgentConversationErrorV1> {
-        let receipt = self.store.apply_agent_provider_event(event).await?;
+        let mut settled: Option<dure_app::AgentHistorySettled> = None;
+        if event
+            .mutations
+            .iter()
+            .any(|m| matches!(m, dure_app::AgentTimelineMutationV1::SettleHistory { .. }))
+        {
+            let service = self.clone();
+            let id = event.interaction_session_id.clone();
+            settled = Some(Box::new(move |cursor| {
+                service.publish_after_commit(
+                    id,
+                    cursor,
+                    vec![AgentConversationNotificationKindV1::Timeline],
+                );
+            }));
+        }
+        let receipt = self
+            .store
+            .apply_agent_provider_event_observed(event, settled)
+            .await?;
         let mut kinds = Vec::new();
         if receipt.timeline_changed {
             kinds.push(AgentConversationNotificationKindV1::Timeline);
@@ -1107,13 +1138,7 @@ where
             && let Some(owner) = replies.owner.get().and_then(std::sync::Weak::upgrade)
         {
             let until = Instant::now() + wait;
-            let service = Self {
-                store: self.store.clone(),
-                notifications: self.notifications.clone(),
-                state_notifications: self.state_notifications.clone(),
-                backend_home: self.backend_home.clone(),
-                accepted_inputs: self.accepted_inputs.clone(),
-            };
+            let service = self.clone();
             let input = intent.clone();
             if matches!(command, Start(_)) {
                 replies.starting.send_replace(Some((

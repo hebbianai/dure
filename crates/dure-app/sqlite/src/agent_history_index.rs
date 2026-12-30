@@ -79,13 +79,9 @@ const READ_BATCH: &str = concat!(
     r#"
 WITH batch AS MATERIALIZED (
     SELECT sequence, created_at_ms,
-           CASE
-               -- A message cannot be a boundary or a turn. Skip parsing its
-               -- text only for the exact prefix the timeline writes. Other
-               -- encodings (including escaped keys) use the generated type.
-               WHEN body_json GLOB '{"type":"message",*' THEN NULL
-               WHEN body_type = 'history_boundary' THEN 'boundary'
-               WHEN body_type = 'lifecycle' THEN CASE WHEN "#,
+           CASE body_type
+               WHEN 'history_boundary' THEN 'boundary'
+               WHEN 'lifecycle' THEN CASE WHEN "#,
     turn_state!(),
     r#" THEN 'turn' END
            END AS kind
@@ -150,28 +146,36 @@ pub(crate) async fn extend(
 pub(crate) async fn prepare(
     store: &crate::SqliteDomainStore,
     id: &AgentInteractionSessionIdV1,
+    tail: &dure_app::AgentTimelineCursorV1,
 ) -> Result<(), DomainStoreErrorV1> {
-    let tail = sqlx::query_as::<_, (String, i64)>(
-        "SELECT timeline_epoch, sequence FROM agent_timeline_rows
-         WHERE interaction_session_id = ?1 AND timeline_epoch = (
-             SELECT timeline_epoch FROM agent_interaction_sessions WHERE interaction_session_id = ?1
-         ) ORDER BY sequence DESC LIMIT 1",
-    )
-    .bind(id.as_str())
-    .fetch_optional(&store.pool)
-    .await
-    .map_err(|error| map_sqlx("read_agent_history_tail", error))?;
-    if let Some((epoch, through)) = tail {
-        while crate::schema::retry_busy_start(store.busy_retry_delays, || async {
-            let _batch = store
-                .history_batches
-                .acquire()
-                .await
-                .expect("the store never closes the history semaphore");
-            extend(&store.pool, id, &epoch, through).await
-        })
-        .await?
-        {}
-    }
+    while crate::schema::retry_busy_start(store.busy_retry_delays, || async {
+        let _batch = store
+            .history_batches
+            .acquire()
+            .await
+            .expect("the store never closes the history semaphore");
+        extend(&store.pool, id, tail.epoch.as_str(), tail.sequence).await
+    })
+    .await?
+    {}
     Ok(())
+}
+
+/// Seek by timeline key only. A large uncovered suffix cannot be read
+/// while attaching a live provider without holding up the person's input.
+pub(crate) async fn needs_backfill(
+    connection: &mut sqlx::SqliteConnection,
+    binding: &dure_app::AgentInteractionBindingV1,
+    tail: &dure_app::AgentTimelineCursorV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    sqlx::query_scalar(
+        "SELECT ?3 - COALESCE(MAX(sequence), 0) > 512 FROM agent_history_index
+         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(tail.epoch.as_str())
+    .bind(tail.sequence)
+    .fetch_one(connection)
+    .await
+    .map_err(|error| map_sqlx("read_agent_history_coverage", error))
 }

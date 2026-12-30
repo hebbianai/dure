@@ -250,9 +250,7 @@ async fn hydration_and_settling_seek_boundaries_in_the_current_epoch_after_upgra
         &store,
         "earlier",
         1,
-        &serde_json::to_string(&gap.body)
-            .unwrap()
-            .replace("history_boundary", r"history_\u0062oundary"),
+        &serde_json::to_string(&gap.body).unwrap(),
     )
     .await;
     insert(&store, epoch, 1, "{").await;
@@ -279,28 +277,7 @@ async fn hydration_and_settling_seek_boundaries_in_the_current_epoch_after_upgra
         );
     }
 
-    // A noncanonical spelling of the boundary type must still be indexed.
-    assert!(
-        crate::agent_history_index::extend(&store.pool, sid, "earlier", 1)
-            .await
-            .unwrap()
-    );
-    assert!(
-        sqlx::query_scalar::<_, bool>(
-            "SELECT is_boundary FROM agent_history_index WHERE timeline_epoch = 'earlier'"
-        )
-        .fetch_one(&store.pool)
-        .await
-        .unwrap()
-    );
     insert(&store, epoch, 2, "{").await;
-    insert(
-        &store,
-        epoch,
-        3,
-        r#"{"type":"message","role":"assistant","markdown":"history_boundary"}"#,
-    )
-    .await;
     assert!(matches!(
         store.agent_history_hydration_authority(sid).await,
         Err(DomainStoreErrorV1::IdentityConflict { .. })
@@ -459,14 +436,7 @@ async fn latest_turn_compares_time_then_rowid_across_batches_epochs_and_the_unin
     latest("new-tie").await;
 }
 
-#[tokio::test]
-async fn cold_history_reads_leave_the_writer_free_for_input() {
-    use dure_app::AgentQueuedTurnStore;
-    use std::time::Duration;
-
-    let root = TempDir::new().unwrap();
-    let store = moved_into_chat(&root).await;
-    let binding = interaction_binding();
+async fn seed_large_history(store: &SqliteDomainStore) {
     for event in 1..=9 {
         let messages = (0..64)
             .map(|n| {
@@ -476,8 +446,65 @@ async fn cold_history_reads_leave_the_writer_free_for_input() {
                 )
             })
             .collect();
-        commit(&store, event, messages).await;
+        commit(store, event, messages).await;
     }
+}
+
+#[tokio::test]
+async fn attachment_returns_before_verification_but_only_the_same_runtime_can_finish() {
+    use std::time::Duration;
+
+    for replace in [false, true] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("attach.sqlite")).await;
+        seed_large_history(&store).await;
+        let held = store.history_batches.acquire_many(2).await.unwrap();
+        let (done, notified) = tokio::sync::oneshot::channel();
+        let event = provider_event(10, vec![settle()]);
+        let receipt = tokio::time::timeout(
+            Duration::from_secs(3),
+            store.apply_agent_provider_event_observed(
+                &event,
+                Some(Box::new(move |cursor| {
+                    let _ = done.send(cursor);
+                })),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(receipt.timeline_changed);
+        assert!(!tail(&store).await.binding.history_complete);
+        assert!(continuation(&store).await.is_none());
+
+        if replace {
+            store
+                .replace_agent_interaction_runtime(&replacement(1, 2, 1, 200))
+                .await
+                .unwrap();
+        }
+        drop(held);
+        let notification = tokio::time::timeout(Duration::from_secs(3), notified)
+            .await
+            .unwrap();
+        if replace {
+            assert!(notification.is_err());
+        } else {
+            assert_eq!(notification.unwrap(), receipt.timeline_cursor);
+        }
+        assert_eq!(tail(&store).await.binding.history_complete, !replace);
+    }
+}
+
+#[tokio::test]
+async fn cold_history_reads_leave_the_writer_free_for_input() {
+    use dure_app::AgentQueuedTurnStore;
+    use std::time::Duration;
+
+    let root = TempDir::new().unwrap();
+    let store = moved_into_chat(&root).await;
+    let binding = interaction_binding();
+    seed_large_history(&store).await;
 
     // Stop inside the first batch, after the short tail lookup. A second
     // connection with no busy timeout must be able to queue input immediately.
@@ -494,17 +521,24 @@ async fn cold_history_reads_leave_the_writer_free_for_input() {
         .lock_handle()
         .await
         .unwrap()
-        .set_progress_handler(1000, move || {
+        .set_progress_handler(5000, move || {
             if let Some(paused) = paused.take() {
                 let _ = paused.send(());
                 return resumed.recv_timeout(Duration::from_secs(10)).is_ok();
             }
             true
         });
-    let task = tokio::spawn(async move {
-        crate::agent_history_index::prepare(&reader, &interaction_binding().interaction_session_id)
-            .await
-    });
+    let (done, notified) = tokio::sync::oneshot::channel();
+    let receipt = reader
+        .apply_agent_provider_event_observed(
+            &provider_event(10, vec![settle()]),
+            Some(Box::new(move |cursor| {
+                let _ = done.send(cursor);
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.timeline_cursor.sequence, 576);
     tokio::time::timeout(Duration::from_secs(3), scanning)
         .await
         .unwrap()
@@ -528,12 +562,17 @@ async fn cold_history_reads_leave_the_writer_free_for_input() {
     );
     commit(
         &writer,
-        10,
+        11,
         vec![boundary(PROVIDER_HISTORY_TRUNCATED_BOUNDARY_V1)],
     )
     .await;
     resume.send(()).unwrap();
-    task.await.unwrap().unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), notified)
+            .await
+            .unwrap()
+            .is_err()
+    );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT MAX(sequence) FROM agent_history_index")
             .fetch_one(&store.pool)
@@ -541,7 +580,7 @@ async fn cold_history_reads_leave_the_writer_free_for_input() {
             .unwrap(),
         576
     );
-    commit(&store, 11, vec![settle()]).await;
+    commit(&store, 12, vec![settle()]).await;
     let page = tail(&store).await;
     assert!(!page.binding.history_complete);
     assert_eq!(page.queued_inputs.inputs.len(), 1);

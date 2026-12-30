@@ -896,11 +896,12 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
-    fn apply_agent_provider_event<'a>(
+    fn apply_agent_provider_event_observed<'a>(
         &'a self,
         event: &'a dure_app::AgentProviderEventCommitV1,
+        settled: Option<dure_app::AgentHistorySettled>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTimelineCommitReceiptV1> {
-        Box::pin(agent_timeline::apply_provider_event(self, event))
+        Box::pin(agent_timeline::apply_provider_event(self, event, settled))
     }
 
     fn record_agent_provider_gap<'a>(
