@@ -293,3 +293,69 @@ pub(crate) async fn server_project_accounts_sign_move<R: tauri::Runtime>(
     };
     sign_server_bytes(app, (&profile_id, &machine), install_key, replace, bytes).await
 }
+
+/// Both edits and removals are limited to the full window. This path never
+/// sends a request to a backend to change a local keep.
+#[tauri::command]
+pub(crate) async fn account_keep_set<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    account: ProjectAllowedAccountV1,
+    project_ids: Vec<ProjectIdV1>,
+) -> Result<(), String> {
+    main_window_only(&window, "account_keep_set")?;
+    let record = dure_app::AccountKeepRecordV1 {
+        schema_version: PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,
+        account,
+        project_ids,
+        updated_at_ms: now_ms(),
+    };
+    in_homes(move |home, _| {
+        dure_provider_profile::project_accounts::write_account_keep(&home, &record)
+            .map_err(|error| format!("project_accounts_not_written: {error}"))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn server_account_keep_set<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    profile_id: String,
+    account: ProjectAllowedAccountV1,
+    project_ids: Vec<ProjectIdV1>,
+    replace: bool,
+) -> Result<(), HostHubFailure> {
+    main_window_only(&window, "server_account_keep_set").map_err(elsewhere)?;
+    account.validate().map_err(invalid_request)?;
+    let answers = answers_to(&profile_id);
+    let _one = answers.lock().await;
+    let app = window.app_handle();
+    let machine = machine(app, &profile_id).await?;
+    let slot = account.clone();
+    let projects = project_ids.clone();
+    let bytes = move |server: &str, at_ms: u64| {
+        let account = SignedProjectAccount {
+            provider_id: slot.provider_id.as_str(),
+            account_id: &slot.account_id,
+            provider_identity: slot.provider_identity.as_deref(),
+        };
+        let names: Vec<_> = projects.iter().map(ProjectIdV1::as_str).collect();
+        dure_phone_hub::signed_answers::account_keep_bytes(server, account, &names, at_ms)
+    };
+    let send = |signed: SignedAnswer| {
+        let machine = &machine;
+        let body = json!({"schemaVersion":PROJECT_ACCOUNTS_SCHEMA_VERSION_V1,"account":account,"projectIds":project_ids,"signed":signed});
+        async move {
+            let _: Value = ask(machine, "account_keeps.set", body).await?;
+            Ok(())
+        }
+    };
+    answer_server(
+        app,
+        (&profile_id, &machine),
+        (replace, NO_KEY),
+        || Ok(()),
+        bytes,
+        send,
+    )
+    .await
+}

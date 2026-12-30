@@ -843,6 +843,24 @@ describe("createHubSessionAccountAnswerer", () => {
 		}
 	});
 
+	it("preserves a keep refusal on the phone without requiring a project set", async () => {
+		const { answer, replies } = harness({
+			switchAccount: async () => {
+				throw Object.assign(new Error("Work is kept for notes."), {
+					code: "project_accounts_not_allowed",
+					details: { account: "Work", keptFor: ["notes"] },
+				});
+			},
+		});
+		await answer(read);
+		await answer(press("acct-spare", "press-kept"));
+		expect(replies[1]).toMatchObject({
+			outcome: "refused",
+			code: "project_accounts_not_allowed",
+			detail: "Work is kept for notes.",
+		});
+	});
+
 	it("marks choices outside the project's allowed accounts and uses dedicated refusal codes (#4643)", async () => {
 		const { answer, replies } = harness({
 			projects: () => [

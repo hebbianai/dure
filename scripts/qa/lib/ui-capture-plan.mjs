@@ -101,7 +101,7 @@ const projectReaders = {
 
 const projectAccounts = {
   page: "scripts/qa/project-accounts.fixture.html",
-  scenes: ["settings", "editor", "other-app", "read-only", "confirm", "status"]
+  scenes: ["settings", "editor", "other-app", "read-only", "confirm", "status", "keep-row", "keep-picker", "keep-warning", "keep-move"]
     .flatMap((scene) => ["en", "ko"].map((lang) => `${scene}-${lang}`)),
   about: "Accounts for each project in Settings, in-place editor warnings, manual-move confirmations, and recovery/schedule status lines",
 };

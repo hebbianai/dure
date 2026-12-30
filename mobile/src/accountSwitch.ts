@@ -434,6 +434,8 @@ export function refusalText(
   detail: string | null,
   context?: AccountOutcomeContext,
 ): string {
+  const kept = code === "project_accounts_not_allowed" && detail?.match(/^(.+) is kept for (.+)\.$/);
+  if (kept) return t("account.keptFor", { account: kept[1], projects: kept[2] });
   if (code === "phone_not_allowed" && context?.computer) {
     return t("account.refused.phoneNotAllowed", { computer: context.computer });
   }

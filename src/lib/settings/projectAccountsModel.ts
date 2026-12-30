@@ -1,6 +1,7 @@
 // Pure state and display helpers for "Accounts for each project" (#4643).
 import {
 	PROVIDER_DEFAULT_ACCOUNT_ID,
+	type AccountKeeps,
 	type ProjectAccountsGetResultV1,
 	type ProjectAccountsOutsideAgentV1,
 	type ProjectAllowedAccountV1,
@@ -132,8 +133,7 @@ export function summarizeProjectAccounts(
 	}
 	return [...groups.entries()].map(([providerId, items]) => ({
 		providerId,
-		providerLabel:
-			PROVIDERS[providerId as Provider]?.label ?? providerId,
+		providerLabel: PROVIDERS[providerId as Provider]?.label ?? providerId,
 		items,
 	}));
 }
@@ -291,4 +291,86 @@ export function resolveProjectAccountsRowState({
 		accounts: detail.accounts,
 		outsideAgents: detail.outsideAgents,
 	};
+}
+
+/** Unlike a grant, either a slot or a known identity can exclude a login. */
+export function sameKeptAccount(
+	a: ProjectAllowedAccountV1,
+	b: ProjectAllowedAccountV1,
+) {
+	return (
+		a.providerId === b.providerId &&
+		(a.accountId === b.accountId ||
+			Boolean(a.providerIdentity && a.providerIdentity === b.providerIdentity))
+	);
+}
+
+export function keptProjectNames(
+	ids: readonly string[],
+	projects: readonly ResolvedProjectAccountsRow[],
+	compact = false,
+) {
+	const names = ids.map(
+		(id) => projects.find((p) => p.projectId === id)?.projectName ?? id,
+	);
+	return compact && names.length > 3
+		? t("settings.accountKeep.more", {
+				projects: names.slice(0, 3).join(", "),
+				count: names.length - 3,
+			})
+		: names.join(", ");
+}
+
+export function keepWarnings(
+	account: ProjectAllowedAccountV1 & { label: string },
+	ids: readonly string[],
+	projects: readonly ResolvedProjectAccountsRow[],
+	available: readonly SelectableProjectAccount[],
+	keeps: AccountKeeps,
+) {
+	if (!ids.length) return [];
+	const outside = (id: string) => !ids.includes(id);
+	const affected = projects.filter(
+		(p) =>
+			outside(p.projectId) &&
+			p.accounts.some((a) => sameKeptAccount(a, account)),
+	);
+	const lines: string[] = [];
+	const names = (rows: typeof affected) =>
+		rows.map((p) => p.projectName).join(", ");
+	if (affected.length) {
+		lines.push(
+			t("settings.accountKeep.conflict", {
+				account: account.label,
+				project: names(affected),
+				projects: keptProjectNames(ids, projects),
+			}),
+		);
+		const empty = affected.filter(
+			(p) =>
+				!available.some(
+					(candidate) =>
+						!sameKeptAccount(account, candidate) &&
+						p.accounts.some((a) => savedEntryMatchesAccount(a, candidate)) &&
+						!keeps.records.some(
+							(r) =>
+								sameKeptAccount(r.account, candidate) &&
+								!r.projectIds.includes(p.projectId),
+						),
+				),
+		);
+		if (empty.length)
+			lines.push(t("settings.accountKeep.empty", { project: names(empty) }));
+	}
+	const schedules = keeps.schedules
+		.filter((s) => outside(s.projectId) && sameKeptAccount(account, s))
+		.map((s) => s.name);
+	if (schedules.length)
+		lines.push(
+			t("settings.accountKeep.schedules", {
+				account: account.label,
+				schedules: schedules.join(", "),
+			}),
+		);
+	return lines;
 }

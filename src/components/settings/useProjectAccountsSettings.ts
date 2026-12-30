@@ -6,6 +6,9 @@ import { t } from "@/lib/i18n";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import {
+	type AccountKeeps,
+	listAccountKeeps,
+	saveAccountKeep,
 	clearProjectAccounts,
 	listProjectAccounts,
 	PROJECT_ACCOUNTS_UNREADABLE_CODE,
@@ -41,6 +44,7 @@ export interface ProjectAccountsPlaceState {
 	readonly projects: readonly ProjectAccountsRowState[];
 	readonly availableAccounts: readonly SelectableProjectAccount[];
 	readonly loading: boolean;
+	readonly keeps?: AccountKeeps;
 }
 
 function isUnreadableError(error: unknown): boolean {
@@ -48,7 +52,9 @@ function isUnreadableError(error: unknown): boolean {
 		return error.code === PROJECT_ACCOUNTS_UNREADABLE_CODE;
 	}
 	if (error && typeof error === "object" && "code" in error) {
-		return (error as { code?: unknown }).code === PROJECT_ACCOUNTS_UNREADABLE_CODE;
+		return (
+			(error as { code?: unknown }).code === PROJECT_ACCOUNTS_UNREADABLE_CODE
+		);
 	}
 	return false;
 }
@@ -184,10 +190,14 @@ async function loadPlace(
 		})
 		.catch(() => []);
 
+	const keeps = await listAccountKeeps(profileId).catch(() => null);
 	const byId = new Map<string, string>();
 	for (const p of backendProjects) byId.set(p.id, p.name);
 	for (const entry of listed.projects) {
 		if (!byId.has(entry.projectId)) byId.set(entry.projectId, entry.projectId);
+	}
+	for (const entry of keeps?.records ?? []) {
+		for (const id of entry.projectIds) if (!byId.has(id)) byId.set(id, id);
 	}
 	const listedMap = new Map(
 		listed.projects.map((entry) => [entry.projectId, entry]),
@@ -230,6 +240,7 @@ async function loadPlace(
 		projects: rows,
 		availableAccounts,
 		loading: false,
+		keeps: keeps ?? undefined,
 	};
 }
 
@@ -254,6 +265,7 @@ export function useProjectAccountsSettings(enabled = true) {
 			]);
 			if (!current) return;
 			setHere(localPlace);
+			setThere(new Map());
 			const remoteServers = phoneServers(profiles, hosts);
 			setServers(remoteServers);
 			await Promise.all(
@@ -313,5 +325,12 @@ export function useProjectAccountsSettings(enabled = true) {
 		return [...(here ? [here] : []), ...orderedServers];
 	}, [here, servers, there, backends]);
 
-	return { places, save, clear, reload };
+	const keep = useCallback(
+		async (...args: Parameters<typeof saveAccountKeep>) => {
+			await saveAccountKeep(...args);
+			reload();
+		},
+		[reload],
+	);
+	return { places, save, clear, keep, reload };
 }

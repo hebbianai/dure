@@ -32,6 +32,28 @@ pub(super) async fn occurrences(
     let values: Vec<Value> = stream::iter(occurrences.to_vec())
         .map(|occurrence| async move {
             let mut value = json!(occurrence);
+            if occurrence.error_code.as_deref()
+                == Some(dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1)
+                && let Ok(Some(target)) = state
+                    .store
+                    .schedule_occurrence_target(&occurrence.idempotency_key)
+                    .await
+                && let Some(template) = target.run_template()
+                && let Ok(set) =
+                    crate::project_accounts::effective_set_for_project(state, &template.project_id)
+                && let Err(error) = crate::project_accounts::check_account_start(
+                    state,
+                    &set,
+                    &template.provider_id,
+                    &template.execution_profile,
+                    now_ms().unwrap_or_default(),
+                    false,
+                )
+                .await
+                && let Some(details) = error.details
+            {
+                value["accountKeep"] = details;
+            }
             if progress
                 && !occurrence.run.as_ref().is_some_and(|run| run.completed)
                 && let Some(Progress::Blocked { reason, .. }) = occurrence.progress

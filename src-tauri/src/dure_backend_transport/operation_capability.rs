@@ -2056,6 +2056,15 @@ mod tests {
         assert!(
             super::window_may_send("project_accounts.clear", Some("server"), true, false).is_err()
         );
+        assert_eq!(
+            operation_capability("account_keeps.list"),
+            Some("account_keeps.v1")
+        );
+        assert_eq!(
+            operation_capability("account_keeps.set"),
+            Some("account_keeps.signed.v1")
+        );
+        assert!(super::window_may_send("account_keeps.set", Some("server"), true, false).is_err());
         // suggest_provider only requires project_accounts.v1 when projectId is sent.
         assert_eq!(
             super::operation_body_capability(

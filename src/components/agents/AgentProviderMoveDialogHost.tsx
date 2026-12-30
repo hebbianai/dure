@@ -36,7 +36,8 @@ export function AgentProviderMoveDialogHost() {
 		},
 		outsideProject: {
 			title: t("agents.chat.recovery.goOnWith", { provider }),
-			body: t("agents.projectAccounts.switchConfirm", {
+			body: t(agrees.keptFor ? "settings.accountKeep.move" : "agents.projectAccounts.switchConfirm", {
+				projects: agrees.keptFor ?? "",
 				account,
 				project: project?.name ?? agent?.projectId ?? "",
 				agent: agent ? agentDisplayName(agent) : move.agentId,

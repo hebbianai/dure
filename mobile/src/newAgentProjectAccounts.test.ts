@@ -208,3 +208,44 @@ describe("newAgentProjectAccounts (#4643)", () => {
 		);
 	});
 });
+
+it("names the keep that leaves no start account", () => {
+	saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "en" });
+	const offer = {
+		...OFFER,
+		projectAccounts: {
+			"proj-a": {
+				allowed: [],
+				keptAccounts: [{ accountId: "acct-work", keptFor: ["notes"] }],
+			},
+		},
+	};
+	expect(
+		projectAccountsStartBlock(
+			draft(),
+			offer,
+			"claude",
+			"Studio",
+			"Client Portal",
+		),
+	).toBe("Work is kept for notes.");
+});
+
+it("excludes kept accounts from a start with no known project, using project names", () => {
+	saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "en" });
+	const offer: NewOffer = {
+		...OFFER,
+		projects: [{ projectId: "proj-n", name: "notes", pathHint: "" }],
+		projectAccounts: {
+			"": {
+				allowed: [],
+				keptAccounts: [{ accountId: "acct-work", keptFor: ["proj-n"] }],
+			},
+		},
+	};
+	const input = { ...draft(), place: { kind: "no_project" } as const };
+	expect(filterOfferAccounts(offer, input.place).accounts).toEqual([]);
+	expect(projectAccountsStartBlock(input, offer, "claude", "Studio", "")).toBe(
+		"Work is kept for notes.",
+	);
+});

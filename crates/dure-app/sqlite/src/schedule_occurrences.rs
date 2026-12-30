@@ -457,6 +457,21 @@ impl SqliteDomainStore {
         }
     }
 
+    /// The original launch target, even if the schedule has since changed.
+    pub async fn schedule_occurrence_target(
+        &self,
+        key: &str,
+    ) -> Result<Option<ScheduleTargetV1>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| map_sqlx("read_schedule_occurrence", e))?;
+        Ok(occurrence_on(&mut connection, key)
+            .await?
+            .map(|(_, target)| target))
+    }
+
     pub async fn schedule_occurrence(
         &self,
         key: &str,

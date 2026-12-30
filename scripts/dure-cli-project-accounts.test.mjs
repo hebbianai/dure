@@ -160,7 +160,7 @@ describe("dure projects accounts (read-only)", () => {
 });
 
 describe("CLI switch and project move refusals under project account sets", () => {
-  it("refuses switch-account even with --anyway when backend enforces project_accounts_not_allowed", async () => {
+  it.each(["not allowed", "Personal is kept for notes."])("refuses switch-account even with --anyway when backend enforces project_accounts_not_allowed (%s)", async (reason) => {
     const requestBackend = async (_profile, request) => {
       if (request.operation === "provider_recovery.get") {
         return {
@@ -187,7 +187,7 @@ describe("CLI switch and project move refusals under project account sets", () =
         };
       }
       if (request.operation === "agent_runtime.transition") {
-        throw remoteError("project_accounts_not_allowed", "not allowed");
+        throw remoteError("project_accounts_not_allowed", reason);
       }
       throw new Error(`unexpected operation ${request.operation}`);
     };
@@ -218,6 +218,10 @@ describe("CLI switch and project move refusals under project account sets", () =
     expect(report.ok).toBe(false);
     expect(report.state).toBe("refused");
     expect(report.error.remoteCode).toBe("project_accounts_not_allowed");
+    if (reason !== "not allowed") {
+      expect(report.error.message).toBe(reason);
+      return;
+    }
     expect(report.error.message).toContain("--anyway cannot bypass");
     expect(report.error.message).toContain("Only the person in the Dure app");
   });
@@ -242,4 +246,45 @@ describe("CLI switch and project move refusals under project account sets", () =
     expect(report.error.remoteCode).toBe("project_accounts_move_widens");
     expect(report.error.message).toContain("Only the person in the Dure app");
   });
+});
+
+it("shows which entry is kept without rewriting the returned set", async () => {
+  const account = { providerId: "claude", accountId: "work" };
+  const report = await collectProjectAccounts({
+    projectId: "cedar",
+    backend: { profile: BACKEND_PROFILE },
+    requestBackend: async () => ({
+      backend: BACKEND_INFO,
+      result: {
+        schemaVersion: 1, projectId: "cedar", restricted: true, accounts: [account],
+        outsideAgents: [], keptAccounts: [{ ...account, keptFor: ["notes"] }],
+      },
+    }),
+  });
+  expect(formatProjectAccounts(report)).toContain("work is kept for notes.");
+  expect(report.keptAccounts[0].accountId).toBe("work");
+});
+
+it("names the keep that blocked a schedule", async () => {
+  const { occurrenceStatus } = await import("../cli/lib/schedule-client.mjs");
+  expect(occurrenceStatus({
+    launchState: "failed", errorCode: "project_accounts_not_allowed",
+    blockedReason: "project_accounts", accountKeep: { account: "Work", keptFor: ["notes"] },
+  })).toBe("Work is kept for notes.");
+});
+
+it("reports a keep when moving an agent to a different project", async () => {
+  const reason = "Personal is kept for notes.";
+  const report = await collectAgentProjectMove({
+    agentId: "agent-1",
+    projectId: "cedar",
+    projectSelector: "cedar",
+    confirmRestart: false,
+    backend: { profile: BACKEND_PROFILE },
+    requestBackend: async () => {
+      throw remoteError("project_accounts_not_allowed", reason);
+    },
+  });
+  expect(report.state).toBe("refused");
+  expect(report.error.message).toBe(reason);
 });

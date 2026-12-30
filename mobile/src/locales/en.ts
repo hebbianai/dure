@@ -118,6 +118,7 @@ export const en: Record<string, string> = {
   "new.changeSettings": "Edit and start again",
   "new.moveFailed": "The note could not be moved. It is still here.",
   "new.truncated": "Some choices are not shown. Open the computer to see all of them.",
+  "account.keptFor": "{account} is kept for {projects}.",
   "new.projectAccounts.onlyThese": "{project} uses only these accounts.",
   "new.projectAccounts.noAccount": "{project} has no account for {provider}. Choose one in Dure on {computer}, under Settings → Agents.",
   "new.projectAccounts.unreadable": "Dure on {computer} can't read {project}'s accounts, so no agent can start there. Choose them again on that computer, under Settings → Agents.",

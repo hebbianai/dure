@@ -2766,6 +2766,8 @@ pub fn run() {
             folder_trust::server::server_projects_trust,
             folder_trust::server::server_folder_trust_given,
             folder_trust::server::server_folder_trust_take_back,
+            project_accounts::account_keep_set,
+            project_accounts::server_account_keep_set,
             project_accounts::project_accounts_set,
             project_accounts::project_accounts_clear,
             project_accounts::project_accounts_allow_manual_move,

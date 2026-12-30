@@ -27,12 +27,13 @@ function parseProjectAccountsOffer(
 	offer: NewOffer | undefined,
 	place: NewPlace,
 ): ResolvedProjectAccountsOffer {
-	if (place.kind !== "project") return { kind: "unrestricted" };
+	// The empty key covers starts whose project is not yet known.
+	const projectId = place.kind === "project" ? place.projectId : "";
 	const map = offer?.projectAccounts;
 	if (!map || typeof map !== "object" || Array.isArray(map)) {
 		return { kind: "unrestricted" };
 	}
-	const raw: unknown = (map as Record<string, unknown>)[place.projectId];
+	const raw: unknown = (map as Record<string, unknown>)[projectId];
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
 		return { kind: "unrestricted" };
 	}
@@ -169,6 +170,31 @@ function providerDisplayName(
 	);
 }
 
+function keepNote(draft: NewDraft, offer: NewOffer | undefined) {
+	const id = draft.place.kind === "project" ? draft.place.projectId : "";
+	const entries = offer?.projectAccounts?.[id]?.keptAccounts;
+	if (!Array.isArray(entries)) return undefined;
+	const entry = entries.find(
+		(item) =>
+			typeof item?.accountId === "string" &&
+			Array.isArray(item.keptFor) &&
+			item.keptFor.length > 0 &&
+			item.keptFor.every((name) => typeof name === "string"),
+	);
+	if (!entry) return undefined;
+	const account = offer?.accounts.find(
+		(a) => profileAccountId(a.executionProfile) === entry.accountId,
+	);
+	const names = entry.keptFor.map(
+		(projectId) =>
+			offer?.projects.find((p) => p.projectId === projectId)?.name ?? projectId,
+	);
+	return t("account.keptFor", {
+		account: account?.label ?? entry.accountId,
+		projects: names.join(", "),
+	});
+}
+
 /**
  * Returns the localized message blocking Start when the chosen project's
  * account record is unreadable or allows no account for the chosen provider,
@@ -192,7 +218,7 @@ export function projectAccountsStartBlock(
 		accounts.length === 0 &&
 		providerId
 	) {
-		return t("new.projectAccounts.noAccount", {
+		return keepNote(draft, offer) ?? t("new.projectAccounts.noAccount", {
 			project,
 			provider: providerDisplayName(offer, providerId),
 			computer,
@@ -212,7 +238,9 @@ export function accountSheetNote(
 ): string | undefined {
 	const filtered = filterOfferAccounts(offer, draft.place);
 	if (filtered.state.kind === "restricted" && filtered.accounts.length > 0) {
-		return t("new.projectAccounts.onlyThese", { project });
+		return (
+			keepNote(draft, offer) ?? t("new.projectAccounts.onlyThese", { project })
+		);
 	}
 	return projectAccountsStartBlock(draft, offer, providerId, computer, project);
 }

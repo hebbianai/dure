@@ -707,3 +707,16 @@ it("explains an unsupported model at save time and on an old schedule", () => {
 	expect(saysWhyNotStarted(failed)).toBe(true);
 	expect(occurrenceStatus(failed)).toContain(sentence);
 });
+
+it("names the keep that blocked a schedule", () => {
+	const run = parseOccurrence({
+		...occurrence,
+		launchState: "failed",
+		errorCode: "project_accounts_not_allowed",
+		blockedReason: "project_accounts",
+		accountKeep: { account: "Work", keptFor: ["notes"] },
+	});
+	expect(occurrenceStatus(run)).toBe(
+		t("settings.accountKeep.refusal", { account: "Work", projects: "notes" }),
+	);
+});

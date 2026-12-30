@@ -411,7 +411,7 @@ async fn blocked_account(
         .provider_recovery_policy(provider)
         .await
         .ok()??;
-    let accounts = if project_set.is_restricted() {
+    let accounts = if project_set.needs_check() {
         crate::project_accounts::build_effective_policy(state, project_set, &policy, now)
             .await
             .ok()?

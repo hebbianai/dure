@@ -5,6 +5,7 @@ import {
 	ChatTurnFailureSurfaceProvider,
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ScheduleAccounts, ScheduleStatus } from "@/components/automations/ScheduleStatus";
+import { AccountKeepRow } from "@/components/settings/AccountKeepRow";
 import { ProjectAccountsSection } from "@/components/settings/ProjectAccountsSection";
 import type { ProjectAccountsPlaceState } from "@/components/settings/useProjectAccountsSettings";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -166,6 +167,31 @@ function samplePlaces(): ProjectAccountsPlaceState[] {
 }
 
 function SceneView() {
+	if (scene === "keep-move") {
+		return <InlineConfirmRow wholeQuestion confirmVariant="default"
+			question={t("settings.accountKeep.move",{account:"Work",projects:"notes, cedar",agent:"Planner"})}
+			confirmLabel={t("work.new.switchAccount",{account:"Work"})}
+			onCancel={noop} onConfirm={noop}/>;
+	}
+	if (scene.startsWith("keep-")) {
+		const account=sampleAccounts()[1];
+		const place:ProjectAccountsPlaceState={
+			...samplePlaces()[0],
+			projects:["notes","cedar","Client App"].map(name=>({
+				projectId:name,projectName:name,restricted:name==="Client App",
+				accounts:name==="Client App"?[account]:[],outsideAgents:[]
+			})),
+			keeps:{
+				records:[{account,projectIds:["notes","cedar"]}],unreadable:[],
+				schedules:[{...account,projectId:"Client App",name:"Nightly review"}],
+				agents:[{...account,projectId:"Client App",name:"Planner"}],
+			}
+		};
+		return <section className="rounded-md border border-border p-3">
+			<AccountKeepRow showName canEdit account={account} place={place} onKeep={noopAsync}
+			initial={scene==="keep-warning"?"warning":scene==="keep-picker"?"picker":undefined}/>
+		</section>;
+	}
 	if (scene === "settings") {
 		return (
 			<ProjectAccountsSection

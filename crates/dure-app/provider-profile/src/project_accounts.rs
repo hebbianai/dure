@@ -17,7 +17,10 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use dure_app::{AgentIdV1, ProjectAllowedAccountsRecordV1, ProjectIdV1, ProviderIdV1};
+use dure_app::{
+    AccountKeepRecordV1, AgentIdV1, ProjectAllowedAccountV1, ProjectAllowedAccountsRecordV1,
+    ProjectIdV1, ProviderIdV1,
+};
 use dure_private_files::{
     Entry, assert_owner_directory, ensure_owner_subdirectory, open_without_following, replace_file,
     sync_folder,
@@ -25,6 +28,7 @@ use dure_private_files::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+const KEEPS: &str = "account-keeps";
 const DIRECTORY_NAME: &str = "project-accounts";
 const PERMITS_DIRECTORY_NAME: &str = "project-accounts-permits";
 /// Upper bound for a single project's account set file (256 entries fit well
@@ -85,30 +89,33 @@ pub fn project_accounts_path(dure_home: &Path, project_id: &ProjectIdV1) -> Path
     project_accounts_dir(dure_home).join(format!("{digest:x}.json"))
 }
 
-/// Fast check whether any per-project account set file exists under `dure_home`.
+/// Fast check for either kind of private account restriction under `dure_home`.
 ///
-/// - `Ok(false)`: `<dure_home>/project-accounts` does not exist, or is a valid
-///   owner-only directory with no entries. Callers can return `Unrestricted`
+/// - `Ok(false)`: both directories are absent or private and empty. Callers can return `Unrestricted`
 ///   immediately without walking parent spawn chains.
 /// - `Ok(true)`: at least one entry exists in the private directory.
 /// - `Err(Unreadable(_))`: the folder path is a symlink, not a directory, not
 ///   owner-only, or cannot be read. Callers must fail closed.
 pub fn has_any_project_accounts(dure_home: &Path) -> Result<bool, ProjectAccountsStorageErrorV1> {
-    let dir = project_accounts_dir(dure_home);
-    match fs::symlink_metadata(&dir) {
+    let sets = has_records(&project_accounts_dir(dure_home))?;
+    Ok(has_records(&dure_home.join(KEEPS))? || sets)
+}
+
+fn has_records(dir: &Path) -> Result<bool, ProjectAccountsStorageErrorV1> {
+    match fs::symlink_metadata(dir) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.is_dir() {
                 return Err(ProjectAccountsStorageErrorV1::Unreadable(
-                    "project-accounts path is not a private directory".into(),
+                    "account record path is not a private directory".into(),
                 ));
             }
-            assert_owner_directory(&dir)
+            assert_owner_directory(dir)
                 .map_err(|error| ProjectAccountsStorageErrorV1::Unreadable(error.to_string()))?;
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(ProjectAccountsStorageErrorV1::Unreadable(error.to_string())),
     }
-    let mut entries = fs::read_dir(&dir)
+    let mut entries = fs::read_dir(dir)
         .map_err(|error| ProjectAccountsStorageErrorV1::Unreadable(error.to_string()))?;
     Ok(entries.next().is_some())
 }
@@ -185,7 +192,13 @@ pub fn clear_project_accounts(
     dure_home: &Path,
     project_id: &ProjectIdV1,
 ) -> Result<bool, ProjectAccountsStorageErrorV1> {
-    let dir = project_accounts_dir(dure_home);
+    clear_record(
+        project_accounts_dir(dure_home),
+        project_accounts_path(dure_home, project_id),
+    )
+}
+
+fn clear_record(dir: PathBuf, path: PathBuf) -> Result<bool, ProjectAccountsStorageErrorV1> {
     match fs::symlink_metadata(&dir) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.is_dir() {
@@ -203,7 +216,7 @@ pub fn clear_project_accounts(
             ));
         }
     }
-    let path = project_accounts_path(dure_home, project_id);
+
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(ProjectAccountsStorageErrorV1::WriteFailed(
@@ -300,6 +313,18 @@ pub fn list_project_accounts(
 fn read_record_file(
     path: &Path,
 ) -> Result<Option<ProjectAllowedAccountsRecordV1>, ProjectAccountsStorageErrorV1> {
+    let Some(bytes) = read_private_record(path)? else {
+        return Ok(None);
+    };
+    let record: ProjectAllowedAccountsRecordV1 = serde_json::from_slice(&bytes)
+        .map_err(|error| ProjectAccountsStorageErrorV1::Unreadable(error.to_string()))?;
+    record
+        .validate()
+        .map_err(|code| ProjectAccountsStorageErrorV1::Unreadable(code.to_owned()))?;
+    Ok(Some(record))
+}
+
+fn read_private_record(path: &Path) -> Result<Option<Vec<u8>>, ProjectAccountsStorageErrorV1> {
     let mut file = match open_without_following(path, OpenOptions::new().read(true)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -352,12 +377,84 @@ fn read_record_file(
             "record changed while being read".into(),
         ));
     }
-    let record: ProjectAllowedAccountsRecordV1 = serde_json::from_slice(&bytes)
-        .map_err(|error| ProjectAccountsStorageErrorV1::Unreadable(error.to_string()))?;
+    Ok(Some(bytes))
+}
+
+#[must_use]
+pub fn account_keep_path(home: &Path, account: &ProjectAllowedAccountV1) -> PathBuf {
+    home.join(KEEPS).join(dure_app::account_keep_filename(
+        &account.provider_id,
+        &account.account_id,
+    ))
+}
+
+/// Removing an empty selection does not require decoding a damaged record.
+pub fn write_account_keep(
+    home: &Path,
+    record: &AccountKeepRecordV1,
+) -> Result<(), ProjectAccountsStorageErrorV1> {
     record
         .validate()
-        .map_err(|code| ProjectAccountsStorageErrorV1::Unreadable(code.to_owned()))?;
-    Ok(Some(record))
+        .map_err(|why| ProjectAccountsStorageErrorV1::Invalid(why.into()))?;
+    let path = account_keep_path(home, &record.account);
+    if record.project_ids.is_empty() {
+        return clear_record(home.join(KEEPS), path).map(|_| ());
+    }
+    let bytes = serde_json::to_vec(record)
+        .map_err(|e| ProjectAccountsStorageErrorV1::Invalid(e.to_string()))?;
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+        return Err(ProjectAccountsStorageErrorV1::Invalid(
+            "account keep exceeds size limit".into(),
+        ));
+    }
+    let dir = ensure_owner_subdirectory(home, KEEPS)
+        .map_err(|e| ProjectAccountsStorageErrorV1::WriteFailed(e.to_string()))?;
+    write_private_atomic(&dir, &path, &bytes)
+}
+
+fn read_keep(path: &Path) -> Result<AccountKeepRecordV1, String> {
+    let bytes = read_private_record(path)
+        .map_err(|e| e.to_string())?
+        .ok_or("missing account keep")?;
+    let record: AccountKeepRecordV1 = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    record.validate()?;
+    let expected =
+        dure_app::account_keep_filename(&record.account.provider_id, &record.account.account_id);
+    if record.project_ids.is_empty() || path.file_name() != Some(expected.as_ref()) {
+        return Err("invalid account keep or filename".into());
+    }
+    Ok(record)
+}
+
+pub fn list_account_keeps(
+    home: &Path,
+) -> Result<
+    (
+        Vec<AccountKeepRecordV1>,
+        Vec<ProjectAccountsUnreadableFileV1>,
+    ),
+    ProjectAccountsStorageErrorV1,
+> {
+    let dir = home.join(KEEPS);
+    let mut records = Vec::new();
+    let mut damaged = Vec::new();
+    if has_records(&dir)? {
+        let unreadable = |e: io::Error| ProjectAccountsStorageErrorV1::Unreadable(e.to_string());
+        for entry in fs::read_dir(&dir).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            if !file_name.ends_with(".json") || file_name.starts_with('.') {
+                continue;
+            }
+            match read_keep(&entry.path()) {
+                Ok(record) => records.push(record),
+                Err(error) => damaged.push(ProjectAccountsUnreadableFileV1 { file_name, error }),
+            }
+        }
+    }
+    records.sort_by(|a, b| a.account.cmp(&b.account));
+    damaged.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    Ok((records, damaged))
 }
 
 #[cfg(unix)]
@@ -590,7 +687,6 @@ fn create_private_temp(path: &Path) -> io::Result<fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dure_app::{ProjectAllowedAccountV1, ProviderIdV1};
 
     fn project(id: &str) -> ProjectIdV1 {
         ProjectIdV1::new(id).unwrap()
@@ -681,6 +777,29 @@ mod tests {
         assert!(clear_project_accounts(home, &p).unwrap());
         assert_eq!(read_project_accounts(home, &p).unwrap(), None);
         assert!(!clear_project_accounts(home, &p).unwrap());
+    }
+
+    #[test]
+    fn keep_repairs_and_removes_a_damaged_private_record() {
+        let root = crate::TrustRoot::new().unwrap();
+        let home = root.path();
+        let mut record = dure_app::AccountKeepRecordV1 {
+            schema_version: 1,
+            account: account("claude", "work", Some("user")),
+            project_ids: vec![project("notes")],
+            updated_at_ms: 0,
+        };
+        write_account_keep(home, &record).unwrap();
+        let path = account_keep_path(home, &record.account);
+        assert!(has_any_project_accounts(home).unwrap());
+        fs::write(&path, b"bad").unwrap();
+        assert_eq!(list_account_keeps(home).unwrap().1.len(), 1);
+        write_account_keep(home, &record).unwrap();
+        assert_eq!(list_account_keeps(home).unwrap().0, [record.clone()]);
+        fs::write(&path, b"bad").unwrap();
+        record.project_ids.clear();
+        write_account_keep(home, &record).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

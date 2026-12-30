@@ -602,7 +602,7 @@ impl QueuedStartHost for QueueHost<'_> {
                         i.parent.as_ref(),
                     )
                     .await
-                    && let Ok(effective) = if start_set.set.is_restricted() {
+                    && let Ok(effective) = if start_set.set.needs_check() {
                         crate::project_accounts::build_effective_policy(
                             self.state,
                             &start_set.set,

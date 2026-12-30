@@ -53,6 +53,7 @@ import { keepsToSystemLogin } from "@/lib/agents/windowsLimits";
 import { t } from "@/lib/i18n";
 import { agentRuntimeTransitionRefusalError } from "@/lib/ipc/dureAgentRuntime";
 import {
+	keptForProjects,
 	isProjectAccountsNotAllowed,
 	PROVIDER_DEFAULT_ACCOUNT_ID,
 	type ProjectAccountsManualMoveOverrideV1,
@@ -162,6 +163,7 @@ function StructuredAgentViewContent({
 		readonly message: string;
 	}>();
 	const [outsideProjectConfirm, setOutsideProjectConfirm] = useState<{
+		keptFor?: string;
 		readonly accountId: string | null;
 		readonly targetProviderId?: Provider;
 		readonly accountName?: string;
@@ -188,7 +190,10 @@ function StructuredAgentViewContent({
 					return;
 				}
 				if (command.kind === "switch_account") {
-					setOutsideProjectConfirm({ accountId: command.accountId });
+					setOutsideProjectConfirm({
+						accountId: command.accountId,
+						keptFor: keptForProjects(error),
+					});
 					return;
 				}
 				if (
@@ -196,6 +201,7 @@ function StructuredAgentViewContent({
 					presentation.recovery?.switchAccountTargetId
 				) {
 					setOutsideProjectConfirm({
+						keptFor: keptForProjects(error),
 						accountId: presentation.recovery.switchAccountTargetId,
 						accountName:
 							presentation.recovery.switchAccountTarget ?? undefined,
@@ -207,6 +213,7 @@ function StructuredAgentViewContent({
 					presentation.recovery?.goOnWith
 				) {
 					setOutsideProjectConfirm({
+						keptFor: keptForProjects(error),
 						accountId: presentation.recovery.goOnWith.accountId ?? null,
 						targetProviderId: presentation.recovery.goOnWith.provider,
 						accountName: presentation.recovery.goOnWith.accountName,
@@ -550,7 +557,8 @@ function StructuredAgentViewContent({
 								question={
 									outsideProjectConfirm.otherApp
 										? otherAppQuestion
-										: t("agents.projectAccounts.switchConfirm", {
+										: t(outsideProjectConfirm.keptFor ? "settings.accountKeep.move" : "agents.projectAccounts.switchConfirm", {
+								projects: outsideProjectConfirm.keptFor ?? "",
 												account: accountLabel,
 												project: project?.name ?? agent.projectId,
 												agent: agentDisplayName(agent),

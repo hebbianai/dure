@@ -91,6 +91,7 @@ import {
 	PROVIDER_DEFAULT_ACCOUNT_ID,
 	type ProjectAccountsGetResultV1,
 	type ProjectAccountsManualMoveOverrideV1,
+	keptForProjects,
 	projectAccountsGoesByOtherApp,
 } from "@/lib/ipc/dureProjectAccounts";
 import type { AccountChoices } from "@/lib/agents/registeredLoginAccounts";
@@ -235,7 +236,7 @@ function failure(
 	if (isProjectAccountsNotAllowed(error)) {
 		return {
 			kind: "refused",
-			detail: t("sessions.hubAccountSwitch.projectAccountsNotAllowed", {
+			detail: keptForProjects(error) && error instanceof Error ? error.message : t("sessions.hubAccountSwitch.projectAccountsNotAllowed", {
 				project: projectName || t("automations.project"),
 			}),
 			code: "project_accounts_not_allowed",
@@ -605,6 +606,12 @@ export function createHubSessionAccountAnswerer(
 				}
 				if (
 					!fresh?.restricted ||
+					fresh.keptLogins?.some(
+						(a) =>
+							a.providerId === agent.provider &&
+							a.accountId ===
+								(request.account_id ?? PROVIDER_DEFAULT_ACCOUNT_ID),
+					) ||
 					projectAccountsSetTag(fresh) !== outsideConfirm.set_tag
 				) {
 					return staleSettled();

@@ -686,6 +686,10 @@ function promptStatus(occurrence, backendId) {
 /** One line on where an occurrence's launch, runtime and report stand. A
  * command it names for an agent that exists selects `backendId`. */
 export function occurrenceStatus(occurrence, backendId) {
+  const keep = occurrence.accountKeep;
+  if (typeof keep?.account === "string" && Array.isArray(keep.keptFor)) {
+    return keep.account + " is kept for " + keep.keptFor.join(", ") + ".";
+  }
   const ended = shutdownRefusal(scheduledShutdownProvider(occurrence.errorCode));
   if (ended) return ended.message;
   if (occurrence.agentId !== undefined) return promptStatus(occurrence, backendId);

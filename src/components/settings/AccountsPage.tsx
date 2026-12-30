@@ -4,6 +4,7 @@ import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Folder, PenLine, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { AccountKeepControl } from "./AccountKeepRow";
 import { AccountNameEditor } from "@/components/settings/AccountNameEditor";
 import { type AccountLogin, AccountRow } from "@/components/settings/AccountRow";
 import { PageTitle } from "@/components/settings/PageTitle";
@@ -395,6 +396,11 @@ export function AccountsPage({
 										}}
 										onSelect={() => setActiveAccount(provider, undefined)}
 									/>
+									<AccountKeepControl
+										profileId="local"
+										providerId={provider}
+										accountId="default"
+									/>
 								</>
 							)}
 							{rows.map(({ a, reading, use, issue, remove, old }) => (
@@ -523,6 +529,15 @@ export function AccountsPage({
 											)}
 										/>
 									)}
+									{!ended &&
+										!removing.has(a.id) &&
+										confirmingRemoveId !== a.id && (
+											<AccountKeepControl
+												profileId="local"
+												providerId={provider}
+												accountId={a.id}
+											/>
+										)}
 								</Fragment>
 							))}
 						</div>

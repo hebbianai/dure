@@ -999,7 +999,7 @@ fn bound_offer(offer: &mut Value) {
             .collect();
         let filtered: serde_json::Map<String, Value> = map
             .iter()
-            .filter(|(id, _)| kept.contains(id.as_str()))
+            .filter(|(id, _)| id.is_empty() || kept.contains(id.as_str()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         if filtered.is_empty() {
@@ -1029,10 +1029,7 @@ async fn offer_project_accounts(
     match crate::project_accounts::any_records_exist(&state.home) {
         Ok(false) => return BTreeMap::new(),
         Err(_) => {
-            return project_ids
-                .iter()
-                .map(|project_id| (project_id.to_string(), json!({ "unreadable": true })))
-                .collect();
+            return unreadable_project_accounts(project_ids);
         }
         Ok(true) => {}
     }
@@ -1055,6 +1052,15 @@ async fn offer_project_accounts(
     )
 }
 
+fn unreadable_project_accounts(project_ids: &[dure_app::ProjectIdV1]) -> BTreeMap<String, Value> {
+    project_ids
+        .iter()
+        .map(ToString::to_string)
+        .chain(std::iter::once(String::new()))
+        .map(|id| (id, json!({ "unreadable": true })))
+        .collect()
+}
+
 fn offer_project_accounts_in(
     home: &std::path::Path,
     provider: &ProviderIdV1,
@@ -1069,12 +1075,7 @@ fn offer_project_accounts_in(
     let mut out = BTreeMap::new();
     match crate::project_accounts::any_records_exist(home) {
         Ok(false) => return out,
-        Err(_) => {
-            for project_id in project_ids {
-                out.insert(project_id.to_string(), json!({ "unreadable": true }));
-            }
-            return out;
-        }
+        Err(_) => return unreadable_project_accounts(project_ids),
         Ok(true) => {}
     }
     let mut identities = dure_app::ProviderRecoveryAccountIdentitiesV1::default();
@@ -1093,16 +1094,19 @@ fn offer_project_accounts_in(
             );
         }
     }
-    for project_id in project_ids {
-        let record = match dure_provider_profile::read_project_accounts(home, project_id) {
-            Ok(None) => continue,
-            Ok(Some(record)) => record,
+    // Project IDs are nonempty. The empty key covers No project and folders
+    // whose project isn't known until the computer resolves the start.
+    for project in project_ids.iter().map(Some).chain(std::iter::once(None)) {
+        let project_id = project.map_or("", dure_app::ProjectIdV1::as_str);
+        let set = match crate::project_accounts::effective_set_in(home, project) {
+            Ok(set) if !set.needs_check() => continue,
+            Ok(set) => set,
             Err(_) => {
                 out.insert(project_id.to_string(), json!({ "unreadable": true }));
                 continue;
             }
         };
-        let set = dure_app::EffectiveAccountSetV1::from_record(Some(record));
+
         let mut allowed = Vec::new();
         if dure_app::decide_account_start(
             &set,
@@ -1130,7 +1134,27 @@ fn offer_project_accounts_in(
                 allowed.push(profile.reference_id.clone());
             }
         }
-        out.insert(project_id.to_string(), json!({ "allowed": allowed }));
+        let mut result = json!({"allowed":allowed});
+        let mut kept = Vec::new();
+        for login in std::iter::once(AgentExecutionProfileV1::ProviderDefault)
+            .chain(chosen.iter().map(|p| p.execution_profile()))
+        {
+            let Some(reason) = set.keep_refusal(provider, &login, chosen, &identities) else {
+                continue;
+            };
+            let projects = match reason {
+                dure_app::KeepRefusal::KeptFor(ids) => ids,
+                dure_app::KeepRefusal::Unreadable => &[],
+            };
+            kept.push(json!({
+                "accountId":login.reference_id().unwrap_or(dure_app::PROVIDER_DEFAULT_ACCOUNT_ID_V1),
+                "keptFor":projects
+            }));
+        }
+        if !kept.is_empty() {
+            result["keptAccounts"] = json!(kept);
+        }
+        out.insert(project_id.to_string(), result);
     }
     out
 }
@@ -1470,6 +1494,16 @@ mod tests {
                 .is_empty()
         );
 
+        let path =
+            crate::project_accounts::keep_for(home, "claude", "acct-work", "proj-restricted");
+        let kept = offer_project_accounts_in(home, &provider, &all_ids, &chosen, &observed, None);
+        assert_eq!(
+            kept["proj-open"]["allowed"],
+            json!(["default", "acct-resigned"])
+        );
+        assert!(!kept.contains_key("proj-restricted"));
+        assert_eq!(kept[""]["allowed"], kept["proj-open"]["allowed"]);
+        std::fs::remove_file(path).unwrap();
         // Write restricted, empty, and corrupt (unreadable) records; leave proj-open unrestricted.
         dure_provider_profile::write_project_accounts(
             home,
