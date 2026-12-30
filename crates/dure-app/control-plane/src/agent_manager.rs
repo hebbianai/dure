@@ -574,6 +574,9 @@ async fn choose_once(state: &ServiceState, body: &Value) -> Result<Value, Backen
         .filter(|(_, changed)| **changed)
     {
         state.agent_manager_changes.announce(agent_id);
+        if body.profile_id.is_none() {
+            state.compactions.queue_changed(agent_id);
+        }
     }
     let mut answer = json!({
         "schemaVersion": 1,

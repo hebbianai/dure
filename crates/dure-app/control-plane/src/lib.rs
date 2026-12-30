@@ -107,6 +107,7 @@ mod inbox_wake_policy;
 mod installation_identity;
 mod interaction_wake;
 pub mod macos_starter_cleanup;
+pub mod macos_starter_launch;
 // Hmux's own tests of the reporter use the rest of it.
 #[cfg(all(test, unix))]
 #[allow(dead_code)]
@@ -124,6 +125,9 @@ pub mod slow_statement_log;
 pub use dure_agent_transcripts::person_home;
 #[cfg(windows)]
 pub use managed_launch::managed_launch;
+/// Has this program send Ctrl+C to the one whose process ID follows.
+#[cfg(windows)]
+pub const SEND_CTRL_C: &str = "send-ctrl-c";
 pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
 mod managed_structured_runtime;

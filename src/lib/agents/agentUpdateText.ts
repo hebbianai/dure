@@ -118,10 +118,14 @@ export function agentUpdateRowText(
 			return t("agents.update.state.updating");
 		case "updated": {
 			const running = state.agreed?.stillRunning ?? [];
-			if (running.length > 0)
-				return t("agents.update.state.stillRuns", {
+			const wait = state.waitingForAnswer && t("agents.update.state.attention");
+			if (running.length > 0) {
+				const warning = t("agents.update.state.stillRuns", {
 					processes: processNames(running),
 				});
+				return wait ? sentences([warning, wait]) : warning;
+			}
+			if (wait) return wait;
 			return t(
 				state.untold
 					? "agents.update.state.updatedUntold"

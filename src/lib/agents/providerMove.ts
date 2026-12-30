@@ -64,10 +64,13 @@ function moveCapability(target: Provider, terminal: boolean): string | undefined
 /** A Chat's move that answers no stop starts no turn: the next message goes to
  * the new provider with what was said before. An older backend starts one. */
 const MOVE_AT_REST_CAPABILITY = "agent_runtime.transition.provider_move.at_rest.v1";
+/** A terminal's is told what was said before as its first message, answers in
+ * one sentence and waits. An older backend lets it go on with the last turn. */
+const TERMINAL_MOVE_AT_REST_CAPABILITY = "agent_runtime.transition.provider_move.terminal.at_rest.v1";
 
 function moveCapabilities(target: Provider, terminal: boolean, atRest: boolean): readonly string[] {
 	const capability = moveCapability(target, terminal);
-	return [...(capability ? [capability] : []), ...(atRest ? [MOVE_AT_REST_CAPABILITY] : [])];
+	return [...(capability ? [capability] : []), ...(atRest ? [terminal ? TERMINAL_MOVE_AT_REST_CAPABILITY : MOVE_AT_REST_CAPABILITY] : [])];
 }
 
 /** Whether a move of an agent to `target` is offered only once
@@ -77,7 +80,7 @@ export function asksBackendForMove(target: Provider, terminal: boolean, atRest =
 }
 
 /** Whether `profileId`'s backend moves an agent to `target` in the view it
- * has, `atRest` without starting a turn there; undefined when that can't be read. */
+ * has, `atRest` without starting work there; undefined when that can't be read. */
 export async function backendMovesAgent(
 	profileId: string,
 	target: Provider,

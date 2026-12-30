@@ -203,7 +203,7 @@ impl Delivery {
             };
             manager
         };
-        state.compactions.pending.wait_for(id, &recipient);
+        state.compactions.pending.load.wait_for(id, &recipient);
         if state
             .compactions
             .terminals

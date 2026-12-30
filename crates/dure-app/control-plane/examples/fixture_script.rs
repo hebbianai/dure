@@ -45,6 +45,8 @@ fn main() -> std::io::Result<()> {
         program: shell.into(),
         search_path: std::env::var_os("PATH"),
     };
+    // Ctrl+C is the script's to answer.
+    let _left_to_the_script = tokio::signal::windows::ctrl_c()?;
     let mut child = std::process::Command::new(&shell.program)
         .args(shell.args(&format!("{call}\n{script}")))
         .arg(&own)

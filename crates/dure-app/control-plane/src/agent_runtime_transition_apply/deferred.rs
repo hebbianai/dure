@@ -938,17 +938,12 @@ async fn wake_once(
     Ok(woken)
 }
 
-/// Records in `current`'s journal, at `expected_journal_revision`, that
-/// `wake_operation_id` wakes its dormant runtime. The journal refuses a
-/// runtime that is no longer that dormant one. A Chat whose provider this host
-/// does not have now stays asleep: once woken, it could not be stopped until
-/// its provider started.
-async fn authorize_wake_locked(
+/// A Chat whose provider this host does not have stays asleep. Once woken,
+/// it could not be stopped until its provider started.
+pub(crate) async fn require_wake_available(
     state: &ServiceState,
     current: &AgentRuntimeTransitionRecordV1,
-    expected_journal_revision: i64,
-    wake_operation_id: OperationIdV1,
-) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, crate::BackendDispatchError> {
+) -> Result<(), crate::BackendDispatchError> {
     let intent = &current.intent;
     if current.is_dormant() {
         crate::agent_spawn_preview::require_active_provider(intent.target_provider_id().as_str())?;
@@ -967,6 +962,19 @@ async fn authorize_wake_locked(
             .new_session_availability(&current.intent.source.provider_id)
             .map_err(crate::structured_provider_runtime_error)?;
     }
+    Ok(())
+}
+
+/// Records in `current`'s journal, at `expected_journal_revision`, that
+/// `wake_operation_id` wakes its dormant runtime. The journal refuses a
+/// runtime that is no longer that dormant one.
+async fn authorize_wake_locked(
+    state: &ServiceState,
+    current: &AgentRuntimeTransitionRecordV1,
+    expected_journal_revision: i64,
+    wake_operation_id: OperationIdV1,
+) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, crate::BackendDispatchError> {
+    require_wake_available(state, current).await?;
     // Nothing has been sent to Hmux under this wake's key yet. If the
     // subfolder frozen when the Agent went to sleep is gone (or no longer
     // inside the same checkout), clear it in the wake authorization

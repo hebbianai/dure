@@ -97,6 +97,7 @@
       "agent_runtime.transition.provider_move.when_idle.v1",
       "agent_runtime.transition.provider_move.terminal.v1",
       "agent_runtime.transition.provider_move.terminal.to_claude.v1",
+      "agent_runtime.transition.provider_move.terminal.at_rest.v1",
       "agent_runtime.transition.keep_current_login.v1",
       "agent_runtime.wake",
       "agent_runtime.wake.message.v1",

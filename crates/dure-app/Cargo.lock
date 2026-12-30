@@ -1117,6 +1117,7 @@ dependencies = [
  "hmux-local-platform",
  "hmux-runtime-contract",
  "hmux-session-protocol",
+ "hmux-session-starter",
  "libc",
  "mach2 0.7.0",
  "reqwest",
@@ -2063,6 +2064,16 @@ dependencies = [
  "hebbian-agent-provider",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "hmux-session-starter"
+version = "0.1.0"
+dependencies = [
+ "dure-code-signature",
+ "getrandom 0.4.3",
+ "libc",
+ "mach2 0.7.0",
 ]
 
 [[package]]
