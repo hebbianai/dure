@@ -67,4 +67,18 @@ fn an_auto_start_in_line_needs_provider_choice_even_without_an_issue() {
     for capability in [queue, choice, progress, batch] {
         assert!(required.contains(&capability));
     }
+
+    body["start"]["workLevel"] = json!({"kind":"medium"});
+    let level = "agent_spawn.work_level.v1";
+    let queued_level = "agent_spawn.queue.work_level.v1";
+    let operation = SupportedOperation::parse(enqueue, &body).unwrap();
+    for capability in [level, queued_level] {
+        let error = operation.required(&selected, &body).unwrap_err();
+        assert_eq!(error.details, Some(json!({"capability":capability})));
+        selected.profile.expected.capabilities.push(capability.into());
+    }
+    let required = operation.required(&selected, &body).unwrap();
+    for capability in [queue, choice, progress, batch, level, queued_level] {
+        assert!(required.contains(&capability));
+    }
 }

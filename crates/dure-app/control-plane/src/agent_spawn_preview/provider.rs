@@ -123,6 +123,7 @@ pub(super) async fn choose(
 pub(crate) async fn check_room(
     state: &ServiceState,
     settings: Settings,
+    level: Option<&work::Request>,
     parent_agent: Option<&dure_app::AgentSpawnParentAgentV1>,
     parent_session: Option<&dure_app::AgentSpawnParentV1>,
 ) -> Result<(), BackendDispatchError> {
@@ -138,7 +139,7 @@ pub(crate) async fn check_room(
         settings,
         None,
         &start_set.set,
-        None,
+        level,
         Instant::now() + CHECK_TIME,
     )
     .await?;

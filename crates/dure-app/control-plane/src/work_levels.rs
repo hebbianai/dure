@@ -51,7 +51,13 @@ pub(crate) async fn dispatch(
                 .await
                 .map_err(store_error)?
             {
-                WorkLevelWriteV1::Saved(document) => (document, false),
+                WorkLevelWriteV1::Saved(document) => {
+                    if document.revision != edit.expected_revision {
+                        state.start_queue.tracker.clear_probe_caches();
+                        state.start_queue.wake.notify_one();
+                    }
+                    (document, false)
+                }
                 WorkLevelWriteV1::Conflict(current) => (current, true),
             }
         }

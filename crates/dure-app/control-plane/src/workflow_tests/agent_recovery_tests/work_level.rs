@@ -1,6 +1,8 @@
 use super::*;
 use dure_app::AgentSpawnJournalStore;
 
+mod queue;
+
 const CAP: &str = "agent_spawn.work_level.v1";
 const PROVIDER: &str = "agent_spawn.provider_choice.v1";
 const SUGGEST: &str = "agent_spawn.suggest_provider.v1";
