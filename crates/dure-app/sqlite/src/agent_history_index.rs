@@ -79,9 +79,13 @@ const READ_BATCH: &str = concat!(
     r#"
 WITH batch AS MATERIALIZED (
     SELECT sequence, created_at_ms,
-           CASE body_type
-               WHEN 'history_boundary' THEN 'boundary'
-               WHEN 'lifecycle' THEN CASE WHEN "#,
+           CASE
+               -- A message cannot be a boundary or a turn. Skip parsing its
+               -- text only for the exact prefix the timeline writes. Other
+               -- encodings (including escaped keys) use the generated type.
+               WHEN body_json GLOB '{"type":"message",*' THEN NULL
+               WHEN body_type = 'history_boundary' THEN 'boundary'
+               WHEN body_type = 'lifecycle' THEN CASE WHEN "#,
     turn_state!(),
     r#" THEN 'turn' END
            END AS kind

@@ -250,7 +250,9 @@ async fn hydration_and_settling_seek_boundaries_in_the_current_epoch_after_upgra
         &store,
         "earlier",
         1,
-        &serde_json::to_string(&gap.body).unwrap(),
+        &serde_json::to_string(&gap.body)
+            .unwrap()
+            .replace("history_boundary", r"history_\u0062oundary"),
     )
     .await;
     insert(&store, epoch, 1, "{").await;
@@ -277,7 +279,28 @@ async fn hydration_and_settling_seek_boundaries_in_the_current_epoch_after_upgra
         );
     }
 
+    // A noncanonical spelling of the boundary type must still be indexed.
+    assert!(
+        crate::agent_history_index::extend(&store.pool, sid, "earlier", 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT is_boundary FROM agent_history_index WHERE timeline_epoch = 'earlier'"
+        )
+        .fetch_one(&store.pool)
+        .await
+        .unwrap()
+    );
     insert(&store, epoch, 2, "{").await;
+    insert(
+        &store,
+        epoch,
+        3,
+        r#"{"type":"message","role":"assistant","markdown":"history_boundary"}"#,
+    )
+    .await;
     assert!(matches!(
         store.agent_history_hydration_authority(sid).await,
         Err(DomainStoreErrorV1::IdentityConflict { .. })

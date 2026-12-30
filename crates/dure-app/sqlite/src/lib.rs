@@ -157,7 +157,7 @@ pub use orchestration::{
 #[derive(Clone)]
 pub struct SqliteDomainStore {
     pool: SqlitePool,
-    // Parallel history reads must leave a connection for incoming requests.
+    // Leave half the pool for incoming requests while Chats recover.
     history_batches: std::sync::Arc<tokio::sync::Semaphore>,
     path: PathBuf,
     schema_info: StoreSchemaInfoV1,
@@ -215,7 +215,7 @@ impl SqliteDomainStore {
         Ok(Self {
             pool,
             history_batches: std::sync::Arc::new(tokio::sync::Semaphore::new(
-                (schema::MAX_CONNECTIONS - 1) as usize,
+                (schema::MAX_CONNECTIONS / 2) as usize,
             )),
             path,
             schema_info,
