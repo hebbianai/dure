@@ -106,6 +106,14 @@ impl<H: CodexUsageHost> AccountUsageReader for CodexUsage<H> {
         })
     }
 
+    fn comparable(login: &Self::Login, reading: &Self::Reading, at: u64) -> super::UsageComparison {
+        if matches!(login, StoredLoginStamp::File { .. }) {
+            super::UsageComparison::codex(reading, at)
+        } else {
+            super::UsageComparison::default()
+        }
+    }
+
     async fn login<'a>(_account: &'a UsageAccount, codex_home: &'a Path) -> Self::Login {
         credential_file_stamp(&codex_home.join(CODEX_AUTH_FILE))
     }

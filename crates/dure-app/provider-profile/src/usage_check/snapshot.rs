@@ -25,6 +25,9 @@ pub struct AccountUsageSnapshot<R> {
     /// login, after a check it could not make until then, and how it went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewal: Option<LoginRenewal>,
+    /// A prior reading of each comparable quota, for this host only.
+    #[serde(default, skip_serializing_if = "super::UsageComparison::is_empty")]
+    pub pace: super::UsageComparison,
     /// When the check first saw this login signed out since its last
     /// successful reading, and the last signed-out fact it saw. Cleared on a
     /// successful reading.

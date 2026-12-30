@@ -9,9 +9,11 @@ pub mod codex_reader;
 pub mod collector;
 pub mod grok_reader;
 pub mod launch;
+mod pace;
 mod snapshot;
 mod stored_login;
 
+pub use pace::UsageComparison;
 pub use snapshot::{
     AccountUsageSnapshot, AntigravityUsageBucket, AntigravityUsageReading, ClaudeExtraUsage,
     ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind, CodexCredits,

@@ -118,6 +118,9 @@ impl AccountUsageReader for ClaudeShaped {
     const HOME_UNAVAILABLE: &'static str = "claude_usage_home_unavailable";
     const CREDENTIAL_UNAVAILABLE: &'static str = "claude_usage_credential_unavailable";
     const UNREACHABLE: &'static [&'static str] = &[crate::usage_check::claude::SERVICE_UNREACHABLE];
+    fn comparable(_login: &Self::Login, reading: &Self::Reading, at: u64) -> UsageComparison {
+        UsageComparison::claude(reading, at)
+    }
     type Reading = ClaudeUsageReading;
     type Context = ();
     type Login = ();
@@ -579,6 +582,7 @@ fn failure_keeps_the_last_success_reading() {
         attempted_at: Some(100),
         error: None,
         renewal: None,
+        pace: Default::default(),
         signed_out: None,
         reading: reading(30.0),
     };
@@ -1697,4 +1701,56 @@ async fn a_round_stops_before_its_next_account_when_its_host_defers() {
     // Past the spacing before the next account's check.
     run_for(&mut run, READ_SPACING + Duration::from_millis(500)).await;
     assert_eq!(reads(&directories), [1, 0]);
+}
+
+#[test]
+fn pace_stays_on_the_host_and_leaves_the_usage_readable_when_malformed() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join(".dure").join(CLAUDE_USAGE_CHECK);
+    let accounts = in_home::<ClaudeShaped>(root.path());
+    let account = UsageAccount {
+        credential_id: Some("acc-a".into()),
+        directory: Some(root.path().join("claude-a")),
+    };
+    let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account.clone())]);
+    accounts.sync(catalog.clone()).1.unwrap();
+    let observe = |at, percent| {
+        let mut value = reading(percent);
+        value.windows[0].resets_at = Some(100_000);
+        accounts.record_checked(&account, at, Ok(value), Some(()));
+    };
+    observe(1, 10.0);
+    observe(30_001, 20.0);
+    let mut file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    assert_eq!(
+        file["snapshots"][0]["pace"],
+        serde_json::json!([
+            [{"modelWeekly":"Fable"},{"capturedAt":1,"usedPercent":10.0,"resetsAt":100_000}]
+        ])
+    );
+    let usage = accounts
+        .login_usage(30_001_000)
+        .pop()
+        .unwrap()
+        .usage
+        .unwrap();
+    assert!(
+        usage
+            .pace
+            .model_weekly("Fable", usage.model_weekly[0].window, 30_001_000)
+            .is_some()
+    );
+    assert!(serde_json::to_value(&usage).unwrap().get("pace").is_none());
+    file["snapshots"][0]["pace"] = serde_json::json!({"unexpected":2});
+    std::fs::write(&cache, serde_json::to_vec(&file).unwrap()).unwrap();
+    let restarted = in_home::<ClaudeShaped>(root.path());
+    restarted.sync(catalog.clone()).1.unwrap();
+    let snapshot = restarted.snapshots().pop().unwrap();
+    assert!(snapshot.pace.is_empty());
+    assert_eq!(snapshot.reading.windows[0].used_percent, 20.0);
+    accounts.sync(BTreeMap::new()).1.unwrap();
+    accounts.sync(catalog).1.unwrap();
+    observe(60_001, 30.0);
+    assert!(accounts.snapshots()[0].pace.is_empty());
 }
