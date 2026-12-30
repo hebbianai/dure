@@ -1221,6 +1221,10 @@ describe("public CI workflow wiring", () => {
     const sensitive = [
       "crates/dure-app/sqlite/src/schema/migration.rs",
       "crates/dure-app/src/agent_runtime_close.rs",
+      "crates/dure-app/provider-runtime/src/private_record.rs",
+      "crates/dure-app/provider-runtime/src/codex_app_server_protocol.rs",
+      "crates/dure-app/provider-runtime/src/provider_sign_in.rs",
+      "crates/dure-app/provider-runtime/src/managed_provider_connection.rs",
       "crates/dure-app/team/src/wire.rs",
       "cli/lib/updater-signature.mjs",
       "hmux/crates/hmux-cli/src/key_removal.rs",
@@ -3174,8 +3178,18 @@ describe("Rust job inputs", () => {
           // text of a source file the crate generates.
           else if (!target.startsWith(`${folder}/`)) unknown.push(`${path}: ${target}`);
         };
+        const relativeInputs = [...source.matchAll(COMPILED)].flatMap(([expression, part]) => {
+          const target = posix.join(posix.dirname(path), part);
+          // On an inline module, #[path] names the folder of its children.
+          // Cover every Rust source there, including target-specific modules.
+          if (expression.startsWith("#[") && !target.startsWith(`${folder}/`) && !files.includes(target)) {
+            const children = files.filter((file) => file.startsWith(`${target}/`) && file.endsWith(".rs"));
+            if (children.length) return children;
+          }
+          return [target];
+        });
         for (const target of [
-          ...[...source.matchAll(COMPILED)].map(([, target]) => posix.join(posix.dirname(path), target)),
+          ...relativeInputs,
           ...[...source.matchAll(COMPILED_FROM_CRATE)].map(([, target]) => posix.join(folder, target)),
         ]) {
           sort(target, found.compiled, found.unresolved);
@@ -3312,6 +3326,7 @@ describe("Rust job inputs", () => {
       'const A: &str = include_str!("../../elsewhere/testdata/a.json");\n' +
         'fn b() { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../elsewhere/b.json"); }\n' +
         '#[path = "../../elsewhere/support.rs"]\nmod support;\n' +
+        '#[path = "../../elsewhere/driver"]\nmod driver { mod native; }\n' +
         'const OWN: &str = include_str!("own.json");\n' +
         'fn own() { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/own.json"); }\n',
     );
@@ -3319,6 +3334,8 @@ describe("Rust job inputs", () => {
       write(`crates/elsewhere/${path}`);
     }
     write("crates/dure-hub-client/tests/own.json");
+    write("crates/elsewhere/driver/native.rs", "mod platform;");
+    write("crates/elsewhere/driver/native/platform.rs", "");
     const inputs = () => repositoryInputs(cwd, "crates/dure-hub-client/Cargo.toml");
     expect(inputs()).toEqual({
       crates: ["crates/dure-hub-client", "crates/new"],
@@ -3336,6 +3353,8 @@ describe("Rust job inputs", () => {
       compiled: [
         "crates/elsewhere/testdata/a.json",
         "crates/elsewhere/support.rs",
+        "crates/elsewhere/driver/native.rs",
+        "crates/elsewhere/driver/native/platform.rs",
         "crates/dure-hub-client/tests/own.json",
         "crates/elsewhere/build.rs",
         "crates/elsewhere/linked.rs",
@@ -3355,6 +3374,8 @@ describe("Rust job inputs", () => {
       ["unresolvedOpened", 'fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("../../elsewhere/b.json"); }'],
       ["unresolvedOpened", 'fn a() { let root = env!("CARGO_MANIFEST_DIR"); format!("{root}/../elsewhere/b.json"); }'],
       ["unresolved", 'include!("../../elsewhere/not-tracked.rs");'],
+      ["unresolved", '#[path = "../../elsewhere/missing"] mod driver { mod native; }'],
+      ["unresolved", 'include!("../../elsewhere/driver");'],
       ["unresolved", 'const A: &str = include_str!(r"../../elsewhere/not-tracked.txt");'],
     ]) {
       write(vectors, source);

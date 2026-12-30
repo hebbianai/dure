@@ -2048,3 +2048,5 @@ mod conformance_support;
 mod opencode_tests;
 #[cfg(test)]
 mod pi_tests;
+#[cfg(test)]
+mod provider_move_tests;

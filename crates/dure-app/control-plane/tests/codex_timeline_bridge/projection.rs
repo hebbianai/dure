@@ -1,4 +1,4 @@
-include!("../../src/codex_timeline_bridge/projection.rs");
+include!("../../../provider-runtime/src/codex_timeline_bridge/projection.rs");
 
 mod turn_failure_reason_tests {
     use super::*;

@@ -47,6 +47,7 @@ export const work: Record<string, string> = {
 	"work.search.old": "{computer}: atualize o Dure para pesquisar as mensagens.",
 	"work.search.part": "{computer}: há conversas demais para pesquisar em todas.",
 	"work.search.started": "início: {when}",
+	"work.search.lastMessage": "última mensagem: {when}",
 	"work.search.more": "Somente os resultados mais recentes são exibidos. Adicione uma palavra para refinar.",
 	"work.conversations.openBeside": "Abrir ao lado",
 	"work.conversations.noRoomBeside": "Sem espaço ao lado. Feche uma primeiro.",

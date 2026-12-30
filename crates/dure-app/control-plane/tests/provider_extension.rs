@@ -2,7 +2,7 @@
 mod support;
 use support::*;
 
-#[path = "../src/backend_dispatch_error.rs"]
+#[path = "../../provider-runtime/src/backend_dispatch_error.rs"]
 // Provider lookup only reports terminal or retryable failures.
 #[allow(dead_code)]
 mod backend_dispatch_error;
@@ -14,13 +14,13 @@ use file_access::may_run;
 // These tests only write scripts.
 #[allow(dead_code)]
 mod fixture_executable;
-#[path = "../src/provider_executable.rs"]
+#[path = "../../provider-runtime/src/provider_executable.rs"]
 // Launch plans resolve a program but do not run the project move probes.
 #[allow(dead_code)]
 mod provider_executable;
 use provider_executable::resolve_provider_executable;
 
-#[path = "../src"]
+#[path = "../../provider-runtime/src"]
 mod source {
     // Other registry fixtures and entry points are used by the library.
     #[allow(dead_code)]
