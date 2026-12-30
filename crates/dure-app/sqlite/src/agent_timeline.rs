@@ -1406,6 +1406,7 @@ async fn apply_provider_event_on(
         ));
     }
 
+    let mut exited = false;
     let mut timeline_changed = false;
     let mut pending_changed = false;
     let mut live_text_changed = false;
@@ -1450,6 +1451,14 @@ async fn apply_provider_event_on(
                 }
                 let appended = append_item_on(connection, &binding, item).await?;
                 timeline_changed |= appended;
+                exited |= appended
+                    && matches!(
+                        &item.body,
+                        AgentTimelineItemBodyV1::Lifecycle {
+                            state: AgentTimelineLifecycleStateV1::SessionExited,
+                            ..
+                        }
+                    );
                 if appended
                     && is_terminal_turn_lifecycle(&item.body)
                     && let Some(turn_id) = &item.turn_id
@@ -1561,6 +1570,15 @@ async fn apply_provider_event_on(
                 .await?;
             }
         }
+    }
+
+    // The provider's last event can arrive after the stop committed.
+    if exited
+        && crate::agent_runtime_close::effective_close_for_agent_on(connection, &binding.agent_id)
+            .await?
+            .is_some_and(|close| close.state == dure_app::AgentRuntimeCloseStateV1::Stopped)
+    {
+        crate::child_result_notices::stopped_on(connection, &binding).await?;
     }
 
     sqlx::query(

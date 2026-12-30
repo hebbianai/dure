@@ -408,7 +408,7 @@ pub use prompt_take_up::waiting_prompts;
 mod failed_turn_resend;
 pub use failed_turn_resend::{
     cut_turn_only_messages, cut_turn_unread_messages, failed_turn_only_message,
-    provider_process_exited,
+    provider_process_exited, stopped_turn_unread_messages,
 };
 
 mod input_shown_once;

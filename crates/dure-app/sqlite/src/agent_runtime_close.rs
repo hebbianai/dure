@@ -612,6 +612,11 @@ async fn update(
     // A stopped Agent keeps no change that could start it again (#3902). A
     // stop that kept its source left the Agent running, with its change.
     if next.state == AgentRuntimeCloseStateV1::Stopped {
+        if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
+            &next.intent.source_authority
+        {
+            crate::child_result_notices::stopped_on(connection, binding).await?;
+        }
         // Removal finalization rechecks and releases the current routes
         // under the move lock. Stopping alone cannot detach any worker.
         crate::agent_runtime_at_rest::forget_stopped_on(connection, &next.intent.source.agent_id)

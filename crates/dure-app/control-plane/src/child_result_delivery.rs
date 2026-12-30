@@ -1388,14 +1388,9 @@ async fn deliver_outcome(
             let Some(_delivery) = child.committing(state).await? else {
                 return Ok(None);
             };
-            if question {
-                state
-                    .store
-                    .supersede_child_steer(operation_id, &observed.marker)
-                    .await
-                    .map_err(crate::orchestration_store_error)?;
-            }
-            if let (AgentInbox::Session(session), Some((record, delivery))) = (&inbox, pending) {
+            let wake = if let (AgentInbox::Session(session), Some((record, delivery))) =
+                (&inbox, pending)
+            {
                 if record.is_settled_message()
                     && !state
                         .store
@@ -1405,16 +1400,7 @@ async fn deliver_outcome(
                 {
                     return Ok(None);
                 }
-                let context = crate::exact_orchestration_context(state, session).await?;
-                crate::interaction_wake::wake_exact_session_delivery(
-                    state,
-                    session,
-                    &context,
-                    &mut [delivery],
-                    now,
-                    true,
-                )
-                .await?;
+                Some((session, delivery))
             } else {
                 send_message(
                     state,
@@ -1424,6 +1410,28 @@ async fn deliver_outcome(
                     &observed,
                     child,
                     (title, markdown),
+                )
+                .await?;
+                None
+            };
+            // A failed open or revision must leave the earlier result
+            // recoverable. A failed wake still leaves a durable question.
+            if question {
+                state
+                    .store
+                    .supersede_child_steer(operation_id, &observed.marker)
+                    .await
+                    .map_err(crate::orchestration_store_error)?;
+            }
+            if let Some((session, delivery)) = wake {
+                let context = crate::exact_orchestration_context(state, session).await?;
+                crate::interaction_wake::wake_exact_session_delivery(
+                    state,
+                    session,
+                    &context,
+                    &mut [delivery],
+                    now,
+                    true,
                 )
                 .await?;
             }

@@ -1970,6 +1970,60 @@ async fn unread_on(
     Ok(unread)
 }
 
+/// The old agent may never resume. Apply the cut-turn evidence to its
+/// open turn without closing it or requeuing the person's own messages.
+pub(crate) async fn stopped_unread_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+) -> Result<Vec<AgentClientMessageIdV1>, DomainStoreErrorV1> {
+    use crate::agent_timeline::{OPEN_TURNS_SQL, provider_process_ended_on};
+    let session = &binding.interaction_session_id;
+    if !provider_process_ended_on(connection, binding).await?
+        || active_transition_on(connection, &binding.agent_id)
+            .await?
+            .is_some()
+        || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM agent_timeline_live_text WHERE interaction_session_id=?1)",
+        )
+        .bind(session.as_str())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|e| map_sqlx("read_unread_message", e))?
+    {
+        return Ok(Vec::new());
+    }
+    let open = sqlx::query_as::<_, (Option<String>, String, i64)>(OPEN_TURNS_SQL)
+        .bind(session.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|e| map_sqlx("read_unread_message", e))?;
+    let Some((_, first, sequence)) = open.first() else {
+        return Ok(Vec::new());
+    };
+    for (turn, message, _) in &open {
+        if message != first {
+            return Ok(Vec::new());
+        }
+        if let Some(turn) = turn {
+            let turn = AgentTurnIdV1::new(turn).map_err(|e| corrupt_identifier("turn_id", e))?;
+            if crate::agent_turn_stop::asked_on(connection, binding, &turn).await? {
+                return Ok(Vec::new());
+            }
+        }
+    }
+    let rows = turn_rows_on(connection, binding, *sequence).await?;
+    let mut unread = Vec::new();
+    if rows.len() <= CUT_TURN_ROWS {
+        for message in dure_app::stopped_turn_unread_messages(&rows) {
+            if again_on(connection, session, message).await?.is_some() {
+                unread.push(message.clone());
+            }
+        }
+    }
+    Ok(unread)
+}
+
 /// The rows from `started_sequence` on, one more than a cut turn may hold.
 async fn turn_rows_on(
     connection: &mut SqliteConnection,

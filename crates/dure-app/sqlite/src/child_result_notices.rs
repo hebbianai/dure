@@ -141,23 +141,47 @@ impl SqliteDomainStore {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|error| map_sqlx("write_child_result_notices", error))?;
-        let mut parts = Vec::new();
-        for mut part in conversation_on(&mut tx, conversation).await? {
-            if part.unhear(dropped) {
-                if current_on(&mut tx, &part).await? {
-                    parts.push(part);
-                } else {
-                    transfer_on(&mut tx, &mut part).await?;
-                    put_on(&mut tx, &[part]).await?;
-                }
-            }
-        }
+        let parts = unhear_on(&mut tx, conversation, dropped).await?;
         put_on(&mut tx, &parts).await?;
         tx.commit()
             .await
             .map_err(|error| map_sqlx("write_child_result_notices", error))?;
         Ok(parts)
     }
+}
+
+/// A stopped agent keeps its own queue. Only moved workers can have
+/// their unread results handed on before this conversation resumes.
+pub(crate) async fn stopped_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+) -> Result<(), DomainStoreErrorV1> {
+    let unread = crate::agent_queued_steer::stopped_unread_on(connection, binding).await?;
+    if !unread.is_empty() {
+        unhear_on(connection, &binding.interaction_session_id, &unread).await?;
+    }
+    Ok(())
+}
+
+/// Transfer moved parts now. Return local changes to the caller, which
+/// only commits them for a turn interrupt.
+async fn unhear_on(
+    connection: &mut SqliteConnection,
+    conversation: &AgentInteractionSessionIdV1,
+    dropped: &[AgentClientMessageIdV1],
+) -> Result<Vec<ChildResultNoticeV1>, DomainStoreErrorV1> {
+    let mut parts = Vec::new();
+    for mut part in conversation_on(connection, conversation).await? {
+        if part.unhear(dropped) {
+            if current_on(connection, &part).await? {
+                parts.push(part);
+            } else {
+                transfer_on(connection, &mut part).await?;
+                put_on(connection, &[part]).await?;
+            }
+        }
+    }
+    Ok(parts)
 }
 
 /// The queue and its recipient must agree in the transaction writing the
@@ -194,6 +218,7 @@ async fn current_on(
     }
     // Older Runs can name only a Session. Use the same owner as delivery
     // when a move back (or removal) has released the last override.
+    // Without a single lead there is no evidence this conversation lost it.
     let Some(session) = session else {
         return Ok(true);
     };
@@ -202,7 +227,7 @@ async fn current_on(
     let recorded = crate::session_agents::recorded_agents(connection, &[session]).await?;
     Ok(
         crate::session_agents::sole_lead(recorded.iter().map(|(_, id)| id), Some(child))
-            .is_some_and(|lead| lead.as_str() == owner),
+            .is_none_or(|lead| lead.as_str() == owner),
     )
 }
 
@@ -335,17 +360,30 @@ pub(crate) async fn refresh_input_on(
 ) -> Result<(), DomainStoreErrorV1> {
     if dure_app::refused_steer_original_id(input.as_str()).is_some() {
         let mut remaining = Vec::new();
-        let mut here = BTreeSet::new();
+        let mut missing: BTreeSet<_> = original
+            .into_iter()
+            .flat_map(|(_, notice)| &notice.parts)
+            .filter_map(|p| p.agent_id.as_ref())
+            .collect();
+        let mut detached = false;
         for mut part in conversation_on(connection, session).await? {
-            let Some(held) = part.pending.iter().chain(&part.heard_part).find(|held| {
+            // A newer outcome can replace the held input without the
+            // worker moving. The earlier notice keeps its original words.
+            let listed = part
+                .pending
+                .as_ref()
+                .or(part.heard_part.as_ref())
+                .and_then(|p| p.agent_id.as_ref())
+                .is_some_and(|child| missing.remove(child));
+            let held = part.pending.iter().chain(&part.heard_part).find(|held| {
                 &held.input_id == input || original.is_some_and(|(id, _)| &held.input_id == id)
-            }) else {
+            });
+            if !listed && held.is_none() {
                 continue;
-            };
-            let current = current_on(connection, &part).await?;
-            if current && let Some(child) = &held.agent_id {
-                here.insert(child.clone());
             }
+            let current = current_on(connection, &part).await?;
+            detached |= !current;
+            let Some(held) = held else { continue };
             let id = held.input_id.clone();
             if !part.unhear(&[id]) {
                 continue;
@@ -360,27 +398,11 @@ pub(crate) async fn refresh_input_on(
                 put_on(connection, &[part]).await?;
             }
         }
-        // A removed parent can get a late refusal after its part left.
-        // Leave an intact fallback frozen, as it was at dispatch.
-        if let Some((_, notice)) = original {
-            let mut detached = false;
-            for child in notice.parts.iter().filter_map(|p| p.agent_id.as_ref()) {
-                if here.contains(child) {
-                    continue;
-                }
-                // Older inputs can have only the timeline text. Without a
-                // Run or a route, no move could have taken their part.
-                if sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(
-                       SELECT 1 FROM agent_notice_parents WHERE agent_id=?1 AND active=1
-                       UNION ALL
-                       SELECT 1 FROM agent_spawn_receipts WHERE planned_agent_id=?1)",
-                )
-                .bind(child.as_str())
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(|error| map_sqlx("check_detached_child_notice", error))?
-                {
+        // An absent input alone proves nothing. Only split the frozen
+        // notice if a route, transfer or removal took a worker away.
+        if original.is_some() && !detached {
+            for child in missing {
+                if detached_on(connection, session, child).await? {
                     detached = true;
                     break;
                 }
@@ -406,6 +428,35 @@ pub(crate) async fn refresh_input_on(
         .await?;
     }
     Ok(())
+}
+
+async fn detached_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    child: &dure_app::AgentIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    use crate::agent_runtime_close::REMOVAL_OWNS_CLOSE;
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS(
+            SELECT 1 FROM agent_interaction_sessions s
+            JOIN agent_notice_parents m ON m.agent_id=?1 AND m.active=1
+            WHERE s.interaction_session_id=?2 AND m.parent_id<>s.agent_id
+            UNION ALL
+            SELECT 1 FROM agent_spawn_receipts r
+            JOIN child_result_notices n USING(operation_id)
+            WHERE r.planned_agent_id=?1 AND (n.interaction_session_id<>?2 OR EXISTS(
+                SELECT 1 FROM child_result_terminal_deliveries d
+                WHERE d.operation_id=r.operation_id AND d.generation>0))
+            UNION ALL
+            SELECT 1 FROM agent_interaction_sessions s
+            JOIN agent_runtime_closes closes ON closes.agent_id=s.agent_id
+            WHERE s.interaction_session_id=?2 AND closes.state='stopped' AND {REMOVAL_OWNS_CLOSE})"
+    )))
+    .bind(child.as_str())
+    .bind(session.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("check_detached_child_notice", error))
 }
 
 async fn part_on(

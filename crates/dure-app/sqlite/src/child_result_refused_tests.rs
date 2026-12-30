@@ -3,6 +3,13 @@ use dure_app::{AgentCompleteTurnEffectV1, AgentNoticeV1, AgentTurnEffectReceiptV
 use sqlx::Row as _;
 
 async fn drained(root: &TempDir) -> (SqliteDomainStore, AgentTurnEffectReceiptV1, AgentNoticeV1) {
+    drained_for(root, &["work-5"]).await
+}
+
+async fn drained_for(
+    root: &TempDir,
+    runs: &[&str],
+) -> (SqliteDomainStore, AgentTurnEffectReceiptV1, AgentNoticeV1) {
     let store = provision(&root.path().join("child-refused.sqlite")).await;
     store
         .record_agent_turn_intent(&start_turn(), None)
@@ -11,7 +18,12 @@ async fn drained(root: &TempDir) -> (SqliteDomainStore, AgentTurnEffectReceiptV1
     let input = queued_notice("child-results-refused", "The child finished.");
     store.enqueue_agent_turn(&input, None).await.unwrap();
     store
-        .put_child_result_notices(&[notice("work-5", Some("child-results-refused"))])
+        .put_child_result_notices(
+            &runs
+                .iter()
+                .map(|run| notice(run, Some("child-results-refused")))
+                .collect::<Vec<_>>(),
+        )
         .await
         .unwrap();
     let expected = tail(&store).await.queued_inputs.inputs[0]
@@ -428,4 +440,73 @@ async fn moving_one_refused_part_keeps_the_sibling_in_the_queue() {
     assert_eq!(queued.len(), 1);
     assert!(queued[0].preview.contains("work-6"));
     assert!(!queued[0].preview.contains("work-5"));
+}
+
+#[tokio::test]
+async fn refusal_keeps_the_earlier_words_after_a_newer_result_was_heard() {
+    refusal_after_newer(&["work-5"]).await;
+}
+
+#[tokio::test]
+async fn refusal_keeps_both_workers_after_a_newer_result_was_heard() {
+    refusal_after_newer(&["work-5", "work-6"]).await;
+}
+
+async fn refusal_after_newer(runs: &[&str]) {
+    let root = TempDir::new().unwrap();
+    let (store, prepared, expected) = drained_for(&root, runs).await;
+    for run in runs {
+        spawn_worker(&store, run, false).await;
+    }
+    let mut newer = notice("work-5", Some("newer"));
+    let pending = newer.pending.as_mut().unwrap();
+    pending.marker = "turn_completed:work-5:2".into();
+    pending.markdown = "Second turn.".into();
+    newer.hear_pending();
+    store
+        .put_child_result_notices(std::slice::from_ref(&newer))
+        .await
+        .unwrap();
+    refuse(&store, &prepared).await;
+    let waiting = tail(&store).await.queued_inputs.inputs;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].notice.as_ref(), Some(&expected));
+    assert_eq!(waiting[0].preview, prepared.intent.input);
+    assert_eq!(
+        store
+            .child_result_notice(&newer.operation_id)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&newer)
+    );
+}
+
+#[tokio::test]
+async fn an_ordinary_terminal_delivery_is_not_a_transfer() {
+    let root = TempDir::new().unwrap();
+    let (store, prepared, expected) = drained(&root).await;
+    spawn_worker(&store, "work-5", false).await;
+    let mut part = notice("work-5", None);
+    let outcome = ChildOutcomeV1::TurnCompleted;
+    let marker = "turn_completed:work-5:2".to_string();
+    part.hear_without_notice(marker.clone(), outcome);
+    let delivered = crate::TerminalPart {
+        run: part.operation_id.clone(),
+        outcome_id: "later".into(),
+        marker,
+        name: "work-5".into(),
+        outcome: Some(outcome),
+        title: "Finished".into(),
+        markdown: "Second turn.".into(),
+    };
+    store
+        .link_child_message(&[delivered], "later")
+        .await
+        .unwrap();
+    store.put_child_result_notices(&[part]).await.unwrap();
+    refuse(&store, &prepared).await;
+    let waiting = tail(&store).await.queued_inputs.inputs;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].notice.as_ref(), Some(&expected));
 }

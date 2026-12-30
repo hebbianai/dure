@@ -10,6 +10,7 @@ enum Case {
     Read,
     Newer,
     Question,
+    FailedQuestion,
     Removed,
     Chat,
 }
@@ -47,6 +48,11 @@ async fn newer_terminal_result_replaces_the_dropped_one() {
 #[tokio::test]
 async fn a_newer_terminal_question_also_replaces_the_dropped_result() {
     dropped(Case::Question).await;
+}
+
+#[tokio::test]
+async fn a_failed_question_write_keeps_the_unread_result() {
+    dropped(Case::FailedQuestion).await;
 }
 
 #[tokio::test]
@@ -97,7 +103,16 @@ async fn dropped(case: Case) {
     };
     if matches!(case, Case::Newer) {
         busy.report(&state, 0, "waiting", ("none", None), "2");
-    } else if matches!(case, Case::Question) {
+    } else if matches!(case, Case::Question | Case::FailedQuestion) {
+        if matches!(case, Case::FailedQuestion) {
+            sqlx::query(
+                "CREATE TRIGGER fail_question BEFORE INSERT ON workflow_interactions
+                BEGIN SELECT RAISE(ABORT, 'injected question failure'); END",
+            )
+            .execute(&sql(&state).await)
+            .await
+            .unwrap();
+        }
         busy.report(
             &state,
             0,
@@ -111,6 +126,19 @@ async fn dropped(case: Case) {
         wakes.requests().len(),
         usize::from(matches!(case, Case::Newer | Case::Question))
     );
+    if matches!(case, Case::FailedQuestion) {
+        assert!(
+            messages(&state, &context, "failed-question")
+                .await
+                .is_empty()
+        );
+        // The question goes away before it can be retried.
+        sqlx::query("DROP TRIGGER fail_question")
+            .execute(&sql(&state).await)
+            .await
+            .unwrap();
+        busy.report(&state, 0, "waiting", ("none", None), "1");
+    }
     if matches!(case, Case::RestartBeforeStop) {
         (state, wakes) = restart(&state).await;
         state
@@ -315,4 +343,150 @@ async fn return_to_terminal(session: bool) {
         .unwrap();
     assert_eq!(wakes.requests().len(), 1);
     assert_eq!(messages(&state, &context, "returned").await.len(), 1);
+}
+
+#[tokio::test]
+async fn stopping_the_agent_transfers_an_unread_steer_without_resume() {
+    stop_agent(Stop::Keep).await;
+}
+
+#[tokio::test]
+async fn removing_the_agent_transfers_an_unread_steer_without_resume() {
+    stop_agent(Stop::Remove).await;
+}
+
+#[tokio::test]
+async fn a_dispatch_stop_transfers_an_unread_steer_without_resume() {
+    stop_agent(Stop::Dispatch).await;
+}
+
+#[tokio::test]
+async fn stopping_the_agent_without_exit_evidence_repeats_nothing() {
+    stop_agent(Stop::NoExit).await;
+}
+
+#[tokio::test]
+async fn stopping_the_agent_after_provider_activity_repeats_nothing() {
+    stop_agent(Stop::Activity).await;
+}
+
+#[tokio::test]
+async fn an_exit_recorded_after_agent_stop_also_releases_the_steer() {
+    stop_agent(Stop::LateExit).await;
+}
+
+enum Stop {
+    LateExit,
+    Keep,
+    Remove,
+    Dispatch,
+    NoExit,
+    Activity,
+}
+
+async fn stop_agent(stop: Stop) {
+    use dure_app::{AgentTimelineLifecycleStateV1 as Life, AgentTimelineMessageRoleV1 as Role};
+    let (_root, state, _, wakes) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 3],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let terminal = manage_coordinator(&state).await;
+    let (mut lead, provider) = chat_coordinator(&state).await;
+    let _project = register_child_project(&state).await;
+    let worker = spawn_registered_child(
+        &state,
+        json!({
+            "agentName":"scout", "parentAgent":{"agentId":lead.binding.agent_id}
+        }),
+    )
+    .await;
+    let host = state
+        .store
+        .agent_checkpoint_binding_authority(&worker.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    lead.commit(
+        &state,
+        vec![
+            lead.lifecycle("start", Life::TurnStarted),
+            lead.message("input", Role::User, "Check on the worker"),
+        ],
+    )
+    .await;
+    report_child(&state, &host, "ready", "waiting", ("none", None), "1");
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    tick(&state, &mut deliveries).await.unwrap();
+    assert_eq!(provider.steered().len(), 1);
+    change(
+        &state,
+        &worker.plan.agent_id,
+        json!({"agentId":terminal}),
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    if matches!(stop, Stop::Activity) {
+        lead.commit(
+            &state,
+            vec![lead.message("reply", Role::Assistant, "I saw the result.")],
+        )
+        .await;
+    }
+    if !matches!(stop, Stop::NoExit | Stop::LateExit) {
+        lead.commit(
+            &state,
+            vec![lead.session_ended("exit", json!({"code":null,"signal":"SIGKILL"}))],
+        )
+        .await;
+    }
+    let close = lead.stop(&state).await;
+    match stop {
+        Stop::LateExit => {
+            lead.write_unannounced(
+                &state,
+                vec![lead.session_ended("exit", json!({"code":null,"signal":"SIGKILL"}))],
+            )
+            .await;
+        }
+        Stop::Remove => {
+            sqlx::query("UPDATE agent_runtime_closes SET removal_json='{}' WHERE operation_id=?1")
+                .bind(close.as_str())
+                .execute(&sql(&state).await)
+                .await
+                .unwrap();
+            state
+                .store
+                .finish_agent_runtime_removal(&close, now_ms().unwrap())
+                .await
+                .unwrap();
+        }
+        Stop::Dispatch => state
+            .store
+            .finish_dispatch_stop_links(&close, now_ms().unwrap())
+            .await
+            .unwrap(),
+        _ => {}
+    }
+    tick(&state, &mut deliveries).await.unwrap();
+    tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    let expected = usize::from(!matches!(stop, Stop::NoExit | Stop::Activity));
+    assert_eq!(wakes.requests().len(), expected);
+    assert_eq!(
+        messages(&state, &context, "agent-stop").await.len(),
+        expected
+    );
+    assert!(
+        state
+            .store
+            .read_queued_agent_turns(&lead.binding.interaction_session_id, 0)
+            .await
+            .unwrap()
+            .inputs
+            .is_empty()
+    );
 }
