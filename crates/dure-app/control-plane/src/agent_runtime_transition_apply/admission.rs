@@ -523,12 +523,13 @@ async fn load_or_admit(
         let profile = &target_execution_profile;
         let switching_account =
             target_provider.is_some() || target_execution_profile != source.execution_profile;
-        if switching_account {
+        if switching_account || (cloud && source_already_stopped) {
             if let Err(err) = crate::project_accounts::check_agent_account_switch(
                 state,
                 &source.agent_id,
                 provider,
                 profile,
+                switching_account,
             )
             .await
             {

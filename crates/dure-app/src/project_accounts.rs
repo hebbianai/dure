@@ -298,6 +298,16 @@ impl EffectiveAccountSetV1 {
         }
     }
 
+    /// The project's own set alone, for an Agent that stays on its account.
+    #[must_use]
+    pub fn without_keeps(self) -> Self {
+        match self {
+            Self::WithKeeps { sets, .. } if sets.is_empty() => Self::Unrestricted,
+            Self::WithKeeps { sets, .. } => Self::Restricted(sets),
+            other => other,
+        }
+    }
+
     /// A keep denies by slot OR identity. A slot can change logins, and the
     /// original login can reappear in a different slot. Never match two unknowns.
     #[must_use]

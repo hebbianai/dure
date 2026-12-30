@@ -6,6 +6,7 @@ import {
 	render,
 	screen,
 	waitFor,
+	within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectAccountsSection } from "@/components/settings/ProjectAccountsSection";
@@ -616,5 +617,42 @@ it("keeps a removed account editable and preserves it when the project set is sa
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 	await waitFor(() =>
 		expect(onKeep).toHaveBeenCalledWith("local", account, [], false),
+	);
+});
+
+it("names the account whose keep can't be read and lets the person clear it", async () => {
+	const { setLang } = await import("@/lib/i18n");
+	setLang("en");
+	const place = {
+		...samplePlaces()[0]!,
+		keeps: {
+			records: [],
+			agents: [],
+			schedules: [],
+			unreadable: [
+				{
+					fileName: "3f9a.json",
+					error: "corrupt",
+					account: { providerId: "claude", accountId: "work" },
+				},
+			],
+		},
+	};
+	const onKeep = vi.fn().mockResolvedValue(undefined);
+	render(
+		<ProjectAccountsSection places={[place]} mainWindow onKeep={onKeep} />,
+	);
+	const line = screen.getByText(/^Couldn’t read the list of projects for Work\./);
+	expect(screen.queryByText(/3f9a/)).toBeNull();
+	const row = line.closest<HTMLElement>("[data-slot=account-keep]")!;
+	fireEvent.click(within(row).getByText("Keep for projects…"));
+	fireEvent.click(within(row).getByRole("button", { name: "Save" }));
+	await waitFor(() =>
+		expect(onKeep).toHaveBeenCalledWith(
+			"local",
+			expect.objectContaining({ accountId: "work" }),
+			[],
+			false,
+		),
 	);
 });

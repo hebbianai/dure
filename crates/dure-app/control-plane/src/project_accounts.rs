@@ -572,13 +572,19 @@ pub(crate) async fn check_account_start(
     }
 }
 
+/// `switching` is false where the Agent goes on with the account it has: a
+/// keep never refuses that, a project's set does.
 pub(crate) async fn check_agent_account_switch(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     provider_id: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
+    switching: bool,
 ) -> Result<(), BackendDispatchError> {
-    let set = effective_set_for_agent(state, agent_id).await?;
+    let mut set = effective_set_for_agent(state, agent_id).await?;
+    if !switching {
+        set = set.without_keeps();
+    }
     if !set.needs_check() {
         return Ok(());
     }
@@ -1425,6 +1431,7 @@ pub(crate) async fn set_keep(
     )?;
     answer.count(&signed, not_written_msg)?;
     write_account_keep(&state.home, &record).map_err(|e| not_written_msg(e.to_string()))?;
+    crate::agent_recovery::other_reset::settings_changed(state);
     Ok(json!({"schemaVersion":1}))
 }
 
@@ -1446,10 +1453,6 @@ pub(crate) async fn list_keeps(
 ) -> Result<Value, BackendDispatchError> {
     let _: ListBody = parse(body, |b: &ListBody| b.schema_version)?;
     let (records, damaged) = list_account_keeps(&state.home).map_err(unreadable_keeps)?;
-    let unreadable: Vec<_> = damaged
-        .into_iter()
-        .map(|e| json!({"fileName":e.file_name,"error":e.error}))
-        .collect();
     let now = now_ms().unwrap_or_default();
     // Use the same observed identities for side effects in the editor: another
     // slot signed into this account is affected too.
@@ -1463,6 +1466,23 @@ pub(crate) async fn list_keeps(
         let ids = observe_identities(state, provider, &reg, &[], now).await;
         observed.insert(provider.clone(), (reg, ids));
     }
+    // A damaged record can't say whose it is, but its file is named for it.
+    let unreadable: Vec<_> = damaged
+        .into_iter()
+        .map(|entry| {
+            let account = observed.iter().find_map(|(provider, (registered, _))| {
+                std::iter::once(PROVIDER_DEFAULT_ACCOUNT_ID_V1)
+                    .chain(registered.iter().map(|p| p.reference_id.as_str()))
+                    .find(|id| dure_app::account_keep_filename(provider, id) == entry.file_name)
+                    .map(|id| json!({"providerId":provider,"accountId":id}))
+            });
+            let mut value = json!({"fileName":entry.file_name,"error":entry.error});
+            if let Some(account) = account {
+                value["account"] = account;
+            }
+            value
+        })
+        .collect();
     let usage = |project: &ProjectIdV1,
                  name: &str,
                  provider: &ProviderIdV1,

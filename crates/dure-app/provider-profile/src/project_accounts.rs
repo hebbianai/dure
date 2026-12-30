@@ -412,10 +412,11 @@ pub fn write_account_keep(
     write_private_atomic(&dir, &path, &bytes)
 }
 
-fn read_keep(path: &Path) -> Result<AccountKeepRecordV1, String> {
-    let bytes = read_private_record(path)
-        .map_err(|e| e.to_string())?
-        .ok_or("missing account keep")?;
+/// `None` when the record was removed since its folder was listed.
+fn read_keep(path: &Path) -> Result<Option<AccountKeepRecordV1>, String> {
+    let Some(bytes) = read_private_record(path).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
     let record: AccountKeepRecordV1 = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     record.validate()?;
     let expected =
@@ -423,7 +424,7 @@ fn read_keep(path: &Path) -> Result<AccountKeepRecordV1, String> {
     if record.project_ids.is_empty() || path.file_name() != Some(expected.as_ref()) {
         return Err("invalid account keep or filename".into());
     }
-    Ok(record)
+    Ok(Some(record))
 }
 
 pub fn list_account_keeps(
@@ -447,7 +448,7 @@ pub fn list_account_keeps(
                 continue;
             }
             match read_keep(&entry.path()) {
-                Ok(record) => records.push(record),
+                Ok(record) => records.extend(record),
                 Err(error) => damaged.push(ProjectAccountsUnreadableFileV1 { file_name, error }),
             }
         }

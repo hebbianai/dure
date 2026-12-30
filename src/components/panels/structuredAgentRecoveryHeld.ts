@@ -50,8 +50,11 @@ export function structuredAgentRecoveryHold({
 	readonly held?: StructuredAgentPaneRecoveryHeld;
 } {
 	const heldDetailText = heldDetail?.keptFor
-        ? t("settings.accountKeep.refusal", {account:heldDetail.account,projects:heldDetail.keptFor.join(", ")})
-        : formatRecoveryHeldDetail(heldDetail, {
+		? t("settings.accountKeep.refusal", {
+				account: heldDetail.account,
+				projects: heldDetail.keptFor.join(", "),
+			})
+		: formatRecoveryHeldDetail(heldDetail, {
 		refusedReason: (target, source) =>
 			t("agents.recovery.notInGroupWith", { target, source }),
 		groupAccountsPrefix: (list) =>

@@ -85,9 +85,7 @@ export function ProjectAccountsSection({
 	const clear = providedClear ?? live.clear;
 	const canEdit = mainWindow ?? isMainWindow();
 	const keep = onKeep ?? live.keep;
-	const shownPlaces = places.filter(
-		(place) => place.projects.length > 0 || place.keeps?.unreadable.length,
-	);
+	const shownPlaces = places.filter((place) => place.projects.length > 0);
 
 	return (
 		<>
@@ -119,16 +117,6 @@ export function ProjectAccountsSection({
 									{place.server?.name ?? t("common.backend.thisComputer")}
 								</h4>
 							)}
-							{place.keeps?.unreadable.map((file) => (
-								<p
-									key={file.fileName}
-									className="text-xs text-status-warn break-all"
-								>
-									{t("settings.accountKeep.damaged", {
-										account: file.fileName,
-									})}
-								</p>
-							))}
 							{!children &&
 								place.keeps &&
 								place.availableAccounts.map((account) => (

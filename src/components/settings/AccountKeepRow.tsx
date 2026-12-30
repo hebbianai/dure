@@ -77,6 +77,11 @@ export function AccountKeepRow({
 	);
 	const matches =
 		keeps?.records.filter((r) => sameKeptAccount(account, r.account)) ?? [];
+	const damaged = keeps?.unreadable.some(
+		(entry) =>
+			entry.account?.providerId === account.providerId &&
+			entry.account.accountId === account.accountId,
+	);
 	const [ids, setIds] = useState<readonly string[] | undefined>(
 		initial ? (record?.projectIds ?? []) : undefined,
 	);
@@ -151,6 +156,11 @@ export function AccountKeepRow({
 					</Button>
 				)}
 			</div>
+			{damaged && (
+				<p className="text-status-warn">
+					{t("settings.accountKeep.damaged", { account: account.label })}
+				</p>
+			)}
 			{canEdit && ids && (
 				<fieldset
 					className="flex min-w-0 flex-col gap-2 rounded-md border border-border/60 bg-background/40 px-3 py-2.5"

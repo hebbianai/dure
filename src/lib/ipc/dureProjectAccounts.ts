@@ -449,9 +449,13 @@ interface AccountUse extends ProjectAllowedAccountV1 {
 	readonly projectId: string;
 	readonly name: string;
 }
+/** `account` is absent when no registered login has this file's name. */
+interface UnreadableAccountKeep extends ProjectAccountsUnreadableEntryV1 {
+	readonly account?: ProjectAllowedAccountV1;
+}
 export interface AccountKeeps {
 	readonly records: readonly AccountKeepRecord[];
-	readonly unreadable: readonly ProjectAccountsUnreadableEntryV1[];
+	readonly unreadable: readonly UnreadableAccountKeep[];
 	readonly agents: readonly AccountUse[];
 	readonly schedules: readonly AccountUse[];
 }
@@ -502,7 +506,12 @@ export async function listAccountKeeps(
 			const r = asRecord(value);
 			if (typeof r?.fileName !== "string" || typeof r.error !== "string")
 				invalidResponse();
-			return { fileName: r.fileName, error: r.error };
+			const account = parseAllowedAccount(r.account);
+			return {
+				fileName: r.fileName,
+				error: r.error,
+				...(account && { account }),
+			};
 		});
 		return {
 			records,

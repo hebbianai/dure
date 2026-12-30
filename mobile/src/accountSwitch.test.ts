@@ -389,9 +389,14 @@ describe("outsideProjectName and project-account refusals (#4643)", () => {
   });
 });
 
-it("explains the keep even with a project context",()=>{
- saveSettingsPreferences({...DEFAULT_SETTINGS_PREFERENCES,language:"en"});
- expect(refusalText("project_accounts_not_allowed","Work is kept for notes.",{project:"cedar",computer:"studio"})).toBe("Work is kept for notes.");
- saveSettingsPreferences({...DEFAULT_SETTINGS_PREFERENCES,language:"ko"});
- expect(refusalText("project_accounts_not_allowed","Work is kept for notes.",{project:"cedar",computer:"studio"})).toBe("Work은(는) notes 프로젝트 전용입니다.");
+it("explains the keep even with a project context", () => {
+  const said = () =>
+    refusalText("project_accounts_not_allowed", "Work is kept for notes.", {
+      project: "cedar",
+      computer: "studio",
+    });
+  saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "en" });
+  expect(said()).toBe("Work is kept for notes.");
+  saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
+  expect(said()).toBe("Work은(는) notes 프로젝트 전용입니다.");
 });

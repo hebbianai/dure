@@ -265,7 +265,6 @@ export function useProjectAccountsSettings(enabled = true) {
 			]);
 			if (!current) return;
 			setHere(localPlace);
-			setThere(new Map());
 			const remoteServers = phoneServers(profiles, hosts);
 			setServers(remoteServers);
 			await Promise.all(

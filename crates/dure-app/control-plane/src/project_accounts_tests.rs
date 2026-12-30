@@ -2083,6 +2083,17 @@ async fn keep_damaged_record_matches_slot_and_current_alias_only() {
             result.unwrap();
         }
     }
+    let listed = request_over_test_connection(
+        state,
+        "account_keeps.list",
+        "account_keeps.v1",
+        json!({"schemaVersion":1}),
+    )
+    .await;
+    assert_eq!(
+        listed["result"]["unreadable"][0]["account"],
+        json!({"providerId":"claude","accountId":"kept"})
+    );
 }
 
 #[tokio::test]
