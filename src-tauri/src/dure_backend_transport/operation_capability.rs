@@ -47,6 +47,11 @@ const AGENT_START_QUEUE: &str = "agent_spawn.queue.v1";
 const PROJECT_ACCOUNTS: &str = "project_accounts.v1";
 /// Person-confirmed manual-move overrides outside a project's account set.
 const PROJECT_ACCOUNTS_MANUAL_MOVE: &str = "project_accounts.manual_move.v1";
+/// Per-agent usage detail (#5199, #5223, #5249). Older backends omit the breakdown.
+pub(super) const ACCOUNT_USAGE_BY_AGENT_OPERATION: &str = "account_usage.by_agent";
+pub(super) const ACCOUNT_USAGE_BY_AGENT: &str = "account_usage.by_agent.v1";
+const ACCOUNT_USAGE_BY_AGENT_COMPARE: &str = "account_usage.by_agent.compare.v1";
+const ACCOUNT_USAGE_BY_AGENT_MODELS: &str = "account_usage.by_agent.models.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -436,6 +441,11 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         capability: "provider_launch_defaults.features.v1",
     },
     BodyCapability {
+        operations: &[ACCOUNT_USAGE_BY_AGENT_OPERATION],
+        applies: |body| body.get("compare").is_some(),
+        capability: ACCOUNT_USAGE_BY_AGENT_COMPARE,
+    },
+    BodyCapability {
         operations: &["schedule.occurrences", "schedule.inspect"],
         applies: |body| {
             body.get("includeRuntime")
@@ -596,6 +606,9 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | AGENT_START_QUEUE
                     | PROJECT_ACCOUNTS
                     | PROJECT_ACCOUNTS_MANUAL_MOVE
+                    | ACCOUNT_USAGE_BY_AGENT
+                    | ACCOUNT_USAGE_BY_AGENT_COMPARE
+                    | ACCOUNT_USAGE_BY_AGENT_MODELS
             ) && enabled_in_build(capability)
         })
 }
@@ -628,6 +641,31 @@ pub(super) fn schedule_removal_pause(operation: &str, declared: &[String]) -> Op
     const REMOVAL_PAUSE: &str = "schedule.removal_pause_v1";
     (operation == "schedule.list" && declared.iter().any(|name| name == REMOVAL_PAUSE))
         .then_some(REMOVAL_PAUSE)
+}
+
+/// Extra `account_usage.by_agent` capabilities declared by the backend (#5199, #5223, #5249).
+/// `compare.v1` enables the own/fork/unknown split even without `compare: true`;
+/// `models.v1` adds cross-login per-model aggregation only when `compare.v1` is also
+/// declared and no `accountId` filter is set.
+pub(super) fn account_usage_by_agent_optional(
+    body: &serde_json::Value,
+    declared: &[String],
+) -> Vec<&'static str> {
+    let mut extras = Vec::new();
+    let has_compare = declared
+        .iter()
+        .any(|name| name == ACCOUNT_USAGE_BY_AGENT_COMPARE);
+    if has_compare {
+        extras.push(ACCOUNT_USAGE_BY_AGENT_COMPARE);
+        if body.get("accountId").is_none()
+            && declared
+                .iter()
+                .any(|name| name == ACCOUNT_USAGE_BY_AGENT_MODELS)
+        {
+            extras.push(ACCOUNT_USAGE_BY_AGENT_MODELS);
+        }
+    }
+    extras
 }
 
 /// The missed word to continue a stopped turn (#4621), in every answer that
@@ -2166,5 +2204,121 @@ mod tests {
                 "{operation}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn account_usage_by_agent_negotiates_v1_compare_and_models_independently() {
+        use super::super::{
+            required_capabilities, serialize_request, ProfileEndpoint, SupportedOperation,
+        };
+        use dure_backend_client::test_support::ssh_selected;
+        use serde_json::{json, Value};
+
+        for capability in [
+            super::ACCOUNT_USAGE_BY_AGENT,
+            super::ACCOUNT_USAGE_BY_AGENT_COMPARE,
+            super::ACCOUNT_USAGE_BY_AGENT_MODELS,
+        ] {
+            assert!(
+                !super::requestable_capabilities().any(|name| name == capability),
+                "older hosts should not require {capability}"
+            );
+        }
+        assert_eq!(
+            super::window_may_send(
+                super::ACCOUNT_USAGE_BY_AGENT_OPERATION,
+                Some("server"),
+                true,
+                false
+            ),
+            Ok(())
+        );
+        let compare_body = json!({"schemaVersion": 1, "hours": 24, "compare": true});
+        let plain_body = json!({"schemaVersion": 1, "hours": 24});
+        let account_body =
+            json!({"schemaVersion": 1, "hours": 24, "accountId": "work", "compare": true});
+
+        // Host predating v1 fails immediately on v1 even when compare is requested.
+        let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let compare_op =
+            SupportedOperation::parse(super::ACCOUNT_USAGE_BY_AGENT_OPERATION, &compare_body)
+                .unwrap();
+        let err = compare_op.required(&selected, &compare_body).unwrap_err();
+        assert_eq!(err.code, "backend_transport_capability_missing");
+        assert_eq!(
+            err.details,
+            Some(json!({"capability": super::ACCOUNT_USAGE_BY_AGENT}))
+        );
+
+        // Host with v1 only refuses compare.v1 and accepts plain body with base capabilities only.
+        selected
+            .profile
+            .expected
+            .capabilities
+            .push(super::ACCOUNT_USAGE_BY_AGENT.into());
+        let base = required_capabilities(&selected, super::ACCOUNT_USAGE_BY_AGENT).unwrap();
+        let err = compare_op.required(&selected, &compare_body).unwrap_err();
+        assert_eq!(err.code, "backend_transport_capability_missing");
+        assert_eq!(
+            err.details,
+            Some(json!({"capability": super::ACCOUNT_USAGE_BY_AGENT_COMPARE}))
+        );
+        let plain_op =
+            SupportedOperation::parse(super::ACCOUNT_USAGE_BY_AGENT_OPERATION, &plain_body)
+                .unwrap();
+        assert_eq!(plain_op.required(&selected, &plain_body).unwrap(), base);
+
+        // Host with v1 + compare.v1 (without models.v1) sends base + compare.v1 on both bodies.
+        selected
+            .profile
+            .expected
+            .capabilities
+            .push(super::ACCOUNT_USAGE_BY_AGENT_COMPARE.into());
+        let mut with_compare = base.clone();
+        with_compare.push(super::ACCOUNT_USAGE_BY_AGENT_COMPARE);
+        assert_eq!(
+            compare_op.required(&selected, &compare_body).unwrap(),
+            with_compare
+        );
+        assert_eq!(
+            plain_op.required(&selected, &plain_body).unwrap(),
+            with_compare
+        );
+
+        // Host with v1 + compare.v1 + models.v1 appends models.v1 when unfiltered, omits for accountId.
+        selected
+            .profile
+            .expected
+            .capabilities
+            .push(super::ACCOUNT_USAGE_BY_AGENT_MODELS.into());
+        let mut with_models = with_compare.clone();
+        with_models.push(super::ACCOUNT_USAGE_BY_AGENT_MODELS);
+        let full = compare_op.required(&selected, &compare_body).unwrap();
+        assert_eq!(full, with_models);
+        let wire = serialize_request(
+            &selected,
+            "usage-1",
+            compare_op.name,
+            &compare_body,
+            &full,
+            None,
+        )
+        .unwrap();
+        let request: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(
+            request["expected"]["requiredCapabilities"],
+            json!(with_models)
+        );
+        let account_op =
+            SupportedOperation::parse(super::ACCOUNT_USAGE_BY_AGENT_OPERATION, &account_body)
+                .unwrap();
+        assert_eq!(
+            account_op.required(&selected, &account_body).unwrap(),
+            with_compare
+        );
     }
 }

@@ -16,5 +16,6 @@ export function useStatsPageState() {
   // 기간은 저장한다 — 화면을 닫을 때마다 기본값으로 돌아가면, 짧은 창을 고른
   // 이유(첫 스캔이 분 단위로 걸린다)가 매번 무효가 된다.
   const savedDays = useStore((st) => st.uiPrefs?.usageScanDays);
-  return { stats, accounts, providers, savedScan, setUi, savedDays };
+  const sshHosts = useStore((st) => st.sshHosts);
+  return { stats, accounts, providers, savedScan, setUi, savedDays, sshHosts };
 }
