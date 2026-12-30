@@ -206,7 +206,7 @@ describe("dure run --hand-off", () => {
   it("names the reason a backend can't be used", async () => {
     const error = Object.assign(new Error("the Hmux discovery root must be an existing absolute directory"),
       { code: "local_backend_hmux_discovery_root_invalid" });
-    await expect(planHandOff({ ...input, backend: { error }, caller: undefined, requestBackend })).rejects.toBe(error);
+    await expect(planHandOff({ ...input, backend: { error }, caller: undefined })).rejects.toBe(error);
   });
 
   it("keeps workers on a hand-off that starts now", () => {
