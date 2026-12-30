@@ -163,6 +163,15 @@ fn a_silent_start_at_the_resume_choice_takes_one_enter_only_on_the_summary() {
         assert!(replay.input_reserved_for_person());
         let id = raised.attention_id.as_deref().unwrap();
         assert_eq!(admits(&replay, id, "Enter"), summary, "{screen}");
+        if screen == RESUME_MENU {
+            replay.ingest_output(b"\r\n  Another question?").unwrap();
+            assert!(!admits(&replay, id, "Enter"), "recheck the live screen");
+            replay.expire_agent_runtime_state(Instant::now()).unwrap();
+            assert_eq!(
+                replay.agent_runtime_state().unwrap().input_reason,
+                Some(AgentInputReason::StartHeld)
+            );
+        }
         replay.record_controller_key_input();
         assert!(!admits(&replay, id, "Enter"));
     }
