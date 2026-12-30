@@ -178,6 +178,91 @@ fn a_silent_start_at_the_resume_choice_takes_one_enter_only_on_the_summary() {
 }
 
 #[test]
+fn windows_managed_launch_shows_the_resume_choice_before_the_first_report() {
+    use super::super::start_hold::{StartEnd, StartObstacle, UNNAMED_OBSTACLE_GRACE};
+    use super::start_hold::start_behind;
+
+    let mut replay = TerminalReplay::new(fence(), 16, 80, TerminalReplayLimits::default()).unwrap();
+    replay.observe_direct_agent_launch();
+    replay.observe_provider_start(
+        Some(AgentProvider::Claude),
+        Some(start_behind(
+            StartObstacle::Unnamed,
+            StartEnd::ProgramStatusOrReport,
+        )),
+    );
+    replay
+        .observe_agent_identity(AgentIdentityObservation::managed_launch(
+            AgentProvider::Claude,
+        ))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state_at(
+            AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProcessLifecycle),
+            Instant::now() - UNNAMED_OBSTACLE_GRACE,
+        )
+        .unwrap();
+    assert!(replay.agent_runtime_state().is_none());
+    replay.ingest_output(RESUME_MENU.as_bytes()).unwrap();
+    replay.expire_agent_runtime_state(Instant::now()).unwrap();
+    let raised = replay.agent_runtime_state().expect("publish the menu");
+    assert_eq!(raised.input_reason, Some(AgentInputReason::ResumeChoice));
+    assert!(!replay.is_semantically_quiescent());
+    let id = raised.attention_id.clone().unwrap();
+    assert!(admits(&replay, &id, "Enter"));
+    replay.ingest_output(b"\x1b[?2026h").unwrap();
+    replay.expire_agent_runtime_state(Instant::now()).unwrap();
+    assert!(!admits(&replay, &id, "Enter"));
+    replay.ingest_output(b"\x1b[?2026l").unwrap();
+    replay.expire_agent_runtime_state(Instant::now()).unwrap();
+    assert!(admits(&replay, &id, "Enter"));
+}
+
+#[test]
+fn a_resume_choice_repaint_does_not_forget_a_key() {
+    let mut replay = with_menu(AgentProvider::Claude, RESUME_MENU);
+    let (raised, opened) = raise_dialog(&mut replay);
+    let id = raised.attention_id.as_deref().unwrap();
+    replay.record_controller_key_input();
+    for paint in [
+        "\x1b[?2026h\x1b[2J\x1b[H".to_owned(),
+        format!("{RESUME_MENU}\x1b[?2026l"),
+        format!("\x1b[2J\x1b[H{RESUME_MENU}"),
+    ] {
+        replay.ingest_output(paint.as_bytes()).unwrap();
+        replay
+            .expire_agent_runtime_state(opened + TERMINAL_DIALOG_GRACE)
+            .unwrap();
+        let current = replay.agent_runtime_state().unwrap();
+        assert_eq!(current.input_reason, Some(AgentInputReason::ResumeChoice));
+        assert_eq!(current.attention_id, raised.attention_id);
+        assert!(!admits(&replay, id, "Enter"));
+    }
+    // Without synchronized output, the poll can see a blank screen between
+    // clear and repaint. The old id expires, but the same dialog holds keys.
+    replay.ingest_output(b"\x1b[2J\x1b[H").unwrap();
+    replay
+        .expire_agent_runtime_state(opened + TERMINAL_DIALOG_GRACE)
+        .unwrap();
+    assert_eq!(
+        person_wait(replay.agent_runtime_state().unwrap()),
+        DIALOG_WAIT
+    );
+    replay.ingest_output(RESUME_MENU.as_bytes()).unwrap();
+    replay
+        .expire_agent_runtime_state(opened + TERMINAL_DIALOG_GRACE)
+        .unwrap();
+    let redrawn = replay.agent_runtime_state().unwrap();
+    assert_eq!(redrawn.input_reason, Some(AgentInputReason::ResumeChoice));
+    assert_ne!(redrawn.attention_id, raised.attention_id);
+    assert!(!admits(
+        &replay,
+        redrawn.attention_id.as_deref().unwrap(),
+        "Enter"
+    ));
+}
+
+#[test]
 fn resume_choice_needs_all_four_lines_at_the_end_of_the_right_terminal() {
     for screen in [
         RESUME_MENU.replace("1. Resume from summary", "1. Resume"),
