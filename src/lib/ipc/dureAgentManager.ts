@@ -263,6 +263,7 @@ export type MoveNotice =
 	| {
 			readonly agentId: string;
 			readonly name?: string;
+			readonly reason?: "unchanged" | "quiet";
 	  };
 
 /** Release a local listing first for top level and back, even if the server is away. */
@@ -303,9 +304,8 @@ async function recordChoice(
 ): Promise<ReadonlyMap<string, MoveNotice> | undefined> {
 	const request = requester(source.profileId, invokeCommand);
 	const body = { ...requestBody(source, agentIds), managerChoice };
-	let listing: MoveNotice | undefined = source.serverProfileId
-		? "unchanged"
-		: undefined;
+	const listing = Boolean(source.serverProfileId);
+	let legacy = false;
 	const { result } = await request(
 		"agent_manager.choose",
 		listing ? body : { ...body, caller: null },
@@ -315,7 +315,7 @@ async function recordChoice(
 			!dureBackendCapabilityMissing(error, "agent_manager.notices.v1")
 		)
 			throw error;
-		listing = "update";
+		legacy = true;
 		return request("agent_manager.choose", body);
 	});
 	const receipt = asRecord(result);
@@ -335,44 +335,36 @@ async function recordChoice(
 		throw invalidResponse();
 	}
 	if (managerChoice === LET_GO) return;
-	if (listing) {
-		const notice = listing;
-		return new Map(agentIds.map((id) => [id, notice] as const));
-	}
 	const notes = new Map<string, MoveNotice>();
-	if (Array.isArray(receipt.unchangedResults)) {
-		for (const id of agentIds) {
-			if (receipt.unchangedResults.includes(id)) notes.set(id, "unchanged");
-		}
-	}
-	if (!("topLevel" in managerChoice)) {
-		for (const id of agentIds) {
-			if (
-				Array.isArray(receipt.listingOnly) &&
-				receipt.listingOnly.includes(id)
-			)
-				notes.set(id, "unsent");
-			if (
-				Array.isArray(receipt.leadsNotTold) &&
-				receipt.leadsNotTold.includes(id)
-			)
-				notes.set(id, "quiet");
-		}
-		return notes.size ? notes : undefined;
-	}
-	if (!receipt.noticeParents) return notes.size ? notes : undefined;
 	const parents = readNoticeParents(receipt.noticeParents);
 	const names = asRecord(receipt.names);
+	const top = "topLevel" in managerChoice;
 	for (const id of agentIds) {
+		if (legacy) {
+			notes.set(id, "update");
+			continue;
+		}
+		if (!top && Array.isArray(receipt.listingOnly) && receipt.listingOnly.includes(id)) {
+			notes.set(id, "unsent");
+			continue;
+		}
+		const unchanged = listing ||
+			(Array.isArray(receipt.unchangedResults) && receipt.unchangedResults.includes(id));
+		const quiet = Array.isArray(receipt.leadsNotTold) && receipt.leadsNotTold.includes(id);
+		const reason = unchanged ? "unchanged" : !top && quiet ? "quiet" : undefined;
 		const agentId = parents?.get(id);
-		if (!agentId) continue;
+		if (!agentId) {
+			if (reason) notes.set(id, reason);
+			continue;
+		}
 		const name = names?.[agentId];
 		notes.set(id, {
 			agentId,
-			...(typeof name === "string" && name.trim() ? { name } : {}),
+			...(reason ? { reason } : {}),
+			...(typeof name === "string" && name.trim() && name !== agentId ? { name } : {}),
 		});
 	}
-	return notes;
+	return notes.size ? notes : undefined;
 }
 
 export interface AgentNameChangeV1 {

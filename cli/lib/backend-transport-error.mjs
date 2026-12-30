@@ -197,11 +197,19 @@ function parseQueueWaitReason(reason) {
 }
 
 function moveRefusal({ code, details }) {
-  if (code !== "agent_manager_not_parent" || !isDureDomainIdV1(details?.parentId) ||
-      !isDureDomainIdV1(details?.workerId)) return {};
-  const named = (id, name) => typeof name === "string" && name !== id && /^[^\p{C}]{1,256}$/u.test(name)
-    ? `${name} (${id})` : id;
-  return { parent: named(details.parentId, details.parentName), worker: named(details.workerId, details.workerName) };
+  if (!isDureDomainIdV1(details?.workerId)) return {};
+  const { workerId, workerName, parentId, parentName, host } = details;
+  const label = (name) => typeof name === "string" && name.trim() && /^[^\p{C}]{1,256}$/u.test(name);
+  const worker = label(workerName) && workerName !== workerId ? workerName : undefined;
+  if (code === "agent_manager_client_link" && worker) return { worker, ...(label(host) ? { host } : {}) };
+  if (!isDureDomainIdV1(parentId)) return {};
+  const parent = label(parentName) && parentName !== parentId ? parentName : undefined;
+  if (code === "agent_manager_not_parent") return {
+    parent: parent ? `${parent} (${parentId})` : parentId,
+    worker: worker ? `${worker} (${workerId})` : workerId,
+  };
+  return worker && parent && (code === "agent_manager_start_gone" || code === "agent_manager_steer_pending")
+    ? { worker, parent } : {};
 }
 
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`

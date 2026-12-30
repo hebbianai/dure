@@ -221,6 +221,14 @@ async fn agent_manager_refuses_unrelated_callers_and_unproven_targets_and_keeps_
     let changed = change(&state, id, next, lead).await.unwrap();
     assert_eq!(changed["leadsNotTold"], json!([id]));
     assert_eq!(children(&state, "chat-coordinator").await.len(), 1);
+    let target = &busy.runs[1].plan.agent_id;
+    assert_eq!(changed["noticeParents"][id.as_str()], json!(target));
+    assert_eq!(changed["names"][target.as_str()], "next");
+    let back = change(&state, id, json!({"runParent":true}), Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(back["noticeParents"][id.as_str()], "chat-coordinator");
+    assert_eq!(back["names"]["chat-coordinator"], "Chat coordinator");
 }
 
 #[tokio::test]
@@ -792,12 +800,13 @@ async fn agent_manager_keeps_the_recipient_when_the_starting_parent_is_gone() {
         .unwrap();
     let pool = sql(&state).await;
     sqlx::query("INSERT INTO agent_runtime_closes (operation_id,idempotency_key,agent_id,state,journal_revision,record_json,removal_json,created_at_ms,updated_at_ms) VALUES ('gone','gone','chat-coordinator','stopped',2,'{}',json_object('completedAtMs',3),1,1)").execute(&pool).await.unwrap();
+    let error = change(&state, id, json!({"runParent":true}), Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "agent_manager_start_gone");
     assert_eq!(
-        change(&state, id, json!({"runParent":true}), Value::Null)
-            .await
-            .unwrap_err()
-            .code,
-        "agent_manager_start_gone"
+        error.details.unwrap(),
+        json!({"workerId":id,"workerName":"one","parentId":next,"parentName":"two"})
     );
     assert_eq!(children(&state, next.as_str()).await.len(), 1);
 }
@@ -815,6 +824,14 @@ async fn client_parent_keeps_results_on_all_person_moves() {
     .await;
     let id = &run.plan.agent_id;
     let local = known_agent(&state, "local", "project-one").await;
+    // A CLI on another computer cannot claim an agent here. It asks for
+    // a list change without a caller and resolves the name on its side.
+    let listed =
+        super::agent_manager_tests::choose(&state, &[id.as_str()], json!({"agentId":local}))
+            .await
+            .unwrap();
+    assert_eq!(listed["noticeParents"][id.as_str()], "remote-lead");
+    assert!(listed["names"]["remote-lead"].is_null());
     for choice in [
         json!({"agentId":local}),
         json!({"topLevel":true}),
@@ -824,11 +841,33 @@ async fn client_parent_keeps_results_on_all_person_moves() {
             .await
             .unwrap_err();
         assert_eq!(err.code, "agent_manager_client_link");
+        let details = err.details.unwrap();
+        assert_eq!(details["workerId"], json!(id));
+        assert_eq!(details["workerName"], "fix-12");
+        assert!(details.get("host").is_none());
         let answer = change(&state, id, choice, Value::Null).await.unwrap();
         assert_eq!(answer["unchangedResults"], json!([id]));
+        assert_eq!(answer["noticeParents"][id.as_str()], "remote-lead");
         assert!(answer.get("listingOnly").is_none());
         assert!(state.store.notice_parents().await.unwrap().is_empty());
     }
+    sqlx::query(
+        "INSERT INTO client_outbox_clients(client_id,label,last_seen_at_ms) VALUES(?1,'Studio',?2)",
+    )
+    .bind(super::client_outbox_tests::COMPUTER)
+    .bind(now_ms().unwrap())
+    .execute(&sql(&state).await)
+    .await
+    .unwrap();
+    let error = change(
+        &state,
+        id,
+        json!({"topLevel":true}),
+        json!({"agentId":local}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.details.unwrap()["host"], "Studio");
 }
 
 async fn dispatch_stop(state: &ServiceState, operation: &OperationIdV1) {
@@ -909,7 +948,12 @@ async fn a_timed_out_move_cannot_commit_late() {
     .await
     .expect("a move cannot wait for the caller to give up");
     drop(delivery);
-    assert_eq!(result.unwrap_err().code, "agent_manager_steer_pending");
+    let error = result.unwrap_err();
+    assert_eq!(error.code, "agent_manager_steer_pending");
+    assert_eq!(
+        error.details.unwrap(),
+        json!({"workerId":id,"workerName":"worker","parentId":"chat-coordinator","parentName":"Chat coordinator"})
+    );
     assert!(state.store.notice_parents().await.unwrap().is_empty());
     assert!(
         state

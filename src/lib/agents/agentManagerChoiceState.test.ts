@@ -4,6 +4,7 @@ import {
 	type AgentManagerLinkSyncDependencies,
 	installAgentManagerLinkSync,
 } from "@/lib/agents/agentManagerLinkSync";
+import { reportAgentManagerMoveFailures } from "@/lib/agents/agentManagerMoveReport";
 import { withReportedAgentManagerLinks } from "@/lib/agents/relations/agentManagerLink";
 import { currentLang, setLang } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
@@ -32,12 +33,16 @@ const choiceOf = (id: string) =>
 
 describe("chooseAgentManagers", () => {
 	it.each([
-		["unchanged", "Its results still go where they went before."],
-		["unsent", "Its results aren't sent to the new parent."],
-		["update", "Update the backend for results to follow."],
+		["unchanged", "Scout moved in the list only. Its results still go to the agent that started it."],
+		[{ reason: "unchanged", agentId: "unknown" }, "Scout moved in the list only. Its results still go to the agent that started it."],
+		[{ reason: "unchanged", agentId: "lead" }, "Scout moved in the list only. Its results still go to Sam."],
+		[{ reason: "unchanged", agentId: "unknown", name: "Lee" }, "Scout moved in the list only. Its results still go to Lee."],
+		[{ reason: "quiet", agentId: "unknown", name: "Lee" }, "Scout moved. Its notices are off, so Lee won't hear from it."],
+		["unsent", "Scout moved in the list only. It tells nobody of its results."],
+		["update", "Scout moved in the list only. Update Dure on this computer so its results follow the move."],
 		[
 			"quiet",
-			"Its notices are off. The new parent won't hear from this worker.",
+			"Scout moved. Its notices are off, so Sam won't hear from it.",
 		],
 	] as const)("explains a move with results %s", async (notice, reason) => {
 		const lang = currentLang();
@@ -45,15 +50,68 @@ describe("chooseAgentManagers", () => {
 		const show = vi.spyOn(toast, "showToast").mockReturnValue(1);
 		try {
 			const worker = managedAgentFixture({ id: "worker", name: "Scout", nameSupplied: true });
-			useStore.setState({ agents: [worker] });
+			const lead = managedAgentFixture({ id: "lead", name: "Sam", nameSupplied: true });
+			useStore.setState({ agents: [worker, lead] });
 			await chooseAgentManagers(
 				["worker"],
 				{ agentId: "lead" },
 				async () => new Map([["worker", notice]]),
 			);
 			expect(show.mock.calls.map(([text]) => text)).toEqual([
-				expect.stringContaining(reason),
+				reason,
 			]);
+		} finally {
+			show.mockRestore();
+			setLang(lang);
+		}
+	});
+
+	it.each(["chat", "ssh"])("names the saved server for an older %s backend", async (kind) => {
+		const lang = currentLang();
+		setLang("en");
+		const show = vi.spyOn(toast, "showToast").mockReturnValue(1);
+		const { sshHosts } = useStore.getState();
+		try {
+			const worker = kind === "chat" ? chatAgent("worker", "build-box") : managedAgentFixture({
+				id: "worker",
+				runtimeBinding: {
+					schemaVersion: 1, runtime: "hmux_managed_v1", source: "ssh", hostId: "build-box",
+					backendProfileId: "other-profile", sessionId: "s", workspaceId: "ws",
+					createIdempotencyKey: "create", commandBridgeNonce: "nonce",
+				},
+			});
+			useStore.setState({
+				agents: [{ ...worker, name: "Scout", nameSupplied: true }],
+				sshHosts: [{ id: "build-box", name: "Studio", host: "example.org", port: 22, user: "me", auth: "auto" }],
+			});
+			await chooseAgentManagers(["worker"], { runParent: true }, async () => new Map([["worker", "update" as const]]));
+			expect(show.mock.calls.map(([text]) => text)).toEqual([
+				"Scout moved in the list only. Update Dure on Studio so its results follow the move.",
+			]);
+		} finally {
+			useStore.setState({ sshHosts });
+			show.mockRestore();
+			setLang(lang);
+		}
+	});
+
+	const names = { workerName: "Scout", parentName: "Sam", workerId: "worker", parentId: "lead" };
+	it.each([
+		["agent_manager_start_gone", names, ["worker"], "The agent that started Scout has ended, so Scout can't go back to it. Its results still go to Sam."],
+		["agent_manager_steer_pending", names, ["worker"], "Couldn't move Scout while Sam was receiving a message. Try again."],
+		["agent_manager_steer_pending", names, ["other", "worker"], "Couldn't move 2 agents. Couldn't move Scout while Sam was receiving a message. Try again."],
+		["agent_manager_start_gone", {}, ["worker"], "The backend didn't record the move. Try again."],
+	] as const)("reports %s for %j and %j", async (code, details, ids, expected) => {
+		const lang = currentLang();
+		setLang("en");
+		const show = vi.spyOn(toast, "showErrorToast").mockReturnValue(1);
+		try {
+			useStore.setState({ agents: ids.map((id) => managedAgentFixture({ id })) });
+			const failures = await chooseAgentManagers(ids, { runParent: true }, async () => {
+				throw new DureBackendRequestError(code, "refused", { kind: "operation", disposition: "retry_same" }, details);
+			});
+			reportAgentManagerMoveFailures(failures);
+			expect(show.mock.calls.map(([text]) => text)).toEqual([expected]);
 		} finally {
 			show.mockRestore();
 			setLang(lang);

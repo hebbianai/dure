@@ -2027,6 +2027,21 @@ async fn the_recorded_runs_are_read_back_for_the_children_asked_about() {
             links
         );
     }
+    let moved = crate::agent_manager::choose(
+        &state,
+        &json!({
+            "schemaVersion": 1, "profileId": "remote-a", "agentIds":[CHILD],
+            "managerChoice":{"agentId":"coordinator-1"}
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved["noticeParents"][CHILD], "coordinator-1");
+    assert!(
+        moved["names"]["coordinator-1"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty())
+    );
 }
 
 const COMPUTER: &str = "computer-0123456789abcdef";

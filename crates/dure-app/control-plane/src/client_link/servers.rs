@@ -176,12 +176,21 @@ pub(crate) async fn put_under(
     profile_id: &str,
     agent_ids: &[AgentIdV1],
     manager: Option<&AgentIdV1>,
-) -> Result<Vec<bool>, BackendDispatchError> {
+) -> Result<(Vec<bool>, BTreeMap<AgentIdV1, AgentIdV1>), BackendDispatchError> {
     let (now, server) = server_at(state, profile_id).await?;
+    let parents = if manager.is_some() {
+        state
+            .store
+            .client_link_run_parents((profile_id, &now.destination.backend_id), agent_ids)
+            .await
+            .map_err(|error| WIRE.store_error(error))?
+    } else {
+        BTreeMap::new()
+    };
     let server = match (server, manager) {
         (Some(server), _) => server,
         // Nothing is kept for a server without an ID.
-        (None, None) => return Ok(vec![false; agent_ids.len()]),
+        (None, None) => return Ok((vec![false; agent_ids.len()], parents)),
         (None, Some(_)) => named(state, &now, random_id()?).await?,
     };
     let earlier = chosen(state, &server, agent_ids).await?;
@@ -196,5 +205,5 @@ pub(crate) async fn put_under(
             .await
             .map_err(|error| WIRE.store_error(error))?;
     }
-    Ok(changed)
+    Ok((changed, parents))
 }

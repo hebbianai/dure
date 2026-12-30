@@ -231,6 +231,13 @@ describe("dure runs parent for an agent of a server", () => {
     return { report, asked: requestBackend.mock.calls.map(([profile, { body, requiredCapabilities }]) =>
       [profile.id, requiredCapabilities, body.profileId, body.managerChoice]) };
   }
+  it("names the server whose Dure needs updating", async () => {
+    const on = { profile: { ...server.profile, transport: { kind: "ssh", host: "studio" },
+      expected: { capabilities: [AGENT_MANAGER_CAPABILITY] } } };
+    const { report } = await move(["--parent", "lead-there"], { on });
+    expect(formatRunsCommand(report)).toContain("worker moved in the list only. Update Dure on studio so its results follow the move.");
+  });
+
   const letGo = ["local", [AGENT_MANAGER_SERVERS_CAPABILITY], "build-box", { runParent: true }];
 
   it("goes under an agent of this computer by this computer's record alone", async () => {
@@ -238,7 +245,7 @@ describe("dure runs parent for an agent of a server", () => {
     expect(asked).toEqual([["local", [AGENT_MANAGER_SERVERS_CAPABILITY], "build-box", { agentId: "agent-here" }]]);
     expect(report).toMatchObject({ ok: true, agents: [{ agentId: "agent-w1", changed: true }] });
     expect(formatRunsCommand(report)).toContain("worker: now under lead-here");
-    expect(formatRunsCommand(report)).toContain("Its results still go where they went before.");
+    expect(formatRunsCommand(report)).toContain("worker moved in the list only. Its results still go to the agent that started it.");
     // The server isn't asked, so it may be too old to record a move itself.
     const old = { profile: { ...server.profile, expected: { capabilities: [] } } };
     expect((await move(["--parent", "lead-here"], { on: old })).report.ok).toBe(true);
@@ -319,21 +326,25 @@ it("keeps listing moves on an older backend and identifies the caller on a newer
   const legacy = await runsParent(["worker-1", "--parent", "batch-lead"], older);
   expect(legacy.report.ok).toBe(true);
   expect(legacy.requests[0].body).not.toHaveProperty("caller");
-  expect(formatRunsCommand(legacy.report)).toContain("Update the backend for results to follow.");
+  expect(formatRunsCommand(legacy.report)).toContain("worker-1 moved in the list only. Update Dure on this computer so its results follow the move.");
   expect(formatRunsCommand(legacy.report)).not.toContain("follow the new parent");
+});
+
+it("names the new parent when notices are off", async () => {
   const f = fixtureBackend({ capabilities: [AGENT_MANAGER_CAPABILITY, "agent_manager.notices.v1"],
     answer: { schemaVersion: 1, managerChoice: { agentId: "agent-lead" },
       agents: [{ agentId: "agent-w1", changed: true }], leadsNotTold: ["agent-w1"] } });
   const { requests, report } = await runsParent(["worker-1", "--parent", "batch-lead"], f);
   expect(requests[0].body.caller).toBeNull();
-  expect(formatRunsCommand(report)).toMatch(/worker-1.*notify none/);
+  expect(formatRunsCommand(report)).toContain("worker-1 moved. Its notices are off, so batch-lead won't hear from it.");
+  expect(formatRunsCommand(report)).not.toContain("follow the new parent");
 });
 
 it("does not promise results for a worker without a Run parent", async () => {
   const fixture = fixtureBackend({ answer: { schemaVersion: 1, managerChoice: { agentId: "agent-lead" },
     agents: [{ agentId: "agent-w1", changed: true }], listingOnly: ["agent-w1"] } });
   const { report } = await runsParent(["worker-1", "--parent", "batch-lead"], fixture);
-  expect(formatRunsCommand(report)).toContain("Its results aren't sent to the new parent.");
+  expect(formatRunsCommand(report)).toContain("worker-1 moved in the list only. It tells nobody of its results.");
   expect(formatRunsCommand(report)).not.toContain("follow the new parent");
 });
 
@@ -353,9 +364,36 @@ it("keeps a client parent's destination with every placement", async () => {
     [["--run-parent"], { runParent: true }],
   ]) {
     const fixture = fixtureBackend({ answer: { schemaVersion: 1, managerChoice,
-      agents: [{ agentId: "agent-w1", changed: true }], unchangedResults: ["agent-w1"] } });
+      agents: [{ agentId: "agent-w1", changed: true }], unchangedResults: ["agent-w1"], noticeParents: { "agent-w1": "agent-w2" } } });
     const { report } = await runsParent(["worker-1", ...args], fixture);
-    expect(formatRunsCommand(report)).toContain("Only the listing changed. Its results still go where they went before.");
+    expect(formatRunsCommand(report)).toContain("worker-1 moved in the list only. Its results still go to worker-2.");
     expect(formatRunsCommand(report)).not.toContain("follow the new parent");
   }
+});
+
+it("uses the names returned by the backend for each worker", async () => {
+  const fixture = fixtureBackend({ answer: { schemaVersion: 1, managerChoice: { runParent: true },
+    agents: ["agent-w1", "agent-w2"].map((agentId) => ({ agentId, changed: true })),
+    unchangedResults: ["agent-w1"], leadsNotTold: ["agent-w2"],
+    noticeParents: { "agent-w1": "a", "agent-w2": "b" }, names: { a: "Sam", b: "Lee" } } });
+  const { report } = await runsParent(["worker-1", "worker-2", "--run-parent"], fixture);
+  expect(formatRunsCommand(report)).toContain("worker-1 moved in the list only. Its results still go to Sam.");
+  expect(formatRunsCommand(report)).toContain("worker-2 moved. Its notices are off, so Lee won't hear from it.");
+});
+
+const scout = { workerId: "agent-w1", workerName: "Scout" };
+const current = { ...scout, parentId: "agent-lead", parentName: "Sam" };
+it.each([
+  ["agent_manager_start_gone", current, "The agent that started Scout has ended, so Scout can't go back to it. Its results still go to Sam."],
+  ["agent_manager_steer_pending", current, "Couldn't move Scout while Sam was receiving a message. Try again."],
+  ["agent_manager_client_link", scout, "Scout reports to an agent on another computer, so it can't move here."],
+  ["agent_manager_client_link", { ...scout, host: "Studio" }, "Scout reports to an agent on Studio, so it can't move here."],
+  ["agent_manager_steer_pending", scout, "The backend didn't record the move. Try again."],
+  ["agent_manager_start_gone", { ...current, workerName: "invalid\nname" }, "The backend didn't record the move. Try again."],
+])("explains %s using checked names: %s", async (code, fields, expected) => {
+  const fixture = fixtureBackend();
+  const details = remoteRefusalDetails(fixture.backend.profile, { code, details: fields });
+  fixture.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_remote_error", { details }));
+  const { report } = await runsParent(["worker-1", "--run-parent"], fixture);
+  expect(report.error.message).toBe(expected);
 });

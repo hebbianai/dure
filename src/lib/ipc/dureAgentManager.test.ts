@@ -204,6 +204,19 @@ describe("chooseAgentManager", () => {
 		}
 	});
 
+	it("keeps the recipient for each list-only move and quiet return", async () => {
+		const managerChoice = { runParent: true } as const;
+		const invoke = vi.fn().mockResolvedValue(answer({
+			schemaVersion: 1, managerChoice,
+			agents: ["linked", "quiet"].map((agentId) => ({ agentId, changed: true })),
+			unchangedResults: ["linked"], leadsNotTold: ["quiet"],
+			noticeParents: { linked: "remote", quiet: "lead" }, names: { lead: "Sam" },
+		}));
+		const result = await chooseAgentManager("local", ["linked", "quiet"], managerChoice, false, invoke);
+		expect(result?.get("linked")).toEqual({ reason: "unchanged", agentId: "remote" });
+		expect(result?.get("quiet")).toEqual({ reason: "quiet", agentId: "lead", name: "Sam" });
+	});
+
 	it("reports disabled notices separately from listing-only moves", async () => {
 		const managerChoice = { agentId: "lead" };
 		const invoke = vi

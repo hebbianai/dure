@@ -24,13 +24,9 @@ const CHOOSE_OPERATION = "agent_manager.choose";
 
 /** What each of the backend's refusals means to the person who asked. */
 const REFUSALS = {
-  agent_manager_steer_pending: "The current parent is receiving a message. Try the move again shortly.",
-  agent_manager_start_gone: "The starting parent is gone. Results still go to the current parent.",
   agent_manager_ambiguous_caller: "Several agents share this session. Move the worker in Work.",
-  agent_manager_no_run_parent: "This Run started without a parent and has no notice link to move.",
   agent_manager_not_parent: "Only the worker's current parent or the person in Work can move it.",
   agent_manager_target_unrelated: "Choose an agent you started or handed work to, or the worker's starting parent.",
-  agent_manager_client_link: "This worker reports across computers. Its listing and notices cannot be moved safely.",
   agent_manager_agent_not_found: "An agent to move is not on this backend. Select the backend that runs it with --backend.",
   agent_manager_manager_not_found: "The manager is not on this backend. A manager runs on the same backend as its " +
     "agents, or, for a server's agents, on this computer and in the app's Agent list.",
@@ -50,12 +46,28 @@ class AgentManagerError extends Error {
 
 const keeps = (backend, capability) => backend?.profile?.expected?.capabilities?.includes(capability);
 
+function moveRefusal({ code, parent, worker, host }) {
+  const unknown = "The backend didn't record the move. Try again.";
+  switch (code) {
+    case "agent_manager_not_parent":
+      return parent && worker ? `Only ${parent} or the person in Work can move ${worker}.` : REFUSALS[code];
+    case "agent_manager_start_gone":
+      return parent && worker
+        ? `The agent that started ${worker} has ended, so ${worker} can't go back to it. Its results still go to ${parent}.`
+        : unknown;
+    case "agent_manager_steer_pending":
+      return parent && worker ? `Couldn't move ${worker} while ${parent} was receiving a message. Try again.` : unknown;
+    case "agent_manager_client_link":
+      return worker ? `${worker} reports to an agent on ${host || "another computer"}, so it can't move here.` : unknown;
+    default:
+      return REFUSALS[code];
+  }
+}
+
 /** A failed request to `backend`, which the command's --backend doesn't name
  * when it is this computer's, asked about a `server`. */
 function requestFailure(error, { backend, server }) {
-  const { code, parent, worker } = error?.details ?? {};
-  const refusal = code === "agent_manager_not_parent" && parent && worker
-    ? `Only ${parent} or the person in Work can move ${worker}.` : REFUSALS[code];
+  const refusal = moveRefusal(error?.details ?? {});
   if (refusal) return new AgentManagerError(error.details.code, refusal);
   const failure = backendRequestFailure(error, backend.profile);
   const message = server ? `This computer's backend: ${failure.message}` : failure.message;
@@ -216,18 +228,21 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
       if (move && !route) for (const id of agentIds) listing.set(id, across ? "unchanged" : "update");
       const result = await managerRequest(CHOOSE_OPERATION,
         { agentIds, managerChoice: choice, ...(route ? { caller } : {}) }, { ...asked, requestBackend });
+      const entries = receiptAgents(result, agentIds, choice);
+      for (const entry of entries) if (entry.changed) changed.add(entry.agentId);
+      if (!move) continue;
       for (const id of result?.listingOnly ?? []) listing.set(id, "unsent");
       for (const id of result?.unchangedResults ?? []) listing.set(id, "unchanged");
       for (const id of result?.leadsNotTold ?? []) quiet.add(id);
-      for (const entry of receiptAgents(result, agentIds, choice)) {
-        if (entry.changed) changed.add(entry.agentId);
-        if (!choice.topLevel || quiet.has(entry.agentId)) continue;
+      for (const entry of entries) {
+        if (choice.topLevel && quiet.has(entry.agentId)) continue;
         const agentId = result.noticeParents?.[entry.agentId];
         if (!isDureDomainIdV1(agentId) || agentId === entry.agentId) continue;
-        const name = result.names?.[agentId];
+        const reported = result.names?.[agentId];
         const listed = now?.agents?.find((agent) => agent.id === agentId);
-        retained.set(entry.agentId, { agentId, name: typeof name === "string" && name.trim() ? name
-          : listed && agentMayRunOn(listed, backend) ? agentDisplayName(listed) : agentId });
+        const name = typeof reported === "string" && reported.trim() && reported !== agentId
+          ? reported : listed && agentDisplayName(listed);
+        retained.set(entry.agentId, { agentId, name: name || agentId });
       }
     }
     const shown = (agent) => agent && { agentId: agent.agentId, name: agent.name,
@@ -236,6 +251,10 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
       ok: true,
       managerChoice,
       parent: shown(manager),
+      ...([...listing.values()].includes("update") ? {
+        updateHost: backend.profile.transport?.kind === "local" ? "this computer"
+          : backend.profile.transport?.host || backend.profile.id,
+      } : {}),
       ...(quiet.size ? { leadsNotTold: [...quiet] } : {}),
       agents: agentIds.map((id) => ({ ...shown(named.get(id)), changed: changed.has(id), manager: shown(manager),
         ...(listing.has(id) ? { listingOnly: listing.get(id) } : {}),
@@ -250,7 +269,7 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
 
 function placement(agent, choice) {
   if (choice?.topLevel) {
-    const still = agent.noticeParent ? ` Its results still go to ${agent.noticeParent.name}.` : "";
+    const still = !agent.listingOnly && agent.noticeParent ? ` Its results still go to ${agent.noticeParent.name}.` : "";
     return `${agent.name} is at the top level now.${still}`;
   }
   const where = agent.manager ? `under ${agent.manager.name}` : "back under the parent its Run recorded";
@@ -260,16 +279,20 @@ function placement(agent, choice) {
 export function formatAgentManagerChoice(report) {
   return [
     ...report.agents.map((agent) => placement(agent, report.managerChoice)),
-    ...report.agents.filter((agent) => agent.listingOnly).map((agent) => {
-      const why = agent.listingOnly === "update" ? "Update the backend for results to follow."
-        : agent.listingOnly === "unsent" ? "Its results aren't sent to the new parent."
-          : "Its results still go where they went before.";
-      return `${agent.name}: Only the listing changed. ${why}`;
+    ...report.agents.flatMap(({ name, agentId, manager, listingOnly, noticeParent }) => {
+      if (listingOnly) {
+        const lead = noticeParent?.name !== noticeParent?.agentId && noticeParent?.name;
+        const why = listingOnly === "update" ? `Update Dure on ${report.updateHost} so its results follow the move.`
+          : listingOnly === "unsent" ? "It tells nobody of its results."
+            : `Its results still go to ${lead || "the agent that started it"}.`;
+        return [`${name} moved in the list only. ${why}`];
+      }
+      if (report.managerChoice?.topLevel || !report.leadsNotTold?.includes(agentId)) return [];
+      const lead = noticeParent?.name ?? manager?.name;
+      return [`${name} moved. Its notices are off, so ${lead ?? "the starting parent"} won't hear from it.`];
     }),
-    ...(report.managerChoice?.topLevel || report.agents.some((agent) => agent.listingOnly)
+    ...(report.managerChoice?.topLevel || report.agents.some((agent) => agent.listingOnly || report.leadsNotTold?.includes(agent.agentId))
       ? [] : ["Child results and dure wait --children follow the new parent."]),
-    ...report.agents.filter((agent) => !report.managerChoice?.topLevel && report.leadsNotTold?.includes(agent.agentId))
-      .map((agent) => `${agent.name}: --notify none. The new parent won't hear from this worker.`),
     // The Work view places only the agents the app lists; the choice waits
     // in the backend until it does.
     ...[...report.agents, report.parent].filter((agent) => agent?.listed === false).map((agent) =>

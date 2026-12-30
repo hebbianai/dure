@@ -69,7 +69,10 @@ pub(crate) async fn entrusted(
             .map_err(|_| unavailable())?)
 }
 
-async fn name(store: &SqliteDomainStore, id: &AgentIdV1) -> Result<String, BackendDispatchError> {
+pub(super) async fn name(
+    store: &SqliteDomainStore,
+    id: &AgentIdV1,
+) -> Result<String, BackendDispatchError> {
     Ok(match agent_name::called_now(store, id).await? {
         Some(name) => name,
         None => store
@@ -78,6 +81,17 @@ async fn name(store: &SqliteDomainStore, id: &AgentIdV1) -> Result<String, Backe
             .map_err(|_| unavailable())?
             .map_or_else(|| id.to_string(), |a| a.display_name),
     })
+}
+
+pub(super) async fn refusal_details(
+    store: &SqliteDomainStore,
+    child: &AgentIdV1,
+    parent: &AgentIdV1,
+) -> Option<Value> {
+    Some(json!({
+        "workerId": child, "workerName": name(store, child).await.ok()?,
+        "parentId": parent, "parentName": name(store, parent).await.ok()?,
+    }))
 }
 
 pub(crate) async fn receiving(
@@ -112,6 +126,46 @@ pub(super) struct Plan {
     pub quiet: Vec<AgentIdV1>,
     pub retained: BTreeMap<AgentIdV1, AgentIdV1>,
     pub names: BTreeMap<AgentIdV1, Option<String>>,
+}
+
+/// A CLI on another computer can change only the list. Missing facts
+/// about recipients must not prevent an older client recording a choice.
+pub(super) async fn listing_recipients(
+    store: &SqliteDomainStore,
+    agents: &[AgentIdV1],
+    plan: &mut Plan,
+) {
+    use crate::child_result_delivery::ChildParent;
+    use crate::run_links::{LinkedParent, NoticeParents};
+
+    let Ok(routes) = NoticeParents::read(store).await else {
+        return;
+    };
+    for child in agents {
+        let Ok(Some(run)) = store.agent_spawn_receipt_by_agent_id(child).await else {
+            continue;
+        };
+        let Some(recorded) = LinkedParent::of(&run.plan.request) else {
+            continue;
+        };
+        let parent = match routes.current(child, &recorded) {
+            LinkedParent::Here(ChildParent::Agent { agent_id, .. }) => agent_id,
+            LinkedParent::Here(ChildParent::Session(session)) => {
+                let Ok(Some(lead)) =
+                    agent_spawn_parents::session_lead(store, &session, child).await
+                else {
+                    continue;
+                };
+                lead
+            }
+            LinkedParent::Client(client) => {
+                // Never look up a foreign ID among this backend's agents.
+                plan.names.insert(client.agent_id.clone(), None);
+                client.agent_id
+            }
+        };
+        plan.retained.insert(child.clone(), parent);
+    }
 }
 
 pub(super) async fn plan(
@@ -155,10 +209,21 @@ pub(super) async fn plan(
             }
             continue;
         };
-        if run.plan.request.parent_client.is_some() {
+        if let Some(client) = &run.plan.request.parent_client {
             if caller.is_some() {
-                return Err(BackendDispatchError::terminal("agent_manager_client_link"));
+                let mut error = BackendDispatchError::terminal("agent_manager_client_link");
+                let mut details = json!({"workerId":child,"workerName":name(store,child).await?,"parentId":client.agent_id});
+                if let Ok(now) = now_ms()
+                    && let Ok(clients) = store.client_outbox_clients(now).await
+                    && let Some(host) = clients.iter().find(|h| h.client_id == client.client_id)
+                {
+                    details["host"] = json!(host.label);
+                }
+                error.details = Some(details);
+                return Err(error);
             }
+            // Only the linked computer can put a name to this ID.
+            plan.retained.insert(child.clone(), client.agent_id.clone());
             plan.unchanged_results.push(child.clone());
             continue;
         }
@@ -192,17 +257,26 @@ pub(super) async fn plan(
             && let Some(parent) = &start
             && !can_receive(store, parent).await?
         {
-            return Err(BackendDispatchError::terminal("agent_manager_start_gone"));
+            let mut error = BackendDispatchError::terminal("agent_manager_start_gone");
+            if let Some(parent) = current {
+                error.details = refusal_details(store, child, parent).await;
+            }
+            return Err(error);
         }
-        if crate::child_result_policy::notify(state, &run.operation_id).await?
-            == ChildResultNotifyV1::None
-        {
+        let quiet = crate::child_result_policy::notify(state, &run.operation_id).await?
+            == ChildResultNotifyV1::None;
+        if quiet {
             plan.quiet.push(child.clone());
-        } else if matches!(choice, AgentManagerChoiceV1::TopLevel)
-            && let Some(parent) = current
-        {
-            // The listing is about to lose its manager. Report the recipient
-            // from this same snapshot, including any earlier transfer.
+        }
+        // Report the same recipient we use for the move, also when its
+        // notices are off and the choice names no agent (--run-parent).
+        let recipient = match choice {
+            AgentManagerChoiceV1::TopLevel if !quiet => current,
+            AgentManagerChoiceV1::RunParent if quiet => start.as_ref(),
+            AgentManagerChoiceV1::Agent(manager) if quiet => Some(manager),
+            _ => None,
+        };
+        if let Some(parent) = recipient {
             if !plan.names.contains_key(parent)
                 && store
                     .agent_present(parent)

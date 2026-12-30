@@ -443,8 +443,16 @@ async fn choose_own(
             .map_err(|error| match error {
                 dure_app::DomainStoreErrorV1::IdentityConflict {
                     entity: "child_steer",
+                    id,
                     ..
-                } => BackendDispatchError::from("agent_manager_steer_pending"),
+                } => {
+                    let mut error = BackendDispatchError::from("agent_manager_steer_pending");
+                    error.details = moves
+                        .iter()
+                        .find(|m| m.run.as_str() == id)
+                        .map(|m| json!({"workerId":m.child,"parentId":m.previous}));
+                    error
+                }
                 _ => unavailable(),
             })?;
         for session in changed {
@@ -490,10 +498,31 @@ pub(crate) async fn choose(
     state: &ServiceState,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
-    retry_move(state, Instant::now() + MOVE_WAIT, || {
+    let mut result = retry_move(state, Instant::now() + MOVE_WAIT, || {
         choose_once(state, body)
     })
-    .await
+    .await;
+    // Resolve names only after the last retry. A lock timeout has no
+    // individual steer, so name the first worker in the request.
+    if let Err(error) = &mut result
+        && error.code == "agent_manager_steer_pending"
+    {
+        let details = error.details.take().unwrap_or_default();
+        let id = details.get("workerId").unwrap_or(&body["agentIds"][0]);
+        if let Ok(child) = serde_json::from_value::<AgentIdV1>(id.clone()) {
+            let parent = match serde_json::from_value(details["parentId"].clone()) {
+                Ok(parent) => Some(parent),
+                Err(_) => notices::receiving(&state.store, &child)
+                    .await
+                    .ok()
+                    .flatten(),
+            };
+            if let Some(parent) = parent {
+                error.details = notices::refusal_details(&state.store, &child, &parent).await;
+            }
+        }
+    }
+    result
 }
 
 async fn choose_once(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
@@ -517,13 +546,18 @@ async fn choose_once(state: &ServiceState, body: &Value) -> Result<Value, Backen
                 // The server keeps that one.
                 AgentManagerChoiceV1::TopLevel => return Err(request_invalid()),
             };
-            client_link::servers::put_under(state, profile_id, &agent_ids, manager).await?
+            let (changed, parents) =
+                client_link::servers::put_under(state, profile_id, &agent_ids, manager).await?;
+            plan.retained = parents;
+            changed
         }
         None => {
             check_choice(&state.store, &agent_ids, &choice).await?;
             if route {
                 let caller = notices::caller(state, body.caller.as_ref()).await?;
                 plan = notices::plan(state, &agent_ids, &choice, caller.as_ref()).await?;
+            } else {
+                notices::listing_recipients(&state.store, &agent_ids, &mut plan).await;
             }
             choose_own(state, &agent_ids, &choice, &plan.moves, None).await?
         }
@@ -552,6 +586,16 @@ async fn choose_once(state: &ServiceState, body: &Value) -> Result<Value, Backen
     }
     if !plan.quiet.is_empty() {
         answer["leadsNotTold"] = json!(plan.quiet);
+    }
+    if !route {
+        for parent in plan.retained.values() {
+            if !plan.names.contains_key(parent) {
+                plan.names.insert(
+                    parent.clone(),
+                    notices::name(&state.store, parent).await.ok(),
+                );
+            }
+        }
     }
     if !plan.retained.is_empty() {
         answer["noticeParents"] = json!(plan.retained);

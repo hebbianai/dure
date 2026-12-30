@@ -1,4 +1,5 @@
-// Work reports top-level placements and explains backend refusals.
+// Work explains who hears from a worker after a move and why a move failed.
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import { sameAgentManagerChoice } from "@/lib/agents/relations/agentManagerLink";
 import { agentTitle } from "@/lib/agents/agentTitle";
@@ -14,7 +15,11 @@ export type AgentManagerMoveFailure = {
 	readonly agentIds: readonly string[];
 } & (
 	| { readonly reason: "backend_outdated" }
-	| { readonly reason: "refused"; readonly code: string }
+	| {
+			readonly reason: "refused";
+			readonly code: string;
+			readonly details?: Record<string, unknown>;
+	  }
 );
 
 /** Only the confirmed move knows which parent will still hear from a worker.
@@ -32,35 +37,48 @@ export function reportManagerMoves(
 		if (!worker || !sameAgentManagerChoice(worker.managerChoice, choice))
 			continue;
 		const name = agentTitle(worker, state);
-		const parent = retained.get(id);
-		if (typeof parent === "string") {
-			const key = {
-				quiet: "agents.manager.quiet",
-				unsent: "agents.manager.unsent",
-				unchanged: "agents.manager.unchanged",
-				update: "agents.manager.update",
-			} as const;
-			lines.push(t(key[parent], { worker: name }));
+		const notice = retained.get(id);
+		if (notice === "update") {
+			const profile = agentBackendProfileId(worker);
+			const hostId = worker.runtimeBinding?.source === "ssh"
+				? worker.runtimeBinding.hostId
+				: state.projects.find((project) => project.id === worker.projectId)?.sshHostId ?? profile;
+			const host = profile === "local"
+				? t("common.backend.thisComputer").toLowerCase()
+				: state.sshHosts.find((entry) => entry.id === hostId)?.name || profile;
+			lines.push(t("agents.manager.update", { worker: name, host }));
 			continue;
 		}
-		if (!("topLevel" in choice)) continue;
-		if (!parent) {
-			lines.push(t("agents.manager.atTopLevel", { worker: name }));
+		if (notice === "unsent") {
+			lines.push(t("agents.manager.unsent", { worker: name }));
 			continue;
 		}
-		const listed = agents.get(parent.agentId);
-		const agent = parent.name ?? (listed ? agentTitle(listed, state) : parent.agentId);
-		lines.push(t("agents.manager.atTopLevelWithParent", { worker: name, agent }));
+		const parent = typeof notice === "object" ? notice : undefined;
+		const reason = typeof notice === "string" ? notice : parent?.reason;
+		const started = worker.runParent && ("agentId" in worker.runParent
+			? worker.runParent.agentId : worker.runParent.leadAgentId);
+		const agentId = parent?.agentId ?? (reason === "quiet"
+			? ("agentId" in choice ? choice.agentId : started)
+			: worker.noticeParentId ?? started);
+		const listed = agentId && agents.get(agentId);
+		const agent = parent?.name ?? (listed ? agentTitle(listed, state) : undefined);
+		if (reason === "unchanged") {
+			lines.push(agent && agent !== agentId
+				? t("agents.manager.unchangedWithParent", { worker: name, agent })
+				: t("agents.manager.unchanged", { worker: name }));
+		} else if (reason === "quiet") {
+			lines.push(t("agents.manager.quiet", { worker: name, agent: agent ?? agentId ?? t("common.unknown") }));
+		} else if ("topLevel" in choice) {
+			lines.push(parent
+				? t("agents.manager.atTopLevelWithParent", { worker: name, agent: agent ?? parent.agentId })
+				: t("agents.manager.atTopLevel", { worker: name }));
+		}
 	}
 	if (lines.length) showToast(lines.join("\n"), { ms: 6000 });
 }
 
 /** Each refusal `agent_manager.choose` names, as the reason a person reads. */
 const REFUSAL_REASONS: Readonly<Record<string, string>> = {
-	agent_manager_steer_pending: "agents.manager.refusal.steerPending",
-	agent_manager_start_gone: "agents.manager.refusal.startGone",
-	agent_manager_no_run_parent: "agents.manager.refusal.noRunParent",
-	agent_manager_client_link: "agents.manager.refusal.clientLink",
 	agent_manager_agent_not_found: "agents.manager.refusal.agentNotFound",
 	agent_manager_manager_not_found: "agents.manager.refusal.managerNotFound",
 	agent_manager_manager_is_moving: "agents.manager.refusal.managerIsMoving",
@@ -70,17 +88,24 @@ const REFUSAL_REASONS: Readonly<Record<string, string>> = {
 
 /** The sentence for agents a move left where they were. */
 function agentManagerMoveFailureText(failure: AgentManagerMoveFailure): string {
-	const reason = t(
-		failure.reason === "backend_outdated"
+	const named = failure.reason === "refused" &&
+		(failure.code === "agent_manager_steer_pending" || failure.code === "agent_manager_start_gone");
+	let reason: string;
+	if (named) {
+		const { workerName: worker, parentName: agent, workerId, parentId } = failure.details ?? {};
+		const key = failure.code === "agent_manager_start_gone"
+			? "agents.manager.refusal.startGone" : "agents.manager.refusal.steerPending";
+		reason = typeof worker === "string" && worker.trim() && worker !== workerId &&
+			typeof agent === "string" && agent.trim() && agent !== parentId
+			? t(key, { worker, agent }) : t("agents.manager.refusal.other");
+	} else {
+		reason = t(failure.reason === "backend_outdated"
 			? "agents.manager.backendOutdated"
-			: (REFUSAL_REASONS[failure.code] ?? "agents.manager.refusal.other"),
-	);
-	return failure.agentIds.length === 1
-		? t("agents.manager.moveFailed", { reason })
-		: t("agents.manager.moveManyFailed", {
-				n: failure.agentIds.length,
-				reason,
-			});
+			: (REFUSAL_REASONS[failure.code] ?? "agents.manager.refusal.other"));
+	}
+	if (failure.agentIds.length > 1)
+		return t("agents.manager.moveManyFailed", { n: failure.agentIds.length, reason });
+	return named ? reason : t("agents.manager.moveFailed", { reason });
 }
 
 /** Shows each failure as an error toast; an older backend's offers the

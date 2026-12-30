@@ -93,10 +93,9 @@ export async function chooseAgentManagers(
 						: {
 								reason: "refused",
 								agentIds: ids,
-								code:
-									error instanceof DureBackendRequestError
-										? error.code
-										: "agent_manager_choice_failed",
+								...(error instanceof DureBackendRequestError
+									? { code: error.code, details: error.details }
+									: { code: "agent_manager_choice_failed" }),
 							},
 				);
 			}

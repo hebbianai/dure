@@ -1,9 +1,8 @@
 # Dure: children
 
-An agent you start with `dure run` is your child: its Run records you as its
-parent. `dure run --help` has how a parent is recorded and chosen (`--parent`,
-`--no-parent`), `dure wait --help` what a wait observes and returns, and
-`dure runs --help` the commands that change a child afterwards.
+A child's Run records its starting parent. See `dure run --help` for
+`--parent` and `--no-parent`, `dure wait --help` for wait results and
+`dure runs --help` for later changes.
 
 ## Start some, then wait
 
@@ -15,32 +14,29 @@ dure wait --children any --json                 # one that is settled, at once i
 dure wait --children next --after CURSOR --json # the next to settle anew
 ```
 
-A child is settled when it finished a turn and is idle, needs input or
-approval, exited, or its launch failed or stopped short. A living child that
-never got its first prompt counts as `launch_failed` too, with `firstPrompt`
-on it: send it the prompt again; don't start another. Exit 0: the condition
-is met. 1: met, and a child the wait returns for needs action. 2: unknown (no
-children, or the rest can't be observed). 124: the deadline came first, and
-nothing was stopped. `observation.children` lists each child with its `state`
-(`turn_completed`, `attention_required`, `exited`, `launch_failed`,
-`launch_incomplete`, `working`, `launching`, `unobservable`), and `attention`
-says what an `attention_required` child waits on. A result that observed
-children carries `observation.cursor`: pass it to `next --after`, so that a
-child that settled between two waits counts. `dure wait AGENT_ID` follows one
-child.
+A settled child finished a turn and is idle, needs input or approval, exited,
+or failed to launch fully. A live child missing its first prompt also counts
+as `launch_failed`. Check `firstPrompt` and resend it without starting another.
+Wait exits 0 when satisfied, 1 when satisfied but a returned child needs
+action, 2 for unknown (no children or some unobservable), 124 for timeout.
+A timeout stops nothing.
 
-Do other work first, unless that would slow the work in progress. Set a time
-to expect news; when it passes, look once for the cause and clear it, or name
-the decision that is needed and who can make it.
+`observation.children` gives each child's `state` (`turn_completed`,
+`attention_required`, `exited`, `launch_failed`, `launch_incomplete`, `working`,
+`launching`, `unobservable`). `attention` says what it needs. Pass
+`observation.cursor` to `next --after` to include children settled between
+waits. `dure wait AGENT_ID` follows one child.
+
+Do other work unless it would slow progress. When news is overdue, check
+once and clear the cause or name the decision and who can make it.
 
 ## What reaches you by itself
 
-Each time a child finishes a turn and is idle, needs input or approval, stops
-on an error, exits or is stopped, Dure tells you in one short message: what
-happened, the pull requests its answer names, and the answer's first
-paragraph. `dure runs response CHILD` prints the whole answer, and the message
-says how to read the child. One that waits for an approval or an answer says
-who can give it: `dure send` can't (`dure skills get dure run`).
+When a child finishes a turn and is idle, needs input or approval, stops on
+an error, exits or is stopped, Dure sends a summary with the answer's first
+paragraph, its pull requests and how to read more. `dure runs response CHILD`
+prints the full answer. Questions and approvals name who can respond.
+`dure send` can't answer them (`dure skills get dure run`).
 
 Each outcome is told once, and three things are not told: the stop of a child
 at rest whose last turn you already heard of, a stop you ordered yourself, and
@@ -87,14 +83,16 @@ base branch that Git can verify. An agent using your GitHub login can merge outs
 
 ## Under another agent, under another name
 
-`dure runs parent CHILD... --parent AGENT` lists an agent under another one of
-its project, as **Move under** does in Work. `--no-parent` puts it at the top
-level, keeping notices with the last parent. `--run-parent` restores the
-starting parent. Child waits, results and open questions follow the move.
-Only the current parent can move a worker to an agent it started or handed
-work to, or back. A person can move any worker. Earlier moves only list it.
-A move changes only the listing on an older backend, across computers, or
-when there is no Run parent. The command says when results stay put.
+`dure runs parent CHILD... --parent AGENT` and Work's **Move under** move
+child waits, results and open questions within a project. `--no-parent`
+keeps notices with the last parent at top level. `--run-parent` restores the
+starting parent. A person can move any worker. Only its current parent can
+send it back or to an agent it started or handed work to.
+
+Earlier moves, moves across computers and moves on older backends change
+only the listing. Work and the CLI name who still gets results, if known,
+or which computer needs a Dure update. Without a Run parent nobody gets
+results. Moving a worker leaves its notices on or off as set.
 
 `dure runs rename AGENT "NAME"` gives an agent a name in plain words. Its
 handle and Agent ID still select it, and only a person changes a name a person
