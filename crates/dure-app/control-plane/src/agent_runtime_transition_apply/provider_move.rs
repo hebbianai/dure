@@ -120,7 +120,7 @@ pub(super) async fn admit(
                 .and_then(|obs| obs.group_identity.as_deref()),
         );
     }
-    let mut target_identities = if project_set.is_restricted() {
+    let mut target_identities = if project_set.needs_check() {
         crate::project_accounts::observe_identities(
             state,
             target_provider,
@@ -145,7 +145,7 @@ pub(super) async fn admit(
             None => dure_app::ProviderRecoveryAccountIdentitiesV1::default(),
         }
     };
-    if target_policy.as_ref().is_some_and(|p| !p.groups.is_empty()) || project_set.is_restricted() {
+    if target_policy.as_ref().is_some_and(|p| !p.groups.is_empty()) || project_set.needs_check() {
         target_identities.insert_login(
             target_execution_profile,
             target_obs
@@ -198,6 +198,20 @@ pub(super) async fn admit(
             )
             .await?
             {
+                if let Some(reason) = project_set.keep_refusal(
+                    target_provider,
+                    target_execution_profile,
+                    &target_registered,
+                    &target_identities,
+                ) {
+                    return Err(crate::project_accounts::keep_error(
+                        state,
+                        target_provider,
+                        target_execution_profile,
+                        reason,
+                    )
+                    .await);
+                }
                 return Err(crate::project_accounts::not_allowed_for_set(
                     &project_set,
                     false,

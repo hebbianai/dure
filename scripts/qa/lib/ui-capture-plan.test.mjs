@@ -167,7 +167,7 @@ describe("ui:capture fixtures", () => {
       const fixture = UI_CAPTURE_FIXTURES[width === 320 ? "accounts-setup-narrow" : "accounts-setup"];
       expect(fixture?.viewport.width).toBe(width);
       expect(uiCaptureViews(fixture)).toEqual(
-        (width === 320 ? ["en", "ko", "fr"] : ["en", "ko", "dialog"]).flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+        (width === 320 ? ["en", "ko", "fr"] : ["en", "ko", "dialog", "keep", "keep-ko", "keep-menu", "keep-menu-ko"]).flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
       );
     }
   });

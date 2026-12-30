@@ -366,7 +366,7 @@ pub(crate) async fn preview_agent_spawn_at(
     if existing.is_none() {
         require_active_provider(request.provider_id.as_str())?;
     }
-    if existing.is_none() && effective_set.is_restricted() {
+    if existing.is_none() && effective_set.needs_check() {
         let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
         if !may_change_account {
             crate::project_accounts::check_account_start(
@@ -573,11 +573,10 @@ pub(crate) async fn preview_agent_spawn_at(
         }
     }
     if existing.is_none()
-        && (effective_set.is_restricted()
-            || request.provider_conversation_ref.as_option().is_some())
+        && (effective_set.needs_check() || request.provider_conversation_ref.as_option().is_some())
     {
         let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
-        if effective_set.is_restricted() {
+        if effective_set.needs_check() {
             crate::project_accounts::check_account_start(
                 state,
                 &effective_set,

@@ -203,6 +203,8 @@ export function remoteRefusalDetails(profile, error) {
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
   const remoteMessage = error.code === "environment_git_for_windows_missing" ? GIT_FOR_WINDOWS_MISSING
+    : error.code === "project_accounts_not_allowed" && /^[^\p{C}]+ is kept for [^\p{C}]+\.$/u.test(error.message)
+      ? error.message
     : firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ?? provider?.remoteMessage;
   const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
   const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);

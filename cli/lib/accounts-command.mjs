@@ -198,8 +198,9 @@ async function listAccounts({ providerId, json, runningOnly }, { backend, reques
   const note = runningOnly && unknown
     ? `\nLeft out ${unknown} ${unknown === 1 ? "agent" : "agents"} because Dure couldn't tell whether they were running.` : "";
   output(json ? JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.list", backend: backend.profile.id,
-    providers: listings.map(({ providerId: id, policy, observed, accounts }) =>
-      ({ providerId: id, policy, loginsObserved: observed, registeredAccounts: accounts })) })
+    providers: listings.map(({ providerId: id, policy, observed, accounts, result }) =>
+      ({ providerId: id, policy, loginsObserved: observed, registeredAccounts: accounts,
+        ...(result.accountKeeps && { accountKeeps: result.accountKeeps }) })) })
     : formatRegisteredAccounts({ backend, listings, nowMs: now(), environment, homeDirectory }) + note +
       (timedOut ? "\nSome turn times and models are missing. Running the command again usually shows them." : ""));
   return true;

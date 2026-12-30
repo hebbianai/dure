@@ -102,6 +102,31 @@ pub struct SignedProjectAccount<'a> {
     pub provider_identity: Option<&'a str>,
 }
 
+/// Empty projects revoke a keep. Length prefixes bind every field, including
+/// identities containing a separator, to this operation and server.
+#[must_use]
+pub fn account_keep_bytes(
+    server: &str,
+    account: SignedProjectAccount<'_>,
+    projects: &[&str],
+    at_ms: u64,
+) -> Vec<u8> {
+    let mut bytes = tagged(
+        b"dure-account-keep:1\0",
+        &[
+            server,
+            account.provider_id,
+            account.account_id,
+            account.provider_identity.unwrap_or_default(),
+        ],
+    );
+    bytes.push(u8::from(account.provider_identity.is_some()));
+    bytes.extend((projects.len() as u64).to_be_bytes());
+    bytes.extend(tagged(b"", projects));
+    bytes.extend(at_ms.to_be_bytes());
+    bytes
+}
+
 /// The person sets the allowed accounts for `project_id` on `server` (#4643,
 /// #3734). An empty slice means NO account is allowed for that project.
 #[must_use]
@@ -272,6 +297,14 @@ mod tests {
             provider_identity: Some("u1\0org1"),
         };
         let cases = [
+            account_keep_bytes("host", a, &["proj-a"], 7),
+            account_keep_bytes("host", a, &[], 7),
+            account_keep_bytes("host", a, &["proj-b"], 7),
+            account_keep_bytes("host", b, &["proj-a"], 7),
+            account_keep_bytes("host", c, &["proj-a"], 7),
+            account_keep_bytes("host", d, &["proj-a"], 7),
+            account_keep_bytes("host", a, &["proj-a"], 8),
+            account_keep_bytes("hosts", a, &["proj-a"], 7),
             project_accounts_set_bytes("host", "proj-a", &[], 7),
             project_accounts_set_bytes("host", "proj-a", &[a], 7),
             project_accounts_set_bytes("hosts", "proj-a", &[a], 7),

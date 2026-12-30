@@ -8,6 +8,7 @@ import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import {
+	keptForProjects,
 	isProjectAccountsNotAllowed,
 	type ProjectAccountsManualMoveOverrideV1,
 	projectAccountsGoesByOtherApp,
@@ -30,6 +31,7 @@ interface ProviderMoveRequest {
 
 /** What the person agreed to so far. */
 interface MoveAgreement {
+	readonly keptFor?: string;
 	/** Stops the work the agent did at this state, and no other. */
 	readonly stopAtRevision?: number;
 	/** Goes to a login outside the project's accounts (#4643), and on a server
@@ -113,7 +115,11 @@ export async function moveAgentToProvider(move: ProviderMoveRequest, agreed: Mov
 		}
 		let reason = providerMoveFailureReason(error instanceof Error ? error.message : String(error));
 		if (!outsideProject && isProjectAccountsNotAllowed(error)) {
-			if (isMainWindow()) return ask("outsideProject", { outsideProject: "allowed" });
+			if (isMainWindow())
+				return ask("outsideProject", {
+					outsideProject: "allowed",
+					keptFor: keptForProjects(error),
+				});
 			reason = t("agents.projectAccounts.mainWindowOnly");
 		} else if (outsideProject === "allowed" && projectAccountsGoesByOtherApp(error))
 			return ask("otherApp", { outsideProject: "replacesOtherApp" });

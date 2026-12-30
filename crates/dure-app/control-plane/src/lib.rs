@@ -2383,7 +2383,7 @@ async fn apply_agent_spawn_once(
             receipt.plan.request.parent.as_ref(),
         )
         .await?;
-        if project_set.is_restricted()
+        if project_set.needs_check()
             || receipt
                 .plan
                 .request
@@ -2393,7 +2393,7 @@ async fn apply_agent_spawn_once(
         {
             let now = now_ms()
                 .map_err(|_| BackendDispatchError::from("agent_spawn_clock_unavailable"))?;
-            if project_set.is_restricted() {
+            if project_set.needs_check() {
                 project_accounts::check_account_start(
                     state,
                     &project_set,
@@ -2953,7 +2953,7 @@ async fn delegate_once(
         // effective project account set before launching.
         let coordinator_set =
             project_accounts::effective_set_for_agent(state, &request.coordinator.agent_id).await?;
-        if coordinator_set.is_restricted() {
+        if coordinator_set.needs_check() {
             let now =
                 now_ms().map_err(|_| BackendDispatchError::from("workflow_clock_unavailable"))?;
             project_accounts::check_account_start(
@@ -4792,6 +4792,12 @@ pub(crate) async fn dispatch_authorized(
         }
         signed_folder_trust::TAKE_BACK => {
             boxed_operation(|| signed_folder_trust::take_back(state, &request.body)).await
+        }
+        project_accounts::KEEP_LIST => {
+            boxed_operation(|| project_accounts::list_keeps(state, &request.body)).await
+        }
+        project_accounts::KEEP_SET => {
+            boxed_operation(|| project_accounts::set_keep(state, &request.body)).await
         }
         project_accounts::GET => {
             boxed_operation(|| project_accounts::get(state, &request.body)).await

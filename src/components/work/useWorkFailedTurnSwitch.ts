@@ -21,6 +21,7 @@ import { providerMoveFailureReason, providerMoveTarget } from "@/lib/agents/prov
 import { t } from "@/lib/i18n";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import {
+	keptForProjects,
 	isProjectAccountsNotAllowed,
 	projectAccountsGoesByOtherApp,
 	runWithManualMoveOverride,
@@ -52,6 +53,7 @@ export function useWorkFailedTurnSwitch(
 	readonly dialog: ReactNode;
 } {
 	const [outsideMoveConfirm, setOutsideMoveConfirm] = useState<{
+		keptFor?: string;
 		readonly provider: Provider;
 		readonly accountId: string;
 		readonly accountName: string;
@@ -222,7 +224,8 @@ export function useWorkFailedTurnSwitch(
 					busy: outsideMoveConfirm.busy,
 					question: outsideMoveConfirm.otherApp
 						? otherAppQuestion
-						: t("agents.projectAccounts.switchConfirm", {
+						: t(outsideMoveConfirm.keptFor ? "settings.accountKeep.move" : "agents.projectAccounts.switchConfirm", {
+								projects: outsideMoveConfirm.keptFor ?? "",
 								account: outsideMoveConfirm.accountName,
 								project: project?.name ?? agent.projectId,
 								agent: agentDisplayName(agent),
@@ -269,6 +272,7 @@ export function useWorkFailedTurnSwitch(
 							}
 							const targetChoice = other.choiceOf(goOnWith.targetCredentialId);
 							setOutsideMoveConfirm({
+								keptFor: keptForProjects(error),
 								provider: goOnWith.provider,
 								accountId: goOnWith.targetCredentialId,
 								accountName: targetChoice

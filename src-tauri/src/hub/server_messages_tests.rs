@@ -416,8 +416,6 @@ fn a_server_is_sent_for_a_phone_only_what_a_window_would_send_it() {
         "team.personal_upload",
         "team.personal_file",
         "team.personal_watch",
-        "team.personal_switch",
-        "team.personal_agents",
         "team.status",
         "team.no_such",
     ] {

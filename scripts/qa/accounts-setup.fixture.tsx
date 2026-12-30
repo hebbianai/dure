@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { AccountKeepsProvider } from "@/components/settings/AccountKeepRow";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import { BACKEND_FEATURES } from "@/lib/platform/backendCompatibility";
@@ -8,7 +9,7 @@ import { servedLogin } from "@/test/loginUsageFixture";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene");
-const lang = scene === "ko" || scene === "fr" ? scene : "en";
+const lang = scene === "fr" ? "fr" : scene?.endsWith("ko") ? "ko" : "en";
 const provider = "antigravity";
 const accounts = ["ProductResearchAndDevelopmentInternational", "Personal", "Studio"].map((name, i) => ({
 	id: `account-${i}`, provider, name, dir: `/fixture/accounts/antigravity-${i}`,
@@ -55,6 +56,25 @@ bridge.invoke = async (command, args) => {
 	};
 };
 
+// Where an account says which projects it is kept for (#3734).
+const keepAccounts = [{ id: "default", name: "Default" }, ...accounts].map(({ id, name }) => ({
+	providerId: provider, accountId: id, label: name,
+}));
+const keepPlaces = scene?.startsWith("keep") ? [{
+	profileId: "local",
+	projects: ["notes", "cedar"].map((name) => ({
+		projectId: name, projectName: name, restricted: false, accounts: [], outsideAgents: [],
+	})),
+	availableAccounts: keepAccounts,
+	loading: false,
+	keeps: {
+		records: [{ account: keepAccounts[2], projectIds: ["notes", "cedar"] }],
+		unreadable: [{ fileName: "damaged.json", error: "", account: keepAccounts[3] }],
+		agents: [],
+		schedules: [],
+	},
+}] : [];
+
 async function render() {
 	await ensureLangLoaded(lang);
 	setLang(lang);
@@ -71,9 +91,21 @@ async function render() {
 		});
 		observer.observe(root, { childList: true, subtree: true });
 	}
+	if (scene?.startsWith("keep-menu")) {
+		// The system login's menu holds the one entry, or its sign-in too.
+		const observer = new MutationObserver(() => {
+			const trigger = root.querySelector<HTMLElement>('[data-provider="antigravity"] [role="radio"] [data-part="actions"]');
+			if (!trigger) return;
+			observer.disconnect();
+			trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+		});
+		observer.observe(root, { childList: true, subtree: true });
+	}
 	createRoot(root).render(
 		<main className="p-4 text-foreground">
-			<AccountsPage />
+			<AccountKeepsProvider places={keepPlaces} canEdit onKeep={async () => {}}>
+				<AccountsPage />
+			</AccountKeepsProvider>
 		</main>,
 	);
 }

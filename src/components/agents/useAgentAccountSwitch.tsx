@@ -58,6 +58,7 @@ import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import {
 	authorizeManualMoveOutsideProjectAccounts,
 	isProjectAccountsNoKey,
+	keptForProjects,
 	isProjectAccountsNotAllowed,
 	PROVIDER_DEFAULT_ACCOUNT_ID,
 	type ProjectAccountsManualMoveOverrideV1,
@@ -200,6 +201,7 @@ export function useAgentAccountSwitch({
 		projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
 	}>(runtimeOwnerKey);
 	const [outsideProject, setOutsideProject] = useRuntimeOwnedValue<{
+		keptFor?: string;
 		accountId: string | null;
 		agreed?: SharingRequest;
 		stopAtRevision?: number;
@@ -392,7 +394,12 @@ export function useAgentAccountSwitch({
 						setAccountFailure(t("agents.projectAccounts.mainWindowOnly"));
 						return;
 					}
-					setOutsideProject({ accountId, agreed, stopAtRevision });
+					setOutsideProject({
+						accountId,
+						agreed,
+						stopAtRevision,
+						keptFor: keptForProjects(error),
+					});
 					return;
 				}
 				if (projectAccountsOverride !== undefined) {
@@ -588,7 +595,8 @@ export function useAgentAccountSwitch({
 				question={
 					outsideProject.otherApp
 						? otherAppQuestion
-						: t("agents.projectAccounts.switchConfirm", {
+						: t(outsideProject.keptFor ? "settings.accountKeep.move" : "agents.projectAccounts.switchConfirm", {
+								projects: outsideProject.keptFor ?? "",
 								account: nameOfAccount(outsideProject.accountId),
 								project: project?.name ?? agent.projectId,
 								agent: agentDisplayName(agent),

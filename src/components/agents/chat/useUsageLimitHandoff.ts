@@ -211,7 +211,9 @@ export function useUsageLimitHandoff({
 				: undefined;
 			const error =
 				stopped && held && heldVars
-					? groupDetail && held.reason === "outside_group"
+					? groupDetail &&
+						(held.reason === "outside_group" ||
+							held.reason === "project_accounts")
 						? groupDetail
 						: groupDetail
 							? `${t(HELD_HANDOFF_TEXT[held.reason], heldVars)} ${groupDetail}`

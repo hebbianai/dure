@@ -20,7 +20,6 @@ async fn work_keeps_its_delivery_notice_when_a_drain_is_unconfirmed_after_recove
             .host(std::sync::Weak::new())
             .await
             .unwrap();
-        personal::switch(&chat.state, true).await;
         let notes = personal::notes(&chat.state).await;
         let principal = personal::add(&chat.state, binding.agent_id.as_str(), &notes).await;
         let mut post = personal::post(&notes, TEXT, "work-unconfirmed");
@@ -165,7 +164,6 @@ async fn chat_with_work_queue() -> Chat {
         .host(std::sync::Weak::new())
         .await
         .unwrap();
-    personal::switch(&chat.state, true).await;
     chat
 }
 

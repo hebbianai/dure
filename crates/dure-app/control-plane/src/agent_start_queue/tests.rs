@@ -1874,6 +1874,15 @@ async fn undo_and_field_recovery_preserve_inherited_permission_when_default_tigh
 
 #[tokio::test]
 async fn auto_queue_full_project_or_parent_set_does_not_block_unrestricted_project_behind_it() {
+    queue_with_one_account_available(false).await;
+}
+
+#[tokio::test]
+async fn keep_alone_excludes_the_only_available_queued_auto_login() {
+    queue_with_one_account_available(true).await;
+}
+
+async fn queue_with_one_account_available(keep: bool) {
     use dure_app::{
         AgentRecordV1, DomainStore as _, PROVIDER_DEFAULT_ACCOUNT_ID_V1, ProjectAllowedAccountV1,
         ProjectAllowedAccountsRecordV1, ProjectIdV1, ProjectRecordV1, WorkspaceIdV1,
@@ -1986,22 +1995,25 @@ async fn auto_queue_full_project_or_parent_set_does_not_block_unrestricted_proje
     )
     .unwrap();
 
-    // Restrict Project A to Claude default (which is full); leave Project B unrestricted.
-    write_project_accounts(
-        &state.home,
-        &ProjectAllowedAccountsRecordV1 {
-            schema_version: 1,
-            project_id: ProjectIdV1::new("proj-a").unwrap(),
-            accounts: vec![ProjectAllowedAccountV1 {
-                provider_id: ProviderIdV1::new("claude").unwrap(),
-                account_id: PROVIDER_DEFAULT_ACCOUNT_ID_V1.into(),
-                provider_identity: Some(r#"["claude-u1","claude-org1"]"#.into()),
-            }],
-            updated_at_ms: now,
-        },
-    )
-    .unwrap();
-
+    if keep {
+        crate::project_accounts::keep_for(&state.home, "codex", "default", "proj-b");
+    } else {
+        // Restrict Project A to Claude default (which is full); leave Project B unrestricted.
+        write_project_accounts(
+            &state.home,
+            &ProjectAllowedAccountsRecordV1 {
+                schema_version: 1,
+                project_id: ProjectIdV1::new("proj-a").unwrap(),
+                accounts: vec![ProjectAllowedAccountV1 {
+                    provider_id: ProviderIdV1::new("claude").unwrap(),
+                    account_id: PROVIDER_DEFAULT_ACCOUNT_ID_V1.into(),
+                    provider_identity: Some(r#"["claude-u1","claude-org1"]"#.into()),
+                }],
+                updated_at_ms: now,
+            },
+        )
+        .unwrap();
+    }
     // 1. Project A in front with a full set; Project B behind without a set.
     let item_a = call_with_caps(
         &state,
@@ -2056,6 +2068,9 @@ async fn auto_queue_full_project_or_parent_set_does_not_block_unrestricted_proje
     assert_eq!(items[0]["waitReason"]["kind"], "usage_limit");
     assert_eq!(items[0]["waitReason"]["providerId"], "claude");
 
+    if keep {
+        return;
+    }
     // 2. Parent in Project A targeting Project B in front; standalone Project B behind it.
     let parent_id = AgentIdV1::new("agent-parent-a").unwrap();
     let proj_a_id = ProjectIdV1::new("proj-a").unwrap();

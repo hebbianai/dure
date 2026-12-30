@@ -1,3 +1,4 @@
+import { accountKeptText } from "@/lib/agents/accountKeep";
 import {
 	formatRecoveryHeldDetail,
 	type RecoveryGroupAccountNeed,
@@ -49,7 +50,9 @@ export function structuredAgentRecoveryHold({
 	readonly heldDetailText?: string;
 	readonly held?: StructuredAgentPaneRecoveryHeld;
 } {
-	const heldDetailText = formatRecoveryHeldDetail(heldDetail, {
+	const heldDetailText = heldDetail?.keptFor
+		? accountKeptText(heldDetail.account, heldDetail.keptFor)
+		: formatRecoveryHeldDetail(heldDetail, {
 		refusedReason: (target, source) =>
 			t("agents.recovery.notInGroupWith", { target, source }),
 		groupAccountsPrefix: (list) =>
