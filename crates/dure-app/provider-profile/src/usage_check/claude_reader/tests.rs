@@ -397,11 +397,8 @@ async fn the_reader_reads_through_its_host_and_names_what_it_lacks() {
         .unwrap();
     assert_eq!(renewal.executable, Path::new("/opt/claude/bin/claude"));
     assert_eq!(
-        renewal
-            .environment
-            .get("CLAUDE_CONFIG_DIR")
-            .map(String::as_str),
-        directory.to_str()
+        dunce::canonicalize(&renewal.environment["CLAUDE_CONFIG_DIR"]).unwrap(),
+        dunce::canonicalize(&directory).unwrap()
     );
     for (error, code) in [
         (
