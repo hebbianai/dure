@@ -129,7 +129,6 @@ const NO_APP_COMMAND_CONTEXT: AppCommandContext = {
 	canUndoPaneMove: false,
 	hasNextUp: false,
 	devBuild: false,
-	proInterface: false,
 	views: [],
 	shownView: null,
 	sshHosts: [],

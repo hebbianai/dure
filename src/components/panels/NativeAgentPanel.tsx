@@ -557,6 +557,7 @@ export function NativeAgentPanel({
           binding={binding}
           runtime={{
             surface: "pane",
+            paneId,
             transitioning: runtimeTransitioning,
             setTransitioning: setResuming,
             conversationViewDisabled,

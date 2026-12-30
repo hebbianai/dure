@@ -1,5 +1,4 @@
 import { mediaBackendCapabilities } from "../runtime/backend-capabilities.mjs";
-import { captureInterfacePreferences } from "../runtime/interface-preferences.mjs";
 import {
   TERMINAL_SURFACE_SELECTORS,
   terminalSurfaceIsPresentable,
@@ -383,7 +382,6 @@ export async function applyNativeMediaFixture(
     terminalFontSize: scenario.terminalFontSize ?? 11.5,
     uiPrefs: {
       ...current.uiPrefs,
-      ...captureInterfacePreferences(scenario),
       theme: "dark",
       onboardingDismissed: true,
       hiddenUsageProviders: ["claude", "codex"],

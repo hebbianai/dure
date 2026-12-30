@@ -1234,7 +1234,7 @@ describe("useAgentPanelState", () => {
 			await panel.result.current.switchAgentToStructuredChat(agent.id, null);
 		});
 
-		expect(mocks.convergeManagedRehost).toHaveBeenCalledWith(agent.id, panelId);
+		expect(mocks.convergeManagedRehost).toHaveBeenCalledWith(agent.id, panelId, undefined);
 		expect(
 			mocks.convergeManagedRehost.mock.invocationCallOrder[0],
 		).toBeLessThan(mocks.inspect.mock.invocationCallOrder[0]!);

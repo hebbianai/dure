@@ -268,7 +268,7 @@ it("shows the saved permission as the raised pill and keeps it selected until co
 it.each([true, false, null])("reflects this computer’s approval support (%s) until bypassed", (commandApproval) => {
 	const { installedAgents, uiPrefs, applyProviderLaunchDefaultsProjection } = useStore.getState();
 	afterTest(() => { useStore.setState({ installedAgents, uiPrefs }); });
-	useStore.setState({ installedAgents: ["cline", "oh-my-pi"], uiPrefs: { ...uiPrefs, interfaceMode: "pro" } });
+	useStore.setState({ installedAgents: ["cline", "oh-my-pi"], uiPrefs: { ...uiPrefs } });
 	applyProviderLaunchDefaultsProjection({
 		document: { ...document, defaults: {} },
 		backend: { id: "local", generation: "generation-1", commandApproval: commandApproval ?? false },
@@ -291,7 +291,7 @@ it.each([true, false, null])("reflects this computer’s approval support (%s) u
 it("shows the Cline bypass saved before the switch was available", ({ onTestFinished }) => {
 	const { installedAgents, uiPrefs, applyProviderLaunchDefaultsProjection } = useStore.getState();
 	onTestFinished(() => { useStore.setState({ installedAgents, uiPrefs }); });
-	useStore.setState({ installedAgents: ["cline"], uiPrefs: { ...uiPrefs, interfaceMode: "pro" } });
+	useStore.setState({ installedAgents: ["cline"], uiPrefs: { ...uiPrefs } });
 	applyProviderLaunchDefaultsProjection({
 		document: { ...document, defaults: { cline: { permissionMode: "bypass_approvals" } } },
 		backend: { id: "local", generation: "generation-1" },
@@ -313,7 +313,7 @@ it("explains provider rules on the OpenCode row and omits the Droid bypass", ({ 
 	useStore.setState({
 		installedAgents: ["opencode", "droid", "goose"],
 		skipPermissions: {},
-		uiPrefs: { ...uiPrefs, interfaceMode: "pro" },
+		uiPrefs: { ...uiPrefs },
 		providerLaunchDefaults: document,
 	});
 	render(<AgentLaunchPreferences />);

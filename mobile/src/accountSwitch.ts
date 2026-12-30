@@ -271,6 +271,11 @@ function refreshedChoiceToReask(
   return match;
 }
 
+/** Only a replacement list can change which session a press belongs to. */
+function accountList({ accounts, session_id }: SessionAccountOutcome) {
+  return { accounts, ...(accounts.length && session_id ? { sessionId: session_id } : {}) };
+}
+
 /** Resolves the sheet's next ready state after a switch answer. On a stale
  * outside-project refusal (`project_accounts_not_allowed`), reads the list
  * again and re-opens the question with the new names without sending anything
@@ -283,6 +288,7 @@ export async function resolveAccountSwitchAnswer(input: {
   readonly notice: (answer: SessionAccountOutcome) => AccountNotice | undefined;
   readonly reloadAccounts: () => Promise<SessionAccountOutcome>;
 }): Promise<{
+  readonly sessionId?: string;
   readonly accounts: readonly SessionAccountChoice[];
   readonly confirm?: SessionAccountChoice;
   readonly notice?: AccountNotice;
@@ -304,8 +310,8 @@ export async function resolveAccountSwitchAnswer(input: {
           reask !== undefined &&
           (outsideProjectName(reask) === undefined ||
             !sameOutsideConfirm(outsideProjectConfirm(reask), confirmOutsideProject));
-        if (changed) return { accounts: refreshed.accounts, confirm: reask };
-        return { accounts: refreshed.accounts, notice: notice(answer) };
+        if (changed) return { ...accountList(refreshed), confirm: reask };
+        return { ...accountList(refreshed), notice: notice(answer) };
       }
     } catch {
       // Fall through to the computer's refusal when re-reading fails.
@@ -316,7 +322,7 @@ export async function resolveAccountSwitchAnswer(input: {
     return { accounts: withoutOutsideProjectConfirm(accounts), notice: notice(answer) };
   }
   return {
-    accounts: answer.accounts.length > 0 ? answer.accounts : accounts,
+    ...(answer.outcome !== "refused" && answer.accounts.length ? accountList(answer) : { accounts }),
     notice: notice(answer),
   };
 }

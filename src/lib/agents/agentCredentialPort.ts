@@ -2,6 +2,7 @@
 // detail, or a phone asking the desktop. Each runs the same transition the
 // pane's account selector runs, bound to the agent and source fences.
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
+import { resolveTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
 import {
 	applyWaitingChangeNow,
 	removeFromWaitingChange,
@@ -17,6 +18,9 @@ import type { Agent, Provider } from "@/types";
  * agent when there is exactly one, otherwise the agent's canonical pane id,
  * which the transition treats as an unmounted presentation. */
 function agentSourcePanelId(agent: Agent): string {
+	// Only the app-owned switch asks for a pane. It and the pane both
+	// address agents by ID alone, so neither can safely use a shared ID.
+	resolveTargetAgent(agent.id);
 	const panes = agentPaneLocations(
 		useStore.getState().layouts,
 		mountedDockviewEntries(),

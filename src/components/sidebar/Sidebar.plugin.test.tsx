@@ -138,12 +138,10 @@ function setCatalog(
 }
 
 beforeEach(() => {
-	// Shared plugin flows run in Pro; Basic and production are covered below.
 	// Pin every view, including GitHub and Beads, for the rail button assertions.
 	useStore.setState((state) => ({
 		uiPrefs: {
 			...state.uiPrefs,
-			interfaceMode: "pro" as const,
 			railViews: Object.fromEntries(
 				[
 					...RAIL_VIEWS.map((view) => view.id),
@@ -193,11 +191,8 @@ afterEach(() => {
 	useWindowSidebarStore.setState({ open: true, tab: "spaces" });
 });
 
-it.each(["basic", "production"])("does not expose a standalone Plugins rail tab under %s policy (#4620)", (policy) => {
-	if (policy === "production") vi.stubEnv("PROD", true);
-	useStore.setState((state) => ({
-		uiPrefs: { ...state.uiPrefs, interfaceMode: policy === "production" ? "pro" : "basic" },
-	}));
+it.each(["development", "production"])("does not expose a standalone Plugins rail tab in %s (#4620)", (build) => {
+	vi.stubEnv("PROD", build === "production");
 	setCatalog("ready", []);
 	useWindowSidebarStore.setState({ open: false, tab: "spaces", pluginSelection: null });
 	render(<Sidebar />);

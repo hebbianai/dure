@@ -50,7 +50,6 @@ export function createSessionRecoveryScenario({ schemaVersion, clock }) {
     description:
       "Reload Dure, inspect a reboot-stale shell, and restore its verified presentation into a fresh PTY.",
     clock,
-    interfaceMode: "pro",
     windowChrome: {
       platform: "macos",
       fullscreen: false,

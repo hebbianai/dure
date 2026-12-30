@@ -5,7 +5,7 @@ import { useStore } from "@/store";
 
 /** Both launch surfaces project the existing installation and permission owners. */
 export function usePaneLaunchState(hostId?: string) {
-	const available = useAvailableProviders();
+	const available = useAvailableProviders(hostId);
 	const installed = useStore((state) => state.installedAgents);
 	const skipPermissions = useStore((state) => state.skipPermissions);
 	const host = useStore((state) =>

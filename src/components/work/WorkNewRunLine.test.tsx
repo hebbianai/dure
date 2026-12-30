@@ -107,6 +107,33 @@ function line(...args: Parameters<typeof newState>) {
 const item = (label: string) =>
 	screen.queryByRole("menuitem", { name: new RegExp(`^${label}`) });
 
+it.each([
+	["windows", true, false], ["windows", false, false], ["linux", false, false],
+	["macos", true, false], ["windows", false, true],
+] as const)("orders launch choices on %s (installed %s, server %s)", async (platform, installed, server) => {
+	setDesktopPlatform(platform);
+	const state = newState(false, { kind: "own" });
+	state.installed = installed ? ["antigravity", "gemini"] : ["gemini"];
+	if (server) state.choices = { ...state.choices, hostId: "remote" };
+	state.providers = ["claude", "codex", "kimi", "antigravity", "gemini", "qwen-code"];
+	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+	fireEvent.keyDown(screen.getByRole("button", { name: t("work.new.runSettings") }), { key: "Enter" });
+	fireEvent.keyDown(item(t("common.provider"))!, { key: "Enter" });
+	const other = await screen.findByRole("menuitem", { name: t("work.new.otherAgents") });
+	const unavailable = platform === "windows" && !server;
+	const agy = screen.queryByText(PROVIDERS.antigravity.label);
+	expect(!!agy).toBe(!unavailable || installed);
+	if (agy) {
+		expect(agy.closest("[role=menuitemradio]")?.hasAttribute("data-disabled")).toBe(unavailable);
+		expect(!!screen.queryByText(t("work.new.noTurnEndOnWindows"))).toBe(unavailable);
+	}
+	expect(screen.getByText(PROVIDERS.gemini.label)).toBeTruthy();
+	expect(screen.queryByText(PROVIDERS["qwen-code"].label)).toBeNull();
+	fireEvent.keyDown(other, { key: "Enter" });
+	fireEvent.click(await screen.findByText(PROVIDERS["qwen-code"].label));
+	expect(state.change).toHaveBeenCalledWith(expect.objectContaining({ provider: "qwen-code" }));
+});
+
 it("offers the cloud if possible, and says what it leaves", async () => {
 	line(true, { kind: "new" });
 	const computer = item(t("work.new.computer"));

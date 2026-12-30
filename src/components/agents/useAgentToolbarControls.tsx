@@ -9,7 +9,6 @@ import {
 import { AgentToolbarSlot } from "@/components/agents/AgentToolbarSlot";
 import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
 import { t } from "@/lib/i18n";
-import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import {
 	AGENT_TOOLBAR_CONTROLS,
 	type AgentToolbarControlId,
@@ -51,9 +50,6 @@ export interface AgentToolbarControlsProjection {
  * through the same lib resolver and writes hides through the same pref. */
 export function useAgentToolbarControls(): AgentToolbarControlsProjection {
 	const surface = useContext(AgentToolbarSurfaceContext);
-	const interfaceMode = useStore(
-		(s) => resolveEffectiveInterfaceMode(s.uiPrefs?.interfaceMode).mode,
-	);
 	const hiddenToolbarControls = useStore(
 		(s) => s.uiPrefs?.hiddenToolbarControls,
 	);
@@ -61,10 +57,10 @@ export function useAgentToolbarControls(): AgentToolbarControlsProjection {
 		(id: AgentToolbarControlId, signals?: AgentToolbarControlSignals) =>
 			agentToolbarControlVisible(
 				id,
-				{ interfaceMode, hiddenToolbarControls, surface },
+				{ hiddenToolbarControls, surface },
 				signals,
 			),
-		[interfaceMode, hiddenToolbarControls, surface],
+		[hiddenToolbarControls, surface],
 	);
 	const hide = useCallback((id: AgentToolbarControlId) => {
 		const state = useStore.getState();
@@ -127,8 +123,7 @@ const LAUNCH_CONTROL_IDS = [
 ] as const;
 
 /** Shared launch-pill gating for the panel toolbar and the chat composer.
- * Skip approvals remains an attention signal; the common resolver keeps
- * Permissions Pro-only without changing the selected runtime permissions.
+ * Skipped approvals always reveal Permissions.
  * `modelAttention` shows the model pill while a failure asks for another
  * model, even if the person hid it, so the recovery it offers is on screen. */
 export function useAgentLaunchControlsPresentation(

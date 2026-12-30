@@ -847,6 +847,7 @@ export function StructuredAgentPanel({
 			body={largeView ? <AgentLargeViewSourceProxy {...largeView} /> : undefined}
 			runtime={{
 				surface: "pane",
+				paneId,
 				pane: paneSurface,
 				presentFork: (forkedAgent) =>
 					presentForkInAgentPanelDesktop(

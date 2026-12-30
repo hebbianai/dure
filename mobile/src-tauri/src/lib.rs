@@ -1743,6 +1743,8 @@ async fn hub_create_folder(
 #[derive(Debug, Serialize)]
 pub struct SessionAccountOutcome {
     pub outcome: dure_hub_protocol::session_account::SessionAccountOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub accounts: Vec<dure_hub_protocol::session_account::SessionAccountChoice>,
     pub detail: Option<String>,
     pub code: Option<String>,
@@ -1752,6 +1754,7 @@ impl From<dure_hub_protocol::session_account::HubSessionAccountResult> for Sessi
     fn from(result: dure_hub_protocol::session_account::HubSessionAccountResult) -> Self {
         Self {
             outcome: result.outcome,
+            session_id: result.session_id,
             accounts: result.accounts,
             detail: result.detail,
             code: result.code,
@@ -4551,7 +4554,7 @@ mod tests {
             AccountUsage, HubSessionAccountResult, SeparateLimitUsage, SessionAccountChoice,
             SessionAccountOutcome as Outcome, UsageWindow,
         };
-        let outcome: SessionAccountOutcome = HubSessionAccountResult::answered(
+        let mut result = HubSessionAccountResult::answered(
             Outcome::InProgress,
             vec![
                 SessionAccountChoice {
@@ -4592,10 +4595,15 @@ mod tests {
                     outside_project_confirm: None,
                 },
             ],
-        )
-        .into();
+        );
+        let older = serde_json::to_value(SessionAccountOutcome::from(result.clone())).unwrap();
+        assert!(older.get("session_id").is_none());
+        result.session_id = Some("session-2".into());
+        let outcome = SessionAccountOutcome::from(result);
         let value = serde_json::to_value(outcome).expect("serializes");
         assert_eq!(value["outcome"], "in_progress");
+        assert_eq!(value["session_id"], "session-2");
+        assert_eq!(value["accounts"], older["accounts"]);
         assert_eq!(
             value["accounts"][0],
             serde_json::json!({ "current": false, "pending": false })

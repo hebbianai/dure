@@ -286,7 +286,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.effortLabel": "추론 강도",
 	"agents.chat.modelLabel": "모델",
 	"agents.launch.quotaLimit": "{account} 계정이 {group} 한도에 도달했습니다",
-	"agents.chat.permissionDefault": "프로바이더 규칙 따르기",
+	"agents.chat.permissionDefault": "프로바이더 규칙",
 	"agents.chat.permissionLabel": "권한",
 	"agents.chat.permissionAutoEdit": "편집 자동 승인",
 	"agents.chat.permissionSkip": "묻지 않기",

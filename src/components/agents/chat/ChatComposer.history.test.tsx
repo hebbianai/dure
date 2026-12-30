@@ -15,10 +15,7 @@ import { openSelect } from "@/test/select";
 const launch = agentLaunchSelectionFixture();
 
 beforeEach(() => {
-	useStore.setState((state) => ({
-		chatDrafts: {},
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro", hiddenToolbarControls: [] },
-	}));
+	useStore.setState({ chatDrafts: {} });
 });
 
 afterEach(() => {
@@ -188,7 +185,6 @@ it("keeps a hidden model pill on screen while the latest failure asks for anothe
 	useStore.setState((state) => ({
 		uiPrefs: {
 			...state.uiPrefs,
-			interfaceMode: "basic",
 			hiddenToolbarControls: ["launch-model"],
 		},
 	}));
@@ -205,6 +201,7 @@ it("keeps a hidden model pill on screen while the latest failure asks for anothe
 		<PaneChatComposer launch={launch} session={failed(refusedModelRows(), "provider_error")} disabled={false} />,
 	);
 	expect(modelPill()).toBeTruthy();
+	expect(screen.getByRole("combobox", { name: t("agents.chat.permissionLabel") })).toBeTruthy();
 	expect(screen.queryByText(t("agents.chat.turnFailure.runtimeOutdated"))).toBeNull();
 
 	view.rerender(
@@ -221,7 +218,6 @@ it("follows a running turn without revisiting unchanged rows", () => {
 	useStore.setState((state) => ({
 		uiPrefs: {
 			...state.uiPrefs,
-			interfaceMode: "basic",
 			hiddenToolbarControls: ["launch-model"],
 		},
 	}));
