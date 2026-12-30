@@ -753,7 +753,7 @@ async fn a_refused_handover_goes_with_the_next_message() {
         crate::agent_conversation::AgentConversationService::new(state.store.clone());
     let given = Given::default();
     given.refuses.store(true, Ordering::SeqCst);
-    let refused = conversations.start_queued_turn(&given, &binding).await;
+    let refused = start_queued_turn(&conversations, &given, &binding).await;
     assert!(refused.is_err(), "{refused:?}");
     let waits = state.store.has_queued_agent_turns(session).await;
     assert!(!waits.unwrap());
