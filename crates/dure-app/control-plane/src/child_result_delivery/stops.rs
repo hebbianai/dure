@@ -124,7 +124,7 @@ async fn heard_at_stop(
             let message = interaction_id(run, parent, turn);
             if state
                 .store
-                .orchestration_message_read(&message)
+                .terminal_child_outcome_read(&message)
                 .await
                 .ok()?
             {

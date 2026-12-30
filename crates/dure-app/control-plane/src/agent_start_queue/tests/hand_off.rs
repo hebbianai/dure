@@ -113,6 +113,18 @@ async fn pending_steer(expires: bool) {
             .unwrap();
         assert!(state.store.queued_agent_start(&id).await.unwrap().is_some());
     } else {
+        let started = call(
+            &state,
+            START_NOW_OPERATION,
+            json!({"schemaVersion":1,"queueId":id}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started["alreadyStarted"], true);
+        assert_eq!(started["agentId"], json!(launch.plan.agent_id));
+        assert_eq!(started["operationId"], json!(launch.operation_id));
+        assert!(state.store.queued_agent_start(&id).await.unwrap().is_some());
+        assert!(state.store.notice_parents().await.unwrap().is_empty());
         effect("accepted").await;
     }
     agent_start_queue::tick(

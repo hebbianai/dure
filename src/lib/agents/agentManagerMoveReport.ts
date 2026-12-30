@@ -38,7 +38,7 @@ export function reportManagerMoves(
 			continue;
 		const name = agentTitle(worker, state);
 		const notice = retained.get(id);
-		if (notice === "update") {
+		if (notice === "update" && !("topLevel" in choice)) {
 			const profile = agentBackendProfileId(worker);
 			const hostId = worker.runtimeBinding?.source === "ssh"
 				? worker.runtimeBinding.hostId
@@ -49,17 +49,19 @@ export function reportManagerMoves(
 			lines.push(t("agents.manager.update", { worker: name, host }));
 			continue;
 		}
-		if (notice === "unsent") {
+		const parent = typeof notice === "object" ? notice : undefined;
+		const reason = typeof notice === "string" ? notice : parent?.reason;
+		if (reason === "unsent" || (reason === "unchanged" && worker.leadNotTold)) {
 			lines.push(t("agents.manager.unsent", { worker: name }));
 			continue;
 		}
-		const parent = typeof notice === "object" ? notice : undefined;
-		const reason = typeof notice === "string" ? notice : parent?.reason;
+		if (notice === "unchanged") {
+			lines.push(t("agents.manager.resultsStay", { worker: name }));
+			continue;
+		}
 		const started = worker.runParent && ("agentId" in worker.runParent
 			? worker.runParent.agentId : worker.runParent.leadAgentId);
-		const agentId = parent?.agentId ?? (reason === "quiet"
-			? ("agentId" in choice ? choice.agentId : started)
-			: worker.noticeParentId ?? started);
+		const agentId = parent?.agentId ?? ("agentId" in choice ? choice.agentId : started);
 		const listed = agentId && agents.get(agentId);
 		const agent = parent?.name ?? (listed ? agentTitle(listed, state) : undefined);
 		if (reason === "unchanged") {
@@ -93,11 +95,17 @@ function agentManagerMoveFailureText(failure: AgentManagerMoveFailure): string {
 	let reason: string;
 	if (named) {
 		const { workerName: worker, parentName: agent, workerId, parentId } = failure.details ?? {};
-		const key = failure.code === "agent_manager_start_gone"
-			? "agents.manager.refusal.startGone" : "agents.manager.refusal.steerPending";
-		reason = typeof worker === "string" && worker.trim() && worker !== workerId &&
-			typeof agent === "string" && agent.trim() && agent !== parentId
-			? t(key, { worker, agent }) : t("agents.manager.refusal.other");
+		const gone = failure.code === "agent_manager_start_gone";
+		if (typeof worker !== "string" || !worker.trim() || worker === workerId) {
+			reason = t("agents.manager.refusal.other");
+		} else if (typeof agent === "string" && agent.trim() && agent !== parentId) {
+			const key = gone ? "agents.manager.refusal.startGone" : "agents.manager.refusal.steerPending";
+			reason = t(key, { worker, agent });
+		} else {
+			reason = gone
+				? t("agents.manager.refusal.startGoneWithoutParent", { worker })
+				: t("agents.manager.refusal.other");
+		}
 	} else {
 		reason = t(failure.reason === "backend_outdated"
 			? "agents.manager.backendOutdated"

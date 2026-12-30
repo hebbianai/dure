@@ -2044,6 +2044,34 @@ async fn the_recorded_runs_are_read_back_for_the_children_asked_about() {
     );
 }
 
+#[tokio::test]
+async fn server_listing_distinguishes_an_absent_parent_from_an_unknown_one() {
+    let (_root, state, _, _, consent) = consented("any").await;
+    state
+        .store
+        .record_client_link_run(&dure_app::ClientLinkRunV1 {
+            profile_id: "remote-a".into(),
+            backend_id: consent.destination.backend_id,
+            operation_id: dure_app::OperationIdV1::new(RUN).unwrap(),
+            parent_agent_id: AgentIdV1::new("removed-lead").unwrap(),
+            child_agent_id: AgentIdV1::new(CHILD).unwrap(),
+            recorded_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let moved = crate::agent_manager::choose(
+        &state,
+        &json!({
+            "schemaVersion":1,"profileId":"remote-a","agentIds":[CHILD,"unknown"],
+            "managerChoice":{"agentId":"coordinator-1"}
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved["listingOnly"], json!([CHILD]));
+    assert!(moved.get("noticeParents").is_none());
+}
+
 const COMPUTER: &str = "computer-0123456789abcdef";
 
 /// This backend as B: a computer that reads its client outbox, which relays

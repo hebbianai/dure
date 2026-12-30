@@ -1458,3 +1458,112 @@ async fn dispatch_stopped_agent_cannot_receive_a_move_or_a_return() {
         Some(&busy.lead.binding.agent_id)
     );
 }
+
+async fn workers_without_a_listener(state: &ServiceState) -> BusyLead {
+    let busy = BusyLead::start(state, &["orphan", "quiet", "lead"]).await;
+    let quiet = &busy.runs[1];
+    change(
+        state,
+        &quiet.plan.agent_id,
+        json!({"agentId":busy.runs[2].plan.agent_id}),
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    crate::child_result_policy::invoke(
+        state,
+        crate::child_result_policy::PUT_OPERATION,
+        &json!({"schemaVersion":1,"operationId":quiet.operation_id,"notify":"none"}),
+    )
+    .await
+    .unwrap();
+    remove_record(state, &busy.lead.binding.agent_id).await;
+    busy
+}
+
+#[tokio::test]
+async fn start_gone_names_only_the_worker_if_no_one_hears_it() {
+    let (_root, state, _, _) = fixture(vec![LaunchOutcome::Succeed; 3]).await;
+    let busy = workers_without_a_listener(&state).await;
+    let quiet = &busy.runs[1];
+    let mut details = Vec::new();
+    for run in &busy.runs[..2] {
+        let err = change(
+            &state,
+            &run.plan.agent_id,
+            json!({"runParent":true}),
+            Value::Null,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "agent_manager_start_gone");
+        details.push(err.details.unwrap());
+    }
+    assert_eq!(
+        details,
+        [
+            json!({"workerId":busy.runs[0].plan.agent_id,"workerName":"orphan"}),
+            json!({"workerId":quiet.plan.agent_id,"workerName":"quiet"}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn listing_skips_a_removed_parent_and_a_quiet_worker() {
+    let (_root, state, _, _) = fixture(vec![LaunchOutcome::Succeed; 3]).await;
+    let busy = workers_without_a_listener(&state).await;
+    let quiet = &busy.runs[1];
+    let lead = &busy.runs[2].plan.agent_id;
+    let children = [&busy.runs[0].plan.agent_id, &quiet.plan.agent_id];
+    let answer = super::agent_manager_tests::choose(
+        &state,
+        &children.map(|id| id.as_str()),
+        json!({"agentId":lead}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer["listingOnly"], json!(children));
+    assert!(answer.get("noticeParents").is_none());
+}
+
+#[tokio::test]
+async fn reading_a_moved_result_quiets_the_workers_stop() {
+    use super::child_result_delivery_tests::stops::{finish_chat_turn, stop_via_api};
+    let (_root, mut state, _, wakes) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 4],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let terminal = manage_coordinator(&state).await;
+    let busy = BusyLead::start(&state, &["worker"]).await;
+    let worker = &busy.runs[0].plan.agent_id;
+    let to = json!({"agentId":terminal});
+    change(&state, worker, to.clone(), Value::Null)
+        .await
+        .unwrap();
+    finish_chat_turn(&mut state, worker).await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    tick(&state, &mut deliveries).await.unwrap();
+    assert_eq!(wakes.requests().len(), 1);
+    change(&state, worker, json!({"runParent":true}), Value::Null)
+        .await
+        .unwrap();
+    change(&state, worker, to, Value::Null).await.unwrap();
+    tick(&state, &mut deliveries).await.unwrap();
+    assert_eq!(wakes.requests().len(), 2);
+    parent_reads_inbox(&state, &context, "read-transfer").await;
+    stop_via_api(
+        &state,
+        "keep",
+        "agent_runtime.stop",
+        json!({"schemaVersion":1,"agentId":worker}),
+    )
+    .await
+    .unwrap();
+    tick(&state, &mut deliveries).await.unwrap();
+    tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 2);
+}

@@ -202,13 +202,14 @@ function moveRefusal({ code, details }) {
   const label = (name) => typeof name === "string" && name.trim() && /^[^\p{C}]{1,256}$/u.test(name);
   const worker = label(workerName) && workerName !== workerId ? workerName : undefined;
   if (code === "agent_manager_client_link" && worker) return { worker, ...(label(host) ? { host } : {}) };
+  const parent = isDureDomainIdV1(parentId) && label(parentName) && parentName !== parentId ? parentName : undefined;
+  if (code === "agent_manager_start_gone" && worker) return parent ? { worker, parent } : { worker };
   if (!isDureDomainIdV1(parentId)) return {};
-  const parent = label(parentName) && parentName !== parentId ? parentName : undefined;
   if (code === "agent_manager_not_parent") return {
     parent: parent ? `${parent} (${parentId})` : parentId,
     worker: worker ? `${worker} (${workerId})` : workerId,
   };
-  return worker && parent && (code === "agent_manager_start_gone" || code === "agent_manager_steer_pending")
+  return worker && parent && code === "agent_manager_steer_pending"
     ? { worker, parent } : {};
 }
 

@@ -39,7 +39,7 @@ use dure_app_sqlite::{NoticeMove, SqliteDomainStore};
 
 mod notices;
 use dure_backend_client::local_stream::LocalStream;
-pub(crate) use notices::{caller, entrusted, receiving};
+pub(crate) use notices::{caller, can_receive, entrusted, receiving};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::BufReader;
@@ -548,7 +548,13 @@ async fn choose_once(state: &ServiceState, body: &Value) -> Result<Value, Backen
             };
             let (changed, parents) =
                 client_link::servers::put_under(state, profile_id, &agent_ids, manager).await?;
-            plan.retained = parents;
+            for (worker, recipient) in parents {
+                if let Some(parent) = recipient {
+                    plan.retained.insert(worker, parent);
+                } else {
+                    plan.listing_only.push(worker);
+                }
+            }
             changed
         }
         None => {
@@ -557,7 +563,7 @@ async fn choose_once(state: &ServiceState, body: &Value) -> Result<Value, Backen
                 let caller = notices::caller(state, body.caller.as_ref()).await?;
                 plan = notices::plan(state, &agent_ids, &choice, caller.as_ref()).await?;
             } else {
-                notices::listing_recipients(&state.store, &agent_ids, &mut plan).await;
+                notices::listing_recipients(state, &agent_ids, &mut plan).await;
             }
             choose_own(state, &agent_ids, &choice, &plan.moves, None).await?
         }

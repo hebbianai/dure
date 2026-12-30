@@ -29,6 +29,7 @@ interface RegistryAgent {
   name: string;
   /** Latest IDE-owned label; safe to change without moving resources. */
   displayName: string;
+  leadNotTold?: true;
   project: string;
   sessionId: string; // 세션 데몬 세션명
   remoteTmux: string; // 원격 tmux 세션명(sanitized) — ssh 에이전트용
@@ -143,6 +144,7 @@ export function buildRegistry() {
       id: a.id,
       name: a.name,
       displayName: agentDisplayName(a),
+      ...(a.leadNotTold ? { leadNotTold: a.leadNotTold } : {}),
       project: project?.name ?? "",
       sessionId: a.sessionId,
       remoteTmux: a.sessionId.replace(/[^a-zA-Z0-9_-]/g, "-"),

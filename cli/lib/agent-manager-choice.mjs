@@ -52,9 +52,9 @@ function moveRefusal({ code, parent, worker, host }) {
     case "agent_manager_not_parent":
       return parent && worker ? `Only ${parent} or the person in Work can move ${worker}.` : REFUSALS[code];
     case "agent_manager_start_gone":
-      return parent && worker
-        ? `The agent that started ${worker} has ended, so ${worker} can't go back to it. Its results still go to ${parent}.`
-        : unknown;
+      if (!worker) return unknown;
+      return `The agent that started ${worker} has ended, so ${worker} can't go back to it.` +
+        (parent ? ` Its results still go to ${parent}.` : "");
     case "agent_manager_steer_pending":
       return parent && worker ? `Couldn't move ${worker} while ${parent} was receiving a message. Try again.` : unknown;
     case "agent_manager_client_link":
@@ -119,7 +119,7 @@ function namedAgent(selector, registry, backend, code, scopedBackend) {
   }
   const placed = agentNamedBackend(agent);
   return { agentId: agent.id, name: agentDisplayName(agent) ?? agent.id, project: agent.project,
-    here: agentPlacement(agent) === APP_BACKEND_ID,
+    here: agentPlacement(agent) === APP_BACKEND_ID, leadNotTold: agent.leadNotTold === true,
     elsewhere: agentMayRunOn(agent, backend) || placed === backend.profile.id ? undefined : placed,
     ...(registry?.state === "available" ? { listed: registry.agents.includes(agent) } : {}) };
 }
@@ -225,7 +225,9 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
       }
       const move = choice === managerChoice;
       const route = move && !across && keeps(asked.backend, NOTICES_CAPABILITY);
-      if (move && !route) for (const id of agentIds) listing.set(id, across ? "unchanged" : "update");
+      if (move && !route && !choice.topLevel) {
+        for (const id of agentIds) listing.set(id, across ? "unchanged" : "update");
+      }
       const result = await managerRequest(CHOOSE_OPERATION,
         { agentIds, managerChoice: choice, ...(route ? { caller } : {}) }, { ...asked, requestBackend });
       const entries = receiptAgents(result, agentIds, choice);
@@ -235,7 +237,9 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
       for (const id of result?.unchangedResults ?? []) listing.set(id, "unchanged");
       for (const id of result?.leadsNotTold ?? []) quiet.add(id);
       for (const entry of entries) {
-        if (choice.topLevel && quiet.has(entry.agentId)) continue;
+        // The local link knows its recipient. Only the server reports the worker's policy.
+        if (managerHere && named.get(entry.agentId)?.leadNotTold) listing.set(entry.agentId, "unsent");
+        if (listing.get(entry.agentId) === "unsent" || (choice.topLevel && quiet.has(entry.agentId))) continue;
         const agentId = result.noticeParents?.[entry.agentId];
         if (!isDureDomainIdV1(agentId) || agentId === entry.agentId) continue;
         const reported = result.names?.[agentId];
@@ -284,7 +288,8 @@ export function formatAgentManagerChoice(report) {
         const lead = noticeParent?.name !== noticeParent?.agentId && noticeParent?.name;
         const why = listingOnly === "update" ? `Update Dure on ${report.updateHost} so its results follow the move.`
           : listingOnly === "unsent" ? "It tells nobody of its results."
-            : `Its results still go to ${lead || "the agent that started it"}.`;
+            : noticeParent ? `Its results still go to ${lead || "the agent that started it"}.`
+              : "Its results don't follow the move.";
         return [`${name} moved in the list only. ${why}`];
       }
       if (report.managerChoice?.topLevel || !report.leadsNotTold?.includes(agentId)) return [];

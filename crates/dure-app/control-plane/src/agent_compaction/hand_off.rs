@@ -506,9 +506,13 @@ fn first_sentence(work: &str) -> &str {
                 .unwrap_or_default()
                 .trim_start_matches(['(', '[', '"']);
             let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-            if ["e.g", "i.e", "etc"]
+            if ["e.g", "i.e", "etc", "vs", "approx", "cf"]
                 .iter()
                 .any(|abbr| word.eq_ignore_ascii_case(abbr))
+                || (word.eq_ignore_ascii_case("no")
+                    && line[end..]
+                        .trim_start()
+                        .starts_with(|c: char| c.is_ascii_digit()))
                 || word.rsplit_once('#').is_some_and(|(_, id)| digits(id))
                 || digits(before.trim_start())
             {
@@ -538,6 +542,14 @@ async fn desktop_and_phone_quote_the_first_sentence_of_stored_hand_offs() {
         ("完了？ 次へ。", "完了？"),
         ("Use e.g. Rust. Next.", "Use e.g. Rust."),
         ("Test i.e. verify it. Next.", "Test i.e. verify it."),
+        ("Compare A vs. B. Then stop.", "Compare A vs. B."),
+        (
+            "Wait approx. ten minutes. Next.",
+            "Wait approx. ten minutes.",
+        ),
+        ("See cf. section 3. Next.", "See cf. section 3."),
+        ("Fix issue no. 12 today. Next.", "Fix issue no. 12 today."),
+        ("The answer is no. Then stop.", "The answer is no."),
         (
             "Fix typos etc. before release. Next.",
             "Fix typos etc. before release.",

@@ -205,6 +205,7 @@ describe("dure runs parent for an agent of a server", () => {
     placed(agent("agent-two", "lead-two", "dure"), "local"),
     placed(agent("agent-there", "lead-there", "dure-server"), "build-box"),
     placed(agent("agent-w1", "worker", "dure-server"), "build-box"),
+    placed({ ...agent("silent", "quiet", "dure-server"), leadNotTold: true }, "build-box"),
     { ...agent("agent-host", "host-worker", "dure-server"),
       runtimeBinding: { source: "ssh", hostId: "host-1", sessionId: "session-h", workspaceId: "workspace-h" } },
   ] };
@@ -238,6 +239,11 @@ describe("dure runs parent for an agent of a server", () => {
     expect(formatRunsCommand(report)).toContain("worker moved in the list only. Update Dure on studio so its results follow the move.");
   });
 
+  it("reports that a server worker with notices off tells nobody", async () => {
+    const { report } = await move(["--parent", "lead-here"], { moved: "quiet" });
+    expect(formatRunsCommand(report)).toContain("quiet moved in the list only. It tells nobody of its results.");
+  });
+
   const letGo = ["local", [AGENT_MANAGER_SERVERS_CAPABILITY], "build-box", { runParent: true }];
 
   it("goes under an agent of this computer by this computer's record alone", async () => {
@@ -245,7 +251,7 @@ describe("dure runs parent for an agent of a server", () => {
     expect(asked).toEqual([["local", [AGENT_MANAGER_SERVERS_CAPABILITY], "build-box", { agentId: "agent-here" }]]);
     expect(report).toMatchObject({ ok: true, agents: [{ agentId: "agent-w1", changed: true }] });
     expect(formatRunsCommand(report)).toContain("worker: now under lead-here");
-    expect(formatRunsCommand(report)).toContain("worker moved in the list only. Its results still go to the agent that started it.");
+    expect(formatRunsCommand(report)).toContain("worker moved in the list only. Its results don't follow the move.");
     // The server isn't asked, so it may be too old to record a move itself.
     const old = { profile: { ...server.profile, expected: { capabilities: [] } } };
     expect((await move(["--parent", "lead-here"], { on: old })).report.ok).toBe(true);
@@ -330,6 +336,20 @@ it("keeps listing moves on an older backend and identifies the caller on a newer
   expect(formatRunsCommand(legacy.report)).not.toContain("follow the new parent");
 });
 
+it("reports only top level on a backend without notice moves", async () => {
+  const older = fixtureBackend({ capabilities: [AGENT_MANAGER_CAPABILITY] });
+  const { report } = await runsParent(["worker-1", "--no-parent"], older);
+  expect(formatRunsCommand(report)).toBe("worker-1 is at the top level now.");
+});
+
+it("names the starter only for a known client parent without a name", async () => {
+  const fixture = fixtureBackend({ answer: { schemaVersion: 1, managerChoice: { runParent: true },
+    agents: [{ agentId: "agent-w1", changed: true }], unchangedResults: ["agent-w1"],
+    noticeParents: { "agent-w1": "other-computer" } } });
+  const { report } = await runsParent(["worker-1", "--run-parent"], fixture);
+  expect(formatRunsCommand(report)).toContain("worker-1 moved in the list only. Its results still go to the agent that started it.");
+});
+
 it("names the new parent when notices are off", async () => {
   const f = fixtureBackend({ capabilities: [AGENT_MANAGER_CAPABILITY, "agent_manager.notices.v1"],
     answer: { schemaVersion: 1, managerChoice: { agentId: "agent-lead" },
@@ -384,6 +404,7 @@ it("uses the names returned by the backend for each worker", async () => {
 const scout = { workerId: "agent-w1", workerName: "Scout" };
 const current = { ...scout, parentId: "agent-lead", parentName: "Sam" };
 it.each([
+  ["agent_manager_start_gone", scout, "The agent that started Scout has ended, so Scout can't go back to it."],
   ["agent_manager_start_gone", current, "The agent that started Scout has ended, so Scout can't go back to it. Its results still go to Sam."],
   ["agent_manager_steer_pending", current, "Couldn't move Scout while Sam was receiving a message. Try again."],
   ["agent_manager_client_link", scout, "Scout reports to an agent on another computer, so it can't move here."],

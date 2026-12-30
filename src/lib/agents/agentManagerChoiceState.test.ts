@@ -33,7 +33,7 @@ const choiceOf = (id: string) =>
 
 describe("chooseAgentManagers", () => {
 	it.each([
-		["unchanged", "Scout moved in the list only. Its results still go to the agent that started it."],
+		["unchanged", "Scout moved in the list only. Its results don't follow the move."],
 		[{ reason: "unchanged", agentId: "unknown" }, "Scout moved in the list only. Its results still go to the agent that started it."],
 		[{ reason: "unchanged", agentId: "lead" }, "Scout moved in the list only. Its results still go to Sam."],
 		[{ reason: "unchanged", agentId: "unknown", name: "Lee" }, "Scout moved in the list only. Its results still go to Lee."],
@@ -95,8 +95,30 @@ describe("chooseAgentManagers", () => {
 		}
 	});
 
+	it("reports a silent server worker without naming its linked parent", async () => {
+		const lang = currentLang();
+		setLang("en");
+		const show = vi.spyOn(toast, "showToast").mockReturnValue(1);
+		try {
+			useStore.setState({ agents: [
+				{ ...chatAgent("worker", "server"), name: "Scout", nameSupplied: true, leadNotTold: true },
+				managedAgentFixture({ id: "lead" }),
+			] });
+			await chooseAgentManagers(["worker"], { agentId: "lead" }, async () =>
+				new Map([["worker", { reason: "unchanged" as const, agentId: "lead", name: "Sam" }]]),
+			);
+			expect(show.mock.calls.map(([text]) => text)).toEqual([
+				"Scout moved in the list only. It tells nobody of its results.",
+			]);
+		} finally {
+			show.mockRestore();
+			setLang(lang);
+		}
+	});
+
 	const names = { workerName: "Scout", parentName: "Sam", workerId: "worker", parentId: "lead" };
 	it.each([
+		["agent_manager_start_gone", { workerId: "worker", workerName: "Scout" }, ["worker"], "The agent that started Scout has ended, so Scout can't go back to it."],
 		["agent_manager_start_gone", names, ["worker"], "The agent that started Scout has ended, so Scout can't go back to it. Its results still go to Sam."],
 		["agent_manager_steer_pending", names, ["worker"], "Couldn't move Scout while Sam was receiving a message. Try again."],
 		["agent_manager_steer_pending", names, ["other", "worker"], "Couldn't move 2 agents. Couldn't move Scout while Sam was receiving a message. Try again."],
@@ -119,10 +141,11 @@ describe("chooseAgentManagers", () => {
 	});
 
 	it.each([
+		["an older backend", undefined, false, ""],
 		["a transferred parent", "new-lead", false, " Its results still go to Sam."],
 		["no parent", undefined, false, ""],
 		["notices disabled", "new-lead", true, ""],
-	] as const)("reports a confirmed top-level move with %s", async (_, recipient, quiet, suffix) => {
+	] as const)("reports a confirmed top-level move with %s", async (scenario, recipient, quiet, suffix) => {
 		const lang = currentLang();
 		setLang("en");
 		const show = vi.spyOn(toast, "showToast").mockReturnValue(1);
@@ -139,6 +162,7 @@ describe("chooseAgentManagers", () => {
 				],
 			});
 			await chooseAgentManagers(["worker"], { topLevel: true }, async () =>
+				scenario === "an older backend" ? new Map([["worker", "update" as const]]) :
 				recipient && !quiet ? new Map([["worker", { agentId: recipient, name: "Sam" }]]) : undefined,
 			);
 			expect(show.mock.calls.map(([text]) => text)).toEqual([`Scout is at the top level now.${suffix}`]);

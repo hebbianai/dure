@@ -107,7 +107,7 @@ pub(crate) async fn receiving(
     }
 }
 
-async fn can_receive(
+pub(crate) async fn can_receive(
     store: &SqliteDomainStore,
     id: &AgentIdV1,
 ) -> Result<bool, BackendDispatchError> {
@@ -131,13 +131,14 @@ pub(super) struct Plan {
 /// A CLI on another computer can change only the list. Missing facts
 /// about recipients must not prevent an older client recording a choice.
 pub(super) async fn listing_recipients(
-    store: &SqliteDomainStore,
+    state: &ServiceState,
     agents: &[AgentIdV1],
     plan: &mut Plan,
 ) {
     use crate::child_result_delivery::ChildParent;
     use crate::run_links::{LinkedParent, NoticeParents};
 
+    let store = &state.store;
     let Ok(routes) = NoticeParents::read(store).await else {
         return;
     };
@@ -148,6 +149,13 @@ pub(super) async fn listing_recipients(
         let Some(recorded) = LinkedParent::of(&run.plan.request) else {
             continue;
         };
+        let Ok(policy) = crate::child_result_policy::notify(state, &run.operation_id).await else {
+            continue;
+        };
+        if policy == ChildResultNotifyV1::None {
+            plan.listing_only.push(child.clone());
+            continue;
+        }
         let parent = match routes.current(child, &recorded) {
             LinkedParent::Here(ChildParent::Agent { agent_id, .. }) => agent_id,
             LinkedParent::Here(ChildParent::Session(session)) => {
@@ -161,10 +169,17 @@ pub(super) async fn listing_recipients(
             LinkedParent::Client(client) => {
                 // Never look up a foreign ID among this backend's agents.
                 plan.names.insert(client.agent_id.clone(), None);
-                client.agent_id
+                plan.retained.insert(child.clone(), client.agent_id);
+                continue;
             }
         };
-        plan.retained.insert(child.clone(), parent);
+        match can_receive(store, &parent).await {
+            Ok(true) => {
+                plan.retained.insert(child.clone(), parent);
+            }
+            Ok(false) => plan.listing_only.push(child.clone()),
+            Err(_) => continue,
+        }
     }
 }
 
@@ -209,6 +224,8 @@ pub(super) async fn plan(
             }
             continue;
         };
+        let quiet = crate::child_result_policy::notify(state, &run.operation_id).await?
+            == ChildResultNotifyV1::None;
         if let Some(client) = &run.plan.request.parent_client {
             if caller.is_some() {
                 let mut error = BackendDispatchError::terminal("agent_manager_client_link");
@@ -221,6 +238,12 @@ pub(super) async fn plan(
                 }
                 error.details = Some(details);
                 return Err(error);
+            }
+            if quiet {
+                if !matches!(choice, AgentManagerChoiceV1::TopLevel) {
+                    plan.listing_only.push(child.clone());
+                }
+                continue;
             }
             // Only the linked computer can put a name to this ID.
             plan.retained.insert(child.clone(), client.agent_id.clone());
@@ -258,13 +281,18 @@ pub(super) async fn plan(
             && !can_receive(store, parent).await?
         {
             let mut error = BackendDispatchError::terminal("agent_manager_start_gone");
-            if let Some(parent) = current {
+            if !quiet
+                && let Some(parent) = current
+                && can_receive(store, parent).await?
+            {
                 error.details = refusal_details(store, child, parent).await;
+            }
+            if error.details.is_none() {
+                error.details =
+                    Some(json!({"workerId":child,"workerName":name(store, child).await?}));
             }
             return Err(error);
         }
-        let quiet = crate::child_result_policy::notify(state, &run.operation_id).await?
-            == ChildResultNotifyV1::None;
         if quiet {
             plan.quiet.push(child.clone());
         }
@@ -277,12 +305,7 @@ pub(super) async fn plan(
             _ => None,
         };
         if let Some(parent) = recipient {
-            if !plan.names.contains_key(parent)
-                && store
-                    .agent_present(parent)
-                    .await
-                    .map_err(|_| unavailable())?
-            {
+            if !plan.names.contains_key(parent) && can_receive(store, parent).await? {
                 plan.names
                     .insert(parent.clone(), Some(name(store, parent).await?));
             }

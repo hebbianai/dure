@@ -2364,7 +2364,9 @@ async fn resolve_attempt_key<H: QueuedStartHost>(
             return Ok(AttemptKeyResolution::UseKey(key));
         };
         if leaves_queue(&receipt, host.config().folder_waiting_code) {
-            finish_start(host, item, &receipt, observed_at_ms).await?;
+            // The receipt confirms the start even when a pending hand-off
+            // leaves this row for the next reconciliation pass.
+            let _ = finish_start(host, item, &receipt, observed_at_ms).await;
             return Ok(AttemptKeyResolution::AlreadyLaunched(
                 receipt.plan.agent_id,
                 receipt.operation_id,
