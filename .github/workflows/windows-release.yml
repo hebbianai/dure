@@ -181,6 +181,8 @@ jobs:
             Copy-Item "$programs\$name.exe" "src-tauri\binaries\$name-x86_64-pc-windows-msvc.exe"
             Copy-Item "$programs\$name.exe" src-tauri\target\release
           }
+          # The checkout's own notes in these folders are not in the tested installer.
+          Remove-Item src-tauri\resources\hmux-remote\*, src-tauri\resources\remote-git-checkout-helper\* -Recurse
           Copy-Item "$programs\resources\*" src-tauri\resources -Recurse -Force
       - name: Get Microsoft's signing client
         shell: pwsh
@@ -231,13 +233,17 @@ jobs:
           foreach ($name in "dure.exe", "hmux.exe", "hmux-runtime.exe", "uninstall.exe") {
             if (-not (Test-Path "$packed\$name")) { throw "The signed installer lacks $name" }
           }
-          # Everything else is as it was tested, the lists of programs for SSH hosts too.
+          # The resources are the tested ones, the lists of programs for SSH hosts too.
+          # Signing changes only programs.
           $tested = Join-Path $env:RUNNER_TEMP "programs"
-          foreach ($file in Get-ChildItem "$tested\resources" -Recurse -File -Exclude *.exe, *.dll) {
-            $now = $packed + $file.FullName.Substring($tested.Length)
-            if (-not (Test-Path -LiteralPath $now)) { throw "The signed installer lacks $now" }
-            if ((Get-FileHash -LiteralPath $now).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "Not as it was tested: $now" }
+          $kept = foreach ($root in $tested, $packed) {
+            , @(Get-ChildItem "$root\resources" -Recurse -File | ForEach-Object {
+              $hash = if ($_.Extension -in ".exe", ".dll") { "" } else { (Get-FileHash -LiteralPath $_.FullName).Hash }
+              "$($_.FullName.Substring($root.Length)) $hash"
+            } | Sort-Object)
           }
+          $differs = Compare-Object $kept[0] $kept[1]
+          if ($differs) { throw "Not the resources that were tested: $($differs.InputObject -join ', ')" }
           $signer = (Get-AuthenticodeSignature $setup).SignerCertificate.Subject
           foreach ($file in $files) {
             $signature = Get-AuthenticodeSignature $file
