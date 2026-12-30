@@ -40,8 +40,9 @@ function validResetTime(ms) {
   return Number.isSafeInteger(ms) && ms > 0 && Number.isFinite(new Date(ms).getTime());
 }
 
-export function validAccountLimit(limit) {
+export function validAccountLimit(limit, { allowUnknownReset = false } = {}) {
   return exactKeysWithOptional(limit, ["window", "resetsAtMs"], ["scope"]) &&
-    ["5h", "weekly", "usage"].includes(limit.window) && validResetTime(limit.resetsAtMs) &&
+    ["5h", "weekly", "usage"].includes(limit.window) &&
+    (validResetTime(limit.resetsAtMs) || (allowUnknownReset && limit.resetsAtMs === null)) &&
     (limit.scope === undefined || (typeof limit.scope === "string" && /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u.test(limit.scope)));
 }
