@@ -1937,7 +1937,7 @@ pub trait AgentTimelineStore: Send + Sync {
     }
 
     /// With a listener, a long check may finish after the commit. History
-    /// stays incomplete until verified. Notify if completion changes the binding.
+    /// keeps its last verified value. Notify when automatic work can resume.
     fn apply_agent_provider_event_observed<'a>(
         &'a self,
         event: &'a AgentProviderEventCommitV1,

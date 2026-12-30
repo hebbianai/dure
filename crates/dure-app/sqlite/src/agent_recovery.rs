@@ -515,6 +515,7 @@ async fn settle_without_target_on(
 }
 
 async fn prepare_on(
+    checks: &crate::agent_history_index::Checks,
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
     observed_at_ms: i64,
@@ -550,6 +551,7 @@ async fn prepare_on(
         None => None,
     };
     Ok(prepare_conversation_on(
+        checks,
         connection,
         agent_id,
         observed_at_ms,
@@ -1126,6 +1128,7 @@ async fn input_on(
 }
 
 async fn prepare_conversation_on(
+    checks: &crate::agent_history_index::Checks,
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
     observed_at_ms: i64,
@@ -1135,6 +1138,9 @@ async fn prepare_conversation_on(
     let Some(source) = binding_for_agent_on(connection, agent_id).await? else {
         return Ok(None);
     };
+    if checks.contains(&source) {
+        return Ok(None);
+    }
     let Some(failure) = latest_failure_on(connection, &source).await? else {
         return Ok(None);
     };
@@ -1348,6 +1354,7 @@ async fn wait_unwritten_on(
 }
 
 async fn prepare_turn_on(
+    checks: &crate::agent_history_index::Checks,
     connection: &mut SqliteConnection,
     attempt_id: &str,
     observed_at_ms: i64,
@@ -1362,7 +1369,7 @@ async fn prepare_turn_on(
         return Ok(None);
     };
     if let Some(request) = &record.continuation {
-        return prepare_continuation_on(connection, request).await;
+        return prepare_continuation_on(checks, connection, request).await;
     }
     // Not due yet is not superseded: the wait keeps its intent.
     if record.stopped.is_some()
@@ -1371,6 +1378,14 @@ async fn prepare_turn_on(
         return Ok(None);
     }
     let binding = binding_for_agent_on(connection, &record.source.agent_id).await?;
+    // Keep the attempt pending until the timeline notification. Waiting here
+    // would hold the provider admission lock ahead of a person's queued input.
+    if binding
+        .as_ref()
+        .is_some_and(|current| checks.contains(current))
+    {
+        return Ok(None);
+    }
     let mut selection =
         crate::agent_runtime_transition::selection_on(connection, &record.source.agent_id).await?;
     // A pick the Chat took from its next turn kept the runtime the wait holds
@@ -1514,7 +1529,8 @@ async fn prepare_turn_on(
             }),
             _ => None,
         };
-        if let Some(receipt) = prepare_continuation_with_body_on(connection, &request, body).await?
+        if let Some(receipt) =
+            prepare_continuation_with_body_on(checks, connection, &request, body).await?
         {
             record.continuation = Some(request);
             save_on(
@@ -2307,6 +2323,7 @@ impl SqliteDomainStore {
             .await
             .map_err(|error| map_sqlx("prepare_agent_recovery", error))?;
         let result = prepare_on(
+            &self.history_checks,
             &mut transaction,
             agent_id,
             observed_at_ms,
@@ -2356,6 +2373,7 @@ impl SqliteDomainStore {
             .await
             .map_err(|error| map_sqlx("prepare_agent_recovery_turn", error))?;
         let result = prepare_turn_on(
+            &self.history_checks,
             &mut transaction,
             attempt_id,
             observed_at_ms,

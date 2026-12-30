@@ -619,11 +619,10 @@ where
         event: &AgentProviderEventCommitV1,
     ) -> Result<AgentTimelineCommitReceiptV1, AgentConversationErrorV1> {
         let mut settled: Option<dure_app::AgentHistorySettled> = None;
-        if event
-            .mutations
-            .iter()
-            .any(|m| matches!(m, dure_app::AgentTimelineMutationV1::SettleHistory { .. }))
-        {
+        if matches!(
+            event.mutations.as_slice(),
+            [dure_app::AgentTimelineMutationV1::SettleHistory { .. }]
+        ) {
             let service = self.clone();
             let id = event.interaction_session_id.clone();
             settled = Some(Box::new(move |cursor| {

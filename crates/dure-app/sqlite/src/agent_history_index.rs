@@ -4,10 +4,40 @@
 //! the last key examined and the newest turn by timestamp. The timeline
 //! owns the actual bodies, omission reasons and item IDs.
 
-use dure_app::{AgentInteractionSessionIdV1, DomainStoreErrorV1};
+use dure_app::{AgentInteractionBindingV1, AgentInteractionSessionIdV1, DomainStoreErrorV1};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::error::map_sqlx;
+
+// Register under the same write lock that admits automatic turns. The last
+// verified result on disk survives a canceled check or a backend restart.
+#[derive(Default, Clone)]
+pub(crate) struct Checks(Arc<Mutex<Vec<Weak<AgentInteractionBindingV1>>>>);
+
+impl Checks {
+    // The task owns the only strong reference, so cancellation releases
+    // the gate too. Reclaim expired entries on the next registration.
+    pub(crate) fn start(
+        &self,
+        binding: AgentInteractionBindingV1,
+    ) -> Arc<AgentInteractionBindingV1> {
+        let binding = Arc::new(binding);
+        let mut entries = self.0.lock().expect("history checks");
+        entries.retain(|entry| entry.strong_count() != 0);
+        entries.push(Arc::downgrade(&binding));
+        binding
+    }
+
+    pub(crate) fn contains(&self, binding: &AgentInteractionBindingV1) -> bool {
+        self.0
+            .lock()
+            .expect("history checks")
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|entry| entry.same_runtime_authority(binding))
+    }
+}
 
 pub(crate) const CREATE: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_history_index (
@@ -73,6 +103,8 @@ ORDER BY created_at_ms DESC, position DESC LIMIT 1
 "#
 );
 
+pub(crate) const BATCH_SIZE: i64 = 512;
+
 // Read the cold pages without taking the write lock. Only the sparse keys
 // cross the connection boundary, never message bodies.
 const READ_BATCH: &str = concat!(
@@ -92,7 +124,7 @@ WITH batch AS MATERIALIZED (
           WHERE interaction_session_id = ?1 AND timeline_epoch = ?2
       ), 0)
       AND sequence <= ?3
-    ORDER BY sequence LIMIT 512
+    ORDER BY sequence LIMIT ?4
 )
 SELECT sequence, kind IS 'boundary', CASE WHEN kind = 'turn' THEN created_at_ms END
 FROM batch
@@ -111,6 +143,7 @@ pub(crate) async fn extend(
         .bind(id.as_str())
         .bind(epoch)
         .bind(through)
+        .bind(BATCH_SIZE)
         .fetch_all(pool)
         .await
         .map_err(|error| map_sqlx("read_agent_history_batch", error))?;
@@ -163,13 +196,13 @@ pub(crate) async fn prepare(
 
 /// Seek by timeline key only. A large uncovered suffix cannot be read
 /// while attaching a live provider without holding up the person's input.
-pub(crate) async fn needs_backfill(
+pub(crate) async fn uncovered(
     connection: &mut sqlx::SqliteConnection,
     binding: &dure_app::AgentInteractionBindingV1,
     tail: &dure_app::AgentTimelineCursorV1,
-) -> Result<bool, DomainStoreErrorV1> {
+) -> Result<i64, DomainStoreErrorV1> {
     sqlx::query_scalar(
-        "SELECT ?3 - COALESCE(MAX(sequence), 0) > 512 FROM agent_history_index
+        "SELECT ?3 - COALESCE(MAX(sequence), 0) FROM agent_history_index
          WHERE interaction_session_id = ?1 AND timeline_epoch = ?2",
     )
     .bind(binding.interaction_session_id.as_str())

@@ -8,6 +8,61 @@ use dure_app::{
 mod person_inputs;
 
 #[tokio::test]
+async fn interrupted_history_check_preserves_an_active_goals_verified_history() {
+    for gap in [false, true] {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("goal.sqlite");
+        let store = provision(&path).await;
+        super::history_settle::seed_large_history(&store).await;
+        store
+            .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 140)
+            .await
+            .unwrap();
+        let held = store.history_batches.acquire_many(2).await.unwrap();
+        if gap {
+            let boundary =
+                super::history_settle::boundary(dure_app::PROVIDER_HISTORY_TRUNCATED_BOUNDARY_V1);
+            store
+                .apply_agent_provider_event(&provider_event(10, vec![boundary]))
+                .await
+                .unwrap();
+        }
+        let (done, published) = tokio::sync::oneshot::channel();
+        store
+            .apply_agent_provider_event_observed(
+                &provider_event(
+                    if gap { 11 } else { 10 },
+                    vec![super::history_settle::settle()],
+                ),
+                Some(Box::new(move |_| done.send(()).unwrap())),
+            )
+            .await
+            .unwrap();
+        let next = continuation(&store, 1, "automatic").await;
+        assert!(
+            store
+                .prepare_agent_goal_turn(&next)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        store.close().await;
+        drop(held);
+        assert!(published.await.is_err());
+        let reopened = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(tail(&reopened).await.binding.history_complete, !gap);
+        assert_eq!(
+            reopened
+                .prepare_agent_goal_turn(&next)
+                .await
+                .unwrap()
+                .is_some_and(|r| r.newly_prepared),
+            !gap
+        );
+    }
+}
+
+#[tokio::test]
 async fn accepted_human_queue_precedes_an_automatic_goal_turn() {
     use dure_app::AgentQueuedTurnStore;
     let root = TempDir::new().unwrap();
@@ -28,7 +83,7 @@ async fn accepted_human_queue_precedes_an_automatic_goal_turn() {
     assert!(tail(&store).await.active_turn.is_none());
     assert_eq!(tail(&store).await.queued_inputs.inputs.len(), 1);
 }
-fn goal_request() -> AgentGoalPutRequestV1 {
+pub(super) fn goal_request() -> AgentGoalPutRequestV1 {
     AgentGoalPutRequestV1 {
         schema_version: 1,
         agent_id: interaction_binding().agent_id,
@@ -40,7 +95,7 @@ fn goal_request() -> AgentGoalPutRequestV1 {
     }
 }
 
-async fn continuation(
+pub(super) async fn continuation(
     store: &SqliteDomainStore,
     revision: u64,
     turn: &str,

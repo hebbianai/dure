@@ -159,6 +159,7 @@ pub struct SqliteDomainStore {
     pool: SqlitePool,
     // Leave half the pool for incoming requests while Chats recover.
     history_batches: std::sync::Arc<tokio::sync::Semaphore>,
+    history_checks: agent_history_index::Checks,
     path: PathBuf,
     schema_info: StoreSchemaInfoV1,
     /// Waits between `BEGIN IMMEDIATE` attempts that found the write lock held
@@ -214,6 +215,7 @@ impl SqliteDomainStore {
         }
         Ok(Self {
             pool,
+            history_checks: Default::default(),
             history_batches: std::sync::Arc::new(tokio::sync::Semaphore::new(
                 (schema::MAX_CONNECTIONS / 2) as usize,
             )),
@@ -974,9 +976,7 @@ impl AgentTimelineStore for SqliteDomainStore {
         &'a self,
         request: &'a dure_app::AgentContinueTurnRequestV1,
     ) -> DomainStoreFuture<'a, Option<dure_app::AgentTurnEffectReceiptV1>> {
-        Box::pin(agent_timeline::prepare_continuation_turn(
-            &self.pool, request,
-        ))
+        Box::pin(agent_timeline::prepare_continuation_turn(self, request))
     }
 
     fn record_agent_steer_intent_from<'a>(
