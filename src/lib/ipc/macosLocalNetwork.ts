@@ -22,18 +22,18 @@ export interface MacosLocalNetworkRequestResult {
 function localRequester(): DureBackendRequester {
 	return createDureBackendRequester({
 		profileId: "local",
-		invalidResponseCode: "macos_local_network_response_invalid",
+		invalidResponseCode: "response_invalid",
 		invalidResponseMessage: "ipc.dureRun.invalidResponse",
-		backendChangedCode: "macos_local_network_backend_changed",
+		backendChangedCode: "backend_transport_generation_changed",
 		backendChangedMessage: "ipc.dureBackend.generationChanged",
-		requestFailedCode: "macos_local_network_transport_failed",
+		requestFailedCode: "backend_transport_request_failed",
 		requestFailedMessage: "ipc.dureRun.requestFailed",
 	});
 }
 
 function invalidResponse(): DureBackendRequestError {
 	return new DureBackendRequestError(
-		"macos_local_network_response_invalid",
+		"response_invalid",
 		t("ipc.dureRun.invalidResponse"),
 		{ kind: "contract" },
 	);
