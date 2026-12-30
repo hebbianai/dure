@@ -44,6 +44,5 @@
   "work.new.permissionOrigin.override",
   "work.new.permissionOrigin.serverDefault",
   "work.new.permissionOrigin.serverFallback",
-  "work.new.permissionOrigin.unavailable",
-  "workspace.rehost.accountRemoved"
+  "work.new.permissionOrigin.unavailable"
 ]

@@ -286,13 +286,16 @@ describe("catalog entries have an effect", () => {
 });
 
 describe("Korean copy", () => {
-  it("no ko entry hedges a particle in brackets", () => {
+  it("only the two prescribed Dure version phrases use a bracketed particle", () => {
     const hedged = Object.entries(ko)
       .filter(([, value]) => hasBracketedParticle(value))
       .map(([key, value]) => `${key}: ${value}`);
     expect(
       hedged,
       `${BRACKETED_PARTICLE_FIX}:\n${hedged.join("\n")}`,
-    ).toEqual([]);
+    ).toEqual([
+      "agents.restart.startsWith: Dure {version}(으)로 시작합니다.",
+      "agents.update.paneAction: Dure {version}(으)로 업데이트",
+    ]);
   });
 });

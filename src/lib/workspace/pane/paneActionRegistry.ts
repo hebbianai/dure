@@ -56,7 +56,17 @@ export type PaneActionResult =
 	  }
 	| { readonly ok: false; readonly error: PaneActionRefusal };
 
+/** A menu can offer the pane's immediate restart even when the named
+ * rehost action hands an update to the run. Never advertise it as a command. */
+interface PaneRestart {
+	readonly agentKey: string;
+	readonly immediate: "refresh" | "rehost";
+	readonly missingId: boolean;
+	readonly run: () => void;
+}
+
 interface PaneActionContribution {
+	readonly restart?: PaneRestart;
 	readonly paneId: string;
 	readonly actions: Readonly<Record<string, PaneActionHandler>>;
 	/** Ephemeral action lifetime; never replaces the surface's runtime status. */
@@ -113,18 +123,44 @@ export function beginPaneActionProgress(
 	});
 }
 
+// Only open menus need to follow a pane mounting or changing conversation.
+// Progress observers in every pane need not wake up for those renders.
+const restartListeners = new Set<() => void>();
+
+export function subscribePaneRestarts(listener: () => void): () => void {
+	restartListeners.add(listener);
+	return () => {
+		restartListeners.delete(listener);
+	};
+}
+
+/** A row may reach only a mounted pane for this agent and conversation. */
+export function paneRestart(agentKey: string, paneId?: string) {
+	const matches = (entry: OwnedPaneActionEntry) => entry.restart?.agentKey === agentKey;
+	if (paneId !== undefined) return entries.get(paneId)?.find(matches);
+	for (const list of entries.values()) {
+		const entry = list.find(matches);
+		if (entry) return entry;
+	}
+	return undefined;
+}
+
+function notifyChange(entry: OwnedPaneActionEntry) {
+	if (entry.pendingAction) for (const listener of progressListeners) listener();
+	if (entry.restart) for (const listener of restartListeners) listener();
+}
+
 export function registerPaneActions(entry: OwnedPaneActionEntry): () => void {
 	const list = entries.get(entry.paneId) ?? [];
 	entries.set(entry.paneId, [entry, ...list]);
-	if (entry.pendingAction) for (const listener of progressListeners) listener();
+	notifyChange(entry);
 	return () => {
 		const current = entries.get(entry.paneId);
 		if (!current) return;
 		const remaining = current.filter((candidate) => candidate !== entry);
 		if (remaining.length === 0) entries.delete(entry.paneId);
 		else entries.set(entry.paneId, remaining);
-		if (entry.pendingAction)
-			for (const listener of progressListeners) listener();
+		notifyChange(entry);
 	};
 }
 

@@ -57,6 +57,6 @@ gh issue view 123 --json title,body,comments
 
 The connection is scoped to the project's `origin` on `github.com`. `--repo` may name that same repository. Use `--state`, `--label`, `--assignee` and `--author` for filters. `--search` accepts plain text without advanced qualifiers or boolean operators. Lists are limited to 100 results, and large responses must be narrowed with `--json`. Authentication commands, writes, other repositories, `--web`, templates and `--jq` are unavailable through this connection. Sign in with `gh auth login` on your desktop if a query reports an authentication error.
 
-Keep the desktop app connected. After a disconnect or desktop restart, refresh the agent in Dure to restore the connection. Existing agents need a refresh to receive the new command environment. GitHub Enterprise and agents started directly outside Dure are not covered by this integration.
+Keep the desktop app connected. After a disconnect or desktop restart, choose **Restart** in the agent’s pane menu to reconnect and load the new command environment. If the agent is working, choose **Restart after this turn** to let it finish. GitHub Enterprise and agents started directly outside Dure are not covered by this integration.
 
 For local issue and pull-request workflows, use the [GitHub sidebar guide](/en/github-workflows).

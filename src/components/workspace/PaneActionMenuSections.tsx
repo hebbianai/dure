@@ -2,7 +2,6 @@ import {
   ArrowLeftRight,
   Bell,
   BellOff,
-  CircleArrowUp,
   CirclePlus,
   Code2,
   Copy,
@@ -17,7 +16,7 @@ import {
   PencilLine,
   Pin,
   PinOff,
-  RefreshCw,
+  RotateCw,
   Server,
   Share2,
   ShieldCheck,
@@ -43,6 +42,7 @@ import type {
 } from "@/components/workspace/PaneActionMenu";
 import type { PaneMaximizeToggle } from "@/components/workspace/PaneMaximizeButton";
 import type { RunningConversationPeer } from "@/components/sessions/useRunningConversationPeers";
+import { agentRestartEntries } from "@/lib/agents/agentRestartMenu";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import {
   agentNotificationsMuted,
@@ -116,11 +116,9 @@ export function buildPaneActionMenuSections({
   file,
   permissionModeBusy = false,
   pinned,
-  refreshConversation,
-  refreshDisabled = false,
+  quickCommands,
   rehostAvailable,
   rehostBusy,
-  rehostLabel = t("workspace.rehost.action"),
   recentSshHostId,
   rehostToCurrentBuild,
   removableWorktree,
@@ -161,12 +159,9 @@ export function buildPaneActionMenuSections({
   file: FileTarget | undefined;
   permissionModeBusy?: boolean;
   pinned: boolean;
-  refreshConversation?: () => void;
-  refreshDisabled?: boolean;
+  quickCommands?: PaneActionMenuSection;
   rehostAvailable: boolean;
   rehostBusy: boolean;
-  /** The rehost item's name: "Update to <release>" for a local agent. */
-  rehostLabel?: string;
   /** 마지막으로 연 SSH 호스트 — 분할 서브메뉴의 "최근" 표시 대상. */
   recentSshHostId: string | undefined;
   rehostToCurrentBuild: () => void;
@@ -187,26 +182,28 @@ export function buildPaneActionMenuSections({
   maximize?: PaneMaximizeToggle;
 }) {
   const sections: PaneActionMenuSection[] = [];
-  if (refreshConversation) {
+  if (agent) {
     sections.push({
-      id: "refresh",
-      items: [
-        {
-          id: "refresh",
-          label: t("common.refresh"),
-          detail: t(
-            refreshDisabled
-              ? "workspace.refresh.identityUnavailable"
-              : "workspace.refresh.description",
-          ),
-          icon: <RefreshCw />,
-          disabled: refreshDisabled || rehostBusy,
-          deferUntilClosed: true,
-          onSelect: refreshConversation,
-        },
-      ],
+      id: "restart",
+      items: [],
+      extra: (dropdown, select) => (
+        <AgentRestartItem
+          agent={agent}
+          paneId={panelId}
+          Item={dropdown ? DropdownMenuItem : ContextMenuItem}
+          defer={(onSelect) => select({ deferUntilClosed: true, onSelect })}
+        />
+      ),
+    });
+  } else if (rehostAvailable) {
+    sections.push({
+      id: "restart",
+      items: agentRestartEntries({ terminal: true, immediate: "rehost", busy: rehostBusy }).map(entry => ({
+        ...entry, id: entry.way, icon: <RotateCw />, onSelect: rehostToCurrentBuild,
+      })),
     });
   }
+  if (quickCommands) sections.push(quickCommands);
   if (desktopId) {
     // 방향을 고른 다음 "새 pane에 무엇을 띄울지"를 고른다(시안 472:26050).
     //
@@ -431,7 +428,6 @@ export function buildPaneActionMenuSections({
           <>
             {dropdown && <AgentMenuEntry menuId={panelId} action="goal" />}
             {dropdown && <AgentMenuEntry menuId={panelId} action="move" />}
-            <AgentRestartItem agent={agent} Item={Item} />
             <AgentKeepAwakeItem agent={agent} Item={Item} />
             <AgentFollowChecksItem agent={agent} Item={Item} />
           </>
@@ -570,15 +566,6 @@ export function buildPaneActionMenuSections({
       disabled: permissionModeBusy,
       deferUntilClosed: true,
       onSelect: changePermissionMode,
-    });
-  }
-  if (rehostAvailable) {
-    runtimeActions.push({
-      id: "rehost",
-      label: rehostLabel,
-      icon: <CircleArrowUp />,
-      disabled: rehostBusy,
-      onSelect: rehostToCurrentBuild,
     });
   }
   if (conversionTarget === "managed" && managedPromotion) {

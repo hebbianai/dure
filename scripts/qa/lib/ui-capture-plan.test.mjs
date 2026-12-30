@@ -39,6 +39,15 @@ describe("ui:capture arguments", () => {
     }
   });
 
+  it("captures each restart decision in both languages and themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["pane-restart"]);
+    for (const state of ["rest", "working", "ssh", "turn", "background", "older", "terminal"]) {
+      for (const lang of ["en", "ko"]) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene: "restart-" + state + "-" + lang, theme });
+      }
+    }
+  });
+
   it("shows the Work digest deadline in English and Korean, wide and narrow", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-digest"]);
     for (const scene of ["digest", "digest-ko", "digest-narrow", "digest-narrow-ko"]) {

@@ -128,6 +128,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "pane-restart": {
+    page: "scripts/qa/one-interface.fixture.html",
+    viewport: { width: 920, height: 800 },
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["rest", "working", "ssh", "turn", "background", "older", "terminal"].map((state) => "restart-" + state + "-" + lang)),
+    about: "Restart choices in an agent or terminal pane",
+  },
   "one-interface": {
     page: "scripts/qa/one-interface.fixture.html",
     viewport: { width: 1480, height: 940 },
