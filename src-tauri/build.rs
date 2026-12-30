@@ -16,16 +16,30 @@ fn git_output(args: &[&str]) -> Option<String> {
     })
 }
 
+/// Cargo runs a build script again on every build while a path it watches is
+/// missing, so only paths that exist are named. A checkout of one branch has
+/// no `packed-refs`, and a packed branch has no file of its own until it moves:
+/// its folder is watched for that file instead.
 fn emit_git_revision_rerun_paths() {
+    let watch = |path: &Path| {
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    };
     if let Some(head) = git_output(&["rev-parse", "--git-path", "HEAD"]) {
-        println!("cargo:rerun-if-changed={head}");
+        watch(Path::new(&head));
     }
     if let Some(reference) = git_output(&["symbolic-ref", "-q", "HEAD"]) {
         if let Some(reference_path) = git_output(&["rev-parse", "--git-path", &reference]) {
-            println!("cargo:rerun-if-changed={reference_path}");
+            let reference_path = Path::new(&reference_path);
+            if reference_path.exists() {
+                watch(reference_path);
+            } else if let Some(folder) = reference_path.parent() {
+                watch(folder);
+            }
         }
         if let Some(packed_refs) = git_output(&["rev-parse", "--git-path", "packed-refs"]) {
-            println!("cargo:rerun-if-changed={packed_refs}");
+            watch(Path::new(&packed_refs));
         }
     }
 }
