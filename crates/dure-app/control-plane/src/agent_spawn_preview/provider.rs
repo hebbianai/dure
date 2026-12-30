@@ -231,12 +231,12 @@ async fn select(
         .best_provider_for_launch(request, &rooms, now)
         .await
         .map_err(crate::agent_spawn_support::store_error)?;
-    let Some((index, fresh)) = best.filter(|(_, fresh)| *fresh || sole_login(&logins)) else {
+    let Some(allocation) = best.filter(|result| result.fresh || sole_login(&logins)) else {
         return Err(refusal(logins, checking, skipped, now));
     };
-    let (index, mut notice) = choices.swap_remove(index);
+    let (index, mut notice) = choices.swap_remove(allocation.index);
     let chosen = candidates.swap_remove(index).0;
-    if fresh {
+    if allocation.fresh {
         if !left_out.is_empty() {
             notice["leftOut"] = json!(left_out);
         }

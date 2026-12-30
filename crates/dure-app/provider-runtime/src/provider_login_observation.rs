@@ -169,6 +169,51 @@ impl ProviderLoginObservationV1 {
         self.full_model_window(model).is_some()
     }
 
+    /// Project included usage to the reset of each applicable window.
+    /// Negative room counts against other logins. Unknown pace is not zero use.
+    pub fn projected_room(&self, model: &str, now: i64) -> Option<f64> {
+        let usage = &self.usage;
+        // A separate budget does not identify which models it covers. The same
+        // uncertainty that can prevent a start also prevents a higher effort.
+        if self.pay_by_use
+            || !usage.separate_limits.is_empty()
+            || !usage.reset_windows.is_empty()
+            || usage
+                .last_check
+                .as_ref()
+                .is_some_and(|check| check.error.is_some())
+        {
+            return None;
+        }
+        let mut left = f64::INFINITY;
+        if let Some(w) = usage.five_hour {
+            left = left.min(usage.pace.five_hour(w, now)?);
+        }
+        if let Some(w) = usage.weekly {
+            left = left.min(usage.pace.weekly(w, now)?);
+        }
+        for w in self.model_windows(Some(model)) {
+            left = left.min(usage.pace.model_weekly(&w.model, w.window, now)?);
+        }
+        if !usage.quota_groups.is_empty() || !usage.group_windows.is_empty() {
+            let group = self.quota_group(Some(model))?;
+            if usage.stale_unknown_groups.iter().any(|id| id == group)
+                || usage.reset_group_windows.iter().any(|w| w.group == group)
+            {
+                return None;
+            }
+            let mut found = false;
+            for w in usage.group_windows.iter().filter(|w| w.group == group) {
+                left = left.min(usage.pace.group(group, &w.window, w.usage, now)?);
+                found = true;
+            }
+            if !found {
+                return None;
+            }
+        }
+        left.is_finite().then_some(left)
+    }
+
     fn model_windows<'a>(
         &'a self,
         model: Option<&'a str>,
@@ -995,6 +1040,76 @@ fn group_identity_pair(first: Option<&str>, second: Option<&str>) -> Option<Stri
 mod tests {
     use super::*;
     use dure_provider_profile::login_usage::ResetUsageWindowV1;
+
+    #[test]
+    fn work_level_pace_needs_every_applicable_window_and_preserves_overuse() {
+        use dure_provider_profile::login_usage::ModelUsageWindowV1;
+        let now = 100_000_000;
+        let mut login = ProviderLoginObservationV1::default();
+        let weekly = UsageWindowV1 {
+            used_percent: 50.0,
+            captured_at_ms: now,
+            resets_at_ms: Some(now + 21_600_000),
+        };
+        login.usage.weekly = Some(weekly);
+        login.usage.pace = serde_json::from_value(serde_json::json!([
+            ["weekly", {"capturedAt":78400,"usedPercent":20,"resetsAt":121600}],
+            [{"modelWeekly":"opus"}, {"capturedAt":78400,"usedPercent":30,"resetsAt":121600}]
+        ]))
+        .unwrap();
+        login.usage.model_weekly.push(ModelUsageWindowV1 {
+            model: "opus".into(),
+            window: UsageWindowV1 {
+                used_percent: 70.0,
+                ..weekly
+            },
+        });
+        assert_eq!(login.projected_room("claude-sonnet-5-6", now), Some(20.0));
+        assert_eq!(login.projected_room("claude-opus-5-6", now), Some(-10.0));
+        login.usage.five_hour = Some(weekly);
+        assert_eq!(login.projected_room("claude-opus-5-6", now), None);
+        login.usage.five_hour = None;
+        login.pay_by_use = true;
+        assert_eq!(login.projected_room("claude-sonnet-5-6", now), None);
+    }
+
+    #[test]
+    fn work_level_pace_only_uses_the_models_own_group() {
+        use dure_provider_profile::login_usage::GroupUsageWindowV1;
+        let now = 100_000_000;
+        let mut login = ProviderLoginObservationV1::default();
+        login.usage.pace = serde_json::from_value(serde_json::json!([
+            [{"group":{"group":"Gemini Models","window":"5h"}},
+             {"capturedAt":96400,"usedPercent":20,"resetsAt":103600}]
+        ]))
+        .unwrap();
+        let group = |name: &str, used_percent| GroupUsageWindowV1 {
+            group: name.to_owned(),
+            window: "5h".into(),
+            usage: UsageWindowV1 {
+                used_percent,
+                captured_at_ms: now,
+                resets_at_ms: Some(now + 3_600_000),
+            },
+        };
+        login.usage.group_windows = vec![
+            group("Claude and GPT models", 100.0),
+            group("Gemini Models", 50.0),
+        ];
+        assert_eq!(login.projected_room("gemini-4-neon", now), Some(20.0));
+        assert_eq!(login.projected_room("claude-opus-5-6", now), None);
+        login
+            .usage
+            .stale_unknown_groups
+            .push("Gemini Models".into());
+        assert_eq!(login.projected_room("gemini-4-neon", now), None);
+        login.usage.stale_unknown_groups.clear();
+        login
+            .usage
+            .reset_group_windows
+            .push(group("Gemini Models", 100.0));
+        assert_eq!(login.projected_room("gemini-4-neon", now), None);
+    }
 
     /// An agent that stopped while no backend ran: a window that has reset
     /// since was its limit, though the reading still names a later one (#2857).
