@@ -185,8 +185,16 @@ impl ProviderLoginObservationV1 {
         {
             return None;
         }
+        // A fresh five-hour reading at zero with no reset has not started.
+        // It contributes no pace of its own, even when it is the only window.
+        let idle = |w: UsageWindowV1| {
+            w.used_percent == 0.0
+                && w.resets_at_ms.is_none()
+                && w.captured_at_ms >= 0
+                && dure_app::ProviderRecoveryUsageV1::is_recent(w.captured_at_ms, now)
+        };
         let mut left = f64::INFINITY;
-        if let Some(w) = usage.five_hour {
+        if let Some(w) = usage.five_hour.filter(|w| !idle(*w)) {
             left = left.min(usage.pace.five_hour(w, now)?);
         }
         if let Some(w) = usage.weekly {
@@ -204,8 +212,10 @@ impl ProviderLoginObservationV1 {
             }
             let mut found = false;
             for w in usage.group_windows.iter().filter(|w| w.group == group) {
-                left = left.min(usage.pace.group(group, &w.window, w.usage, now)?);
                 found = true;
+                if w.window != "5h" || !idle(w.usage) {
+                    left = left.min(usage.pace.group(group, &w.window, w.usage, now)?);
+                }
             }
             if !found {
                 return None;
@@ -1071,6 +1081,53 @@ mod tests {
         login.usage.five_hour = None;
         login.pay_by_use = true;
         assert_eq!(login.projected_room("claude-sonnet-5-6", now), None);
+    }
+
+    #[test]
+    fn work_level_pace_skips_only_an_untouched_five_hour_window() {
+        let now = 100_000_000;
+        let mut login = ProviderLoginObservationV1::default();
+        let idle = UsageWindowV1 {
+            used_percent: 0.0,
+            captured_at_ms: now,
+            resets_at_ms: None,
+        };
+        let model = "claude-opus-5-6";
+        login.usage.five_hour = Some(idle);
+        assert_eq!(login.projected_room(model, now), None);
+        login.usage.weekly = Some(UsageWindowV1 {
+            used_percent: 50.0,
+            captured_at_ms: now,
+            resets_at_ms: Some(now + 21_600_000),
+        });
+        login.usage.pace = serde_json::from_value(serde_json::json!([
+            ["weekly", {"capturedAt":78400,"usedPercent":20,"resetsAt":121600}]
+        ]))
+        .unwrap();
+        assert_eq!(login.projected_room(model, now), Some(20.0));
+        for window in [
+            UsageWindowV1 {
+                used_percent: 0.01,
+                ..idle
+            },
+            UsageWindowV1 {
+                resets_at_ms: Some(now + 3_600_000),
+                ..idle
+            },
+            UsageWindowV1 {
+                captured_at_ms: 0,
+                ..idle
+            },
+        ] {
+            login.usage.five_hour = Some(window);
+            assert_eq!(login.projected_room(model, now), None);
+        }
+        login.usage.five_hour = Some(idle);
+        login.usage.last_check = Some(dure_provider_profile::login_usage::UsageCheckV1 {
+            checked_at_ms: now,
+            error: Some("unavailable".into()),
+        });
+        assert_eq!(login.projected_room(model, now), None);
     }
 
     #[test]
