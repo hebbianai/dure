@@ -32,7 +32,7 @@ function accountLimit(
 	nowSec: number,
 ): AccountMenuLimit | null {
 	const { separateLimitName, credits } = usageSurface(provider);
-	const meter = providerAccountMeter(provider, u5, id, dir, nowSec);
+	const meter = providerAccountMeter(provider, u5, id, dir, nowSec, null);
 	const limit = accountMenuLimit(meter, nowSec, separateLimitName());
 	if (!credits) return limit;
 	return {

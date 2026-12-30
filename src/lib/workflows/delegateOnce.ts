@@ -12,6 +12,10 @@ import {
 } from "@/lib/ipc/dureBackendRoute";
 import type { DelegateOnceReceiptV1 } from "@/lib/ipc/dureWorkflow";
 import { positiveInteger, asRecord as record } from "@/lib/payloadGuards";
+import {
+	clientStorage,
+	isNativeClientStorageActive,
+} from "@/lib/persistence/clientStorage";
 import { inDurableTurn } from "@/lib/persistence/durableWriteCoordinator";
 import {
 	type Agent,
@@ -96,8 +100,9 @@ export interface NewDelegateOnceIntent {
 }
 
 function browserStorage(): DelegateOnceIntentStorage | undefined {
+	if (isNativeClientStorageActive()) return clientStorage;
 	if (typeof globalThis.localStorage === "undefined") return undefined;
-	return globalThis.localStorage;
+	return clientStorage;
 }
 
 function exactKeys(

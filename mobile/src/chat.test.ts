@@ -254,6 +254,9 @@ describe("attentionNotice", () => {
       attentionNotice(runtime({ attention: "input_required", inputReason: "terminal_dialog" })),
     ).toEqual({ kind: "dialog" });
     expect(
+      attentionNotice(runtime({ attention: "input_required", inputReason: "resume_choice", attentionId: "resume-7" })),
+    ).toEqual({ kind: "dialog" });
+    expect(
       attentionNotice(runtime({ attention: "input_required", inputReason: "first_run_prompt" })),
     ).toEqual({ kind: "code_mode" });
     expect(

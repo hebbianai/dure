@@ -5,6 +5,7 @@ import {
 	useBackendLoginNames,
 	useBackendLoginRegistries,
 	useBackendLogins,
+	useKnownBackendLogins,
 } from "@/lib/agents/backendLoginRegistry";
 
 import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
@@ -302,5 +303,34 @@ describe("this computer's logins while its backend starts (#4418)", () => {
 		menu.unmount();
 		names.unmount();
 		await tell(null);
+	});
+});
+
+describe("useKnownBackendLogins", () => {
+	let profileId: string;
+	beforeEach(() => {
+		registry.get.mockReset();
+		profileId = `backend-${++backend}`;
+	});
+
+	it("returns a referentially stable snapshot over a populated store without starting any read", async () => {
+		const empty = renderHook(() => useKnownBackendLogins(profileId, "claude"));
+		expect(empty.result.current).toBeUndefined();
+		expect(registry.get).not.toHaveBeenCalled();
+
+		registry.get.mockResolvedValueOnce(snapshot("claude-work"));
+		const reader = renderHook(() =>
+			useBackendLogins(profileId, "claude", { open: true, observe: true }),
+		);
+		await waitFor(() => expect(reader.result.current.registry).toBeDefined());
+		expect(registry.get).toHaveBeenCalledOnce();
+
+		const known = renderHook(() => useKnownBackendLogins(profileId, "claude"));
+		const first = known.result.current;
+		expect(first?.registry).toBe(reader.result.current.registry);
+		expect(typeof first?.readAtMs).toBe("number");
+		known.rerender();
+		expect(known.result.current).toBe(first);
+		expect(registry.get).toHaveBeenCalledOnce();
 	});
 });

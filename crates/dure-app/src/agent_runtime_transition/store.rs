@@ -74,6 +74,15 @@ pub trait AgentRuntimeTransitionStore: Send + Sync {
         request: &'a AgentRuntimeTransitionAdvanceRequestV1,
     ) -> DomainStoreFuture<'a, AgentRuntimeTransitionRecordV1>;
 
+    /// Removes an admitted transition before any stop succeeded, when a
+    /// repeated automatic rest attempt fails for the same reason already
+    /// recorded. Returns true when that exact admitted row was removed.
+    fn discard_admitted_agent_runtime_transition<'a>(
+        &'a self,
+        operation_id: &'a OperationIdV1,
+        expected_journal_revision: i64,
+    ) -> DomainStoreFuture<'a, bool>;
+
     /// Commits a change of turn settings that the source's live runtime takes
     /// without a restart ([`AgentRuntimeTransitionRecordV1::committed_in_place`]):
     /// its journal record and the selection it names, in one transaction,

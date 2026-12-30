@@ -30,6 +30,7 @@ use dure_phone_hub::file_diff::PendingFileDiff;
 use dure_phone_hub::git_status::PendingGitStatus;
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
 use dure_phone_hub::pairing_codes::{Withdrawal, CODE_LIFETIME};
+use dure_phone_hub::provider_move::PendingProviderMove;
 use dure_phone_hub::push::ServiceInUse;
 use dure_phone_hub::screen_link::desktop::DesktopScreen;
 use dure_phone_hub::session_account::PendingSessionAccount;
@@ -56,6 +57,8 @@ pub struct HubState {
     /// Account reads and switches waiting for the screen. Their own namespace,
     /// like every other kind (`roundtrip.rs`).
     pub pending_account: Arc<PendingSessionAccount>,
+    /// Moves to another provider waiting for the screen (#2857).
+    pub pending_provider_move: Arc<PendingProviderMove>,
     /// Agent settings waiting for the screen to apply them.
     pub pending_agent_setting: Arc<PendingAgentSetting>,
     /// Agent removals waiting for the screen to apply them.
@@ -1467,6 +1470,19 @@ pub fn hub_session_account_result(
     state
         .pending_account
         .settle(&request_id, result.into_result())
+}
+
+/// The screen's answer to a phone that lets an agent go on with another
+/// provider, in the phone's own document: the window leaves its version to this
+/// build. An unknown `request_id` returns false, as for
+/// [`hub_session_account_result`].
+#[tauri::command]
+pub fn hub_provider_move_result(
+    state: tauri::State<'_, HubState>,
+    request_id: String,
+    result: dure_hub_protocol::provider_move::HubProviderMoveResult,
+) -> bool {
+    state.pending_provider_move.settle(&request_id, result)
 }
 
 /// The screen's answer to a phone's agent setting. An unknown `request_id`

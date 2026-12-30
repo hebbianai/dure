@@ -17,6 +17,7 @@ use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use crate::SqliteDomainStore;
 use crate::agent_queued_steer::{Waiting, ended_unread_on, next_for_person_turn_on, next_on};
+use crate::agent_runtime_close::EFFECTIVE_CLOSE;
 use crate::agent_runtime_transition::{active_transition_on, selection_on};
 use crate::agent_timeline::{
     active_turn_for_session, append_item_on, binding_for_agent_on, pending_for_runtime,
@@ -1553,10 +1554,30 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
     fn agents_with_queued_turns(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>> {
         Box::pin(async move {
             let eligible = not_unconfirmed_fallback_sql(1);
-            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!("SELECT DISTINCT session.agent_id FROM agent_queued_turns AS queued JOIN agent_interaction_sessions AS session USING (interaction_session_id) WHERE queued.state = 'queued' AND {eligible} ORDER BY session.agent_id")))
-                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                .fetch_all(&self.pool).await.map_err(|error| map_sqlx("read_queued_agents", error))?
-                .into_iter().map(|id| AgentIdV1::new(id).map_err(|error| corrupt_identifier("queued agent", error))).collect()
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+                "SELECT DISTINCT session.agent_id \
+                 FROM agent_queued_turns AS queued \
+                 JOIN agent_interaction_sessions AS session USING (interaction_session_id) \
+                 WHERE queued.state = 'queued' AND {eligible} \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM agent_runtime_selections AS selections \
+                       WHERE selections.agent_id = session.agent_id \
+                         AND selections.interaction_profile != 'structured_protocol' \
+                   ) \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM agent_runtime_selections AS selections \
+                       JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE} \
+                       WHERE selections.agent_id = session.agent_id AND closes.state = 'stopped' \
+                   ) \
+                 ORDER BY session.agent_id"
+            )))
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_queued_agents", error))?
+            .into_iter()
+            .map(|id| AgentIdV1::new(id).map_err(|error| corrupt_identifier("queued agent", error)))
+            .collect()
         })
     }
 

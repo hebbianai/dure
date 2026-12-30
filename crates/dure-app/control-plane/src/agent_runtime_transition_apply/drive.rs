@@ -72,9 +72,23 @@ impl From<DriveError> for crate::BackendDispatchError {
 /// Agent's runtime (#3249).
 pub(super) async fn drive_prepared(
     state: &ServiceState,
+    transition: AgentRuntimeTransitionRecordV1,
+    prepared_profile: Option<PreparedProviderCredentialLaunchV1>,
+    cause: Option<AgentStartCauseV1>,
+) -> Result<TransitionDriveOutcome, DriveError> {
+    drive_prepared_with_repeat(state, transition, prepared_profile, cause, None).await
+}
+
+/// [`drive_prepared`] for automatic idle rest retries. When `repeat_retained_reason`
+/// matches the `SourceRetained` reason of the just-admitted stop, that admitted
+/// row is discarded instead of adding another `source_retained` journal row and
+/// duplicate `source_kept` log entry.
+pub(super) async fn drive_prepared_with_repeat(
+    state: &ServiceState,
     mut transition: AgentRuntimeTransitionRecordV1,
     mut prepared_profile: Option<PreparedProviderCredentialLaunchV1>,
     cause: Option<AgentStartCauseV1>,
+    repeat_retained_reason: Option<&str>,
 ) -> Result<TransitionDriveOutcome, DriveError> {
     let agent_id = transition.intent.source.agent_id.clone();
     // A previous backend may have admitted this change before it could
@@ -115,6 +129,23 @@ pub(super) async fn drive_prepared(
                 let retain = match stopped {
                     Ok(stopped) => Ok(stopped),
                     Err(SourceStopFailure::SourceRetained(reason)) => {
+                        if repeat_retained_reason == Some(reason.as_str())
+                            && matches!(
+                                state
+                                    .store
+                                    .discard_admitted_agent_runtime_transition(
+                                        &transition.intent.operation_id,
+                                        transition.journal_revision,
+                                    )
+                                    .await,
+                                Ok(true)
+                            )
+                        {
+                            return Ok(TransitionDriveOutcome::SourceRetained(RetainedReason {
+                                code: Some(reason),
+                                login: None,
+                            }));
+                        }
                         log_kept(&agent_id, &transition.intent.operation_id, &reason);
                         Err(AgentRuntimeTransitionAdvanceV1::source_retained(Some(
                             &reason,

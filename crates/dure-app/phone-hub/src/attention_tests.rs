@@ -113,6 +113,10 @@ fn a_lead_resolves_only_the_agents_own_requests() {
             serde_json::json!({ "input_reason": "terminal_dialog" }),
             false,
         ),
+        (
+            serde_json::json!({ "input_reason": "resume_choice" }),
+            false,
+        ),
         (serde_json::json!({ "input_reason": "held_prompts" }), false),
         (
             serde_json::json!({ "input_reason": "first_run_prompt" }),

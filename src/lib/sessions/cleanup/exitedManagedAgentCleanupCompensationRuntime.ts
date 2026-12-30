@@ -1,4 +1,5 @@
 import { isLegacyAgentWriterTarget } from "@/lib/agents/agentWriterPartition";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import {
 	planRemoteHmuxCatalogTarget,
 	type RemoteHmuxCatalogSessionV1,
@@ -61,7 +62,7 @@ function browserCleanupCompensationStorage():
 	| CleanupCompensationStorage
 	| undefined {
 	try {
-		return globalThis.localStorage;
+		return clientStorage;
 	} catch {
 		return undefined;
 	}

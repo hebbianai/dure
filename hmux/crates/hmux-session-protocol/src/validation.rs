@@ -3506,6 +3506,7 @@ mod tests {
         }
         for (reason, name) in [
             (crate::AgentInputReason::FirstRunPrompt, "first_run_prompt"),
+            (crate::AgentInputReason::ResumeChoice, "resume_choice"),
             (crate::AgentInputReason::StartHeld, "start_held"),
         ] {
             let published = serde_json::to_value(reason).unwrap();

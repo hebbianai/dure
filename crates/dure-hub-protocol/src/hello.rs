@@ -444,6 +444,37 @@ pub enum HubRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         confirm_outside_project: Option<crate::session_account::OutsideProjectConfirm>,
     },
+    /// Read where one session's agent can go on with another provider (#2857),
+    /// and what keeps it from that. Sent only for a row whose presentation has
+    /// `provider_move`, as are the two below. See `provider_move.rs`.
+    ProviderMovesV1 {
+        session_id: String,
+    },
+    /// Let the agent go on with another provider when its turn ends, or now
+    /// if it is at rest.
+    ///
+    /// Not a field of `SwitchSessionAccountV1`: an older hub would ignore it
+    /// and restart the agent on a login of the provider it has.
+    MoveToProviderV1 {
+        session_id: String,
+        /// This press's name: a retry reaches the same move, also once the
+        /// session it named is gone.
+        action_id: String,
+        /// What the person saw. An agent that is elsewhere by now stays there.
+        agent_id: String,
+        from_provider: String,
+        to_provider: String,
+        /// A login the answer listed. Absent is the provider's default one.
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    /// Take back exactly this waiting move, whoever asked for it.
+    CancelProviderMoveV1 {
+        session_id: String,
+        action_id: String,
+        agent_id: String,
+        change_id: String,
+    },
     /// Resume the exact conversation offered on this ended terminal row.
     ResumeSessionV1 {
         #[serde(flatten)]
@@ -2286,6 +2317,15 @@ mod tests {
 
         for request in [
             HubRequest::SecretV1,
+            // Not an account switch either (#2857).
+            HubRequest::MoveToProviderV1 {
+                session_id: "session-1".to_string(),
+                action_id: "press-1".to_string(),
+                agent_id: "agent-1".to_string(),
+                from_provider: "claude".to_string(),
+                to_provider: "codex".to_string(),
+                account_id: None,
+            },
             HubRequest::ConversationTranscriptV1 {
                 box_id: "this-laptop".to_string(),
                 workspace_id: "workspace-1".to_string(),

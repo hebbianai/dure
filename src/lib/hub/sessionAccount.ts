@@ -231,6 +231,8 @@ export interface SessionAccountReadings {
 	/** Observed provider+org identity of the provider's system default login,
 	 * when known from `provider_recovery.get`. */
 	readonly defaultProviderIdentity?: string;
+	/** The agent runs on another provider: none of these logins is its own. */
+	readonly ofAnotherProvider?: boolean;
 	/** The session's project's allowed account set, when restricted on the
 	 * hosting backend. Unreadable records are omitted so no account is marked
 	 * outside without knowing its set. */
@@ -277,8 +279,9 @@ export function sessionAccountChoices(
 	// not list marks no row: unknown is not the default, so a press on the
 	// default is a real switch, never "already current" (#3901).
 	const reference = agentCredentialReferenceId(agent);
-	const currentId =
-		reference === undefined
+	const currentId = readings.ofAnotherProvider
+		? undefined
+		: reference === undefined
 			? null
 			: (choiceIn(pool, reference)?.id ?? reference);
 	const pendingTarget = pendingAccountTarget(agent);
@@ -309,7 +312,11 @@ export function sessionAccountChoices(
 		const signedOut =
 			choice.reading?.signedIn === false
 				? wireSignedOut(choice.reading.signedOut ?? localLoginUsage?.signedOut)
-				: undefined;
+				: // No registry reads the default login: this computer's last check
+					// does. Only a move that would leave the agent there goes by it.
+					readings.ofAnotherProvider && choice.id === null && localLoginUsage?.signedOut
+					? wireSignedOut(localLoginUsage.signedOut)
+					: undefined;
 		const loginExpiresAtMs =
 			!signedOut && choice.reading?.loginExpiresAtMs != null
 				? choice.reading.loginExpiresAtMs

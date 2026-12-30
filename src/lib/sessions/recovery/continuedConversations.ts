@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { asRecord } from "@/lib/payloadGuards";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 
 /** A conversation's name on its way from an ended Agent to the one that
@@ -97,7 +98,7 @@ if (typeof window !== "undefined") {
 export function isKnownContinuation(endedAgentId: string): boolean {
 	if (endedAgentId in useContinuedConversations.getState().continued) return true;
 	try {
-		const stored = asRecord(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null"));
+		const stored = asRecord(JSON.parse(clientStorage.getItem(STORAGE_KEY) ?? "null"));
 		return endedAgentId in normalizeContinued(asRecord(stored?.state)?.continued);
 	} catch {
 		return false;

@@ -101,6 +101,21 @@ button.account-sheet__row:disabled {
   color: var(--status-blocked);
 }
 
+/* Another provider (#2857): why the agent can't move stands where the logins
+ * would, in the text's own colour, and why the last move wasn't made waits on
+ * the person. */
+.account-sheet__held,
+.account-sheet__ended {
+  margin: 4px;
+  color: var(--foreground);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.account-sheet__ended {
+  color: var(--status-blocked);
+}
+
 /* The account in use, or the one a switch waits for: a choice, not work
  * going on, so neither mark is coloured. */
 .account-sheet__mark {

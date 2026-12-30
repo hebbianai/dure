@@ -5,6 +5,8 @@
 // 세션·레이아웃과 함께 옮겨 다닐 이유가 없다. paneCloseIntent·
 // desktopCloseIntent가 같은 이유로 localStorage에 산다.
 
+import { clientStorage } from "@/lib/persistence/clientStorage";
+
 const KEY = "agent-ide-recent-ssh-host-v1";
 
 /**
@@ -15,7 +17,7 @@ const KEY = "agent-ide-recent-ssh-host-v1";
  */
 export function readRecentSshHostId(): string | undefined {
 	try {
-		const stored = window.localStorage.getItem(KEY);
+		const stored = clientStorage.getItem(KEY);
 		return stored ? stored : undefined;
 	} catch {
 		return undefined;
@@ -25,7 +27,7 @@ export function readRecentSshHostId(): string | undefined {
 export function noteSshHostUsed(hostId: string): void {
 	if (!hostId) return;
 	try {
-		window.localStorage.setItem(KEY, hostId);
+		clientStorage.setItem(KEY, hostId);
 	} catch {
 		// 위 주석 참조 — 표시용 값이라 실패해도 흐름을 막지 않는다.
 	}
