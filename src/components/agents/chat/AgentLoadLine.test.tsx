@@ -372,10 +372,10 @@ it.each([
 			["billing", "24"],
 			["You", "10"],
 			["ops", "5"],
-			["Others", "13"],
+			["1 other", "4"],
 		],
 	},
-	{ kind: "only unknown senders", senders: [], rows: [["Others", "52"]] },
+	{ kind: "only unknown senders", senders: [], rows: [] },
 ])(
 	"lists $kind below the About message total",
 	async ({
@@ -592,7 +592,7 @@ it.each([0, 30])(
 						source: "provider_event",
 					}}
 				/>
-				<AgentLoadFacts profile="local" agentId="agent-1" terminal />
+				<AgentLoadFacts profile="local" agentId="agent-1" />
 			</>,
 		);
 		const line = await screen.findByText("This agent got 46 messages in the last 3 hours.");

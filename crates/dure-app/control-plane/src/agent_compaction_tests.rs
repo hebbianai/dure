@@ -11,34 +11,25 @@ pub(crate) async fn input_cursor(state: &ServiceState, id: &AgentIdV1) -> i64 {
         .cursor
 }
 
-pub(crate) async fn switch_message_sources(state: &ServiceState, id: &AgentIdV1) {
-    let (observed, _) = crate::agent_runtime_projection::read_unwaited(state, id)
-        .await
-        .unwrap();
-    let chat = agent_turn_model::current(state, observed).await.unwrap();
-    let terminal = || agent_turn_model::CurrentConversation {
-        selection: chat.selection.clone(),
-        id: chat.id.clone(),
-        chat: None,
-        runs: true,
-    };
+pub(crate) async fn check_message_episode(
+    state: &ServiceState,
+    id: &AgentIdV1,
+    prior: Option<&str>,
+) -> String {
+    let slot = bound(state, id, false, false).await.unwrap();
+    let mut track = slot.lock().await;
     let now = now_ms().unwrap();
-    let mut track = Track::default();
-    let back = terminal();
-    assert!(track.bind(state, id, terminal(), false).await);
     track.update(state, id, now, true).await;
     assert_eq!(track.messages.count(), 46);
-    assert!(track.episode.needs_notice(now));
-    track.episode.record(true, 1, Advice::Accepted);
-    let key = track.episode.key.clone();
-    for current in [chat, back] {
-        assert!(track.bind(state, id, current, false).await);
-        track.update(state, id, now, true).await;
-        assert_eq!(track.messages.count(), 46);
+    if let Some(key) = prior {
         assert_eq!(track.episode.key, key);
         assert!(track.episode.told_agent);
         assert!(!track.episode.needs_notice(now));
+    } else {
+        assert!(track.episode.needs_notice(now));
+        track.episode.record(true, 1, Advice::Accepted);
     }
+    track.episode.key.clone()
 }
 
 pub(crate) async fn draft_refusal(state: &ServiceState, id: &AgentIdV1) {
@@ -77,6 +68,48 @@ pub(crate) async fn without_watch(state: &ServiceState, id: &AgentIdV1, path: Pa
     let track = slot.lock().await;
     assert_eq!(track.path, path);
     assert_eq!(track.messages.count(), 46);
+}
+
+#[test]
+fn terminal_load_a_short_tail_does_not_hide_a_quiet_chat_journal() {
+    use std::io::{Seek, Write};
+    let minute = 60_000;
+    let now = (18 * 60 + 5) * minute;
+    let at = 8 * 60 * minute;
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.as_file_mut().set_len(17 * 1024 * 1024).unwrap();
+    file.seek(std::io::SeekFrom::End(0)).unwrap();
+    writeln!(
+        file,
+        "\n{}",
+        json!({"type":"assistant","timestamp":"1970-01-01T16:30:00Z"})
+    )
+    .unwrap();
+    let mut reader = Reader::default();
+    reader.read(file.path(), at - WINDOW).unwrap();
+    assert_eq!(reader.limited_since(), Some((16 * 60 + 30) * minute));
+    let journal: Vec<_> = (0..46)
+        .map(|n| (17 * 60 + 50) * minute + n * 13_000)
+        .collect();
+    let mut episode = Episode::default();
+    episode.update("chat", &reader.stops, &journal, now);
+    let receipt = notice::Prior {
+        at,
+        agent: true,
+        hand_off: false,
+        started: at,
+        number: 1,
+        outcome: Advice::Accepted,
+    };
+    let inputs: Vec<_> = journal
+        .into_iter()
+        .map(|at| messages::Arrival {
+            at,
+            terminal: false,
+        })
+        .collect();
+    episode.restore(receipt, &reader, &inputs, now);
+    assert!(episode.needs_notice(now));
 }
 
 #[test]
@@ -119,7 +152,8 @@ fn terminal_load_distinguishes_a_byte_limit_from_three_observed_quiet_hours() {
                 let read = reader.read(file.path(), at - WINDOW).unwrap();
                 assert_eq!(read.bytes, 16 * 1024 * 1024);
                 let mut messages = messages::Messages::default();
-                messages.terminal(&reader, now, at - WINDOW);
+                let period = i64::MIN..i64::MAX;
+                messages.terminal(&reader, std::slice::from_ref(&period), now, at - WINDOW);
                 let times = messages.times();
                 let mut episode = Episode::default();
                 episode.update("work", &reader.stops, &times, now);
@@ -132,7 +166,7 @@ fn terminal_load_distinguishes_a_byte_limit_from_three_observed_quiet_hours() {
                     number: 1,
                     outcome: Advice::Accepted,
                 };
-                episode.restore(receipt, &reader, &times, now);
+                episode.restore(receipt, &reader, &messages.replay(Vec::new()), now);
                 assert_eq!(
                     episode.needs_notice(now),
                     quiet,

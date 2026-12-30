@@ -2,11 +2,11 @@
 use super::{AgentIdV1, Reader, ServiceState, WINDOW};
 use dure_app::{
     AgentInteractionBindingV1, AgentInteractionProfileV1, AgentNoticeKindV1,
-    AgentRuntimeSelectionV1, AgentRuntimeTransitionStore,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionStore,
 };
 use dure_app_sqlite::DeliveredInput;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 enum Source {
     Person,
@@ -18,7 +18,6 @@ enum Source {
 #[derive(Default)]
 pub(super) struct Messages {
     pub(super) cursor: i64,
-    first_chat: Option<i64>,
     arrivals: Vec<(i64, i64, Source)>,
     names: BTreeMap<AgentIdV1, String>,
 }
@@ -38,56 +37,101 @@ pub(super) struct Sender {
     pub count: usize,
 }
 
-/// Follow the selection's journal back through changes of model or
-/// account. A fresh conversation never inherits another one's prompts.
-pub(super) async fn continued_terminal(
-    state: &ServiceState,
-    selection: &AgentRuntimeSelectionV1,
-    conversation: &str,
-) -> bool {
-    let mut current = selection.clone();
-    while let Some(operation) = &current.selected_by_operation_id {
-        let Ok(Some(change)) = state.store.agent_runtime_transition(operation).await else {
-            break;
+/// A resumed conversation can cross between Chat and terminal many times.
+/// Cache the committed selections until the next revision, including when
+/// two moves happen between observations of the same Chat binding.
+#[derive(Default)]
+pub(super) struct History {
+    pub revision: i64,
+    pub terminal: Vec<Range<i64>>,
+    pub former_chat: Option<AgentInteractionBindingV1>,
+}
+
+impl History {
+    pub async fn read(
+        state: &ServiceState,
+        selection: &AgentRuntimeSelectionV1,
+        conversation: &str,
+    ) -> Option<Self> {
+        use AgentInteractionProfileV1::NativeCli;
+        let mut history = Self {
+            revision: selection.revision,
+            ..Self::default()
         };
-        let source = change.intent.source;
-        if source.revision >= current.revision
-            || source.agent_id != current.agent_id
-            || source.provider_id != current.provider_id
-            || change.intent.provider_conversation_ref.as_option() != Some(conversation)
-        {
-            break;
+        let mut current = selection.clone();
+        let mut end = i64::MAX;
+        while let Some(operation) = &current.selected_by_operation_id {
+            let change = state
+                .store
+                .agent_runtime_transition(operation)
+                .await
+                .ok()??;
+            let source = change.intent.source;
+            if source.provider_id != current.provider_id
+                || change.intent.provider_conversation_ref.as_option() != Some(conversation)
+            {
+                break;
+            }
+            if source.revision >= current.revision || source.agent_id != current.agent_id {
+                return None;
+            }
+            if source.interaction_profile != current.interaction_profile {
+                // Selection and transition commit share this timestamp.
+                // The instant of a switch belongs to the new runtime.
+                if current.interaction_profile == NativeCli {
+                    history.terminal.push(change.updated_at_ms..end);
+                    if selection.interaction_profile == NativeCli
+                        && history.former_chat.is_none()
+                        && let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
+                            change.intent.source_authority
+                    {
+                        history.former_chat = Some(binding);
+                    }
+                }
+                end = change.updated_at_ms;
+            }
+            current = source;
         }
-        if source.interaction_profile == AgentInteractionProfileV1::NativeCli {
-            return true;
+        if current.interaction_profile == NativeCli {
+            history.terminal.push(i64::MIN..end);
         }
-        current = source;
+        Some(history)
     }
-    false
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Arrival {
+    pub at: i64,
+    pub terminal: bool,
 }
 
 impl Messages {
     /// The incremental reader owns the file cursor. Replace the window
     /// from its facts so a rebind, truncation or replacement never adds a
     /// second copy. Only a cold replay needs times outside the window.
-    pub fn terminal(&mut self, reader: &Reader, now: i64, since: i64) -> Vec<i64> {
+    pub fn terminal(
+        &mut self,
+        reader: &Reader,
+        periods: &[Range<i64>],
+        now: i64,
+        since: i64,
+    ) -> Vec<Arrival> {
         let mut earlier = Vec::new();
         // Journal sequences start at one. Zero identifies a transcript
         // input and never advances the Chat cursor.
         self.arrivals.retain(|(sequence, _, _)| *sequence != 0);
         for (at, name) in reader.inputs() {
-            if at > now || self.first_chat.is_some_and(|first| at >= first) {
+            if at > now || !periods.iter().any(|period| period.contains(&at)) {
                 continue;
             }
             if at > now - WINDOW {
                 let source = name.map_or(Source::Others, |name| Source::Named(name.to_owned()));
                 self.arrivals.push((0, at, source));
             } else if at >= since {
-                earlier.push(at);
+                earlier.push(Arrival { at, terminal: true });
             }
         }
         self.arrivals.sort_unstable_by_key(|(_, at, _)| *at);
-        earlier.sort_unstable();
         earlier
     }
 
@@ -99,7 +143,7 @@ impl Messages {
         binding: &AgentInteractionBindingV1,
         now: i64,
         since: i64,
-    ) -> Option<(bool, Vec<i64>)> {
+    ) -> Option<(bool, Vec<Arrival>)> {
         let (cursor, deliveries) = state
             .store
             .delivered_inputs(binding, self.cursor, since)
@@ -112,19 +156,16 @@ impl Messages {
         let mut earlier = Vec::new();
         let caught_up = deliveries.iter().all(|input| input.at_ms <= now);
         for input in deliveries {
-            // Even a delivery excluded from load can appear as a prompt
-            // in the provider file. Hold the boundary across cursor reads.
-            self.first_chat = Some(
-                self.first_chat
-                    .map_or(input.at_ms, |first| first.min(input.at_ms)),
-            );
             if input.at_ms <= now
                 && let Some(source) = source(&input)
             {
                 if input.at_ms > now - WINDOW {
                     self.arrivals.push((input.sequence, input.at_ms, source));
                 } else if input.at_ms >= since {
-                    earlier.push(input.at_ms);
+                    earlier.push(Arrival {
+                        at: input.at_ms,
+                        terminal: false,
+                    });
                 }
             }
         }
@@ -168,8 +209,16 @@ impl Messages {
         }
         let renamed = self.names != names;
         self.names = names;
-        earlier.sort_unstable();
         Some((changed || renamed, earlier))
+    }
+
+    pub fn replay(&self, mut earlier: Vec<Arrival>) -> Vec<Arrival> {
+        earlier.extend(self.arrivals.iter().map(|(seq, at, _)| Arrival {
+            at: *at,
+            terminal: *seq == 0,
+        }));
+        earlier.sort_unstable_by_key(|arrival| arrival.at);
+        earlier
     }
 
     pub fn times(&self) -> Vec<i64> {
@@ -181,14 +230,7 @@ impl Messages {
     }
 
     pub fn description(&self) -> String {
-        // A prompt with no header could have come from the person. Only
-        // the Chat journal identifies unregistered senders as others.
-        let identified = self
-            .arrivals
-            .iter()
-            .filter(|(seq, _, source)| *seq != 0 || !matches!(source, Source::Others))
-            .count();
-        description(&self.breakdown(), identified)
+        description(&self.breakdown())
     }
 
     pub fn next_expiry(&self) -> i64 {
@@ -279,7 +321,7 @@ pub(super) fn terminal_sender(text: &str) -> Option<String> {
     .then(|| name.to_owned())
 }
 
-pub(super) fn description(senders: &[Sender], count: usize) -> String {
+pub(super) fn description(senders: &[Sender]) -> String {
     let (top, rest) = senders.split_at(senders.len().min(2));
     let mut parts: Vec<_> = top
         .iter()
@@ -291,10 +333,8 @@ pub(super) fn description(senders: &[Sender], count: usize) -> String {
             format!("{} from {from}", s.count)
         })
         .collect();
-    let remaining = count - top.iter().map(|s| s.count).sum::<usize>();
-    if remaining > rest.iter().map(|s| s.count).sum::<usize>() {
-        parts.push(format!("{remaining} from others"));
-    } else if rest.len() == 1 && rest[0].kind == SenderKind::Person {
+    let remaining = rest.iter().map(|s| s.count).sum::<usize>();
+    if rest.len() == 1 && rest[0].kind == SenderKind::Person {
         parts.push(format!("{remaining} from the person"));
     } else if !rest.is_empty() {
         let who = if rest.iter().any(|s| s.kind == SenderKind::Person) {
@@ -311,6 +351,31 @@ pub(super) fn description(senders: &[Sender], count: usize) -> String {
         Some(only) => only,
         None => String::new(),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_load_chat_notice_only_names_identified_senders() {
+    let mut messages = Messages::default();
+    for sequence in 1..=46 {
+        messages.arrivals.push((sequence, sequence, Source::Others));
+    }
+    let notice = |messages: &Messages| {
+        super::agent_notice(
+            &Default::default(),
+            &messages.description(),
+            messages.count(),
+            0,
+        )
+    };
+    assert!(notice(&messages).contains("you got 46 messages. Every step"));
+    for (i, name) in ["lead", "ops", "tests", "web"].iter().enumerate() {
+        messages.arrivals[i].2 = Source::Named((*name).into());
+    }
+    assert!(
+        notice(&messages)
+            .contains("you got 46 messages: 1 from lead, 1 from ops and 2 from 2 other agents.")
+    );
 }
 
 #[cfg(test)]

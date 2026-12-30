@@ -124,12 +124,12 @@ it.each(LANGUAGES)(
 		}
 		expect(one[3].count).toBe(2);
 		expect(two[3].count).toBe(4);
-		expect(unknown[3].count).toBe(8);
+		expect(unknown).toEqual(two);
 		const names = [two[1].label, one[3].label, two[3].label, unknown[3].label];
 		if (id === "en")
-			expect(names).toEqual(["You", "1 other", "2 others", "Others"]);
+			expect(names).toEqual(["You", "1 other", "2 others", "2 others"]);
 		if (id === "ko")
-			expect(names).toEqual(["나", "그 외 1개", "그 외 2개", "그 외"]);
+			expect(names).toEqual(["나", "그 외 1개", "그 외 2개", "그 외 2개"]);
 	},
 );
 
@@ -160,7 +160,7 @@ it("does not describe the person as another agent when two agents sent more", ()
 });
 
 it.each(LANGUAGES)(
-	"groups unidentified deliveries without inventing a name in $id",
+	"omits unidentified deliveries from sender details in $id",
 	async ({ id }) => {
 		await ensureLangLoaded(id);
 		setLang(id);
@@ -170,9 +170,10 @@ it.each(LANGUAGES)(
 			messageCount: 4,
 			senders: [],
 		});
-		expect(line).toContain("4");
-		expect(line).not.toMatch(/agents\.compaction|[{}]/);
-		if (id === "en") expect(line).toBe("4 from others.");
+		expect(line).toBeUndefined();
+		expect(loadSenderRows({ ...fact, messageCount: 4, senders: [] })).toEqual([]);
+		expect(loadSenders({ ...fact, messageCount: 42, senders: fact.senders.slice(0, 3) }))
+			.not.toMatch(/agents\.compaction|[{}]/);
 		if (id === "en")
 			expect(
 				loadSenders({
@@ -185,6 +186,6 @@ it.each(LANGUAGES)(
 						{ kind: "agent", name: "ops", count: 1 },
 					],
 				}),
-			).toBe("5 from editor, 3 from you and 4 from others.");
+			).toBe("5 from editor, 3 from you and 1 from 1 other agent.");
 	},
 );

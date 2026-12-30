@@ -25,7 +25,6 @@ export function Fact({
 export function AgentLoadFacts(target: {
 	agentId: string;
 	profile: string | undefined;
-	terminal?: boolean;
 }) {
 	const { fact } = useAgentLoad(target);
 	if (!fact) return null;
@@ -48,7 +47,7 @@ export function AgentLoadFacts(target: {
 					{fact.messageCount}
 				</Fact>
 			)}
-			{loadSenderRows(fact, target.terminal).map(({ label, count }, rank) => (
+			{loadSenderRows(fact).map(({ label, count }, rank) => (
 				<div
 					key={rank}
 					className="flex items-baseline justify-between gap-6 py-0.5 text-meta text-muted-foreground"

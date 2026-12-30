@@ -55,7 +55,6 @@ import {
 	terminalRecoveryFailureMessageId,
 } from "@/lib/terminal/terminalRecoveryFailure";
 import { isMainWindow } from "@/lib/workspace/window/windows";
-import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { type Agent, PROVIDERS } from "@/types";
 
 type PendingComputerChoice =
@@ -330,11 +329,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					{agent.branch && (
 						<Fact label={t("spaces.pane.branch")}>{agent.branch}</Fact>
 					)}
-					<AgentLoadFacts
-						profile={agentManagerBackendProfileId(agent)}
-						agentId={agent.id}
-						terminal={agentSessionWindowTarget(agent)?.kind === "terminal"}
-					/>
+					<AgentLoadFacts profile={agentManagerBackendProfileId(agent)} agentId={agent.id} />
 					{worksFor && (
 						<Fact label={t("work.side.about.worksFor")}>{worksFor}</Fact>
 					)}

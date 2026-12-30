@@ -50,7 +50,7 @@ export function loadSentence(fact: AgentLoadV1) {
 	return fact.toldAgent ? sentences([lead, t("agents.compaction.told")]) : lead;
 }
 
-function senderGroups(fact: AgentLoadV1, limit: number, terminal: boolean) {
+function senderGroups(fact: AgentLoadV1, limit: number) {
 	const { senders, messageCount: count } = fact;
 	// An older backend may omit the breakdown. An empty list with a
 	// positive total means none of those deliveries identified the sender.
@@ -58,28 +58,22 @@ function senderGroups(fact: AgentLoadV1, limit: number, terminal: boolean) {
 	const known = [...senders].sort((a, b) => b.count - a.count);
 	const top = known.slice(0, limit);
 	const rest = known.slice(limit);
-	// Unlabelled terminal prompts may be the person's own typing. Only
-	// group known senders there. A Chat also counts unregistered deliveries.
-	const grouped = rest.reduce((sum, sender) => sum + sender.count, 0);
-	const remaining = terminal
-		? grouped
-		: count - top.reduce((sum, sender) => sum + sender.count, 0);
-	const unidentified = remaining > grouped;
-	return { count, top, rest, remaining, unidentified };
+	// A conversation can include unlabelled prompts from a terminal.
+	const remaining = rest.reduce((sum, sender) => sum + sender.count, 0);
+	return { count, top, rest, remaining };
 }
 
-export function loadSenderRows(fact: AgentLoadV1, terminal = false) {
-	const groups = senderGroups(fact, 3, terminal);
+export function loadSenderRows(fact: AgentLoadV1) {
+	const groups = senderGroups(fact, 3);
 	if (!groups) return [];
-	const { top, rest, remaining, unidentified } = groups;
+	const { top, rest, remaining } = groups;
 	const rows = top.map(({ kind, name, count }) => ({
 		label: kind === "person" ? t("team.personal.you") : name,
 		count,
 	}));
 	if (remaining > 0) {
-		const label = unidentified
-			? t("agents.compaction.othersUnknown")
-			: rest.length === 1
+		const label =
+			rest.length === 1
 				? t("agents.compaction.oneOtherLabel")
 				: t("agents.compaction.othersLabel", { count: rest.length });
 		rows.push({ label, count: remaining });
@@ -87,10 +81,10 @@ export function loadSenderRows(fact: AgentLoadV1, terminal = false) {
 	return rows;
 }
 
-export function loadSenders(fact: AgentLoadV1, terminal = false) {
-	const groups = senderGroups(fact, 2, terminal);
+export function loadSenders(fact: AgentLoadV1) {
+	const groups = senderGroups(fact, 2);
 	if (!groups) return;
-	const { count, top, rest, remaining, unidentified } = groups;
+	const { count, top, rest, remaining } = groups;
 	const parts = top.map((sender) =>
 		sender.kind === "person"
 			? t("agents.compaction.you", { count: sender.count })
@@ -99,9 +93,7 @@ export function loadSenders(fact: AgentLoadV1, terminal = false) {
 					count: sender.count,
 				}),
 	);
-	if (unidentified) {
-		parts.push(t("agents.compaction.fromOthers", { count: remaining }));
-	} else if (rest.length) {
+	if (rest.length) {
 		const includesPerson = rest.some((sender) => sender.kind === "person");
 		parts.push(
 			t(

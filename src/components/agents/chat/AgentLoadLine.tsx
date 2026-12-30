@@ -152,7 +152,6 @@ export function NativeAgentLoad({
 	return (
 		<AgentLoadLine
 			key={JSON.stringify([runtime.terminalEpoch, agent.conversationId])}
-			terminal
 			indented={indented}
 			agentId={agent.id}
 			profile={profile}
@@ -335,7 +334,6 @@ function HandOffLine({
 }
 
 type LineProps = Target & {
-	terminal?: boolean;
 	provider?: string;
 	busy: boolean;
 	ended?: boolean;
@@ -383,7 +381,6 @@ export function AgentLoadLine(props: LineProps) {
 function LoadLine({
 	agentId,
 	profile,
-	terminal,
 	provider,
 	busy,
 	ended,
@@ -519,7 +516,7 @@ function LoadLine({
 	const fresh = asking?.fresh;
 	const offer = fact.canHandover && profile === "local" && !!command;
 	const longOnly = fact.line === "long";
-	const sources = loadSenders(fact, terminal);
+	const sources = loadSenders(fact);
 	const { episode } = fact;
 	const confirm = async () => {
 		if (!command || !send || sending || disabled) return;

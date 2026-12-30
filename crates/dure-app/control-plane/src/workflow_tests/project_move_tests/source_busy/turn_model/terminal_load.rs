@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent_compaction::{read, report_current_for_test};
 use crate::workflow_tests::child_result_delivery_tests::{
-    ChatConversation, RecordingCommands, move_child_to_chat,
+    ChatConversation, RecordingCommands, move_child_to_chat_at,
 };
 use std::io::Write;
 
@@ -217,18 +217,20 @@ async fn terminal_load_when_a_follow_is_refused_uses_the_cached_path_on_a_host_e
 
 #[tokio::test]
 async fn terminal_load_switches_message_sources_without_resetting_the_episode() {
+    use crate::agent_compaction::checks::check_message_episode;
     for provider in ["claude", "codex"] {
-        let (root, _destination, state, _) = setup_provider_mode(
-            vec![],
-            provider,
-            AgentInteractionProfileV1::StructuredProtocol,
-        )
-        .await;
+        let (root, _destination, mut state, _) =
+            setup_provider_mode(vec![], provider, AgentInteractionProfileV1::NativeCli).await;
+        write_restart_inspection(&mut state, provider, json!({}), false, None);
         let now = crate::now_ms().unwrap() - 1000;
         let lines: Vec<_> = (0..46).map(|n| input(provider, now + n, "Go")).collect();
         append(&root, provider, &lines);
         let id = AgentIdV1::new("coordinator-1").unwrap();
-        crate::agent_compaction::checks::switch_message_sources(&state, &id).await;
+        let key = check_message_episode(&state, &id, None).await;
+        let binding = move_child_to_chat_at(&state, &id, Some(now + 100), None).await;
+        check_message_episode(&state, &id, Some(&key)).await;
+        move_to_terminal(&state, &binding, now + 200).await;
+        check_message_episode(&state, &id, Some(&key)).await;
     }
 }
 
@@ -264,9 +266,18 @@ async fn deliver_to_chat(
         ],
     )
     .await;
-    for n in 0..count {
+    send_to_chat(state, &chat.binding, 0..count).await;
+    commands
+}
+
+async fn send_to_chat(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    range: std::ops::Range<usize>,
+) {
+    for n in range {
         let intent = crate::agent_inbox::input_intent(
-            &chat.binding,
+            binding,
             format!("dure-send-{n}"),
             "[dure send · from editor] Review".into(),
         )
@@ -277,7 +288,97 @@ async fn deliver_to_chat(
             .await
             .unwrap();
     }
-    commands
+}
+
+async fn move_to_terminal(state: &ServiceState, binding: &AgentInteractionBindingV1, at_ms: i64) {
+    let source = state
+        .store
+        .agent_runtime_selection(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let admitted = state
+        .store
+        .admit_agent_runtime_transition(&AgentRuntimeTransitionIntentV1 {
+            schema_version: 1,
+            operation_id: OperationIdV1::new("chat-to-terminal").unwrap(),
+            idempotency_key: "chat-to-terminal".into(),
+            source: source.clone(),
+            source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                binding: binding.clone(),
+            },
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::resume(
+                CONVERSATION,
+            )
+            .unwrap(),
+            target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+            target_execution_profile: source.execution_profile,
+            target_launch_selection: None,
+            workspace_move: None,
+            requested_at_ms: at_ms,
+            pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
+        })
+        .await
+        .unwrap();
+    commit_to_a_terminal(state, &admitted).await;
+}
+
+#[tokio::test]
+async fn terminal_load_counts_the_terminal_between_two_chat_periods() {
+    for provider in ["claude", "codex"] {
+        let (root, _destination, mut state, _) = setup_provider_mode(
+            vec![],
+            provider,
+            AgentInteractionProfileV1::StructuredProtocol,
+        )
+        .await;
+        let id = AgentIdV1::new("coordinator-1").unwrap();
+        let binding = state
+            .agent_conversations
+            .service()
+            .binding_for_agent(&id)
+            .await
+            .unwrap()
+            .unwrap();
+        let body =
+            json!({"schemaVersion":1,"agentId":id,"dayStartMs":crate::now_ms().unwrap()-60_000});
+        let commands = deliver_to_chat(&state, &id, 1).await;
+        assert_eq!(
+            read(&state, &body).await.unwrap()["load"]["messageCount"],
+            1
+        );
+        let start = crate::now_ms().unwrap();
+        move_to_terminal(&state, &binding, start).await;
+        let prompts: Vec<_> = (0..44)
+            .map(|n| {
+                let mut prompt = input(provider, start, &format!("task {n}"));
+                prompt["uuid"] = json!(format!("work-{n}"));
+                prompt
+            })
+            .collect();
+        append(&root, provider, &prompts);
+        let back = start + 1;
+        assert_eq!(
+            read(&state, &body).await.unwrap()["load"]["messageCount"],
+            45
+        );
+        move_child_to_chat_at(&state, &id, Some(back), Some(binding.clone())).await;
+        append(&root, provider, &[input(provider, back, "Chat echo")]);
+        send_to_chat(&state, &binding, 1..6).await;
+        for restart in [false, true] {
+            if restart {
+                state.compactions = Default::default();
+            }
+            let load = &read(&state, &body).await.unwrap()["load"];
+            assert_eq!(load["messageCount"], 50, "{provider} restart={restart}");
+            assert_eq!(load["toldAgent"], restart);
+            report_current_for_test(&state, &id).await;
+            assert_eq!(commands.steered().len(), 7);
+        }
+    }
 }
 
 #[tokio::test]
@@ -310,9 +411,27 @@ async fn terminal_load_keeps_only_pre_chat_inputs_across_a_move_and_restart() {
                     read(&state, &body).await.unwrap()["load"]["messageCount"],
                     40
                 );
-                move_child_to_chat(&state, &id).await;
+                move_child_to_chat_at(&state, &id, Some(now + 1000), None).await;
             }
             let commands = deliver_to_chat(&state, &id, 20).await;
+            let binding = state
+                .agent_conversations
+                .service()
+                .binding_for_agent(&id)
+                .await
+                .unwrap()
+                .unwrap();
+            let (_, deliveries) = state
+                .store
+                .delivered_inputs(&binding, 0, now)
+                .await
+                .unwrap();
+            let first = deliveries.iter().map(|input| input.at_ms).min().unwrap();
+            append(
+                &root,
+                provider,
+                &[input(provider, first - 4, "First Chat input")],
+            );
             let after = crate::now_ms().unwrap();
             let echoes: Vec<_> = (0..20)
                 .map(|n| input(provider, after, &format!("Chat echo {n}")))

@@ -103,11 +103,30 @@ impl Episode {
 
     /// Replay the union of the rules' active intervals from the receipt.
     /// Three full hours below all three limits separate two episodes.
-    fn restore(&mut self, prior: notice::Prior, reader: &Reader, arrivals: &[i64], now: i64) {
+    fn restore(
+        &mut self,
+        prior: notice::Prior,
+        reader: &Reader,
+        arrivals: &[messages::Arrival],
+        now: i64,
+    ) {
         let mut intervals = Vec::new();
+        // Only a crossing that depends on the truncated transcript can
+        // bridge its missing prefix. The Chat journal has no such gap.
+        let mut add = |start: i64, end, transcript| {
+            let continuous = transcript
+                && reader
+                    .limited_since()
+                    .is_some_and(|edge| prior.at < edge && start < edge + WINDOW);
+            intervals.push((if continuous { prior.at } else { start }, end));
+        };
         for group in arrivals.windows(MESSAGE_LIMIT + 1) {
-            if group[MESSAGE_LIMIT] < group[0] + WINDOW {
-                intervals.push((group[MESSAGE_LIMIT], group[0] + WINDOW));
+            if group[MESSAGE_LIMIT].at < group[0].at + WINDOW {
+                add(
+                    group[MESSAGE_LIMIT].at,
+                    group[0].at + WINDOW,
+                    group.iter().any(|input| input.terminal),
+                );
             }
         }
         let mut recent: Vec<_> = reader
@@ -122,15 +141,11 @@ impl Episode {
             // through that contribution, until the sixth newest expires.
             if let Some(until) = measure(&recent[i.saturating_sub(5)..=i], stop.end, stop.end).until
             {
-                intervals.push((stop.end, until));
+                add(stop.end, until, true);
             }
         }
         intervals.sort_unstable();
-        // A byte-limited tail cannot establish quiet before its first
-        // timestamp. From there, require the usual three observed hours.
-        let mut until = reader
-            .limited_since()
-            .map_or(prior.at, |edge| prior.at.max(edge));
+        let mut until = prior.at;
         for (start, end) in intervals {
             if start >= until + WINDOW {
                 return;
@@ -359,7 +374,7 @@ struct Track {
     episode: Episode,
     day_start: Option<i64>,
     chat: Option<dure_app::AgentInteractionBindingV1>,
-    terminal_inputs: bool,
+    history: messages::History,
     messages: messages::Messages,
     live: bool,
     recovered: bool,
@@ -572,11 +587,14 @@ impl Track {
             *self = Self::default();
             self.conversation = conversation.clone();
             self.reader = Arc::new(Mutex::new(Reader::with_sender(messages::terminal_sender)));
-            self.terminal_inputs = chat.is_some()
-                && matches!(provider, "claude" | "codex")
-                && messages::continued_terminal(state, &selection, &conversation).await;
         }
-        self.terminal_inputs |= chat.is_none();
+        if matches!(provider, "claude" | "codex") && self.history.revision != selection.revision {
+            let Some(history) = messages::History::read(state, &selection, &conversation).await
+            else {
+                return false;
+            };
+            self.history = history;
+        }
         if chat.is_some() != self.chat.is_some() {
             // Switch the source of inputs without losing the episode.
             self.messages = messages::Messages::default();
@@ -672,7 +690,7 @@ impl Track {
             let path = self.path.clone();
             let start = since.min(replay_from);
             let chat = self.chat.is_some();
-            let terminal_inputs = self.terminal_inputs;
+            let terminal_inputs = !self.history.terminal.is_empty();
             let result = tokio::task::spawn_blocking(move || {
                 let mut reader = reader.lock().unwrap_or_else(PoisonError::into_inner);
                 let read = reader.read(&path, start)?;
@@ -733,7 +751,7 @@ impl Track {
         let mut earlier = Vec::new();
         if changed || refresh || cold {
             let before = self.messages.count();
-            if let Some(binding) = &self.chat {
+            if let Some(binding) = self.chat.as_ref().or(self.history.former_chat.as_ref()) {
                 let Some((news, times)) =
                     self.messages.read(state, binding, now, replay_from).await
                 else {
@@ -743,9 +761,13 @@ impl Track {
                 changed |= news;
             }
             let reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
-            if self.terminal_inputs {
-                earlier.extend(self.messages.terminal(&reader, now, replay_from));
-                earlier.sort_unstable();
+            if !self.history.terminal.is_empty() {
+                earlier.extend(self.messages.terminal(
+                    &reader,
+                    &self.history.terminal,
+                    now,
+                    replay_from,
+                ));
                 changed |= before != self.messages.count();
             }
             let times = self.messages.times();
@@ -755,7 +777,7 @@ impl Track {
                 // A receipt takes precedence over another attempt that the
                 // previous backend made later in the same episode.
                 prior.sort_by_key(|p| (p.hand_off, matches!(p.outcome, Advice::Accepted), p.at));
-                earlier.extend(times);
+                let earlier = self.messages.replay(earlier);
                 for receipt in prior {
                     self.episode.restore(receipt, &reader, &earlier, now);
                 }
