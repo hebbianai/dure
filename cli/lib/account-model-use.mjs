@@ -1,21 +1,25 @@
+import {
+  accountUsageForkShare,
+  accountUsageModelShare,
+  accountUsageTokens,
+} from "./contracts/account-usage-by-agent.mjs";
 import { cellWidth, fitCells } from "./session-tui-model.mjs";
 import { nameOrShortId, shortIds } from "./short-id.mjs";
 
 const count = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 const share = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
-const ratio = (part, all) => all ? share.format(part / all) : "—";
+const formatShare = (value) => (value === null ? "—" : share.format(value));
 const modelKey = (m) => `${m.providerId}\n${m.model ?? ""}`;
 
-export const tokens = (row) => row.input + row.cached + (row.cacheWrite ?? 0) + row.output;
+export const tokens = accountUsageTokens;
 
 function modelLine(label, model, complete) {
   const n = (field) => {
     if (!model) return complete ? "0" : "—";
     return model[field] === null ? "—" : count.format(model[field]);
   };
-  const observed = complete && model?.model;
-  const portion = observed ? ratio(tokens(model), model.modelTokens) : "—";
-  const forks = observed && !model.breakdown.unknown.calls ? ratio(tokens(model.breakdown.forks), tokens(model)) : "—";
+  const portion = formatShare(accountUsageModelShare(model, complete));
+  const forks = formatShare(accountUsageForkShare(model, complete));
   return [label, n("calls"), n("input"), n("cached"), n("cacheWrite"), n("output"), portion, forks];
 }
 

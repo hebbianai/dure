@@ -90,6 +90,7 @@
 		"heavy_turn.list": "heavy_turn.v1",
 		"orchestration.invoke": "orchestration.invoke",
 		"account_keeps.list": "account_keeps.v1",
+		"account_usage.by_agent": "account_usage.by_agent.v1",
 		"project_accounts.get": "project_accounts.v1",
 		"project_accounts.list": "project_accounts.v1",
 		"projects.list": "projects.list",
