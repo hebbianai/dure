@@ -177,7 +177,7 @@ export const work: Record<string, string> = {
 	"work.cloud.startRefused": "Codex Cloud n’a pas démarré cette tâche.",
 	"work.cloud.startRefusedWithMessage": "Codex Cloud n’a pas démarré cette tâche. Codex a répondu « {message} »",
 	"work.cloud.startOn": "Démarrer avec {account}",
-	"work.cloud.cannotStartOn": "Cette tâche ne peut pas démarrer sur {account} pour le moment.",
+	"work.cloud.cannotStartOn": "Cette tâche ne peut pas démarrer avec {account} non plus pour le moment. Choisissez un autre compte ou le lieu d’exécution dans Paramètres d’exécution.",
 	"work.cloud.taskLimit": "Codex Cloud ne peut pas accepter de nouvelles tâches avec ce compte pour le moment.",
 	"work.cloud.notResumable": "Sans identifiant du fil dans le cloud, cet agent ne peut pas reprendre. Vérifiez le fil dans {provider}.",
 	"work.cloud.review": "{name} démarre à partir du code poussé sur GitHub. Vérifiez ses modifications dans {provider}.",

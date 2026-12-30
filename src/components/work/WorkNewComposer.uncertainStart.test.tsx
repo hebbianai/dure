@@ -247,25 +247,34 @@ it("starts nothing when another message invalidates the proof", async () => {
 	expect(document.body.textContent).toContain(t("work.place.sentAgain", { cloud: "Codex Cloud" }));
 });
 
-it("ends nothing and never falls back here when the chosen login has no proven cloud environment", async () => {
+/** The task's words stay, and nothing locks New's choices any more. */
+function expectReleased() {
+	expect(readNewAgentAttempt()).toBeNull();
+	expect(useWorkNewStore.getState().attempt).toBeNull();
+	expect(document.body.textContent).toContain("Review this");
+}
+
+it("frees New and never falls back here when the chosen login has no proven cloud environment", async () => {
 	await refusedCloud(proof);
-	backend.choose.mockResolvedValueOnce(proof)
-		.mockResolvedValue({ kind: "here", why: { reason: "unused" } });
+	const asked = readNewAgentAttempt()!.request.requestId;
+	backend.choose.mockImplementation(async ({ idempotencyKey }) => idempotencyKey === asked ? proof : { kind: "here", why: { reason: "unused" } });
 	await act(async () => void fireEvent.click(button()!));
-	expect(backend.discard).not.toHaveBeenCalled();
+	expect(backend.discard).toHaveBeenCalledOnce();
 	expect(backend.start).toHaveBeenCalledOnce();
-	expect(document.body.textContent).toContain("Codex Cloud didn't start this task. Codex said: “<b>Try later</b>” This task can't start on Research right now.");
+	expect(document.body.textContent).toContain("Codex Cloud didn't start this task. Codex said: “<b>Try later</b>” This task can't start on Research right now either. Choose another account, or where it runs, in Run settings.");
+	expectReleased();
 	expect(button()).toBeNull();
 });
 
-it("keeps the refusal if the other login no longer has room", async () => {
+it("frees New if the other login no longer has room", async () => {
 	await refusedCloud(proof);
 	backend.choose.mockResolvedValue({ ...proof, refused: { ...refused, alternative: undefined } });
 	await act(async () => void fireEvent.click(button()!));
-	expect(backend.discard).not.toHaveBeenCalled();
+	expect(backend.discard).toHaveBeenCalledOnce();
 	expect(backend.start).toHaveBeenCalledOnce();
 	expect(button()).toBeNull();
-	expect(document.body.textContent).toContain("Codex Cloud didn't start this task. Codex said: “<b>Try later</b>” This task can't start on Research right now.");
+	expect(document.body.textContent).toContain("Codex Cloud didn't start this task. Codex said: “<b>Try later</b>” This task can't start on Research right now either. Choose another account, or where it runs, in Run settings.");
+	expectReleased();
 });
 
 it("does not end the agent if the proof has gone before the press", async () => {

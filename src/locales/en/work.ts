@@ -176,7 +176,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.cloud.startRefused": "Codex Cloud didn't start this task.",
 	"work.cloud.startRefusedWithMessage": "Codex Cloud didn't start this task. Codex said: “{message}”",
 	"work.cloud.startOn": "Start on {account}",
-	"work.cloud.cannotStartOn": "This task can't start on {account} right now.",
+	"work.cloud.cannotStartOn": "This task can't start on {account} right now either. Choose another account, or where it runs, in Run settings.",
 	"work.cloud.taskLimit": "Codex Cloud can't take more tasks on this login right now.",
 	"work.cloud.notResumable": "This agent cannot resume without its cloud thread ID. Check the thread in {provider}.",
 	"work.cloud.review": "{name} starts from what's pushed to GitHub. Review its changes in {provider}.",

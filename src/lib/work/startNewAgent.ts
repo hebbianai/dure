@@ -378,7 +378,10 @@ function sendOnHere(
 	attempt: NewAgentAttempt,
 	answer: DureBackendResponse,
 ): Promise<StartedNewAgent> {
-	if ("proven" in here) return completeStart(attempt.request, attempt.prepared, answer, false, here.alternative, here.note);
+	if ("proven" in here) return completeStart(attempt.request, attempt.prepared, answer, false, here.alternative);
+	if ("released" in here)
+		return completeStart(attempt.request, attempt.prepared, answer, false, undefined, here.released)
+			.catch((cause: unknown) => unlock(attempt, cause));
 	if ("said" in here) throw new Error(here.said);
 	return sendKept(here.next.request, here.next);
 }
