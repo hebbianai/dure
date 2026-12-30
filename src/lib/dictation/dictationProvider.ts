@@ -8,6 +8,7 @@ import {
 	type DictationTranscriptWire,
 	type FasterModelWire,
 } from "@/lib/ipc/dictation";
+import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 export type DictationStatus = DictationStatusWire;
 
@@ -17,6 +18,8 @@ export type DictationStatus = DictationStatusWire;
  * handed to `useDictation`. A failure rejects with a code from
  * `dictationFailure`. */
 export interface DictationProvider {
+	/** A system prompt can take focus before the person releases the button. */
+	readonly mayPrompt?: boolean;
 	/** Whether this app can dictate at all; a composer without it shows no
 	 * control. */
 	available(): boolean;
@@ -34,6 +37,10 @@ export interface DictationProvider {
 	finish(turn: number): Promise<DictationTranscriptWire>;
 }
 
+// The WebView has no permission query. Keep click activation on macOS until
+// this window has seen a successful start, including one from a shortcut.
+let opened = false;
+
 /** Speech read by the desktop app itself. A page with no app behind it (a
  * browser build) has none. */
 export const nativeDictation: DictationProvider = {
@@ -41,7 +48,13 @@ export const nativeDictation: DictationProvider = {
 	status: dictationStatus,
 	prepare: dictationModelDownload,
 	chooseFasterModel: (turn, model) => dictationModelDownload(model.installed ? undefined : model.id, turn),
-	start: dictationStart,
+	get mayPrompt() {
+		return !opened && isMacPlatform();
+	},
+	async start(turn) {
+		await dictationStart(turn);
+		opened = true;
+	},
 	cancel: dictationCancel,
 	finish: dictationFinish,
 };

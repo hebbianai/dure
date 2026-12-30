@@ -563,6 +563,29 @@ describe("the composer's microphone", () => {
 		expect(microphone()?.getAttribute("aria-pressed")).toBe("false");
 	});
 
+	it("lets Escape discard a held press without its release disturbing the next shortcut turn", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		render(<Composer />);
+		const mic = microphone()!;
+		mic.setPointerCapture = vi.fn();
+		const mouse = { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0 };
+		fireEvent.pointerDown(mic, mouse);
+		fireEvent.mouseDown(mic);
+		await settle();
+		expect(document.activeElement).toBe(draft());
+		expect(fireEvent.keyDown(draft(), { key: "Escape" })).toBe(false);
+		await settle();
+		expect(ipc.calls).toEqual(["start", "cancel"]);
+		expect(ipc.recording).toBeNull();
+		fireEvent.keyDown(draft(), dictate);
+		await settle();
+		fireEvent.lostPointerCapture(mic, mouse);
+		fireEvent.click(mic, { detail: 1 });
+		await settle();
+		expect(ipc.calls).toEqual(["start", "cancel", "start"]);
+		expect(mic.getAttribute("aria-pressed")).toBe("true");
+	});
+
 	it("keeps the cursor in the draft for a mouse, and takes Escape on the microphone too", async () => {
 		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
 		render(<Composer />);
