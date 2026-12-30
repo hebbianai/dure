@@ -85,12 +85,12 @@ async fn one_notice_per_pile_survives_partial_drains_restart_and_backdated_input
     assert!(busy.provider.steered().is_empty());
     check(&state, &chat, now).await;
     let instructions = format!(
-        "Run `dure inspect {id}` to check the waiting queue or `dure transcript {id}` to read the conversation. Dure won't tell you again until all waiting messages go through."
+        "Dure tells you this once, until every waiting message has gone through. To look: `dure inspect {id}` shows the waiting messages, and `dure transcript {id}` the conversation."
     );
     assert_eq!(
         busy.provider.steered(),
         [format!(
-            "2 messages have been waiting for this agent, the oldest for 2 h. No turn has ended since it began waiting.\n\n{instructions}"
+            "fix-12 ({id}) has had 2 messages waiting, the oldest for 2 h. It hasn't finished a turn since the oldest one arrived.\n\n{instructions}"
         )]
     );
     check(&state, &chat, now).await;
@@ -124,7 +124,7 @@ async fn one_notice_per_pile_survives_partial_drains_restart_and_backdated_input
     assert_eq!(
         sent[1],
         format!(
-            "1 message has been waiting for this agent, for 2 h 1 min. A turn has ended since it began waiting.\n\n{instructions}"
+            "fix-12 ({id}) has had 1 message waiting for 2 h 1 min. It has finished a turn since the oldest one arrived.\n\n{instructions}"
         )
     );
     assert!(busy.provider.inputs().is_empty());
@@ -315,7 +315,9 @@ async fn mixed_epochs_report_the_turn_since_the_oldest_request_even_when_it_sort
     check(&state, &chat, now).await;
     let notices = waiting(&state, &manager).await;
     assert_eq!(notices.len(), 1);
-    assert!(notices[0].preview.starts_with("2 messages have been waiting for this agent, the oldest for 2 h 1 min. A turn has ended since it began waiting."));
+    assert!(notices[0].preview.starts_with(
+        "Worker (worker) has had 2 messages waiting, the oldest for 2 h 1 min. It has finished a turn since the oldest one arrived."
+    ));
     withdraw(&state, &chat, "current").await;
     check(&state, &chat, now).await;
     assert_eq!(waiting(&state, &manager).await, notices);
@@ -434,7 +436,7 @@ async fn handover_prefers_the_carried_input_when_request_times_tie() {
     assert!(
         notices[0]
             .preview
-            .contains("A turn has ended since it began waiting.")
+            .contains("It has finished a turn since the oldest one arrived.")
     );
 }
 
@@ -462,7 +464,10 @@ async fn a_large_queue_uses_the_last_page_for_restart_and_the_first_for_the_age(
         enqueue(&state, &chat, &format!("queued-{i}"), now - TWO_HOURS).await;
     }
     check(&state, &chat, now).await;
-    assert!(busy.provider.steered()[0].starts_with("66 messages have been waiting"));
+    assert!(busy.provider.steered()[0].starts_with(&format!(
+        "fix-12 ({}) has had 66 messages waiting",
+        chat.binding.agent_id
+    )));
     for i in 0..64 {
         withdraw(&state, &chat, &format!("queued-{i}")).await;
     }
@@ -533,7 +538,9 @@ async fn only_an_explicit_manager_hears_about_an_app_created_agent_and_idle_chat
         .await
         .unwrap();
     assert_eq!(provider.inputs().len(), 1);
-    assert!(provider.inputs()[0].contains("No turn has ended since it began waiting."));
+    assert!(
+        provider.inputs()[0].contains("It hasn't finished a turn since the oldest one arrived.")
+    );
     assert!(provider.steered().is_empty());
 }
 
@@ -560,8 +567,65 @@ async fn a_terminal_inbox_keeps_the_titled_notice_across_restart() {
     let db = super::compaction::database(&state).await;
     let rows: Vec<(String, String)> = sqlx::query_as("SELECT json_extract(record_json,'$.common.title'), json_extract(record_json,'$.common.descriptionMarkdown') FROM workflow_interactions WHERE interaction_id GLOB 'message.queue-wait-*'").fetch_all(&db).await.unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].0, "Dure · worker");
-    assert!(rows[0].1.starts_with("1 message has been waiting"));
+    assert_eq!(rows[0].0, "Dure · Worker");
+    assert!(
+        rows[0]
+            .1
+            .starts_with("Worker (worker) has had 1 message waiting for 2 h.")
+    );
+}
+
+#[tokio::test]
+async fn an_unnamed_or_renamed_agent_uses_the_right_title_and_subject() {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    prepare_exact_session_run(&state).await;
+    let manager = manage_coordinator(&state).await;
+    let host = state
+        .store
+        .agent_checkpoint_binding_authority(&manager)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &host, "ready", "waiting", ("none", None), "1");
+    let (unnamed, _) = chat_agent(
+        &state,
+        "worker-id",
+        "worker-id",
+        "work-1",
+        "worker-session-1",
+    )
+    .await;
+    let (renamed, _) =
+        chat_agent(&state, "worker-2", "Old Name", "work-2", "worker-session-2").await;
+    let db = super::compaction::database(&state).await;
+    sqlx::query("UPDATE agents SET given_name = 'New Name' WHERE agent_id = 'worker-2'")
+        .execute(&db)
+        .await
+        .unwrap();
+    for chat in [&unnamed, &renamed] {
+        choose(&state, chat, json!({"agentId":manager})).await;
+        enqueue(&state, chat, "first", crate::now_ms().unwrap() - TWO_HOURS).await;
+        check(&state, chat, crate::now_ms().unwrap()).await;
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT json_extract(record_json,'$.common.title'), json_extract(record_json,'$.common.descriptionMarkdown') FROM workflow_interactions WHERE interaction_id GLOB 'message.queue-wait-*' ORDER BY rowid",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0, "Dure · worker-id");
+    assert!(
+        rows[0]
+            .1
+            .starts_with("worker-id has had 1 message waiting for 2 h.")
+    );
+    assert_eq!(rows[1].0, "Dure · New Name");
+    assert!(
+        rows[1]
+            .1
+            .starts_with("New Name (worker-2) has had 1 message waiting for 2 h.")
+    );
 }
 
 #[tokio::test]
@@ -661,7 +725,10 @@ async fn a_chat_manager_left_ended_by_a_backend_restart_receives_one_input() {
     check(&state, &chat, now).await;
     let waiting = busy.queue(&state).await;
     assert_eq!(waiting.len(), 1);
-    assert!(waiting[0].preview.starts_with("1 message has been waiting"));
+    assert!(waiting[0].preview.starts_with(&format!(
+        "fix-12 ({}) has had 1 message waiting",
+        chat.binding.agent_id
+    )));
 }
 
 #[tokio::test]
@@ -1041,7 +1108,9 @@ async fn a_busy_requeue_preserves_the_wait_across_a_completed_turn() {
     );
     check(&state, &chat, now + 2).await;
     assert_eq!(busy.provider.steered().len(), 1);
-    assert!(busy.provider.steered()[0].contains("A turn has ended since it began waiting."));
+    assert!(
+        busy.provider.steered()[0].contains("It has finished a turn since the oldest one arrived.")
+    );
 }
 
 #[tokio::test]
@@ -1058,7 +1127,9 @@ async fn an_earlier_epoch_precedes_even_a_low_completed_sequence() {
     )
     .await;
     check(&state, &chat, now).await;
-    assert!(busy.provider.steered()[0].contains("A turn has ended since it began waiting."));
+    assert!(
+        busy.provider.steered()[0].contains("It has finished a turn since the oldest one arrived.")
+    );
 }
 
 #[tokio::test]
@@ -1074,5 +1145,8 @@ async fn a_resting_chat_manager_gets_one_input_to_wake_for() {
     check(&state, &chat, now).await;
     let queued = busy.queue(&state).await;
     assert_eq!(queued.len(), 1);
-    assert!(queued[0].preview.starts_with("1 message has been waiting"));
+    assert!(queued[0].preview.starts_with(&format!(
+        "fix-12 ({}) has had 1 message waiting",
+        chat.binding.agent_id
+    )));
 }

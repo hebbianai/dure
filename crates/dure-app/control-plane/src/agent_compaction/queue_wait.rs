@@ -15,7 +15,7 @@ use dure_app::{
     AgentClientMessageIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
     AgentInteractionSessionIdV1, AgentQueuedInputWaitV1, AgentQueuedTurnStateV1,
     AgentQueuedTurnStore, AgentRuntimeBindingAuthorityV1, AgentTimelineEpochV1,
-    AgentTimelinePageV1, AgentTimelineStore, DomainStoreErrorV1,
+    AgentTimelinePageV1, AgentTimelineStore, DomainStore, DomainStoreErrorV1,
 };
 use dure_app_sqlite::{ContextStep, QueuedInputPosition};
 use sha2::{Digest, Sha256};
@@ -327,20 +327,55 @@ async fn can_run(
     }
 }
 
-fn body(id: &AgentIdV1, count: i64, elapsed: i64, ended: bool) -> String {
+fn clean_name(id: &AgentIdV1, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty() && !trimmed.chars().any(char::is_control) && trimmed != id.as_str())
+        .then(|| trimmed.to_owned())
+}
+
+async fn display_name(
+    state: &ServiceState,
+    id: &AgentIdV1,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    if let Some(given) = state
+        .store
+        .given_agent_names(std::slice::from_ref(id))
+        .await?
+        .pop()
+        .and_then(|(_, name)| name)
+        .and_then(|name| clean_name(id, &name))
+    {
+        return Ok(Some(given));
+    }
+    Ok(state
+        .store
+        .agent(id)
+        .await?
+        .and_then(|agent| clean_name(id, &agent.display_name)))
+}
+
+fn title(id: &AgentIdV1, name: Option<&str>) -> String {
+    format!("Dure · {}", name.unwrap_or(id.as_str()))
+}
+
+fn body(id: &AgentIdV1, name: Option<&str>, count: i64, elapsed: i64, ended: bool) -> String {
     let age = notice::duration(elapsed / 1_000);
+    let subject = match name {
+        Some(name) => format!("{name} ({id})"),
+        None => id.to_string(),
+    };
     let waiting = if count == 1 {
-        format!("1 message has been waiting for this agent, for {age}.")
+        format!("{subject} has had 1 message waiting for {age}.")
     } else {
-        format!("{count} messages have been waiting for this agent, the oldest for {age}.")
+        format!("{subject} has had {count} messages waiting, the oldest for {age}.")
     };
     let turn = if ended {
-        "A turn has ended since it began waiting."
+        "It has finished a turn since the oldest one arrived."
     } else {
-        "No turn has ended since it began waiting."
+        "It hasn't finished a turn since the oldest one arrived."
     };
     format!(
-        "{waiting} {turn}\n\nRun `dure inspect {id}` to check the waiting queue or `dure transcript {id}` to read the conversation. Dure won't tell you again until all waiting messages go through."
+        "{waiting} {turn}\n\nDure tells you this once, until every waiting message has gone through. To look: `dure inspect {id}` shows the waiting messages, and `dure transcript {id}` the conversation."
     )
 }
 
@@ -635,14 +670,21 @@ async fn notify(
         .is_some_and(|seq| {
             oldest.cursor.epoch != binding.timeline_epoch || seq > waiting_sequence(oldest)
         });
+    let name = display_name(state, id).await?;
     let input_id = queue.input_id(binding);
     let message = InboxMessage {
         ids: InboxMessageIds {
             interaction_id: format!("message.{input_id}"),
             input_id,
         },
-        title: format!("Dure · {}", id.as_str()),
-        markdown: body(id, wait.count, now.saturating_sub(wait.since_ms), ended),
+        title: title(id, name.as_deref()),
+        markdown: body(
+            id,
+            name.as_deref(),
+            wait.count,
+            now.saturating_sub(wait.since_ms),
+            ended,
+        ),
         from: None,
         hearing: Hearing::NextStep,
         chat_notice: None,
