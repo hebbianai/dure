@@ -1592,6 +1592,20 @@ mod tests {
         selected.profile.expected.capabilities.push(choice.into());
         let required = plan.required(&selected, &body).unwrap();
         assert!(required.contains(&start) && required.contains(&choice));
+        let level = dure_backend_client::WORK_LEVEL_CAPABILITY;
+        let body = json!({"providerId":"auto","workLevel":{"kind":"easy"}});
+        for (name, capability) in [
+            ("agent_spawn.start", start),
+            ("agent_spawn.suggest_provider", super::SUGGEST_PROVIDER),
+        ] {
+            let operation = SupportedOperation::parse(name, &body).unwrap();
+            assert!(operation.required(&selected, &body).is_err());
+            selected.profile.expected.capabilities.push(level.into());
+            let required = operation.required(&selected, &body).unwrap();
+            assert!(required.contains(&capability) && required.contains(&level));
+            assert_eq!(required.contains(&choice), name == "agent_spawn.start");
+            selected.profile.expected.capabilities.pop();
+        }
     }
 
     #[cfg(unix)]
