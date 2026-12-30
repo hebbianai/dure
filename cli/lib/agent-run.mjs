@@ -199,7 +199,7 @@ export async function resolveAgentRunAccount({ descriptor, providerId, backendPr
     }
   }
   try {
-    if (!backend?.profile) throw appError;
+    if (!backend?.profile) throw (!appSelects && backend?.error) || appError;
     if (account !== undefined) {
       return await resolveRegisteredRunAccount({ providerId, account, backend, requestBackend, appError });
     }

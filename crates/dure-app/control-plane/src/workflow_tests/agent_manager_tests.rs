@@ -1,3 +1,5 @@
+include!("agent_manager_fixture.rs");
+
 use tokio::time::Duration;
 
 use dure_backend_client::test_support::{local_profile, remote_profile, replace_catalog_profiles};
@@ -5,34 +7,7 @@ use dure_backend_client::test_support::{local_profile, remote_profile, replace_c
 use super::client_link_tests::{
     GPU, HOST, HOST_KEY, OTHER_KEY, pin_keys, pinned, profiles_on_two_hosts, record_removals,
 };
-use super::*;
 use crate::agent_change_feed::AgentChangeEvent;
-
-/// One request over the backend wire, as a client sends it.
-async fn manager_request(
-    state: &ServiceState,
-    operation: &str,
-    body: Value,
-) -> Result<Value, BackendDispatchError> {
-    let mut wire = orchestration_backend_request(state, operation, "", Value::Null);
-    wire.operation = operation.into();
-    wire.expected.required_capabilities = vec!["agent_manager.v1".into()];
-    wire.body = body;
-    dispatch(state, &wire).await
-}
-
-pub(super) async fn choose(
-    state: &ServiceState,
-    agent_ids: &[&str],
-    choice: Value,
-) -> Result<Value, BackendDispatchError> {
-    manager_request(
-        state,
-        "agent_manager.choose",
-        json!({ "schemaVersion": 1, "agentIds": agent_ids, "managerChoice": choice }),
-    )
-    .await
-}
 
 fn refused(result: Result<Value, BackendDispatchError>) -> String {
     backend_error_body(result.unwrap_err())["code"]

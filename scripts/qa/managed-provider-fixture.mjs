@@ -46,7 +46,7 @@ export async function controlPlanePrograms() {
   const backend = ["--locked", "--manifest-path", "crates/dure-app/Cargo.toml", "--package", "dure-control-plane"];
   return {
     test: process.env.DURE_QA_CONTROL_PLANE_TEST_BINARY
-      ?? await cargoArtifact(["test", ...backend, "--lib", "--no-run"], "dure_control_plane"),
+      ?? await cargoArtifact(["test", ...backend, "--lib", "--features", "test-service", "--no-run"], "dure_control_plane"),
     controlPlane: process.env.DURE_QA_CONTROL_PLANE_BIN
       ?? await cargoArtifact(["build", ...backend, "--bin", "dure-control-plane"], "dure-control-plane"),
   };
