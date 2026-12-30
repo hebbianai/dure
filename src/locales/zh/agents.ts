@@ -1157,7 +1157,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.stopsTurn": "会中断当前回合。",
 	"agents.restart.stopsBackground": "会停止后台工作。",
 	"agents.restart.losesText": "未发送的文字会丢失。",
-	"agents.restart.losesAnyText": "如有未发送的文本，将会丢失。",
+	"agents.restart.losesAnyText": "如有未发送的文字，将会丢失。",
 	"agents.restart.dropsQuestion": "等待你回答的问题会消失。",
 	"agents.restart.startsWith": "将使用 Dure {version} 启动。",
 	"agents.restart.terminal": "重启终端",
