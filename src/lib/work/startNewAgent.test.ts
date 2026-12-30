@@ -3,6 +3,7 @@ import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDis
 import { t } from "@/lib/i18n";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as backend from "@/lib/ipc/dureBackend";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
@@ -24,6 +25,7 @@ const fixture = vi.hoisted(() => ({
 	status: vi.fn(),
 	route: vi.fn(),
 	save: vi.fn(),
+	read: vi.fn(),
 	credential: vi.fn(),
 	open: vi.fn(),
 	listAgent: vi.fn(async () => true),
@@ -39,7 +41,7 @@ vi.mock("@/lib/agents/projectBackend", () => ({
 vi.mock("@/lib/agents/unlistedAgentListing", () => ({
 	listUnlistedAgent: fixture.listAgent,
 }));
-vi.mock("@/lib/ipc", () => ({ saveQuickDispatchAttachments: fixture.save }));
+vi.mock("@/lib/ipc", () => ({ saveQuickDispatchAttachments: fixture.save, readFile: fixture.read }));
 vi.mock("@/lib/files/sessionFileTransfer", () => ({
 	saveSessionFiles: fixture.save,
 }));
@@ -1587,6 +1589,44 @@ describe("Work Auto", () => {
 		expect(readNewAgentAttempt()).toBeNull();
 		expect(fixture.request.mock.calls.map(([, body]) => body.prepareOnly)).toEqual([true, true]);
 	});
+
+	it.each(["same", "moved", "route changed again"])(
+		"restores a draft after a lost preparation and a restart on the same target (%s)", async (scenario) => {
+			const start = { ...automatic(), files: [
+				{ fileName: "note.txt", dataB64: "YQ==", bytes: 1, mediaType: "text/plain" },
+			] };
+			fixture.request.mockRejectedValueOnce(new Error("lost"));
+			await expect(startNewAgent(start)).rejects.toThrow();
+			const saved = readNewAgentAttempt()!.request;
+			expect(saved.files[0].dataB64).toBeUndefined();
+			const successor = testDureBackendRouteAuthority(scenario === "moved" ? "other" : "backend-1", "generation-2");
+			fixture.route.mockResolvedValue(successor);
+			fixture.status.mockRejectedValueOnce(new DureBackendRequestError(
+				"backend_route_changed", "Restarted", { kind: "authority_changed" },
+			));
+			if (scenario !== "moved") fixture.status.mockResolvedValueOnce({
+				backend: successor.backend, routeAuthority: successor, result: { schemaVersion: 1, receipt: null },
+			});
+			const verify = vi.spyOn(backend, "assertDureBackendRouteAuthority");
+			if (scenario === "route changed again") verify.mockRejectedValueOnce(new Error("changed"));
+			else verify.mockResolvedValueOnce(successor);
+			fixture.read.mockResolvedValue({ kind: "binary", size: 1, content: "YQ==" });
+			try {
+				const restored = startNewAgent({ ...saved, checkOnly: true });
+				if (scenario === "same") {
+					await expect(restored).rejects.toMatchObject({ draft: { files: start.files, body: start.body } });
+					expect(verify).toHaveBeenCalledWith(successor);
+					expect(fixture.read).toHaveBeenCalledWith("/saved/note.txt");
+					expect(readNewAgentAttempt()).toBeNull();
+				} else {
+					await expect(restored).rejects.toThrow();
+					expect(fixture.read).not.toHaveBeenCalled();
+					expect(readNewAgentAttempt()?.prepared.route).toEqual(route);
+				}
+				expect(fixture.request).toHaveBeenCalledOnce();
+			} finally { verify.mockRestore(); }
+		},
+	);
 
 	it("never repins an unanswered Auto apply when a successor has no receipt", async () => {
 		const start = automatic();

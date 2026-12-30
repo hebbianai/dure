@@ -211,8 +211,16 @@ async function statusOf(attempt: NewAgentAttempt) {
 			throw cause;
 		// A successor may report a completed start. It cannot authorize a
 		// second apply of a choice pinned on the previous generation.
-		if (attempt.request.autoProvider || attempt.request.manualLogin)
-			return client.status(attempt.request.requestId, route);
+		if (attempt.request.autoProvider || attempt.request.manualLogin) {
+			const status = await client.status(attempt.request.requestId, route);
+			// Only preparation was sent. Use the verified new route to
+			// recover the files in unlock, without moving a saved apply.
+			if (awaitingProvider(attempt) && missingReceipt(status)) {
+				if (!sameDureBackendRouteAuthority(status.routeAuthority, route)) throw cause;
+				attempt.prepared = { ...attempt.prepared, route };
+			}
+			return status;
+		}
 		attempt.prepared = { ...attempt.prepared, route };
 		await keepNewAgentAttempt(attempt);
 		return client.status(attempt.request.requestId, route);
