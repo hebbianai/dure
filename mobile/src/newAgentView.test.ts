@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { answered, newFailed, newOffer, newResult, newUncertain } from "../qa/newAgentFixture";
 import { createNewAgentView, type NewAgentPorts } from "./newAgentView";
+import { cloudTrouble } from "./newAgentCloud";
 import { keepNew, NEW_DRAFT_KEY, type NewOffer, type NewResult, readNew } from "./newAgent";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import { currentLanguage, t } from "./i18n";
@@ -1130,6 +1131,18 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 		expect(view.root.textContent).toContain(expected);
 		expect(view.root.querySelector("b")).toBeNull();
 		expect(view.root.textContent).toContain(t("new.changeSettings"));
+	});
+
+	it("quotes the start of a long refusal and keeps the whole line in the details", async () => {
+		const code = "cloud_start_refused";
+		const result = cloudResult("retry_required", code);
+		const line = "🙂".repeat(201);
+		const refusal = (error_detail: string) => ({ ...result, cloudRefused: code, receipt: { ...result.receipt!,
+			recovery: { ...result.receipt!.recovery!, error_detail } } });
+		expect(cloudTrouble(refusal("🙂".repeat(200)))!.next).toContain(`“${"🙂".repeat(200)}”`);
+		const long = cloudTrouble(refusal(line))!;
+		expect(long.next).toContain(`“${"🙂".repeat(199)}…”`);
+		expect(long.details).toContain(line);
 	});
 
 	it("offers the computer once the cloud surely has nothing of the task", async () => {

@@ -32,9 +32,17 @@ export function cloudBlocked(draft: NewDraft, cloud: string): string | undefined
 	return t("new.cloud.picked", { cloud, picks: new Intl.ListFormat(currentLanguage()).format(picks) });
 }
 
+/** Codex's own words stand open above the note. A longer line would push the
+ * buttons off a narrow phone; the details below have it whole. */
+const QUOTED = 200;
+function quote(line: string): string {
+	const characters = Array.from(line);
+	return characters.length > QUOTED ? `${characters.slice(0, QUOTED - 1).join("").trimEnd()}…` : line;
+}
+
 /** The next step that Dure's own words name for a cloud's code. */
-export function cloudStep(code = "", detail?: string): string | undefined {
-	const step = code === "cloud_turn_failed" ? undefined : cloudTurnFailure(code, detail);
+export function cloudStep(code = "", detail?: string | null): string | undefined {
+	const step = code === "cloud_turn_failed" ? undefined : cloudTurnFailure(code, detail && quote(detail));
 	return step && t(step.key, step.vars);
 }
 
