@@ -152,6 +152,12 @@ const AUDITED_SITES: &[AuditedSite] = &[
             (".provider_recovery_policy(", 1),
         ],
     },
+    // Work level defaults are scoped to the target and its allowed logins.
+    AuditedSite {
+        file: "agent_spawn_preview/provider/catalog_levels.rs",
+        role: SiteRole::Enforced,
+        counts: &[("project_accounts::effective_set_in(", 1)],
+    },
     // Auto provider suggestion (`agent_spawn.suggest_provider`).
     AuditedSite {
         file: "agent_spawn_preview/provider/suggest.rs",
