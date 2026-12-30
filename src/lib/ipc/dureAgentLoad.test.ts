@@ -136,12 +136,13 @@ it("keeps load facts without an episode and counts unknown senders only in the t
 	expect(loadSenderRows(facts)).toEqual([
 		{ label: "You", count: 4 },
 		{ label: "editor", count: 3 },
+		{ label: "No sender named", count: 8 },
 	]);
 	expect(
 		loadSenders(facts)
 			?.map((part) => part.text)
 			.join(""),
-	).toBe("In that time it got 15 messages: 4 from you and 3 from editor.");
+	).toBe("In that time it got 15 messages: 4 from you, 3 from editor and 8 with no sender named.");
 });
 
 it("only accepts the local handover receipt for the selected agent", async () => {

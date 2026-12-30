@@ -373,9 +373,10 @@ it.each([
 			["You", "10"],
 			["ops", "5"],
 			["1 other", "4"],
+			["No sender named", "9"],
 		],
 	},
-	{ kind: "only unknown senders", senders: [], rows: [] },
+	{ kind: "only unknown senders", senders: [], rows: [["No sender named", "52"]] },
 ])(
 	"lists $kind below the About message total",
 	async ({
@@ -596,12 +597,14 @@ it.each([0, 30])(
 			</>,
 		);
 		const line = await screen.findByText("This agent got 46 messages in the last 3 hours.");
-		expect(await screen.findByText("46")).toBeTruthy();
-		expect(screen.queryByText("Others")).toBeNull();
+		const unnamed = await screen.findByText("No sender named");
+		expect(unnamed.nextElementSibling?.textContent).toBe(String(46 - named));
 		if (named) {
 			expect(screen.getByText("planner").nextElementSibling?.textContent).toBe("30");
 			focusByKeyboard(line);
-			expect((await screen.findByRole("tooltip")).textContent).toBe("30 from planner.");
+			expect((await screen.findByRole("tooltip")).textContent).toBe(
+				"30 from planner and 16 with no sender named.",
+			);
 		} else expect(line.tabIndex).toBe(-1);
 	},
 );

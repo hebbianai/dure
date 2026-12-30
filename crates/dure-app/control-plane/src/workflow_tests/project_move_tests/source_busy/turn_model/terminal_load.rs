@@ -83,7 +83,9 @@ async fn terminal_load_counts_turn_inputs_once_and_remembers_the_notice() {
         );
         report_current_for_test(&state, &id).await;
         let notice = &deliverer.requests()[0].handoff;
-        assert!(notice.contains("you got 46 messages: 30 from planner and 10 from builder."));
+        assert!(notice.contains(
+            "you got 46 messages: 30 from planner, 10 from builder and 6 with no sender named."
+        ));
         append(
             &root,
             provider,

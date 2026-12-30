@@ -229,7 +229,7 @@ impl Messages {
     }
 
     pub fn description(&self) -> String {
-        description(&self.breakdown())
+        description(&self.breakdown(), self.count())
     }
 
     pub fn next_expiry(&self) -> i64 {
@@ -320,7 +320,12 @@ pub(super) fn terminal_sender(text: &str) -> Option<String> {
     .then(|| name.to_owned())
 }
 
-pub(super) fn description(senders: &[Sender]) -> String {
+/// Who the `count` messages came from, so that the parts add up. Nothing when
+/// no sender is known.
+pub(super) fn description(senders: &[Sender], count: usize) -> String {
+    if senders.is_empty() {
+        return String::new();
+    }
     let (top, rest) = senders.split_at(senders.len().min(2));
     let mut parts: Vec<_> = top
         .iter()
@@ -344,6 +349,10 @@ pub(super) fn description(senders: &[Sender]) -> String {
             "agents"
         };
         parts.push(format!("{remaining} from {} other {who}", rest.len()));
+    }
+    let named = senders.iter().map(|s| s.count).sum::<usize>();
+    if count > named {
+        parts.push(format!("{} with no sender named", count - named));
     }
     match parts.pop() {
         Some(last) if !parts.is_empty() => format!("{} and {last}", parts.join(", ")),
@@ -373,7 +382,7 @@ fn terminal_load_chat_notice_only_names_identified_senders() {
     }
     assert!(
         notice(&messages)
-            .contains("you got 46 messages: 1 from lead, 1 from ops and 2 from 2 other agents.")
+            .contains("you got 46 messages: 1 from lead, 1 from ops, 2 from 2 other agents and 42 with no sender named.")
     );
 }
 
