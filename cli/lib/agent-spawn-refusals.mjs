@@ -34,7 +34,7 @@ export function spawnFailureDetail(detail, request, profile, { explicitAccount =
     const reasons = {
       unknown: "usage unavailable", paid: "paid by use", unconfirmed: "couldn’t confirm login",
       not_installed: "not installed", signed_out: "signed out", unsupported: "unsupported settings",
-      first_setup_open: "first setup isn't finished",
+      first_setup_open: "first setup isn't finished", not_allowed: "not allowed for automatic starts",
     };
     const now = Date.now();
     const reset = allFullUntil(detail, now);
@@ -44,8 +44,17 @@ export function spawnFailureDetail(detail, request, profile, { explicitAccount =
         : Object.hasOwn(reasons, reason) ? reasons[reason] : "unavailable";
       return `${providerId} (${account}) — ${why}`;
     });
-    const heading = reset ? `No account has room until ${limitResetTime(reset)}, so Auto started nothing.`
-      : "No account is known to have room, so Auto started nothing. Choose a provider and account.";
+    for (const { providerId, reason } of detail.services ?? []) {
+      const why = reason === "not_listed" ? "not listed for this kind of work"
+        : reason === "unconfirmed" ? "couldn’t confirm sign-in" : "not available";
+      rows.push(`${providerId} — ${why}`);
+    }
+    const byKind = detail.services !== undefined || request?.workLevel !== undefined;
+    const heading = byKind
+      ? reset ? `No account has room until ${limitResetTime(reset)}, so nothing started.`
+        : "No account is known to have room, so nothing started. Change the kind or choose a provider and account manually."
+      : reset ? `No account has room until ${limitResetTime(reset)}, so Auto started nothing.`
+        : "No account is known to have room, so Auto started nothing. Choose a provider and account.";
     detail.message = [heading, ...rows].join("\n");
     detail.disposition = "terminal";
   }

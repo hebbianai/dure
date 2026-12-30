@@ -1,5 +1,5 @@
 import { isDureDomainIdV1 } from "./protocol-identity.mjs";
-import { exactKeysWithOptional } from "./wire-validation.mjs";
+import { exactKeys, exactKeysWithOptional, record } from "./wire-validation.mjs";
 import { validAccountLimit } from "./launch-account.mjs";
 
 export const PROVIDER_CHOICE = "agent_spawn.provider_choice.v1";
@@ -33,15 +33,23 @@ function validLogin(entry) {
       isDureDomainIdV1(profile.credential_generation));
 }
 
-// Only relay reviewed fields from the selected host, never its raw error text.
-export function providerRefusal(details) {
-  const { logins, nextRoomAtMs } = details ?? {};
-  if (!Array.isArray(logins) || !logins.every(validLogin)) return {};
-  return { logins, ...(validTime(nextRoomAtMs) ? { nextRoomAtMs } : {}) };
+// A listed service with no eligible login cannot offer a direct start.
+// Read the two lists independently to keep usable rows from older hosts.
+export function providerRefusal(value) {
+  if (!record(value)) return {};
+  const { logins, services, nextRoomAtMs } = value;
+  const validService = (entry) => exactKeys(entry, ["providerId", "reason"]) &&
+    isDureDomainIdV1(entry.providerId) && validReason(entry.reason);
+  return {
+    ...(Array.isArray(logins) && logins.every(validLogin) ? { logins } : {}),
+    ...(Array.isArray(services) && services.every(validService) ? { services } : {}),
+    ...(validTime(nextRoomAtMs) ? { nextRoomAtMs } : {}),
+  };
 }
 
 // A known reset for one login says nothing about an unreadable second login.
-export function allFullUntil({ logins, nextRoomAtMs }, now) {
+export function allFullUntil({ logins, services, nextRoomAtMs }, now) {
+  if (services?.length) return;
   if (nextRoomAtMs > now && logins?.some((entry) => entry.limit?.resetsAtMs === nextRoomAtMs) &&
       logins.every((entry) => entry.reason === "limit" && entry.limit?.resetsAtMs >= nextRoomAtMs)) {
     return nextRoomAtMs;
