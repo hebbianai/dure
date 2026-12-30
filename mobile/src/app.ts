@@ -3765,14 +3765,14 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Answers a Needs you card, past its own approval sheet. */
   async function answerHomeCard(card: NeedsYouCard, picked: HomeAnswer): Promise<void> {
+    const here = trackScreen("session");
     const landed = await answerHomeApproval(card, picked, {
       answers: () => state.homeApprovals,
       update: (homeApprovals) => !disposed && setState({ homeApprovals }),
-      gate: homeGate,
+      gate: homeGate, openTerminal: () => here() && openFromTalk(card.view.row.source, "terminal"),
     });
     if (landed && !disposed) void readHubs({ fresh: true });
   }
-
   /** The chat of this session screen, created on first use and kept across renders. */
   function chatFor(screenState: Extract<Screen, { kind: "terminal" }>): ChatController | undefined {
     const key = chatKeyOf(screenState);

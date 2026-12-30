@@ -917,7 +917,9 @@ async fn refresh_children(
 /// this backend does not know is a plain input wait.
 fn input_wait(reason: Option<AgentInputReason>) -> ChildOutcomeV1 {
     match reason {
-        Some(AgentInputReason::TerminalDialog) => ChildOutcomeV1::DialogOpen,
+        Some(AgentInputReason::TerminalDialog | AgentInputReason::ResumeChoice) => {
+            ChildOutcomeV1::DialogOpen
+        }
         Some(AgentInputReason::HeldPrompts) => ChildOutcomeV1::HeldPrompts,
         // A start that waits on a person, at a first-run question or at
         // something nobody can name, waits like any other input.
@@ -2526,6 +2528,7 @@ impl StartWait {
             AgentInputReason::FirstRunPrompt => Some(Self::FirstRunPrompt),
             AgentInputReason::StartHeld => Some(Self::Unnamed),
             AgentInputReason::TerminalDialog
+            | AgentInputReason::ResumeChoice
             | AgentInputReason::HeldPrompts
             | AgentInputReason::Unknown => None,
         }

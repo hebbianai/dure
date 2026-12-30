@@ -189,6 +189,8 @@ export interface SessionPresentation
 	 * reason `terminal_dialog`, `first_run_prompt` or `start_held`). It is
 	 * answered in that terminal, not with a reply. Absent otherwise and from older desktops. */
 	readonly terminalDialog?: true;
+	/** The attention ID of the terminal’s resume menu. */
+	readonly resumeChoice?: string;
 	/** How many messages unsent text at the agent's prompt holds, while the
 	 * Host waits on the person for that (`input_required` with the reason
 	 * `held_prompts`). Only the person can send or clear that text, in the
@@ -354,6 +356,9 @@ export function sessionPresentation(
 		// The question is a dialog in that terminal as well.
 		...(waitsInTerminal(row.hostWait) && !atLimitDialog
 			? { terminalDialog: true as const }
+			: {}),
+		...(row.hostWait?.reason === "resume_choice"
+			? { resumeChoice: row.hostWait.attentionId }
 			: {}),
 		...(row.hostWait?.reason === "held_prompts"
 			? { heldPrompts: row.hostWait.count }

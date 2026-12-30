@@ -105,6 +105,7 @@ pub fn lead_can_resolve(reading: &Reading) -> bool {
             reading.input_reason,
             Some(
                 AgentInputReason::TerminalDialog
+                    | AgentInputReason::ResumeChoice
                     | AgentInputReason::HeldPrompts
                     | AgentInputReason::FirstRunPrompt
             )

@@ -205,3 +205,8 @@ it("carries heavyTurnWait on working or waiting rows and omits it when absent", 
 	});
 	expect(sessionPresentation({ displayState: "working" })).not.toHaveProperty("heavyTurnWait");
 });
+
+it("keeps the terminal fallback for phones without the resume choice", () => {
+	expect(sessionPresentation({ hostWait: { reason: "resume_choice", attentionId: "a1" } }))
+		.toMatchObject({ terminalDialog: true, resumeChoice: "a1" });
+});

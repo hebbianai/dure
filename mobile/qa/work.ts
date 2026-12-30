@@ -7,6 +7,7 @@
  * - `turn-failed`: agents that stopped (#4550), with why in their rows;
  * - `cut-off`: agents that go on by themselves after a passing fault (#4529);
  * - `first`: the list alone, as on a phone with no conversation yet;
+ * - `resume`: a terminal agent asks how to resume a long conversation;
  * - `declined`, `declined-open`, `declined-remove`, `declined-restart`: a
  *   declined folder, its sheet, confirmation and the list after removal;
  * - `finished`: a quiet agent, with `&open` and `&light` for captures;
@@ -30,7 +31,7 @@
  *   their agent has the person's message (#4301), one running and one not;
  * - `open`: login-fix's conversation itself, its back counting what waits on the list.
  * - `incoming`, `incoming-plain`: a waiting or plain message over that conversation.
- * - `incoming-approval`, `incoming-terminal`, `incoming-question`, `incoming-long`:
+ * - `incoming-approval`, `incoming-terminal`, `incoming-question`, `incoming-resume`, `incoming-long`:
  *   another agent's request over Chat or a terminal.
  * The page lays the list out as `app.ts` does, in the same workspace.
  */
@@ -94,6 +95,7 @@ function onServer(box: string, label: string, agent: string, minutes: number, wo
 	return { id: placeId("laptop", box), label, reachable: true, readAtMs: now, rows: [row] };
 }
 const fixture = workFixture(ko, now,
+	scene === "resume" || scene === "incoming-resume" ? { "billing-lead": { state: "input", resumeChoice: true } } :
 	scene === "incoming-long" ? { "image-resize": { name: "release-review-and-publishing-assistant-for-mobile-and-desktop" } } :
 	scene === "incoming-question" ? {
 		"invoice-export": { ...ASKING["invoice-export"], said: {
@@ -292,7 +294,7 @@ let model: CensusModel = {
 		}],
 	}) } : {}),
 	...(scene === "servers" ? { said: [...(fixture.said ?? []), ...servers] } : {}),
-	...(scene === "first" || scene === "asks" || scene === "unconfirmed" || scene === "unfinished" || scene === "unfinished-few" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
+	...(scene === "first" || scene === "resume" || scene === "asks" || scene === "unconfirmed" || scene === "unfinished" || scene === "unfinished-few" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
 	...(scene === "search"
 		? {
 				search: {
@@ -452,6 +454,7 @@ function incoming(page: HTMLElement): void {
 	const came = items.find((item) => {
 		if (scene === "incoming-plain") return item.talk && workItemName(item) === "docs lead" && !incomingWaits(item);
 		if (scene === "incoming") return item.talk && item.waits && workItemName(item) === "atlas lead";
+		if (scene === "incoming-resume") return item.card?.resumeChoice;
 		return scene === "incoming-question" ? item.card?.question : item.card?.approval;
 	});
 	if (!came) throw new Error(`No Work row for ${scene}`);
@@ -503,7 +506,7 @@ function draw(): void {
 		root.replaceChildren(view);
 		return;
 	}
-	const under = !failed && !queueScene && scene !== "first" && scene !== "asks" && scene !== "working" && scene !== "heavy-turn" && scene !== "turn-failed" && scene !== "unconfirmed" && scene !== "unfinished" && scene !== "unfinished-few";
+	const under = !failed && !queueScene && scene !== "first" && scene !== "resume" && scene !== "asks" && scene !== "working" && scene !== "heavy-turn" && scene !== "turn-failed" && scene !== "unconfirmed" && scene !== "unfinished" && scene !== "unfinished-few";
 	const workspace = createWorkspace();
 	const { sidebar } = workspace;
 	sidebar.append(renderHomeScreen(model, actions));

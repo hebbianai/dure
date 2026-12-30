@@ -1,11 +1,8 @@
-/** Why the Host itself waits on the person when no provider asked: a dialog
- * open in the agent's terminal, which the program reports or the person's
- * Enter opened, agent prompts the person's unsent text has held long
- * enough, the one-time question Claude draws before it starts, whether to
- * turn on Code Mode, or an agent that has reported nothing since it started,
- * where nobody can name what holds it. Each is resolved in that terminal. */
+/** Host-raised waits include terminal dialogs, the resume menu, messages
+ * held by an unsent draft, a first-run question and a silent start. */
 const AGENT_INPUT_REASONS = [
 	"terminal_dialog",
+	"resume_choice",
 	"held_prompts",
 	"first_run_prompt",
 	"start_held",
@@ -19,6 +16,7 @@ const REASONS: ReadonlySet<string> = new Set<string>(AGENT_INPUT_REASONS);
  * be its lead's to answer first (#4149). */
 const PERSON_ONLY_REASONS: ReadonlySet<string> = new Set<AgentInputReason>([
 	"terminal_dialog",
+	"resume_choice",
 	"held_prompts",
 	"first_run_prompt",
 ]);
@@ -49,7 +47,14 @@ export function parseInputReason(
 
 /** The waits something in the agent's own terminal causes, which only an
  * answer there ends. */
-type AgentTerminalWaitReason = Exclude<AgentInputReason, "held_prompts">;
+type AgentTerminalWaitReason = Exclude<AgentInputReason, "held_prompts" | "resume_choice">;
+
+/** The exact choice the Host accepts through the question-answer path.
+ * Display text is localized separately. */
+export const RESUME_SUMMARY_ANSWER = {
+	question: "Resume this long conversation?",
+	option: "Resume from summary",
+} as const;
 
 /** The wait the Host raised itself, for a surface that says what it waits
  * on: a dialog in the agent's terminal, Claude's one-time Code Mode question,
@@ -57,6 +62,7 @@ type AgentTerminalWaitReason = Exclude<AgentInputReason, "held_prompts">;
  * text holds. Each is resolved in that terminal, never with a reply. */
 export type AgentHostWait =
 	| { readonly reason: AgentTerminalWaitReason }
+	| { readonly reason: "resume_choice"; readonly attentionId: string }
 	| { readonly reason: "held_prompts"; readonly count: number };
 
 /** The wait a running agent's Host raised itself, if any. The desktop and
@@ -66,12 +72,17 @@ export function hostWaitOf(
 		| {
 				readonly lifecycle: string;
 				readonly inputReason?: AgentInputReason;
+				readonly attentionId?: string;
 				readonly heldPrompts?: { readonly count: number };
 		  }
 		| undefined,
 ): AgentHostWait | undefined {
 	if (runtime?.lifecycle !== "running") return undefined;
 	switch (runtime.inputReason) {
+		case "resume_choice":
+			return runtime.attentionId
+				? { reason: runtime.inputReason, attentionId: runtime.attentionId }
+				: { reason: "terminal_dialog" };
 		case "terminal_dialog":
 		case "first_run_prompt":
 		case "start_held":

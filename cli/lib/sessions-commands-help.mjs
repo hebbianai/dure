@@ -103,8 +103,9 @@ not asked, nor is one that goes on after a move, a resume or an update: where th
 account has not said yes, it works without Code Mode.
 runtime.agentRuntimeState.inputReason says why the Host itself reports
 input_required when the provider did not ask: terminal_dialog, first_run_prompt,
-held_prompts or start_held. start_held is an agent that has reported nothing for 30
-seconds after its start: something in its terminal keeps it from starting, and it reads
+resume_choice, held_prompts or start_held. A resume_choice waits for the person to
+resume a long conversation from a summary or in full. start_held is an agent that
+has reported nothing for 30 seconds after its start: something in its terminal keeps it from starting, and it reads
 nothing until a person sees to it. Where the account is not signed in, ACTIVITY shows
 signed_out instead, and runtime.agentRuntimeState.startupGate says login.
 PROGRESS and runtime.agentRuntimeState.progress are the provider's last activity and
