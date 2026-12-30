@@ -355,7 +355,13 @@ async function transitionOnce(
 			if (storeShowsMove(result)) return { kind: "applied", result };
 			throw error;
 		}
-		if (!movesProvider) assertConversation(result.providerConversationRef);
+		// Nor does one that starts an agent this window still shows on the
+		// provider it had before, which only a stopped agent's can be.
+		if (
+			!movesProvider &&
+			(projectionContext?.agent.providerId ?? initialAgent.provider) === initialAgent.provider
+		)
+			assertConversation(result.providerConversationRef);
 		const projected = withAgentRuntimeProjectionContext(
 			result,
 			observation.routeAuthority,

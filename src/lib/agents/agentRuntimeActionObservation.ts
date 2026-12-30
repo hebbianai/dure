@@ -202,8 +202,13 @@ export async function observeAgentRuntimeAction(
 	const projectionContext = actionableObservation.projectionContext;
 	// The person asked this of an agent that has moved to another provider since
 	// (#2857): its login, model or mode may mean something else there. The store
-	// hears of the move from its own reads, and they can choose again.
-	if (projectionContext && projectionContext.agent.providerId !== agent.provider) {
+	// hears of a running agent's move from its own reads, and they can choose
+	// again. It never does of a stopped one's, which starts as the backend has it.
+	if (
+		actionableObservation.state === "stable" &&
+		projectionContext &&
+		projectionContext.agent.providerId !== agent.provider
+	) {
 		throw new Error("client_agent_runtime_transition_conflict");
 	}
 	const routeLessAction = !route && projectionContext !== undefined;
