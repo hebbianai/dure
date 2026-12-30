@@ -142,8 +142,9 @@ impl TrustLedger {
         read(&path(dure_home), parse_made).unwrap_or_default()
     }
 
-    /// The folders the person trusted for the account in `directory` alone, as
-    /// last written, without the lock: an answer is recorded before its entry.
+    /// The folders trusted for the account in `directory` alone, by the person's
+    /// answer or because Dure made them, as last written and without the lock. An
+    /// entry is recorded before it is written, so read this after the settings.
     pub(crate) fn peek_answered(directory: &Path) -> Vec<String> {
         let name = directory.file_name().and_then(|name| name.to_str());
         let Some(dure_home) = directory.parent().and_then(Path::parent) else {
@@ -156,7 +157,11 @@ impl TrustLedger {
                     && name.starts_with(&format!("{}-", grant.provider))
             })
         });
-        own.map(|grant| grant.folder).collect()
+        let made = Self::peek_made(dure_home).into_iter();
+        let made = made.filter(|made| name.is_some_and(|name| made.counts_in(name)));
+        own.map(|grant| grant.folder)
+            .chain(made.map(|made| made.folder))
+            .collect()
     }
 
     pub(crate) fn claims(&self) -> Result<Vec<Claim>, String> {

@@ -691,7 +691,13 @@ fn dures_own_entry_counts_only_while_the_repository_is_trusted() {
 #[cfg(unix)]
 #[test]
 fn an_answer_taken_back_leaves_no_copy_whose_origin_is_unknown() {
-    for (project, lost_before) in [(false, true), (false, false), (true, true), (true, false)] {
+    // When the records go: before the take-back, with or without a start in
+    // between, or after it.
+    let cases = ["before", "started", "after"];
+    for (project, lost) in [false, true]
+        .into_iter()
+        .flat_map(|project| cases.map(|lost| (project, lost)))
+    {
         let homes = Homes::new();
         let dure = homes.home.join(".dure");
         std::fs::create_dir_all(homes.home.join(".codex")).unwrap();
@@ -742,11 +748,16 @@ fn an_answer_taken_back_leaves_no_copy_whose_origin_is_unknown() {
                 std::fs::remove_file(account(name).join(".dure-written-settings-v2")).unwrap();
             }
         };
-        if lost_before {
+        if lost != "after" {
             lose_records();
         }
+        if lost == "started" {
+            for name in names {
+                assert_eq!(prepare(name), Ok(true), "{name}");
+            }
+        }
         take_back_folder_trust(&dure, &homes.home, &answer(None)).unwrap();
-        if !lost_before {
+        if lost == "after" {
             lose_records();
         }
         assert_eq!(prepare("work"), Ok(false));
@@ -758,4 +769,45 @@ fn an_answer_taken_back_leaves_no_copy_whose_origin_is_unknown() {
             assert_eq!(prepare(name), Ok(true), "{name} after a new answer");
         }
     }
+}
+
+/// Dure's own folder for an agent is trusted without an answer, and a folder's
+/// other settings are no trust.
+#[cfg(unix)]
+#[test]
+fn a_login_without_a_record_keeps_what_was_trusted_for_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let homes = Homes::new();
+    let dure = homes.home.join(".dure");
+    std::fs::create_dir_all(homes.home.join(".codex")).unwrap();
+    std::fs::write(homes.home.join(".codex/config.toml"), "# mine\n").unwrap();
+    let account = dure.join("accounts/codex-work");
+    std::fs::create_dir_all(&account).unwrap();
+    let project = homes.project.to_str().unwrap();
+    let settings = account.join("config.toml");
+    std::fs::write(
+        &settings,
+        format!("[projects.'{project}']\ntrust_level = 'trusted'\nnote = 'kept'\n"),
+    )
+    .unwrap();
+    let made = homes.home.join("made");
+    std::fs::create_dir(&made).unwrap();
+    std::fs::set_permissions(&made, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        crate::trust_made_folder(
+            &dure,
+            &homes.home,
+            "agent-1",
+            "codex",
+            Some("codex-work"),
+            &made
+        ),
+        Ok(true)
+    );
+    prepare_provider_profile_launch("codex", &dure, &homes.home, &account, None).unwrap();
+    let trusted = |folder| workspace_trusted("codex", &account, folder).unwrap();
+    assert_eq!(trusted(&made), Ok(true));
+    assert_eq!(trusted(&homes.project), Ok(false));
+    let written = std::fs::read_to_string(&settings).unwrap();
+    assert!(written.contains("note = "), "{written}");
 }

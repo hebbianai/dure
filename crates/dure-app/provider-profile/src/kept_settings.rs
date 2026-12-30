@@ -287,8 +287,6 @@ pub(super) struct SettingsKeeper<'a> {
     /// Without a readable record nobody knows what the home had, so more is
     /// kept.
     recorded: Record,
-    /// The folders the person trusted in Dure for this account alone.
-    answered: Vec<String>,
     /// What each file was merged from at this launch, as [`digests`].
     merged_from: BTreeMap<String, Value>,
     /// The files this launch kept, with the name each copy got.
@@ -308,7 +306,6 @@ impl<'a> SettingsKeeper<'a> {
             directory,
             canonical,
             recorded: read_record(&directory.join(RECORD_FILE)),
-            answered: TrustLedger::peek_answered(directory),
             merged_from: BTreeMap::new(),
             kept: Vec::new(),
             disk,
@@ -328,7 +325,8 @@ impl<'a> SettingsKeeper<'a> {
             return Ok(home.to_vec());
         };
         let last = self.recorded.settings.get(name);
-        let (content, from) = match file.merge(home, account, last, &self.answered) {
+        let answered = TrustLedger::peek_answered(self.directory);
+        let (content, from) = match file.merge(home, account, last, &answered) {
             Merged::From(content, from) => (content, from),
             Merged::Unreadable if file.has_limits => {
                 return Err(super::typed_error(
@@ -375,7 +373,8 @@ impl<'a> SettingsKeeper<'a> {
                 (Ok(None), _) => true,
                 (Ok(Some((home, _))), Ok(Some((account, _)))) => {
                     let last = self.recorded.settings.get(file.name);
-                    file.has_every_limit(&home, &account, last, &self.answered)
+                    let answered = TrustLedger::peek_answered(self.directory);
+                    file.has_every_limit(&home, &account, last, &answered)
                 }
                 _ => false,
             }

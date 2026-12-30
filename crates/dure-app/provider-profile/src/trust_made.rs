@@ -37,6 +37,11 @@ pub(crate) struct MadeFolder {
 }
 
 impl MadeFolder {
+    /// Whether `account`, a login's folder name, is still to trust the folder.
+    pub(crate) fn counts_in(&self, account: &str) -> bool {
+        self.account.as_deref() == Some(account) && !self.ended && self.is_there()
+    }
+
     /// Whether the entry still names the directory Dure made. One that can't be
     /// looked at now may.
     fn is_there(&self) -> bool {

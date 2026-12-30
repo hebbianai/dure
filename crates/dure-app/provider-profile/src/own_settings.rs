@@ -425,7 +425,13 @@ impl Rules {
         };
         let mut from = digests(&home_document);
         if let Some(table) = self.folders {
-            keep_account_trust(table, &home_document, &account_document, last, &mut from);
+            keep_account_trust(
+                table,
+                [&home_document, &account_document],
+                last,
+                answered,
+                &mut from,
+            );
         }
         Merged::From(content.unwrap_or_else(|| home.to_vec()), from)
     }
@@ -875,12 +881,13 @@ fn with_table<D: Document>(document: &D, table: &str, inside: Vec<(String, D)>) 
 
 /// What the account said about a folder before the home said the same is not a
 /// copy: recorded as one, it would follow the home's answer when that changes.
-/// With nothing known of the last launch it may be a copy, and counts as one.
+/// With nothing known of the last launch it may be a copy, and counts as one,
+/// unless it was `answered` for this account.
 fn keep_account_trust<D: Document>(
     table: &str,
-    home: &D,
-    account: &D,
+    [home, account]: [&D; 2],
     last: Option<&Value>,
+    answered: &[String],
     from: &mut Value,
 ) {
     let projects = |doc| Document::entry(doc, table).and_then(Document::entries);
@@ -899,9 +906,11 @@ fn keep_account_trust<D: Document>(
         }
         let key = digest(folder.as_bytes());
         let source = &mut from[&table][&key];
-        if last.is_some_and(|last| last[&table][&key][&level] != source[&level])
-            && let Some(project) = source.as_object_mut()
-        {
+        let its_own = answered
+            .iter()
+            .any(|it| folder_key(it) == folder_key(folder))
+            || last.is_some_and(|last| last[&table][&key][&level] != source[&level]);
+        if its_own && let Some(project) = source.as_object_mut() {
             project.remove(&level);
         }
     }
