@@ -432,7 +432,11 @@ async fn provider_choice_reports_a_cutoff_and_only_preserves_the_sole_ordinary_l
         let answer = crate::provider_model_catalog::CATALOG_FAILURE
             .scope(failure, dispatch(state, &wire))
             .await;
-        if paid || matches!(key, "signed-out" | "wrong-home") {
+        if paid {
+            assert_eq!(answer.unwrap_err().code, "agent_spawn_provider_checking");
+            continue;
+        }
+        if matches!(key, "signed-out" | "wrong-home") {
             assert_eq!(answer.unwrap_err().code, "agent_spawn_no_provider_room");
             continue;
         }

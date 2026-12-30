@@ -8,7 +8,94 @@ use super::*;
 use crate::SqliteDomainStore;
 use crate::provider_credential_profile::ProviderCredentialProfileRegistry;
 use crate::structured_provider_runtime::StructuredProviderRuntimeRegistry;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
+
+#[derive(Default)]
+pub(super) struct Answer {
+    pub(super) confirmed: bool,
+    pub(super) expiry: Option<i64>,
+    pub(super) models: Option<Value>,
+}
+
+// A slow preparation leaves only its read in flight. A retry must still
+// enumerate allowed accounts, check links, read usage and rank from scratch.
+#[derive(Default)]
+pub(super) struct LateChecks(std::sync::Mutex<Vec<LateCheck>>);
+
+struct LateCheck {
+    login: Weak<Login>,
+    key: String,
+    catalog: bool,
+    until: Instant,
+    read: tokio::task::JoinHandle<Result<Answer, Value>>,
+    listing: Arc<OnceLock<Value>>,
+}
+
+impl LateChecks {
+    fn take(&self, login: &Arc<Login>, key: &str, catalog: bool) -> Option<LateCheck> {
+        let mut entries = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.retain(|entry| {
+            entry.until > Instant::now()
+                && entry
+                    .login
+                    .upgrade()
+                    .is_some_and(|login| !login.invalidated())
+        });
+        let index = entries.iter().position(|entry| {
+            entry.key == key
+                && entry.catalog == catalog
+                && entry.login.ptr_eq(&Arc::downgrade(login))
+        })?;
+        Some(entries.swap_remove(index))
+    }
+
+    fn keep(&self, pending: LateCheck) {
+        let mut entries = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.retain(|entry| !entry.login.ptr_eq(&pending.login));
+        entries.push(pending);
+    }
+}
+
+async fn suggested_models(
+    login: &Arc<Login>,
+    now: i64,
+    allow_hint: bool,
+    deadline: Instant,
+    sign_in: impl Future<Output = Result<bool, Value>> + Send + 'static,
+    catalog: Option<impl Future<Output = Option<Value>> + Send + 'static>,
+) -> Result<Option<ModelList>, Value> {
+    let needs_models = catalog.is_some();
+    let initial = Arc::clone(login);
+    let list = move || catalog.and_then(|read| initial.models(now, allow_hint, read));
+    let listing = if login.confirmed(now) {
+        list()
+    } else {
+        // A named question can leave before sign-in finishes. Attach
+        // its one catalog read to that exact check so a single repeat
+        // can join it, even when both reads are cold.
+        tokio::spawn(async move {
+            match sign_in.await {
+                Ok(true) => Ok(list()),
+                Err(reason) if reason["reason"] != "unconfirmed" => Err(reason),
+                _ => Err(pending_check()),
+            }
+        })
+        .await
+        .map_err(|_| pending_check())??
+    };
+    if needs_models && listing.is_none() {
+        return Ok(timeout_at(deadline, login.current_models(now))
+            .await
+            .unwrap_or(None));
+    }
+    Ok(listing)
+}
 
 fn unknown() -> Value {
     json!({"reason":"unconfirmed"})
@@ -203,19 +290,25 @@ impl Source {
         needs_models: bool,
         allow_hint: bool,
         room: &mut ProviderLaunchRoomV1,
+        deadline: Instant,
     ) -> Result<Option<ModelList>, Value> {
         let login = self.bind(seen, now).await?;
-        if !login.confirmed(now) && !self.ask(&login, now).await? {
-            return Err(unknown());
-        }
+        let source = self.clone();
+        let initial = Arc::clone(&login);
+        let listing = suggested_models(
+            &login,
+            now,
+            allow_hint,
+            deadline,
+            async move { source.ask(&initial, now).await },
+            needs_models.then(|| self.read_models(&login)),
+        )
+        .await?;
         room.login_expires_at_ms = login.expires_at_ms();
         if login.invalidated() {
             return Err(unknown());
         }
-        if !needs_models {
-            return Ok(None);
-        }
-        Ok(self.models(&login, now, allow_hint))
+        Ok(listing)
     }
 
     async fn ask(&self, login: &Arc<Login>, now: i64) -> Result<bool, Value> {
@@ -251,26 +344,135 @@ impl Source {
             .ok_or_else(unknown)?
     }
 
-    /// Never wait for model discovery on the suggestion's deadline.
-    fn models(&self, login: &Arc<Login>, now: i64, allow_hint: bool) -> Option<ModelList> {
+    fn read_models(
+        &self,
+        login: &Arc<Login>,
+    ) -> impl Future<Output = Option<Value>> + Send + 'static {
         let source = self.clone();
         let initial = Arc::clone(login);
-        login.models(now, allow_hint, async move {
+        async move {
             let answer = source.catalog().await.ok()??;
             source.current(&initial).await.then_some(answer)
+        }
+    }
+
+    pub(super) async fn prepare(
+        &self,
+        late: &LateChecks,
+        seen: &ProviderLoginObservationV1,
+        key: &str,
+        catalog: bool,
+        now: i64,
+        deadline: Instant,
+    ) -> Result<Answer, Value> {
+        let identity = self.identity(seen, now).await?;
+        let identified = identity.account.is_some() || identity.profile.reference_id().is_some();
+        let login = self.credentials.lookup.bind(identity, now);
+        if let Some(mut pending) = late.take(&login, key, catalog) {
+            match timeout_at(deadline, &mut pending.read).await {
+                Ok(Ok(Ok(answer))) if answer.confirmed && (!catalog || answer.models.is_some()) => {
+                    return if self.current(&login).await {
+                        Ok(answer)
+                    } else {
+                        Err(unknown())
+                    };
+                }
+                Ok(Ok(Err(reason))) if reason["reason"] != "checking" => return Err(reason),
+                Err(_) => {
+                    let models = pending.listing.get().cloned();
+                    late.keep(pending);
+                    return Ok(Answer {
+                        models,
+                        ..Default::default()
+                    });
+                }
+                _ => {}
+            }
+        }
+        let source = self.clone();
+        // A catalog can rule out the requested model even when sign-in
+        // is slow. Keep that veto under the sole-login exception too.
+        let listing = Arc::new(OnceLock::new());
+        let partial = Arc::clone(&listing);
+        let mut read = Box::pin(async move { source.read_for_start(now, catalog, partial).await });
+        if let Ok(result) = timeout_at(deadline, &mut read).await {
+            return result;
+        }
+        let models = listing.get().cloned();
+        if identified && !login.invalidated() {
+            // Long enough for the next queue tick. The result can be taken
+            // only once, by the same start and exact credential generation.
+            late.keep(LateCheck {
+                login: Arc::downgrade(&login),
+                key: key.to_owned(),
+                listing,
+                catalog,
+                until: deadline + std::time::Duration::from_secs(30),
+                read: tokio::spawn(async move {
+                    timeout_at(deadline - CHECK_TIME + SWITCH_LOGIN_PROBE, read)
+                        .await
+                        .unwrap_or_else(|_| Err(pending_check()))
+                }),
+            });
+        }
+        Ok(Answer {
+            models,
+            ..Default::default()
         })
     }
 
-    pub(super) async fn prepare(&self, now: i64) -> Result<(bool, Option<i64>), Value> {
-        let answer = self.probe(now, super::super::LOGIN_PROBE).await;
-        if answer.as_ref().is_err_and(|e| e["reason"] == "signed_out") {
-            self.credentials.lookup.revoke(
-                &self.provider,
-                &self.profile,
-                crate::now_ms().unwrap_or(now),
-            );
+    async fn read_for_start(
+        &self,
+        now: i64,
+        catalog: bool,
+        partial: Arc<OnceLock<Value>>,
+    ) -> Result<Answer, Value> {
+        let (provider, profile) = (&self.provider, &self.profile);
+        if catalog && provider.as_str() == "codex" {
+            let runtime = self.runtimes.resolve(provider).ok_or_else(unknown)?;
+            let models = runtime
+                .login_catalog(provider, profile)
+                .await
+                .map_err(|error| {
+                    self.credentials.runtime_error(provider, profile, &error);
+                    if error.code == "codex_app_server_credential_unavailable" {
+                        signed_out()
+                    } else {
+                        unknown()
+                    }
+                })?;
+            return Ok(Answer {
+                confirmed: models.is_some(),
+                expiry: None,
+                models: models.map(|models| {
+                    provider_model_catalog::catalog_response(
+                        models,
+                        self.runtimes.runtime_version(provider),
+                    )
+                }),
+            });
         }
-        answer
+        let sign_in = async {
+            let answer = self.probe(now, SWITCH_LOGIN_PROBE).await;
+            if answer.as_ref().is_err_and(|e| e["reason"] == "signed_out") {
+                self.credentials
+                    .lookup
+                    .revoke(provider, profile, crate::now_ms().unwrap_or(now));
+            }
+            answer
+        };
+        let listing = async {
+            if catalog && let Some(models) = self.catalog().await? {
+                let _ = partial.set(models);
+            }
+            Ok(())
+        };
+        let ((confirmed, expiry), ()) = tokio::try_join!(sign_in, listing)?;
+        Ok(Answer {
+            confirmed,
+            expiry,
+            models: partial.get().cloned(),
+        })
     }
 
     async fn probe(
@@ -395,7 +597,7 @@ pub(crate) async fn on_catalog(state: &Arc<ServiceState>, provider: &ProviderIdV
                     .await
                     .is_ok()
             {
-                source.models(&login, now, false);
+                login.models(now, false, source.read_models(&login));
             }
         }
     });
@@ -444,4 +646,62 @@ impl Launch {
             }
         });
     }
+}
+
+#[tokio::test]
+async fn provider_suggestion_one_repeat_joins_the_list_started_after_late_sign_in() {
+    use tokio::sync::oneshot;
+    let login = dure_provider_profile::login_evidence::Memory::default().bind(
+        Identity {
+            provider: ProviderIdV1::new("codex").unwrap(),
+            profile: AgentExecutionProfileV1::ProviderDefault,
+            account: Some("fixture".into()),
+            model_owner: None,
+            paid: false,
+            written: None,
+        },
+        1,
+    );
+    let (confirm, signed_in) = oneshot::channel();
+    let (started, listing) = oneshot::channel();
+    let (finish, models) = oneshot::channel();
+    let first = suggested_models(
+        &login,
+        1,
+        false,
+        Instant::now() + CHECK_TIME,
+        async move {
+            signed_in.await.unwrap();
+            Ok(true)
+        },
+        Some(async move {
+            started.send(()).unwrap();
+            models.await.ok()
+        }),
+    );
+    assert!(
+        timeout_at(Instant::now() + std::time::Duration::from_millis(20), first)
+            .await
+            .is_err()
+    );
+    login.confirm(2, 2);
+    confirm.send(()).unwrap();
+    timeout_at(Instant::now() + CHECK_TIME, listing)
+        .await
+        .unwrap()
+        .unwrap();
+    let second = suggested_models(
+        &login,
+        3,
+        false,
+        Instant::now() + CHECK_TIME,
+        async { panic!("duplicate login check") },
+        Some(async { panic!("duplicate catalog read") }),
+    );
+    let expected = json!({"models":[{"value":"fixture"}]});
+    let (answer, ()) = tokio::join!(second, async {
+        tokio::task::yield_now().await;
+        finish.send(expected.clone()).unwrap();
+    });
+    assert_eq!(answer.unwrap(), Some(ModelList::Current(expected)));
 }

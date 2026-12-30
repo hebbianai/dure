@@ -13,6 +13,7 @@ struct SlowLogins {
     probes: AtomicUsize,
     signed_out: AtomicBool,
     failed_usage: AtomicBool,
+    west_full: AtomicBool,
     refuse: AtomicBool,
     via_runtime: AtomicBool,
     captured: std::sync::atomic::AtomicI64,
@@ -58,7 +59,13 @@ impl ProviderCredentialProfileLaunchPreparer for SlowLogins {
         });
         login.usage.weekly = Some(UsageWindowV1 {
             captured_at_ms: captured,
-            used_percent: if id == "east" { 10.0 } else { 60.0 },
+            used_percent: if id == "east" {
+                10.0
+            } else if self.west_full.load(Ordering::SeqCst) {
+                100.0
+            } else {
+                60.0
+            },
             resets_at_ms: Some(now + 86_400_000),
         });
         login
@@ -104,6 +111,42 @@ impl ProviderCredentialProfileLaunchPreparer for SlowLogins {
             Some(true)
         })
     }
+}
+
+#[tokio::test]
+async fn provider_choice_a_late_check_beats_a_limit_on_the_same_prepare_key() {
+    let (_root, mut state, runtime, _) =
+        recovery_pool_fixture(&["east", "west"], &[], |_, _| false).await;
+    let _repo = super::super::child_result_delivery_tests::register_child_project(&state).await;
+    let (logins, mut wire) = install(&mut state);
+    logins.west_full.store(true, Ordering::SeqCst);
+    wire.operation = crate::agent_start::OPERATION.into();
+    wire.expected.required_capabilities = vec![
+        crate::agent_start::CAPABILITY.into(),
+        "agent_spawn.provider_choice.v1".into(),
+    ];
+    wire.body = json!({"schemaVersion":1, "idempotencyKey":"cold", "note":"Describe the changes",
+        "providerId":"auto","place":{"kind":"project","projectId":"child-result-project"},
+        "worktree":{"kind":"project_root"},"prepareOnly":true});
+
+    let first = tokio::time::timeout(Duration::from_millis(2500), dispatch(&state, &wire))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(first.code, "agent_spawn_provider_checking");
+    assert_eq!(json!(first.disposition), "retry_same");
+    let details = first.details.unwrap();
+    assert!(details.get("nextRoomAtMs").is_none());
+    assert_eq!(details["logins"][0]["reason"], "unconfirmed");
+    assert_eq!(details["logins"][1]["reason"], "limit");
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let second = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(second["providerNotice"]["reason"], "room");
+    let repeated = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(repeated["receipt"], second["receipt"]);
+    assert_eq!(logins.probes.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -256,7 +299,17 @@ async fn provider_suggestion_a_late_answer_only_confirms_the_login_that_stayed_s
     // A failed reading cannot authorize either login. Both checks are
     // longer than the suggestion; a second question shares them.
     let first = dispatch(&state, &wire).await.unwrap_err();
-    assert_eq!(first.code, "agent_spawn_no_provider_room");
+    assert_eq!(first.code, "agent_spawn_provider_checking");
+    let details = first.details.unwrap();
+    assert_eq!(details["logins"].as_array().unwrap().len(), 2);
+    assert!(
+        details["logins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["reason"] == "unconfirmed")
+    );
+    assert!(details.get("nextRoomAtMs").is_none());
     assert_eq!(logins.probes.load(Ordering::SeqCst), 2);
     logins.signed_out.store(true, Ordering::SeqCst);
     let _ = tokio::time::timeout(Duration::from_millis(350), dispatch(&state, &wire)).await;
@@ -406,7 +459,7 @@ echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
     let first = tokio::time::timeout(Duration::from_millis(2500), dispatch(&state, &wire))
         .await
         .unwrap();
-    assert_eq!(first.unwrap_err().code, "agent_spawn_no_provider_room");
+    assert_eq!(first.unwrap_err().code, "agent_spawn_provider_checking");
     tokio::time::sleep(Duration::from_secs(2)).await;
     let answer = dispatch(&state, &wire).await.unwrap();
     assert_eq!(answer["providerNotice"]["reason"], "room");
