@@ -76,7 +76,7 @@ pub(crate) async fn extend(
 /// Stop at the original tail, even if the provider keeps appending. No
 /// connection or writer is held from one batch to the next.
 pub(crate) async fn prepare(
-    pool: &SqlitePool,
+    store: &crate::SqliteDomainStore,
     id: &AgentInteractionSessionIdV1,
 ) -> Result<(), DomainStoreErrorV1> {
     let tail = sqlx::query_as::<_, (String, i64)>(
@@ -86,11 +86,16 @@ pub(crate) async fn prepare(
          ) ORDER BY sequence DESC LIMIT 1",
     )
     .bind(id.as_str())
-    .fetch_optional(pool)
+    .fetch_optional(&store.pool)
     .await
     .map_err(|error| map_sqlx("read_agent_history_tail", error))?;
     if let Some((epoch, through)) = tail {
-        while extend(pool, id, &epoch, through).await? {
+        loop {
+            let writer = store.history_writer.lock().await;
+            if !extend(&store.pool, id, &epoch, through).await? {
+                break;
+            }
+            drop(writer);
             // Give waiting writers a turn even when this Chat has a long backlog.
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         }

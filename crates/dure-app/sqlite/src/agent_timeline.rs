@@ -1305,7 +1305,7 @@ fn fingerprint<T: Serialize>(value: &T) -> Result<String, DomainStoreErrorV1> {
 }
 
 pub(crate) async fn apply_provider_event(
-    pool: &SqlitePool,
+    store: &crate::SqliteDomainStore,
     event: &AgentProviderEventCommitV1,
 ) -> Result<AgentTimelineCommitReceiptV1, DomainStoreErrorV1> {
     event.validate()?;
@@ -1314,9 +1314,10 @@ pub(crate) async fn apply_provider_event(
         .iter()
         .any(|mutation| matches!(mutation, AgentTimelineMutationV1::SettleHistory { .. }))
     {
-        crate::agent_history_index::prepare(pool, &event.interaction_session_id).await?;
+        crate::agent_history_index::prepare(store, &event.interaction_session_id).await?;
     }
-    let mut connection = pool
+    let mut connection = store
+        .pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("apply_agent_provider_event", error))?;
