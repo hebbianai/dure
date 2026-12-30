@@ -854,9 +854,9 @@ fn with_table<D: Document>(document: &D, table: &str, inside: Vec<(String, D)>) 
     D::table(tables)
 }
 
-/// Trust the account had before the home did is not a copy: recorded as one, it
-/// would go when the home's answer is taken back. With nothing known of the
-/// last launch it may be a copy, and counts as one.
+/// What the account said about a folder before the home said the same is not a
+/// copy: recorded as one, it would follow the home's answer when that changes.
+/// With nothing known of the last launch it may be a copy, and counts as one.
 fn keep_account_trust<D: Document>(
     table: &str,
     home: &D,
@@ -868,21 +868,14 @@ fn keep_account_trust<D: Document>(
     let (Some(shared), Some(own)) = (projects(home), projects(account)) else {
         return;
     };
-    let trusted = |project: &D| {
-        project
-            .entry("trust_level")
-            .and_then(Document::text)
-            .as_deref()
-            == Some("trusted")
-    };
-    let own: BTreeSet<_> = own
-        .into_iter()
-        .filter_map(|(name, project)| trusted(project).then_some(name))
-        .collect();
+    let said = |project: &D| project.entry("trust_level").and_then(Document::text);
     let table = digest(table.as_bytes());
     let level = digest(b"trust_level");
     for (folder, project) in shared {
-        if !trusted(project) || !own.contains(folder) {
+        let same = own.iter().any(|(name, project_there)| {
+            *name == folder && said(project_there).is_some_and(|it| Some(it) == said(project))
+        });
+        if !same {
             continue;
         }
         let key = digest(folder.as_bytes());

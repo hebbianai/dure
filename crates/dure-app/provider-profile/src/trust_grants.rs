@@ -56,10 +56,19 @@ pub struct FolderTrustGrant {
 }
 
 /// The account a question about a registered login names, which is the one its
-/// answer counts for. None for Codex: its accounts take their trust from the
-/// person's own settings at every launch, so one answer there reaches them all.
-pub fn folder_trust_account(provider: &str, account: &str) -> Option<String> {
-    (provider != "codex").then(|| account.to_owned())
+/// answer counts for. None where one answer reaches every account: Codex's take
+/// their trust from the person's own settings at each launch. That needs a file
+/// there that takes the answer and doesn't trust the folder yet.
+pub fn folder_trust_account(
+    platform_home: &Path,
+    provider: &str,
+    account: &str,
+    folder: &Path,
+) -> Option<String> {
+    let shared = provider == "codex"
+        && takes_folder_trust(provider, platform_home)
+        && crate::workspace_trusted(provider, platform_home, folder) == Some(Ok(false));
+    (!shared).then(|| account.to_owned())
 }
 
 /// Records the person's answer: `grant.folder` is trusted by that provider in
@@ -95,17 +104,6 @@ pub fn grant_folder_trust(
     }
     if trusted {
         return Ok(false);
-    }
-    // With only Dure logins, start the shared file after consent so a login
-    // added later gets the same answer. Never replace an existing file.
-    if record.provider == "codex"
-        && grant.account.is_none()
-        && !crate::canonical_entry_exists(&settings)?
-        && !project_homes(dure_home, platform_home, record)?.is_empty()
-    {
-        crate::require_multiple_accounts()?;
-        crate::platform::own_provider_directory(&platform_home.join(".codex"))?;
-        dure_private_files::create_private_file(&settings).map_err(|error| error.to_string())?;
     }
     // Recorded first: trust nobody can take back would be worse than a record
     // of trust that isn't there, which `folder_trust_grants` leaves out.

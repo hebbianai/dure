@@ -2278,6 +2278,25 @@ where
         settled
     }
 
+    /// The account a question about `folder` names for the login `account`, or
+    /// none where the answer counts for every account.
+    pub async fn folder_trust_account(
+        &self,
+        provider_id: &ProviderIdV1,
+        account: &str,
+        folder: &str,
+    ) -> Option<String> {
+        let (provider, name) = (provider_id.as_str().to_owned(), account.to_owned());
+        let folder = PathBuf::from(folder);
+        self.in_trust_homes(move |_, home| {
+            Ok(dure_provider_profile::folder_trust_account(
+                home, &provider, &name, &folder,
+            ))
+        })
+        .await
+        .unwrap_or_else(|_| Some(account.to_owned()))
+    }
+
     /// Runs `change` with Dure's home and the person's, away from the runtime:
     /// it may wait for another agent's write to the same record. Says whether
     /// it worked; without a home there is nothing to change.

@@ -109,6 +109,8 @@ async fn one_signed_codex_answer_starts_both_logins_in_their_own_profiles() {
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
     put_key(state, 1);
+    fs::create_dir(state.home.join(".codex")).unwrap();
+    fs::write(state.home.join(".codex/config.toml"), "# mine\n").unwrap();
     for name in ["work", "spare"] {
         let directory = format!("codex-{name}");
         let root = state.home.join("accounts").join(&directory);

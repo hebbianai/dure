@@ -350,6 +350,13 @@ fn a_folder_the_home_does_not_trust_is_not_trusted_in_the_account() {
         ),
         ("nothing known", None, &untrusted, &trusted, &untrusted),
         (
+            "nothing known, newly trusted in the home",
+            None,
+            &trusted,
+            &untrusted,
+            &untrusted,
+        ),
+        (
             "nothing known, only in the account",
             None,
             "",

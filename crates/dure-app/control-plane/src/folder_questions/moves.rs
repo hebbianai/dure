@@ -92,7 +92,7 @@ impl WaitingMove {
         }
         let agent_id = &self.body.agent_id;
         // Without its account there is no move left to ask about.
-        if account(state, self).await?.is_none() {
+        if registered(state, self).await?.is_none() {
             return Ok(false);
         }
         let observed = read_locked(state, agent_id).await?;
@@ -399,7 +399,7 @@ pub(super) async fn question(
     let Some(agent) = state.store.agent(agent_id).await.map_err(store_error)? else {
         return Ok(None);
     };
-    let Some(account) = account(state, &waiting).await? else {
+    let Some(account) = account(state, &waiting, &row.folder).await? else {
         return Ok(None);
     };
     Ok(Some(json!({
@@ -418,9 +418,29 @@ pub(super) async fn question(
     })))
 }
 
-/// The home for the answer, only while the target login is still registered
-/// with the same credentials.
+/// The account the answer for `folder` counts for, or none for the person's own
+/// login. No answer where the target account is no longer registered.
 async fn account(
+    state: &ServiceState,
+    waiting: &WaitingMove,
+    folder: &str,
+) -> Result<Option<Option<String>>, String> {
+    let (Some(name), Some(provider)) = (registered(state, waiting).await?, waiting.provider())
+    else {
+        return Ok(None);
+    };
+    let Some(name) = name else {
+        return Ok(Some(None));
+    };
+    let profiles = &state.credential_profiles;
+    Ok(Some(
+        profiles.folder_trust_account(provider, &name, folder).await,
+    ))
+}
+
+/// The target account's folder, or none for the person's own login. No answer
+/// where the account is registered no longer, or is another by now.
+async fn registered(
     state: &ServiceState,
     waiting: &WaitingMove,
 ) -> Result<Option<Option<String>>, String> {
@@ -445,12 +465,7 @@ async fn account(
         .filter(|account| {
             credential_generation.as_ref() == Some(&account.profile.credential_generation)
         })
-        .map(|account| {
-            dure_provider_profile::folder_trust_account(
-                provider.as_str(),
-                account.profile_directory_name.as_str(),
-            )
-        }))
+        .map(|account| Some(account.profile_directory_name.as_str().to_owned())))
 }
 
 /// What the person is asked, if Trust can answer it now. The Agent's lock is
@@ -471,7 +486,8 @@ pub(super) async fn asked(
     let Some(provider) = waiting.provider() else {
         return Ok(None);
     };
-    Ok(account(state, &waiting).await?.map(|account| Asked {
+    let account = account(state, &waiting, &row.folder).await?;
+    Ok(account.map(|account| Asked {
         folder: row.folder.clone(),
         provider: provider.as_str().into(),
         account,

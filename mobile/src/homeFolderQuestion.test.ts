@@ -95,6 +95,7 @@ describe("the folder card", () => {
 		const where = t("home.folderAsk.onServer", { server: onServer.server!.name });
 		expect(said({ ...shared, account: "codex-work" })).toBe(effect);
 		expect(said(shared)).toBe(t("home.folderAsk.effectCodexOwnLogin", { effect, where }));
+		expect(draw([shared]).textContent).not.toContain(t("home.folderAsk.ownLogin"));
 	});
 
 	it("names the server the folder is on, and the computer that tells of it", () => {

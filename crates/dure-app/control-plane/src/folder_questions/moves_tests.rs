@@ -53,7 +53,7 @@ async fn a_move_asks_whether_the_other_provider_may_trust_the_folder() {
         let asked = folder_questions(state).await;
         assert_eq!(asked.len(), 1, "{asked:?}");
         assert_eq!(asked[0]["providerId"], "codex");
-        assert_eq!(asked[0]["account"], json!(null));
+        assert_eq!(asked[0]["account"], "codex-work");
         assert_eq!(asked[0]["agentId"], "coordinator-1");
         assert_eq!(asked[0]["moves"], true);
         assert!(Path::new(asked[0]["folder"].as_str().unwrap()).is_dir());

@@ -199,8 +199,9 @@ export function renderFolderCard(
 		askHead(question.schedule ?? agent, card.hubLabel),
 		line("needs-you__ask", (server) => title(question, provider, server)),
 	);
-	if (!gone) {
-		const account = question.account_name ?? question.account;
+	const account = question.account_name ?? question.account;
+	// An answer for every account names none: what it covers is said below.
+	if (!gone && (account || !OWN_LOGIN_EFFECTS[question.provider_id])) {
 		item.append(
 			element(
 				"p",
