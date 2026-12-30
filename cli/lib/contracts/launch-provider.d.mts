@@ -21,7 +21,7 @@ export declare function validProviderNotice(value: unknown): value is ProviderNo
 export declare function providerRefusal(value: unknown): { logins?: ProviderLogin[]; nextRoomAtMs?: number };
 export declare function allFullUntil(refusal: ReturnType<typeof providerRefusal>, now: number): number | undefined;
 export declare const PROVIDER_CHECKING: "agent_spawn_provider_checking";
-export declare function providerCheckIncomplete(code: unknown, details: unknown): boolean;
+export declare function providerCheckIncomplete(code: unknown): boolean;
 export declare function waitForProviderCheck(signal?: AbortSignal): Promise<void>;
 export declare function prepareWithProviderCheck<B extends object, T>(
   body: B,

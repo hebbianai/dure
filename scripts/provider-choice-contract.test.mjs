@@ -29,8 +29,8 @@ it("uses an existing capability for selection and a refusal code while checking"
 
 it("keeps unresolved logins separate from exhaustion on both sides of an update", () => {
   const mixed = { logins: [full, unfinished], nextRoomAtMs: 8_000 };
-  expect(providerCheckIncomplete(refused, mixed)).toBe(true);
-  expect(providerCheckIncomplete(checking.code, undefined)).toBe(true);
+  expect(providerCheckIncomplete(refused, mixed)).toBe(false);
+  expect(providerCheckIncomplete(checking.code)).toBe(true);
   expect(providerCheckIncomplete(refused, { logins: [full] })).toBe(false);
   expect(allFullUntil(mixed, 5_000)).toBeUndefined();
   expect(allFullUntil({ ...mixed, logins: [full] }, 5_000)).toBe(8_000);
