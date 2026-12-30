@@ -28,7 +28,6 @@ const mocks = vi.hoisted(() => ({
 	put: vi.fn(),
 	register: vi.fn(),
 	profiles: vi.fn(),
-	interfaceMode: "pro" as "basic" | "pro",
 	state: {
 		accounts: [
 			{
@@ -64,11 +63,6 @@ vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
 vi.mock("@/lib/ipc/dureProviderCredentialProfile", () => ({
 	registerDureProviderCredentialProfile: mocks.register,
 }));
-vi.mock("@/components/workspace/useInterfaceMode", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@/components/workspace/useInterfaceMode")>()),
-	useInterfaceMode: () => mocks.interfaceMode,
-}));
-
 function snapshot(
 	backend = "local",
 	providerId = "codex",
@@ -90,7 +84,6 @@ function snapshot(
 beforeEach(() => {
 	setLang("en");
 	vi.clearAllMocks();
-	mocks.interfaceMode = "pro";
 	mocks.signIn.mockReturnValue({ answer: vi.fn(), cancel: vi.fn() });
 	mocks.state.agents = [];
 	mocks.state.agentActivity = {};
@@ -370,8 +363,7 @@ it("keeps a policy conflict visible without retrying the write", async () => {
 	expect(mocks.put).toHaveBeenCalledOnce();
 });
 
-it("renders in Basic mode, displays observed usage and running agents, and honors deep-link props", async () => {
-	mocks.interfaceMode = "basic";
+it("displays observed usage and running agents, and honors deep-link props", async () => {
 	const nowSec = Math.floor(Date.now() / 1000);
 	const resetMs = (nowSec + 7200) * 1000;
 	const p1 = {

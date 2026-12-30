@@ -73,8 +73,7 @@ interface DureAgentRunRequestV1 {
 	effort?: string;
 	setupCommand?: string;
 	/** Pins the spawn to a PTY terminal surface even when the provider offers
-	 * a structured chat runtime — the basic interface mode's creation
-	 * contract. Absent keeps the provider default. */
+	 * a structured chat runtime. Absent keeps the provider default. */
 	interactionPreference?: "native_cli";
 	idempotencyKey: string;
 }

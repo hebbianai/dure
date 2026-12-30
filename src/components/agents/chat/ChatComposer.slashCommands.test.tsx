@@ -83,10 +83,7 @@ async function press(key: string) {
 }
 
 beforeEach(() => {
-	useStore.setState((state) => ({
-		chatDrafts: {},
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" },
-	}));
+	useStore.setState({ chatDrafts: {} });
 	const prototype = window.Element.prototype;
 	prototype.hasPointerCapture ??= () => false;
 	prototype.setPointerCapture ??= () => {};

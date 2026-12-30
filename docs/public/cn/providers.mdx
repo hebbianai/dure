@@ -9,7 +9,11 @@ Dure 使用你安装的编码智能体 CLI 和提供商账户。模型、认证�
 
 ## 准备并选择提供商
 
-在 **设置 → 代理** 查看检测结果和设置说明。先使用在普通终端能够运行的 CLI。基础界面的启动器提供 Claude Code、Codex 和 Kimi Code；在 macOS 和 Linux 上，安装 Antigravity 后也会显示它。在 **设置 → 外观和语言 → 界面模式** 选择 **Beta**，即可添加 Pi、Gemini CLI、OpenCode 等其他注册工具。
+在 **设置 → 代理** 查看检测结果和设置说明。先使用在普通终端能够运行的 CLI。启动器提供 Claude Code、Codex、Kimi Code 和其他已安装的智能体。只能容纳几个按钮时，优先显示已安装的智能体。
+
+在 **工作 → 新建** 中，列表首先显示 Claude Code、Codex、Kimi Code 和 Antigravity，然后是其他已安装的智能体。展开 **其他智能体** 可查看其余工具。
+
+在 Windows 上，Dure 无法判断 Antigravity 的一轮对话何时结束，因此暂时无法启动新会话。已安装时，**新建** 列表中的 Antigravity 显示为禁用状态，未安装时则不显示。已有会话可以继续使用。远程启动时，如果知道服务器的操作系统，Dure 会以服务器的系统为准。
 
 在 **⌘N → New agent** 选择提供商。提供商和启动配置支持时，新智能体以聊天打开，否则打开原生终端面板。把 **设置 → 代理 → 新智能体打开方式** 设为终端，新智能体就会改为从终端启动。命令已注册不代表所有模型、账户功能和对话操作都可用。
 
@@ -18,15 +22,15 @@ Dure 使用你安装的编码智能体 CLI 和提供商账户。模型、认证�
 | 能力 | 需要确认 |
 | --- | --- |
 | 终端 | CLI 已安装，并能在选定目录和主机启动 |
-| 聊天视图（Beta） | 此提供商和运行时的面板提供终端/聊天 |
+| 聊天视图 | 此提供商和运行时的面板提供终端/聊天 |
 | 已有对话 | Dure 能发现提供商保存的对话记录 |
 | 恢复或分叉 | 所选对话与提供商支持该操作 |
 | 账户配置 | 此提供商具有账户选择器 |
 | 使用量 | 提供商已返回近期数据 |
 
-在 Beta 中，Claude Code、Codex、OpenCode、Pi 和 Antigravity 有结构化聊天集成，是否可用还取决于安装的工具和运行时。其他工具可使用原生终端界面。
+Claude Code、Codex、OpenCode、Pi 和 Antigravity 有结构化聊天集成，是否可用还取决于安装的工具和运行时。其他工具可使用原生终端界面。
 
-智能体的状态（工作中、等待你的输入或批准、空闲）来自工具自身的生命周期事件。Claude Code 和 Codex 在所有平台上报告状态；Gemini CLI、Qwen Code、Pi、OpenClaude、OpenCode 和 Kilo Code 终端窗格在 macOS 和 Linux 上报告。如果启动 OpenCode 或 Kilo Code 时已设置 `OPENCODE_CONFIG_CONTENT` 或 `KILO_CONFIG_CONTENT`，Dure 会保留该值，此次运行不报告状态。Kilo Code 窗格连接到你启动的 `kilo daemon` 时不报告状态，因为它的回合在守护进程中运行。其他工具只显示其进程是否在运行，因此工作时也可能看起来是空闲的。
+智能体的状态（工作中、等待你的输入或批准、空闲）来自工具自身的生命周期事件。Claude Code 和 Codex 在所有平台上报告状态；Antigravity、Gemini CLI、Qwen Code、Pi、OpenClaude、OpenCode 和 Kilo Code 终端窗格在 macOS 和 Linux 上报告。如果启动 OpenCode 或 Kilo Code 时已设置 `OPENCODE_CONFIG_CONTENT` 或 `KILO_CONFIG_CONTENT`，Dure 会保留该值，此次运行不报告状态。Kilo Code 窗格连接到你启动的 `kilo daemon` 时不报告状态，因为它的回合在守护进程中运行。其他工具只显示其进程是否在运行，因此工作时也可能看起来是空闲的。
 
 <Tabs>
   <Tab title="Codex">

@@ -35,7 +35,6 @@ const menuScene = scene.startsWith("menu-") || scene === "claude-menu";
 setLang("en");
 exposeQaHarnessGlobals(window, useStore, undefined);
 // Pro shows the permissions pill, which a turn keeps closed.
-useStore.getState().setUiPrefs({ interfaceMode: "pro" });
 
 const claudeCatalog = [
 	{

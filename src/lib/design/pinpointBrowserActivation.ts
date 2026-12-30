@@ -1,5 +1,5 @@
 // Asking for Pinpoint's address dialog from somewhere other than its chord.
-// PinpointButton owns the dialog, so other surfaces request it rather than
+// PinpointLauncher owns the dialog, so other surfaces request it rather than
 // mounting a second one. Same window-CustomEvent idiom as
 // quickDispatchActivation.ts.
 

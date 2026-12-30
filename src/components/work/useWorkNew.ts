@@ -56,14 +56,8 @@ export function useWorkNew(observe = true) {
 	const activeAccounts = useStore((state) => state.activeAccounts);
 	const installed = useStore((state) => state.installedAgents);
 	const installedDetected = useStore((state) => state.installedAgentsDetected);
-	const available = useAvailableProviders();
 	const providers = useVisibleProviders();
 	const conversations = useWorkConversations();
-	const provider = resolveDefaultProvider(
-		preferred,
-		available,
-		installed,
-	);
 	const initialProject =
 		projects.find(
 			(project) => project.id === conversations.selected?.agent?.app.projectId,
@@ -74,6 +68,8 @@ export function useWorkNew(observe = true) {
 			projects,
 			allowFallback: false,
 		});
+	const available = useAvailableProviders(initialProject?.sshHostId);
+	const provider = resolveDefaultProvider(preferred, available, installed);
 	/** The app's own selection. It knows only this computer's accounts. */
 	const selectedAccount = (provider: Provider, hostId: string | null) =>
 		hostId ? null : initialAgentLaunchAccountId(provider, accounts, activeAccounts[provider]);

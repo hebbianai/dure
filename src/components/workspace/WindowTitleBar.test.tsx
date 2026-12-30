@@ -17,8 +17,8 @@ import { focusByKeyboard } from "@/test/keyboardFocus";
 vi.mock("@/components/agents/NextUpChip", () => ({
 	NextUpChip: () => null,
 }));
-vi.mock("@/components/design/PinpointButton", () => ({
-	PinpointButton: () => null,
+vi.mock("@/components/design/PinpointLauncher", () => ({
+	PinpointLauncher: () => null,
 }));
 vi.mock("@/components/workspace/BackendNoticeChips", () => ({
 	BackendNoticeChips: () => null,

@@ -58,11 +58,9 @@ beforeEach(() => {
 		diskFreeBytes: 120 * 1024 ** 3,
 		diskTotalBytes: 926 * 1024 ** 3,
 	});
-	// The widget is pro-only; the fresh-store default is basic.
 	useStore.setState({
 		uiPrefs: {
 			...DEFAULT_UI_PREFS,
-			interfaceMode: "pro",
 			showResourceMonitor: true,
 		},
 		agents: [],
@@ -79,7 +77,7 @@ afterEach(() => {
 });
 
 describe("ResourceMonitor", () => {
-	it("opens read-only cleanup diagnostics from the Pro resource widget", async () => {
+	it("opens read-only cleanup diagnostics from the resource widget", async () => {
 		render(<ResourceMonitor />);
 		await screen.findByText("12%");
 		fireEvent.click(
@@ -144,19 +142,19 @@ describe("ResourceMonitor", () => {
 		expect(screen.queryByText("agent-stale")).toBeNull();
 		expect(inspectIdleMock).toHaveBeenCalledTimes(2);
 	});
-	it("closes on Basic mode and does not reopen after returning to Pro", async () => {
+	it("closes when disabled and stays closed after enabling", async () => {
 		render(<ResourceMonitor />);
 		await openDiagnostics();
 		await screen.findByText("agent-first");
 		act(() =>
 			useStore.setState((state) => ({
-				uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" },
+				uiPrefs: { ...state.uiPrefs, showResourceMonitor: false },
 			})),
 		);
 		expect(screen.queryByRole("dialog")).toBeNull();
 		act(() =>
 			useStore.setState((state) => ({
-				uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" },
+				uiPrefs: { ...state.uiPrefs, showResourceMonitor: true },
 			})),
 		);
 		await screen.findByText("12%");
@@ -233,10 +231,8 @@ describe("ResourceMonitor", () => {
 		expect(screen.queryByText(/CPU/)).toBeNull();
 	});
 
-	it.each(["basic", "pro"] as const)(
-		"defaults to hidden without polling in %s mode",
-		(interfaceMode) => {
-			useStore.setState({ uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode } });
+	it("defaults to hidden without polling", () => {
+			useStore.setState({ uiPrefs: { ...DEFAULT_UI_PREFS } });
 			const { container } = render(<ResourceMonitor />);
 			expect(container.childElementCount).toBe(0);
 			expect(systemResourcesMock).not.toHaveBeenCalled();
@@ -264,16 +260,12 @@ describe("ResourceMonitor", () => {
 		expect(screen.getByText("12%")).toBeTruthy();
 	});
 
-	it("basic 모드에서는 설정과 무관하게 접히고 폴링도 없다", () => {
+	it("polls from a saved on preference without opening diagnostics", async () => {
 		useStore.getState().setUiPrefs({ showResourceMonitor: true });
-		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
-		}));
 		render(<ResourceMonitor />);
-
-		expect(systemResourcesMock).not.toHaveBeenCalled();
+		await screen.findByText("12%");
+		expect(systemResourcesMock).toHaveBeenCalledOnce();
 		expect(inspectIdleMock).not.toHaveBeenCalled();
-		expect(screen.queryByText(/CPU/)).toBeNull();
 	});
 
 	it("켜면 CPU·메모리·세션·디스크를 한 줄로 그린다", async () => {

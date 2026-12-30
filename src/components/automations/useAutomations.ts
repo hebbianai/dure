@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import {
 	AGENT_ENDED,
 	AGENT_NOT_FOUND,
@@ -21,7 +20,7 @@ import {
 	type ScheduleSnapshot,
 } from "@/lib/ipc/dureSchedule";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
-import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
+import { agentSpawnInteractionPreference } from "@/lib/agents/agentSpawnInteractionPreference";
 import { useStore } from "@/store";
 
 type AutomationCatalog = { snapshot: ScheduleSnapshot } & (
@@ -63,7 +62,6 @@ export function useAutomations() {
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string>();
 	const [revision, refresh] = useState(0);
-	const pro = useInterfaceMode() === "pro";
 	const [notes, setNotes] = useState<ReadNotes>();
 	// Changes when a question about a folder came or was answered, which can
 	// pause a schedule.
@@ -126,7 +124,6 @@ export function useAutomations() {
 		notes: currentNotes(snapshot, notes),
 		loading,
 		error,
-		pro,
 		refresh: () => refresh((value) => value + 1),
 	};
 }

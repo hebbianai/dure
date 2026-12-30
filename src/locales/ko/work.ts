@@ -130,6 +130,8 @@ export const work: Record<string, string> = {
 	"work.new.hasLead": "{project}에 리드가 있습니다.",
 	"work.new.writeToLead": "{name}에게 쓰기",
 	"work.new.weekUse": "이번 주 {percent}%",
+	"work.new.otherAgents": "기타 에이전트",
+	"work.new.noTurnEndOnWindows": "아직 Windows에서는 사용할 수 없습니다. Windows에서는 턴이 끝난 때를 Dure가 알 수 없습니다.",
 	"work.new.runSettings": "실행 설정",
 	"work.cloud.remoteProject": "원격 프로젝트",
 	"work.cloud.remoteId": "원격 프로젝트 ID를 정확히 입력하세요.",
