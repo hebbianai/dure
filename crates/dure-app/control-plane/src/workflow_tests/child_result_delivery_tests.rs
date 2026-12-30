@@ -1411,6 +1411,7 @@ pub(super) struct RecordingCommands {
     steer_ids: StdMutex<Vec<String>>,
     lacks_steering: AtomicBool,
     steer_refusal: StdMutex<Option<&'static str>>,
+    start_refusal: StdMutex<Option<&'static str>>,
     /// Whether a Stop drops the steers it took but never read, as Claude
     /// drops a steer it has not reached its next step for.
     drops_steers: AtomicBool,
@@ -1465,6 +1466,14 @@ impl AgentProviderCommands for RecordingCommands {
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a> {
         self.inputs.lock().unwrap().push(intent.input.clone());
+        if let Some(code) = *self.start_refusal.lock().unwrap() {
+            return Box::pin(async move {
+                Err(crate::agent_conversation::AgentProviderCommandErrorV1::new(
+                    code,
+                    "the provider did not take the start",
+                ))
+            });
+        }
         Box::pin(async { Ok(json!({ "accepted": true })) })
     }
 
@@ -2088,6 +2097,153 @@ async fn an_outcome_whose_steer_its_provider_refused_is_queued_once_under_a_seco
     );
     assert!(busy.provider.inputs().is_empty());
     assert!(prompt_deliverer.requests().is_empty());
+}
+
+async fn refused_notice_start(state: &ServiceState, code: &'static str) -> BusyCoordinator {
+    let mut busy = BusyCoordinator::start(state).await;
+    busy.provider.refuse_steers("turn_not_running");
+    report_child(
+        state,
+        &busy.authority,
+        "ready",
+        "waiting",
+        ("none", None),
+        "1",
+    );
+    child_result_delivery::tick(state, &mut ChildResultDeliveries::new(state))
+        .await
+        .unwrap();
+    let queued = busy.queue(state).await;
+    assert_eq!(queued.len(), 1);
+    let id = &queued[0].client_message_id;
+    assert!(id.as_str().ends_with("-queued"));
+    busy.end_turn(state).await;
+    *busy.provider.start_refusal.lock().unwrap() = Some(code);
+    let binding = &busy.coordinator.binding;
+    crate::agent_conversation::continuation::advance(state, &binding.agent_id, None)
+        .await
+        .unwrap_err();
+    let effect = state
+        .store
+        .agent_input_effect(&binding.interaction_session_id, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Failed);
+    assert_eq!(effect.provider_receipt.unwrap()["errorCode"], code);
+    let part = state
+        .store
+        .child_result_notice(&busy.child.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(part.heard, None);
+    assert_eq!(part.heard_turn, None);
+    assert!(part.pending.is_some());
+    busy
+}
+
+#[tokio::test]
+async fn a_refused_start_after_a_refused_steer_delivers_the_child_result_once() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let busy = refused_notice_start(&state, "turn_busy").await;
+    *busy.provider.start_refusal.lock().unwrap() = None;
+    let agent = &busy.coordinator.binding.agent_id;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    for _ in 0..2 {
+        crate::agent_conversation::continuation::advance(&state, agent, None)
+            .await
+            .unwrap();
+    }
+    let inputs = busy.provider.inputs();
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[1], inputs[0]);
+    assert!(inputs[1].contains("fix-12"));
+    assert!(busy.queue(&state).await.is_empty());
+    let part = state
+        .store
+        .child_result_notice(&busy.child.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(part.heard.is_some());
+    assert_eq!(part.pending, None);
+}
+
+#[tokio::test]
+async fn a_refused_start_stops_after_three_attempts_until_the_leads_next_turn() {
+    use crate::agent_conversation::continuation::advance;
+
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let busy = refused_notice_start(&state, "turn_busy").await;
+    let binding = &busy.coordinator.binding;
+    let agent = &binding.agent_id;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    for (attempts, delay) in [(1, 1000), (2, 2000), (3, 0)] {
+        let refused = state
+            .store
+            .refused_child_result_start(&binding.interaction_session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert_eq!(busy.provider.inputs().len(), attempts);
+        let part = state
+            .store
+            .child_result_notice(&busy.child.operation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(part.pending.is_some());
+        assert_eq!(part.heard, None);
+        assert!(busy.queue(&state).await.is_empty());
+        let retry = |now| crate::child_result_notices::retry(&state, binding, now);
+        if attempts == 3 {
+            assert_eq!(retry(i64::MAX).await.unwrap(), None);
+            assert!(busy.queue(&state).await.is_empty());
+            break;
+        }
+        let at = refused.updated_at_ms + delay;
+        assert_eq!(retry(at - 1).await.unwrap(), Some(at));
+        assert!(busy.queue(&state).await.is_empty());
+        assert_eq!(retry(at).await.unwrap(), None);
+        advance(&state, agent, None).await.unwrap_err();
+    }
+    *busy.provider.start_refusal.lock().unwrap() = None;
+    *busy.provider.steer_refusal.lock().unwrap() = None;
+    let intent = crate::agent_inbox::input_intent(
+        &busy.coordinator.binding,
+        "new-turn".into(),
+        "Continue".into(),
+    )
+    .unwrap();
+    state
+        .agent_conversations
+        .start_turn_intent(&intent, None)
+        .await
+        .unwrap();
+    advance(&state, agent, None).await.unwrap();
+    assert_eq!(busy.provider.steered(), [busy.provider.inputs()[0].clone()]);
+}
+
+#[tokio::test]
+async fn a_known_account_failure_holds_the_refused_notice() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let busy = refused_notice_start(&state, "authentication_failed").await;
+    let binding = &busy.coordinator.binding;
+    assert_eq!(
+        crate::child_result_notices::retry(&state, binding, i64::MAX)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(busy.queue(&state).await.is_empty());
+    assert_eq!(busy.provider.inputs().len(), 1);
 }
 
 #[tokio::test]

@@ -851,6 +851,7 @@ struct ServiceState {
     /// What the Host pass read of the terminal children whose inspections
     /// child-result delivery keeps.
     child_hosts: Arc<child_result_delivery::ChildHosts>,
+    child_result_retries: child_result_notices::Retries,
     wake_watch: Arc<interaction_wake::QueuedWakeWatch>,
     /// The Agents that keep a change for their rest (#3902).
     at_rest: Arc<agent_runtime_at_rest::AtRestWatch>,

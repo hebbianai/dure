@@ -27,8 +27,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dure_app::{
     AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1,
-    CHILD_RESULT_NOTICE_SCHEMA_VERSION_V1, ChildOutcomeV1, ChildResultNoticeV1,
-    ChildResultPendingNoticeV1, OperationIdV1, child_results_notice,
+    AgentInteractionSessionIdV1, AgentTurnFailureReasonV1, CHILD_RESULT_NOTICE_SCHEMA_VERSION_V1,
+    ChildOutcomeV1, ChildResultNoticeV1, ChildResultPendingNoticeV1, OperationIdV1,
+    child_results_notice,
 };
 
 use crate::agent_conversation_api::{
@@ -37,6 +38,91 @@ use crate::agent_conversation_api::{
 };
 use crate::agent_inbox::input_intent;
 use crate::{BackendDispatchError, ServiceState, now_ms};
+
+/// Only the retry budget is local. A restart finds the unread parts in the store.
+pub(crate) type Retries =
+    std::sync::Mutex<BTreeMap<AgentInteractionSessionIdV1, (AgentClientMessageIdV1, u32)>>;
+
+/// The first start counts. Notifications and periodic delivery passes for
+/// the same refusal must neither spend another try nor bypass its delay.
+const START_TRIES: u32 = 3;
+
+pub(crate) async fn retry(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    now: i64,
+) -> Result<Option<i64>, &'static str> {
+    let session = &binding.interaction_session_id;
+    let Some(refused) = state
+        .store
+        .refused_child_result_start(session)
+        .await
+        .map_err(|_| "child_result_notice_store_failed")?
+    else {
+        return Ok(None);
+    };
+    let Some(page) = crate::agent_conversation_outcome::read_tail(&state.store, binding, 1)
+        .await
+        .map_err(|_| "agent_conversation_store_failed")?
+    else {
+        return Ok(None);
+    };
+    let runtimes = &state.agent_conversation_runtimes;
+    if runtimes.reattach_failure(binding).is_some()
+        || !runtimes
+            .resolve(binding)
+            .is_ok_and(|provider| provider.connection_open())
+        || !binding.history_complete
+        || !page.pending_requests.is_empty()
+        || page.latest_failure.as_ref().is_some_and(|failure| {
+            failure.reason != AgentTurnFailureReasonV1::ProviderError
+                || failure.held_until_ms.is_some_and(|until| until > now)
+        })
+    {
+        return Ok(None);
+    }
+    let mut tries = 0;
+    if page.active_turn.is_none() && refused.intent.runtime == binding.runtime {
+        if refused
+            .provider_receipt
+            .as_ref()
+            .and_then(|v| v["errorCode"].as_str())
+            .is_some_and(|code| {
+                AgentTurnFailureReasonV1::from_token(code)
+                    .is_some_and(|reason| reason != AgentTurnFailureReasonV1::ProviderError)
+                    || crate::runtime_login_failures::login_words(code, None).is_some()
+            })
+        {
+            return Ok(None);
+        }
+        tries = state
+            .child_result_retries
+            .lock()
+            .unwrap()
+            .get(session)
+            .filter(|(id, _)| id == &refused.intent.client_message_id)
+            .map_or(1, |(_, tries)| *tries);
+    }
+    if tries >= START_TRIES {
+        return Ok(None);
+    }
+    let at = refused.updated_at_ms.saturating_add(
+        crate::agent_conversation::continuation::retry_delay_ms(tries),
+    );
+    if tries > 0 && now < at {
+        return Ok(Some(at));
+    }
+    let _delivery = state.agent_manager_lock.read().await;
+    let next = requeue_dropped(state, binding)
+        .await
+        .map_err(|_| "child_result_notice_store_failed")?;
+    let mut retries = state.child_result_retries.lock().unwrap();
+    retries.remove(session);
+    if let Some(next) = next {
+        retries.insert(session.clone(), (next, tries + 1));
+    }
+    Ok(None)
+}
 
 /// A change to one child's part in its parent's notice.
 pub(crate) struct NoticeUpdate {
@@ -76,23 +162,24 @@ pub(crate) async fn update(
     binding: &AgentInteractionBindingV1,
     updates: Vec<NoticeUpdate>,
 ) -> Result<Vec<ChildResultNoticeV1>, BackendDispatchError> {
-    pass(state, binding, updates, Steering::AtNextStep).await
+    let notice = pass(state, binding, updates, Steering::AtNextStep).await?;
+    Ok(notice.recorded.into_values().collect())
 }
 
 /// Whether a pass may give a running turn what it delivers.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Steering {
     AtNextStep,
-    /// The turn is being stopped: what is delivered waits for the next one.
+    /// Dure is putting back unread input. Let the queue decide which turn takes it.
     QueueOnly,
 }
 
-async fn pass(
-    state: &ServiceState,
-    binding: &AgentInteractionBindingV1,
+async fn pass<'a>(
+    state: &'a ServiceState,
+    binding: &'a AgentInteractionBindingV1,
     updates: Vec<NoticeUpdate>,
     steering: Steering,
-) -> Result<Vec<ChildResultNoticeV1>, BackendDispatchError> {
+) -> Result<Notice<'a>, BackendDispatchError> {
     let mut notice = Notice::read(state, binding, steering).await?;
     notice.settle().await?;
     for update in updates {
@@ -110,7 +197,7 @@ async fn pass(
     for other in std::mem::take(&mut notice.others) {
         notice.withdraw(&other).await?;
     }
-    Ok(notice.recorded.into_values().collect())
+    Ok(notice)
 }
 
 /// Serves one agent conversation operation for a client, a read in `form`
@@ -145,7 +232,7 @@ pub(crate) async fn serve(
     if operation == INTERRUPT_TURN_OPERATION
         && let Ok(interrupted) = &result
     {
-        requeue_dropped(state, interrupted).await;
+        requeue_interrupted(state, interrupted).await;
     }
     if operation == crate::agent_conversation_api::READ_OPERATION
         && let Ok(read) = &mut result
@@ -157,7 +244,7 @@ pub(crate) async fn serve(
     Some(result)
 }
 
-/// How many times a pass that puts back what a Stop dropped is tried: each
+/// How many times a pass that puts back a dropped notice is tried: each
 /// try reads the notice again, after a pass that ran meanwhile or a turn
 /// that took the waiting notice.
 const REQUEUE_TRIES: usize = 3;
@@ -170,7 +257,7 @@ const REQUEUE_TRIES: usize = 3;
 /// stopped the turn it began. Best effort: the turn is stopped either way,
 /// and what waits again is recorded, so a later pass or a restart queues it
 /// if these tries don't.
-async fn requeue_dropped(state: &ServiceState, interrupt: &serde_json::Value) {
+async fn requeue_interrupted(state: &ServiceState, interrupt: &serde_json::Value) {
     let receipt = &interrupt["receipt"];
     let own = receipt["request"]["clientMessageId"].as_str();
     let dropped: Vec<_> = receipt["providerReceipt"]["cancelledClientMessageIds"]
@@ -206,19 +293,31 @@ async fn requeue_dropped(state: &ServiceState, interrupt: &serde_json::Value) {
             .await
             .map_err(failed)?
             .ok_or_else(|| BackendDispatchError::from("agent_conversation_not_found"))?;
-        let mut tries = 1;
-        loop {
-            match pass(state, &binding, Vec::new(), Steering::QueueOnly).await {
-                Ok(_) => return Ok(()),
-                Err(_) if tries < REQUEUE_TRIES => tries += 1,
-                Err(error) => return Err(error),
-            }
-        }
+        requeue_dropped(state, &binding).await.map(drop)
     };
     if requeued.await.is_err() {
         crate::backend_log::record(crate::backend_log::event::notice_not_requeued(
             crate::backend_log::event::ConversationId::of(&conversation),
         ));
+    }
+}
+
+async fn requeue_dropped(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) -> Result<Option<AgentClientMessageIdV1>, BackendDispatchError> {
+    let mut tries = 1;
+    loop {
+        match pass(state, binding, Vec::new(), Steering::QueueOnly).await {
+            Err(_) if tries < REQUEUE_TRIES => tries += 1,
+            result => {
+                let notice = result?;
+                return Ok(notice
+                    .parts
+                    .into_values()
+                    .find_map(|part| Some(part.pending?.input_id)));
+            }
+        }
     }
 }
 
@@ -316,6 +415,18 @@ impl<'a> Notice<'a> {
                     self.changed = true;
                 }
                 InputState::Taken | InputState::Canceled => self.hear(&id),
+                // The continuation loop owns the pause after a refused start.
+                InputState::Undelivered
+                    if self.steering == Steering::AtNextStep
+                        && self
+                            .state
+                            .store
+                            .refused_child_result_start(&self.binding.interaction_session_id)
+                            .await
+                            .map_err(|_| {
+                                BackendDispatchError::from("child_result_notice_store_failed")
+                            })?
+                            .is_some() => {}
                 // A notice recorded before a crash cut its delivery short.
                 InputState::Undelivered | InputState::SteerRefused => self.changed = true,
             }

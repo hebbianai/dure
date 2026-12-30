@@ -732,6 +732,7 @@ fn open_service(
         agent_directory_root: context.agent_directory_root,
         run_links: Default::default(),
         child_hosts: Default::default(),
+        child_result_retries: Default::default(),
         wake_watch: Default::default(),
         at_rest: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),

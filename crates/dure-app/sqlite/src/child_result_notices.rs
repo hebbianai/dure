@@ -27,6 +27,33 @@ CREATE TABLE IF NOT EXISTS child_result_notices (
 ];
 
 impl SqliteDomainStore {
+    /// A refused start whose notice still waits outside the queue.
+    pub async fn refused_child_result_start(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+    ) -> Result<Option<dure_app::AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
+        let waiting = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT json_extract(record_json, '$.pending.inputId') AS pending \
+             FROM child_result_notices WHERE interaction_session_id = ?1 \
+             AND json_valid(record_json) AND pending IS NOT NULL",
+        )
+        .bind(session.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_child_result_notices", error))?;
+        for pending in waiting {
+            if let Some(id) = pending.strip_suffix("-dropped")
+                && let Ok(input) = AgentClientMessageIdV1::new(id)
+                && let Some(effect) = self.agent_input_effect(session, &input).await?
+                && effect.state == dure_app::AgentTurnEffectStateV1::Failed
+                && !dure_app::agent_input_is_unanswered(effect.provider_receipt.as_ref())
+            {
+                return Ok(Some(effect));
+            }
+        }
+        Ok(None)
+    }
+
     /// The children's parts in the notices of one parent conversation.
     pub async fn child_result_notices(
         &self,
@@ -141,13 +168,22 @@ impl SqliteDomainStore {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|error| map_sqlx("write_child_result_notices", error))?;
-        let parts = unhear_on(&mut tx, conversation, dropped).await?;
-        put_on(&mut tx, &parts).await?;
+        let parts = unhear_and_save_on(&mut tx, conversation, dropped).await?;
         tx.commit()
             .await
             .map_err(|error| map_sqlx("write_child_result_notices", error))?;
         Ok(parts)
     }
+}
+
+pub(crate) async fn unhear_and_save_on(
+    connection: &mut SqliteConnection,
+    conversation: &AgentInteractionSessionIdV1,
+    dropped: &[AgentClientMessageIdV1],
+) -> Result<Vec<ChildResultNoticeV1>, DomainStoreErrorV1> {
+    let parts = unhear_on(connection, conversation, dropped).await?;
+    put_on(connection, &parts).await?;
+    Ok(parts)
 }
 
 /// A stopped agent keeps its own queue. Only moved workers can have
@@ -169,7 +205,7 @@ pub(crate) async fn stopped_on(
 }
 
 /// Transfer moved parts now. Return local changes to the caller, which
-/// only commits them for a turn interrupt.
+/// commits them for an interrupt or a refused start.
 async fn unhear_on(
     connection: &mut SqliteConnection,
     conversation: &AgentInteractionSessionIdV1,
