@@ -11,12 +11,17 @@ const PROJECT_ROOT_REFUSALS = Object.freeze({
     "that other users cannot write to. Fix the folder or choose another, then retry.",
 });
 
-/** Guidance for a typed project-root refusal, or undefined for any other code. */
-export function projectRootRefusal(remoteCode, platform = process.platform) {
-  if (remoteCode === "backend_project_root_writable_by_others" && platform === "win32") {
+/** Guidance for a typed project-root refusal, or undefined for any other code.
+ * `otherAccount`, which only a backend on Windows sends, names an account that
+ * counts. */
+export function projectRootRefusal(remoteCode, otherAccount, platform = process.platform) {
+  if (remoteCode === "backend_project_root_writable_by_others" && (otherAccount || platform === "win32")) {
     return {
       disposition: "terminal",
-      message: "To use a folder other accounts can change, choose it in Dure’s main window.",
+      message: otherAccount
+        ? `Other accounts can change this folder, and “${otherAccount}” can sign in to this computer. ` +
+          "To use the folder, choose it in Dure’s main window."
+        : "To use a folder other accounts can change, choose it in Dure’s main window.",
     };
   }
   return Object.hasOwn(PROJECT_ROOT_REFUSALS, remoteCode)

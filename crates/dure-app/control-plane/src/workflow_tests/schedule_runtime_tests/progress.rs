@@ -1156,3 +1156,92 @@ async fn the_whole_review_has_one_deadline_and_the_due_minute_still_fires() {
     assert_eq!(runs[0].trigger.scheduled_for_ms(), Some(13 * MINUTE));
     assert_eq!(reason(&state, "run-daily-2").await, Value::Null);
 }
+
+#[tokio::test]
+async fn schedule_list_shows_only_removal_pauses_to_clients_that_read_them() {
+    let (root, state, _, _) = fixture(vec![]).await;
+    prepare_project(&root, &state).await;
+    let form = ScheduleForm::of(&[
+        "schedule.removal_pause_v1".into(),
+        "schedule.progress_v1".into(),
+    ]);
+    three_failures(&state, "auto").await;
+    tick(&state, 13 * MINUTE).await.unwrap();
+    let mut put = serde_json::to_value(schedule("daily")).unwrap();
+    let list = json!({"schemaVersion":1,"maxItems":10});
+    for (rev, on) in [true, false, true, false, true].into_iter().enumerate() {
+        put["expectedRevision"] = rev.into();
+        put["idempotencyKey"] = format!("daily-{rev}").into();
+        put["enabled"] = on.into();
+        if rev == 3 {
+            put["pausedByRemoval"] = true.into();
+        } else {
+            put.as_object_mut().unwrap().remove("pausedByRemoval");
+        }
+        schedule_runtime::invoke(&state, form, "schedule.put", &put)
+            .await
+            .unwrap();
+        let rows = schedule_runtime::invoke(&state, form, "schedule.list", &list)
+            .await
+            .unwrap();
+        let auto = &rows["schedules"][0];
+        assert!(auto.get("autoPause").is_some());
+        assert!(auto.get("pausedByRemoval").is_none());
+        let daily = &rows["schedules"][1];
+        assert_eq!(daily["enabled"], on);
+        assert_eq!(
+            daily.get("pausedByRemoval"),
+            (rev == 3).then_some(&Value::Bool(true))
+        );
+        assert!(daily.get("autoPause").is_none());
+        let older = read(&state, "schedule.list", list.clone(), true).await;
+        assert!(older["schedules"][1].get("pausedByRemoval").is_none());
+    }
+}
+
+/// Released CLIs refuse a whole answer over a key they don't know (#3734).
+#[tokio::test]
+async fn only_a_client_that_reads_account_keeps_is_told_which_one_stopped_a_run() {
+    let (root, state, _, _) = fixture(vec![]).await;
+    prepare_project(&root, &state).await;
+    state
+        .store
+        .put_schedule(&schedule("daily"), 0)
+        .await
+        .unwrap();
+    failed(
+        &state,
+        "daily",
+        1,
+        dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
+    )
+    .await;
+    crate::project_accounts::name_project(&state, "notes");
+    crate::project_accounts::keep_for(&state.home, "codex", "default", "notes");
+    let list = json!({"schemaVersion":1,"maxItems":10});
+    let inspect = json!({"schemaVersion":1,"idempotencyKey":"run-daily-1"});
+    for (operation, body) in [
+        ("schedule.occurrences", list),
+        ("schedule.inspect", inspect),
+    ] {
+        let run = |answer: Value| {
+            let one = answer.get("occurrence").cloned();
+            one.unwrap_or_else(|| answer["occurrences"][0].clone())
+        };
+        let older = run(read(&state, operation, body.clone(), true).await);
+        assert_eq!(
+            older["errorCode"],
+            dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1
+        );
+        assert!(older.get("accountKeep").is_none(), "{older}");
+        let form = ScheduleForm::of(&[dure_app::ACCOUNT_KEEPS_CAPABILITY_V1.into()]);
+        let current = run(schedule_runtime::invoke(&state, form, operation, &body)
+            .await
+            .unwrap());
+        assert_eq!(
+            current["accountKeep"]["keptFor"],
+            json!(["notes"]),
+            "{current}"
+        );
+    }
+}

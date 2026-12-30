@@ -2,6 +2,7 @@
 //! conversation on one of that provider's logins, in the kind of view it has
 //! (Chat or terminal), and stays the same Agent.
 
+use super::admission::TargetActivation;
 use super::*;
 use dure_app::{ProviderCredentialProfileStore as _, ProviderRecoveryStore as _};
 
@@ -20,9 +21,10 @@ use dure_app::{ProviderCredentialProfileStore as _, ProviderRecoveryStore as _};
 pub(super) async fn admit(
     state: &ServiceState,
     body: &AgentRuntimeTransitionApplyBodyV1,
-    immediate: bool,
+    activation: TargetActivation,
     source: &AgentRuntimeSelectionV1,
     target_provider: &ProviderIdV1,
+    manual_override: Option<&crate::project_accounts::ProjectAccountsManualMoveOverrideV1>,
 ) -> Result<AgentRuntimeLaunchSelectionV1, crate::BackendDispatchError> {
     // Another provider runs one of its own logins, never the source's.
     let Some(target_execution_profile) = &body.target_execution_profile else {
@@ -30,7 +32,7 @@ pub(super) async fn admit(
             "agent_runtime_transition_request_invalid",
         ));
     };
-    if !immediate || source.interaction_profile != body.target_interaction_profile {
+    if activation.defers_target() || source.interaction_profile != body.target_interaction_profile {
         return Err(crate::BackendDispatchError::terminal(
             "agent_runtime_transition_request_invalid",
         )
@@ -118,7 +120,7 @@ pub(super) async fn admit(
                 .and_then(|obs| obs.group_identity.as_deref()),
         );
     }
-    let mut target_identities = if project_set.is_restricted() {
+    let mut target_identities = if project_set.needs_check() {
         crate::project_accounts::observe_identities(
             state,
             target_provider,
@@ -143,7 +145,7 @@ pub(super) async fn admit(
             None => dure_app::ProviderRecoveryAccountIdentitiesV1::default(),
         }
     };
-    if target_policy.as_ref().is_some_and(|p| !p.groups.is_empty()) || project_set.is_restricted() {
+    if target_policy.as_ref().is_some_and(|p| !p.groups.is_empty()) || project_set.needs_check() {
         target_identities.insert_login(
             target_execution_profile,
             target_obs
@@ -151,7 +153,7 @@ pub(super) async fn admit(
                 .and_then(|obs| obs.group_identity.as_deref()),
         );
     }
-    match crate::project_accounts::check_move_boundary(dure_app::AccountMoveBoundaryRequestV1 {
+    match dure_app::decide_account_move(dure_app::AccountMoveBoundaryRequestV1 {
         set: &project_set,
         source_provider: &source.provider_id,
         source: dure_app::CrossProviderMoveSideV1 {
@@ -180,10 +182,41 @@ pub(super) async fn admit(
     }) {
         dure_app::AccountMoveBoundaryV1::Allowed => {}
         dure_app::AccountMoveBoundaryV1::OutsideProjectSet => {
-            return Err(crate::project_accounts::not_allowed_for_set(
-                &project_set,
+            let target = dure_provider_profile::ManualMovePermitTargetV1::Account {
+                provider_id: target_provider.clone(),
+                account_id: target_execution_profile
+                    .reference_id()
+                    .unwrap_or(dure_app::PROVIDER_DEFAULT_ACCOUNT_ID_V1)
+                    .to_owned(),
+            };
+            if !crate::project_accounts::verify_manual_move_override(
+                state,
+                &source.agent_id,
+                &target,
+                manual_override,
                 false,
-            ));
+            )
+            .await?
+            {
+                if let Some(reason) = project_set.keep_refusal(
+                    target_provider,
+                    target_execution_profile,
+                    &target_registered,
+                    &target_identities,
+                ) {
+                    return Err(crate::project_accounts::keep_error(
+                        state,
+                        target_provider,
+                        target_execution_profile,
+                        reason,
+                    )
+                    .await);
+                }
+                return Err(crate::project_accounts::not_allowed_for_set(
+                    &project_set,
+                    false,
+                ));
+            }
         }
         dure_app::AccountMoveBoundaryV1::OutsideGroup => {
             let source_name = crate::agent_recovery::display_account_name(
@@ -214,6 +247,14 @@ pub(super) async fn admit(
             ));
         }
     }
+    // Recovery has read the login itself, and takes a refusal for the login's
+    // own fault.
+    if activation != TargetActivation::Recovery
+        && let Some(reading) = target_obs
+        && reading.used_up_until(observed_at_ms).is_some()
+    {
+        still_at_limit(state, target_provider, target_execution_profile).await?;
+    }
     launch_selection(
         &state.agent_providers,
         source,
@@ -233,18 +274,49 @@ pub(super) async fn admit(
     })
 }
 
+/// Refuses a move onto a login that is still at its limit. It was so when last
+/// read, which may be a while ago, so it is read again first. One that can't be
+/// read says nothing of today: a plan changes, or a provider resets early.
+async fn still_at_limit(
+    state: &ServiceState,
+    target_provider: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+) -> Result<(), crate::BackendDispatchError> {
+    crate::account_usage::read_again(state, target_provider).await;
+    let now_ms = now_ms().map_err(|_| "agent_runtime_clock_unavailable")?;
+    let reading = state
+        .credential_profiles
+        .observe_profile_login(target_provider, login, now_ms)
+        .await;
+    let still = reading.is_some_and(|reading| {
+        reading.used_up_until(now_ms).is_some()
+            && reading.usage.captured_at_ms.is_some_and(|read_at_ms| {
+                now_ms - read_at_ms < crate::account_usage::READ_WITHIN_MS
+            })
+    });
+    if !still {
+        return Ok(());
+    }
+    let target = dure_app::provider_display_name(target_provider.as_str());
+    Err(
+        crate::BackendDispatchError::terminal(super::deferred::AT_LIMIT).with_message(&format!(
+            "{target} is still at its limit, so the agent did not go there."
+        )),
+    )
+}
+
 /// What a terminal must show before a move stops it: no unsent text of its
-/// person, and a conversation Dure can read, since the other provider is told
-/// nothing else of the work.
+/// person, where `unsent_in` is asked for it, and a conversation Dure can read,
+/// since the other provider is told nothing else of the work.
 pub(super) async fn admit_terminal(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     target_provider: &ProviderIdV1,
-    inspection: &HmuxSessionInspection,
+    unsent_in: Option<&HmuxSessionInspection>,
     conversation: Option<&str>,
 ) -> Result<(), crate::BackendDispatchError> {
     let target = dure_app::provider_display_name(target_provider.as_str());
-    if !inspection.is_exited_exact() && inspection.holds_unsent_text() {
+    if unsent_in.is_some_and(|shown| !shown.is_exited_exact() && shown.holds_unsent_text()) {
         return Err(
             source_busy(AgentBusyReason::InputPending, None).with_message(&format!(
                 "The agent's terminal has unsent text. Send or clear it, then go on with \
@@ -319,17 +391,17 @@ fn starts_moved_agents(
 /// Whether recovery can move the Agent of `source` to `provider` on `login` by
 /// itself: it takes a moved Agent, and has the Agent's permission mode or a
 /// stricter one. Recovery asks before it stops anything; `admit` checks the
-/// organizations too. So far it moves Agents only away from Claude, though a
-/// person may move one back: nothing yet keeps an Agent from going to and fro
-/// between two providers at their limits.
+/// organizations too. Agents go both ways between Claude Code and Codex.
 pub(crate) fn takes_agent(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     provider: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
 ) -> bool {
-    source.provider_id.as_str() == "claude"
-        && starts_moved_agents(state, source, provider)
+    matches!(
+        (source.provider_id.as_str(), provider.as_str()),
+        ("claude", _) | ("codex", "claude")
+    ) && starts_moved_agents(state, source, provider)
         && launch_selection(&state.agent_providers, source, provider, login, None).is_ok()
 }
 
@@ -379,6 +451,7 @@ fn launch_selection(
                         hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                     account_moved: false,
                     launch_features: &Default::default(),
+                    names_default_mode: false,
                 })
                 .map(|plan| plan.is_some()),
         };

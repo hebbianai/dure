@@ -4,7 +4,7 @@ use super::*;
 use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1};
 use crate::claude_structured_runtime::cloud as claude;
 use crate::managed_structured_runtime::cloud;
-use crate::provider_login_observation::ProviderLoginObservationV1;
+use crate::provider_login_observation::{ProviderLoginObservationV1, ROOM_PERCENT, measured};
 use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentSpawnPreviewIntentV1, AgentSpawnWorktreePolicyV1,
     OperationIdV1, ProviderIdV1, ProviderRecoveryStore,
@@ -16,8 +16,6 @@ use std::time::Duration;
 
 pub(crate) const CHOOSE_PLACE: &str = "agent_spawn.choose_place";
 
-/// What a login must have left for a task nobody sent there by name.
-pub(crate) const ROOM_PERCENT: f64 = 15.0;
 /// The task is better off here than waiting longer for an answer.
 pub(crate) const CHOOSE_PLACE_CHECKS: Duration = Duration::from_secs(45);
 
@@ -413,7 +411,7 @@ async fn blocked_account(
         .provider_recovery_policy(provider)
         .await
         .ok()??;
-    let accounts = if project_set.is_restricted() {
+    let accounts = if project_set.needs_check() {
         crate::project_accounts::build_effective_policy(state, project_set, &policy, now)
             .await
             .ok()?
@@ -502,15 +500,6 @@ async fn trust(
 /// A login without a reading may be used: nothing says that it is near a limit.
 fn has_room(login: Option<&ProviderLoginObservationV1>) -> bool {
     login.is_none_or(|login| login.has_included_room(ROOM_PERCENT))
-}
-
-/// Whether a recent reading says how much of the plan is used.
-pub(crate) fn measured(login: Option<&ProviderLoginObservationV1>, now: i64) -> bool {
-    login.is_some_and(|ProviderLoginObservationV1 { usage, .. }| {
-        (usage.five_hour.is_some() || usage.weekly.is_some())
-            && (usage.captured_at_ms)
-                .is_some_and(|at| dure_app::ProviderRecoveryUsageV1::is_recent(at, now))
-    })
 }
 
 fn reader(folder: &Path) -> GitReader {

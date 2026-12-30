@@ -192,6 +192,27 @@ included. Changing the app's identifier or team means changing the rule in
 person's permission belongs to the helper's identifier and team, so an update
 keeps it.
 
+### Session starter
+
+macOS ties local network permission to the build UUID of the responsible
+program, so rebuilding the session starter on every release would prompt people
+again after every update (#4060). Instead, the pre-signed starter archive
+(`session-starter.tar`) and its receipt (`session-starter.json`) are committed
+under `src-tauri/resources/session-starter/` and copied unchanged into
+`Contents/Resources/resources/session-starter` by
+[`src-tauri/tauri.macos.conf.json`](../../src-tauri/tauri.macos.conf.json). No
+release builds or re-signs it.
+
+When the starter itself must change, a maintainer reads its code on `main`,
+dispatches [`.github/workflows/session-starter.yml`](../../.github/workflows/session-starter.yml)
+for that exact `main` commit (which builds, Developer ID signs with the hardened
+runtime and no entitlements, notarizes, and staples it via
+`scripts/sign-session-starter.mjs`), and commits the resulting archive and
+receipt in a pull request. `validate-release-assets.mjs` refuses a release when
+the bundled archive or receipt is missing, differs from the committed bytes,
+fails Developer ID / hardened-runtime / notarization checks, claims any
+entitlement, or has a build UUID that differs from `session-starter.json`.
+
 ## Reconcile versions after each release
 
 A release never changes `main`. The version job commits the seven version
@@ -391,6 +412,21 @@ after the tag exists, so every run asks for `macos-release` approval twice.
 On macOS the package takes `tauri.macos-package.conf.json` too: `hmux` and
 `hmux-runtime` in `Contents/MacOS` are links to the one copy in the CLI
 payload, not a second copy.
+
+A release takes `tauri.host-tools.conf.json` as well: the app and the Linux
+packages carry no programs for SSH Hosts, only the size and SHA-256 of each
+(`download.json`). The macOS build publishes the programs, after it signed its
+own, as `Dure_host-tools_X.Y.Z_<platform>.tar.gz`, one for each of three
+platforms, and the app downloads the one of the version its list names when a
+Host first needs it. The build, the draft, `verify` and `publish` each stop when an archive
+is missing or holds other programs than the app lists. The draft, `verify` and
+`publish` compare the lists in both Debian packages too, and `linux-sign`
+compares each AppImage's list with its Debian package's before it signs them.
+The Mac programs are no longer inside the notarized app, so the build, and
+`verify` on a Mac, check them for Developer ID, the hardened runtime, a
+timestamp and no entitlements. Never remove these files
+from a published release: apps of that version still ask for them. A build
+without the release workflow carries the programs it staged.
 
 The build job runs `tauri build --bundles app`, which compiles, signs and
 notarizes the app and writes the signed updater archive, and then packages the
@@ -698,7 +734,7 @@ from the new supply.
 `verify`, `publish`, `metadata-only` and `recover-draft` detect Linux from the
 run itself: when `linux-sign` succeeded they also download
 `release-linux-assets-vX.Y.Z`, rebuild the same `latest.json` from both
-artifacts and require all twelve files; otherwise they require exactly the four
+artifacts and require every file of both; otherwise they require exactly the
 macOS files. A `publish` that reuses a verify receipt downloads neither
 artifact and uses the detection only to require the receipt's file names.
 Publication writes the beta feed from the `latest.json` it downloads

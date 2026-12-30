@@ -1,4 +1,4 @@
-#[path = "../src/fixture_files.rs"]
+#[path = "../../provider-runtime/src/fixture_files.rs"]
 pub mod fixture_files;
 
 #[path = "support/blocking_stream.rs"]
@@ -315,21 +315,29 @@ fn persistent_transport_fences_actions_and_streams_durable_invalidations() {
             "profileDirectoryName": "claude-work"
         }),
     );
-    assert_eq!(credential_profile["kind"], "dure.backend.response");
-    assert_eq!(
-        credential_profile["result"]["profile"]["referenceId"],
-        "acc-profile-a"
-    );
-    assert_eq!(
-        credential_profile["result"]["profile"]["providerId"],
-        "claude"
-    );
-    assert!(
-        credential_profile["result"]["profile"]["credentialGeneration"]
-            .as_str()
-            .is_some_and(|generation| generation.starts_with("credential-v2-"))
-    );
-    assert!(!credential_profile.to_string().contains("claude-work"));
+    if cfg!(windows) {
+        assert_eq!(credential_profile["kind"], "dure.backend.error");
+        assert_eq!(
+            credential_profile["error"]["code"],
+            "credential_multiple_accounts_unsupported"
+        );
+    } else {
+        assert_eq!(credential_profile["kind"], "dure.backend.response");
+        assert_eq!(
+            credential_profile["result"]["profile"]["referenceId"],
+            "acc-profile-a"
+        );
+        assert_eq!(
+            credential_profile["result"]["profile"]["providerId"],
+            "claude"
+        );
+        assert!(
+            credential_profile["result"]["profile"]["credentialGeneration"]
+                .as_str()
+                .is_some_and(|generation| generation.starts_with("credential-v2-"))
+        );
+        assert!(!credential_profile.to_string().contains("claude-work"));
+    }
 
     let inspected = backend_request(
         &descriptor,

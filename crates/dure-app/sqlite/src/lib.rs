@@ -50,7 +50,9 @@ pub use agent_queue::context::{ContextAction, ContextAside, ContextStep, Unconfi
 mod agent_queued_steer;
 mod agent_read_marks;
 mod agent_recovery;
-pub use agent_recovery::{AgentRecoveryReselectInputV1, SignedOutSwitchPoliciesV1};
+pub use agent_recovery::{
+    AgentRecoveryReselectInputV1, SignedOutSwitchPoliciesV1, resume_after_reset,
+};
 mod agent_recovery_pin;
 mod agent_runtime_at_rest;
 pub use agent_runtime_at_rest::{RestartOutcomes, RestartProcess};
@@ -115,6 +117,7 @@ pub mod slow_statements;
 mod stored_projection;
 mod tool_call_input;
 mod work_claims;
+pub use work_claims::{ClaimRun, ClaimRuntime};
 mod workflow;
 mod workflow_effect_bindings;
 mod workflow_graph;
@@ -142,7 +145,7 @@ pub use orchestration::{
     message_progress::OrchestrationMessageProgressV1,
     session_identity as orchestration_session_identity,
     wake_messages::{WokenInteractionV1, owner_work_message},
-    wake_retries::QueuedOrchestrationWakeV1,
+    wake_retries::{QueuedOrchestrationWakeV1, WakeDigest},
 };
 
 /// A bounded SQLite pool implementing the durable domain-store port.
@@ -817,6 +820,14 @@ impl AgentDispatchStopStore for SqliteDomainStore {
 }
 
 impl AgentTimelineStore for SqliteDomainStore {
+    fn unread_handovers<'a>(
+        &'a self,
+        session: &'a dure_app::AgentInteractionSessionIdV1,
+        input: &'a str,
+    ) -> DomainStoreFuture<'a, Vec<String>> {
+        Box::pin(agent_queue::unread_handovers(&self.pool, session, input))
+    }
+
     fn create_agent_interaction<'a>(
         &'a self,
         binding: &'a dure_app::AgentInteractionBindingV1,
@@ -978,17 +989,31 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
-    fn recover_agent_turn_effects<'a>(
+    fn recover_agent_turn_effects_with_idle<'a>(
         &'a self,
         binding: &'a dure_app::AgentInteractionBindingV1,
         at_ms: i64,
         queues_steers: bool,
+        provider_idle: bool,
     ) -> DomainStoreFuture<'a, ()> {
         Box::pin(agent_timeline::recover_turn_effects(
             &self.pool,
             binding,
             at_ms,
             queues_steers,
+            provider_idle,
+        ))
+    }
+
+    fn has_abandoned_queued_start<'a>(
+        &'a self,
+        binding: &'a dure_app::AgentInteractionBindingV1,
+        client_message_id: &'a dure_app::AgentClientMessageIdV1,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(agent_timeline::has_abandoned_queued_start(
+            &self.pool,
+            binding,
+            client_message_id,
         ))
     }
 

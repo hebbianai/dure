@@ -268,14 +268,18 @@ async fn the_drain_selects_one_input_through_existing_indexes() {
         crate::agent_queued_steer::Waiting::NonPerson,
         crate::agent_queued_steer::Waiting::Sent,
     ] {
-        for sql in [waiting.next(), waiting.next_batch()] {
+        for sql in [waiting.next(), waiting.next_batch(), waiting.position()] {
             let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
                 .bind(binding.interaction_session_id.as_str())
                 .bind(&binding.runtime.runtime_generation)
                 .bind(&binding.runtime.provider_epoch)
                 .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE);
-            if sql.contains("?6") {
+                .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
+                .bind(start_turn().turn_id.as_str().to_owned())
+                .bind(Some(200_i64));
+            if sql == waiting.position() {
+                query = query.bind("message");
+            } else if sql.contains("?8") {
                 query = query.bind(crate::agent_queued_steer::MAX_QUEUED_BATCH_SCAN);
             }
             let plan = query.fetch_all(&store.pool).await.unwrap();
@@ -294,7 +298,9 @@ async fn the_drain_selects_one_input_through_existing_indexes() {
                 "{waiting:?} {details:?}"
             );
             assert!(
-                !details.iter().any(|line| line.starts_with("SCAN ")),
+                !details
+                    .iter()
+                    .any(|line| line.contains("SCAN ") || line.contains("TEMP B-TREE")),
                 "{waiting:?} {details:?}"
             );
         }
@@ -471,6 +477,8 @@ async fn person_turn_isolation_queries_use_existing_indexes() {
         .bind(&binding.runtime.provider_epoch)
         .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
         .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
+        .bind(start_turn().turn_id.as_str())
+        .bind(None::<i64>)
         .fetch_all(&store.pool)
         .await
         .unwrap();
@@ -773,7 +781,9 @@ async fn one_hundred_thirty_refused_messages_arrive_together_in_order_on_a_new_p
         let base_ms = 1_798_521_000_000_i64;
         for i in 1..=130 {
             let msg = sent_report(i, 1, base_ms + (i as i64) * 1_000, &pad);
+            // The reports waited before they were offered in a burst.
             let steer = AgentStartTurnIntentV1 {
+                requested_at_ms: base_ms + 130_000 + i as i64,
                 turn_id: turn1.turn_id.clone(),
                 ..msg.clone()
             };
@@ -791,7 +801,7 @@ async fn one_hundred_thirty_refused_messages_arrive_together_in_order_on_a_new_p
                     provider_receipt: Some(json!({
                         "errorCode": "dure_claude_sdk_host_turn_receipt_capacity_exceeded"
                     })),
-                    updated_at_ms: base_ms + (i as i64) * 1_000 + 1,
+                    updated_at_ms: steer.requested_at_ms + 1,
                 })
                 .await
                 .unwrap();
@@ -808,10 +818,10 @@ async fn one_hundred_thirty_refused_messages_arrive_together_in_order_on_a_new_p
                 .unwrap();
         }
 
-        // Same process (runtime 1) must never be asked again in a loop.
+        // Same process (runtime 1) must not be asked again during the refusal pause.
         assert!(
             store
-                .claim_queued_agent_steer(&session, &runtime(1), base_ms + 200_000)
+                .claim_queued_agent_steer(&session, &runtime(1), base_ms + 135_000)
                 .await
                 .unwrap()
                 .is_none()
@@ -1695,6 +1705,20 @@ async fn batch_without_answer_retries_backend_once_protects_sent_and_stops_accep
         .await
         .unwrap()
         .unwrap();
+    // Process 2 acknowledged its own start. Only the steer below
+    // loses its answer when this process is replaced.
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: rt2.clone(),
+            client_message_id: turn2.client_message_id,
+            state: AgentTurnEffectStateV1::Accepted,
+            provider_receipt: Some(json!({"accepted": true})),
+            updated_at_ms: base_ms + 20_001,
+        })
+        .await
+        .unwrap();
     let retry_batch = store
         .claim_queued_agent_steer(&session, &rt2, base_ms + 20_002)
         .await
@@ -1853,7 +1877,7 @@ async fn non_person_turn_wait_position_counts_person_messages_once() {
     store.enqueue_agent_turn(&bg, None).await.unwrap();
 
     let mut tx = store.pool.begin().await.unwrap();
-    let candidate = crate::agent_queued_steer::candidate_on(&mut tx, &binding)
+    let candidate = crate::agent_queued_steer::candidate_on(&mut tx, &binding, None)
         .await
         .unwrap()
         .unwrap();
@@ -3062,4 +3086,765 @@ async fn unanswered_batch_start_with_inbox_primary_reopens_turn_on_late_acceptan
         .unwrap()
         .expect("follow-up message should join the reopened turn as a steer");
     assert_eq!(steer.intent.client_message_id, next_id);
+}
+
+fn failed_input(
+    intent: &AgentStartTurnIntentV1,
+    code: &str,
+    at_ms: i64,
+) -> AgentCompleteTurnEffectV1 {
+    AgentCompleteTurnEffectV1 {
+        schema_version: 1,
+        interaction_session_id: intent.interaction_session_id.clone(),
+        runtime: intent.runtime.clone(),
+        client_message_id: intent.client_message_id.clone(),
+        state: AgentTurnEffectStateV1::Failed,
+        provider_receipt: Some(json!({"errorCode": code})),
+        updated_at_ms: at_ms,
+    }
+}
+
+async fn queue_deliveries(store: &SqliteDomainStore, count: usize, sent_first: bool) {
+    for i in 1..=count {
+        let route = if sent_first && i == 1 {
+            dure_app::AgentQueuedInputRouteV1::Sent
+        } else {
+            dure_app::AgentQueuedInputRouteV1::Backend(None)
+        };
+        store
+            .queue_agent_input(&queued_input(i), None, route)
+            .await
+            .unwrap();
+    }
+}
+
+async fn prepare_delivery(
+    store: &SqliteDomainStore,
+    steer: bool,
+    generation: u32,
+    at: i64,
+) -> AgentStartTurnIntentV1 {
+    let session = interaction_binding().interaction_session_id;
+    let prepared = if steer {
+        store
+            .prepare_queued_agent_steer(&session, &runtime(generation), at)
+            .await
+    } else {
+        store
+            .prepare_queued_agent_turn(&session, &runtime(generation), at)
+            .await
+    };
+    prepared.unwrap().expect("queued delivery").intent
+}
+
+async fn abandon_delivery(
+    store: &SqliteDomainStore,
+    intent: &AgentStartTurnIntentV1,
+    idle: bool,
+    at: i64,
+) {
+    sqlx::query("UPDATE agent_turn_effects SET provider_receipt_json = json_set(provider_receipt_json, '$.owner', 'previous') \
+        WHERE interaction_session_id = ?1 AND client_message_id = ?2")
+        .bind(intent.interaction_session_id.as_str()).bind(intent.client_message_id.as_str())
+        .execute(&store.pool).await.unwrap();
+    let binding = store
+        .agent_interaction(&intent.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    for _ in 0..2 {
+        store
+            .recover_agent_turn_effects_with_idle(&binding, at, false, idle)
+            .await
+            .unwrap();
+    }
+}
+
+async fn late_accept(store: &SqliteDomainStore, intent: &AgentStartTurnIntentV1) {
+    let mut event = provider_event(
+        1,
+        vec![AgentTimelineMutationV1::AcceptInput {
+            client_message_id: intent.client_message_id.clone(),
+            accepted_at_ms: 500,
+        }],
+    );
+    event.event.runtime = intent.runtime.clone();
+    event.recorded_at_ms = 500;
+    store.apply_agent_provider_event(&event).await.unwrap();
+}
+
+fn diagnostics(page: &dure_app::AgentTimelinePageV1) -> Vec<&str> {
+    page.rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Error { code, .. }
+                if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
+            {
+                row.item
+                    .client_message_id
+                    .as_ref()
+                    .map(AgentClientMessageIdV1::as_str)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn single_backend_unanswered_start_live_retries_once_with_note_and_reopens_on_late_accept() {
+    let part = super::child_result_notices::notice("fix-12", Some("queued-input-1"));
+    let (child, text) = dure_app::child_results_notice(&[&part]).unwrap();
+    let remote = AgentNoticeV1::remote_message(AgentNoticeSenderV1 {
+        label: "worker".into(),
+        remote: None,
+    });
+    for notice in [None, Some(remote), Some(child)] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("single-start.sqlite")).await;
+        let mut input = queued_input(1);
+        if notice
+            .as_ref()
+            .is_some_and(|n| n.kind == dure_app::AgentNoticeKindV1::ChildResults)
+        {
+            input.input.clone_from(&text);
+        }
+        let session = &input.interaction_session_id;
+        store
+            .queue_agent_input(
+                &input,
+                None,
+                dure_app::AgentQueuedInputRouteV1::Backend(notice.as_ref()),
+            )
+            .await
+            .unwrap();
+        let first = prepare_delivery(&store, false, 1, 200).await;
+        let completion = failed_input(&first, dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE, 210);
+        for _ in 0..2 {
+            let result = store.complete_agent_turn_effect(&completion).await.unwrap();
+            assert_eq!(
+                result.provider_receipt.unwrap()["errorCode"],
+                dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE
+            );
+        }
+        let page = tail(&store).await;
+        assert!(page.active_turn.is_none());
+        assert_eq!(page.queued_inputs.inputs.len(), 1);
+        let queued = &page.queued_inputs.inputs[0];
+        assert_eq!(queued.notice, notice);
+        let Some(AgentInputReceiptV1::Queued { receipt }) = store
+            .inspect_agent_input(session, &queued.client_message_id)
+            .await
+            .unwrap()
+        else {
+            panic!("lost queued input")
+        };
+        assert_eq!(receipt.intent.requested_at_ms, input.requested_at_ms);
+        assert_eq!(receipt.intent.input, input.input);
+        let retry = prepare_delivery(&store, false, 1, 220).await;
+        assert!(
+            retry
+                .input
+                .starts_with(dure_app::POSSIBLE_DUPLICATE_NOTE_V1)
+        );
+        assert!(retry.input.contains(&input.input));
+        if let Some(expected) = &notice {
+            assert!(tail(&store).await.rows.iter().any(|row| row.item.client_message_id.as_ref() == Some(&retry.client_message_id)
+                && matches!(&row.item.body, AgentTimelineItemBodyV1::Notice {notice, ..} if notice == expected)));
+        }
+        let result = store
+            .complete_agent_turn_effect(&failed_input(
+                &retry,
+                dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+                230,
+            ))
+            .await
+            .unwrap();
+        assert!(dure_app::agent_input_is_unconfirmed(
+            result.provider_receipt.as_ref()
+        ));
+        let page = tail(&store).await;
+        assert!(page.queued_inputs.inputs.is_empty());
+        assert_eq!(
+            diagnostics(&page),
+            ["queued-input-1", "queued-input-1-queued"]
+        );
+        late_accept(&store, &retry).await;
+        assert_eq!(
+            tail(&store).await.active_turn.unwrap().turn_id,
+            retry.turn_id
+        );
+    }
+}
+
+#[tokio::test]
+async fn single_sent_and_person_unanswered_starts_are_never_retried() {
+    for origin in [None, Some(AgentInputOriginV1::Person)] {
+        for abandoned in [false, true] {
+            let root = TempDir::new().unwrap();
+            let store = provision(&root.path().join("protected-start.sqlite")).await;
+            let route = if origin.is_none() {
+                dure_app::AgentQueuedInputRouteV1::Sent
+            } else {
+                dure_app::AgentQueuedInputRouteV1::Backend(None)
+            };
+            store
+                .queue_agent_input(&queued_input(1), origin, route)
+                .await
+                .unwrap();
+            let first = prepare_delivery(&store, false, 1, 200).await;
+            if abandoned {
+                abandon_delivery(&store, &first, true, 210).await;
+            } else {
+                store
+                    .complete_agent_turn_effect(&failed_input(
+                        &first,
+                        dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+                        210,
+                    ))
+                    .await
+                    .unwrap();
+            }
+            let page = tail(&store).await;
+            assert_eq!(diagnostics(&page), ["queued-input-1"]);
+            assert!(page.active_turn.is_none());
+            assert!(page.queued_inputs.inputs.is_empty());
+            replace_runtime(&store, 1, 2, 220).await;
+            assert!(
+                store
+                    .prepare_queued_agent_turn(&first.interaction_session_id, &runtime(2), 230)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn single_backend_unanswered_start_after_backend_stop_retries_once_on_replace() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("replace-start.sqlite")).await;
+    queue_deliveries(&store, 1, false).await;
+    prepare_delivery(&store, false, 1, 200).await;
+    replace_runtime(&store, 1, 2, 210).await;
+    let retry = prepare_delivery(&store, false, 2, 220).await;
+    assert!(
+        retry
+            .input
+            .starts_with(dure_app::POSSIBLE_DUPLICATE_NOTE_V1)
+    );
+    replace_runtime(&store, 2, 3, 230).await;
+    let page = tail(&store).await;
+    assert!(page.queued_inputs.inputs.is_empty());
+    assert_eq!(diagnostics(&page), ["queued-input-1-queued"]);
+    let effect = store
+        .agent_input_effect(&retry.interaction_session_id, &retry.client_message_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Uncertain);
+    assert!(dure_app::agent_input_is_unconfirmed(
+        effect.provider_receipt.as_ref()
+    ));
+}
+
+#[tokio::test]
+async fn attach_recovery_when_provider_idle_closes_ghost_start_and_retries_backend_once() {
+    for count in [1, 5] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("idle-start.sqlite")).await;
+        queue_deliveries(&store, count, count > 1).await;
+        let first = prepare_delivery(&store, false, 1, 200).await;
+        abandon_delivery(&store, &first, true, 210).await;
+        let page = tail(&store).await;
+        assert!(page.active_turn.is_none());
+        assert_eq!(diagnostics(&page), ["queued-input-1"]);
+        let waiting = &page.queued_inputs.inputs;
+        assert_eq!(waiting.len(), if count == 1 { 1 } else { 4 });
+        assert!(
+            waiting
+                .iter()
+                .all(|item| item.client_message_id.as_str().ends_with("-queued"))
+        );
+        if count > 1 {
+            assert!(
+                waiting
+                    .iter()
+                    .all(|item| item.client_message_id.as_str() != "queued-input-1-queued")
+            );
+        }
+        let retry = prepare_delivery(&store, false, 1, 220).await;
+        assert_eq!(
+            retry
+                .input
+                .matches(dure_app::POSSIBLE_DUPLICATE_NOTE_V1)
+                .count(),
+            waiting.len()
+        );
+        abandon_delivery(&store, &retry, true, 230).await;
+        let page = tail(&store).await;
+        assert!(page.active_turn.is_none());
+        assert!(page.queued_inputs.inputs.is_empty());
+        assert_eq!(diagnostics(&page).len(), waiting.len() + 1);
+        late_accept(&store, &retry).await;
+        assert_eq!(
+            tail(&store).await.active_turn.unwrap().turn_id,
+            retry.turn_id
+        );
+    }
+}
+
+#[tokio::test]
+async fn attach_recovery_when_provider_busy_leaves_running_turn_untouched() {
+    for count in [1, 4] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("busy-start.sqlite")).await;
+        queue_deliveries(&store, count, false).await;
+        let first = prepare_delivery(&store, false, 1, 200).await;
+        let before = tail(&store).await;
+        abandon_delivery(&store, &first, false, 210).await;
+        let page = tail(&store).await;
+        assert_eq!(page.active_turn, before.active_turn);
+        assert_eq!(page.rows, before.rows);
+        assert!(page.queued_inputs.inputs.is_empty());
+        late_accept(&store, &first).await;
+        assert_eq!(tail(&store).await.active_turn, before.active_turn);
+    }
+}
+
+async fn start_ahead_of_queue(store: &SqliteDomainStore, generation: u32, at: i64) {
+    let turn = runtime_turn_start(
+        generation,
+        &format!("active-{at}"),
+        &format!("start-{at}"),
+        at,
+    );
+    store
+        .queue_agent_input(
+            &turn,
+            None,
+            dure_app::AgentQueuedInputRouteV1::First(&AgentNoticeV1::lost_answer()),
+        )
+        .await
+        .unwrap();
+    let started = prepare_delivery(store, false, generation, at).await;
+    assert_eq!(started.turn_id, turn.turn_id);
+}
+
+#[tokio::test]
+async fn backend_delivery_given_up_after_second_unanswered_attempt_writes_unconfirmed_row() {
+    for (steer, count) in [(true, 1), (true, 4), (false, 1), (false, 4)] {
+        for recovery in [false, true] {
+            let root = TempDir::new().unwrap();
+            let store = provision(&root.path().join("give-up.sqlite")).await;
+            if steer {
+                store
+                    .record_agent_turn_intent(&start_turn(), None)
+                    .await
+                    .unwrap();
+            }
+            queue_deliveries(&store, count, false).await;
+            let first = prepare_delivery(&store, steer, 1, 200).await;
+            let code = if steer {
+                dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE
+            } else {
+                dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+            };
+            store
+                .complete_agent_turn_effect(&failed_input(&first, code, 210))
+                .await
+                .unwrap();
+            let generation = if steer {
+                replace_runtime(&store, 1, 2, 220).await;
+                start_ahead_of_queue(&store, 2, 230).await;
+                2
+            } else {
+                1
+            };
+            let retry = prepare_delivery(&store, steer, generation, 240).await;
+            assert_eq!(
+                retry
+                    .input
+                    .matches(dure_app::POSSIBLE_DUPLICATE_NOTE_V1)
+                    .count(),
+                count
+            );
+            if recovery {
+                abandon_delivery(&store, &retry, !steer, 250).await;
+            } else {
+                for _ in 0..2 {
+                    store
+                        .complete_agent_turn_effect(&failed_input(&retry, code, 250))
+                        .await
+                        .unwrap();
+                }
+            }
+            let page = tail(&store).await;
+            assert!(page.queued_inputs.inputs.is_empty());
+            let lines = diagnostics(&page);
+            let ids: Vec<_> = (1..=count)
+                .map(|i| AgentClientMessageIdV1::new(format!("queued-input-{i}-queued")).unwrap())
+                .collect();
+            for id in &ids {
+                let effect = store
+                    .agent_input_effect(&retry.interaction_session_id, id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    effect.provider_receipt,
+                    Some(json!({"errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE}))
+                );
+                assert_eq!(
+                    lines.iter().filter(|&&line| line == id.as_str()).count(),
+                    1,
+                    "{lines:?}"
+                );
+            }
+            late_accept(&store, &retry).await;
+            let page = tail(&store).await;
+            for id in &ids {
+                assert!(page.rows.iter().any(|row| row.item.client_message_id.as_ref() == Some(id) &&
+                    matches!(&row.item.body, AgentTimelineItemBodyV1::ProviderEvidence { namespace, kind, .. }
+                        if namespace == "dure.delivery" && kind == "confirmed")), "{id}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn refused_steer_retries_in_same_turn_with_increasing_pauses_and_lets_later_messages_pass() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("pause.sqlite")).await;
+    let session = interaction_binding().interaction_session_id;
+    let rt = runtime(1);
+    let turn = start_turn();
+    store.record_agent_turn_intent(&turn, None).await.unwrap();
+    let mut long = queued_input(9);
+    long.client_message_id = AgentClientMessageIdV1::new("x".repeat(154)).unwrap();
+    store.enqueue_agent_turn(&long, None).await.unwrap();
+    store
+        .queue_agent_input(
+            &queued_input(1),
+            None,
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        )
+        .await
+        .unwrap();
+    let mut input = prepare_delivery(&store, true, 1, 200).await;
+    assert_eq!(input.client_message_id, queued_input(1).client_message_id);
+    let mut refused = 201;
+    for (step, minutes) in [1, 2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
+        store
+            .complete_agent_turn_effect(&failed_input(&input, "refused", refused))
+            .await
+            .unwrap();
+        let due = refused + minutes * 60_000;
+        assert_eq!(
+            store
+                .next_queued_steer_retry_at_ms(&session, &rt)
+                .await
+                .unwrap(),
+            Some(due)
+        );
+        if step == 0 {
+            let direct = AgentStartTurnIntentV1 {
+                turn_id: turn.turn_id.clone(),
+                requested_at_ms: refused + 1,
+                ..queued_input(2)
+            };
+            store
+                .record_agent_steer_intent_from(&direct, None, None)
+                .await
+                .unwrap();
+            store
+                .enqueue_agent_turn(&queued_input(3), None)
+                .await
+                .unwrap();
+            let later = prepare_delivery(&store, true, 1, refused + 2).await;
+            assert_eq!(later.client_message_id, queued_input(3).client_message_id);
+            store
+                .complete_agent_turn_effect(&failed_input(
+                    &later,
+                    dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE,
+                    refused + 3,
+                ))
+                .await
+                .unwrap();
+        }
+        assert!(
+            store
+                .claim_queued_agent_steer(&session, &rt, due - 1)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        input = prepare_delivery(&store, true, 1, due).await;
+        assert_eq!(
+            input.client_message_id.as_str(),
+            format!("queued-input-1{}", "-queued".repeat(step + 1))
+        );
+        refused = due + 1;
+    }
+    store
+        .complete_agent_turn_effect(&failed_input(&input, "refused", refused))
+        .await
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&failed_input(&turn, "ended", refused + 1))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .next_queued_steer_retry_at_ms(&session, &rt)
+            .await
+            .unwrap(),
+        None
+    );
+    start_ahead_of_queue(&store, 1, refused + 2).await;
+    let next = prepare_delivery(&store, true, 1, refused + 3).await;
+    assert_eq!(next.input, input.input);
+    store
+        .complete_agent_turn_effect(&failed_input(&next, "refused", refused + 4))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .next_queued_steer_retry_at_ms(&session, &rt)
+            .await
+            .unwrap(),
+        Some(refused + 4 + 60_000)
+    );
+    assert!(
+        store
+            .claim_queued_agent_steer(&session, &rt, refused + 5)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    replace_runtime(&store, 1, 2, refused + 6).await;
+    start_ahead_of_queue(&store, 2, refused + 7).await;
+    let next = prepare_delivery(&store, true, 2, refused + 8).await;
+    assert!(next.input.contains(&input.input));
+    assert!(next.input.contains(&queued_input(3).input));
+    assert!(next.input.contains(dure_app::POSSIBLE_DUPLICATE_NOTE_V1));
+}
+
+#[tokio::test]
+async fn next_queued_steer_retry_at_ms_uses_existing_indexes() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("retry-plan.sqlite")).await;
+    let sql = crate::agent_queued_steer::next_retry_sql();
+    let plan: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+        .bind("session")
+        .bind("generation")
+        .bind("epoch")
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .bind(dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE)
+        .bind("turn")
+        .bind(false)
+        .fetch_all(&store.pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get("detail"))
+        .collect();
+    assert!(
+        plan.iter()
+            .any(|s| s.contains("SEARCH queued USING INDEX agent_queued_turns_pending")),
+        "{plan:?}"
+    );
+    for (alias, count) in [("failed", 1), ("ancestor", 6)] {
+        assert_eq!(
+            plan.iter()
+                .filter(|s| s.contains(&format!("SEARCH {alias} USING INDEX"))
+                    && s.contains("interaction_session_id=? AND client_message_id=?"))
+                .count(),
+            count,
+            "{plan:?}"
+        );
+    }
+    assert!(
+        !plan
+            .iter()
+            .any(|s| s.contains("SCAN") || s.contains("TEMP B-TREE")),
+        "{plan:?}"
+    );
+}
+
+#[tokio::test]
+async fn attach_recovery_finds_claims_and_turn_starts_through_existing_indexes() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("claims-plan.sqlite")).await;
+    for (sql, index) in [
+        (
+            crate::agent_timeline::PREPARED_CLAIMS_SQL,
+            "sqlite_autoindex_agent_turn_effects_1",
+        ),
+        (
+            crate::agent_timeline::HAS_TURN_STARTED_SQL,
+            "agent_timeline_rows_lifecycle",
+        ),
+    ] {
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+            .bind("session")
+            .bind("epoch")
+            .bind("turn");
+        if sql.contains("?5") {
+            query = query.bind(false).bind(1_i64);
+        } else {
+            query = query.bind("message");
+        }
+        let plan: Vec<String> = query
+            .fetch_all(&store.pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get("detail"))
+            .collect();
+        assert!(
+            plan.iter()
+                .any(|s| s.contains("SEARCH") && s.contains(index)),
+            "{plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|s| s.contains("SCAN") || s.contains("TEMP B-TREE")),
+            "{plan:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn oversized_single_backend_start_settles_unconfirmed_instead_of_failing_recovery() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("oversized-single-start.sqlite")).await;
+    let binding = interaction_binding();
+    let session = &binding.interaction_session_id;
+    let rt1 = binding.runtime.clone();
+
+    // 154 bytes: valid domain ID (<= 160), but cannot take a "-queued" suffix (+7 = 161).
+    let long_id = AgentClientMessageIdV1::new(format!("long-{}", "a".repeat(149))).unwrap();
+    assert_eq!(long_id.as_str().len(), 154);
+
+    // Case 1: live unanswered single Backend start settles visibly as unconfirmed.
+    let intent1 = AgentStartTurnIntentV1 {
+        interaction_session_id: session.clone(),
+        runtime: rt1.clone(),
+        turn_id: AgentTurnIdV1::new("turn-long-live").unwrap(),
+        client_message_id: long_id.clone(),
+        input: "oversized live backend start".into(),
+        requested_at_ms: 100,
+        schema_version: 1,
+    };
+    store
+        .queue_agent_input(
+            &intent1,
+            None,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        )
+        .await
+        .unwrap();
+    let started = store
+        .prepare_queued_agent_turn(session, &rt1, 105)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(started.intent.client_message_id, long_id);
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: rt1.clone(),
+            client_message_id: long_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({
+                "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+            })),
+            updated_at_ms: 110,
+        })
+        .await
+        .unwrap();
+    let page = tail(&store).await;
+    assert!(page.queued_inputs.inputs.is_empty());
+    let effect = store
+        .agent_input_effect(session, &long_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(dure_app::agent_input_is_unconfirmed(
+        effect.provider_receipt.as_ref()
+    ));
+    assert!(page.rows.iter().any(|row| {
+        row.item.client_message_id.as_ref() == Some(&long_id)
+            && matches!(
+                &row.item.body,
+                AgentTimelineItemBodyV1::Error { code, .. }
+                    if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+            )
+    }));
+
+    // Case 2: abandoned prepared 154-byte single Backend start settles cleanly on idle attach
+    // without failing recovery.
+    let long_id2 = AgentClientMessageIdV1::new(format!("long-{}", "b".repeat(149))).unwrap();
+    assert_eq!(long_id2.as_str().len(), 154);
+    let intent2 = AgentStartTurnIntentV1 {
+        interaction_session_id: session.clone(),
+        runtime: rt1.clone(),
+        turn_id: AgentTurnIdV1::new("turn-long-recover").unwrap(),
+        client_message_id: long_id2.clone(),
+        input: "oversized abandoned backend start".into(),
+        requested_at_ms: 120,
+        schema_version: 1,
+    };
+    store
+        .queue_agent_input(
+            &intent2,
+            None,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        )
+        .await
+        .unwrap();
+    store
+        .prepare_queued_agent_turn(session, &rt1, 125)
+        .await
+        .unwrap()
+        .unwrap();
+    // Mark as prepared by a previous backend process.
+    sqlx::query(
+        "UPDATE agent_turn_effects SET provider_receipt_json = json_set(provider_receipt_json, '$.owner', -1) \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2",
+    )
+    .bind(session.as_str())
+    .bind(long_id2.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    store
+        .recover_agent_turn_effects_with_idle(&binding, 130, false, true)
+        .await
+        .unwrap();
+
+    let page = tail(&store).await;
+    assert!(page.active_turn.is_none());
+    assert!(page.queued_inputs.inputs.is_empty());
+    let effect2 = store
+        .agent_input_effect(session, &long_id2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect2.state, AgentTurnEffectStateV1::Uncertain);
+    assert!(dure_app::agent_input_is_unconfirmed(
+        effect2.provider_receipt.as_ref()
+    ));
+    assert!(page.rows.iter().any(|row| {
+        row.item.client_message_id.as_ref() == Some(&long_id2)
+            && matches!(
+                &row.item.body,
+                AgentTimelineItemBodyV1::Error { code, .. }
+                    if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+            )
+    }));
 }

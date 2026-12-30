@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+	automaticPauseText,
 	foldSkippedRuns,
 	isScheduleDraftValid,
+	lastBlocker,
 	newScheduleDraft,
 	occurrenceStatus,
 	parseOccurrence,
@@ -330,6 +332,25 @@ describe("schedule contracts", () => {
 			parseOccurrence({ ...occurrence, operationId: undefined }),
 		).toThrow();
 	});
+	it("formats project_accounts automatic pause sentence with account and project names (#4643)", () => {
+		expect(
+			automaticPauseText("project_accounts", "5m ago", {
+				account: "Personal",
+				project: "Client App",
+			}),
+		).toBe(
+			t("automations.autoPause", {
+				time: "5m ago",
+				last: t("automations.autoPause.projectAccounts", {
+					account: "Personal",
+					project: "Client App",
+				}),
+			}),
+		);
+		expect(lastBlocker("project_accounts")).toBe(
+			t("automations.autoPause.row.projectAccounts"),
+		);
+	});
 });
 
 it("preserves explicit project-root schedules and rejects Git options on that policy", () => {
@@ -632,6 +653,35 @@ it("explains an Antigravity setup refusal in a scheduled run", () => {
 	expect(occurrenceStatus(failed)).toContain("Antigravity");
 });
 
+it("keeps pausedByRemoval on disabled schedules and strips invalid or enabled values", () => {
+	const paused = parseSchedule({
+		...schedule,
+		enabled: false,
+		pausedByRemoval: true,
+	});
+	expect(paused.pausedByRemoval).toBe(true);
+	expect(
+		parseSchedule({ ...schedule, enabled: true, pausedByRemoval: true })
+			.pausedByRemoval,
+	).toBeUndefined();
+	expect(
+		parseSchedule({ ...schedule, enabled: false, pausedByRemoval: "yes" })
+			.pausedByRemoval,
+	).toBeUndefined();
+	expect(
+		parseSchedule({ ...schedule, enabled: false, pausedByRemoval: false })
+			.pausedByRemoval,
+	).toBeUndefined();
+	expect(
+		parseSchedule({
+			...schedule,
+			enabled: false,
+			autoPause: { reason: "usage_limit", atMs: 1 },
+			pausedByRemoval: true,
+		}).pausedByRemoval,
+	).toBeUndefined();
+});
+
 it("keeps a shutdown schedule editable and explains its failed occurrence", () => {
 	const draft = startDraft({ ...schedule, runTemplate: { ...schedule.runTemplate, providerId: "codebuff" } });
 	expect(draft.runTemplate?.providerId).toBe("codebuff");
@@ -656,4 +706,25 @@ it("explains an unsupported model at save time and on an old schedule", () => {
 	expect(scheduleErrorMessage(refused)).toBe(sentence);
 	expect(saysWhyNotStarted(failed)).toBe(true);
 	expect(occurrenceStatus(failed)).toContain(sentence);
+});
+
+it("names the keep that blocked a schedule", () => {
+	const run = parseOccurrence({
+		...occurrence,
+		launchState: "failed",
+		errorCode: "project_accounts_not_allowed",
+		blockedReason: "project_accounts",
+		accountKeep: { account: "Work", keptFor: ["notes"] },
+	});
+	expect(occurrenceStatus(run)).toBe(
+		t("settings.accountKeep.refusal", { account: "Work", projects: "notes" }),
+	);
+	expect(
+		occurrenceStatus({ ...run, accountKeep: { account: "default", keptFor: ["notes"] } }),
+	).toBe(
+		t("settings.accountKeep.refusal", {
+			account: t("agents.account.defaultCli"),
+			projects: "notes",
+		}),
+	);
 });

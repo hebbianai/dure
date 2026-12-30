@@ -1,21 +1,33 @@
 //! What a second local account, and this account with other rights, can do to
 //! a private pipe. For a machine that is thrown away: they make local accounts.
 
-use super::{create_server_end, open_client_end};
+use super::{WindowsNamedPipeListener, create_server_end, open_client_end};
 use crate::local_peer_identity::{
     PeerIdentityError, verify_named_pipe_same_user, verify_named_pipe_server_same_user,
 };
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::os::windows::ffi::OsStrExt as _;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, ERROR_PIPE_LISTENING};
+use windows_sys::Win32::Foundation::{
+    ERROR_IO_PENDING, ERROR_PIPE_LISTENING, HANDLE, WAIT_OBJECT_0,
+};
+use windows_sys::Win32::Security::{
+    CreateRestrictedToken, GetTokenInformation, SID_AND_ATTRIBUTES, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenUser,
+};
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CreateProcessAsUserW, GetCurrentProcess, OpenProcessToken,
+    PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
+};
 
 fn address(what: &str) -> PathBuf {
     format!(r"\\.\pipe\hmux-account-{what}-{}", std::process::id()).into()
@@ -340,3 +352,174 @@ $Base\ordinary.exe $Test --exact --ignored *> $Base\ordinary.log
   Remove-LocalUser -Name $name
 }
 "#;
+
+/// Not a test of its own: what the next one starts with a restricted token, by
+/// a copy of this program in a folder that is named as the pipe is. It leaves
+/// there what it makes of the ordinary server, and of both ends of a pipe of
+/// its own.
+#[test]
+#[ignore = "only another test starts it"]
+fn a_restricted_program() {
+    let program = std::env::current_exe().unwrap();
+    if program.file_stem() != Some(OsStr::new("restricted")) {
+        return;
+    }
+    let folder = program.parent().unwrap();
+    let ordinary = Path::new(r"\\.\pipe").join(folder.file_name().unwrap());
+    let end = open_client_end(&ordinary).unwrap();
+    let to_ordinary = verify_named_pipe_server_same_user(end.as_raw_handle());
+    exchange(&end, true);
+
+    let own = address("restricted");
+    let mut listener = WindowsNamedPipeListener::bind(&own).unwrap();
+    let client = open_client_end(&own).unwrap();
+    let to_server = verify_named_pipe_server_same_user(client.as_raw_handle());
+    let accepted = listener.accept_before(None).unwrap();
+    let turned_away = accepted.is_restricted();
+    let server = &accepted.transport.shared.handle;
+    exchange(&client, true);
+    exchange(server, false);
+    let to_client = verify_named_pipe_same_user(server.as_raw_handle());
+    let said = format!(
+        "ordinary: {to_ordinary:?}\nserver: {}\nclient: {}\nturned away: {turned_away}\ndone",
+        to_server.is_ok(),
+        to_client.is_ok(),
+    );
+    fs::write(folder.join("said"), said).unwrap();
+    wait_for(&folder.join("enough"));
+}
+
+#[test]
+fn a_restricted_program_and_an_ordinary_one_refuse_each_other() {
+    let base = tempfile::tempdir().unwrap();
+    let program = base.path().join("restricted.exe");
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    let address = Path::new(r"\\.\pipe").join(base.path().file_name().unwrap());
+    let mut listener = WindowsNamedPipeListener::bind(&address).unwrap();
+    let mut accept = || {
+        listener
+            .accept_before(Some(Instant::now() + Duration::from_secs(60)))
+            .unwrap()
+    };
+
+    let ours = open_client_end(&address).unwrap();
+    assert!(!accept().is_restricted());
+    drop(ours);
+
+    let test = module_path!().split_once("::").unwrap().1;
+    let started = start_restricted(
+        &program,
+        &format!("--ignored --exact {test}::a_restricted_program"),
+    );
+    let accepted = accept();
+    let before_its_first_byte = accepted.is_restricted();
+    let server = &accepted.transport.shared.handle;
+    exchange(server, false);
+    let to_client = verify_named_pipe_same_user(server.as_raw_handle());
+    let said = wait_for(&base.path().join("said"));
+    fs::write(base.path().join("enough"), "done").unwrap();
+    // SAFETY: the process handle is live.
+    let ended = unsafe { WaitForSingleObject(started.as_raw_handle().cast(), 60_000) };
+    assert!(before_its_first_byte);
+    assert!(
+        matches!(to_client, Err(PeerIdentityError::SecurityPostureMismatch)),
+        "{to_client:?}"
+    );
+    // Two restricted programs take each other.
+    assert_eq!(
+        said,
+        "ordinary: Err(SecurityPostureMismatch)\nserver: true\nclient: true\nturned away: false\ndone"
+    );
+    assert_eq!(ended, WAIT_OBJECT_0);
+}
+
+/// Starts `program` with a token that names all groups of this one as
+/// restricting, so that it may do the same and is restricted all the same.
+fn start_restricted(program: &Path, arguments: &str) -> OwnedHandle {
+    let done = |worked: i32| assert_ne!(worked, 0, "{}", io::Error::last_os_error());
+    let wide = |text: &OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let owned = |handle: HANDLE| {
+        // SAFETY: Windows just gave out this handle, and nobody else closes it.
+        unsafe { OwnedHandle::from_raw_handle(handle.cast()) }
+    };
+    let mut token = null_mut();
+    let access = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY;
+    // SAFETY: the result is writable.
+    done(unsafe { OpenProcessToken(GetCurrentProcess(), access, &raw mut token) });
+    let token = owned(token);
+    // Kept in u64s, as the structures hold pointers.
+    let facts = |class| {
+        let mut length = 0;
+        let mut kept = vec![0_u64; 8192];
+        // SAFETY: the buffer is writable for the length that is given.
+        done(unsafe {
+            GetTokenInformation(
+                token.as_raw_handle().cast(),
+                class,
+                kept.as_mut_ptr().cast(),
+                u32::try_from(size_of_val(kept.as_slice())).unwrap(),
+                &raw mut length,
+            )
+        });
+        kept
+    };
+    let (user, groups) = (facts(TokenUser), facts(TokenGroups));
+    // SAFETY: Windows wrote these structures, and both buffers outlive their use.
+    let mut restricting = unsafe {
+        let groups = groups.as_ptr().cast::<TOKEN_GROUPS>();
+        let count = (*groups).GroupCount as usize;
+        // The structure names one of them, and the others follow it.
+        let first = (&raw const (*groups).Groups).cast::<SID_AND_ATTRIBUTES>();
+        let mut all = std::slice::from_raw_parts(first, count).to_vec();
+        all.push((*user.as_ptr().cast::<TOKEN_USER>()).User);
+        all
+    };
+    // The integrity level is listed as a group and can't restrict.
+    restricting.retain(|sid| sid.Attributes & SE_GROUP_INTEGRITY as u32 == 0);
+    for sid in &mut restricting {
+        sid.Attributes = 0;
+    }
+    let mut restricted = null_mut();
+    // SAFETY: the list lives through the call, and the result is writable.
+    done(unsafe {
+        CreateRestrictedToken(
+            token.as_raw_handle().cast(),
+            0,
+            0,
+            null(),
+            0,
+            null(),
+            u32::try_from(restricting.len()).unwrap(),
+            restricting.as_ptr(),
+            &raw mut restricted,
+        )
+    });
+    let restricted = owned(restricted);
+    let mut line = wide(OsStr::new(&format!(
+        "\"{}\" {arguments}",
+        program.display()
+    )));
+    let startup = STARTUPINFOW {
+        cb: u32::try_from(size_of::<STARTUPINFOW>()).unwrap(),
+        ..Default::default()
+    };
+    let mut started = PROCESS_INFORMATION::default();
+    // SAFETY: all texts end with a zero and live through the call.
+    done(unsafe {
+        CreateProcessAsUserW(
+            restricted.as_raw_handle().cast(),
+            wide(program.as_os_str()).as_ptr(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            CREATE_NO_WINDOW,
+            null(),
+            null(),
+            &raw const startup,
+            &raw mut started,
+        )
+    });
+    drop(owned(started.hThread));
+    owned(started.hProcess)
+}

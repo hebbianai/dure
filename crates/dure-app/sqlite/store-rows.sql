@@ -511,3 +511,17 @@ UPDATE work_claims SET other_issues_json = json_object(
     'primary', record_json, 'agent', proven_agent_id,
     'claims', json_array(json_set(record_json, '$.claim.issue', '3', '$.agentId', proven_agent_id)))
 WHERE repository = 'work_claims.repository' AND holder = 'work_claims.holder';
+
+-- step 125 -> 126
+INSERT INTO agent_wake_policies (agent_id, batch_ms)
+VALUES ('agent-1', 600000);
+
+-- step 126 -> 127
+INSERT INTO schedules (schedule_id, schema_version, revision, name, enabled, expression, timezone, run_template_json, created_at_ms, updated_at_ms, removal_pause_revision)
+VALUES ('paused-by-removal', 1, 2, 'Review', 0, '0 9 * * *', 'UTC', '{"projectId":"dure","providerId":"codex","prompt":"Review"}', 1699999980000, 1700000040000, 2);
+
+-- step 127 -> 128
+INSERT INTO agent_runtime_at_rest_changes (agent_id, change_id, asked_revision, changes_account, changes_model, changes_effort, shares_conversations, asked_at_ms, deadline_ms, move_to_json)
+VALUES ('agent-that-moves', 'at-rest-7b4f2e3d1c0a9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706', 7, 0, 0, 0, 0, 1699999980000, 1700003580000, '{"providerId":"codex","account":{"id":"account-codex"}}');
+INSERT INTO agent_runtime_transition_requests (idempotency_key, agent_id, fingerprint, outcome_json)
+VALUES ('at-rest-7b4f2e3d1c0a9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706', 'agents.agent_id', 'at-rest-move-fingerprint', '{"kind":"at_rest","change":{"agentId":"agents.agent_id","changeId":"at-rest-7b4f2e3d1c0a9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706","askedRevision":7,"choice":{"moveTo":{"providerId":"codex","account":{"id":"account-codex"}}},"askedAtMs":1699999980000,"deadlineMs":1700003580000},"reasonCode":"agent_working"}');

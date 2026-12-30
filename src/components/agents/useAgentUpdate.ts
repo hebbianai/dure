@@ -18,6 +18,7 @@ import {
 	olderAgent,
 	olderAgents,
 	restingState,
+	resumeWaitsForAnswer,
 	uncheckedServers,
 } from "@/lib/agents/agentUpdate";
 import {
@@ -48,17 +49,25 @@ import type { Agent } from "@/types";
  * there as its finished update, or not at all. */
 export function useAgentUpdateRun(): AgentUpdateRunState {
 	const run = useSyncExternalStore(subscribeAgentUpdateRun, getAgentUpdateRun);
+	const rows = useMemo(
+		() => run.rows.flatMap((row) => (row.restart ? (row.finished ?? []) : row)),
+		[run.rows],
+	);
+	const waiting = useStore(
+		useShallow(({ agents, sessionAgentRuntimeState }) =>
+			rows.map((row) => resumeWaitsForAnswer(row, agents, sessionAgentRuntimeState)),
+		),
+	);
 	return useMemo(
-		() =>
-			run.rows.some((row) => row.restart)
-				? {
-						...run,
-						rows: run.rows.flatMap((row) =>
-							row.restart ? (row.finished ?? []) : row,
-						),
-					}
-				: run,
-		[run],
+		() => ({
+			...run,
+			rows: rows.map((row, index): AgentUpdateRow =>
+				row.state.kind === "updated" && waiting[index]
+					? { ...row, state: { ...row.state, waitingForAnswer: true } }
+					: row,
+			),
+		}),
+		[run, rows, waiting],
 	);
 }
 

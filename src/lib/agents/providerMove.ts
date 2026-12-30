@@ -1,5 +1,6 @@
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
+import { FOLDER_WAITING } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import { backendProfileDeclares, listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
@@ -36,6 +37,17 @@ export function providerMoveFailureReason(error: string): string {
 	return credentialSwitchFailureDescription(error) || t("agents.account.switchFailed");
 }
 
+/** Why a move that waited for the turn's end was not made, from the code its
+ * backend kept: one without words of its own says how to try again. */
+export function waitingMoveEnded(provider: Provider, cause: string): string {
+	const to = PROVIDERS[provider].label;
+	if (cause === "agent_runtime_wake_at_limit") return t("agents.move.atLimit", { to });
+	if (cause === FOLDER_WAITING) return t("agents.move.folderUntrusted", { to });
+	if (cause === "deadline_passed") return t("agents.move.waitRanOut");
+	const words = credentialSwitchFailureDescription(cause);
+	return words && words !== cause ? words : t("agents.move.tryAgain", { to });
+}
+
 const TERMINAL_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.terminal.v1";
 /** Backends that lack these move agents to Codex alone. */
 const MOVE_TO_CLAUDE_CAPABILITY = "agent_runtime.transition.provider_move.to_claude.v1";
@@ -49,20 +61,41 @@ function moveCapability(target: Provider, terminal: boolean): string | undefined
 	return target === "claude" ? MOVE_TO_CLAUDE_CAPABILITY : undefined;
 }
 
+/** A Chat's move that answers no stop starts no turn: the next message goes to
+ * the new provider with what was said before. An older backend starts one. */
+const MOVE_AT_REST_CAPABILITY = "agent_runtime.transition.provider_move.at_rest.v1";
+
+function moveCapabilities(target: Provider, terminal: boolean, atRest: boolean): readonly string[] {
+	const capability = moveCapability(target, terminal);
+	return [...(capability ? [capability] : []), ...(atRest ? [MOVE_AT_REST_CAPABILITY] : [])];
+}
+
 /** Whether a move of an agent to `target` is offered only once
  * `backendMovesAgent` said that its backend makes it. */
-export function asksBackendForMove(target: Provider, terminal: boolean): boolean {
-	return moveCapability(target, terminal) !== undefined;
+export function asksBackendForMove(target: Provider, terminal: boolean, atRest = false): boolean {
+	return moveCapabilities(target, terminal, atRest).length > 0;
 }
 
 /** Whether `profileId`'s backend moves an agent to `target` in the view it
- * has; not when that can't be read. */
-export async function backendMovesAgent(profileId: string, target: Provider, terminal: boolean): Promise<boolean> {
-	const capability = moveCapability(target, terminal);
-	if (capability === undefined) return true;
+ * has, `atRest` without starting a turn there; undefined when that can't be read. */
+export async function backendMovesAgent(
+	profileId: string,
+	target: Provider,
+	terminal: boolean,
+	atRest = false,
+): Promise<boolean | undefined> {
+	return backendDeclares(profileId, moveCapabilities(target, terminal, atRest));
+}
+
+/** Whether `profileId`'s backend declares all of `capabilities`; undefined
+ * when that can't be read. */
+export async function backendDeclares(profileId: string, capabilities: readonly string[]): Promise<boolean | undefined> {
+	if (capabilities.length === 0) return true;
 	try {
-		return backendProfileDeclares(profileId, await listDureBackendProfilesIfAny(), capability);
+		const profiles = await listDureBackendProfilesIfAny();
+		if (!profiles.some(({ id }) => id === profileId)) return undefined;
+		return capabilities.every((capability) => backendProfileDeclares(profileId, profiles, capability));
 	} catch {
-		return false;
+		return undefined;
 	}
 }

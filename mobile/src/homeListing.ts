@@ -7,11 +7,12 @@
 
 import { type RecentSource, recentAgent, recentKey, recentList } from "@/lib/team/recentConversations";
 import type { WorkListChoices } from "@/lib/work/workSections";
-import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
+import { type HubSessions, flattenRows, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
 import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
 import { opensChatOnly } from "./chat";
 import { createFaultChoices } from "./faultChoices";
+import { createUnfinishedChoices } from "./unfinishedChoices";
 import { createHomeChatRequests } from "./homeChatRequests";
 import { followWorkingMinutes, workingTurn } from "./workingTurn";
 import { type HomeRow, homeRows, markedAgentId, type NeedsYouCard, openRequests } from "./homeProjection";
@@ -32,7 +33,7 @@ import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { watchCommands } from "./watchCommands";
 import { createWorkMessageSearch } from "./workMessageSearch";
-import { workRowState } from "./workList";
+import { projectWork, workItems, workRowState } from "./workList";
 import type { Notice } from "./toast";
 import { workQueueCommands } from "./workQueueCommands";
 import { createWorkQueueController } from "./workQueueController";
@@ -123,6 +124,7 @@ export function leadingTalk(
 
 /** What of the app's state home's list is made of. */
 interface ListingState {
+	readonly censusBusy?: boolean;
 	readonly reports?: Parameters<typeof mergeSessions>[0];
 	readonly serverListings: Parameters<typeof mergeSessions>[1];
 	readonly hubs: readonly HubRow[];
@@ -188,6 +190,7 @@ export function createHomeListing(
 		changed: chat.changed,
 	});
 	const faultChoices = chat && createFaultChoices(chat);
+	const unfinishedChoices = chat && createUnfinishedChoices(chat);
 	const messages = createWorkMessageSearch(personalCommands.hubPersonalQuery);
 	const inbox = createPersonalInbox({
 		query: personalCommands.hubPersonalQuery,
@@ -226,6 +229,7 @@ export function createHomeListing(
 					}
 				: {}),
 			...(chatRequests ? { chatPending: chatRequests.pending(), chatFailures: chatRequests.failures() } : {}),
+			...(unfinishedChoices ? { unfinishedChoices } : {}),
 		};
 	};
 	const listed = (id: string, conversation: string) =>
@@ -307,6 +311,10 @@ export function createHomeListing(
 		},
 		/** Every row home lists, as it is now. */
 		rows: () => homeRows(current()).rows,
+		items: () => workItems(projectWork(current()).list),
+		/** Every session on the home list, remembered listings folded in:
+		 * a menu over a machine that stopped answering must still find its row. */
+		listedRows: () => flattenRows(current()),
 		/** This phone's answers to waiting chat-owned agent requests (`homeChatRequests.ts`). */
 		chatAnswers: () => chatRequests?.answers() ?? {},
 		/** Answers a waiting chat-owned agent's request in place (#2471). */
@@ -321,6 +329,8 @@ export function createHomeListing(
 		modelOffer: (card: NeedsYouCard) => modelOffers?.(card),
 		/** The choice for an agent that goes on after a fault (`faultChoices.ts`). */
 		faultChoices,
+		/** Dismissals and Go on state for unfinished agents (`unfinishedChoices.ts`). */
+		unfinishedChoices,
 		/** Waiting new-agent starts and detail sheet actions (`workQueueController.ts`). */
 		queue: workQueue,
 		/** Whether each place answers (`PersonalInbox.reach`). */
@@ -331,6 +341,9 @@ export function createHomeListing(
 		/** The key of an agent on a full Host's account, by the hub and session
 		 * its screen came from (`heldAgentKey`). */
 		heldAgent: (hubId: string, sessionId: string) => heldAgentKey(current(), hubId, sessionId),
+		// The home list can be pulled to ask again. Bind after each render,
+		// outside the view, because the view no longer owns the node it returned.
+		// The gesture lives only as long as its element.
 		bind(view: HTMLElement, refresh: () => void) {
 			const body = view.querySelector<HTMLElement>(".home__body");
 			const strip = body?.querySelector<HTMLElement>(".home__pull");
@@ -339,11 +352,13 @@ export function createHomeListing(
 			ends?.mount(strip);
 			if (!body || !strip || body === pulled) return;
 			pulled = body;
-			attachPullToRefresh(body, strip, refresh, () => body.scrollTop);
+			attachPullToRefresh(body, strip, () => {
+				if (!state().censusBusy) refresh();
+			}, () => body.scrollTop);
 		},
 		/** What home lists changed, whichever screen shows: remember it, so home
 		 * only reads it. */
-		landed(): void {
+		landed({ readQueue = true } = {}): void {
 			const now = current();
 			ends?.listed(now.hubs);
 			arrangements.keep(arrangementsOf(now), state().hubs);
@@ -351,7 +366,7 @@ export function createHomeListing(
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
 			const places = personalPlaces(paired, hubSessions, now.held.boxes);
 			inbox.observe(places, hubSessions, hubErrors);
-			workQueue?.observe(Object.values(hubSessions), hubErrors);
+			if (readQueue) workQueue?.observe(Object.values(hubSessions), hubErrors);
 			messages.observe(places, hubSessions, hubErrors, now.held.hubs, now.said);
 			chatRequests?.observe(openRequests(homeRows(now).rows, now.chatPending, now.chatFailures));
 		},

@@ -43,20 +43,19 @@ const MARK = "installed first";
 
 const dureHome = path.join(process.env.USERPROFILE, ".dure");
 const EVERYONE = "*S-1-1-0";
-/** What Dure writes anew directly in its folder while it runs, without a list
- * of its own: open to whoever may read the folder until Dure's next start.
- * Nothing that signs a person in and no conversation belongs here. */
-const OPEN_UNTIL_THE_NEXT_START = new Set([
-  "client-view-identity.json",
-  "hmux-connection-diagnostics.json",
-  "usage-scan-cache-v6.json",
-]);
+const OLDER_FILE = path.join("made-by-an-older-dure", "state.json");
 
 /** Another program lets its accounts read what is in the profile, as an agent's
- * sandbox does. When Dure starts, it closes all it has there. */
+ * sandbox does. When Dure starts, it closes all it has there. Most of what it
+ * makes is closed from the start, so something made without an access list of
+ * its own, as older versions did, shows that. */
 function letOthersRead() {
+  const file = path.join(dureHome, OLDER_FILE);
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, "{}");
   run("icacls.exe", [dureHome, "/grant", `${EVERYONE}:(OI)(CI)(RX)`, "/Q"]);
-  expect(openToOthers().length > 0, "Nothing in Dure's folder is open, so the next step proves nothing");
+  const open = openToOthers();
+  expect(open.includes(OLDER_FILE), `${OLDER_FILE} is not open to others, so the next step proves nothing: ${open.join(", ") || "nothing is"}`);
 }
 
 /** The entries of Dure's folder that name everyone in their list. */
@@ -68,12 +67,15 @@ function openToOthers() {
     .map((entry) => entry.replace(/\.$/, ""));
 }
 
-const closedToOthers = () =>
-  eventually("everything in Dure's folder is closed to other accounts", () => {
-    const open = openToOthers().filter((entry) => !OPEN_UNTIL_THE_NEXT_START.has(entry));
+async function closedToOthers() {
+  await eventually("everything in Dure's folder is closed to other accounts", () => {
+    const open = openToOthers();
     if (open.length > 0) console.log(`Open to others: ${open.slice(0, 20).join(", ")}`);
     return open.length === 0;
   });
+  // The uninstall has to find the app's own files kept, not this one.
+  fs.rmSync(path.dirname(path.join(dureHome, OLDER_FILE)), { recursive: true });
+}
 
 /** Installs as an update does, over a Dure that is there and its open terminal. */
 function installAgain() {

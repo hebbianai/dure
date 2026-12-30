@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { unfinishedAgents, useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
 import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import { agentRemovalRegistrationIdentity, sameAgentRemovalTarget } from "@/lib/agents/agentRemovalRegistration";
 import { agentTitle } from "@/lib/agents/agentTitle";
@@ -10,6 +11,7 @@ import { workRowName } from "@/lib/work/conversationList";
 import { collectActiveLeadKeys, finishedClock, isFinishedWorkRow } from "@/lib/work/finishedAgents";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { readWorkConversationList } from "@/lib/work/workRows";
+import { useTeamGithubVersion } from "@/lib/work/workTeamGithub";
 import { confirmedTurns, forgetTurn, watchWorkTurns, workTurnReads, workTurnVerdicts } from "@/lib/work/workTurnReads";
 import {
 	projectWorkListView,
@@ -131,7 +133,12 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 		useCallback((notify) => watchWorkTurns(reads, notify), [reads]),
 		workTurnVerdicts,
 	);
-	const finish = useMemo(() => ({ nowMs, turns: confirmedTurns(reads, completed) }), [nowMs, reads, completed]);
+	useTeamGithubVersion();
+	const unfinished = useAgentUnfinished(useShallow(unfinishedAgents));
+	const finish = useMemo(
+		() => ({ nowMs, turns: confirmedTurns(reads, completed), unfinished }),
+		[nowMs, reads, completed, unfinished],
+	);
 	const projected = useMemo(
 		() =>
 			projectWorkListView({
@@ -169,7 +176,11 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 		const states = listedDisplayStates(latest);
 		const nowMs = Date.now();
 		const wanted = workTurnReads(current, prefs, states, nowMs, app, latest);
-		const facts = { nowMs, turns: confirmedTurns(wanted, workTurnVerdicts(), completed) };
+		const facts = {
+			nowMs,
+			turns: confirmedTurns(wanted, workTurnVerdicts(), completed),
+			unfinished: unfinishedAgents(useAgentUnfinished.getState()),
+		};
 		const finished = isFinishedWorkRow(row, prefs, states, collectActiveLeadKeys(current, prefs, states, facts), facts);
 		return finished ? { read: wanted.get(row.key) } : undefined;
 	};

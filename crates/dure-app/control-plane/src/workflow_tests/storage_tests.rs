@@ -2,6 +2,8 @@ use super::agent_stake_tests::{remove, stop_and_keep};
 use super::child_result_delivery_tests::{register_child_project, spawn_registered_child};
 use super::*;
 
+mod app_answers;
+
 async fn storage_request(state: &Arc<ServiceState>, operation: &str, body: Value) -> Value {
     request_over_test_connection(Arc::clone(state), operation, "storage.v1", body).await
 }

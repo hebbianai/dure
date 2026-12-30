@@ -154,6 +154,80 @@ fn lenient_unix_ms<'de, D: serde::Deserializer<'de>>(
         .filter(|ms| (1..=MAX_KNOWN_UNIX_MS).contains(ms)))
 }
 
+/// Reads an optional non-empty string leniently so an unfamiliar or malformed
+/// value on one account counts as absent instead of failing the list.
+fn lenient_non_empty_string<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned))
+}
+
+/// What the person read before confirming an account switch outside a
+/// project's allowed accounts (#4643 Step B): the agent, the project (id and
+/// shown name), and a fingerprint of the project's allowed-account set at the
+/// time the list was read.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OutsideProjectConfirm {
+    /// The agent whose account is switching.
+    pub agent_id: String,
+    /// The project whose allowed-account set was read.
+    pub project_id: String,
+    /// The project's display name as the person read it.
+    pub project_name: String,
+    /// Opaque fingerprint of the project's allowed-account set when read.
+    pub set_tag: String,
+}
+
+impl OutsideProjectConfirm {
+    /// True when every field names a non-empty value.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        !self.agent_id.trim().is_empty()
+            && !self.project_id.trim().is_empty()
+            && !self.project_name.trim().is_empty()
+            && !self.set_tag.trim().is_empty()
+    }
+}
+
+/// Reads `outside_project_confirm` leniently so an unfamiliar or malformed
+/// value on one account counts as absent (unpressable Step A) instead of
+/// failing the entire account list.
+fn lenient_outside_project_confirm<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<OutsideProjectConfirm>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(object) = value.as_object() else {
+        return Ok(None);
+    };
+    let field = |key: &str| {
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let (Some(agent_id), Some(project_id), Some(project_name), Some(set_tag)) = (
+        field("agent_id"),
+        field("project_id"),
+        field("project_name"),
+        field("set_tag"),
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(OutsideProjectConfirm {
+        agent_id,
+        project_id,
+        project_name,
+        set_tag,
+    }))
+}
+
 /// Present when the paired computer observed this account signed out.
 /// Absent when signed in or unknown, and from an older desktop.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -222,6 +296,26 @@ pub struct SessionAccountChoice {
         deserialize_with = "lenient_unix_ms"
     )]
     pub login_expires_at_ms: Option<i64>,
+    /// Present when the session's project restricts its allowed accounts and
+    /// this account is not in that set; carries the project's display name.
+    /// Absent when allowed, unrestricted, or from an older desktop.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_non_empty_string"
+    )]
+    pub outside_project: Option<String>,
+    /// Present when this computer's main window can carry out a confirmed
+    /// switch to this outside-project account from an allowed phone (#4643
+    /// Step B). Absent when allowed, when no main window serves this hub,
+    /// or from a desktop that predates Step B. On a remote server that goes
+    /// by another computer's key, the phone learns that on refusal.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_outside_project_confirm"
+    )]
+    pub outside_project_confirm: Option<OutsideProjectConfirm>,
 }
 
 /// What the desktop did with the question.
@@ -320,6 +414,8 @@ mod tests {
                 unnamed: false,
                 signed_out: None,
                 login_expires_at_ms: None,
+                outside_project: None,
+                outside_project_confirm: None,
             },
             SessionAccountChoice {
                 account_id: Some("account-work".to_string()),
@@ -349,6 +445,8 @@ mod tests {
                 unnamed: false,
                 signed_out: None,
                 login_expires_at_ms: Some(1_800_000_000_000),
+                outside_project: None,
+                outside_project_confirm: None,
             },
             SessionAccountChoice {
                 account_id: Some("account-spare".to_string()),
@@ -368,6 +466,13 @@ mod tests {
                     last_seen: Some(AccountSignedOutObservation::LoginRefused),
                 }),
                 login_expires_at_ms: None,
+                outside_project: Some("Client Project".to_string()),
+                outside_project_confirm: Some(OutsideProjectConfirm {
+                    agent_id: "agent-1".to_string(),
+                    project_id: "project-1".to_string(),
+                    project_name: "Client Project".to_string(),
+                    set_tag: "v1:abc123".to_string(),
+                }),
             },
         ]
     }
@@ -393,6 +498,7 @@ mod tests {
         assert!(value.get("unnamed").is_none());
         assert!(value.get("signed_out").is_none());
         assert!(value.get("login_expires_at_ms").is_none());
+        assert!(value.get("outside_project").is_none());
     }
 
     /// An unnamed login says so; a named one leaves the field out, which an
@@ -583,6 +689,47 @@ mod tests {
     }
 
     #[test]
+    fn an_odd_outside_project_value_is_ignored_without_failing_the_list() {
+        let answer = serde_json::json!({
+            "hub_session_account_version": HUB_SESSION_ACCOUNT_VERSION,
+            "outcome": "listed",
+            "accounts": [
+                {
+                    "account_id": "account-obj",
+                    "label": "Obj",
+                    "outside_project": { "name": "Future shape" }
+                },
+                {
+                    "account_id": "account-blank",
+                    "label": "Blank",
+                    "outside_project": "   "
+                },
+                {
+                    "account_id": "account-num",
+                    "label": "Num",
+                    "outside_project": 42
+                },
+                {
+                    "account_id": "account-good",
+                    "label": "Good",
+                    "outside_project": "  Client App  "
+                }
+            ],
+        });
+        let framed = frame::encode(&answer, MAX_SESSION_ACCOUNT_BYTES).expect("encode");
+        let read_back =
+            read(&mut framed.as_slice()).expect("odd outside_project values never fail the list");
+        assert_eq!(read_back.accounts.len(), 4);
+        assert_eq!(read_back.accounts[0].outside_project, None);
+        assert_eq!(read_back.accounts[1].outside_project, None);
+        assert_eq!(read_back.accounts[2].outside_project, None);
+        assert_eq!(
+            read_back.accounts[3].outside_project.as_deref(),
+            Some("Client App")
+        );
+    }
+
+    #[test]
     fn a_refusal_carries_a_code_the_screen_can_branch_on() {
         let framed = encode(&HubSessionAccountResult::refused(
             "Confirm the restart",
@@ -678,6 +825,13 @@ mod tests {
                     last_seen: Some(AccountSignedOutObservation::LoginRefused),
                 }),
                 login_expires_at_ms: (index % 4 != 0).then_some(1_800_000_000_000),
+                outside_project: (index % 5 == 0).then(|| "Client Project".to_string()),
+                outside_project_confirm: (index % 5 == 0).then(|| OutsideProjectConfirm {
+                    agent_id: "agent-1".to_string(),
+                    project_id: "project-1".to_string(),
+                    project_name: "Client Project".to_string(),
+                    set_tag: "v1:0123456789abcdef".to_string(),
+                }),
             })
             .collect();
         let framed = encode(&HubSessionAccountResult::answered(
@@ -688,6 +842,35 @@ mod tests {
         assert_eq!(
             read(&mut framed.as_slice()).expect("read").accounts.len(),
             64
+        );
+    }
+
+    #[test]
+    fn malformed_outside_project_confirm_reads_as_absent_without_failing_the_list() {
+        let framed = frame::encode(
+            &serde_json::json!({
+                "hub_session_account_version": HUB_SESSION_ACCOUNT_VERSION,
+                "outcome": "listed",
+                "accounts": [
+                    { "account_id": "a", "outside_project": "P", "outside_project_confirm": "odd" },
+                    { "account_id": "b", "outside_project": "P", "outside_project_confirm": { "agent_id": "a1", "project_id": "", "project_name": "P", "set_tag": "t" } },
+                    { "account_id": "c", "outside_project": "P", "outside_project_confirm": { "agent_id": " a1 ", "project_id": "p1", "project_name": "P", "set_tag": "t1" } }
+                ]
+            }),
+            MAX_SESSION_ACCOUNT_BYTES,
+        )
+        .expect("encode");
+        let parsed = read(&mut framed.as_slice()).expect("read");
+        assert_eq!(parsed.accounts[0].outside_project_confirm, None);
+        assert_eq!(parsed.accounts[1].outside_project_confirm, None);
+        assert_eq!(
+            parsed.accounts[2].outside_project_confirm,
+            Some(OutsideProjectConfirm {
+                agent_id: "a1".to_string(),
+                project_id: "p1".to_string(),
+                project_name: "P".to_string(),
+                set_tag: "t1".to_string(),
+            })
         );
     }
 }

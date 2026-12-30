@@ -23,7 +23,7 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
 import "./talkView.css";
 import { isCompacting, type LiveTurn, sameTurn } from "./workingTurn";
 import { canCopyMessage } from "@/lib/team/grantedControls";
-import { secretGiven } from "@/lib/team/askCard";
+import { messageDisplayBody, secretGiven } from "@/lib/team/askCard";
 import { readHostReply } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
 import { questionApart } from "@/lib/team/messageContent";
@@ -42,7 +42,7 @@ import { newActionId } from "./actionId";
 import { launchRow } from "./launchLine";
 import { type PersonalCommand, readPersonal, talkAgent, UNSURE } from "./personalCommands";
 import { type Answer, before } from "./personalKept";
-import { after, FILES_LOST, isSame, named, REFUSED_TEXT, type Said, type Sending, UNCONFIRMED, UNREACHABLE } from "./talkAnswer";
+import { after, afterArrival, answerPost, type Arrival, FILES_LOST, isSame, named, REFUSED_TEXT, type Said, type Sending, UNCONFIRMED, UNREACHABLE } from "./talkAnswer";
 import { talkOpenButton } from "./talkAsk";
 import { createTalkAskArea } from "./talkAskArea";
 import { createTalkDelivery, messageCaption } from "./talkDelivery";
@@ -50,6 +50,7 @@ import { createTalkFiles } from "./talkFiles";
 import { createTalkQuestions } from "./talkQuestion";
 import { createReplyBar, createTalkCopy, REPLY_PROBLEMS, replyButton, settledReplyTarget, syncReplyButtons, talkMetaNodes, talkQuote, talkQuoteLine } from "./talkReply";
 import { createTalkStatus } from "./talkStatus";
+import { createTalkSuggestions } from "./talkSuggestions";
 import { createTalkTimeline, TIMELINE_PAGE_SIZE } from "./talkTimeline";
 import { createSecretCards } from "./secretCards";
 import { createTalkUploads } from "./talkUploads";
@@ -58,6 +59,11 @@ import type { TalkController, TalkViewOptions } from "./talkViewOptions";
 
 /** How many files an answer carries (the core's `MAX_ATTACHMENTS`). */
 const MOST_FILES = 10;
+
+const refusedKey = (reason: string | undefined, replyTo?: number) =>
+	replyTo !== undefined && reason === "computer.invalid_request"
+		? "talk.refused.replyUpdate"
+		: (REFUSED_TEXT.get(reason) ?? "talk.refused.other");
 
 export function createTalkView(options: TalkViewOptions): TalkController {
 	const { row, computer } = options;
@@ -178,13 +184,34 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			return outcome;
 		},
 	});
-	/** Records a message sent outside the composer and returns to the newest page. */
-	function recordSent(clientId: string, said: Said): void {
+	/** A suggestion is already at the end. Leave the reader where they are. */
+	function recordSent(clientId: string, said: Said, pin = true): void {
 		if (disposed) return;
 		timeline.leaveMatch();
 		posted = [...posted, named(clientId, said)];
-		frame.pin();
+		if (pin) frame.pin();
 		paint();
+	}
+	const suggestions = createTalkSuggestions({
+		draft: options.suggestions,
+		computer,
+		offer: () => disposed || sending || answer || options.unanswered?.() ? undefined : timeline.suggestions(pages),
+		newestSeq: () => timeline.newestSeq,
+		answerId,
+		check: checkAnswer,
+		post: async (one) => {
+			const outcome = await told(answerPost(row.conversation, one, newestSaid()));
+			if (outcome === "done") recordSent(one.answer.clientId, one, false);
+			void refresh();
+			return outcome;
+		},
+		changed: paintSuggestions,
+	});
+	function paintSuggestions() {
+		if (disposed) return;
+		frame.keepPlace(() => suggestions.paint(frame.list));
+		paintComposer();
+		frame.followEnd();
 	}
 	const delivery = createTalkDelivery({
 		parties: row.with,
@@ -197,7 +224,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		told,
 		went: recordSent,
 		refresh: () => void refresh(),
-		refusedKey: (reason) => REFUSED_TEXT.get(reason) ?? "talk.refused.other",
+		refusedKey,
 		words: refusedWords,
 		changed: () => frame.followEnd(),
 	});
@@ -338,17 +365,18 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const matched = message.seq === timeline.match;
 				const canCopy = canCopyMessage(message);
 				const canReply = !closed && !gone && !removed && !threaded.has(message.id) && !isSecretAsk(message);
+				const body = sent && message.editedAtMs === undefined
+					? (secret ? "" : t("talk.secret.value"))
+					: messageDisplayBody(message, t);
 				return {
-					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer, quote, canCopy, canReply, unpushed, matched]),
+					key: JSON.stringify([message, body === message.body ? undefined : body, meta.lines, settled, !!secret, fold?.key, newer, quote, canCopy, canReply, unpushed, matched]),
 					draw: () => {
 						const pictures = files.pictures(message);
-						const body = sent && message.editedAtMs === undefined
-							? (secret ? "" : t("talk.secret.value"))
-							: (unpushed && withoutUnpushed(message.body)) || message.body;
+						const shown = (unpushed && withoutUnpushed(body)) || body;
 						// Text, files, question, choices.
 						const apart = !gone && role === "agent" && message.ask?.response && message.attachments?.length
-							? questionApart(body)
-							: { words: body, question: "" };
+							? questionApart(shown)
+							: { words: shown, question: "" };
 						const drawnQuote = quote
 							? talkQuoteLine(quote, authorName, quote.is === "words" ? () => frame.goTo(answered!) : undefined)
 							: undefined;
@@ -372,7 +400,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 							captionEl.append(...meta.lines.map((line) => delivery.draw(line, message)));
 							if (meta.waiting) captionEl.dataset.terminalWait = "";
 						}
-						const copyEl = canCopy ? copy.button(message.id, message.body) : undefined;
+						const copyEl = canCopy ? copy.button(message.id, body) : undefined;
 						const replyEl = canReply ? replyButton(message.seq, replyTo === message.seq, () => pickReply(message.seq), sending !== undefined) : undefined;
 						const metaNodes = talkMetaNodes(role, captionEl, copyEl, replyEl);
 						if (metaNodes.length > 0) withMeta(drawn, ...metaNodes);
@@ -428,6 +456,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			older.hidden = pages?.older !== true;
 			older.disabled = readingOlder !== undefined;
 			frame.showRows(rows.flatMap((item, index) => [logRow(item, rows[index + 1]) ?? [], launchRow(item, options.launch, now()) ?? []].flat()));
+			suggestions.paint(frame.list);
 			paintTerminal();
 			images.prune();
 		});
@@ -464,7 +493,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	function paintComposer(): void {
 		frame.fitInput();
 		const empty = input.value.trim() === "" && picker.items.length === 0;
-		send.disabled = sending !== undefined || picker.preparing || empty;
+		send.disabled = sending !== undefined || !!suggestions.pending() || picker.preparing || empty;
 		note.hidden = problem === undefined && lost.length === 0;
 		if (typeof problem === "object") {
 			note.textContent = composerProblemText(problem.added);
@@ -523,7 +552,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		stale = read === undefined;
 		if (read) {
 			pages = range === "latest" ? withNewest(pages, read.page) : withPage(pages, range, read.page);
-			if (target !== undefined && range !== "latest" && range.after === 0) pages = { ...pages, older: false };
+			// Leaving a search hit doesn't turn its page into the latest one.
+			if (target !== undefined && range !== "latest") pages = { ...pages, atLatest: false, older: pages.older && range.after > 0 };
 			if (range === "latest") {
 				posted = posted.filter((one) => !taken.includes(one));
 				readAtMs = now();
@@ -575,39 +605,33 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** What became of a command: done, or why not (no reason: not sent). */
 	async function told(command: PersonalCommand): Promise<"done" | { readonly refused: string | undefined }> {
+		const last = pages?.messages[pages.messages.length - 1]?.seq ?? 0;
 		try {
 			const reply = readPersonal(await options.command(command), (document) => readHostReply(document.reply));
-			return "refused" in reply ? { refused: reply.refused.reason } : "done";
+			if ("refused" in reply) {
+				if (reply.refused.reason === "computer.phone_not_allowed") suggestions.denied();
+				return { refused: reply.refused.reason };
+			}
+			if (command.do === "post") suggestions.posted(reply.reply === "posted" ? reply.seq : last, !!command.answers);
+			return "done";
 		} catch {
 			return { refused: undefined };
 		}
+	}
+
+	async function checkAnswer(unconfirmed: Answer): Promise<Arrival> {
+		await refresh();
+		return stale ? "unknown" : arrived(unconfirmed) ? "arrived" : "absent";
 	}
 
 	/** What may go out in place of an answer whose confirmation was lost: what
 	 * the field holds, or what was added to that answer where it had arrived. If
 	 * neither is certain, why not, as a locale key. */
 	async function inPlaceOf(unconfirmed: Answer, said: Said): Promise<Said & { readonly why?: string }> {
-		await refresh();
-		if (stale) return { ...said, why: UNREACHABLE };
+		const result = await checkAnswer(unconfirmed);
+		if (result === "unknown") return { ...said, why: UNREACHABLE };
 		answer = undefined;
-		if (!arrived(unconfirmed)) return said;
-		const items = said.items.filter(({ id }) => !unconfirmed.files?.includes(id));
-		const added = after(unconfirmed.text, said.text)?.trim();
-		// It had files, and only others are here: they may be the same, attached again.
-		const anew = unconfirmed.files !== undefined && items.length > 0 && items.length === said.items.length;
-		const something = added !== undefined && !anew && (added !== "" || items.length > 0);
-		const remainingText = added ?? said.text;
-		const remainingReply = settledReplyTarget(
-			said.replyTo,
-			unconfirmed.replyTo,
-			something || remainingText.trim() !== "" || items.length > 0,
-		);
-		return {
-			text: remainingText,
-			items,
-			...(remainingReply !== undefined ? { replyTo: remainingReply } : {}),
-			...(something ? {} : { why: "talk.refused.arrived" }),
-		};
+		return result === "arrived" ? afterArrival(unconfirmed, said) : said;
 	}
 
 	/** It goes back into the field, before what was typed and attached since. */
@@ -651,7 +675,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			...(replyTo !== undefined ? { replyTo } : {}),
 		};
 		const { length } = said.items;
-		if (sending || picker.preparing || (said.text === "" && length === 0)) return;
+		if (sending || suggestions.pending() || picker.preparing || (said.text === "" && length === 0)) return;
 		if (length > MOST_FILES) {
 			problem = { added: "many" };
 			return paintComposer();
@@ -692,15 +716,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		answer = own.answer;
 		// An app that ends before the computer's word finds the answer here.
 		keepField();
-		const outcome = await told({
-			do: "post",
-			conversation: row.conversation,
-			body: own.text,
-			clientId: name,
-			...(seq > 0 ? { readThrough: seq } : {}),
-			...(attachments.length > 0 ? { attachments } : {}),
-			...(own.replyTo !== undefined ? { answers: { seq: own.replyTo } } : {}),
-		});
+		const outcome = await told(answerPost(row.conversation, own, seq, attachments));
 		if (disposed) {
 			// The conversation may be open again: only this answer is taken out, and
 			// one that wasn't taken was left in the field already.
@@ -730,10 +746,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (outcome.refused === "unknown_attachment") uploads.forget();
 			// Not sent at all: only an earlier try can have arrived.
 			answer = unsure ? own.answer : again;
-			const refusedKey = own.replyTo !== undefined && outcome.refused === "computer.invalid_request"
-				? "talk.refused.replyUpdate"
-				: (REFUSED_TEXT.get(outcome.refused) ?? "talk.refused.other");
-			giveBack(own, refusedKey);
+			giveBack(own, refusedKey(outcome.refused, own.replyTo));
 		}
 		void refresh();
 	}
@@ -822,6 +835,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				if (visible && offered) void secrets?.read();
 			}
 			questions.recheck();
+			paintSuggestions();
 			readMore();
 		},
 		async post(body, clientId) {
@@ -830,7 +844,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (!disposed) void refresh();
 			if (outcome === "done") return undefined;
 			return {
-				why: refusedWords(REFUSED_TEXT.get(outcome.refused) ?? "talk.refused.other"),
+				why: refusedWords(refusedKey(outcome.refused)),
 				unsure: UNSURE.has(outcome.refused),
 			};
 		},
@@ -850,7 +864,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			frame.followEnd();
 		},
 		sent: () => {
-			const going = [sent, questions.pending(), secrets?.pending(), delivery.pending()].filter((one) => one !== undefined);
+			const going = [sent, suggestions.pending(), questions.pending(), secrets?.pending(), delivery.pending()].filter((one) => one !== undefined);
 			return going.length > 0 ? Promise.all(going).then(() => undefined) : undefined;
 		},
 		dispose() {

@@ -3,14 +3,18 @@ import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
-import { useIndexedAgent } from "@/components/agents/useAgentIndex";
+import { useProfiledAgent } from "@/components/team/useAgentNow";
 import { WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
+import { WorkUnfinishedBar } from "@/components/work/WorkUnfinishedBar";
 import { WorkConversationAway, WorkConversationEmpty } from "@/components/work/WorkConversationWait";
 import { AgentContinuesLine } from "@/components/team/AgentContinuesLine";
 import { AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { MessageComposer } from "@/components/team/TeamComposer";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
-import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { useWorkNeedsSignIn } from "@/components/work/useWorkNeedsSignIn";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { agentNowAllowsUnfinished } from "@/lib/work/unfinishedNotice";
 import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
 import { chatDraftIsEmpty } from "@/lib/agents/chat/workMessageDraft";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
@@ -94,7 +98,25 @@ export function WorkWriteFirst({
 }) {
 	const here = writeFirstPlace(profile, agentId);
 	const { fontSize, lineHeight } = useChatContentTypography();
-	const agent = useIndexedAgent(agentId);
+	const agent = useProfiledAgent(agentId, profile);
+	const needed = useWorkNeedsSignIn(agent);
+	const displayState = useAgentAttention((state) =>
+		agent ? state.displayStates[agent.id] : undefined,
+	);
+	const restingAfterFailure = useAgentAttention((state) =>
+		agent ? Boolean(state.restingAfterFailure[agent.id]) : false,
+	);
+	const unfinishedProfile = agent
+		? agentManagerBackendProfileId(agent)
+		: profile;
+	const showUnfinished =
+		placement === "standalone" &&
+		unfinishedProfile !== undefined &&
+		agentNowAllowsUnfinished(now, {
+			displayState: agent ? displayState : undefined,
+			needsSignIn: needed.signIn,
+			restingAfterFailure,
+		});
 	// The person may switch rows or open the terminal while the write is pending.
 	const reveal = useRef<{ place: string; open: () => void } | undefined>(undefined);
 	useLayoutEffect(() => {
@@ -115,8 +137,11 @@ export function WorkWriteFirst({
 			{placement === "standalone" && (writeInTerminal
 				? <PaneEmptyState title={t("work.conversation.inTerminal")} />
 				: <WorkConversationEmpty profile={profile} />)}
-			{waits && agent && agentBackendProfileId(agent) === profile && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
-			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} fault={now.fault} />}
+			{waits && agent && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
+			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} fault={now.fault} agent={agent} />}
+			{showUnfinished && (
+				<WorkUnfinishedBar profile={unfinishedProfile} agentId={agentId} />
+			)}
 			{placement !== "conversation" && !writeInTerminal && <WorkConversationAway profile={profile} />}
 			{reviewAction}
 			<MessageComposer

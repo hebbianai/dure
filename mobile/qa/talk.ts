@@ -61,6 +61,8 @@
  *   two choices; `&choice=sending|goes_on|over|unavailable|not_reached`: after a press.
  * - `cloud-changes`: the changes of its last turn are still in the cloud
  *   (#4429). `&seen=public|internal|unknown`: who would see the branch;
+ * - `suggestions`, `suggestions-long`: two or six replies under an ordinary
+ *   message. `suggestions-sent` and `suggestions-refused` tap the first.
  * - questions with choices or fields under the agent's message
  *   (`talkQuestion.ts`): `choice`, one of two, tapped at once; `choice-several`,
  *   two of three chosen, with Send; `fields`, one filled in; `chosen` and
@@ -70,7 +72,7 @@
  * - `secret`: an agent's command asks for a password, key or code, which is
  *   given on the computer (#3487); `secret-long`, one with a long name;
  *   `secret-widest`, one whose name is wider than a small phone;
- *   `secret-given`, once it was given. `secret-open`, `secret-refused`,
+ *   `secret-given` and `secret-declined`, after the reply. `secret-open`, `secret-refused`,
  *   `secret-unknown` and `secret-held` use a directly paired holder.
  *
  * `&works` has the agent work now.
@@ -93,12 +95,14 @@ import { turnClock } from "../src/computerClock";
 import { createTalkView } from "../src/talkView";
 import { talkAgentRow, talkAskCard } from "../src/talkAsk";
 import { createTalkCloud } from "../src/talkCloud";
+import { createUnfinishedChoices } from "../src/unfinishedChoices";
 import type { HubProbeSession } from "../src/ipc";
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { HubModelChangeWait, HubModelOffer } from "@/lib/hub/agentSettingWire";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
+import { suggestedRepliesFixture } from "./talkFixture";
 import { fixtureText } from "@/qa/teamChannelsTexts";
 import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
 import { picturePng } from "./pictures";
@@ -191,11 +195,15 @@ const settledAs = (response: object, words: string, value: object) => {
 	return [...asked, said("me", 1, words, { answers: { seq, value } })];
 };
 /** An agent's command that asks for a secret, as its computer tells a phone. */
-const secret = (state: string) => [
+const secret = (state: "open" | "answered") => [
 	me(52, "Publish the package when the checks pass."),
 	agent(3, "Asks for a password, key or code for one command. Give it in Dure's Work screen on this computer.", {
 		ask: { response: { kind: "secret" }, state },
 	}),
+];
+const secretReply = (given: boolean) => [
+	...secret("answered"),
+	said("me", 1, given ? "npm token: given, once" : "npm token: not given", { answers: { seq, value: { kind: "secret", given } } }),
 ];
 const ASKED: Record<string, () => object[]> = {
 	secret: () => secret("open"),
@@ -212,10 +220,8 @@ const ASKED: Record<string, () => object[]> = {
 	],
 	"secret-long": () => secret("open"),
 	"secret-widest": () => secret("open"),
-	"secret-given": () => {
-		const asked = secret("answered");
-		return [...asked, said("me", 1, "npm token: given, once", { answers: { seq, value: { kind: "secret", given: true } } })];
-	},
+	"secret-given": () => secretReply(true),
+	"secret-declined": () => secretReply(false),
 	choice: () => posing(choices(1)),
 	"choice-several": () => posing(choices(2)),
 	fields: () => posing(form),
@@ -254,7 +260,19 @@ const versions = async () => {
 	];
 	return { folded, answered: [] };
 };
+const suggestions = () => {
+	const korean = document.documentElement.lang === "ko";
+	const { body, choices } = suggestedRepliesFixture(scene === "suggestions-long", korean);
+	return [
+		me(14, korean ? "두 창에서 동시에 로그인하면 오류가 나요. 확인해 주세요." : "Login fails with two windows open. Can you take a look?"),
+		agent(2, body, { choices }),
+	];
+};
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	suggestions,
+	"suggestions-long": suggestions,
+	"suggestions-sent": suggestions,
+	"suggestions-refused": suggestions,
 	"cloud-changes": () => [
 		me(14, "Fix the login test that fails now and then."),
 		agent(2, "The test waited for a fixed time. It now waits for the page.\n\nChanges not pushed."),
@@ -530,6 +548,11 @@ const command = (asked: PersonalCommand): Promise<PersonalOutcome> => {
 	if (scene === "attach-refused" || scene === "reply-update") return reached({ failed: "invalid_request" });
 	if (scene === "reply-not-allowed") return reached({ failed: "phone_not_allowed" });
 	if (asked.do === "post" && asked.answers) {
+		if (scene === "suggestions-refused") return reached({ failed: "invalid_request" });
+		if (scene.startsWith("suggestions")) {
+			messages.push(said("me", 0, asked.body, { clientId: asked.clientId, answers: asked.answers }));
+			return reached({ result: { reply: { reply: "posted", seq } } });
+		}
 		return reached(scene === "choice-refused" ? { failed: "invalid_request" } : { result: { reply: { reply: "posted", seq: 4 } } });
 	}
 	if (scene === "missed-refused" && asked.do === "post") return reached({ failed: "unavailable" });
@@ -586,6 +609,8 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"goes-on-unknown": ["waiting", true],
 	"cloud-changes": ["waiting", true],
 	"go-on-untold": ["waiting", true],
+	"unfinished": ["exited", true],
+	"unfinished-ended": ["exited", true],
 };
 /** The model the computer offers in the `asks-failed-model` scenes, and in
  * `continues-model` to an agent that goes on by itself after the reset. */
@@ -629,7 +654,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 	workspace_id: "qa",
 	session_class: failedTurn || cloudChanges ? "chat_owned" : "standalone",
 	...(failedTurn || cloudChanges ? { agent_chat: true } : {}),
-	lifecycle: "ready",
+	lifecycle: scene === "unfinished" || scene === "unfinished-ended" ? "exited" : "ready",
 	provider_id: "claude",
 	runner_principal: "qa",
 	runner_instance: "i",
@@ -637,7 +662,8 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 	host_instance_id: "h",
 	terminal_epoch: "epoch-login",
 	capabilities: [],
-	ready: true,
+	ready: scene !== "unfinished" && scene !== "unfinished-ended",
+	...(scene === "unfinished" ? { last_conversation: true, resume_session: true } : {}),
 	box_id: "this-laptop",
 	box_label: computer,
 	approval_answer: answers,
@@ -651,6 +677,36 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		kind: "agent",
 		provider: cloudChanges ? "codex" : "claude",
 		agentId: "agent-login",
+		...(scene === "unfinished"
+			? {
+					unfinished: {
+						episode: "rest:term:agent-login:1",
+						trigger: "ended" as const,
+						worktree: {
+							uncommittedFiles: 4,
+							unpushedCommits: 1,
+							branch: "agent/token-refresh-migration",
+						},
+						lastSentence:
+							document.documentElement.lang === "ko"
+								? "토큰 갱신 수정 사항을 커밋하기 전에 턴이 끝났어요."
+								: "Ran out of turns before committing the token refresh fix.",
+						observedAtMs: now - 6 * MINUTE,
+						dismissable: true,
+					},
+				}
+			: {}),
+		...(scene === "unfinished-ended"
+			? {
+					unfinished: {
+						episode: "rest:term:agent-login:0",
+						trigger: "ended" as const,
+						cause: "no_completed_turn" as const,
+						observedAtMs: now - 12 * MINUTE,
+						dismissable: true,
+					},
+				}
+			: {}),
 		...(scene.startsWith("goes-on") ? { recoveryFault: {
 			...(scene === "goes-on-unknown" ? {} : { cause: "connection_lost" }),
 			...(query.has("choice") ? { attemptId: "attempt-1" } : {}),
@@ -723,6 +779,11 @@ const cloud = createTalkCloud({
 	changed: () => view.asked(),
 	storage: { getItem: () => null, setItem: () => {} },
 });
+const unfinishedChoices = createUnfinishedChoices({
+	changed: () => view.asked(),
+	readAgain: () => {},
+	dismiss: async () => ({ outcome: "dismissed" }),
+});
 const asks =
 	asking &&
 	(() =>
@@ -742,8 +803,10 @@ const asks =
 					changed: () => view.asked(),
 				}),
 				faultChoices: () => ({ of: () => (query.get("choice") || undefined) as FaultChoiceState | undefined, choose: async () => {} }),
+				unfinishedChoices: () => unfinishedChoices,
 			},
 			{ key: recentKey("laptop", row.conversation) } as RecentListRow,
+			(body, clientId) => view.post(body, clientId),
 		));
 
 const view = createTalkView({
@@ -818,6 +881,11 @@ if (scene === "unreachable") {
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
 }
 const soon = () => new Promise((passed) => setTimeout(passed, 10));
+if (scene === "suggestions-sent" || scene === "suggestions-refused") {
+	while (!document.querySelector(".talk__suggestions button:enabled")) await soon();
+	document.querySelector<HTMLButtonElement>(".talk__suggestions button")!.click();
+	await view.sent();
+}
 if (scene === "secret-refused" || scene === "secret-unknown") {
 	while (!document.querySelector(".talk-question button")) await soon();
 	document.querySelector<HTMLButtonElement>(".talk-question button")!.click();

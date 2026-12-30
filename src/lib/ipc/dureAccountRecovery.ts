@@ -15,6 +15,7 @@ import {
 	parseRecoveryPin,
 	parseRecoveryAgentList,
 	parseRecoveryPolicy,
+	parseRecoveryResumeOn,
 	parseRecoveryProfile,
 	parseRecoveryWaits,
 	parseSignedOutSwitches,
@@ -48,6 +49,10 @@ export const RECOVERY_BOUNDARY_CAPABILITY = "account_recovery.boundary.v1";
 /** The backend capability that observes every registered login on its host
  * when asked. A backend without it refuses the request field. */
 const LOGIN_OBSERVATION_CAPABILITY = "account_recovery.login_observation.v1";
+
+/** The backend capability that names the other provider a wait ends at when
+ * asked (#2857). A backend without it refuses the request field. */
+const RESUME_ON_CAPABILITY = "account_recovery.waits.resume_on.v1";
 
 /** An account whose folder has conversations of its own, and where those stay
  * once a switch makes it share the person's. */
@@ -142,6 +147,9 @@ export interface RecoverySettingsSnapshot {
 	logins: ReadonlyMap<string, RegisteredLoginReading> | null;
 	/** The default login has no credential generation. */
 	defaultFirstSetupOpen?: boolean;
+	/** Exact provider account + org identity pair for the default login, when
+	 * observed (#4643). */
+	defaultProviderIdentity?: string;
 	/** What people call each login, by credential generation (#2659); null
 	 * from a backend that keeps no names. The backend owns them: the app, the
 	 * CLI and the phone show these. */
@@ -230,10 +238,10 @@ export function createAccountRecoveryClient(
 			{ kind: "contract" },
 		);
 	}
-	const readWaits = () =>
+	const readWaits = (resumeOn = false) =>
 		request(
 			"agent_recovery.waits",
-			{ schemaVersion: 1 },
+			{ schemaVersion: 1, ...(resumeOn ? { resumeOn } : {}) },
 			{ kind: "complete_selected_snapshot" },
 		);
 	return {
@@ -321,6 +329,12 @@ export function createAccountRecoveryClient(
 				...(typeof response.result.defaultFirstSetupOpen === "boolean"
 					? { defaultFirstSetupOpen: response.result.defaultFirstSetupOpen }
 					: {}),
+				...(typeof response.result.defaultProviderIdentity === "string" &&
+				response.result.defaultProviderIdentity
+					? {
+							defaultProviderIdentity: response.result.defaultProviderIdentity,
+						}
+					: {}),
 				names,
 				goOnWith,
 				terminalsGoOnWith,
@@ -373,7 +387,11 @@ export function createAccountRecoveryClient(
 		 * stopped that nothing continues by itself. A backend without the
 		 * list fails with its capability. */
 		async waits(): Promise<RecoverySnapshot> {
-			const response = await readWaits();
+			const response = await readWaits(true).catch((error: unknown) => {
+				if (dureBackendCapabilityMissing(error, RESUME_ON_CAPABILITY)) return readWaits();
+				throw error;
+			});
+			const resumeOn = parseRecoveryResumeOn(response.result.resumeOn);
 			const waits = parseRecoveryWaits(response.result.waits);
 			const signedOutSwitches = parseSignedOutSwitches(
 				response.result.signedOutSwitches,
@@ -422,6 +440,7 @@ export function createAccountRecoveryClient(
 				...(limitsReached.length ? { limitsReached } : {}),
 				...(chatLimitsReached.length ? { chatLimitsReached } : {}),
 				...(waitedLimits.length ? { waitedLimits } : {}),
+				...(resumeOn.length ? { resumeOn } : {}),
 				...(faults.length ? { faults } : {}),
 				...(faultsOver.length ? { faultsOver } : {}),
 				...(Array.isArray(faultProviders) ? { faultProviders: faultProviders.filter(nonEmptyString) } : {}),

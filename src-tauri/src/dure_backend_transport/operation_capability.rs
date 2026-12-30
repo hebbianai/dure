@@ -43,6 +43,10 @@ const GEMINI_EXTENSION: &str = "provider_extension.gemini.v1";
 /// New-agent start queue and working-agent limit (#4858). A backend that
 /// predates it stays on the immediate launch path and hides the queue UI.
 const AGENT_START_QUEUE: &str = "agent_spawn.queue.v1";
+/// Per-project allowed account sets (#4643, #3734). Older backends ignore them.
+const PROJECT_ACCOUNTS: &str = "project_accounts.v1";
+/// Person-confirmed manual-move overrides outside a project's account set.
+const PROJECT_ACCOUNTS_MANUAL_MOVE: &str = "project_accounts.manual_move.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -59,8 +63,38 @@ fn enabled_in_build(capability: &str) -> bool {
     capability != REMOTE_CLOUD || *REMOTE_WRITER
 }
 
+/// Whether a policy names a Claude account in `list`.
+fn names_claude(body: &serde_json::Value, list: &str) -> bool {
+    let accounts = body.get(list).and_then(serde_json::Value::as_array);
+    accounts.is_some_and(|accounts| {
+        accounts.iter().any(|account| {
+            let provider = account.pointer("/profile/providerId");
+            provider.and_then(serde_json::Value::as_str) == Some("claude")
+        })
+    })
+}
+
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
+    BodyCapability {
+        operations: &[
+            "agent_spawn.start",
+            "agent_spawn.preview",
+            "agent_spawn.queue.enqueue",
+        ],
+        applies: |body| {
+            body.get("notifyBatchMs").is_some() || body.pointer("/start/notifyBatchMs").is_some()
+        },
+        capability: "agent_runtime.inbox_wake_policy.v1",
+    },
+    BodyCapability {
+        operations: &["orchestration.invoke"],
+        applies: |body| {
+            body.pointer("/body/wakeUrgency").is_some()
+                || body.pointer("/body/restingAgentId").is_some()
+        },
+        capability: "agent_runtime.inbox_wake_policy.v1",
+    },
     // Only the app's native side sends these (#4625).
     BodyCapability {
         operations: &["team.personal_secret"],
@@ -153,8 +187,19 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         capability: "browser.profile_recovery.v1",
     },
     // Accounts of other providers an agent goes on with at a limit (#2857):
-    // terminal agents, then Chats. A backend with one of these also has those
-    // below it. The first match wins.
+    // terminals back to Claude, Chats back there, then terminal agents, then
+    // Chats. A backend with one of these also has those below it. The first
+    // match wins.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| names_claude(body, "terminalsGoOnWith"),
+        capability: "account_recovery.terminals_go_on_with.to_claude.v1",
+    },
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| names_claude(body, "goOnWith"),
+        capability: "account_recovery.go_on_with.to_claude.v1",
+    },
     BodyCapability {
         operations: &["provider_recovery.put"],
         applies: |body| body.get("terminalsGoOnWith").is_some(),
@@ -164,6 +209,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["provider_recovery.put"],
         applies: |body| body.get("goOnWith").is_some(),
         capability: "account_recovery.go_on_with.v1",
+    },
+    // The terminal a start replaces, whose Agent may have come to Claude by
+    // itself.
+    BodyCapability {
+        operations: &["agent_runtime.conversation_account.inspect"],
+        applies: |body| body.get("session").is_some(),
+        capability: "account_recovery.terminals_go_on_with.to_claude.v1",
     },
     // A backend with recovery groups also has account recovery and
     // continuing after a reset.
@@ -184,6 +236,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["provider_recovery.get"],
         applies: |body| body.get("observeLogins").is_some(),
         capability: "account_recovery.login_observation.v1",
+    },
+    // A backend that names the other provider a wait ends at also lists the
+    // waits; an older one refuses the field (#2857).
+    BodyCapability {
+        operations: &["agent_recovery.waits"],
+        applies: |body| body.get("resumeOn").is_some(),
+        capability: "account_recovery.waits.resume_on.v1",
     },
     // A backend that suggests an account also has account recovery; an older
     // one refuses the field (#4509).
@@ -242,6 +301,19 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("prioritized").is_some(),
         capability: "sessions.list.bounded_catalog_v1",
     },
+    // Person-confirmed manual move outside a project's allowed account set
+    // (#4643, #3734); older backends reject `projectAccountsOverride`. Placed
+    // before older `agent_runtime.transition` body rules so first-match-wins
+    // always requires `project_accounts.manual_move.v1` whenever present.
+    BodyCapability {
+        operations: &[
+            "agent_runtime.transition",
+            "agent_runtime.project_move.preview.v1",
+            "agent_runtime.project_move.apply.v1",
+        ],
+        applies: |body| body.get("projectAccountsOverride").is_some(),
+        capability: PROJECT_ACCOUNTS_MANUAL_MOVE,
+    },
     // A waiting change that tells its agent to go on once it applied (#4621).
     // A backend that takes the field also keeps a change for its agent's
     // rest. Before `atRest`, which holds it: the first match wins.
@@ -249,6 +321,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["agent_runtime.transition"],
         applies: |body| body.pointer("/atRest/goesOn").is_some(),
         capability: "agent_runtime.transition.at_rest.goes_on.v1",
+    },
+    // A move to another provider that waits for its agent's rest (#2857): a
+    // backend with only the entry below never makes it. The first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| body.get("atRest").is_some() && body.get("targetProviderId").is_some(),
+        capability: "agent_runtime.transition.provider_move.when_idle.v1",
     },
     // A change that waits for its agent's rest instead of being refused
     // while the agent is busy (#3902); an older backend refuses the field.
@@ -266,6 +345,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["agent_runtime.transition"],
         applies: |body| body.get("expectedJournalRevision").is_some(),
         capability: "agent_runtime.transition.keep_current_login.v1",
+    },
+    // Per-project allowed account sets on provider Auto suggestions (#4643):
+    // released backends reject unknown `projectId` on `suggest_provider`.
+    BodyCapability {
+        operations: &["agent_spawn.suggest_provider"],
+        applies: |body| body.get("projectId").is_some(),
+        capability: PROJECT_ACCOUNTS,
     },
     // Back to Claude's terminal: a backend with only the entry below moves
     // terminals to Codex alone. The first match wins.
@@ -494,6 +580,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | PROJECT_TRUST
                     | MOVE_AVAILABILITY
                     | SUGGEST_PROVIDER
+                    | "agent_runtime.inbox_wake_policy.v1"
                     | AGENT_LOAD
                     | REDUCE_CONTEXT
                     | CONVERSATION_HOLDER
@@ -501,6 +588,8 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | HEAVY_TURN
                     | GEMINI_EXTENSION
                     | AGENT_START_QUEUE
+                    | PROJECT_ACCOUNTS
+                    | PROJECT_ACCOUNTS_MANUAL_MOVE
             ) && enabled_in_build(capability)
         })
 }
@@ -516,6 +605,23 @@ pub(super) fn schedule_progress(operation: &str, declared: &[String]) -> Option<
         "schedule.list" | "schedule.occurrences" | "schedule.inspect"
     ) && declared.iter().any(|name| name == PROGRESS))
     .then_some(PROGRESS)
+}
+
+/// Which account keep stopped a scheduled run (#3734), beside the other forms
+/// of these reads. An older backend omits it.
+pub(super) fn schedule_account_keep(operation: &str, declared: &[String]) -> Option<&'static str> {
+    const KEEPS: &str = "account_keeps.v1";
+    (matches!(operation, "schedule.occurrences" | "schedule.inspect")
+        && declared.iter().any(|name| name == KEEPS))
+    .then_some(KEEPS)
+}
+
+/// Removal-paused state is independent of the target and runtime forms of
+/// `schedule.list` (#5213). Older backends omit it.
+pub(super) fn schedule_removal_pause(operation: &str, declared: &[String]) -> Option<&'static str> {
+    const REMOVAL_PAUSE: &str = "schedule.removal_pause_v1";
+    (operation == "schedule.list" && declared.iter().any(|name| name == REMOVAL_PAUSE))
+        .then_some(REMOVAL_PAUSE)
 }
 
 /// The missed word to continue a stopped turn (#4621), in every answer that
@@ -820,6 +926,27 @@ mod tests {
     }
 
     #[test]
+    fn inbox_wake_settings_are_optional_for_existing_backends() {
+        assert_eq!(
+            super::operation_body_capability(
+                "agent_spawn.start",
+                &serde_json::json!({ "notifyBatchMs": 600_000 })
+            ),
+            Some("agent_runtime.inbox_wake_policy.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                "orchestration.invoke",
+                &serde_json::json!({ "body": { "wakeUrgency": "quiet" } })
+            ),
+            Some("agent_runtime.inbox_wake_policy.v1")
+        );
+        assert!(
+            !super::requestable_capabilities().any(|c| c == "agent_runtime.inbox_wake_policy.v1")
+        );
+    }
+
+    #[test]
     fn follow_checks_has_the_same_window_routes_as_keep_awake() {
         use super::{window_may_send, window_operation_capability};
         for verb in ["get", "set"] {
@@ -1103,13 +1230,19 @@ mod tests {
             Some("agent_runtime.transition.at_rest.goes_on.v1")
         );
         // Whatever else the body carries: the first match decides.
-        for body in [
-            serde_json::json!({"agentId": "agent-1", "atRest": {}}),
-            serde_json::json!({"agentId": "agent-1", "atRest": {}, "targetProviderId": "codex"}),
+        for (body, capability) in [
+            (
+                serde_json::json!({"agentId": "agent-1", "atRest": {}}),
+                "agent_runtime.transition.at_rest.v1",
+            ),
+            (
+                serde_json::json!({"agentId": "agent-1", "atRest": {}, "targetProviderId": "codex"}),
+                "agent_runtime.transition.provider_move.when_idle.v1",
+            ),
         ] {
             assert_eq!(
                 super::operation_body_capability(operation, &body),
-                Some("agent_runtime.transition.at_rest.v1")
+                Some(capability)
             );
         }
         assert_eq!(
@@ -1236,6 +1369,63 @@ mod tests {
                 selected.profile.expected.capabilities.push(progress.into());
                 if !matches!(name, "schedule.put" | "schedule.run_once") {
                     expected.push(progress);
+                }
+                assert_eq!(
+                    operation.required(&selected, &body).unwrap(),
+                    expected,
+                    "{name} {body}"
+                );
+                selected.profile.expected.capabilities.pop();
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_names_its_account_keep_where_the_backend_knows_keeps() {
+        let keeps = "account_keeps.v1";
+        let declared = [keeps.to_owned()];
+        for operation in ["schedule.occurrences", "schedule.inspect"] {
+            let named = super::schedule_account_keep(operation, &declared);
+            assert_eq!(named, Some(keeps));
+            assert_eq!(super::schedule_account_keep(operation, &[]), None);
+        }
+        let listed = super::schedule_account_keep("schedule.list", &declared);
+        assert_eq!(listed, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn schedule_removal_pause_is_optional_and_adds_to_the_read_capabilities() {
+        use super::super::{ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use serde_json::json;
+
+        let removal_pause = "schedule.removal_pause_v1";
+        assert!(!super::requestable_capabilities().any(|name| name == removal_pause));
+        for (name, body) in [
+            ("schedule.list", json!({})),
+            ("schedule.inspect", json!({})),
+            ("schedule.occurrences", json!({})),
+            ("schedule.put", json!({})),
+            ("schedule.run_once", json!({})),
+        ] {
+            let operation = SupportedOperation::parse(name, &body).unwrap();
+            let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+                host: "127.0.0.1".into(),
+                port: 4681,
+            });
+            for primary in [operation.capability, super::AGENT_TARGETS] {
+                selected.profile.expected.capabilities.push(primary.into());
+                let mut expected = operation.required(&selected, &body).unwrap();
+                assert!(expected.contains(&primary));
+                assert!(!expected.contains(&removal_pause));
+                selected
+                    .profile
+                    .expected
+                    .capabilities
+                    .push(removal_pause.into());
+                if name == "schedule.list" {
+                    expected.push(removal_pause);
                 }
                 assert_eq!(
                     operation.required(&selected, &body).unwrap(),
@@ -1642,6 +1832,41 @@ mod tests {
             ),
             Some("account_recovery.terminals_go_on_with.v1")
         );
+        // Claude in either list asks for the backend that goes back there.
+        for (list, to_claude) in [
+            ("goOnWith", "account_recovery.go_on_with.to_claude.v1"),
+            (
+                "terminalsGoOnWith",
+                "account_recovery.terminals_go_on_with.to_claude.v1",
+            ),
+        ] {
+            let naming = |provider: &str| {
+                let mut body = serde_json::json!({"goOnWith": [], "terminalsGoOnWith": []});
+                body[list] = serde_json::json!([{"profile": {"providerId": provider}}]);
+                operation_body_capability("provider_recovery.put", &body)
+            };
+            assert_eq!(naming("claude"), Some(to_claude));
+            assert_eq!(
+                naming("codex"),
+                Some("account_recovery.terminals_go_on_with.v1")
+            );
+        }
+        // Only that backend knows a start by the terminal it replaces.
+        for (body, capability) in [
+            (
+                serde_json::json!({ "session": {} }),
+                "account_recovery.terminals_go_on_with.to_claude.v1",
+            ),
+            (
+                serde_json::json!({ "conversationId": "one" }),
+                "agent_runtime.projection.inspect",
+            ),
+        ] {
+            assert_eq!(
+                operation_body_capability("agent_runtime.conversation_account.inspect", &body),
+                Some(capability)
+            );
+        }
         // Keeping one agent on its account is part of the same boundary.
         for operation in ["agent_recovery.pin.get", "agent_recovery.pin.put"] {
             assert_eq!(
@@ -1664,6 +1889,26 @@ mod tests {
         ] {
             assert_eq!(
                 operation_body_capability("agent_recovery.read", &body),
+                Some(capability)
+            );
+        }
+    }
+
+    #[test]
+    fn asking_where_a_wait_ends_requires_its_capability_but_a_plain_list_stays_compatible() {
+        use super::operation_body_capability;
+        for (body, capability) in [
+            (
+                serde_json::json!({"schemaVersion": 1}),
+                "account_recovery.waits.v1",
+            ),
+            (
+                serde_json::json!({"schemaVersion": 1, "resumeOn": true}),
+                "account_recovery.waits.resume_on.v1",
+            ),
+        ] {
+            assert_eq!(
+                operation_body_capability("agent_recovery.waits", &body),
                 Some(capability)
             );
         }
@@ -1811,5 +2056,90 @@ mod tests {
             !super::requestable_capabilities().any(|cap| cap == "agent_spawn.queue.v1"),
             "older SSH backends remain usable without agent_spawn.queue.v1"
         );
+    }
+
+    #[test]
+    fn project_accounts_operations_and_manual_move_override_negotiate_capabilities() {
+        assert_eq!(
+            operation_capability("project_accounts.get"),
+            Some("project_accounts.v1")
+        );
+        assert_eq!(
+            operation_capability("project_accounts.list"),
+            Some("project_accounts.v1")
+        );
+        assert_eq!(
+            operation_capability("project_accounts.set"),
+            Some("project_accounts.signed.v1")
+        );
+        assert_eq!(
+            operation_capability("project_accounts.clear"),
+            Some("project_accounts.signed.v1")
+        );
+        // Reads are screen-callable; signed writes stay app-only.
+        assert_eq!(
+            super::window_may_send("project_accounts.get", Some("server"), true, false),
+            Ok(())
+        );
+        assert_eq!(
+            super::window_may_send("project_accounts.list", Some("server"), true, false),
+            Ok(())
+        );
+        assert!(
+            super::window_may_send("project_accounts.set", Some("server"), true, false).is_err()
+        );
+        assert!(
+            super::window_may_send("project_accounts.clear", Some("server"), true, false).is_err()
+        );
+        assert_eq!(
+            operation_capability("account_keeps.list"),
+            Some("account_keeps.v1")
+        );
+        assert_eq!(
+            operation_capability("account_keeps.set"),
+            Some("account_keeps.signed.v1")
+        );
+        assert!(super::window_may_send("account_keeps.set", Some("server"), true, false).is_err());
+        // suggest_provider only requires project_accounts.v1 when projectId is sent.
+        assert_eq!(
+            super::operation_body_capability(
+                "agent_spawn.suggest_provider",
+                &serde_json::json!({"schemaVersion": 1, "projectId": "proj-a"})
+            ),
+            Some("project_accounts.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                "agent_spawn.suggest_provider",
+                &serde_json::json!({"schemaVersion": 1})
+            ),
+            Some("agent_spawn.suggest_provider.v1")
+        );
+        // Manual move override requires project_accounts.manual_move.v1 only when present.
+        for operation in [
+            "agent_runtime.transition",
+            "agent_runtime.project_move.preview.v1",
+            "agent_runtime.project_move.apply.v1",
+        ] {
+            assert_eq!(
+                super::operation_body_capability(
+                    operation,
+                    &serde_json::json!({
+                        "schemaVersion": 1,
+                        "projectAccountsOverride": {"kind": "local_permit", "token": "tok"}
+                    })
+                ),
+                Some("project_accounts.manual_move.v1"),
+                "{operation}"
+            );
+            assert_eq!(
+                super::operation_body_capability(
+                    operation,
+                    &serde_json::json!({"schemaVersion": 1})
+                ),
+                Some(operation),
+                "{operation}"
+            );
+        }
     }
 }

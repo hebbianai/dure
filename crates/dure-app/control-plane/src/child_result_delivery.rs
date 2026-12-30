@@ -98,7 +98,8 @@ use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspectio
 use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
 use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
 use crate::runtime_login_failures::{PersonWait, WaitsFor};
-use crate::structured_provider_runtime::{BACKGROUND_WORK_READ, ProviderWork};
+use crate::session_chat_runtime::BACKGROUND_WORK_READ;
+use crate::structured_provider_runtime::ProviderWork;
 use crate::{BackendDispatchError, ServiceState, now_ms};
 use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
 
@@ -1302,6 +1303,7 @@ async fn deliver_outcome(
                     &context,
                     &mut [delivery],
                     now,
+                    true,
                 )
                 .await?;
             } else {
@@ -1592,9 +1594,10 @@ async fn send_message(
     (title, markdown): (String, String),
 ) -> Result<(), BackendDispatchError> {
     let from = requests::sender(&child.agent_id, operation_id, observed.outcome);
-    child.check_requests |= from.is_some();
+    let waiting = from.is_some() && observed.outcome != ChildOutcomeV1::Error;
+    child.check_requests |= waiting;
     let mut id = interaction_id(operation_id, parent, &observed.marker);
-    if from.is_some() {
+    if waiting {
         let revision = state
             .store
             .settled_request_revision(&id)

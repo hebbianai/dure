@@ -11,6 +11,7 @@ import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import {
 	type AgentWaitingChangeEdit,
 	agentWaitingChange,
+	backendKeepsProviderMove,
 	backendWaitsForRest,
 	waitingChangeAsks,
 	waitingChangeRequest,
@@ -22,6 +23,7 @@ import {
 } from "@/lib/agents/agentRuntimeCredentialSwitch";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import type { Provider } from "@/types";
+import type { ProjectAccountsManualMoveOverrideV1 } from "@/lib/ipc/dureProjectAccounts";
 import {
 	type AgentRuntimeLaunchSelectionUpdateV1,
 	resolveAgentRuntimeLaunchSelectionUpdate,
@@ -97,11 +99,14 @@ export interface AgentRuntimeTransitionRequest {
 	targetLaunchSelection?: DureAgentRuntimeLaunchSelectionTargetV1;
 	targetLaunchSelectionUpdate?: AgentRuntimeLaunchSelectionUpdateV1;
 	credentialAction?: AgentRuntimeCredentialAction;
-	/** Another provider a Chat agent goes on with, as the same agent: the
+	/** Another provider the agent goes on with, as the same agent: the
 	 * login `credentialAction` names is that provider's (#2857). */
 	targetProviderId?: Provider;
 	/** The person agreed that the accounts share their conversations. */
 	shareConversations?: true;
+	/** Main-window-only proof that the person confirmed moving outside the
+	 * project's allowed account set (#4643). */
+	projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
 	/** End the switch that waits by keeping the login the agent still runs
 	 * on, `credentialAction`'s (#3836). Refused, never sent as a switch, once
 	 * that switch is gone or the login is another. */
@@ -211,8 +216,9 @@ async function transitionOnce(
 		targetLaunchSelection,
 		targetLaunchSelectionUpdate: askedLaunchSelectionUpdate,
 		credentialAction: askedCredentialAction,
-		targetProviderId,
+		targetProviderId: askedProviderId,
 		shareConversations,
+		projectAccountsOverride,
 		keepCurrentLogin,
 		beforeTransition,
 	}: AgentRuntimeTransitionRequest,
@@ -310,11 +316,13 @@ async function transitionOnce(
 	const targetLaunchSelectionUpdate = asked
 		? asked.targetLaunchSelectionUpdate
 		: askedLaunchSelectionUpdate;
+	const targetProviderId = asked ? asked.moveTo?.provider : askedProviderId;
+	const chosenAccount = asked?.moveTo?.account ?? asked?.account;
 	// A Chat starts on the login its agent runs on, unless another waits.
 	const credentialAction: AgentRuntimeCredentialAction | undefined = !asked
 		? askedCredentialAction
-		: asked.account
-			? { targetCredentialId: asked.account.id }
+		: chosenAccount
+			? { targetCredentialId: chosenAccount.id }
 			: asked.targetInteractionProfile === "structured_protocol"
 				? {
 						targetCredentialId:
@@ -327,14 +335,17 @@ async function transitionOnce(
 	const movesProvider =
 		targetProviderId !== undefined &&
 		targetProviderId !== initialAgent.provider;
-	// The Chat page can take the move into the store before its receipt comes
-	// back: the store then already shows what the receipt names.
+	// A read of the backend can take the move into the store before its receipt
+	// comes back: the store then already shows what the receipt names. A new
+	// terminal is known by its session, as it may name its conversation later.
 	const storeShowsMove = (result: DureAgentRuntimeTransitionResultV1) => {
 		if (!movesProvider) return false;
 		const current = resolveTargetAgent(agentId, backendProfileId);
 		return (
 			current.provider === result.providerId &&
-			current.conversationId === (result.providerConversationRef ?? undefined)
+			(result.interactionProfile === "native_cli"
+				? current.sessionId === result.sessionId
+				: current.conversationId === (result.providerConversationRef ?? undefined))
 		);
 	};
 	const commit = async (
@@ -347,7 +358,13 @@ async function transitionOnce(
 			if (storeShowsMove(result)) return { kind: "applied", result };
 			throw error;
 		}
-		if (!movesProvider) assertConversation(result.providerConversationRef);
+		// Nor does one that starts an agent this window still shows on the
+		// provider it had before, which only a stopped agent's can be.
+		if (
+			!movesProvider &&
+			(projectionContext?.agent.providerId ?? initialAgent.provider) === initialAgent.provider
+		)
+			assertConversation(result.providerConversationRef);
 		const projected = withAgentRuntimeProjectionContext(
 			result,
 			observation.routeAuthority,
@@ -547,7 +564,7 @@ async function transitionOnce(
 		atRest !== undefined &&
 		!atRest.now &&
 		sourceStopPolicy === "preserve" &&
-		(await backendWaitsForRest(observation.backendProfileId));
+		(await (asked?.moveTo ? backendKeepsProviderMove : backendWaitsForRest)(observation.backendProfileId));
 	if (assertSelectedAuthority) await assertSelectedAuthority();
 	beforeTransition?.();
 	const change = {
@@ -559,6 +576,7 @@ async function transitionOnce(
 		targetProviderId,
 		sourceStopPolicy,
 		shareConversations,
+		...(projectAccountsOverride ? { projectAccountsOverride } : {}),
 		routeAuthority: observation.routeAuthority,
 	};
 	try {
@@ -625,6 +643,7 @@ export function switchAgentRuntimeCredential(
 		sourceStopPolicy?: DureAgentRuntimeSourceStopPolicyV1;
 		expectedSourceRevision?: number;
 		shareConversations?: true;
+		projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
 		targetProviderId?: Provider;
 		keepCurrentLogin?: true;
 		beforeTransition?(): void;

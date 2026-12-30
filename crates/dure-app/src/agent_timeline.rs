@@ -321,7 +321,9 @@ pub struct AgentRuntimeReplacementV1 {
     pub provider_conversation_ref: Option<String>,
     /// Present when the target runtime runs another provider (#2857): the
     /// binding then names it, starts a new provider conversation with no
-    /// history of its own to seed, and keeps the timeline epoch.
+    /// history of its own to seed, and keeps the timeline epoch. Only the
+    /// Agent's own provider resumes one: where an Agent goes back from an
+    /// unsettled move, and where one that moved in a terminal opens as a Chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_provider_id: Option<ProviderIdV1>,
     pub replaced_at_ms: i64,
@@ -340,12 +342,6 @@ impl AgentRuntimeReplacementV1 {
         }
         if let Some(reference) = &self.provider_conversation_ref {
             validate_token("providerConversationRef", reference)?;
-        }
-        if self.target_provider_id.is_some() && self.provider_conversation_ref.is_some() {
-            return invalid(
-                "targetProviderId",
-                "another provider starts a new provider conversation",
-            );
         }
         timestamp("replacedAtMs", self.replaced_at_ms)
     }
@@ -1877,6 +1873,18 @@ pub struct AgentTurnAdmission {
 }
 
 pub trait AgentTimelineStore: Send + Sync {
+    /// The handovers no provider has read yet, newest first: of moves that left
+    /// the Agent at rest ([`crate::AgentNoticeV1::hands_over_at_rest`]), and
+    /// those whose own turn was refused or ended unread. The next turn's
+    /// provider is given them ahead of its message, `input`. None where that is a command of
+    /// the provider's own, which it knows only as the first word it reads;
+    /// they wait for the message after it.
+    fn unread_handovers<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        input: &'a str,
+    ) -> DomainStoreFuture<'a, Vec<String>>;
+
     fn create_agent_interaction<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
@@ -2015,7 +2023,28 @@ pub trait AgentTimelineStore: Send + Sync {
         binding: &'a AgentInteractionBindingV1,
         at_ms: i64,
         queues_steers: bool,
+    ) -> DomainStoreFuture<'a, ()> {
+        self.recover_agent_turn_effects_with_idle(binding, at_ms, queues_steers, false)
+    }
+
+    /// An idle provider can disprove a queued start left open by a previous backend.
+    fn recover_agent_turn_effects_with_idle<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        at_ms: i64,
+        queues_steers: bool,
+        provider_idle: bool,
     ) -> DomainStoreFuture<'a, ()>;
+
+    /// Whether `client_message_id` is a queued turn start left `prepared` by a
+    /// previous backend process on `binding`.
+    fn has_abandoned_queued_start<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _client_message_id: &'a AgentClientMessageIdV1,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
 
     fn complete_agent_turn_effect<'a>(
         &'a self,

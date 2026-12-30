@@ -99,6 +99,13 @@ const projectReaders = {
   about: "Project readers in Settings, Team reviews, waiting conversations and review cards with answers or links to the reader and Settings",
 };
 
+const projectAccounts = {
+  page: "scripts/qa/project-accounts.fixture.html",
+  scenes: ["settings", "editor", "other-app", "read-only", "confirm", "status", "keep-row", "keep-picker", "keep-warning", "keep-move"]
+    .flatMap((scene) => ["en", "ko"].map((lang) => `${scene}-${lang}`)),
+  about: "Accounts for each project in Settings, in-place editor warnings, manual-move confirmations, and recovery/schedule status lines",
+};
+
 const settingsStorage = {
   page: "scripts/qa/settings-storage.fixture.html",
   scenes: ["en", "ko", "fr"].flatMap((lang) =>
@@ -135,7 +142,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "accounts-setup": {
     ...accountsSetup,
-    scenes: ["en", "ko", "dialog"],
+    scenes: ["en", "ko", "dialog", "keep", "keep-ko", "keep-menu", "keep-menu-ko"],
     viewport: { width: 720, height: 540 },
   },
   "accounts-setup-narrow": {
@@ -253,6 +260,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 1000 },
     about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
   },
+  "backend-setup-paused": {
+    page: "scripts/qa/backend-host-setup.fixture.html",
+    viewport: { width: 780, height: 560 },
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["pro-one", "pro-many", "basic-one", "basic-many"].map((state) => `setup-paused-${state}-${lang}`)),
+    about: "Settings → Servers after setup finds schedules paused by a removal, in Beta and Basic",
+  },
   "backend-login-denied": {
     page: "scripts/qa/backend-host-setup.fixture.html",
     viewport: { width: 780, height: 560 },
@@ -293,8 +307,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-failed-turn": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_limit_moves", "failed_limit_moves-ko", "failed_limit_moves-narrow", "failed_limit_moves-narrow-ko", "failed_limit_moving", "failed_limit_other_login", "failed_limit_other_login-ko", "failed_limit_other_login-narrow", "failed_limit_other_login-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused", "failed_deleted", "failed_deleted-ko", "failed_deleted-narrow", "failed_deleted-narrow-ko"],
-    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, at one where Claude Code may take over from Codex, and for a cause that may pass, in Korean and in a narrow pane; a start that nobody confirmed, beside one its host refused; and a turn that can't be tried again, since the message it held was deleted",
+    scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_limit_moves", "failed_limit_moves-ko", "failed_limit_moves-narrow", "failed_limit_moves-narrow-ko", "failed_limit_both", "failed_limit_both-ko", "failed_limit_both-narrow", "failed_limit_both-narrow-ko", "failed_limit_moving", "failed_limit_other_login", "failed_limit_other_login-ko", "failed_limit_other_login-narrow", "failed_limit_other_login-narrow-ko", "failed_again", "failed_again-narrow", "failed_unconfirmed", "failed_unconfirmed-ko", "failed_unconfirmed-narrow", "failed_unconfirmed-narrow-ko", "failed_refused", "failed_deleted", "failed_deleted-ko", "failed_deleted-narrow", "failed_deleted-narrow-ko"],
+    about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, at one where Claude Code may take over from Codex, at both providers' limits, and for a cause that may pass, in Korean and in a narrow pane; a start that nobody confirmed, beside one its host refused; and a turn that can't be tried again, since the message it held was deleted",
+  },
+  "chat-moved-to-claude": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["moved_to_claude", "moved_to_claude-ko", "moved_to_claude-narrow", "moved_to_claude-narrow-ko"],
+    about: "A Codex Chat that its person moved to Claude Code at its limit, with the offer to go on that way by itself, in Korean and in a narrow pane",
   },
   "chat-goes-on": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -312,6 +332,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
   "chat-queue": { ...chatQueue, viewport: { width: 760, height: 480 } },
   "chat-queue-narrow": { ...chatQueue, viewport: { width: 320, height: 400 } },
+  "work-digest": {
+    ...agentKeptMessages,
+    viewport: { width: 760, height: 300 },
+    scenes: ["digest", "digest-ko", "digest-narrow", "digest-narrow-ko"],
+    about: "Work inbox digest count and deadline above the composer, wide and narrow in English and Korean",
+  },
   "agent-kept-messages": {
     ...agentKeptMessages,
     viewport: { width: 760, height: 300 },
@@ -397,6 +423,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "project-readers-narrow": {
     ...projectReaders,
     viewport: { width: 380, height: 1000 },
+  },
+  "project-accounts": {
+    ...projectAccounts,
+    viewport: { width: 760, height: 860 },
+  },
+  "project-accounts-narrow": {
+    ...projectAccounts,
+    viewport: { width: 380, height: 980 },
   },
   "settings-storage": {
     ...settingsStorage,
@@ -487,8 +521,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-search": {
     page: "scripts/qa/work-search.fixture.html",
     viewport: { width: 1100, height: 760 },
-    scenes: ["many", "few", "none", "missed", "opened"],
-    about: "The Work list's search over what was said: many, few and no matches, servers that were not searched, and an old message opened in its conversation",
+    scenes: ["many", "few", "none", "missed", "opened", "unlisted", "unlisted-ko", "same-day", "same-day-ko"],
+    about: "Work message search with many, few or no matches, missed servers, an opened message and agents of one name the app no longer lists",
   },
   "work-conversation-wait": {
     page: "scripts/qa/work-failed-start.fixture.html",
@@ -524,6 +558,18 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["limit", "unsent", "unread", "folder", "untold", "held", "moved", "allowed", "rule-chats", "rule-terminals", "rule-both", "back-limit", "back-moving", "back-unsent", "back-folder", "back-untold", "back-arrived"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
     about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, one that moved and wasn't told what to go on with, a move by itself that waits for unsent text, the line of a move with its offer and once it was taken, the settings' row for each kind it is on for, and the way back from Codex to Claude Code",
   },
+  "work-both-limits": {
+    page: "scripts/qa/work-goes-on.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["both", "both-own", "back-both"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
+    about: "An agent whose own provider and the other one are both at their limits: the line that names the other provider where that limit resets first, each way, and the plain one where its own does",
+  },
+  "work-go-on-menu": {
+    page: "scripts/qa/work-goes-on.fixture.html",
+    viewport: { width: 900, height: 760 },
+    scenes: ["menu-title", "menu-row", "menu-plan", "menu-stop", "menu-wait", "menu-project"].flatMap((state) => [state, `${state}-ko`]),
+    about: "A Chat at rest that another provider can go on with: its logins from the title's and the row's menu, why it can't go in Plan, and the questions before a move stops its work, or waits for its end, or leaves the project's accounts",
+  },
   "work-heavy-turn": {
     page: "scripts/qa/work-heavy-turn.fixture.html",
     viewport: { width: 900, height: 520 },
@@ -536,11 +582,22 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["few", "many", "server", "server-ko", "narrow", "detail-limit", "detail-removed-account", "composer-limited", "few-ko", "settings-auto", "settings-limit", "settings-auto-ko"],
     about: "Work waiting-in-line band (local and server), detail pane, Start when there is room composer action, and Settings › Agents working-agents limit (#4858)",
   },
+  "work-unfinished": {
+    page: "scripts/qa/work-unfinished.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["empty", "few", "stopped", "many", "narrow", "few-ko", "many-ko", "claim", "claim-four", "claim-interrupted", "claim-ended", "claim-long", "claim-four-ko"],
+    about: "Work list and conversation bar for unfinished agents and issues without a worker, including an interrupted start, an ended worker, a narrow column and Korean",
+  },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
     viewport: { width: 900, height: 960 },
-    scenes: ["one", "three", "partly", "sent", "not-taken", "answered", "kept"],
-    about: "The questions a terminal agent asks at once, on their card in Work: one, three with several choices and own words, one of three answered, sent, still open after 5 seconds, answered elsewhere, and kept where only the terminal answers now",
+    viewportForScene: (scene) => scene.endsWith("-narrow") ? { width: 400, height: 960 } : undefined,
+    scenes: [
+      "one", "three", "partly", "sent", "not-taken", "answered", "kept",
+      ...["choices", "choices-long", "choices-sent", "choices-refused", "choices-ko"]
+        .flatMap((scene) => [scene, scene + "-narrow"]),
+    ],
+    about: "Question cards in Work and suggested replies under ordinary messages, including long labels, a sent reply and a refusal",
   },
   "work-message-edit": {
     page: "scripts/qa/work-not-delivered.fixture.html",
@@ -557,7 +614,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
+    scenes: ["give", "short", "held", "held-ko", "used", "gone", "elsewhere", "unnamed", "declined", "declined-ko", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
     about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, where it can't be given, and with values kept for the project",
   },
   "work-pull-requests": {
@@ -571,8 +628,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",
     viewport: { width: 1200, height: 760 },
-    scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
+    scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "team-progress", "team-progress-narrow", "team-progress-ko", "team-solo", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
     about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
+  },
+  "work-side-move": {
+    page: "scripts/qa/work-side.fixture.html",
+    viewport: { width: 1200, height: 760 },
+    scenes: ["about-move", "about-move-failed"].flatMap((state) => [state, `${state}-ko`]),
+    about: "About for a working agent that goes on with another provider when its turn ends, and for one whose move wasn't made",
   },
   "chat-dictation": {
     page: "scripts/qa/chat-dictation.fixture.html",

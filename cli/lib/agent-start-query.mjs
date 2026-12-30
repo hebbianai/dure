@@ -34,11 +34,9 @@ export function queuedAutoProviderProblem(providerId) {
 
 export function cloudRunProblem(providerId, opts) {
   if (opts.here && (opts.cloud || opts.cloudIfPossible)) return "Pass --here or a cloud option, not both.";
+  if (opts.now && opts.whenRoom) return "Pass --now or --when-room, not both.";
   if (opts.whenRoom && (opts.cloud || opts.cloudIfPossible)) {
     return "Pass --when-room for work on a computer, not with --cloud or --cloud-if-possible.";
-  }
-  if (opts.whenRoom && opts.issue !== undefined) {
-    return "Pass --issue without --when-room; issue assignment requires a started agent.";
   }
   if (opts.whenRoom && opts.handOff) {
     return "Pass --hand-off without --when-room; hand-off starts immediately.";

@@ -8,6 +8,7 @@ import {
   classifyNullDelimitedGitDiff,
   decidesChecks,
   gitDiffNameOnlyArgs,
+  onSensitiveGround,
   parseNullDelimitedGitPaths,
   PUSH_GATE_SCOPES,
   suiteOwnsPath,
@@ -515,6 +516,7 @@ describe("push-gate-scope", () => {
       "hmux/crates/hmux-host/src/terminal_replay/ghostty_core.rs",
       "hmux/crates/hmux-client/src/runtime_broker.rs",
       "hmux/crates/hmux-client/src/transport/unix_socket.rs",
+      "hmux/crates/hmux-session-starter/src/client.rs",
     ]) {
       expect(classifyChangedPaths([path]), path).toEqual([
         "app-core",
@@ -522,6 +524,9 @@ describe("push-gate-scope", () => {
         "hmux-core",
       ]);
     }
+    expect(onSensitiveGround("hmux/crates/hmux-session-starter/src/client.rs")).toBe(true);
+    expect(onSensitiveGround("crates/dure-app/control-plane/src/macos_starter_launch.rs")).toBe(true);
+    expect(onSensitiveGround("crates/dure-app/control-plane/src/macos_starter_cleanup.rs")).toBe(true);
   });
 
   it("names the suites whose tests cover a path themselves, each of which the path selects", () => {

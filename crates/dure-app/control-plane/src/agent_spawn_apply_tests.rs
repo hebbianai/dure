@@ -31,7 +31,7 @@ use crate::workspace_git::{
 #[path = "agent_spawn_project_records_tests.rs"]
 mod project_records;
 
-#[path = "workflow_tests/agent_spawn_checkout_tests.rs"]
+#[path = "agent_spawn_checkout_tests.rs"]
 mod checkout_registration;
 
 struct FixtureWorkspace;
@@ -3651,6 +3651,40 @@ async fn claude_spawn_binds_its_agent_before_watching_the_launch_prompt() {
     assert_eq!(*launcher.bound_during_watch.lock().unwrap(), vec![true]);
 }
 
+/// Claude's first act can be a question to the person, seconds after its
+/// brief. That is no missing sign-in: the agent is at work on the brief.
+#[tokio::test]
+async fn claude_spawn_that_asks_the_person_first_claims_the_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let planned = planned_native_claude_prompt_spawn(&store).await;
+    let body = apply_body(&planned, "private prompt");
+    let launcher = RecordingLauncher::showing(LaunchPromptObservation::InputRequired(None));
+    let prompt_deliverer = FixturePromptDeliverer {
+        calls: Arc::new(AtomicUsize::new(0)),
+        uncertain: false,
+    };
+    let applied = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(execution_with_prompt_target(
+            &launcher,
+            &prompt_deliverer,
+            &TRUSTED_CLAUDE_WORKSPACE_PREPARER,
+            &FixturePromptActivityObserver::observed(),
+            dure_app::AgentProviderPromptTargetV1::ProviderEvent,
+        )),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(applied.state, AgentSpawnJournalStateV1::Succeeded);
+    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
+}
+
 /// Claude Code with a missing or expired login submits its brief, then ends
 /// that turn at sign-in ("Not logged in",
 /// "Login reached its time limit") and sits idle (#568; reproduced on Claude
@@ -4086,6 +4120,26 @@ fn each_provider_names_its_own_folder_trust_question() {
     }
 }
 
+#[test]
+fn spawn_preparation_preserves_the_windows_account_refusal() {
+    use crate::provider_credential_profile::{
+        ProviderCredentialLaunchFailureV1, ProviderCredentialProfileErrorV1,
+    };
+
+    let check = crate::runtime_login_failures::WINDOWS_ACCOUNT_REFUSAL;
+    let failure = ProviderCredentialLaunchFailureV1 {
+        error: ProviderCredentialProfileErrorV1::Unavailable,
+        detail: Some(format!(
+            "codex account work could not be prepared for launch: {check}"
+        )),
+    };
+    assert_eq!(failure.spawn_preparation_error(), check);
+    let refused = crate::BackendDispatchError::from(failure);
+    assert_eq!(refused.code, "provider_credential_profile_unavailable");
+    assert_eq!(refused.message, check);
+    assert_eq!(refused.details, None);
+}
+
 /// A spawn refused because an account's login is readable by others says so,
 /// instead of a bare "unavailable"; other failures keep their code.
 #[test]
@@ -4097,7 +4151,7 @@ fn a_refused_account_login_names_its_check() {
         error: ProviderCredentialProfileErrorV1::Unavailable,
         detail: Some("provider_account_login_exposed: This account's sign-in can be read by other users of this computer.".into()),
     };
-    let error = super::spawn_preparation_error(&exposed);
+    let error = exposed.spawn_preparation_error();
     assert!(
         error.starts_with("provider_account_login_exposed: "),
         "{error}"
@@ -4114,10 +4168,7 @@ fn a_refused_account_login_names_its_check() {
             "codex account codex-work could not be prepared for launch: {unwritable}"
         )),
     };
-    assert_eq!(
-        super::spawn_preparation_error(&unwritable_account),
-        unwritable
-    );
+    assert_eq!(unwritable_account.spawn_preparation_error(), unwritable);
     let other = ProviderCredentialLaunchFailureV1 {
         error: ProviderCredentialProfileErrorV1::Unavailable,
         detail: Some(
@@ -4125,7 +4176,7 @@ fn a_refused_account_login_names_its_check() {
         ),
     };
     assert_eq!(
-        super::spawn_preparation_error(&other),
+        other.spawn_preparation_error(),
         "provider_credential_profile_unavailable"
     );
 }

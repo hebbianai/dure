@@ -8,8 +8,6 @@
 
 mod account_sharing_log;
 mod account_usage;
-pub mod acp_connection_driver;
-mod acp_timeline_bridge;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
 mod agent_compaction;
@@ -74,54 +72,23 @@ mod agent_spawn_structured;
 mod agent_spawn_support;
 mod agent_start_queue;
 mod asked_folders;
-mod attach_progress;
-mod backend_dispatch_error;
-pub mod backend_log;
 #[cfg(unix)]
 mod backend_runtime_root;
 #[cfg(windows)]
 #[path = "backend_runtime_root_windows.rs"]
 mod backend_runtime_root;
 mod backend_scope;
-mod bounded_log;
 mod browser_service;
 mod chat_limits;
 mod child_result_delivery;
 mod child_result_notices;
 mod child_result_policy;
-pub mod claude_conversation_host;
 pub mod claude_process_relay;
-pub mod claude_sdk_host_client;
-pub mod claude_sdk_host_supervisor;
-pub mod claude_structured_runtime;
-pub mod claude_timeline_bridge {
-    mod turn_settings;
-    include!("claude_timeline_bridge.rs");
-
-    #[cfg(test)]
-    #[path = "outcome_tests.rs"]
-    mod tests;
-}
 #[cfg(windows)]
 pub mod cli_command;
-mod codex_app_server_protocol;
-pub mod codex_connection_driver;
-mod codex_connection_driver_protocol;
-mod codex_structured_connection;
-mod codex_timeline_bridge;
 mod conversation_folder;
 mod dispatch_deadlines;
-mod exact_path;
-mod file_access;
 mod first_prompt;
-#[cfg(test)]
-pub mod fixture_executable;
-#[cfg(test)]
-pub mod fixture_files;
-#[cfg(test)]
-mod fixture_programs;
-#[cfg(test)]
-mod fixture_stream;
 mod folder_questions;
 mod gateway;
 mod gemini_extension;
@@ -136,36 +103,33 @@ mod hmux_build_info;
 mod hmux_session_inspection;
 mod host_pass;
 mod hub_run_record;
+mod inbox_wake_policy;
 mod installation_identity;
 mod interaction_wake;
-mod json_rpc_socket_client;
+pub mod macos_starter_cleanup;
+pub mod macos_starter_launch;
 // Hmux's own tests of the reporter use the rest of it.
 #[cfg(all(test, unix))]
 #[allow(dead_code)]
 #[path = "../../../../hmux/crates/hmux-client/src/report_agent_state/late_host.rs"]
 mod late_host;
-mod launch_failures;
 mod limit_menu;
 mod limit_stop;
-mod listed_sign_ins;
 // Claude reads the error output of a hook.
 #[allow(clippy::print_stderr)]
 pub mod managed_claude_hook;
-pub mod managed_conversation_identity;
-#[cfg(all(test, unix))]
-mod managed_create_recovery_test_support;
 #[cfg(any(windows, test))]
 mod managed_launch;
-mod managed_launch_left;
-mod managed_provider_connection;
 mod managed_rehost_preflight;
 pub mod slow_statement_log;
 pub use dure_agent_transcripts::person_home;
 #[cfg(windows)]
 pub use managed_launch::managed_launch;
+/// Has this program send Ctrl+C to the one whose process ID follows.
+#[cfg(windows)]
+pub const SEND_CTRL_C: &str = "send-ctrl-c";
 pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
-mod managed_stop;
 mod managed_structured_runtime;
 pub mod mcp_stdio_relay;
 mod message_sender;
@@ -175,45 +139,25 @@ mod orchestration_event_inspection;
 mod orchestration_invoke;
 mod orchestration_session_observation;
 mod orchestration_wake_inspection;
-mod owned_process_group;
-mod owner_write_access;
+mod person_request;
 mod phone_hub;
 pub mod pi_connection_driver;
-mod pi_session_client;
-mod pi_timeline_bridge;
 mod previous_backend;
-mod primary_checkout;
-#[cfg(unix)]
-mod private_driver_socket;
-#[cfg(windows)]
-#[path = "private_driver_socket_windows.rs"]
-mod private_driver_socket;
-mod private_record;
-mod project_catalog;
 mod project_resolve;
 mod provider_account_name;
-mod provider_account_process;
 mod provider_commands;
 pub mod provider_credential_profile;
-mod provider_executable;
-mod provider_login_observation;
+mod provider_model_catalog;
 mod provider_recovery_api;
-mod provider_sign_in;
 mod refusal_record;
 mod release_use;
 pub use release_use::release_use;
 mod workspace_environment;
 use provider_executable::resolve_provider_executable;
-mod provider_model_catalog;
 mod provider_permission;
-mod provider_timeline_journal;
-mod provider_turn_boundary;
-mod provider_turn_settings;
 mod pull_requests;
 mod request_execution;
-mod reread;
 mod run_links;
-mod runtime_login_failures;
 mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
@@ -229,19 +173,37 @@ mod session_chat_runtime;
 mod signed_folder_trust;
 mod start_attendance;
 mod start_gate;
-mod stdio_connection_driver;
 mod storage_api;
 mod storage_warning;
 mod store_upkeep;
 mod structured_provider_composition;
-mod structured_provider_runtime;
 mod team;
-#[cfg(test)]
-mod timeline_bridge_test_support;
 mod timeline_turns;
-mod wall_clock;
 mod work_claim;
-mod workspace_git;
+
+#[cfg(all(test, unix))]
+use dure_provider_runtime::managed_create_recovery_test_support;
+#[cfg(any(unix, windows))]
+use dure_provider_runtime::private_driver_socket;
+pub use dure_provider_runtime::{
+    acp_connection_driver, backend_log, claude_conversation_host, claude_sdk_host_client,
+    claude_sdk_host_supervisor, claude_structured_runtime, claude_timeline_bridge,
+    codex_connection_driver, managed_conversation_identity,
+};
+use dure_provider_runtime::{
+    acp_timeline_bridge, attach_progress, backend_dispatch_error, bounded_log,
+    codex_structured_connection, control_plane_build_identity, exact_path, file_access,
+    launch_failures, managed_launch_left, managed_provider_connection, managed_stop,
+    owned_process_group, owner_write_access, pi_session_client, pi_timeline_bridge,
+    primary_checkout, private_record, project_catalog, provider_executable, provider_extension,
+    provider_login_observation, provider_sign_in, provider_timeline_journal,
+    provider_turn_boundary, provider_turn_settings, reread, runtime_login_failures,
+    stdio_connection_driver, structured_provider_runtime, wall_clock, workspace_git,
+};
+#[cfg(test)]
+pub use dure_provider_runtime::{fixture_executable, fixture_files};
+#[cfg(test)]
+use dure_provider_runtime::{fixture_programs, fixture_stream, timeline_bridge_test_support};
 
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
@@ -313,18 +275,21 @@ use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
 
 use backend_dispatch_error::{BackendDispatchError, BackendFailureDispositionV1};
+pub use dure_provider_runtime::ControlPlaneError;
+#[cfg(windows)]
+use file_access::made_or_opened;
 pub(crate) use file_access::may_run;
-use file_access::{made_or_opened, owner_append_file, owner_file};
+use file_access::{owner_append_file, owner_file};
 use project_catalog::{register_project, valid_project_id, valid_project_path};
-use wall_clock::now_ms;
-mod control_plane_build_identity;
-mod provider_extension;
 pub use provider_extension::provider_runtime_integration_status;
+use wall_clock::now_ms;
 mod runtime_extension;
 mod workflow_launch;
 
+#[cfg(not(test))]
+use control_plane_build_identity::capabilities as control_plane_capabilities;
 use control_plane_build_identity::{
-    capabilities as control_plane_capabilities, current_build_id as control_plane_build_id,
+    current_build_id as control_plane_build_id,
     identity_api_version as control_plane_identity_api_version,
     identity_kind as control_plane_identity_kind, release_version as control_plane_release_version,
 };
@@ -450,77 +415,6 @@ pub struct ControlPlanePreflightV1 {
 pub struct GatewayOptions {
     pub socket_path: PathBuf,
     pub expected_generation: String,
-}
-
-#[derive(Debug)]
-pub enum ControlPlaneError {
-    Io(io::Error),
-    Invalid(&'static str),
-    Message(String),
-    /// The gateway was sent to a backend generation that no longer runs
-    /// there: another generation of that backend replaced it.
-    BackendReplaced,
-    /// The backend and this command don't take each other on Windows, where
-    /// one runs as administrator and the other does not.
-    OtherRights,
-    /// A generation runs under another process, which holds its lock: the
-    /// one a serve was started for (#2119), or the source of a staged
-    /// activation that has to have stopped (#1995).
-    GenerationRunning,
-    /// Another process held the descriptor transition for longer than this
-    /// command waits.
-    TransitionBusy,
-}
-
-impl ControlPlaneError {
-    /// The status a command that failed with this error exits with.
-    pub fn exit_status(&self) -> i32 {
-        match self {
-            Self::BackendReplaced => dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1,
-            Self::OtherRights => dure_app_protocol::BACKEND_GATEWAY_OTHER_RIGHTS_EXIT_STATUS_V1,
-            Self::GenerationRunning => dure_app_protocol::SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1,
-            Self::Io(_) | Self::Invalid(_) | Self::Message(_) | Self::TransitionBusy => 1,
-        }
-    }
-}
-
-impl std::fmt::Display for ControlPlaneError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(error) => error.fmt(formatter),
-            Self::Invalid(message) => formatter.write_str(message),
-            Self::Message(message) => formatter.write_str(message),
-            Self::BackendReplaced => {
-                formatter.write_str("gateway backend generation does not match")
-            }
-            Self::OtherRights => {
-                dure_backend_client::local_stream::PeerRefused::OtherRights.fmt(formatter)
-            }
-            Self::GenerationRunning => {
-                formatter.write_str("control-plane generation is already running")
-            }
-            Self::TransitionBusy => {
-                formatter.write_str("another control-plane transition is under way")
-            }
-        }
-    }
-}
-
-impl std::error::Error for ControlPlaneError {}
-
-impl From<NotOwnerOnly> for ControlPlaneError {
-    fn from(error: NotOwnerOnly) -> Self {
-        match error {
-            NotOwnerOnly::Io(error) => Self::Io(error),
-            NotOwnerOnly::Refused(reason) => Self::Invalid(reason),
-        }
-    }
-}
-
-impl From<io::Error> for ControlPlaneError {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -772,6 +666,7 @@ struct OrchestrationContextBody {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OrchestrationContextGetBody {
+    resting_agent_id: Option<AgentIdV1>,
     schema_version: u16,
     session: WorkflowSessionGenerationV1,
 }
@@ -788,6 +683,8 @@ struct OrchestrationDispatchSessionReconcileBody {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExactSessionMessageOpenBody {
+    wake_urgency: Option<inbox_wake_policy::Urgency>,
+    resting_agent_id: Option<AgentIdV1>,
     schema_version: u16,
     session: WorkflowSessionGenerationV1,
     expected_endpoint_ref: String,
@@ -974,6 +871,8 @@ struct ServiceState {
     /// What usage readings decided about native error episodes with no
     /// reason, which the Host pass keeps to the open ones.
     native_limits: agent_recovery::LimitEpisodes,
+    /// The other provider's earlier reset that Agents at both limits wait for.
+    other_resets: agent_recovery::other_reset::OtherResets,
     /// What the sources of the latest changes had running in the background
     /// right before their stop, for the sessions that follow them.
     left_work: agent_runtime_transition_apply::left_work::LeftWorkNotes,
@@ -1212,99 +1111,6 @@ pub fn decode_gateway_socket_hex(value: &str) -> Result<PathBuf, ControlPlaneErr
     Ok(path)
 }
 
-impl BackendDispatchError {
-    /// Nothing is known to have changed: the same request may be sent again.
-    fn retry_same(code: &str, message: &str) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            details: None,
-            disposition: BackendFailureDispositionV1::RetrySame,
-        }
-    }
-
-    fn deadline_exceeded() -> Self {
-        Self::retry_same(
-            "backend_request_deadline_exceeded",
-            "backend request deadline exceeded",
-        )
-    }
-
-    fn terminal(code: &str) -> Self {
-        Self::from(code).with_disposition(BackendFailureDispositionV1::Terminal)
-    }
-
-    /// Whether its message is a sentence for the person. Any other begins with
-    /// the code, and may name the reason behind it.
-    fn is_worded(&self) -> bool {
-        !self.message.starts_with(&self.code)
-    }
-
-    /// Its code, with the reason where the message names one.
-    fn into_coded(self) -> String {
-        if self.is_worded() {
-            self.code
-        } else {
-            self.message
-        }
-    }
-
-    fn with_message(mut self, message: &str) -> Self {
-        self.message = message.into();
-        self
-    }
-
-    fn with_disposition(mut self, disposition: BackendFailureDispositionV1) -> Self {
-        self.disposition = disposition;
-        self
-    }
-
-    fn with_details(mut self, details: Value) -> Self {
-        self.details = Some(details);
-        self
-    }
-
-    /// A provider refused to plan a launch. Its typed failure code names the
-    /// check (integration, executable, permission, model) for the caller.
-    fn provider_preflight(code: &str, reason: &str) -> Self {
-        Self {
-            code: code.into(),
-            message: format!("provider preflight check failed: {reason}"),
-            details: Some(json!({ "reasonCode": reason })),
-            disposition: BackendFailureDispositionV1::RetrySame,
-        }
-    }
-
-    fn stale_as_terminal(mut self) -> Self {
-        if matches!(
-            self.disposition,
-            BackendFailureDispositionV1::Unassigned | BackendFailureDispositionV1::StaleGeneration
-        ) {
-            self.disposition = BackendFailureDispositionV1::Terminal;
-        }
-        self
-    }
-}
-
-/// A login a switch would launch on and can't prepare, refused before
-/// anything changed. The code stays the registry's, which recovery and
-/// clients classify; the message is the check a start names, when there is
-/// one, so the refusal says what to fix (#2733). A check from the closed
-/// list the clients word goes beside the code as `reasonCheck` too, so a
-/// client that reads it says what to fix in its own words (#2662).
-impl From<provider_credential_profile::ProviderCredentialLaunchFailureV1> for BackendDispatchError {
-    fn from(failure: provider_credential_profile::ProviderCredentialLaunchFailureV1) -> Self {
-        let mut refused = Self::from(failure.error.code());
-        if let Some(check) = runtime_login_failures::preparation_check(failure.detail.as_deref()) {
-            refused = refused.with_details(json!({ "reasonCheck": check }));
-        }
-        match failure.public_check() {
-            Some(check) => refused.with_message(check),
-            None => refused,
-        }
-    }
-}
-
 /// A moment as the text Dure writes for an agent names it.
 fn utc_minute(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms).map_or_else(
@@ -1334,11 +1140,13 @@ fn candidate_descriptor_path(root: &Path, generation: &str) -> PathBuf {
 }
 
 fn descriptor_socket_path_is_valid(root: &Path, descriptor: &ServiceDescriptor) -> bool {
-    backend_runtime_root::from_durable(root)
-        .and_then(|runtime_root| {
-            runtime_root.control_plane_socket(descriptor.schema_version, &descriptor.generation)
-        })
-        .is_ok_and(|expected| descriptor.socket_path == expected)
+    backend_runtime_root::from_durable(root).is_ok_and(|runtime_root| {
+        runtime_root.may_serve_at(
+            descriptor.schema_version,
+            &descriptor.generation,
+            &descriptor.socket_path,
+        )
+    })
 }
 
 fn descriptor_hmux_identity(descriptor: &ServiceDescriptor) -> Option<HmuxToolchainIdentity> {
@@ -2579,7 +2387,7 @@ async fn apply_agent_spawn_once(
             receipt.plan.request.parent.as_ref(),
         )
         .await?;
-        if project_set.is_restricted()
+        if project_set.needs_check()
             || receipt
                 .plan
                 .request
@@ -2589,7 +2397,7 @@ async fn apply_agent_spawn_once(
         {
             let now = now_ms()
                 .map_err(|_| BackendDispatchError::from("agent_spawn_clock_unavailable"))?;
-            if project_set.is_restricted() {
+            if project_set.needs_check() {
                 project_accounts::check_account_start(
                     state,
                     &project_set,
@@ -2687,6 +2495,7 @@ async fn apply_agent_spawn_once(
                             hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                         account_moved: receipt.plan.request.resumes_on_chosen_account(),
                         launch_features: &launch_features,
+                        names_default_mode: false,
                     })
                     .map_err(|error| {
                         state.provider_preflight_failure(
@@ -2784,7 +2593,13 @@ async fn apply_agent_spawn_once(
                 .credential_profiles
                 .check_launch_links(&request.provider_id, &request.execution_profile)
                 .await
-                .map_err(|failure| agent_spawn_apply::spawn_preparation_error(&failure))?;
+                .map_err(|failure| {
+                    agent_spawn_preview::occupied_spawn_refusal_with_alternative(
+                        &request.execution_profile,
+                        failure,
+                        None,
+                    )
+                })?;
         }
     }
     let launching = agent_spawn_preview::lookup::launching(state, &receipt).await;
@@ -3016,6 +2831,7 @@ async fn workflow_launch_request(
             conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
             launch_features: provider_defaults.launch_features(&request.provider_id),
+            names_default_mode: false,
         })
         .map_err(|error| {
             state
@@ -3141,7 +2957,7 @@ async fn delegate_once(
         // effective project account set before launching.
         let coordinator_set =
             project_accounts::effective_set_for_agent(state, &request.coordinator.agent_id).await?;
-        if coordinator_set.is_restricted() {
+        if coordinator_set.needs_check() {
             let now =
                 now_ms().map_err(|_| BackendDispatchError::from("workflow_clock_unavailable"))?;
             project_accounts::check_account_start(
@@ -3973,6 +3789,13 @@ async fn exact_orchestration_context(
     session: &WorkflowSessionGenerationV1,
 ) -> Result<DispatchContextReceipt, BackendDispatchError> {
     verify_exact_orchestration_session(state, session).await?;
+    stored_orchestration_context(state, session).await
+}
+
+async fn stored_orchestration_context(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+) -> Result<DispatchContextReceipt, BackendDispatchError> {
     let target = dispatch_context_target(state, session).await?;
     let task_id = TaskIdV1::new(target.task_id.as_str())
         .map_err(|_| BackendDispatchError::from("orchestration_context_invalid"))?;
@@ -4047,7 +3870,7 @@ async fn open_session_message(
     }
     let expected_endpoint_ref = WorkerEndpointRef::new(&body.expected_endpoint_ref)
         .map_err(|_| BackendDispatchError::terminal("orchestration_request_invalid"))?;
-    let context = exact_orchestration_context(state, &body.session)
+    let context = inbox_wake_policy::context(state, &body.session, body.resting_agent_id.as_ref())
         .await
         .map_err(BackendDispatchError::stale_as_terminal)?;
     if expected_endpoint_ref != context.endpoint_fence.endpoint_ref {
@@ -4064,9 +3887,26 @@ async fn open_session_message(
         Some(sender) => Some(sender),
         None => message_sender::resolve(state, body.sender).await?,
     };
+    let agent = match body.resting_agent_id.as_ref() {
+        Some(agent) => Some(agent.clone()),
+        None => {
+            agent_runtime_session_lookup::session_agent(
+                state,
+                &session.session_id,
+                &session.workspace_id,
+            )
+            .await
+        }
+    };
+    let inbox_wake_policy::MessageWake { hold, immediate } =
+        inbox_wake_policy::message_wake(state, agent.as_ref(), sender.as_ref(), body.wake_urgency)
+            .await?;
+    if body.resting_agent_id.is_some() && hold.is_none() {
+        return Err(agent_inbox::RECIPIENT_UNAVAILABLE.into());
+    }
     let mut receipt = state
         .store
-        .interaction_service()
+        .inbox_service(hold)
         .open(OpenInteractionRequest {
             schema_version: body.schema_version,
             idempotency_key: body.idempotency_key,
@@ -4090,12 +3930,26 @@ async fn open_session_message(
         })
         .await
         .map_err(exact_message_error)?;
+    if receipt
+        .deliveries
+        .iter()
+        .any(|d| d.wake.as_ref().is_some_and(|w| w.intentional_hold()))
+    {
+        if let Some(agent) = agent {
+            state.agent_runtime_changes.announce(&agent);
+        }
+        return Ok(OpenedSessionMessage {
+            receipt,
+            wake: Ok(()),
+        });
+    }
     let wake = interaction_wake::wake_exact_session_delivery(
         state,
         &session,
         &context,
         &mut receipt.deliveries,
         body.opened_at_ms,
+        immediate,
     )
     .await;
     Ok(OpenedSessionMessage { receipt, wake })
@@ -4145,6 +3999,7 @@ async fn answer_exact_session_decision(
         &context,
         &mut receipt.deliveries,
         body.answered_at_ms,
+        true,
     )
     .await?;
     Ok(receipt)
@@ -4563,6 +4418,9 @@ pub(crate) async fn dispatch_authorized(
     request: &BackendRequest,
     peer: Option<&agent_process::Peer>,
 ) -> Result<Value, BackendDispatchError> {
+    if request.operation == inbox_wake_policy::PUT && peer.is_none() {
+        return Err(BackendDispatchError::terminal("not_the_agent"));
+    }
     if matches!(
         request.operation.as_str(),
         pull_requests::review::REVIEW
@@ -4677,7 +4535,18 @@ pub(crate) async fn dispatch_authorized(
             boxed_operation(|| client_outbox::invoke(state, &request.operation, &request.body))
                 .await
         }
-        work_claim::PUT | "work_claim.list" | "work_claim.release" => {
+        work_claim::PUT | "work_claim.list" | "work_claim.progress" | "work_claim.release" => {
+            if request.operation == "work_claim.progress"
+                && !request
+                    .expected
+                    .required_capabilities
+                    .iter()
+                    .any(|c| c == dure_app::WORK_CLAIM_PROGRESS_CAPABILITY)
+            {
+                return Err(BackendDispatchError::terminal(
+                    "backend_capability_required",
+                ));
+            }
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body, peer))
                 .await
         }
@@ -4688,6 +4557,12 @@ pub(crate) async fn dispatch_authorized(
         | storage_api::RECLAIM_OPERATION
         | storage_api::CONVERSATIONS_INSPECT_OPERATION => {
             boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
+        }
+        inbox_wake_policy::GET | inbox_wake_policy::PUT => {
+            boxed_operation(|| {
+                inbox_wake_policy::invoke(state, &request.operation, &request.body, peer)
+            })
+            .await
         }
         // Served on this computer's socket alone (`handle_connection`), where
         // the calling desktop window process is verified (#4898).
@@ -4921,6 +4796,12 @@ pub(crate) async fn dispatch_authorized(
         }
         signed_folder_trust::TAKE_BACK => {
             boxed_operation(|| signed_folder_trust::take_back(state, &request.body)).await
+        }
+        project_accounts::KEEP_LIST => {
+            boxed_operation(|| project_accounts::list_keeps(state, &request.body)).await
+        }
+        project_accounts::KEEP_SET => {
+            boxed_operation(|| project_accounts::set_keep(state, &request.body)).await
         }
         project_accounts::GET => {
             boxed_operation(|| project_accounts::get(state, &request.body)).await
@@ -5292,28 +5173,6 @@ fn structured_provider_runtime_error(
     }
 }
 
-fn provider_credential_profile_error(
-    error: provider_credential_profile::ProviderCredentialProfileErrorV1,
-) -> BackendDispatchError {
-    use provider_credential_profile::ProviderCredentialProfileErrorV1;
-
-    let disposition = match error {
-        ProviderCredentialProfileErrorV1::RequestInvalid
-        | ProviderCredentialProfileErrorV1::Conflict => BackendFailureDispositionV1::Terminal,
-        ProviderCredentialProfileErrorV1::StaleGeneration => {
-            BackendFailureDispositionV1::StaleGeneration
-        }
-        ProviderCredentialProfileErrorV1::Unavailable
-        | ProviderCredentialProfileErrorV1::StoreFailed => BackendFailureDispositionV1::RetrySame,
-    };
-    BackendDispatchError {
-        code: error.code().into(),
-        message: error.code().into(),
-        details: None,
-        disposition,
-    }
-}
-
 #[cfg(test)]
 async fn dispatch(
     state: &ServiceState,
@@ -5482,6 +5341,24 @@ fn backend_request_response(
     response
 }
 
+/// What `person_request` has confirmed.
+async fn serve_the_person(
+    state: &ServiceState,
+    request: &BackendRequest,
+) -> Result<Value, BackendDispatchError> {
+    match request.operation.as_str() {
+        pull_requests::review::PERSON_ANSWER => {
+            pull_requests::review::dispatch(state, request, None).await
+        }
+        storage_api::CONVERSATIONS_REMOVE_OPERATION => {
+            storage_api::remove_conversations(state, &request.body).await
+        }
+        _ => Err(BackendDispatchError::terminal(
+            "backend_operation_unavailable",
+        )),
+    }
+}
+
 /// Answers one client. This is the only place where an accepted client becomes
 /// a stream, so nobody else's request is ever acted on.
 async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) -> io::Result<()> {
@@ -5602,9 +5479,29 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let result = validate_request(&request, &state);
         let response = match result {
             Ok(authority) => {
-                let dispatched = match state
-                    .admit_request(&request_operation, state.slots_for(&request_operation))
-                {
+                let kept = dure_backend_client::kept_for_the_person(&request_operation);
+                let caller = person_request::Caller {
+                    opened: opened.as_ref(),
+                    peer: peer.as_ref(),
+                };
+                // Before it takes a slot: the app answers first.
+                let confirmed = match kept {
+                    Some(capability) => {
+                        person_request::confirm(
+                            &state,
+                            &mut reader,
+                            &caller,
+                            &request,
+                            capability,
+                            alone,
+                        )
+                        .await
+                    }
+                    None => Ok(()),
+                };
+                let dispatched = match confirmed.and_then(|()| {
+                    state.admit_request(&request_operation, state.slots_for(&request_operation))
+                }) {
                     Err(refused) => Err(refused),
                     Ok(permit) => {
                         let policy = request_execution::policy_for(
@@ -5617,78 +5514,25 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         let started = std::time::Instant::now();
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
-                        let desktop_capability = match request.operation.as_str() {
-                            storage_api::CONVERSATIONS_REMOVE_OPERATION => {
-                                Some("storage.conversations.remove.v1")
-                            }
-                            pull_requests::review::PERSON_ANSWER => {
-                                Some(pull_requests::review::PERSON_ANSWER)
-                            }
-                            _ => None,
-                        };
                         let peer = peer.clone().filter(|peer| {
                             (serve_secret
-                                || desktop_capability.is_some()
                                 || (alone
                                     && (mail
                                         || request.operation == work_claim::PUT
+                                        || request.operation == inbox_wake_policy::PUT
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
-                        // Only operations reserved for the person inspect the desktop binary.
-                        let desktop_check = desktop_capability.map(|capability| {
-                            (
-                                capability,
-                                agent_process::check_local_desktop_peer(
-                                    &dispatch_state,
-                                    reader.get_ref(),
-                                    opened.as_ref(),
-                                    peer.as_ref(),
-                                ),
-                            )
+                        // Once more, right before it acts.
+                        let still = kept.map(|capability| {
+                            person_request::still_the_app(&state, &reader, &caller, capability)
                         });
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
-                                if let Some((capability, verified)) = desktop_check {
-                                    let already_verified =
-                                        verified.map_err(BackendDispatchError::terminal)?;
-                                    let required = &request.expected.required_capabilities;
-                                    if !dispatch_state.is_mutation_authority()
-                                        || !required.iter().any(|c| c == capability)
-                                        // Only a signature proves that Dure's own
-                                        // app speaks for the person (#4940).
-                                        || (capability == pull_requests::review::PERSON_ANSWER
-                                            && !already_verified)
-                                        || required
-                                            .iter()
-                                            .any(|c| c == "backend.transport.ssh_gateway")
-                                        || agent_process::verify_desktop_caller(
-                                            &dispatch_state,
-                                            already_verified,
-                                            peer.as_ref(),
-                                        )
-                                        .await
-                                        .is_err()
-                                    {
-                                        return Err(BackendDispatchError::terminal(
-                                            "backend_operation_unavailable",
-                                        ));
-                                    }
-                                    if capability == pull_requests::review::PERSON_ANSWER {
-                                        return boxed_operation(|| {
-                                            pull_requests::review::dispatch(
-                                                &dispatch_state,
-                                                &request,
-                                                None,
-                                            )
-                                        })
-                                        .await;
-                                    }
+                                if let Some(still) = still {
+                                    still?;
                                     return boxed_operation(|| {
-                                        storage_api::remove_conversations(
-                                            &dispatch_state,
-                                            &request.body,
-                                        )
+                                        serve_the_person(&dispatch_state, &request)
                                     })
                                     .await;
                                 }
@@ -5818,5 +5662,7 @@ pub async fn preflight(
 
 #[cfg(test)]
 mod service_fixture;
+#[cfg(test)]
+use service_fixture::control_plane_capabilities;
 #[cfg(test)]
 mod workflow_tests;

@@ -30,6 +30,9 @@ use dure_app::{
     AgentIdV1, AgentSpawnJournalStore, ProviderIdV1, ProviderLaunchDefaultV1,
     ProviderLaunchDefaultsPutRequestV1, ProviderLaunchPermissionModeV1,
 };
+use dure_hub_protocol::agent_spawn::{Ask, Failure};
+use dure_phone_hub::agent_spawn::AgentSpawnBackend;
+use dure_phone_hub::permission::{Asks, PhonePermission};
 use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -38,9 +41,40 @@ use tempfile::TempDir;
 /// host `$HOME` while keeping native usage-snapshot observation in the temp root.
 struct QueueTestLaunchPreparer {
     delegate: NativeProviderCredentialProfileLaunchPreparer,
+    /// Whether starts wait for the folder answer in the provider's record.
+    reads_trust: bool,
+}
+
+impl QueueTestLaunchPreparer {
+    fn new(home: &Path, reads_trust: bool) -> Self {
+        Self {
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                home.to_path_buf(),
+                Some(home.to_path_buf()),
+            ),
+            reads_trust,
+        }
+    }
 }
 
 impl ProviderCredentialProfileLaunchPreparer for QueueTestLaunchPreparer {
+    fn workspace_trusted(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: Option<&Path>,
+        workspace: &Path,
+    ) -> Result<bool, &'static str> {
+        if !self.reads_trust {
+            return Err("workspace_trust_unavailable");
+        }
+        self.delegate
+            .workspace_trusted(provider_id, directory, workspace)
+    }
+
+    fn takes_folder_trust(&self, provider_id: &ProviderIdV1, directory: Option<&Path>) -> bool {
+        self.reads_trust && self.delegate.takes_folder_trust(provider_id, directory)
+    }
+
     fn platform_home(&self) -> Option<&Path> {
         self.delegate.platform_home()
     }
@@ -213,7 +247,7 @@ fn set_memory(state: &ServiceState, memory: Option<MemoryPressure>) {
         },
         |prev| ProcessorLoad {
             one_minute: Some(if prev.load_level == "critical" {
-                17.0
+                prev.logical_cores.unwrap_or(8) as f64 * 2.5
             } else {
                 1.0
             }),
@@ -264,12 +298,7 @@ async fn queue_backend(
     state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
         root.path().to_path_buf(),
         state.store.clone(),
-        Arc::new(QueueTestLaunchPreparer {
-            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
-                root.path().to_path_buf(),
-                Some(root.path().to_path_buf()),
-            ),
-        }),
+        Arc::new(QueueTestLaunchPreparer::new(root.path(), false)),
     ));
     (root, state, launcher, deliverer)
 }
@@ -978,6 +1007,7 @@ async fn inherited_auto_edit_is_held_as_permission_removed_when_default_asks() {
 
     let queue_id = dure_app::QueueItemIdV1::new("queue-auto-edit").unwrap();
     let req = dure_app::QueuedStartRequestV1 {
+        issue: None,
         schema_version: 1,
         start_body: json!({
             "schemaVersion": 1,
@@ -995,6 +1025,9 @@ async fn inherited_auto_edit_is_held_as_permission_removed_when_default_asks() {
         notify: None,
         no_recovery: false,
         ephemeral: false,
+        memory_only: false,
+        hand_off: None,
+        schedule: false,
     };
     state
         .store
@@ -1396,6 +1429,7 @@ async fn get_and_remove_return_restore_payload_for_undo_and_single_field_recover
     .await
     .unwrap();
     let restore = &detail["item"]["restore"];
+    assert!(restore.get("issue").is_none());
     assert_eq!(restore["permissionInherited"], true);
     assert_eq!(restore["start"]["permissionOverride"], "require_approvals");
     assert_eq!(restore["start"]["note"], "Keep every field on undo");
@@ -1840,6 +1874,15 @@ async fn undo_and_field_recovery_preserve_inherited_permission_when_default_tigh
 
 #[tokio::test]
 async fn auto_queue_full_project_or_parent_set_does_not_block_unrestricted_project_behind_it() {
+    queue_with_one_account_available(false).await;
+}
+
+#[tokio::test]
+async fn keep_alone_excludes_the_only_available_queued_auto_login() {
+    queue_with_one_account_available(true).await;
+}
+
+async fn queue_with_one_account_available(keep: bool) {
     use dure_app::{
         AgentRecordV1, DomainStore as _, PROVIDER_DEFAULT_ACCOUNT_ID_V1, ProjectAllowedAccountV1,
         ProjectAllowedAccountsRecordV1, ProjectIdV1, ProjectRecordV1, WorkspaceIdV1,
@@ -1952,22 +1995,25 @@ async fn auto_queue_full_project_or_parent_set_does_not_block_unrestricted_proje
     )
     .unwrap();
 
-    // Restrict Project A to Claude default (which is full); leave Project B unrestricted.
-    write_project_accounts(
-        &state.home,
-        &ProjectAllowedAccountsRecordV1 {
-            schema_version: 1,
-            project_id: ProjectIdV1::new("proj-a").unwrap(),
-            accounts: vec![ProjectAllowedAccountV1 {
-                provider_id: ProviderIdV1::new("claude").unwrap(),
-                account_id: PROVIDER_DEFAULT_ACCOUNT_ID_V1.into(),
-                provider_identity: Some(r#"["claude-u1","claude-org1"]"#.into()),
-            }],
-            updated_at_ms: now,
-        },
-    )
-    .unwrap();
-
+    if keep {
+        crate::project_accounts::keep_for(&state.home, "codex", "default", "proj-b");
+    } else {
+        // Restrict Project A to Claude default (which is full); leave Project B unrestricted.
+        write_project_accounts(
+            &state.home,
+            &ProjectAllowedAccountsRecordV1 {
+                schema_version: 1,
+                project_id: ProjectIdV1::new("proj-a").unwrap(),
+                accounts: vec![ProjectAllowedAccountV1 {
+                    provider_id: ProviderIdV1::new("claude").unwrap(),
+                    account_id: PROVIDER_DEFAULT_ACCOUNT_ID_V1.into(),
+                    provider_identity: Some(r#"["claude-u1","claude-org1"]"#.into()),
+                }],
+                updated_at_ms: now,
+            },
+        )
+        .unwrap();
+    }
     // 1. Project A in front with a full set; Project B behind without a set.
     let item_a = call_with_caps(
         &state,
@@ -2022,6 +2068,9 @@ async fn auto_queue_full_project_or_parent_set_does_not_block_unrestricted_proje
     assert_eq!(items[0]["waitReason"]["kind"], "usage_limit");
     assert_eq!(items[0]["waitReason"]["providerId"], "claude");
 
+    if keep {
+        return;
+    }
     // 2. Parent in Project A targeting Project B in front; standalone Project B behind it.
     let parent_id = AgentIdV1::new("agent-parent-a").unwrap();
     let proj_a_id = ProjectIdV1::new("proj-a").unwrap();
@@ -2118,35 +2167,500 @@ async fn auto_queue_full_project_or_parent_set_does_not_block_unrestricted_proje
     assert_eq!(items[1]["waitReason"]["providerId"], "claude");
 }
 
-#[tokio::test]
-async fn phone_queue_lists_gets_without_restore_reorders_removes_and_undoes_idempotently() {
-    use dure_hub_protocol::agent_spawn::{Ask, Failure};
-    use dure_phone_hub::agent_spawn::AgentSpawnBackend;
-    use dure_phone_hub::permission::{Asks, PhonePermission};
+async fn enqueue_issue(state: &ServiceState, root: &Path) -> dure_app::QueueItemIdV1 {
+    let repo = dure_git_checkout::locate_checkout(root)
+        .unwrap()
+        .git_common_dir;
+    crate::project_catalog::register_project(
+        &state.projects_catalog_path,
+        "issue-project".into(),
+        "Issue project".into(),
+        dunce::canonicalize(root).unwrap().to_str().unwrap().into(),
+    )
+    .unwrap();
+    let request = serde_json::from_value(json!({"schemaVersion":1,"claim":{
+        "repository":repo,"holder":"coordinator-1","issue":"8"
+    }}))
+    .unwrap();
+    state
+        .store
+        .put_work_claim(&request, 1, Some(AgentIdV1::new("coordinator-1").unwrap()))
+        .await
+        .unwrap();
+    set_load(
+        state,
+        Some(ProcessorLoad {
+            one_minute: Some(40.0),
+            logical_cores: Some(8),
+        }),
+    );
+    let mut start = start_body("q-issue", "codex", "Secret task");
+    start["place"] = json!({"kind":"project","projectId":"issue-project"});
+    start["interactionPreference"] = json!("native_cli");
+    start["parentAgent"] = json!({"agentId":"coordinator-1"});
+    let result = call_with_caps(
+        state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion":1,"idempotencyKey":"q-issue","issue":"8","start":start
+        }),
+        vec![CAPABILITY.into(), "work_claim.progress.v1".into()],
+    )
+    .await
+    .unwrap();
+    dure_app::QueueItemIdV1::new(result["item"]["queueId"].as_str().unwrap()).unwrap()
+}
 
-    async fn ask_bridge(
-        bridge: Arc<dyn AgentSpawnBackend>,
-        kind: Ask,
-        body: Value,
-        permission: PhonePermission,
-    ) -> Result<Value, Failure> {
-        tokio::task::spawn_blocking(move || {
-            bridge.request(
-                kind,
-                body,
-                None,
-                Duration::from_secs(30),
-                if kind.is_write() {
-                    Asks::Writes(&permission)
-                } else {
-                    Asks::Reads
-                },
-            )
-        })
+async fn issue_progress(state: &ServiceState) -> Value {
+    let result = crate::work_claim::invoke(
+        state,
+        "work_claim.progress",
+        &json!({"schemaVersion":1}),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!result.to_string().contains("Secret task"));
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    result["items"][0].clone()
+}
+
+#[tokio::test]
+async fn progress_tracks_an_interrupted_queue_entry_and_the_worker_that_starts() {
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let root = crate::workspace_git::tests::repository().await;
+    crate::service_fixture::trust_in_codex(&state.home, root.path());
+    let repo = dure_git_checkout::locate_checkout(root.path())
+        .unwrap()
+        .git_common_dir;
+    let id = enqueue_issue(&state, root.path()).await;
+    let progress = || issue_progress(&state);
+    let waiting = progress().await;
+    assert_eq!(waiting["state"], "waiting_for_room", "{waiting}");
+    assert_eq!(waiting["owner"], Value::Null);
+    assert_eq!(
+        waiting["evidence"][1],
+        json!({"kind":"queued_start","queueId":id,"reason":"computer_busy","interrupted":false})
+    );
+    let login = dure_app::QueuedStartWaitReasonV1::SignInRequired {
+        provider_id: Some("codex".into()),
+        account_name: Some("private-login".into()),
+        from_launch: false,
+    };
+    state
+        .store
+        .update_queued_agent_start_wait(&id, Some(&login), now_ms().unwrap())
+        .await
+        .unwrap();
+    let blocked = progress().await;
+    assert_eq!(blocked["evidence"][1]["reason"], "sign_in_required");
+    assert!(!blocked.to_string().contains("private-login"));
+    let reason = dure_app::QueuedStartWaitReasonV1::StartBlocked {
+        code: "agent_spawn_failed".into(),
+        from_launch: true,
+    };
+    state
+        .store
+        .update_queued_agent_start_wait(&id, Some(&reason), now_ms().unwrap())
+        .await
+        .unwrap();
+    let stopped = progress().await;
+    assert_eq!(stopped["state"], "no_worker", "{stopped}");
+    assert_eq!(stopped["owner"], Value::Null);
+    assert_eq!(stopped["evidence"][1]["interrupted"], true);
+    assert!(launcher.requests().is_empty());
+    set_load(&state, None);
+    state
+        .store
+        .update_queued_agent_start_wait(&id, None, now_ms().unwrap())
+        .await
+        .unwrap();
+    agent_start_queue::tick(&state, now_ms().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    let claims = state.store.work_claims(Some(&repo)).await.unwrap().0;
+    assert_eq!(claims.len(), 2, "{claims:?}");
+    let worker = claims
+        .iter()
+        .find(|c| c.claim.holder != "coordinator-1")
+        .unwrap();
+    assert_eq!(worker.claim.issue.as_deref(), Some("8"));
+    assert_eq!(worker.claim.session_id.as_ref(), Some(&worker.claim.holder));
+    assert!(worker.claim.workspace_id.is_some());
+    assert!(state.store.queued_agent_starts().await.unwrap().is_empty());
+    // The fake launcher starts no Host. A receipt alone cannot prove liveness.
+    let started = progress().await;
+    assert_eq!(started["state"], "unknown", "{started}");
+    assert_eq!(started["owner"], Value::Null);
+    assert!(
+        started["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "run")
+    );
+    let agent = worker.agent_id.as_ref().unwrap();
+    assert_running(&state, agent).await;
+}
+
+async fn assert_running(state: &ServiceState, agent: &AgentIdV1) {
+    use dure_app::DomainStore;
+    let auth = state
+        .store
+        .agent_checkpoint_binding_authority(agent)
         .await
         .unwrap()
-    }
+        .unwrap();
+    let mut runtime = crate::host_pass::tests::resting(1);
+    runtime["terminal_epoch"] = json!(auth.terminal_epoch);
+    runtime["activity"] = json!("working");
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join(crate::service_fixture::PROBE_RECEIPT),
+        json!({"results":[{
+            "sessionId":auth.binding.session_id,"workspaceId":auth.runtime_workspace_id,
+            "runnerPrincipal":auth.runner_principal,"runnerInstance":auth.runner_instance,
+            "hostInstanceId":auth.host_instance_id,"channelEpoch":auth.channel_epoch,
+            "terminalEpoch":auth.terminal_epoch,"status":"healthy","agentRuntimeState":runtime
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let running = issue_progress(state).await;
+    assert_eq!(running["state"], "running", "{running}");
+    assert_eq!(running["owner"], json!(agent));
+}
 
+#[tokio::test]
+async fn an_unconfirmed_first_prompt_still_claims_the_queued_issue_once() {
+    use dure_app::{AgentSpawnJournalStateV1, AgentStartQueueStore};
+    let (_root, mut state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    state.credential_aware_workflow_launcher = Arc::new(new_agent_tests::StartedLauncher(
+        launcher,
+        crate::workflow_launch::LaunchPromptObservation::InputRequired(None),
+    ));
+    let root = crate::workspace_git::tests::repository().await;
+    crate::service_fixture::trust_in_codex(&state.home, root.path());
+    let id = enqueue_issue(&state, root.path()).await;
+    let entry = state.store.queued_agent_start(&id).await.unwrap().unwrap();
+    let item = entry.as_ready().unwrap();
+    assert_eq!(issue_progress(&state).await["state"], "waiting_for_room");
+    set_load(&state, None);
+    agent_start_queue::tick(&state, now_ms().unwrap())
+        .await
+        .unwrap();
+    let receipt = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key("q-issue")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        receipt.state,
+        AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    );
+    assert!(state.store.queued_agent_starts().await.unwrap().is_empty());
+    assert_running(&state, &receipt.plan.agent_id).await;
+    let claims = state.store.work_claims(None).await.unwrap().0;
+    assert_eq!(claims.len(), 2);
+    let worker = claims
+        .iter()
+        .find(|c| c.agent_id.as_ref() == Some(&receipt.plan.agent_id))
+        .unwrap();
+    assert_eq!(worker.claim.issue.as_deref(), Some("8"));
+    let claim = &worker.claim;
+    state
+        .store
+        .release_work_claim(&claim.repository, &claim.holder)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .finish_queued_agent_start(item, &receipt)
+        .await
+        .unwrap();
+    assert_eq!(issue_progress(&state).await["state"], "no_worker");
+
+    // Reconcile a receipt recorded before queue removal, after the worker
+    // has already described its own work.
+    state
+        .store
+        .enqueue_agent_start(&id, &item.idempotency_key, &item.request, None, 1)
+        .await
+        .unwrap();
+    let mut specific = claim.clone();
+    specific.paths.push("src/**".into());
+    let request = serde_json::from_value(json!({"schemaVersion":1,"claim":specific})).unwrap();
+    state
+        .store
+        .put_work_claim(&request, now_ms().unwrap(), worker.agent_id.clone())
+        .await
+        .unwrap();
+    let claimed = state.store.work_claims(None).await.unwrap().0;
+    agent_start_queue::tick(&state, now_ms().unwrap())
+        .await
+        .unwrap();
+    assert!(state.store.queued_agent_starts().await.unwrap().is_empty());
+    assert_eq!(state.store.work_claims(None).await.unwrap().0, claimed);
+}
+
+enum FolderStart {
+    Automatic,
+    StartNowThenRestart,
+    Reconcile,
+}
+
+async fn folder_answer(outcome: &str, start: FolderStart, launch: LaunchOutcome) -> Value {
+    use crate::folder_questions;
+    use crate::service_fixture::{make_fixture_mutation_authority, reopen_fixture_service_state};
+
+    let (_root, mut state, launcher, _) = queue_backend(vec![launch.clone()]).await;
+    let root = crate::workspace_git::tests::repository().await;
+    let id = enqueue_issue(&state, root.path()).await;
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        state.home.clone(),
+        state.store.clone(),
+        Arc::new(QueueTestLaunchPreparer::new(&state.home, true)),
+    ));
+    let app = state.folder_questions.changes().feed();
+    if matches!(start, FolderStart::StartNowThenRestart) {
+        call(
+            &state,
+            START_NOW_OPERATION,
+            json!({"schemaVersion":1,"queueId":id}),
+        )
+        .await
+        .unwrap();
+    } else {
+        if matches!(start, FolderStart::Reconcile) {
+            // The journal recorded the question before the queue could finish.
+            let entry = state.store.queued_agent_start(&id).await.unwrap().unwrap();
+            let request = &entry.as_ready().unwrap().request;
+            let authority = BackendRequestAuthority {
+                backend_id: state.descriptor.backend_id.clone(),
+                generation: state.descriptor.generation.clone(),
+            };
+            crate::agent_start::start(
+                &state,
+                &authority,
+                crate::agent_start::Source::DesktopOrCli,
+                &request.start_body,
+            )
+            .await
+            .unwrap();
+        }
+        set_load(&state, None);
+        agent_start_queue::tick(&state, now_ms().unwrap())
+            .await
+            .unwrap();
+    }
+    let questions = folder_questions::list(&state, &json!({"schemaVersion":1}))
+        .await
+        .unwrap();
+    assert_eq!(
+        questions["questions"].as_array().unwrap().len(),
+        1,
+        "{questions}"
+    );
+    assert!(launcher.requests().is_empty());
+    assert!(state.store.queued_agent_starts().await.unwrap().is_empty());
+    let waiting = issue_progress(&state).await;
+    assert_eq!(waiting["state"], "waiting_for_room", "{waiting}");
+    assert_eq!(
+        waiting["evidence"][1],
+        json!({
+            "kind":"queued_start","queueId":id,"reason":"folder_unavailable","interrupted":false
+        })
+    );
+    assert_eq!(state.store.work_claims(None).await.unwrap().0.len(), 1);
+    assert!(
+        state
+            .store
+            .remove_queued_agent_start(&id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(app);
+    if matches!(start, FolderStart::StartNowThenRestart) {
+        state.phone_hub.shutdown().await;
+        state.store.close().await;
+        state.descriptor.generation = "restarted-generation".into();
+        let (mut reopened, next) =
+            reopen_fixture_service_state(&state, state.store.database_path()).await;
+        make_fixture_mutation_authority(&mut reopened);
+        reopened
+            .phone_hub
+            .host(std::sync::Weak::new())
+            .await
+            .unwrap();
+        next.outcomes.lock().unwrap().push_back(launch);
+        reopened.credential_aware_workflow_launcher = Arc::new(new_agent_tests::StartedLauncher(
+            next,
+            crate::workflow_launch::LaunchPromptObservation::TakenUp,
+        ));
+        state = reopened;
+        folder_questions::forget_ended(&state).await.unwrap();
+        assert_eq!(issue_progress(&state).await, waiting);
+    }
+    if outcome == "go_on" {
+        crate::service_fixture::trust_in_codex(&state.home, root.path());
+    }
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let body = json!({
+        "schemaVersion":1, "operationId":questions["questions"][0]["operationId"], "outcome":outcome
+    });
+    let answer = folder_questions::settle(&state, &authority, &body)
+        .await
+        .unwrap();
+    let receipt: dure_app::AgentSpawnJournalReceiptV1 =
+        serde_json::from_value(answer["receipt"].clone()).unwrap();
+    assert!(state.store.held_agent_starts().await.unwrap().is_empty());
+    assert!(
+        state
+            .store
+            .queued_issue_starts(None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let claims = state.store.work_claims(None).await.unwrap().0;
+    if answer["receipt"]["state"] == "succeeded" {
+        assert_running(&state, &receipt.plan.agent_id).await;
+        assert_eq!(claims.len(), 2);
+    } else {
+        assert_eq!(issue_progress(&state).await["state"], "no_worker");
+        assert_eq!(claims.len(), 1);
+    }
+    folder_questions::settle_held(&state, &receipt)
+        .await
+        .unwrap();
+    assert_eq!(state.store.work_claims(None).await.unwrap().0, claims);
+    answer["receipt"].clone()
+}
+
+#[tokio::test]
+async fn trusting_the_folder_starts_the_queued_issue_worker() {
+    let receipt = folder_answer("go_on", FolderStart::Automatic, LaunchOutcome::Succeed).await;
+    assert_eq!(receipt["state"], "succeeded");
+}
+
+#[tokio::test]
+async fn reconciling_an_existing_folder_question_keeps_the_issue() {
+    let receipt = folder_answer("go_on", FolderStart::Reconcile, LaunchOutcome::Succeed).await;
+    assert_eq!(receipt["state"], "succeeded");
+}
+
+#[tokio::test]
+async fn the_folder_question_keeps_the_issue_across_a_backend_restart() {
+    let receipt = folder_answer(
+        "go_on",
+        FolderStart::StartNowThenRestart,
+        LaunchOutcome::Succeed,
+    )
+    .await;
+    assert_eq!(receipt["state"], "succeeded");
+}
+
+#[tokio::test]
+async fn declining_the_folder_leaves_no_issue_worker() {
+    let receipt = folder_answer("end", FolderStart::Automatic, LaunchOutcome::Succeed).await;
+    assert_eq!(receipt["terminalCode"], crate::folder_questions::DECLINED);
+}
+
+#[tokio::test]
+async fn a_failed_launch_after_trust_leaves_no_issue_worker() {
+    let receipt = folder_answer(
+        "go_on",
+        FolderStart::Automatic,
+        LaunchOutcome::Fail("launch_failed"),
+    )
+    .await;
+    assert_eq!(
+        receipt["recovery"]["error_code"], "launch_failed",
+        "{receipt}"
+    );
+}
+
+async fn ask_bridge(
+    bridge: Arc<dyn AgentSpawnBackend>,
+    kind: Ask,
+    body: Value,
+    permission: PhonePermission,
+) -> Result<Value, Failure> {
+    tokio::task::spawn_blocking(move || {
+        bridge.request(
+            kind,
+            body,
+            None,
+            Duration::from_secs(30),
+            if kind.is_write() {
+                Asks::Writes(&permission)
+            } else {
+                Asks::Reads
+            },
+        )
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn queued_issue_is_restored_on_desktop_get_and_remove_only_in_the_enqueue_envelope() {
+    let (_root, state, _, _) = queue_backend(vec![]).await;
+    let root = crate::workspace_git::tests::repository().await;
+    let id = enqueue_issue(&state, root.path()).await;
+    let body = json!({"schemaVersion":1,"queueId":id});
+    let detail = call(&state, GET_OPERATION, body.clone()).await.unwrap();
+    let removed = call(&state, REMOVE_OPERATION, body).await.unwrap();
+    assert_eq!(removed["restore"], detail["item"]["restore"]);
+    assert_eq!(removed["restore"]["issue"], "8");
+    assert!(removed["restore"]["start"].get("issue").is_none());
+}
+
+#[tokio::test]
+async fn phone_queue_undo_restores_the_waiting_issue_without_sending_it_to_the_phone() {
+    let (_root, state, _, _) = queue_backend(vec![]).await;
+    let state = Arc::new(state);
+    let root = crate::workspace_git::tests::repository().await;
+    let id = enqueue_issue(&state, root.path()).await;
+    let bridge: Arc<dyn AgentSpawnBackend> =
+        Arc::new(crate::phone_hub::test_support::new_agents(&state));
+    let ask = |kind, body| ask_bridge(Arc::clone(&bridge), kind, body, PhonePermission::always());
+    let body = json!({"schemaVersion":1,"queueId":id});
+    let detail = ask(Ask::QueueGet, body.clone()).await.unwrap();
+    assert!(detail["item"].get("restore").is_none());
+    assert!(detail["item"].get("issue").is_none());
+    assert_eq!(issue_progress(&state).await["state"], "waiting_for_room");
+    let removed = ask(Ask::QueueRemove, body).await.unwrap();
+    assert!(removed.get("restore").is_none());
+    assert!(removed.get("issue").is_none());
+    assert_eq!(issue_progress(&state).await["state"], "no_worker");
+    let undone = ask(
+        Ask::QueueUndo,
+        json!({"schemaVersion":1,"idempotencyKey":"undo-issue","undoToken":removed["undoToken"]}),
+    )
+    .await
+    .unwrap();
+    assert!(undone["item"].get("issue").is_none());
+    assert!(undone["item"].get("restore").is_none());
+    let progress = issue_progress(&state).await;
+    assert_eq!(progress["state"], "waiting_for_room", "{progress}");
+    assert_eq!(
+        progress["evidence"][1]["queueId"],
+        undone["item"]["queueId"]
+    );
+}
+
+#[tokio::test]
+async fn phone_queue_lists_gets_without_restore_reorders_removes_and_undoes_idempotently() {
     let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
     let state = Arc::new(state);
     assert!(crate::phone_hub::test_support::new_agents(&state).queue_offered());
@@ -2393,4 +2907,620 @@ async fn phone_queue_lists_gets_without_restore_reorders_removes_and_undoes_idem
     assert_eq!(late_retry["alreadyStarted"], true);
     assert_eq!(late_retry["queueId"], restored_id);
     assert_eq!(late_retry["agentId"], started["agentId"]);
+}
+
+#[tokio::test]
+async fn memory_guard_queues_only_when_memory_critical_ignores_load_and_unknown_and_paces_drain() {
+    use dure_app::AGENT_START_QUEUE_MEMORY_GUARD_CAPABILITY as MEMORY_GUARD_CAP;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let (_root, state, launcher, _) =
+        queue_backend(vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed]).await;
+    let caps = vec![CAPABILITY.into(), MEMORY_GUARD_CAP.into()];
+
+    // Missing capability is refused when `onlyWhenMemoryShort` is sent.
+    let missing = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-no-cap",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-no-cap", "codex", "Need cap"),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code, "backend_capability_required");
+
+    // Load alone ("critical" CPU load, normal memory) MUST NOT hold an agent start.
+    set_load(
+        &state,
+        Some(ProcessorLoad {
+            one_minute: Some(47.0),
+            logical_cores: Some(16),
+        }),
+    );
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(16 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+    let load_only = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-load-only",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-load-only", "codex", "Go under load"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(load_only["queued"], false);
+
+    // Unreadable memory ("unknown") MUST let the start go ahead.
+    set_memory(&state, Some(MemoryPressure::default()));
+    let unreadable = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-unknown",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-unknown", "codex", "Go when unknown"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unreadable["queued"], false);
+
+    // Elevated memory (42%) MUST NOT hold the start.
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(20 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+    let elevated = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-elevated",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-elevated", "codex", "Go when elevated"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(elevated["queued"], false);
+
+    // Queue one regular --when-room item first so automatic memory items sit at #2 and #3.
+    let regular = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "regular-1",
+            "start": start_body("regular-1", "codex", "Regular queued work"),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(regular["item"]["position"], 1);
+
+    // Critical memory (50% compressor share): automatic agent starts wait in line.
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(24 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+    let queued_1 = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-auto-1",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-auto-1", "codex", "Wait for memory 1"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(queued_1["queued"], true);
+    assert_eq!(queued_1["item"]["position"], 2);
+    assert_eq!(queued_1["item"]["waitReason"]["kind"], "computer_busy");
+    assert_eq!(queued_1["item"]["waitReason"]["memoryCritical"], true);
+    assert!(queued_1["item"]["waitReason"].get("loadCritical").is_none());
+
+    let queued_2 = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-auto-2",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-auto-2", "codex", "Wait for memory 2"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(queued_2["queued"], true);
+    assert_eq!(queued_2["item"]["position"], 3);
+
+    // Different prompt under the same idempotency key is refused.
+    let conflict = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-auto-1",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-auto-1", "codex", "Different prompt"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(conflict.code, "agent_spawn_idempotency_conflict");
+
+    // While memory is still critical, tick launches nothing.
+    let now = now_ms().unwrap();
+    agent_start_queue::tick(&state, now).await.unwrap();
+    assert_eq!(launcher.requests().len(), 0);
+
+    // Now memory recovers, while CPU load stays critical (47 on 16 cores)!
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(16 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+
+    // Repeating the same key BEFORE tick launches it still returns the exact same place (#2).
+    let retry_same = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-auto-1",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-auto-1", "codex", "Wait for memory 1"),
+        }),
+        caps.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retry_same["queued"], true);
+    assert_eq!(retry_same["item"]["queueId"], queued_1["item"]["queueId"]);
+    assert_eq!(retry_same["item"]["position"], 2);
+
+    // Tick under critical CPU load + normal memory: regular --when-room stays waiting for load,
+    // while memory-only starts pace one per tick so they are never held by load alone.
+    agent_start_queue::tick(&state, now + 1_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    let after_first_tick = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    let remaining: Vec<&str> = after_first_tick["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["idempotencyKey"].as_str().unwrap())
+        .collect();
+    assert_eq!(remaining, vec!["regular-1", "mem-auto-2"]);
+
+    // Once mem-auto-1 has started, repeating its key returns `queued: false` so CLI reads its receipt.
+    let after_launch = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-auto-1",
+            "onlyWhenMemoryShort": true,
+            "start": start_body("mem-auto-1", "codex", "Wait for memory 1"),
+        }),
+        caps,
+    )
+    .await
+    .unwrap();
+    assert_eq!(after_launch["queued"], false);
+
+    // Second tick under critical CPU load + normal memory starts mem-auto-2 too.
+    agent_start_queue::tick(&state, now + 2_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn memory_guard_names_up_to_three_resting_direct_reports_without_waking_them() {
+    use dure_app::AGENT_START_QUEUE_MEMORY_GUARD_CAPABILITY as MEMORY_GUARD_CAP;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed; 7]).await;
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+
+    let spawn_one = |key: String, name: &'static str, parent: Option<String>| {
+        let state = &state;
+        let authority = &authority;
+        async move {
+            let mut body = json!({
+                "schemaVersion": 1,
+                "idempotencyKey": key,
+                "note": format!("Work for {name}"),
+                "name": name,
+                "providerId": "codex",
+                "place": { "kind": "no_project" },
+                "permissionOverride": "require_approvals",
+            });
+            if let Some(parent_id) = parent {
+                body["parentAgent"] = json!({ "agentId": parent_id });
+                body["startedByAgent"] = json!(true);
+            }
+            let res = crate::agent_start::start(
+                state,
+                authority,
+                crate::agent_start::Source::DesktopOrCli,
+                &body,
+            )
+            .await
+            .unwrap();
+            AgentIdV1::new(res["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap()
+        }
+    };
+
+    let lead = spawn_one("lead-key".into(), "lead", None).await;
+    let other_lead = spawn_one("other-lead-key".into(), "other-lead", None).await;
+    let mut own_reports = Vec::new();
+    for (idx, name) in ["alpha", "beta", "gamma", "delta"].iter().enumerate() {
+        let child = spawn_one(format!("own-{idx}"), name, Some(lead.as_str().to_owned())).await;
+        crate::service_fixture::put_to_rest(&state, &child, &format!("rest-own-{idx}")).await;
+        own_reports.push(child);
+    }
+    let unrelated = spawn_one(
+        "other-report-key".into(),
+        "outsider",
+        Some(other_lead.as_str().to_owned()),
+    )
+    .await;
+    crate::service_fixture::put_to_rest(&state, &unrelated, "rest-other").await;
+
+    let launches_before = launcher.requests().len();
+
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(25 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+
+    // Even with --no-parent (no parentAgent on `start`), `callerClaim` identifies
+    // the caller so its own resting reports (capped at 3) are named without waking anyone.
+    let queued = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "mem-with-resting",
+            "onlyWhenMemoryShort": true,
+            "callerClaim": { "agentId": lead.as_str() },
+            "start": start_body("mem-with-resting", "codex", "Audit metrics"),
+        }),
+        vec![CAPABILITY.into(), MEMORY_GUARD_CAP.into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(queued["queued"], true);
+    let resting = queued["restingAgents"].as_array().unwrap();
+    assert_eq!(resting.len(), 3, "capped at 3 resting reports: {queued}");
+    let resting_ids: Vec<&str> = resting
+        .iter()
+        .map(|entry| entry["agentId"].as_str().unwrap())
+        .collect();
+    for id in &resting_ids {
+        assert!(
+            own_reports.iter().any(|own| own.as_str() == *id),
+            "must only name caller's own reports: {id}"
+        );
+        assert_ne!(*id, unrelated.as_str());
+    }
+    // Reading resting agents must NEVER wake or end any agent.
+    assert_eq!(launcher.requests().len(), launches_before);
+    let listed_resting = crate::agent_runtime_resting::list(&state, &json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    let still_resting: BTreeSet<&str> = listed_resting["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["agentId"].as_str())
+        .collect();
+    for child in &own_reports {
+        assert!(
+            still_resting.contains(child.as_str()),
+            "{child} must stay resting"
+        );
+    }
+}
+
+#[tokio::test]
+async fn memory_guard_queues_hand_off_and_completes_it_automatically_when_memory_clears() {
+    use dure_app::AGENT_START_QUEUE_MEMORY_GUARD_CAPABILITY as MEMORY_GUARD_CAP;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed; 3]).await;
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let caller_res = crate::agent_start::start(
+        &state,
+        &authority,
+        crate::agent_start::Source::DesktopOrCli,
+        &json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "handoff-caller",
+            "note": "Coordinate work",
+            "name": "caller",
+            "providerId": "codex",
+            "place": { "kind": "no_project" },
+            "permissionOverride": "require_approvals",
+        }),
+    )
+    .await
+    .unwrap();
+    let caller =
+        AgentIdV1::new(caller_res["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap();
+    let reporter_res = crate::agent_start::start(
+        &state,
+        &authority,
+        crate::agent_start::Source::DesktopOrCli,
+        &json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "handoff-reporter",
+            "note": "Report progress",
+            "name": "reporter",
+            "providerId": "codex",
+            "place": { "kind": "no_project" },
+            "permissionOverride": "require_approvals",
+            "parentAgent": { "agentId": caller.as_str() },
+            "startedByAgent": true,
+        }),
+    )
+    .await
+    .unwrap();
+    let reporter =
+        AgentIdV1::new(reporter_res["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap();
+
+    let brief = "Take over invoice tests\nCheck currency rounding too";
+    let hand_off_req = json!({
+        "schemaVersion": 1,
+        "caller": { "agentId": caller.as_str() },
+        "retryKey": "ho-1",
+        "reporters": [reporter.as_str()],
+        "brief": brief,
+    });
+    let reserved = crate::agent_compaction::hand_off::apply(&state, &hand_off_req)
+        .await
+        .unwrap();
+    assert_eq!(reserved["state"], "start", "{reserved}");
+    let key = reserved["key"].as_str().unwrap().to_string();
+
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(25 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+
+    let queued = call_with_caps(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": key,
+            "onlyWhenMemoryShort": true,
+            "callerClaim": { "agentId": caller.as_str() },
+            "handOffReporters": [reporter.as_str()],
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": key,
+                "note": brief,
+                "place": { "kind": "no_project" },
+                "providerId": "codex",
+                "permissionOverride": "require_approvals",
+                "parentAgent": { "agentId": caller.as_str() },
+                "startedByAgent": true,
+            },
+        }),
+        vec![CAPABILITY.into(), MEMORY_GUARD_CAP.into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(queued["queued"], true);
+    assert_eq!(queued["item"]["position"], 1);
+    assert_eq!(launcher.requests().len(), 2);
+
+    // Repeating the same hand-off while queued yields the same key & place.
+    let reserved_again = crate::agent_compaction::hand_off::apply(&state, &hand_off_req)
+        .await
+        .unwrap();
+    assert_eq!(reserved_again["state"], "start");
+    assert_eq!(reserved_again["key"], key);
+
+    // Memory clears -> queue launches the child and completes the hand-off automatically.
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(12 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+    let now = now_ms().unwrap();
+    agent_start_queue::tick(&state, now).await.unwrap();
+    assert_eq!(launcher.requests().len(), 3);
+
+    let recent = state.store.recent_hand_off(&caller, 0).await.unwrap();
+    let (recipient, summary, _) = recent.expect("queued hand-off must complete on launch");
+    assert_eq!(summary, "Take over invoice tests");
+
+    let replayed = crate::agent_compaction::hand_off::apply(&state, &hand_off_req)
+        .await
+        .unwrap();
+    assert_eq!(replayed["state"], "handed", "{replayed}");
+    assert_eq!(replayed["agentId"], recipient);
+    assert_eq!(replayed["replay"], true);
+}
+
+#[tokio::test]
+async fn scheduled_run_waits_for_short_memory_while_manual_run_now_starts_immediately() {
+    use dure_app::{ScheduleIdV1, ScheduleLaunchStateV1, SchedulePutRequestV1};
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let (root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed; 3]).await;
+    crate::workflow_tests::schedule_runtime_tests::prepare_project(&root, &state).await;
+
+    let schedule_id = ScheduleIdV1::new("nightly-audit").unwrap();
+    let put: SchedulePutRequestV1 = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "scheduleId": "nightly-audit",
+        "expectedRevision": 0,
+        "idempotencyKey": "sched-put-1",
+        "name": "Nightly audit",
+        "enabled": true,
+        "expression": "* * * * *",
+        "timezone": "UTC",
+        "runTemplate": {
+            "projectId": "project-1",
+            "providerId": "codex",
+            "permissionMode": "default",
+            "worktree": { "kind": "project_root" },
+            "prompt": "Run nightly checks",
+        },
+    }))
+    .unwrap();
+    state.store.put_schedule(&put, 60_000).await.unwrap();
+
+    // Critical memory: automatic scheduled occurrence waits in `agent_start_queue`.
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(25 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+    crate::schedule_runtime::tick(&state, 120_000)
+        .await
+        .unwrap();
+    assert_eq!(launcher.requests().len(), 0);
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["title"], "Nightly audit");
+    assert_eq!(items[0]["waitReason"]["kind"], "computer_busy");
+    assert_eq!(items[0]["waitReason"]["memoryCritical"], true);
+    let first_sched_key = items[0]["idempotencyKey"].as_str().unwrap().to_string();
+
+    // Manual Run now (person start) launches IMMEDIATELY even while memory is critical.
+    state
+        .store
+        .run_schedule_once(&schedule_id, 1, "manual-run-1", 121_000)
+        .await
+        .unwrap();
+    crate::schedule_runtime::tick(&state, 121_000)
+        .await
+        .unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+
+    // A second scheduled minute under critical memory also queues without being skipped
+    // with `schedule_skipped_folder_question`.
+    crate::schedule_runtime::tick(&state, 180_000)
+        .await
+        .unwrap();
+    let listed2 = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    let items2 = listed2["items"].as_array().unwrap();
+    assert_eq!(items2.len(), 2);
+    let second_queue_id = items2[1]["queueId"].as_str().unwrap().to_string();
+    let second_sched_key = items2[1]["idempotencyKey"].as_str().unwrap().to_string();
+
+    // Removing the second queued scheduled run marks it cancelled and omits `restore`.
+    let removed = call(
+        &state,
+        REMOVE_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": second_queue_id }),
+    )
+    .await
+    .unwrap();
+    assert!(removed.get("restore").is_none());
+    let (second_occ, _) = state
+        .store
+        .schedule_occurrence(&second_sched_key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second_occ.launch_state, ScheduleLaunchStateV1::Failed);
+    assert_eq!(
+        second_occ.error_code.as_deref(),
+        Some(crate::schedule_runtime::REMOVED_FROM_QUEUE)
+    );
+
+    // Memory clears while CPU load is critical -> queue launches the remaining scheduled run!
+    set_load(
+        &state,
+        Some(ProcessorLoad {
+            one_minute: Some(47.0),
+            logical_cores: Some(16),
+        }),
+    );
+    set_memory(
+        &state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(14 * GIB),
+            physical_memory_bytes: Some(48 * GIB),
+            linux_full_avg10: None,
+        }),
+    );
+    agent_start_queue::tick(&state, 181_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 2);
+    let (first_occ, _) = state
+        .store
+        .schedule_occurrence(&first_sched_key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first_occ.launch_state, ScheduleLaunchStateV1::Started);
+    assert!(first_occ.operation_id.is_some());
+    let empty = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(empty["items"].as_array().unwrap().len(), 0);
 }

@@ -19,7 +19,9 @@ use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJ
 use windows_sys::Win32::Security::{
     OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, RevertToSelf,
 };
-use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, ImpersonateNamedPipeClient};
+use windows_sys::Win32::System::Pipes::{
+    GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient,
+};
 
 pub struct WindowsNamedPipePeerIdentity {
     handle: RawHandle,
@@ -84,6 +86,23 @@ pub fn verify_named_pipe_same_user(
     Ok(KernelPeerCredential::from_kernel(verified))
 }
 
+/// Whether the program that opened this pipe has a token with restricting SIDs,
+/// as one in a sandbox can, and this program has none. It can be asked before
+/// the first byte, so nobody has to wait for that program. It proves nothing
+/// about the others: the program may have left, handed the pipe on or refused
+/// to be opened, and all of them count as not restricted.
+/// [`verify_named_pipe_same_user`] still has to accept the client. It asks the
+/// client's own token.
+#[must_use]
+pub fn named_pipe_client_is_restricted(handle: RawHandle) -> bool {
+    let mut process_id = 0_u32;
+    // SAFETY: handle is the connected server end and process_id is writable.
+    let known = unsafe { GetNamedPipeClientProcessId(handle.cast(), &raw mut process_id) } != 0;
+    known
+        && process_token_facts(process_id).is_ok_and(|client| client.is_restricted())
+        && current_process_token_facts().is_ok_and(|ours| !ours.is_restricted())
+}
+
 /// Client-side counterpart to impersonating a named-pipe client. The pipe
 /// itself has to belong to this account: another ordinary account can't make it
 /// so, while a process number can be given out again. The kernel also reports the
@@ -133,7 +152,7 @@ impl UnixSocketPeer {
 }
 
 /// The process at the other end of a connected `AF_UNIX` socket runs as this
-/// account, with the same rights and all of them.
+/// account, with the same rights.
 ///
 /// The system names the process by a number, which it can give out again once
 /// that process ended. So the process is opened first, has to keep the number
@@ -153,14 +172,11 @@ pub fn verify_unix_socket_same_user(
             operation: PEER_PROCESS,
         });
     }
-    let (facts, restricted) = open_process_token_facts(&process).map_err(peer_error)?;
+    let facts = open_process_token_facts(&process).map_err(peer_error)?;
     let expected = current_process_token_facts()
         .and_then(windows_peer_facts)
         .map_err(peer_error)?;
     verify_windows_peer(windows_peer_facts(facts).map_err(peer_error)?, &expected)?;
-    if restricted {
-        return Err(PeerIdentityError::SecurityPostureMismatch);
-    }
     Ok(UnixSocketPeer { process })
 }
 
@@ -243,6 +259,7 @@ struct WindowsPeerFacts {
     identity: LocalUserIdentity,
     elevation_type: i32,
     integrity_sid: String,
+    restricted: bool,
 }
 
 fn windows_peer_facts(facts: WindowsTokenFacts) -> Result<WindowsPeerFacts, WindowsSecurityError> {
@@ -250,6 +267,7 @@ fn windows_peer_facts(facts: WindowsTokenFacts) -> Result<WindowsPeerFacts, Wind
         identity: LocalUserIdentity::WindowsSid(facts.user_sid().to_string()?),
         elevation_type: facts.elevation_type(),
         integrity_sid: facts.integrity_sid().to_string()?,
+        restricted: facts.is_restricted(),
     })
 }
 
@@ -260,6 +278,7 @@ fn verify_windows_peer(
     let verified = verify_same_user(&|| Ok(actual.identity.clone()), &expected.identity)?;
     if actual.elevation_type != expected.elevation_type
         || actual.integrity_sid != expected.integrity_sid
+        || actual.restricted != expected.restricted
     {
         return Err(PeerIdentityError::SecurityPostureMismatch);
     }
@@ -439,16 +458,18 @@ mod tests {
     }
 
     #[test]
-    fn matching_sid_cannot_cross_an_elevation_or_integrity_boundary() {
+    fn matching_sid_cannot_cross_an_elevation_integrity_or_sandbox_boundary() {
         let expected = WindowsPeerFacts {
             identity: LocalUserIdentity::WindowsSid("S-1-5-21-test".into()),
             elevation_type: 1,
             integrity_sid: "S-1-16-8192".into(),
+            restricted: false,
         };
         let elevated = WindowsPeerFacts {
             identity: expected.identity.clone(),
             elevation_type: 2,
             integrity_sid: expected.integrity_sid.clone(),
+            restricted: false,
         };
         assert!(matches!(
             verify_windows_peer(elevated, &expected),
@@ -459,10 +480,23 @@ mod tests {
             identity: expected.identity.clone(),
             elevation_type: expected.elevation_type,
             integrity_sid: "S-1-16-12288".into(),
+            restricted: false,
         };
         assert!(matches!(
             verify_windows_peer(high_integrity, &expected),
             Err(PeerIdentityError::SecurityPostureMismatch)
         ));
+
+        let sandboxed = || WindowsPeerFacts {
+            identity: expected.identity.clone(),
+            elevation_type: expected.elevation_type,
+            integrity_sid: expected.integrity_sid.clone(),
+            restricted: true,
+        };
+        assert!(matches!(
+            verify_windows_peer(sandboxed(), &expected),
+            Err(PeerIdentityError::SecurityPostureMismatch)
+        ));
+        assert!(verify_windows_peer(sandboxed(), &sandboxed()).is_ok());
     }
 }

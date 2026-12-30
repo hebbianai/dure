@@ -5,7 +5,7 @@
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;
-#[path = "../src/fixture_files.rs"]
+#[path = "../../provider-runtime/src/fixture_files.rs"]
 pub mod fixture_files;
 
 use std::path::{Path, PathBuf};
@@ -1602,6 +1602,10 @@ async fn dismissal_and_parent_notice_hold_across_exit_archive_stop_hibernate_mov
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
+)]
 async fn deleted_transcript_preserves_dismissal_and_parent_notice_across_restart() {
     let mut env = DeliveryEnv::new().await;
     let now = now_ms();

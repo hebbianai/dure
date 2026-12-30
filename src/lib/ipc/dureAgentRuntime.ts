@@ -64,6 +64,7 @@ import {
 	dureBackendInvokeFailure,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import type { ProjectAccountsManualMoveOverrideV1 } from "@/lib/ipc/dureProjectAccounts";
 import {
 	isDureBackendProfileIdV1,
 	isDureDomainIdV1,
@@ -390,6 +391,7 @@ function normalizeTransitionError(error: unknown): unknown {
 interface DureAgentRuntimeTransitionRequestV1
 	extends RuntimeTransitionIntent<AgentExecutionProfileV1> {
 	readonly routeAuthority: DureBackendRouteAuthorityV1;
+	readonly projectAccountsOverride?: ProjectAccountsManualMoveOverrideV1;
 }
 
 export interface DureAgentRuntimeClient
@@ -565,20 +567,20 @@ function parseProjectionContext(
 ): DureAgentRuntimeProjectionContextV1 {
 	if (!provider(context.agent.providerId)) throw contractError();
 	const movement = context.workspaceMove;
+	// The provider it ran on when it changed projects: another than the
+	// agent's own once it went on with that one (#2857).
 	const structured = movement?.sourceStructuredBinding;
-	if (structured && structured.providerId !== context.agent.providerId)
-		throw contractError();
+	const movedOn = structured?.providerId;
+	if (movedOn !== undefined && !provider(movedOn)) throw contractError();
 	return {
 		...context,
 		workspaceMove: movement
 			? {
 					...movement,
-					sourceStructuredBinding: structured
-						? {
-								...structured,
-								providerId: context.agent.providerId,
-							}
-						: undefined,
+					sourceStructuredBinding:
+						structured && movedOn
+							? { ...structured, providerId: movedOn }
+							: undefined,
 				}
 			: undefined,
 		agent: {
@@ -1124,6 +1126,7 @@ export function createDureAgentRuntimeClient(options?: {
 			targetProviderId,
 			sourceStopPolicy = "preserve",
 			shareConversations,
+			projectAccountsOverride,
 			routeAuthority,
 		}: DureAgentRuntimeTransitionRequestV1,
 		atRest?: { readonly replaces?: string; readonly goesOn?: true },
@@ -1173,6 +1176,7 @@ export function createDureAgentRuntimeClient(options?: {
 				targetExecutionProfile,
 				targetLaunchSelection,
 				targetProviderId,
+				...(projectAccountsOverride ? { projectAccountsOverride } : {}),
 				...(atRest ? { atRest } : {}),
 			}),
 			{ kind: "exact", authority: routeAuthority },

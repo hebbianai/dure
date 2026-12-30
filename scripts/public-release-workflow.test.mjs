@@ -550,7 +550,7 @@ test("the signed build runs under the protected guard that keeps it out of backg
     command: "node",
     args: [
       "scripts/run-with-build-storage.mjs", "full", "--",
-      "corepack", "pnpm", "tauri", "build", "--config", "src-tauri/tauri.beta.conf.json", "--config", "package.json", "--no-bundle",
+      "corepack", "pnpm", "tauri", "build", "--config", "src-tauri/tauri.beta.conf.json", "--config", "package.json", "--no-bundle", "--no-sign",
     ],
   });
 
@@ -815,12 +815,14 @@ test("parallel macOS workspace jobs run alongside build without signing secrets 
   expect(compile).toBeDefined();
   expect(compile.env).toEqual({
     DURE_TELEMETRY_KEY: "${{ vars.DURE_TELEMETRY_KEY }}",
+    DURE_DICTATION_HELPER: "released",
   });
   expect(JSON.stringify(compile)).not.toMatch(/secrets\.|GH_TOKEN|github\.token/);
   expect(compile.run).toContain("node scripts/stage-mobile-runtime.mjs");
   expect(compile.run).toContain("corepack pnpm typecheck");
   expect(compile.run).toContain("corepack pnpm build:frontend");
-  expect(compile.run).toContain("--no-bundle");
+  expect(compile.run).toContain("export APPLE_SIGNING_IDENTITY='Developer ID Application: release'");
+  expect(compile.run).toContain("--no-bundle --no-sign");
   expect(compile.run).toContain('"beforeBuildCommand":""');
   expect(compile.run).not.toContain('"bundle":{"active":false');
 
@@ -861,7 +863,7 @@ test("a release with Linux packages ships one build of the Linux SSH host progra
   });
   expect(build.permissions).toEqual({ contents: "read", actions: "read" });
   expect(JSON.parse(fs.readFileSync("package.json", "utf8")).scripts["remote-tools:stage:release"]).toBe(
-    "node scripts/stage-macos-remote-tools.mjs release && node scripts/linux-desktop-supply.mjs ssh-programs",
+    "node scripts/stage-macos-remote-tools.mjs release && node scripts/linux-desktop-supply.mjs ssh-programs && node scripts/host-tools.mjs pack-for-release",
   );
   // Each app proves it holds the receipt's bytes after it is built and
   // before anything ships it.

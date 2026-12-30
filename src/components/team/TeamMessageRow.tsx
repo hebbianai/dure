@@ -4,6 +4,7 @@ import { rightClickSelection } from "@/components/common/rightClickSelection";
 import { TeamAttachments } from "@/components/team/TeamAttachments";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { SuggestedReplies } from "@/components/team/TeamChoices";
 import { TeamMessageContent } from "@/components/team/TeamMessageContent";
 import { TeamMessageQuote } from "@/components/team/TeamMessageQuote";
 import {
@@ -22,6 +23,7 @@ import { TeamNewerVersion, TeamVersions } from "@/components/team/TeamVersions";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
+import { messageDisplayBody } from "@/lib/team/askCard";
 import { draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { canSendAgain, deleteAfterRead, editGoesToAgent, sentAgainAs, visibleReceipt } from "@/lib/team/deliveryWait";
 import { messageControls, NO_MESSAGE_CONTROLS } from "@/lib/team/grantedControls";
@@ -39,6 +41,7 @@ import {
 	unnamedAuthor,
 } from "@/lib/team/teamModel";
 import { questionApart } from "@/lib/team/messageContent";
+import { suggestedReplySeq } from "@/lib/team/suggestedReplies";
 import { settle } from "@/lib/team/teamNotices";
 import { clockTime } from "@/lib/ui/moment";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
@@ -245,7 +248,8 @@ export function TeamMessageRow({
 	const missed = message.notDelivered?.some(({ reason }) => canSendAgain(reason)) === true;
 	// Where its words stand below again for an agent, what became of them is
 	// said there.
-	const beside = missed ? (snapshot.messages.get(conversation) ?? []) : [];
+	const messages = snapshot.messages.get(conversation);
+	const beside = missed ? (messages ?? []) : [];
 	const notDelivered = message.notDelivered?.filter(
 		({ agent, reason }) =>
 			!canSendAgain(reason) || !beside.some((each) => each.author === viewer && each.clientId === sentAgainAs(message, agent)),
@@ -261,10 +265,11 @@ export function TeamMessageRow({
 	const receipt = visibleReceipt(message);
 	const retracted = message.author === viewer ? message.agentDelivery?.retractionTaken : undefined;
 	// Text, files, question, choices.
+	const body = deleted || mode === "edit" ? message.body : messageDisplayBody(message, t);
 	const { words, question } =
 		message.ask?.response && message.attachments?.length
-			? questionApart(message.body)
-			: { words: message.body, question: "" };
+			? questionApart(body)
+			: { words: body, question: "" };
 	const said = (body: string) => (
 		<TeamMessageContent
 			body={body}
@@ -327,7 +332,7 @@ export function TeamMessageRow({
 				{/* A reply in words. What was chosen on a question's card shows there. */}
 				{answered !== undefined && (
 					<TeamMessageQuote
-						quote={messageQuote(snapshot.messages.get(conversation), answered)}
+						quote={messageQuote(messages, answered)}
 						onGo={() => useChannelsView.getState().goToMessage(conversation, answered)}
 						// As wide as its own words, and no wider than those it stands above.
 						className="w-fit max-w-[min(var(--prose-message-max-width,75ch),100%)]"
@@ -364,6 +369,10 @@ export function TeamMessageRow({
 				{!deleted && (message.ask?.response || message.ask?.permission) && (
 					<TeamAsk conversation={conversation} message={message} />
 				)}
+				{message.choices && controls.answer && organization?.personal && place &&
+					suggestedReplySeq(snapshot, conversation, place, inThread) === seq && (
+						<SuggestedReplies key={message.id} conversation={conversation} seq={seq} choices={message.choices} />
+					)}
 				{!deleted && versions && <TeamVersions conversation={conversation} versions={versions} asked={asked} />}
 				{!deleted && newer !== undefined && <TeamNewerVersion conversation={conversation} seq={newer} />}
 				{!deleted && (
@@ -424,7 +433,7 @@ export function TeamMessageRow({
 			{mode === "read" && (
 				<MessageActions
 					controls={offered}
-					body={message.body}
+					body={body}
 					editRef={editRef}
 					deleteRef={deleteRef}
 					takeDownRef={takeDownRef}
@@ -446,7 +455,7 @@ export function TeamMessageRow({
 	return (
 		<MessageMenu
 			controls={offered}
-			body={message.body}
+			body={body}
 			onAnswer={answer}
 			onReply={() => rowRef.current && onOpenThread(seq, rowRef.current)}
 			onEdit={startEdit}

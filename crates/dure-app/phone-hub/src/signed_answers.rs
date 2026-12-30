@@ -102,6 +102,31 @@ pub struct SignedProjectAccount<'a> {
     pub provider_identity: Option<&'a str>,
 }
 
+/// Empty projects revoke a keep. Length prefixes bind every field, including
+/// identities containing a separator, to this operation and server.
+#[must_use]
+pub fn account_keep_bytes(
+    server: &str,
+    account: SignedProjectAccount<'_>,
+    projects: &[&str],
+    at_ms: u64,
+) -> Vec<u8> {
+    let mut bytes = tagged(
+        b"dure-account-keep:1\0",
+        &[
+            server,
+            account.provider_id,
+            account.account_id,
+            account.provider_identity.unwrap_or_default(),
+        ],
+    );
+    bytes.push(u8::from(account.provider_identity.is_some()));
+    bytes.extend((projects.len() as u64).to_be_bytes());
+    bytes.extend(tagged(b"", projects));
+    bytes.extend(at_ms.to_be_bytes());
+    bytes
+}
+
 /// The person sets the allowed accounts for `project_id` on `server` (#4643,
 /// #3734). An empty slice means NO account is allowed for that project.
 #[must_use]
@@ -130,6 +155,50 @@ pub fn project_accounts_set_bytes(
 #[must_use]
 pub fn project_accounts_clear_bytes(server: &str, project_id: &str, at_ms: u64) -> Vec<u8> {
     let mut bytes = tagged(b"dure-project-accounts-clear:1\0", &[server, project_id]);
+    bytes.extend(at_ms.to_be_bytes());
+    bytes
+}
+
+/// Exact destination bound to a person-confirmed manual move outside a
+/// project's allowed account set.
+#[derive(Clone, Copy, Debug)]
+pub enum SignedManualMoveTarget<'a> {
+    /// Account switch or cross-provider move to `account_id` (`"default"` or
+    /// registered `reference_id`) on `provider_id`.
+    Account {
+        provider_id: &'a str,
+        account_id: &'a str,
+    },
+    /// Project move of an agent to `project_id`.
+    Project { project_id: &'a str },
+}
+
+/// The person confirmed moving `agent_id` to `target` outside a project's
+/// allowed account set on `server` (#4643, #3734).
+#[must_use]
+pub fn project_accounts_manual_move_bytes(
+    server: &str,
+    agent_id: &str,
+    target: SignedManualMoveTarget<'_>,
+    at_ms: u64,
+) -> Vec<u8> {
+    let mut bytes = tagged(
+        b"dure-project-accounts-manual-move:1\0",
+        &[server, agent_id],
+    );
+    match target {
+        SignedManualMoveTarget::Account {
+            provider_id,
+            account_id,
+        } => {
+            bytes.push(1);
+            bytes.extend(tagged(b"", &[provider_id, account_id]));
+        }
+        SignedManualMoveTarget::Project { project_id } => {
+            bytes.push(2);
+            bytes.extend(tagged(b"", &[project_id]));
+        }
+    }
     bytes.extend(at_ms.to_be_bytes());
     bytes
 }
@@ -228,6 +297,14 @@ mod tests {
             provider_identity: Some("u1\0org1"),
         };
         let cases = [
+            account_keep_bytes("host", a, &["proj-a"], 7),
+            account_keep_bytes("host", a, &[], 7),
+            account_keep_bytes("host", a, &["proj-b"], 7),
+            account_keep_bytes("host", b, &["proj-a"], 7),
+            account_keep_bytes("host", c, &["proj-a"], 7),
+            account_keep_bytes("host", d, &["proj-a"], 7),
+            account_keep_bytes("host", a, &["proj-a"], 8),
+            account_keep_bytes("hosts", a, &["proj-a"], 7),
             project_accounts_set_bytes("host", "proj-a", &[], 7),
             project_accounts_set_bytes("host", "proj-a", &[a], 7),
             project_accounts_set_bytes("hosts", "proj-a", &[a], 7),
@@ -242,6 +319,84 @@ mod tests {
             project_accounts_clear_bytes("hosts", "proj-a", 7),
             project_accounts_clear_bytes("host", "proj-b", 7),
             project_accounts_clear_bytes("host", "proj-a", 8),
+            project_accounts_manual_move_bytes(
+                "host",
+                "agent-1",
+                SignedManualMoveTarget::Account {
+                    provider_id: "claude",
+                    account_id: "work-1",
+                },
+                7,
+            ),
+            project_accounts_manual_move_bytes(
+                "hosts",
+                "agent-1",
+                SignedManualMoveTarget::Account {
+                    provider_id: "claude",
+                    account_id: "work-1",
+                },
+                7,
+            ),
+            project_accounts_manual_move_bytes(
+                "host",
+                "agent-2",
+                SignedManualMoveTarget::Account {
+                    provider_id: "claude",
+                    account_id: "work-1",
+                },
+                7,
+            ),
+            project_accounts_manual_move_bytes(
+                "host",
+                "agent-1",
+                SignedManualMoveTarget::Account {
+                    provider_id: "codex",
+                    account_id: "work-1",
+                },
+                7,
+            ),
+            project_accounts_manual_move_bytes(
+                "host",
+                "agent-1",
+                SignedManualMoveTarget::Account {
+                    provider_id: "claude",
+                    account_id: "default",
+                },
+                7,
+            ),
+            project_accounts_manual_move_bytes(
+                "host",
+                "agent-1",
+                SignedManualMoveTarget::Account {
+                    provider_id: "claude",
+                    account_id: "work-1",
+                },
+                8,
+            ),
+            project_accounts_manual_move_bytes(
+                "host",
+                "agent-1",
+                SignedManualMoveTarget::Project {
+                    project_id: "proj-b",
+                },
+                7,
+            ),
+            project_accounts_manual_move_bytes(
+                "host",
+                "agent-1",
+                SignedManualMoveTarget::Project {
+                    project_id: "proj-c",
+                },
+                7,
+            ),
+            project_accounts_manual_move_bytes(
+                "host",
+                "agent-1",
+                SignedManualMoveTarget::Project {
+                    project_id: "proj-b",
+                },
+                8,
+            ),
         ];
         let unique: std::collections::BTreeSet<_> = cases.iter().collect();
         assert_eq!(unique.len(), cases.len());

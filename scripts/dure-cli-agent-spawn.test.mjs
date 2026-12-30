@@ -4,6 +4,8 @@ import { parseLaunchArgs } from "../cli/lib/cli-options.mjs";
 import { runPermissions, runUsageProblem } from "../cli/lib/run-usage.mjs";
 import { occurrenceStatus } from "../cli/lib/schedule-client.mjs";
 import { startSupport } from "../cli/lib/agent-start-query.mjs";
+import { accountRefusal, spawnUnavailableText } from "../cli/lib/spawn-credential-refusal.mjs";
+import { spawnFailureDetail } from "../cli/lib/agent-spawn-refusals.mjs";
 import {
   chmodSync,
   cpSync,
@@ -387,6 +389,17 @@ describe("agent spawn query contract", () => {
     expect(formatAgentRun(report)).toContain("Antigravity's first setup is still open for Work login.");
   });
 
+  it("explains the Windows sign-in limit in both text and JSON when a backend refuses a start", () => {
+    const remoteCode = "credential_multiple_accounts_unsupported";
+    const error = { code: "backend_transport_remote_error", remoteCode, message: "the backend rejected the request" };
+    const message = "On Windows, agents use this computer's sign-in. A second account needs macOS or Linux for now. " +
+      "Run the command again without --account.";
+    expect(accountRefusal(remoteCode, error.message)?.message).toBe(message);
+    expect(spawnUnavailableText(error)).toBe(`Dure agent spawn unavailable: ${remoteCode}\n${message}`);
+    const json = JSON.parse(JSON.stringify(spawnFailureDetail({ ...error })));
+    expect(json).toEqual({ code: "backend_transport_remote_error", remoteCode, message });
+  });
+
   it("says what a refused account login means instead of a bare backend refusal", () => {
     const refused = (remoteCode) => formatAgentSpawnQuery({ kind: "dure.agent_spawn.error",
       error: { code: "backend_transport_remote_error", remoteCode, message: "the backend rejected the request" } });
@@ -449,6 +462,238 @@ describe("agent spawn query contract", () => {
       // Any other remote text stays private.
       expect(remoteRefusalDetails(profile(), { code, message: `${code}: private locator` }))
         .not.toHaveProperty("remoteMessage");
+    },
+  );
+
+  it.each(["credential_overlay_wrong_type", "credential_overlay_wrong_target"])(
+    "names the backend-reported or explicitly requested account, alternative and safe commands on %s refusal (#5218)",
+    async (code) => {
+      const remote = {
+        ...profile(),
+        id: "remote-box",
+        transport: { kind: "ssh" },
+        expected: {
+          ...profile().expected,
+          capabilities: ["agent_spawn.start.v1", "agent_spawn.account_choice.v3"],
+        },
+      };
+      const blockedMessage = `${code}: the account folder has its own plugins and sessions where Dure ` +
+        "links the shared ones from the provider's home; leave them intact; use another account or add a new one";
+      const preview = async ({
+        backendProfile = remote,
+        message = blockedMessage,
+        accountId,
+        alternative,
+        explicitAccount = false,
+      } = {}) =>
+        collectAgentSpawnQuery({
+          action: "preview",
+          newAgent: true,
+          projectId: "demo-project",
+          providerId: "codex",
+          agentName: "demo",
+          worktree: { kind: "project_root" },
+          prompt: "Fix it",
+          idempotencyKey: "spawn-request-1",
+          executionProfile: {
+            kind: "credential_reference",
+            reference_id: "codex-work",
+            credential_generation: "gen-work",
+          },
+          explicitAccount,
+          accountChoice: explicitAccount ? "fixed" : "automatic",
+          backend: { profile: backendProfile },
+          requestBackend: async () => {
+            throw new BackendTransportError("backend_transport_remote_error", {
+              details: remoteRefusalDetails(backendProfile, {
+                code,
+                message,
+                details: {
+                  disposition: "terminal",
+                  ...(accountId ? { accountId } : {}),
+                  ...(alternative ? { alternative } : {}),
+                },
+              }),
+            });
+          },
+        });
+
+      // 1. When the backend names the refused account (`details.accountId`),
+      // the CLI names that account and never blames the request's account —
+      // even when the request named `codex-work` (A) and a prior plan chose
+      // `codex-home` (B).
+      const planOnB = await preview({ accountId: "codex-home", alternative: "codex-backup" });
+      expect(planOnB.error).toMatchObject({
+        remoteCode: code,
+        accountId: "codex-home",
+        alternative: "codex-backup",
+      });
+      const textPlanOnB = formatAgentSpawnQuery(planOnB);
+      expect(textPlanOnB).toContain("Account codex-home cannot be used. The account folder has its own plugins and sessions");
+      expect(textPlanOnB).toContain("Use another account: start a new Run with --account codex-backup");
+      expect(textPlanOnB).toContain("Sign in separately: dure accounts add codex --backend remote-box --name <new-name>");
+      expect(textPlanOnB).toContain("dure accounts forget codex --account codex-home --backend remote-box");
+      expect(textPlanOnB).not.toContain("codex-work");
+
+      // 2. When an older backend omits `details.accountId` and the caller did
+      // not pass `--account`, the CLI must not blame the request's account or
+      // offer `accounts forget`; it points to `dure accounts list`.
+      const olderUnpinned = await preview();
+      expect(olderUnpinned.error.remoteCode).toBe(code);
+      expect(olderUnpinned.error.accountId).toBeUndefined();
+      const textOlderUnpinned = formatAgentSpawnQuery(olderUnpinned);
+      expect(textOlderUnpinned).toContain("The account folder has its own plugins and sessions");
+      expect(textOlderUnpinned).toContain(
+        "List accounts: dure accounts list codex --backend remote-box, then start a new Run with --account <other-account>",
+      );
+      expect(textOlderUnpinned).toContain("Sign in separately: dure accounts add codex --backend remote-box --name <new-name>");
+      expect(textOlderUnpinned).not.toContain("codex-work");
+      expect(textOlderUnpinned).not.toContain("accounts forget");
+
+      // 3. When the caller explicitly passed `--account`, an older backend
+      // omitting `details.accountId` still names the requested account.
+      const local = {
+        ...remote,
+        id: "local",
+        transport: { kind: "local" },
+      };
+      const explicitLocal = await preview({
+        backendProfile: local,
+        message: `${code}: private locator`,
+        explicitAccount: true,
+      });
+      expect(explicitLocal.error).toMatchObject({ remoteCode: code, accountId: "codex-work" });
+      expect(explicitLocal.error.alternative).toBeUndefined();
+      const textExplicitLocal = formatAgentSpawnQuery(explicitLocal);
+      expect(textExplicitLocal).toContain("Account codex-work cannot be used.");
+      expect(textExplicitLocal).toContain("List accounts: dure accounts list codex, then start a new Run with --account <other-account>");
+      expect(textExplicitLocal).toContain("Sign in separately: dure accounts add codex --name <new-name>");
+      expect(textExplicitLocal).toContain("dure accounts forget codex --account codex-work");
+      expect(textExplicitLocal).not.toContain("--backend local");
+      expect(JSON.stringify(explicitLocal)).not.toContain("private locator");
+
+      // Legacy <= v0.3.90 wording and truncated `and N more` lists still render
+      // with the safe guidance.
+      const legacy = await preview({
+        accountId: "codex-work",
+        message: `${code}: the account folder has its own plugins, sessions and 3 more where Dure ` +
+          "links the shared ones from the provider's home; move them out of the folder and try again",
+      });
+      expect(formatAgentSpawnQuery(legacy)).toContain(
+        "Account codex-work cannot be used. The account folder has its own plugins, sessions and 3 more",
+      );
+
+      // 4. End-to-end `collectAgentRun`: request selects `codex-work` (A)
+      // without `--account`; preview plans on `codex-home` (B), and apply
+      // fails on `codex-home` with `details.accountId == "codex-home"`.
+      const workProfile = { kind: "credential_reference", reference_id: "codex-work", credential_generation: "gen-work" };
+      const homeProfile = { kind: "credential_reference", reference_id: "codex-home", credential_generation: "gen-home" };
+      const runPlanOnB = await collectAgentRun({
+        ...request({ providerId: "codex", executionProfile: workProfile }),
+        prompt,
+        newAgent: true,
+        appSelected: true,
+        explicitAccount: false,
+        warn: () => {},
+        backend: { profile: remote },
+        requestBackend: async (_, { operation, body }) => {
+          if (operation === "agent_spawn.start" && body.prepareOnly === true) {
+            const plannedReceipt = canonicalNativeReceipt();
+            plannedReceipt.plan.request.agentNameSupplied = true;
+            plannedReceipt.plan.request.providerId = "codex";
+            plannedReceipt.plan.request.executionProfile = homeProfile;
+            return backendResult({
+              schemaVersion: 1,
+              receipt: plannedReceipt,
+              place: { kind: "project", path: "/workspace/demo" },
+              conversation: null,
+              accountNotice: { reason: "first", leftPercent: 80 },
+            });
+          }
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: remoteRefusalDetails(remote, {
+              code,
+              message: blockedMessage,
+              details: { disposition: "terminal", accountId: "codex-home" },
+            }),
+          });
+        },
+      });
+      expect(runPlanOnB.report.action).toBe("apply");
+      expect(runPlanOnB.report.error.accountId).toBe("codex-home");
+      const textRunPlanOnB = formatAgentRun(runPlanOnB.report);
+      expect(textRunPlanOnB).toContain("Account codex-home cannot be used.");
+      expect(textRunPlanOnB).toContain("dure accounts forget codex --account codex-home --backend remote-box");
+      expect(textRunPlanOnB).not.toContain("codex-work");
+
+      // `--no-recovery` without `--account` on an older backend omitting
+      // `details.accountId` also does not blame the request's account.
+      const runNoRecoveryOlder = await collectAgentRun({
+        ...request({ providerId: "codex", executionProfile: workProfile }),
+        prompt,
+        newAgent: true,
+        appSelected: true,
+        explicitAccount: false,
+        noRecovery: true,
+        warn: () => {},
+        backend: {
+          profile: {
+            ...remote,
+            expected: {
+              ...remote.expected,
+              capabilities: [...remote.expected.capabilities, "account_recovery.boundary.v1"],
+            },
+          },
+        },
+        requestBackend: async () => {
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: remoteRefusalDetails(remote, {
+              code,
+              message: blockedMessage,
+              details: { disposition: "terminal" },
+            }),
+          });
+        },
+      });
+      expect(runNoRecoveryOlder.report.error.accountId).toBeUndefined();
+      const textNoRecoveryOlder = formatAgentRun(runNoRecoveryOlder.report);
+      expect(textNoRecoveryOlder).not.toContain("codex-work");
+      expect(textNoRecoveryOlder).not.toContain("accounts forget");
+      expect(textNoRecoveryOlder).toContain("dure accounts list codex --backend remote-box");
+
+      // Unreviewed error objects carrying `accountId` never bypass sanitization
+      // in `formatAgentSpawnQuery` / `spawnUnavailableText`.
+      const unreviewed = formatAgentSpawnQuery({
+        kind: "dure.agent_spawn.error",
+        error: { remoteCode: code, accountId: "codex-work", message: `${code}: /Users/secret/path` },
+      });
+      expect(unreviewed).not.toContain("/Users/secret/path");
+      expect(unreviewed).toContain("dure accounts add PROVIDER --name NEW_NAME");
+
+      // Direct callers of `accountRefusal` validate `accountId` and `alternative`
+      // and fall back to `register` for providers without backend sign-in.
+      const invalidIds = accountRefusal(code, blockedMessage, {
+        accountId: "../bad",
+        providerId: "codex",
+        backendId: "remote-box",
+        alternative: "bad id; rm -rf",
+      });
+      expect(invalidIds).not.toHaveProperty("accountId");
+      expect(invalidIds.message).not.toContain("../bad");
+      expect(invalidIds.message).not.toContain("rm -rf");
+      expect(invalidIds.message).not.toContain("accounts forget");
+      expect(invalidIds.message).toContain("dure accounts list codex --backend remote-box");
+
+      const invalidAlt = accountRefusal(code, blockedMessage, {
+        accountId: "codex-work",
+        providerId: "kimi",
+        backendId: "remote-box",
+        alternative: "bad id; rm -rf",
+      });
+      expect(invalidAlt.accountId).toBe("codex-work");
+      expect(invalidAlt.message).not.toContain("rm -rf");
+      expect(invalidAlt.message).toContain("dure accounts list kimi --backend remote-box");
+      expect(invalidAlt.message).toContain("dure accounts register kimi --backend remote-box --dir kimi-<new-name>");
     },
   );
 

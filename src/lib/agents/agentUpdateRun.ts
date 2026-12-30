@@ -784,7 +784,11 @@ export function isAgentUpdateRunning(
 ): boolean {
 	return (
 		run.stoppedAt !== null ||
-		run.rows.some((row) => heldByAgentUpdate(row.state))
+		run.rows.some(
+			({ state }) =>
+				heldByAgentUpdate(state) ||
+				(state.kind === "updated" && state.waitingForAnswer),
+		)
 	);
 }
 

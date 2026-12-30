@@ -43,12 +43,12 @@ use std::time::Duration;
 use dure_agent_transcripts::handover;
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentCancelQueuedTurnV1, AgentCheckpointBindingAuthorityV1,
-    AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1, AgentQueuedInputRouteV1,
-    AgentQueuedTurnStore as _, AgentRecoveryStore as _, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeScheduledPromptV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRecordV1, AgentTurnFailureReasonV1, MAX_AGENT_TIMELINE_TEXT_BYTES_V1,
-    OperationIdV1, RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1,
-    WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
+    AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
+    AgentQueuedInputRouteV1, AgentQueuedTurnStore as _, AgentRecoveryStore as _,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeScheduledPromptV1, AgentRuntimeSelectionV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
+    AgentTurnFailureReasonV1, MAX_AGENT_TIMELINE_TEXT_BYTES_V1, OperationIdV1, RuntimeKindIdV1,
+    WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 use dure_provider_profile::background_work::{CutOffWorkflow, PendingWakeup};
 use sha2::{Digest, Sha256};
@@ -579,7 +579,8 @@ pub(crate) async fn tell_moved_target(
     };
     match target {
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-            hand_over_first(state, binding, notice, operation_id).await;
+            let settled = committed.state == AgentRuntimeTransitionStateV1::Committed;
+            hand_over_first(state, binding, notice, operation_id, settled).await;
         }
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
             // Missed, the new session knows nothing of the work.
@@ -661,10 +662,15 @@ fn moved_target_notice(
     ended: &str,
     left: &str,
 ) -> SuccessorNotice {
+    // Recovery moves an Agent for a stop alone, and it goes on by itself.
+    let stopped_by = intent
+        .continues_turn_stopped_by
+        .or(by_itself.then_some(AgentTurnFailureReasonV1::UsageLimit));
     let mut rest = format!("{ended}{left}");
     let whole = match intent.target_interaction_profile {
         AgentInteractionProfileV1::StructuredProtocol => handover::Whole::Chat {
             agent: intent.source.agent_id.as_str(),
+            rests: stopped_by.is_none(),
         },
         AgentInteractionProfileV1::NativeCli => {
             rest = within(ended, ENDED_BYTES) + &within(left, LEFT_BYTES);
@@ -689,7 +695,7 @@ fn moved_target_notice(
         chat_notice: Some(dure_app::AgentNoticeV1::provider_move(
             intent.source.provider_id.clone(),
             intent.target_provider_id().clone(),
-            intent.continues_turn_stopped_by,
+            stopped_by,
         )),
     }
 }
@@ -716,15 +722,16 @@ fn within(text: &str, bytes: usize) -> String {
 /// Queues the handover of a move to another provider ahead of what already
 /// waits in the Chat, such as the person's message: the provider would answer
 /// it without knowing the work. It carries the handover of an earlier move
-/// that no provider read, and takes its place. The queue starts nothing
-/// before: the move holds the Agent's operation lock until it is told.
+/// that no provider read, and takes its place once the move is `settled`: an
+/// Agent that goes back before that still needs the earlier one.
 async fn hand_over_first(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
     notice: SuccessorNotice,
     operation_id: &OperationIdV1,
+    settled: bool,
 ) {
-    if queue_handover(state, binding, notice, operation_id)
+    if queue_handover(state, binding, notice, operation_id, settled)
         .await
         .is_none()
     {
@@ -743,53 +750,58 @@ async fn queue_handover(
     binding: &AgentInteractionBindingV1,
     mut notice: SuccessorNotice,
     operation_id: &OperationIdV1,
+    settled: bool,
 ) -> Option<()> {
     let chat_notice = notice.chat_notice.take()?;
     let message = inbox_message(notice, operation_id);
     let mut intent = input_intent(binding, message.ids.input_id, message.markdown).ok()?;
     let session = &binding.interaction_session_id;
     let conversations = &state.agent_conversations;
-    let kept = conversations.kept(session, &intent.client_message_id).await;
-    if kept.ok()?.is_some() {
+    let text_of = async |id: &AgentClientMessageIdV1| {
+        let kept = conversations.kept(session, id).await.ok()?;
+        kept.map(|kept| kept.intent().input.clone())
+    };
+    // A handover goes first, so the first page has those nobody read.
+    let waiting = state.store.read_queued_agent_turns(session, 0).await.ok()?;
+    let mut unread = Vec::new();
+    for input in waiting.inputs {
+        if let Some(told) = input.notice.filter(|told| told.from_provider.is_some())
+            && let Some(text) = text_of(&input.client_message_id).await
+        {
+            unread.push((input.client_message_id, told, text));
+        }
+    }
+    let known = conversations.kept(session, &intent.client_message_id).await;
+    if let Some(known) = known.ok()? {
+        intent = known.intent().clone();
+    } else if let Some((id, _, text)) = unread.first().filter(|(_, told, _)| {
+        // An earlier attempt at this same move, whose commit was refused.
+        told.from_provider == chat_notice.from_provider && told.provider == chat_notice.provider
+    }) {
+        intent.client_message_id = id.clone();
+        intent.input.clone_from(text);
+    } else {
+        for (_, _, text) in &unread {
+            // What ended or still runs since that move is in its text alone.
+            // One that doesn't fit stays in the queue, behind this one.
+            if intent.input.len() + handover::EARLIER.len() + text.len()
+                <= MAX_AGENT_TIMELINE_TEXT_BYTES_V1
+            {
+                intent.input.push_str(handover::EARLIER);
+                intent.input.push_str(text);
+            }
+        }
+        let route = AgentQueuedInputRouteV1::First(&chat_notice);
+        let queued = conversations.service().enqueue_turn(&intent, None, route);
+        queued.await.ok()?;
+    }
+    if !settled {
         return Some(());
     }
-    // An earlier handover went first too, so the first page has it.
-    let waiting = state.store.read_queued_agent_turns(session, 0).await.ok()?;
-    let mut carried = Vec::new();
-    let mut newest = true;
-    for earlier in waiting.inputs {
-        let Some(told) = earlier
-            .notice
-            .filter(|notice| notice.from_provider.is_some())
-        else {
+    for (client_message_id, _, text) in unread {
+        if client_message_id == intent.client_message_id || !intent.input.contains(&text) {
             continue;
-        };
-        // An earlier attempt at this same move, whose commit was refused.
-        if std::mem::take(&mut newest)
-            && told.from_provider == chat_notice.from_provider
-            && told.provider == chat_notice.provider
-        {
-            return Some(());
         }
-        let id = earlier.client_message_id;
-        let Ok(Some(unread)) = conversations.kept(session, &id).await else {
-            continue;
-        };
-        // What ended or still runs since that move is in its text alone. One
-        // that doesn't fit stays in the queue, behind this one.
-        let text = &unread.intent().input;
-        if intent.input.len() + EARLIER_HANDOVER.len() + text.len()
-            <= MAX_AGENT_TIMELINE_TEXT_BYTES_V1
-        {
-            intent.input.push_str(EARLIER_HANDOVER);
-            intent.input.push_str(text);
-            carried.push(id);
-        }
-    }
-    let route = AgentQueuedInputRouteV1::First(&chat_notice);
-    let queued = conversations.service().enqueue_turn(&intent, None, route);
-    queued.await.ok()?;
-    for client_message_id in carried {
         let request = AgentCancelQueuedTurnV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
             interaction_session_id: session.clone(),
@@ -801,11 +813,6 @@ async fn queue_handover(
     }
     Some(())
 }
-
-/// Comes before the handover of an earlier move that no provider read.
-const EARLIER_HANDOVER: &str = "\n\nThe move before this one had a handover too, which nobody read. It follows \
-    for what it says of the work, of what ended and of what may still run. It is older: where \
-    you run and what to do next is what is said above.\n\n";
 
 /// Gives `notice` to the Chat as Dure's own input, read as its move's notice
 /// when it has one; the backend's log says when it could not.

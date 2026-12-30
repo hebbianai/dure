@@ -71,6 +71,8 @@ export const sessions: Record<string, string> = {
 	"sessions.hubAccountSwitch.busy": "La sesión está ocupada y no se pudo programar el cambio. Inténtalo de nuevo cuando termine el turno.",
 	"sessions.hubAccountSwitch.stillSwitching": "El cambio de cuenta sigue en curso en este ordenador. Comprueba la sesión antes de volver a intentarlo.",
 	"sessions.hubAccountSwitch.needsComputer": "Este cambio modifica primero cómo se listan las conversaciones de la cuenta, y eso hay que verlo en el ordenador. Cambia el agente allí una vez; después también funcionará desde aquí.",
+	"sessions.hubAccountSwitch.projectAccountsNotAllowed": "No es una de las cuentas de {project}. Cambia en Dure en el ordenador.",
+	"sessions.hubAccountSwitch.projectAccountsUnreadable": "Dure en el ordenador no puede leer las cuentas de {project}. Vuelve a elegirlas en ese ordenador, en Configuración → Agentes.",
 	"sessions.hubAccountSwitch.failed": "No se pudo cambiar la cuenta: {error}",
 	"sessions.identity.ambiguous": "No se puede identificar una única conversación — esta sesión tiene más de una abierta",
 	"sessions.identity.conversationNotStarted": "Esta sesión aún no ha iniciado una conversación — envía un primer mensaje y luego cambia de cuenta",

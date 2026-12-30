@@ -18,6 +18,10 @@ import { basename, dirname, join, sep } from "node:path";
 const RETAINED_APP_BACKUP_SEGMENTS = Object.freeze([
   "Library", "Application Support", "Dure", "App Backups",
 ]);
+/** Unpacked pre-signed session starters, beside installed CLI releases (#4060). */
+const SESSION_STARTER_ROOT_SEGMENTS = Object.freeze([
+  ".local", "share", "hebbian-ide-cli", "session-starter",
+]);
 /** A retained bundle renamed with this suffix is a plain folder to LaunchServices. */
 export const INERT_APP_BACKUP_SUFFIX = ".app-backup";
 export const INSTALLED_APP_BUNDLE = "/Applications/Dure.app";
@@ -64,6 +68,10 @@ export function retainedAppBackupsRoot(home) {
   return join(home, ...RETAINED_APP_BACKUP_SEGMENTS);
 }
 
+function sessionStarterRoot(home) {
+  return join(home, ...SESSION_STARTER_ROOT_SEGMENTS);
+}
+
 export function isDureBundleIdentifier(identifier) {
   return identifier === DURE_BUNDLE_IDENTIFIER ||
     (typeof identifier === "string" && identifier.startsWith(`${DURE_BUNDLE_IDENTIFIER}.`));
@@ -102,20 +110,27 @@ export function bundleProcess(command) {
 
 /**
  * Where a bundle sits relative to the copy that should own shared state:
- * `retained_backup` inside App Backups, `current` for the running (or, when
- * none runs, the installed) app's bundle, `applications` for another copy in
- * an Applications folder, and `other` for anything else, including a bundle
- * that has since been moved or deleted.
+ * `retained_backup` inside App Backups, `session_starter` for the pre-signed
+ * launchd session starter, `current` for the running (or, when none runs, the
+ * installed) app's bundle, `applications` for another copy in an Applications
+ * folder, and `other` for anything else, including a bundle that has since
+ * been moved or deleted.
  */
 export function classifyAppBundle(bundlePath, { home, currentBundlePath = null } = {}) {
   if (!bundlePath) return "unbundled";
-  const root = retainedAppBackupsRoot(home);
-  if (contains(root, bundlePath) || contains(canonical(root), canonical(bundlePath))) {
-    return "retained_backup";
+  if (home) {
+    const backups = retainedAppBackupsRoot(home);
+    if (contains(backups, bundlePath) || contains(canonical(backups), canonical(bundlePath))) {
+      return "retained_backup";
+    }
+    const starter = sessionStarterRoot(home);
+    if (contains(starter, bundlePath) || contains(canonical(starter), canonical(bundlePath))) {
+      return "session_starter";
+    }
   }
   if (currentBundlePath && samePath(bundlePath, currentBundlePath)) return "current";
   const parent = dirname(bundlePath);
-  if (parent === "/Applications" || parent === join(home, "Applications")) return "applications";
+  if (parent === "/Applications" || (home && parent === join(home, "Applications"))) return "applications";
   return "other";
 }
 
@@ -254,7 +269,7 @@ function bundleProcessGroups(processes, context, { readFile = readFileSync } = {
       group = { ...describeBundle(bundle.bundlePath, context, readFile), processes: [] };
       groups.set(bundle.bundlePath, group);
     }
-    if (group.location === "current") continue;
+    if (group.location === "current" || group.location === "session_starter") continue;
     const descendants = descendantsOf(processes, entry.pid);
     group.processes.push({
       processId: entry.pid,
@@ -266,7 +281,78 @@ function bundleProcessGroups(processes, context, { readFile = readFileSync } = {
         .slice(0, MAX_LISTED_DESCENDANTS),
     });
   }
-  return [...groups.values()].filter((group) => group.location !== "current");
+  return [...groups.values()].filter(
+    (group) => group.location !== "current" && group.location !== "session_starter",
+  );
+}
+
+const HMUX_HOST_COMMAND = /^(?:\/[^\s]*|\/(?:(?!\s\/|\s-).)*)\/hmux-runtime(?:-[^\s/]+)?\s+internal-hmux-host$/;
+const CONTROL_PLANE_SERVE_COMMAND =
+  /^(?:\/[^\s]*|\/(?:(?!\s\/|\s-).)*)\/dure-control-plane(?:-[^\s/]+)?\s+serve(?:\s|$)/;
+
+function describeStarterLaunch(entry, byPid, context) {
+  const parent = byPid.get(entry.parentPid);
+  const parentBundle = parent && parent.pid !== entry.pid ? bundleProcess(parent.command) : null;
+  const viaStarter = Boolean(
+    parentBundle && classifyAppBundle(parentBundle.bundlePath, context) === "session_starter",
+  );
+  return {
+    processId: entry.pid,
+    launchMode: viaStarter ? "launchd_starter" : "direct",
+    starterProcessId: viaStarter ? parent.pid : null,
+    starterBundlePath: viaStarter ? parentBundle.bundlePath : null,
+  };
+}
+
+/**
+ * Every live Hmux Host process and how it was started: through the macOS
+ * launchd session starter (`launchd_starter`) or directly (`direct`).
+ */
+function inspectSessionLaunches(processes, context) {
+  if (!Array.isArray(processes)) return [];
+  const byPid = new Map(processes.map((entry) => [entry.pid, entry]));
+  const sessions = [];
+  for (const entry of processes) {
+    if (!HMUX_HOST_COMMAND.test(String(entry.command ?? ""))) continue;
+    sessions.push(describeStarterLaunch(entry, byPid, context));
+  }
+  return sessions.sort((left, right) => left.processId - right.processId);
+}
+
+/**
+ * The live local backend (`dure-control-plane serve`) and how it was started:
+ * through the macOS launchd session starter (`launchd_starter`) or directly
+ * (`direct`). When `backendProcessId` is known from `control-plane.json`,
+ * inspect that exact process so a transient first `serve` waiting out its
+ * handoff window is never mistaken for the active backend. When the caller
+ * explicitly reports `backendRunning: false` (this `DURE_HOME` has no running
+ * backend), return `null` instead of matching another `DURE_HOME`'s backend.
+ */
+function inspectBackendLaunch(
+  processes,
+  context,
+  { backendProcessId = null, backendRunning = undefined } = {},
+) {
+  if (!Array.isArray(processes)) return null;
+  if (backendRunning === false) return null;
+  const byPid = new Map(processes.map((entry) => [entry.pid, entry]));
+  if (Number.isSafeInteger(backendProcessId) && backendProcessId > 0) {
+    const exact = byPid.get(backendProcessId);
+    if (exact && CONTROL_PLANE_SERVE_COMMAND.test(String(exact.command ?? ""))) {
+      return describeStarterLaunch(exact, byPid, context);
+    }
+    return null;
+  }
+  const matches = processes
+    .filter((entry) => CONTROL_PLANE_SERVE_COMMAND.test(String(entry.command ?? "")))
+    .map((entry) => describeStarterLaunch(entry, byPid, context))
+    .sort((left, right) => {
+      if (left.launchMode !== right.launchMode) {
+        return left.launchMode === "launchd_starter" ? -1 : 1;
+      }
+      return left.processId - right.processId;
+    });
+  return matches[0] ?? null;
 }
 
 /**
@@ -389,6 +475,8 @@ function sessionRuntime(processes, sessionProcessId, responsibleProcessId) {
 export function inspectRuntimeIdentity({
   home,
   appProcessId = null,
+  backendProcessId = null,
+  backendRunning = undefined,
   sessionProcessId = process.pid,
   responsibleProcessId = null,
   controlDirectory = null,
@@ -412,12 +500,18 @@ export function inspectRuntimeIdentity({
   const sessionProcess = processes
     ? sessionRuntime(processes, sessionProcessId, responsibleProcessId)
     : null;
-  const session = sessionProcess
+  const sessionDescription = sessionProcess
+    ? describeBundle(sessionProcess.bundlePath, context, readFile)
+    : null;
+  const session = sessionProcess && sessionDescription
     ? {
         processId: sessionProcess.processId,
-        role: sessionProcess.role,
+        role: sessionDescription.location === "session_starter" && sessionProcess.role === "app"
+          ? "session_starter"
+          : sessionProcess.role,
         attribution: sessionProcess.attribution,
-        ...describeBundle(sessionProcess.bundlePath, context, readFile),
+        launchMode: sessionDescription.location === "session_starter" ? "launchd_starter" : "direct",
+        ...sessionDescription,
       }
     : null;
   return {
@@ -425,7 +519,11 @@ export function inspectRuntimeIdentity({
     state: processes ? "available" : "process_table_unavailable",
     currentBundlePath: context.currentBundlePath,
     app,
+    backend: processes
+      ? inspectBackendLaunch(processes, context, { backendProcessId, backendRunning })
+      : null,
     session,
+    sessions: processes ? inspectSessionLaunches(processes, context) : [],
     otherBundles: processes ? bundleProcessGroups(processes, context, { readFile }) : [],
     integrationFiles: controlDirectory
       ? inspectIntegrationFiles({ controlDirectory, home, currentBundlePath: context.currentBundlePath, readFile, lstat })
@@ -446,6 +544,9 @@ function bundleLabel(bundle) {
 export function permissionAttributionHint(identity) {
   const session = identity?.session;
   if (!session) return null;
+  if (session.location === "session_starter") {
+    return `macOS checks this permission against Dure's session starter: ${bundleLabel(session)}.`;
+  }
   const subject = `macOS checks this permission against the Dure copy that started this session: ${bundleLabel(session)}.`;
   if (session.location === "current") return subject;
   const which = session.location === "retained_backup"
@@ -473,7 +574,11 @@ export function runtimeIdentityFindings(identity) {
         "Managed sessions keep running when the app quits: save unsent drafts, quit this copy, then open the installed Dure app so it republishes those files.",
     );
   }
-  if (identity.session && identity.session.location !== "current") {
+  if (
+    identity.session &&
+    identity.session.location !== "current" &&
+    identity.session.location !== "session_starter"
+  ) {
     issues.push("session_runtime_not_current");
     steps.push(
       `This terminal's session was started by ${bundleLabel(identity.session)} [${identity.session.location}], not by ${current}. ` +

@@ -35,7 +35,11 @@ pub fn write_fixture_executable(path: impl AsRef<Path>, script: impl AsRef<[u8]>
     {
         let script = script.as_ref();
         // Other crates' tests have no such program and start no script there.
-        if env!("CARGO_PKG_NAME") == "dure-control-plane" && script.starts_with(b"#!/bin/sh\n") {
+        if matches!(
+            env!("CARGO_PKG_NAME"),
+            "dure-control-plane" | "dure-provider-runtime"
+        ) && script.starts_with(b"#!/bin/sh\n")
+        {
             windows_script::put(path.as_ref(), &windows_script::program(script));
         } else {
             fs::write(path, script).unwrap();

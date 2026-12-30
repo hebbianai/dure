@@ -10,9 +10,20 @@ mod git;
 mod agent_unfinished {
     mod git {
         mod tests {
-            use crate::git::{inspect_sync, parse_porcelain_v2};
+            use crate::git::{GIT_TIMEOUT, WorktreeProbe, inspect_sync_probe, parse_porcelain_v2};
+            use dure_app::AgentUnfinishedWorktreeV1;
             use std::path::{Path, PathBuf};
             use std::process::Command;
+
+            fn inspect_sync(
+                root: &Path,
+                base_commit_sha: Option<&str>,
+            ) -> Option<AgentUnfinishedWorktreeV1> {
+                match inspect_sync_probe(root, base_commit_sha, GIT_TIMEOUT) {
+                    WorktreeProbe::Observed(worktree) => worktree,
+                    WorktreeProbe::TimedOut | WorktreeProbe::Failed => None,
+                }
+            }
 
             fn run_git(dir: &Path, args: &[&str]) -> String {
                 let out = Command::new("git")

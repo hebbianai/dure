@@ -15,6 +15,8 @@
  * - `older`: a computer that does not say why, as today;
  * - `none`: a turn that went well. Add `&load=offer|waiting|writing|starting|
  *   failed|uncertain|compacting|held|held-two` for the handover row;
+ * - `reply-changed` and `reply-not-sent`: an alert reply returned to the
+ *   box because the agent moved to another conversation or it was not sent.
  * - `history`: several failures, only the latest offering what to do;
  * - `notices`: a Chat lead told what became of its two children, one of
  *   which failed, and a message from an agent on another backend (#2012,
@@ -81,7 +83,11 @@ import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWir
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
 import { allowRefusals } from "../src/allowRefusals";
 import { goesOn } from "../src/goesOn";
+import { agentBox, keepDraft } from "../src/personalKept";
+import { createRequestPresses } from "../src/requestPress";
 import { watchTextSize } from "../src/textSize";
+import { createUnfinishedChoices } from "../src/unfinishedChoices";
+import { renderUnfinishedCard } from "../src/unfinishedNotice";
 import { chatDiff } from "./chatDiff";
 import { applyQaLanguage } from "./language";
 import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
@@ -300,12 +306,26 @@ const RECONNECT: AgentChatPending = {
 };
 
 const shown = query.has("diff") ? "diff" : query.get("case") ?? "overloaded";
+if (shown === "unfinished") document.documentElement.setAttribute("data-screen", "session");
 const cloud = cloudTurnFailures.find(({ code }) => code === shown);
-const items: AgentChatItem[] = shown === "notices" ? notices() : [
+const replyKey = shown === "reply-changed" || shown === "reply-not-sent" ? { hubId: "laptop", agentId: "qa" } : undefined;
+const items: AgentChatItem[] = shown === "notices" ? notices() : replyKey ? [] : [
   ...turn("prompt-1", "Look at why the login test is flaky.", undefined,
     "It waits on a fixed timeout. I'll switch it to wait for the session cookie."),
 ];
-if (shown === "notices" || shown === "diff") {
+if (replyKey) {
+  const ko = document.documentElement.lang === "ko";
+  items.push(...turn("prompt-1", ko ? "로그인 테스트를 실행해 줘." : "Run the login suite now.", undefined,
+    ko ? "로그인 테스트 42개가 모두 통과했어요." : "All 42 login tests pass."));
+  const reply = shown === "reply-changed"
+    ? { text: ko ? "가입 테스트도 실행해 줘." : "Also run the signup suite.", conversationChanged: true }
+    : {
+        text: ko ? "마지막 로그인 테스트 실행 기록을 확인해 줘." : "Check the logs from the last run of the login suite.",
+        clientId: "alert-1",
+        interactionSessionId: "first",
+      };
+  keepDraft(localStorage, replyKey.hubId, agentBox(replyKey.agentId), { text: "", replies: [reply] }, () => true);
+} else if (shown === "notices" || shown === "diff") {
   // Its rows are all above.
 } else if (shown === "history") {
   items.push(
@@ -414,8 +434,11 @@ if (shown === "notices" || shown === "diff") {
     { kind: "status", sequence: ++sequence, state: "session_exited" },
     { kind: "status", sequence: ++sequence, state: "turn_canceled", client_message_id: "prompt-2" },
   );
-} else if (shown === "none" || shown === "queued" || shown === "files" || shown === "hooks" || shown === "reconnect") {
-  items.push(...turn("prompt-2", "Run the login suite now.", undefined, "All 42 login tests pass."));
+} else if (shown === "none" || shown === "queued" || shown === "files" || shown === "hooks" || shown === "reconnect" || shown === "unfinished") {
+  items.push(...turn("prompt-2", "Run the login suite now.", undefined,
+    shown === "unfinished"
+      ? "Updated the refresh handler; the integration test still needs a run."
+      : "All 42 login tests pass."));
 } else {
   items.push(...turn("prompt-2", "Run the login suite now.", cloud ?? FAILURES[shown] ?? FAILURES.overloaded));
 }
@@ -485,7 +508,14 @@ const load = query.get("load");
 const held = load === "held" || load === "held-two";
 if (held) timeline.queued.push({ preview: "Then run the whole suite and write the changelog." });
 if (load === "held-two") timeline.queued.push({ preview: "Check the retry count too." });
+const unfinishedPresses = createRequestPresses();
+const unfinishedChoices = createUnfinishedChoices({
+  changed: () => chat.listed(),
+  readAgain: () => {},
+  dismiss: async () => ({ outcome: "dismissed" }),
+});
 const chat = createAgentChatView({
+  replyKey,
   load: { hubId: "laptop", target: { boxId: "local", agentId: "qa" } },
   watch: load ? async (_, report) => {
     report({ agent_load_v1: true, agent_load: readAgentLoad({ agent_load: {
@@ -522,6 +552,38 @@ const chat = createAgentChatView({
   },
   ...(query.has("switch") ? { switchAccount: () => () => {} } : {}),
   ...(query.has("remove") ? { onRemove: () => {} } : {}),
+  ...(shown === "unfinished"
+    ? {
+        unfinished: (sendGoOn) => {
+          const episode = "rest:chat:qa:2";
+          if (unfinishedChoices.isDismissed("laptop", "qa", episode)) return undefined;
+          const requestKey = JSON.stringify(["laptop", "qa", episode]);
+          return renderUnfinishedCard({
+            entry: {
+              episode,
+              trigger: "rested",
+              worktree: {
+                uncommittedFiles: 3,
+                unpushedCommits: 1,
+                branch: "agent/token-refresh-migration",
+              },
+              lastSentence:
+                document.documentElement.lang === "ko"
+                  ? "토큰 갱신 핸들러를 수정했지만 통합 테스트는 아직 실행하지 않았어요."
+                  : "Updated the refresh handler; the integration test still needs a run.",
+              observedAtMs: Date.now() - 65 * 60_000,
+              dismissable: true,
+            },
+            requestKey,
+            presses: unfinishedPresses,
+            dismissState: unfinishedChoices.dismissState("laptop", "qa", episode),
+            onDismiss: () => void unfinishedChoices.dismiss("laptop", "qa", episode),
+            goOnState: unfinishedChoices.goOnState(requestKey),
+            onGoOn: () => void unfinishedChoices.runGoOn(requestKey, ({ postId }) => sendGoOn(postId)),
+          });
+        },
+      }
+    : {}),
 });
 document.querySelector("#root")?.replaceChildren(
   renderAgentChatScreen(

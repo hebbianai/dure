@@ -6,8 +6,8 @@ import { syncAlertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation, shownConversation } from "./lastConversation";
 import { showRemoval } from "./workFailedStart";
 import { showQueueDetail } from "./workQueueView";
-import { projectWork, type WorkSearch, workItems } from "./workList";
-import { createIncomingBanner } from "./incomingBanner";
+import { projectWork, type WorkSearch } from "./workList";
+import { createIncomingBanner, incomingOpen } from "./incomingBanner";
 import { countListBack } from "./listBack";
 import type { SwipeAction } from "./swipeToList";
 import { preserveHomeScroll } from "./homeScroll";
@@ -23,7 +23,6 @@ import {
   type HubSessions,
   type UnifiedRow,
   type UnifiedSource,
-  flattenRows,
   hubKnowing,
   routesForRow,
   currentRowKey,
@@ -56,12 +55,7 @@ import { newActionId } from "./actionId";
 import { createNewAgentView, opensOnNew } from "./newAgentView";
 import { NEW_CAPABILITY } from "./newAgent";
 import type { PersonalTalk } from "./personalCommands";
-import {
-  accountHub,
-  accountPress,
-  refusalText,
-  retryKeepsPress,
-} from "./accountSwitch";
+import { accountHub, accountPress, refusalText, resolveAccountSwitchAnswer, retryKeepsPress } from "./accountSwitch";
 import { type AccountSheet, renderAccountSheet } from "./accountSwitchView";
 import type { SessionAccountChoice } from "./sessionAccountWire";
 import { type AgentSettingAction, agentSettingMenuItems, executeAgentSetting } from "./agentSettings";
@@ -763,7 +757,7 @@ export function startApp(root: HTMLElement): () => void {
     removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
       open: openFromTalk, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer), retryTurn: (card) => home.retryTurn(card),
-      switchAccount: ({ view: { row } }) => accountSwitch(row), modelOffer: (card) => home.modelOffer(card), faultChoices: () => home.faultChoices } });
+      switchAccount: ({ view: { row } }) => accountSwitch(row), modelOffer: (card) => home.modelOffer(card), faultChoices: () => home.faultChoices, unfinishedChoices: () => home.unfinishedChoices, notifyProblem: report } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   let pendingHubAttach: number | undefined;
@@ -812,12 +806,20 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else if (!listingRedraw.defer("screen")) setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); }, queue: { report, error: (banner) => setState({ banner }), showFolderQuestion: (hubId, operationId) => void showFolderQuestion(hubId, operationId, { root: view, hubs: () => Object.values(state.hubSessions), read: () => readHubs({ fresh: true }), shown: () => !disposed && toList(state.screen) }) } });
-  const homeListing = home.current, workQueue = home.queue;
-  const currentItems = () => workItems(projectWork(homeListing()).list);
-  /** A message from another conversation, over the one open (`incomingBanner.ts`). */
+  }, { visible: () => homeVisible(), changed: () => {
+    if (disposed) return;
+    incoming.heard();
+    if (onlyIncoming()) return publishHome({}, true, false);
+    if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); }
+    else if (!listingRedraw.defer("screen")) setState({});
+  }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); }, queue: { report, error: (banner) => setState({ banner }), showFolderQuestion: (hubId, operationId) => void showFolderQuestion(hubId, operationId, { root: view, hubs: () => Object.values(state.hubSessions), read: () => readHubs({ fresh: true }), shown: () => !disposed && toList(state.screen) }) } });
+  const { current: homeListing, queue: workQueue, items: currentItems, listedRows, bind: bindHomeRefresh } = home;
+  const alone = () => listBeside() ? undefined : shownConversation(state.screen);
+  /** A message or request from another agent, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: currentItems,
-    open: () => conversationOf(state.screen), over: () => (listBeside() ? undefined : shownConversation(state.screen)), openTalk: (talk) => openTalk(talk) });
+    open: () => incomingOpen(state.screen), over: alone,
+    answers: () => ({ approvalAnswers: state.homeApprovals, chatAnswers: home.chatAnswers() }),
+    openTalk: (talk) => openTalk(talk), openSession: actionsOpenSession });
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
   const seenResults = createSharedSeenResults(home.rows, home.heldAgent);
 
@@ -844,7 +846,8 @@ export function startApp(root: HTMLElement): () => void {
     // Every write of what home lists or of the screen passes here, with or without a redraw,
     // so this is where the phone notes which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
-    if (listed) { home.landed(); chatOnly.listed(); seenResults.readMarks(); }
+    if (listed) { home.landed({ readQueue: !onlyIncoming() }); chatOnly.listed(); seenResults.readMarks(); }
+    if (listed || "homeApprovals" in next) incoming.heard();
     if (state.rowInfo && (listed || ("rowInfo" in next && !state.rowInfo.request))) {
       state.rowInfo = readInfoContext(state.rowInfo, listedRows(), chatContextCommands.read, (rowInfo) => {
         if (state.rowInfo && state.rowInfo.request === rowInfo.request) setState({ rowInfo: { ...rowInfo, copied: state.rowInfo.copied } });
@@ -1011,6 +1014,9 @@ export function startApp(root: HTMLElement): () => void {
   const sheetOpen = () => !!(state.computersSheet || state.rowMenu || state.rowInfo || state.failedStartKey || state.accountSheet || state.removeConfirm || workQueue?.openDetailModel());
   const inFront = () => !sheetOpen() && (typeof document === "undefined" || document.visibilityState === "visible");
   const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" || listBeside()) && !state.workSearch && !state.opening && inFront();
+  const needsListing = () => homeVisible() || !!workQueue?.openDetailModel() ||
+    ((state.screen.kind === "agent-chat" || state.screen.kind === "talk") && chatOnly.needsListing());
+  const onlyIncoming = () => alone() !== undefined && !needsListing();
   /**
    * Put what home lists into the state and redraw the list where it shows. A
    * background update redraws the list only, keeping its scroll.
@@ -1026,7 +1032,8 @@ export function startApp(root: HTMLElement): () => void {
     const backWaiting = isHome
       ? waitingElsewhere(projectWork(homeListing()).list, state.lastConversation) : listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen);
     for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, backWaiting);
-    if (!visible) return;
+    // A card-only update, even one deferred by a swipe, leaves the open screen alone.
+    if (!visible || onlyIncoming()) return;
     // A wide-window census updates only the list. Rebuilding the detail
     // would blur its keyboard field (including an in-progress composition).
     // Home whose conversation behind came or went with this listing (they arrive
@@ -1034,14 +1041,15 @@ export function startApp(root: HTMLElement): () => void {
     const sidebar = view.querySelector<HTMLElement>(".workspace__list");
     if (sidebar && !(isHome && behindKey(state.lastConversation, behind()) !== drawnBehind)) {
       preserveHomeScroll(sidebar, () => sidebar.replaceChildren(renderCensus()));
-      bindHomeRefresh();
+      bindHomeRefresh(view, census);
     } else preserveHomeScroll(view, render);
   }
   const sessionCensus = createSessionCensus({
     root,
     current: () => state,
     epoch: () => connectionEpoch,
-    home: () => homeVisible() || !!workQueue?.openDetailModel() || ((state.screen.kind === "agent-chat" || state.screen.kind === "talk") && chatOnly.needsListing()),
+    home: needsListing,
+    incoming: () => alone() !== undefined,
     detached: () => dispose(),
     publish: publishHome,
     reconcile: async (publish) => { await Promise.all([refreshHubs(publish), refresh(publish)]); }, hubAnswered: (sessions, errors, force) => workQueue?.observe(Object.values(sessions), errors, force),
@@ -1508,11 +1516,7 @@ export function startApp(root: HTMLElement): () => void {
     motion = markEntrances(view, state.screen.kind, slide.active() ? { ...motion, screen: undefined } : motion);
     slide.consume(state.screen);
 
-    // The home list can be pulled to ask again. Bound here rather than inside
-    // the view because it is a gesture on a node the view does not own after it
-    // returns, and every render builds a fresh one — so there is nothing to
-    // unbind and nothing that outlives its element.
-    bindHomeRefresh();
+    bindHomeRefresh(view, census);
 
     // A drawer opens and closes through a render, so this is where the
     // transcript learns what is standing on it. Before the fit below,
@@ -1541,12 +1545,6 @@ export function startApp(root: HTMLElement): () => void {
         surface?.fit();
       });
     }
-  }
-
-  function bindHomeRefresh(): void {
-    home.bind(view, () => {
-      if (!state.censusBusy) void census();
-    });
   }
 
   // ---------------------------------------------------------------- 세션 전체
@@ -1989,12 +1987,6 @@ export function startApp(root: HTMLElement): () => void {
   const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing()).list, conversationOf(open)) : 0);
   const swipeToList = (to: Screen, back: SwipeAction) => toList(to) ? afterSlide(back) : undefined;
 
-  /** Every session on the home list, as the list derives them, remembered listings folded in:
-   * a menu over a row of a machine that stopped answering must still find that row, or it would close. */
-  function listedRows() {
-    return flattenRows(homeListing());
-  }
-
   /** Resolve the pressed row and its actions together from the latest listing. */
   function rowMenu(open: RowMenu): HTMLElement | undefined {
     const row = listedRows().find((candidate) => infoKey(candidate) === open.key);
@@ -2164,8 +2156,7 @@ export function startApp(root: HTMLElement): () => void {
   function accountSwitch(row: UnifiedRow, routes = routesForRow(homeListing(), row.key, sessionOrigin(row.source))): (() => void) | undefined {
     const route = accountHub(routes);
     return route && (() => {
-      const open: AccountSheet = { rowKey: row.key, sessionId: row.sessionId, hubId: route.hub.hubId, title: row.title,
-        provider: route.session.provider_id, stage: { kind: "loading" } };
+      const open: AccountSheet = { rowKey: row.key, sessionId: row.sessionId, hubId: route.hub.hubId, title: row.title, projectName: row.project || undefined, provider: route.session.provider_id, stage: { kind: "loading" } };
       setState({ rowMenu: undefined, accountSheet: open });
       void loadSessionAccounts(open);
     });
@@ -2199,7 +2190,8 @@ export function startApp(root: HTMLElement): () => void {
     if (sheet?.stage.kind !== "ready") return;
     const target = pressed ?? sheet.stage.confirm;
     if (!target) return;
-    const { accountId, key, notice } = accountPress(sheet.stage.accounts, target);
+    const hub = state.hubs.find((candidate) => candidate.id === sheet.hubId);
+    const { accountId, key, confirmOutsideProject, notice } = accountPress(sheet.stage.accounts, target, { computer: hub ? hubTitle(hub) : undefined, project: sheet.projectName });
     const actionId = sheet.press?.keep === true && sheet.press.key === key
       ? sheet.press.actionId
       : newActionId();
@@ -2212,16 +2204,9 @@ export function startApp(root: HTMLElement): () => void {
       },
     });
     try {
-      const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sheet.sessionId, actionId, accountId);
-      updateAccountSheet(open, (current) => ({
-        ...current,
-        press: { key, actionId, keep: retryKeepsPress(answer) },
-        stage: {
-          kind: "ready",
-          accounts: answer.accounts.length > 0 ? answer.accounts : accounts,
-          notice: notice(answer),
-        },
-      }));
+      const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sheet.sessionId, actionId, accountId, confirmOutsideProject);
+      const next = await resolveAccountSwitchAnswer({ answer, accounts, accountId, confirmOutsideProject, notice, reloadAccounts: () => ipc.hubSessionAccounts(sheet.hubId, sheet.sessionId) });
+      updateAccountSheet(open, (current) => ({ ...current, press: { key, actionId, keep: retryKeepsPress(answer) }, stage: { kind: "ready", ...next } }));
       // The row's account line comes from the catalog; ask for it again.
       if (answer.outcome !== "refused") void readHubs({ fresh: true });
     } catch (error) {
@@ -2372,11 +2357,6 @@ export function startApp(root: HTMLElement): () => void {
     rows: listedRows,
     readHubs: () => readHubs(),
     screen: () => (disposed ? undefined : state.screen),
-    shows: ({ hub, sessionId, chatAnswer }) => {
-      const { screen } = state;
-      return screen.kind === (chatAnswer ? "agent-chat" : "terminal") && screen.source.kind === "hub"
-        && screen.source.id === hub && screen.session.session_id === sessionId;
-    },
     openWork: () => leaveForHomeAction(() => {
       if (state.screen.kind === "new") newAgent.release();
       workQueue?.closeDetail(); setState({
@@ -2385,7 +2365,12 @@ export function startApp(root: HTMLElement): () => void {
         removeConfirm: state.removeConfirm?.busy ? state.removeConfirm : undefined,
       });
     }),
-    openAgent: (source) => actionsOpenSession(source),
+    openAgent: actionsOpenSession,
+    restoreChatReply: chatOnly.restoreReply,
+    restoreTerminalReply: () => {
+      switchSessionView("chat");
+      if (state.screen.kind === "terminal" && state.screen.view === "chat") chat?.restoreReply();
+    },
     talk: home.talk,
     openTalk,
     putBack: chatOnly.putBack,

@@ -29,6 +29,7 @@ import {
 	type RepositoryQuickAddTarget,
 } from "@/lib/spaces/repositoryQuickAdd";
 import { repositoryQuickAgentPolicy } from "@/lib/spaces/repositoryQuickAgentLaunch";
+import { hostToolsFailure } from "@/lib/ssh/hostToolsFailure";
 import { showSshFailureToast } from "@/lib/ssh/sshFailureToast";
 import { openAgentPanel, withDesktopDockview } from "@/lib/workspace/dock";
 import { openTerminalOnDesktop } from "@/lib/workspace/dock/terminalOpen";
@@ -102,11 +103,11 @@ export function useRepositoryQuickAdd(
 	);
 
 	const onAddRepositoryAgent = useCallback(
-		async (
+		async function add(
 			desktopId: string,
 			target: RepositoryQuickAddTarget,
 			provider: Provider,
-		) => {
+		): Promise<void> {
 			try {
 				const project = await ensureProjectForPath(target.path, target.hostId);
 				const space = readSpaceById(desktopId);
@@ -226,13 +227,16 @@ export function useRepositoryQuickAdd(
 					throw cause;
 				}
 			} catch (cause) {
+				const again = hostToolsFailure(cause) && {
+					action: { label: t("common.retry"), run: () => void add(desktopId, target, provider) },
+				};
 				await showSshFailureToast(
 					cause,
 					(e) =>
 						cause instanceof DureAgentRunError
 							? quickDispatchFailureMessage(cause, targetHost(target)?.name ?? null)
 							: t("spaces.repository.startFailed", { e }),
-					paneId ? { paneId } : undefined,
+					paneId || again ? { ...(paneId ? { paneId } : {}), ...again } : undefined,
 				);
 			}
 		},

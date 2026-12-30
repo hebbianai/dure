@@ -4,7 +4,8 @@
 // running step; `about` shows the agent's details and actions, and
 // `about-kept`, `about-kept-all`, `about-kept-failed` and
 // `about-kept-all-failed` a change kept for the working agent until it rests
-// (its model; its model, effort and account; either one not applied); `team` shows a
+// (its model; its model, effort and account; either one not applied),
+// and `about-move` and `about-move-failed` a move to another provider kept so; `team` shows a
 // lead agent's Team tab with one row per job (Waits for you, In progress, and
 // Finished folded), and its scenes across computers
 // (work-side.fixture-servers.ts); `files` shows the Files tab; `file-preview`
@@ -17,8 +18,9 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { useAgentUnfinished } from "@/lib/agents/agentUnfinishedStore";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
-import { setLang } from "@/lib/i18n";
+import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import { bytesToBase64 } from "@/lib/platform/base64";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
@@ -30,11 +32,15 @@ import { withAppAgents } from "@/lib/work/directConversationView";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
+import { issueTitles, teamProgress } from "./work-side.fixture-issues";
 import { teamAcrossComputers } from "./work-side.fixture-servers";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "work";
-setLang("en");
+const lang = scene.endsWith("-ko") ? "ko" : "en";
+await ensureLangLoaded(lang);
+setLang(lang);
+document.documentElement.lang = lang;
 exposeQaHarnessGlobals(window, useStore, undefined);
 
 const ORG = "org-personal";
@@ -84,12 +90,14 @@ const childOfLead = (
 const tokenMigration = childOfLead("agent-token-migration", "token-migration", "claude", "agent/token-migration");
 const isAbout = scene.startsWith("about");
 const keptAll = scene.startsWith("about-kept-all");
-/** The change About keeps for the working agent, in the `about-kept` scenes. */
-const keptChange: AgentRuntimeAtRestV1 | undefined = scene.startsWith("about-kept")
+const keptMove = scene.startsWith("about-move");
+/** The change About keeps for the working agent, in the `about-kept` and
+ * `about-move` scenes. */
+const keptChange: AgentRuntimeAtRestV1 | undefined = keptMove || scene.startsWith("about-kept")
 	? {
 			changeId: "kept-login-fix-1",
 			askedRevision: 1,
-			choice: {
+			choice: keptMove ? { moveTo: { providerId: "codex", account: { id: "codex-work" } } } : {
 				model: { id: "claude-sonnet-4-6" },
 				...(keptAll
 					? { effort: { id: "medium" }, account: { id: "acc-personal" } }
@@ -97,7 +105,7 @@ const keptChange: AgentRuntimeAtRestV1 | undefined = scene.startsWith("about-kep
 			},
 			askedAtMs: NOW - 30_000,
 			deadlineMs: NOW - 30_000 + 24 * 60 * 60 * 1000,
-			...(scene.endsWith("-failed") ? { cause: "deadline_passed" } : {}),
+			...(scene.includes("-failed") ? { cause: "deadline_passed" } : {}),
 		}
 	: undefined;
 const loginFix: Agent = {
@@ -219,42 +227,6 @@ const TEAM_CLAIMS = [
 		},
 	},
 ];
-
-const ISSUES: Record<
-	string,
-	{ number: number; title: string; state: string; url: string }
-> = {
-	"410": {
-		number: 410,
-		title: "Move the old sign-in tokens",
-		state: "OPEN",
-		url: "https://github.com/hebbianai/dure/issues/410",
-	},
-	"412": {
-		number: 412,
-		title: "Say what went wrong when sign-in fails",
-		state: "OPEN",
-		url: "https://github.com/hebbianai/dure/issues/412",
-	},
-	"418": {
-		number: 418,
-		title: "Start the app faster after signing in",
-		state: "OPEN",
-		url: "https://github.com/hebbianai/dure/issues/418",
-	},
-	"419": {
-		number: 419,
-		title: "Remove sessions nobody can open any more",
-		state: "OPEN",
-		url: "https://github.com/hebbianai/dure/issues/419",
-	},
-	"409": {
-		number: 409,
-		title: "Help page for signing in",
-		state: "OPEN",
-		url: "https://github.com/hebbianai/dure/issues/409",
-	},
-};
 
 const PRS: Record<
 	string,
@@ -380,8 +352,11 @@ bridge.invoke = (cmd, args) => {
 		const argv = req?.args ?? [];
 		if (argv[0] === "api" && argv[1] === "graphql") {
 			const repository: Record<string, unknown> = {};
-			for (const [key, issue] of Object.entries(ISSUES)) {
-				repository[`i${key}`] = issue;
+			for (const [key, title] of Object.entries(issueTitles)) {
+				repository[`i${key}`] = {
+					number: Number(key), title, state: "OPEN",
+					url: `https://github.com/hebbianai/dure/issues/${key}`,
+				};
 			}
 			return Promise.resolve({
 				stdout: JSON.stringify({ data: { repository } }),
@@ -396,6 +371,11 @@ bridge.invoke = (cmd, args) => {
 };
 
 const isTeam = scene.startsWith("team");
+const progressScene = scene.startsWith("team-progress");
+const solo = scene === "team-solo";
+const progress = progressScene || solo
+	? teamProgress(solo, NOW, leadAgent, benchRunner, tokenMigration)
+	: undefined;
 const acrossComputers = teamAcrossComputers(scene, {
 	project,
 	lead: leadAgent,
@@ -527,7 +507,7 @@ useStore.setState({
 			},
 		},
 	},
-	agents: [
+	agents: progress?.agents ?? [
 		leadAgent,
 		tokenMigration,
 		loginFix,
@@ -636,6 +616,7 @@ useAgentAttention.setState({
 const shownAgent = isTeam ? (acrossComputers?.agents[0] ?? leadAgent) : loginFix;
 const conversationId = isTeam ? "dm-dure-lead" : "dm-login-fix";
 const principalId = isTeam ? "prn-dure-lead" : "prn-login-fix";
+const teamQuestion = progressScene || solo ? "Who is working on #5212?" : "Who checks the help page?";
 
 const SEEDED: FakeOrganization = {
 	workspace: { id: ORG, name: "Personal", principal: "prn-me", personal: true },
@@ -662,7 +643,9 @@ const SEEDED: FakeOrganization = {
 							seq: 1,
 							author: principalId,
 							createdAtMs: NOW - 5 * 60_000,
-							body: "The login work is split in three. login-fix does the error itself, token-migration the old tokens, docs-site the help page.",
+							body: progressScene || solo
+								? "I finished the analysis for #5212. The refresh step uses the old token."
+								: "The login work is split in three. login-fix does the error itself, token-migration the old tokens, docs-site the help page.",
 							mentions: [],
 							clientId: "cid-1",
 							replies: 0,
@@ -675,7 +658,7 @@ const SEEDED: FakeOrganization = {
 							seq: 2,
 							author: "prn-me",
 							createdAtMs: NOW - 2 * 60_000,
-							body: "Who checks the help page?",
+							body: teamQuestion,
 							mentions: [],
 							clientId: "cid-2",
 							replies: 0,
@@ -756,7 +739,7 @@ const ROW: WorkRow = {
 			seq: 2,
 			atMs: NOW - 60_000,
 			author: "prn-me",
-			text: isTeam ? "Who checks the help page?" : "Start fresh. Keep the notice short and clear.",
+			text: isTeam ? teamQuestion : "Start fresh. Keep the notice short and clear.",
 			files: 0,
 		},
 		unread: 0,
@@ -765,6 +748,11 @@ const ROW: WorkRow = {
 		notSent: false,
 	},
 };
+
+if (progress) {
+	useAgentUnfinished.getState().applyProgress("local", progress.items);
+	useWorkSideStore.getState().setWidth(ROW.key, scene.endsWith("-narrow") ? 320 : 460);
+}
 
 if (scene === "file-preview") {
 	useWorkSideStore.getState().openFilePreview(ROW.key, {
@@ -863,3 +851,14 @@ function WorkSideFixture() {
 
 const root = document.getElementById("root");
 if (root) createRoot(root).render(<WorkSideFixture />);
+
+// Show the release as well as the open jobs. The normal Team scene stays folded.
+if (root && progressScene) {
+	const observer = new MutationObserver(() => {
+		const toggle = root.querySelector<HTMLButtonElement>('[data-slot="work-side-team"] button[aria-expanded="false"]');
+		if (!toggle) return;
+		observer.disconnect();
+		toggle.click();
+	});
+	observer.observe(root, { childList: true, subtree: true });
+}

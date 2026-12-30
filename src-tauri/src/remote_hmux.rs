@@ -44,6 +44,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{Manager, State, WebviewWindow};
 
+use crate::conversation_account::{moved_on, Moved, Start};
 use crate::hmux::{
     wire::stream::{StructuredTerminalAttachFailure, StructuredTerminalAttachReceipt},
     ManagedRehostTargetReceipt,
@@ -539,6 +540,10 @@ pub(crate) struct RemoteHmuxManagedCreateCommand {
     /// for Agents registered before, whose launches turn none on.
     #[serde(default)]
     launch_features: crate::launch_features::LaunchFeatures,
+    /// The backend that keeps the Agent, which knows whether it came to this
+    /// provider by itself.
+    #[serde(default)]
+    backend_profile_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -568,6 +573,10 @@ pub(crate) struct RemoteHmuxManagedRehostCommand {
     /// The Agent's launch features (`RemoteHmuxManagedCreateCommand`).
     #[serde(default)]
     launch_features: crate::launch_features::LaunchFeatures,
+    /// The backend that keeps the Agent, which knows whether it came to this
+    /// provider by itself.
+    #[serde(default)]
+    backend_profile_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -939,15 +948,9 @@ pub(crate) async fn remote_hmux_catalog(
     .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))?
 }
 
-/// 이 상자의 hmux 를 이 앱이 들고 있는 빌드로 맞춘다.
-///
-/// 앱 번들이 리눅스 트리를 들고 다니고(`resources/hmux-remote/<triple>`),
-/// 그것을 올리는 코드도 이미 있었다 — 다만 원격 에이전트를 **만들 때만**
-/// 돌았다. 그래서 오래전에 짝지은 상자는 그날의 hmux 를 그대로 들고 있었고,
-/// 폰은 그 상자에서 새 기능을 못 썼다.
-///
-/// 이미 최신인 상자는 바이트를 하나도 안 올리고 `alreadyCurrent` 로 돌아온다 —
-/// 그것이 실패처럼 보이면 안 되는 것이 이 명령이 값을 돌려주는 이유다.
+/// Brings the Host's Hmux to this app's build, for Hosts nobody starts an
+/// agent on: a phone uses the Hmux that is there. A Host that has it gets no
+/// bytes and answers `alreadyCurrent`, which is why this returns a receipt.
 #[tauri::command]
 pub(crate) async fn remote_hmux_provision(
     app: tauri::AppHandle,
@@ -1240,6 +1243,7 @@ fn remote_managed_launch_plan(
     provider_id: &str,
     permission_mode: PermissionMode,
     conversation_id: Option<&str>,
+    moved: Moved,
 ) -> Result<AgentProviderLaunchPlanV1, String> {
     let plan = match conversation_id {
         Some(conversation_id) => crate::managed_provider_launch::exact_plan(
@@ -1249,9 +1253,11 @@ fn remote_managed_launch_plan(
         ),
         None => crate::managed_provider_launch::fresh_plan(provider_id, permission_mode),
     };
-    plan.ok_or_else(|| {
+    let mut plan = plan.ok_or_else(|| {
         format!("remote_hmux_provider_unsupported: {provider_id} has no reviewed launch plan")
-    })
+    })?;
+    moved.name_mode(provider_id, permission_mode, &mut plan.arguments);
+    Ok(plan)
 }
 
 fn remote_managed_rehost_recipe(
@@ -1260,11 +1266,13 @@ fn remote_managed_rehost_recipe(
     launch_reference: Option<String>,
     integration: Option<&ProviderRuntimeIntegrationV1>,
     github_directory: Option<&str>,
+    moved: Moved,
 ) -> Result<ManagedRehostRecipe, String> {
     let plan = remote_managed_launch_plan(
         provider_id,
         permission_mode,
         Some(hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER),
+        moved,
     )?;
     let command_template = crate::remote_provider_runtime::launch_command(
         provider_id,
@@ -1427,6 +1435,8 @@ struct PreparedRemoteManagedCreate {
     launch_plan: AgentProviderLaunchPlanV1,
     /// The provider features the Agent's launches turn on.
     launch_features: crate::launch_features::LaunchFeatures,
+    /// What Dure did before to the conversation this resumes.
+    moved: Moved,
     expected: RemoteManagedCreateProjection,
 }
 
@@ -1572,6 +1582,7 @@ fn prepare_remote_managed_create(
         catalog_target,
         account_ssh,
         launch_features: request.launch_features.clone(),
+        moved: Moved::default(),
         request,
         launch_plan,
         expected,
@@ -1588,6 +1599,7 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
         mut request,
         mut launch_plan,
         launch_features,
+        moved,
         mut expected,
     } = prepared;
     let provisioned = crate::remote_hmux_install::ensure(app, &account_ssh)?;
@@ -1599,6 +1611,11 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
     )? {
         (launch_plan, expected.initial_prompt_accepted) = remote_managed_create_plan(&request)?;
     }
+    moved.name_mode(
+        &request.provider_id,
+        request.permission_mode,
+        &mut launch_plan.arguments,
+    );
     let provider_state_environment = prepare_remote_provider_state_environment(
         &account_ssh,
         &expected.provider_id,
@@ -1637,7 +1654,7 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
     let mut create = match remote_managed_create_request(&request, command) {
         Ok(create) => create,
         Err(error) if expected.initial_prompt_accepted => {
-            let fallback_plan = if let Some(options) = &request.launch_options {
+            let mut fallback_plan = if let Some(options) = &request.launch_options {
                 options.plan(
                     &request.provider_id,
                     request.permission_mode,
@@ -1655,8 +1672,14 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
                     &request.provider_id,
                     request.permission_mode,
                     request.conversation_id.as_deref(),
+                    moved,
                 )?
             };
+            moved.name_mode(
+                &request.provider_id,
+                request.permission_mode,
+                &mut fallback_plan.arguments,
+            );
             let fallback_command = crate::remote_provider_runtime::launch_command(
                 &request.provider_id,
                 fallback_plan,
@@ -1680,7 +1703,12 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
         request.credential_profile_directory.as_deref(),
     )?;
     let recipe = if let Some(options) = &request.launch_options {
-        let plan = options.rehost_plan(&expected.provider_id, request.permission_mode)?;
+        let mut plan = options.rehost_plan(&expected.provider_id, request.permission_mode)?;
+        moved.name_mode(
+            &expected.provider_id,
+            request.permission_mode,
+            &mut plan.arguments,
+        );
         let command = crate::remote_provider_runtime::launch_command(
             &expected.provider_id,
             plan,
@@ -1695,6 +1723,7 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
             launch_reference,
             integration.as_ref(),
             github_directory.as_deref(),
+            moved,
         )?
     };
     create = create
@@ -1705,7 +1734,7 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
             .with_provider_state_environment(provider_state_environment)
             .map_err(|error| format!("remote_hmux_managed_request_invalid: {error}"))?;
     }
-    let checkout_host = RemoteCheckoutHost::prepare(app, account_ssh, Some(provisioned.runtime()))?;
+    let checkout_host = RemoteCheckoutHost::prepare(app, account_ssh, provisioned.runtime())?;
     Ok(ReadyRemoteManagedCreate {
         checkout_host,
         catalog_target,
@@ -1841,7 +1870,19 @@ pub(crate) async fn remote_hmux_managed_create_advance_v1<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     request: RemoteHmuxManagedCreateCommand,
 ) -> Result<ManagedCreateAdvanceCommandResolution<RemoteHmuxManagedCreateReceipt>, String> {
-    let prepared = prepare_remote_managed_create(request)?;
+    let mut prepared = prepare_remote_managed_create(request)?;
+    prepared.moved = moved_on(
+        &app,
+        prepared.request.backend_profile_id.as_deref(),
+        Start {
+            launch_id: &prepared.request.idempotency_key,
+            provider_id: &prepared.request.provider_id,
+            conversation_id: prepared.request.conversation_id.as_deref(),
+            // A pane's own terminal, where its Agent may run already.
+            replaces: Some((&prepared.request.session_id, &prepared.request.workspace_id)),
+        },
+    )
+    .await;
     tauri::async_runtime::spawn_blocking(move || {
         let ready = ready_remote_managed_create(&app, prepared)?;
         let ReadyRemoteManagedCreate {
@@ -1905,6 +1946,17 @@ pub(crate) async fn remote_hmux_managed_rehost(
     let reconcile_ssh = build_config(&request.target)?;
     let rehost_ssh = build_config(&request.target)?;
     let account_ssh = request.target.ssh_options();
+    let moved = moved_on(
+        &app,
+        request.backend_profile_id.as_deref(),
+        Start {
+            launch_id: &request.operation_id,
+            provider_id: &request.provider_id,
+            conversation_id: request.conversation_id.as_deref(),
+            replaces: Some((&request.source_session_id, &request.source_workspace_id)),
+        },
+    )
+    .await;
     tauri::async_runtime::spawn_blocking(move || {
         let reconcile = ManagedRehostReconcileRequest::by_operation_identity(
             &request.operation_id,
@@ -1986,6 +2038,7 @@ pub(crate) async fn remote_hmux_managed_rehost(
                     launch_reference.clone(),
                     integration.as_ref(),
                     github_directory.as_deref(),
+                    moved,
                 )?;
                 let recipe = remote_recipe_with_selection(
                     recipe,
@@ -2004,6 +2057,7 @@ pub(crate) async fn remote_hmux_managed_rehost(
                         &request.provider_id,
                         request.permission_mode,
                         None,
+                        moved,
                     )?;
                     let command = crate::remote_provider_runtime::launch_command(
                         &request.provider_id,
@@ -2112,7 +2166,7 @@ pub(crate) async fn remote_hmux_managed_create_chain_stop_v2<R: tauri::Runtime>(
         .map_err(|error| format!("remote_hmux_managed_create_chain_stop_invalid: {error}"))?;
         // Retirement observes the installed runtime on the same SSH connection;
         // it never provisions or activates a build as a cleanup side effect.
-        RemoteCheckoutHost::prepare(&app, options, None)?
+        RemoteCheckoutHost::prepare_closing(&app, options)?
             .execute(
                 CheckoutHostCommandV1::CloseManaged { request: root },
                 CREATE_TIMEOUT,
@@ -2583,6 +2637,7 @@ mod tests {
                 None,
                 None,
                 None,
+                Moved::default(),
             )
             .unwrap();
             let replacement = remote_managed_rehost_replacement(
@@ -2809,8 +2864,15 @@ mod tests {
     #[test]
     fn a_replaced_ssh_session_resumes_on_the_selection_it_is_given() {
         let recipe = || {
-            remote_managed_rehost_recipe("claude", PermissionMode::Default, None, None, None)
-                .unwrap()
+            remote_managed_rehost_recipe(
+                "claude",
+                PermissionMode::Default,
+                None,
+                None,
+                None,
+                Moved::default(),
+            )
+            .unwrap()
         };
         let model = dure_app::AgentSpawnModelSelectionV1::parse("claude-sonnet-5-6").unwrap();
         let effort = dure_app::AgentSpawnEffortSelectionV1::parse("max").unwrap();
@@ -2827,6 +2889,26 @@ mod tests {
     }
 
     #[test]
+    fn an_ssh_agent_that_came_to_claude_by_itself_starts_in_its_default_mode() {
+        let moved = Moved {
+            names_default_mode: true,
+            ..Moved::default()
+        };
+        let recipe = |mode, moved| {
+            let recipe =
+                remote_managed_rehost_recipe("claude", mode, None, None, None, moved).unwrap();
+            // Without the quotes a shell needs.
+            recipe.command_template().join(" ").replace('\'', "")
+        };
+        assert!(recipe(PermissionMode::Default, moved).contains("--permission-mode default"));
+        assert!(!recipe(PermissionMode::Default, Moved::default()).contains("--permission-mode"));
+        assert!(!recipe(PermissionMode::BypassApprovals, moved).contains("--permission-mode"));
+        let fresh =
+            remote_managed_launch_plan("claude", PermissionMode::Default, None, moved).unwrap();
+        assert_eq!(fresh.arguments[..2], ["--permission-mode", "default"]);
+    }
+
+    #[test]
     fn legacy_remote_command_is_ignored_in_favor_of_the_provider_adapter() {
         let mut value = managed_create_json();
         value["command"] = serde_json::json!("codex --unreviewed-legacy-option");
@@ -2835,6 +2917,7 @@ mod tests {
             &request.provider_id,
             request.permission_mode,
             request.conversation_id.as_deref(),
+            Moved::default(),
         )
         .unwrap();
 
@@ -2852,7 +2935,8 @@ mod tests {
         };
         let create = crate::remote_provider_runtime::launch_command(
             "claude",
-            remote_managed_launch_plan("claude", PermissionMode::Default, None).unwrap(),
+            remote_managed_launch_plan("claude", PermissionMode::Default, None, Moved::default())
+                .unwrap(),
             Some(&integration),
             Some("/home/developer/GitHub bridge"),
         )
@@ -2863,6 +2947,7 @@ mod tests {
             Some("credential-1".into()),
             Some(&integration),
             Some("/home/developer/GitHub bridge"),
+            Moved::default(),
         )
         .unwrap();
         let create_command = create.join(" ");

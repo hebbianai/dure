@@ -57,6 +57,43 @@ it.each([true, false])("keeps the server's retraction status when taken is %s", 
 	expect(result).toMatchObject({ messages: [{ agentDelivery }] });
 });
 
+describe("suggested replies on a message", () => {
+	const message = {
+		id: "m", conversation: "dm", seq: 2, author: "agent", body: "Where?\n1. Here\n2. There",
+		mentions: [], clientId: "c", createdAtMs: 1, replies: 0,
+	};
+	const read = (choices: unknown, ask?: unknown) => {
+		const result = readHostAnswer({
+			answer: "messages", with: { messages: [{ ...message, choices, ask }] },
+		}, () => "agent");
+		if (!("answer" in result) || result.answer !== "messages") throw new Error("Expected a message page");
+		return result.messages[0];
+	};
+
+	it("keeps two to six choices in order and leaves the numbered list intact", () => {
+		for (const choices of [["Here", "There"], ["😀".repeat(80), "B", "C", "D", "E", "F"]]) {
+			expect(read(choices)).toEqual({ ...message, shownAs: "agent", choices });
+		}
+	});
+
+	it("drops the whole list when any part is invalid", () => {
+		for (const choices of [
+			undefined, null, "Here", [], ["Here"], ["A", "B", "C", "D", "E", "F", "G"],
+			["A", "B", 3], ["A", ""], ["A", "   "], ["A", "B", "A"], ["A", " A "],
+			["A", "two\vlines"], ["A", "two\flines"], ["A", "two\u0085lines"], ["A", "two\u2029lines"],
+			["A", "two\nlines"], ["A", "two\rlines"], ["A", "two\u2028lines"], ["A", "😀".repeat(81)],
+		]) {
+			expect(read(choices)).toEqual({ ...message, shownAs: "agent" });
+		}
+	});
+
+	it("keeps the ask alone even when it has no form", () => {
+		const ask = { state: "open" };
+		expect(read(["Here", "There"], ask)).toEqual({ ...message, shownAs: "agent", ask });
+		expect(read(["Here", "There"], "unknown")).toEqual({ ...message, shownAs: "agent" });
+	});
+});
+
 it("reads optional quiet interim progress on a personal message page and ignores malformed fields", () => {
 	const result = readHostAnswer({
 		answer: "messages",

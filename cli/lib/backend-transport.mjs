@@ -59,8 +59,8 @@ export const SSH_GATEWAY_CAPABILITY = "backend.transport.ssh_gateway";
 const GATEWAY_BACKEND_REPLACED_STATUS = JSON.parse(
   readFileSync(new URL("./backend-gateway-replaced-status.json", import.meta.url), "utf8"),
 );
-/** What the gateway on this Windows computer exits with when one side runs as
- * administrator and the other does not. The same integer, embedded there. */
+/** What the gateway on this Windows computer exits with when only one side runs
+ * as administrator, or in a sandbox. The same integer, embedded there. */
 const GATEWAY_OTHER_RIGHTS_STATUS = JSON.parse(
   readFileSync(new URL("./backend-gateway-other-rights-status.json", import.meta.url), "utf8"),
 );
@@ -853,6 +853,9 @@ export function backendTransportErrorReport(error, profile) {
       ...(validToken(typed.details?.reasonCheck)
         ? { reasonCheck: typed.details.reasonCheck }
         : {}),
+      ...(isDureDomainIdV1(typed.details?.accountId)
+        ? { accountId: typed.details.accountId }
+        : {}),
       ...(isDureDomainIdV1(typed.details?.alternative)
         ? { alternative: typed.details.alternative }
         : {}),
@@ -870,6 +873,7 @@ export function backendTransportErrorReport(error, profile) {
         ? { providerCode: typed.details.providerCode }
         : {}),
       ...(typed.details?.jumpHost ? { jumpHost: typed.details.jumpHost } : {}),
+      ...(typed.details?.otherAccount ? { otherAccount: typed.details.otherAccount } : {}),
       ...integrationRefusalDetails(typed.details),
       ...environmentRecipeRefusalDetails(typed.details),
       ...(validOperationDisposition(typed.details?.disposition)

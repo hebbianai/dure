@@ -29,6 +29,9 @@
  * - `unconfirmed`: the list alone with two rows of which nobody knows whether
  *   their agent has the person's message (#4301), one running and one not;
  * - `open`: login-fix's conversation itself, its back counting what waits on the list.
+ * - `incoming`, `incoming-plain`: a waiting or plain message over that conversation.
+ * - `incoming-approval`, `incoming-terminal`, `incoming-question`, `incoming-long`:
+ *   another agent's request over Chat or a terminal.
  * The page lays the list out as `app.ts` does, in the same workspace.
  */
 import "../src/styles.css";
@@ -46,6 +49,9 @@ import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/c
 import { footComputers, renderComputersSheet, sheetComputers } from "../src/computersSheetView";
 import { element } from "../src/dom";
 import { incomingWaits, renderIncoming } from "../src/incomingBanner";
+import type { AttachedSession } from "../src/ipc";
+import { renderSessionScreen } from "../src/sessionScreen";
+import { TERMINAL_KEYS } from "../src/terminalKeys";
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
 import { placeId } from "../src/personalPlaces";
@@ -54,7 +60,7 @@ import { projectWork, workItemName, workItems } from "../src/workList";
 import { needsYouKey } from "../src/workWaits";
 import { withChatDiff } from "./chatDiff";
 import { applyQaLanguage } from "./language";
-import { ASKING, CUT_OFF, HEAVY_TURN, LIMITED, OPEN_TALK, RECOVERY_GROUP, RESTING, STOPPED, UNCONFIRMED, WORKING, workFixture } from "./workFixture";
+import { ASKING, CUT_OFF, HEAVY_TURN, LIMITED, OPEN_TALK, PROJECT_ACCOUNTS_HELD, RECOVERY_GROUP, RESTING, STOPPED, UNCONFIRMED, unfinishedPatch, WORKING, workFixture } from "./workFixture";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
@@ -70,8 +76,7 @@ const queueScene =
 	scene === "queue-detail-away";
 const declined = ["declined", "declined-open", "declined-remove", "declined-restart"].includes(scene);
 const failed = declined || scene === "failed" || scene === "failed-open" || scene === "failed-remove" || scene === "failed-away" || scene === "failed-server";
-/** The conversation alone, with no list: open, or with a card over it (a question, or a plain message). */
-const alone = scene === "open" || scene === "match" || scene === "incoming" || scene === "incoming-plain";
+const alone = scene === "open" || scene === "match" || scene.startsWith("incoming");
 const now = Date.now();
 const MINUTE = 60_000;
 const scope = query.get("scope");
@@ -89,14 +94,22 @@ function onServer(box: string, label: string, agent: string, minutes: number, wo
 	return { id: placeId("laptop", box), label, reachable: true, readAtMs: now, rows: [row] };
 }
 const fixture = workFixture(ko, now,
+	scene === "incoming-long" ? { "image-resize": { name: "release-review-and-publishing-assistant-for-mobile-and-desktop" } } :
+	scene === "incoming-question" ? {
+		"invoice-export": { ...ASKING["invoice-export"], said: {
+			en: ASKING["invoice-export"].question!.en.ask, ko: ASKING["invoice-export"].question!.ko.ask,
+		} },
+	} :
 	scene === "finished" ? {
 		"certificate-check": { minutes: 1440, settled: "terminal" },
 		"help-ko": { minutes: 1500, settled: "chat" },
 		"search-index": { minutes: 1620, settled: "cloud", name: "cloud-index",
 			said: { en: "The search index is up to date.", ko: "검색 색인을 업데이트했어요." } },
 	} :
-	scene === "working" ? WORKING : scene === "heavy-turn" ? HEAVY_TURN : scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : scene === "turn-failed" ? STOPPED : scene === "recovery-group" ? RECOVERY_GROUP : scene === "cut-off" ? CUT_OFF
-	: scene === "unconfirmed" ? UNCONFIRMED : {});
+	scene === "working" ? WORKING : scene === "heavy-turn" ? HEAVY_TURN : scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : scene === "turn-failed" ? STOPPED : scene === "recovery-group" ? RECOVERY_GROUP : scene === "project-accounts" ? PROJECT_ACCOUNTS_HELD : scene === "cut-off" ? CUT_OFF
+	: scene === "unconfirmed" ? UNCONFIRMED
+	: scene === "unfinished" ? unfinishedPatch(now, false)
+	: scene === "unfinished-few" ? unfinishedPatch(now, true) : {});
 if (query.has("light")) document.documentElement.classList.add("qa-light");
 const servers = [
 	onServer("build", "build-01", "eval-run", 2, ko ? "평가가 끝났어요. 보류 세트에서 92.4%예요." : "The eval finished: 92.4% on the held-out set."),
@@ -279,7 +292,7 @@ let model: CensusModel = {
 		}],
 	}) } : {}),
 	...(scene === "servers" ? { said: [...(fixture.said ?? []), ...servers] } : {}),
-	...(scene === "first" || scene === "asks" || scene === "unconfirmed" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
+	...(scene === "first" || scene === "asks" || scene === "unconfirmed" || scene === "unfinished" || scene === "unfinished-few" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
 	...(scene === "search"
 		? {
 				search: {
@@ -412,17 +425,38 @@ function conversation(): HTMLElement {
 	);
 	// Open, it reads its messages; under the list it stays as it was drawn.
 	if (alone) view.setVisible(true);
-	// A message from another conversation, over this one (`incomingBanner.ts`).
-	const items = workItems(projectWork(model).list).filter((item) => item.talk && item.waits && item.talk.key !== open.talk);
-	const came =
-		scene === "incoming-plain"
-			? workItems(projectWork(model).list).find((item) => item.talk && workItemName(item) === "docs lead" && !incomingWaits(item))
-			: (items.find((item) => workItemName(item) === "atlas lead") ?? items[0]);
-	if ((scene === "incoming" || scene === "incoming-plain") && came) {
-		// Drawn as it arrives: at the time of its message.
-		page.querySelector(".session__header")?.after(renderIncoming(came, came.talk?.row.newest.atMs ?? now, { open: () => {}, dismiss: () => {} }));
-	}
 	return page;
+}
+
+/** The same agent's terminal, with a fixed transcript under the card. */
+function terminal(): HTMLElement {
+	const list = projectWork(model).list;
+	const session = workItems(list).find((item) => item.talk?.key === open.talk)!.view!.row.source.session;
+	const transcript = element("pre", "terminal session__terminal", [
+		"$ pnpm test login", "", "Running login.test.ts", "", "  ✓ sign in", "  ✓ refresh token", "  × concurrent sign in",
+		"", "Expected a refresh token", "Received undefined", "", "  at login.test.ts:82", "", "$ ",
+	].join("\n"));
+	return renderSessionScreen({
+		session, attached: { role: "controller" } as AttachedSession, machineLabel: "MacBook Pro",
+		waiting: waitingElsewhere(list, open), panel: "none", history: [], haptics: false,
+		tray: TERMINAL_KEYS.filter((key) => ["shift-tab", "?", "/", "esc", "tab", "ctrl"].includes(key.id)),
+	}, {
+		transcript: () => transcript, draft: () => "", back: () => {}, enableInput: () => {}, press: () => {},
+		type: () => {}, paste: () => {}, nativeKey: () => {}, submit: () => {}, togglePanel: () => {},
+		runCommand: () => {}, openSourceControl: () => {},
+	});
+}
+
+function incoming(page: HTMLElement): void {
+	const items = workItems(projectWork(model).list);
+	const came = items.find((item) => {
+		if (scene === "incoming-plain") return item.talk && workItemName(item) === "docs lead" && !incomingWaits(item);
+		if (scene === "incoming") return item.talk && item.waits && workItemName(item) === "atlas lead";
+		return scene === "incoming-question" ? item.card?.question : item.card?.approval;
+	});
+	if (!came) throw new Error(`No Work row for ${scene}`);
+	const at = came.card ? now : came.talk?.row.newest.atMs ?? now;
+	page.querySelector(".session__header")?.after(renderIncoming(came, at, { open: () => {}, dismiss: () => {} }));
 }
 
 model = withChatDiff(model, query);
@@ -462,12 +496,14 @@ function draw(): void {
 	const view = element("div", "view");
 	if (alone) {
 		const workspace = createWorkspace();
-		workspace.showScreen([conversation()]);
+		const page = scene === "incoming-terminal" ? terminal() : conversation();
+		if (scene.startsWith("incoming")) incoming(page);
+		workspace.showScreen([page]);
 		view.append(workspace.node);
 		root.replaceChildren(view);
 		return;
 	}
-	const under = !failed && !queueScene && scene !== "first" && scene !== "asks" && scene !== "working" && scene !== "heavy-turn" && scene !== "turn-failed" && scene !== "unconfirmed";
+	const under = !failed && !queueScene && scene !== "first" && scene !== "asks" && scene !== "working" && scene !== "heavy-turn" && scene !== "turn-failed" && scene !== "unconfirmed" && scene !== "unfinished" && scene !== "unfinished-few";
 	const workspace = createWorkspace();
 	const { sidebar } = workspace;
 	sidebar.append(renderHomeScreen(model, actions));
@@ -526,7 +562,7 @@ if (queueScene && query.has("open")) {
 	if (group?.getAttribute("aria-expanded") !== "true") group?.click();
 	localStorage.removeItem("dure.work.foldedGroups");
 }
-if (scene === "finished") {
+if (scene === "finished" || (scene === "unfinished" && query.has("open"))) {
 	const group = root.querySelector<HTMLButtonElement>('[data-group="finished"]');
 	if (group?.getAttribute("aria-expanded") !== String(query.has("open"))) group?.click();
 	group?.parentElement?.scrollTo(0, group.parentElement.scrollHeight);

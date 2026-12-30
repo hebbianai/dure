@@ -1,3 +1,4 @@
+import { accountKeptText } from "@/lib/agents/accountKeep";
 import { ACTIVE_PROVIDER_IDS, PROVIDERS, scheduledShutdownProvider } from "@/lib/agents/providerCatalog";
 import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import {
@@ -59,6 +60,7 @@ interface ScheduleFacts {
 	createdAtMs: number;
 	updatedAtMs: number;
 	autoPause?: { reason: string; atMs: number };
+	pausedByRemoval?: boolean;
 	deletedAtMs?: number;
 }
 
@@ -77,6 +79,7 @@ export type AgentPromptDraft = Extract<
 >;
 
 export interface ScheduleOccurrence {
+	accountKeep?: { account: string; keptFor: string[] };
 	blockedReason?: string;
 	runtime?: ScheduleRuntime;
 	schemaVersion: 2;
@@ -190,25 +193,36 @@ export function parseSchedule(value: unknown): AutomationSchedule {
 	)
 		scheduleContractError();
 	// An unreadable optional observation must not hide the whole schedule list.
-	if (record.autoPause !== undefined) {
-		const pause = asRecord(record.autoPause);
+	let normalized = record;
+	if (normalized.autoPause !== undefined) {
+		const pause = asRecord(normalized.autoPause);
 		if (
-			record.enabled ||
+			normalized.enabled ||
 			!pause ||
 			!validReason(pause.reason) ||
 			!integer(pause.atMs) ||
 			pause.atMs > 8.64e15
 		) {
-			const { autoPause: _invalid, ...schedule } = record;
-			return schedule as unknown as AutomationSchedule;
+			const { autoPause: _invalid, ...rest } = normalized;
+			normalized = rest;
 		}
 	}
+	if (
+		normalized.pausedByRemoval !== undefined &&
+		(normalized.pausedByRemoval !== true ||
+			normalized.enabled ||
+			normalized.autoPause !== undefined)
+	) {
+		const { pausedByRemoval: _invalid, ...rest } = normalized;
+		normalized = rest;
+	}
 	// Preserve optional execution identity and worktree fields on every edit.
-	return record as unknown as AutomationSchedule;
+	return normalized as unknown as AutomationSchedule;
 }
 
 export function parseOccurrence(value: unknown): ScheduleOccurrence {
 	const record = asRecord(value);
+	const keep = asRecord(record?.accountKeep);
 	const trigger = asRecord(record?.trigger);
 	const run = record?.run === undefined ? undefined : asRecord(record.run);
 	if (
@@ -227,6 +241,11 @@ export function parseOccurrence(value: unknown): ScheduleOccurrence {
 		!["pending", "started", "failed"].includes(String(record.launchState)) ||
 		(record.agentId !== undefined && !text(record.agentId)) ||
 		(record.operationId !== undefined && !text(record.operationId)) ||
+		(record.accountKeep !== undefined &&
+			(!text(keep?.account) ||
+				!Array.isArray(keep?.keptFor) ||
+				!keep.keptFor.length ||
+				!keep.keptFor.every(text))) ||
 		(record.errorCode !== undefined && !text(record.errorCode)) ||
 		(record.launchState === "started" &&
 			(!text(record.operationId) || record.errorCode !== undefined)) ||
@@ -307,13 +326,18 @@ function promptStatus({ launchState, errorCode, runtime }: ScheduleOccurrence): 
 /** Whether the run's status already says in words why it didn't start, or
  * why its prompt was not sent. */
 export function saysWhyNotStarted({
+	accountKeep,
 	launchState,
 	errorCode,
 	agentId,
 	blockedReason,
 }: ScheduleOccurrence): boolean {
 	if (launchState !== "failed" || !errorCode) return false;
-	if (providerShutdownMessage(scheduledShutdownProvider(errorCode))) return true;
+	if (
+		accountKeep ||
+		providerShutdownMessage(scheduledShutdownProvider(errorCode))
+	)
+		return true;
 	const said = agentId === undefined ? START_FAILURES : PROMPT_FAILURES;
 	if (typeof said[errorCode] === "string") return true;
 	// A previous folder hold does not explain a failure after it was released.
@@ -349,16 +373,27 @@ const BLOCKED: ReadonlyMap<string, { run: string; last: string }> = new Map([
 	["usage_limit", { run: "work.conversations.failed.usageLimit", last: "usageLimit" }],
 	["question", { run: "automations.blocked.question", last: "question" }],
 	["folder_trust", { run: "automations.blocked.folderTrust", last: "folderTrust" }],
+	["project_accounts", { run: "automations.blocked.projectAccounts", last: "projectAccounts" }],
 	["start_failed", { run: "automations.startFailed", last: "startFailed" }],
 ]);
 
 /** Why Dure paused a schedule, in the editor's full sentences. */
-export function automaticPauseText(reason: string, time: string): string {
+export function automaticPauseText(
+	reason: string,
+	time: string,
+	context?: { readonly account?: string; readonly project?: string },
+): string {
 	const last = BLOCKED.get(reason)?.last;
-	return t("automations.autoPause", {
-		time,
-		last: last ? t(`automations.autoPause.${last}`) : "",
-	}).trimEnd();
+	const detail =
+		reason === "project_accounts"
+			? t("automations.autoPause.projectAccounts", {
+					account: context?.account ?? t("common.default"),
+					project: context?.project ?? t("automations.project"),
+				})
+			: last
+				? t(`automations.autoPause.${last}`)
+				: "";
+	return t("automations.autoPause", { time, last: detail }).trimEnd();
 }
 
 /** The last blocker in a few words, for a schedule's row. */
@@ -389,6 +424,11 @@ export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 	if (occurrence.agentId !== undefined) return promptStatus(occurrence);
 	if (occurrence.run?.completed) return t("automations.reportReceived");
 	if (occurrence.run?.blockedBy) return t("automations.awaitingDecision");
+	if (occurrence.accountKeep)
+		return accountKeptText(
+			occurrence.accountKeep.account,
+			occurrence.accountKeep.keptFor,
+		);
 	const { launchState, errorCode, blockedReason } = occurrence;
 	const ended = providerShutdownMessage(scheduledShutdownProvider(errorCode));
 	if (ended) return ended;

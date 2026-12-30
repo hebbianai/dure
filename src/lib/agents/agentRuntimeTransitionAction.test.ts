@@ -60,7 +60,7 @@ import {
 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
-import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { agentFixture, managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { prepareAgentProjectMove } from "./agentProjectMove";
 import type { AgentWaitingChangeEdit } from "./agentRuntimeAtRest";
@@ -366,6 +366,33 @@ describe("a move to another provider (#2857)", () => {
 				targetProviderId: "codex",
 			}),
 		).resolves.toEqual(onCodex);
+		expect(mocks.project).not.toHaveBeenCalled();
+	});
+
+	it("knows a terminal's move by its session, as its conversation is named later", async () => {
+		const terminal = managedAgentFixture({ provider: "claude", conversationId: "claude-session-1" });
+		const receipt = {
+			...result,
+			interactionProfile: "native_cli",
+			providerId: "codex",
+			providerConversationRef: null,
+			sessionId: "session-codex",
+			workspaceId: "workspace-1",
+		};
+		useStore.setState({ agents: [terminal] });
+		mocks.transition.mockImplementation(async () => {
+			useStore.setState({
+				agents: [{ ...terminal, provider: "codex", sessionId: "session-codex", conversationId: "codex-thread-1" }],
+			});
+			return receipt;
+		});
+		await expect(
+			transitionAgentRuntime({
+				agentId: "agent-1",
+				targetInteractionProfile: "native_cli",
+				targetProviderId: "codex",
+			}),
+		).resolves.toEqual(receipt);
 		expect(mocks.project).not.toHaveBeenCalled();
 	});
 });

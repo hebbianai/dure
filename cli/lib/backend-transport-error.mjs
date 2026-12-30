@@ -42,7 +42,7 @@ const MESSAGES = Object.freeze({
     "a jump host on the route this backend profile follows isn't trusted yet",
   backend_transport_malformed_response: "the backend response is malformed",
   backend_transport_other_rights:
-    "the Dure backend or this command runs as administrator and the other does not; start both the same way",
+    "only one of the Dure backend and this command runs as administrator or in a sandbox; start both the same way",
   backend_transport_output_limit:
     "the backend response exceeded its byte bound",
   backend_transport_peer_untrusted: "the local backend peer is not trusted",
@@ -199,10 +199,12 @@ function parseQueueWaitReason(reason) {
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`
  * answered with. The transport has checked its shape and its disposition. */
 export function remoteRefusalDetails(profile, error) {
-  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId, alternative, queueId } = error.details ?? {};
+  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId, accountId, alternative, queueId } = error.details ?? {};
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
   const remoteMessage = error.code === "environment_git_for_windows_missing" ? GIT_FOR_WINDOWS_MISSING
+    : error.code === "project_accounts_not_allowed" && /^[^\p{C}]+ is kept for [^\p{C}]+\.$/u.test(error.message)
+      ? error.message
     : firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ?? provider?.remoteMessage;
   const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
   const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
@@ -216,6 +218,8 @@ export function remoteRefusalDetails(profile, error) {
     // The check of an account's folder a refused login failed, beside the
     // code: a reader words only a check it knows (#2662).
     ...(validTransportToken(reasonCheck) ? { reasonCheck } : {}),
+    // The registered account whose folder failed a launch check (#5218).
+    ...(isDureDomainIdV1(accountId) ? { accountId } : {}),
     // Another registered account with room offered beside an occupied-folder
     // refusal (#3530). Account referenceIds use the domain-ID grammar.
     ...(isDureDomainIdV1(alternative) ? { alternative } : {}),
@@ -233,6 +237,9 @@ export function remoteRefusalDetails(profile, error) {
     ...integrationRefusalDetails(error.details),
     ...environmentRecipeRefusalDetails(error.details),
     ...(remoteMessage ? { remoteMessage } : {}),
+    // Who else can sign in to a Windows computer whose folder was refused.
+    ...(error.code === "backend_project_root_writable_by_others" && error.details?.otherAccount &&
+      safeShortLabel(error.details.otherAccount) ? { otherAccount: error.details.otherAccount } : {}),
     ...(backgroundWork ? { backgroundWork } : {}),
     // When the usage limit a resting agent waits for resets (#3928).
     ...(Number.isSafeInteger(error.details?.limitResetsAtMs) ? { limitResetsAtMs: error.details.limitResetsAtMs } : {}),

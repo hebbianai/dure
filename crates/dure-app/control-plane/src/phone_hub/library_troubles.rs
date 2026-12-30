@@ -6,7 +6,8 @@ use dure_phone_hub::trouble::{self, HubTrouble, ListStep, TerminalStep};
 use crate::backend_log::event::{
     Count, Event, FileStep, OwnFile, PhoneTerminalStep, Reason, SystemCode, TeamStep,
     open_files_low, own_file_failed, phone_frame_not_sent, phone_notice_sent_plain,
-    phone_terminal_failed, team_store_failed, team_store_recovered,
+    phone_terminal_failed, phone_terminal_replies_set_aside, team_store_failed,
+    team_store_recovered,
 };
 use crate::backend_log::record_once_open;
 
@@ -45,6 +46,7 @@ fn event_of(trouble: HubTrouble, errno: Option<i32>) -> Event {
         }
         HubTrouble::TeamStoreRecovered => team_store_recovered(),
         HubTrouble::NoticeSentPlain => phone_notice_sent_plain(),
+        HubTrouble::TerminalRepliesSetAside => phone_terminal_replies_set_aside(),
     }
 }
 
@@ -83,5 +85,9 @@ mod tests {
 
         let plain = event_of(HubTrouble::NoticeSentPlain, None);
         assert_eq!(plain.name(), "phone_notice_sent_plain");
+
+        let aside = event_of(HubTrouble::TerminalRepliesSetAside, None);
+        assert_eq!(aside.name(), "phone_terminal_replies_set_aside");
+        assert_eq!(aside.field_count(), 0);
     }
 }

@@ -295,6 +295,9 @@ const DURE_APP_HMUX_PREFIXES = [
 ];
 // The desktop and the phone link the same ones.
 const HMUX_DESKTOP_AND_MOBILE_PREFIXES = DURE_APP_HMUX_PREFIXES;
+// On macOS, both hmux-runtime and dure-control-plane link the session starter
+// client, while mobile never links it (#4060).
+const HMUX_SESSION_STARTER_PREFIX = "hmux/crates/hmux-session-starter/";
 
 // The crate `pnpm hmux:mobile` lints with `--all-targets`.
 const HMUX_MOBILE_LINTED_CRATE_PREFIX = "hmux/crates/hmux-client/";
@@ -601,11 +604,15 @@ function scopesForKnownPath(path) {
       if (path.startsWith(HMUX_WINDOWS_TESTED_CRATE_PREFIX)) scopes.push("desktop");
       return scopes;
     }
-    if (path === PROMPT_FORMATTER || DURE_APP_HMUX_PREFIXES.some((prefix) => path.startsWith(prefix))) {
+    if (
+      path === PROMPT_FORMATTER ||
+      path.startsWith(HMUX_SESSION_STARTER_PREFIX) ||
+      DURE_APP_HMUX_PREFIXES.some((prefix) => path.startsWith(prefix))
+    ) {
       scopes.push("app-core");
     }
     if (path.startsWith(HMUX_PAIRING_HOST_PREFIX)) scopes.push("mobile-rust");
-    if (isHmuxLocalRuntimeOnlyPath(path)) {
+    if (isHmuxLocalRuntimeOnlyPath(path) || path.startsWith(HMUX_SESSION_STARTER_PREFIX)) {
       scopes.push("desktop");
     } else if (HMUX_DESKTOP_AND_MOBILE_PREFIXES.some((prefix) => path.startsWith(prefix))) {
       scopes.push("desktop", "hmux-mobile-compat", "mobile-rust");
@@ -714,7 +721,7 @@ export function suiteOwnsPath(suite, path) {
   return !isEmptyScopePath(path) && SUITE_OWNS[suite](path);
 }
 
-const CORE_CODE = "crates/dure-app/(?:control-plane/)?(?:src|tests)/";
+const CORE_CODE = "crates/dure-app/(?:(?:control-plane|provider-runtime)/)?(?:src|tests)/";
 const TEAM_CODE = "crates/dure-app/team/src/";
 const CLI_CODE = "cli/lib/";
 const HMUX_CLI_CODE = "hmux/crates/hmux-cli/src/";
@@ -766,10 +773,10 @@ export const SENSITIVE_GROUND = Object.freeze({
   ],
   "starting and stopping sessions": [
     "crates/dure-app/session-runtime/",
-    "hmux/crates/(?:hmux-runtime|hmux-local-platform)/",
+    "hmux/crates/(?:hmux-runtime|hmux-local-platform|hmux-session-starter)/",
     "hmux/crates/hmux-host/src/(?:session_host|local_transport|provider_epoch)",
     `${HMUX_CLIENT_CODE}(?:managed_stop|exited_retirement)`,
-    `${CORE_CODE}(?:agent_spawn|agent_runtime_|agent_recovery|agent_dispatch_stop|managed_|claude_structured_runtime|claude_sdk_host|codex_connection|structured_provider|owned_process)`,
+    `${CORE_CODE}(?:agent_spawn|agent_runtime_|agent_recovery|agent_dispatch_stop|managed_|macos_starter_|claude_structured_runtime|claude_sdk_host|codex_connection|structured_provider|owned_process)`,
     `${DESKTOP_CODE}(?:spawn|hmux|managed_)`,
   ],
 });

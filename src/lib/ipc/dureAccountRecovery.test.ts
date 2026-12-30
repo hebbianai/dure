@@ -255,6 +255,25 @@ it("reads without observing logins from a backend that predates it", async () =>
 	expect(invoke.mock.calls[1]?.[1].body).not.toHaveProperty("observeLogins");
 });
 
+it("asks which provider a wait ends at, and lists the waits of a backend that can't say", async () => {
+	const wait = { agentId: "agent-1", attemptId: "recovery-1", resumeAtMs: 1_800_000_000_000 };
+	const on = { agentId: "agent-1", attemptId: "recovery-1", providerId: "codex" };
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(envelope({ waits: [wait], resumeOn: [on, { ...on, providerId: 1 }] }))
+		.mockRejectedValueOnce({
+			code: "backend_transport_profile_capability_missing",
+			message: "missing",
+			details: { capability: "account_recovery.waits.resume_on.v1" },
+		})
+		.mockResolvedValueOnce(envelope({ waits: [wait] }));
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.waits()).resolves.toMatchObject({ waits: [wait], resumeOn: [on] });
+	expect(invoke.mock.calls[0]?.[1].body).toEqual({ schemaVersion: 1, resumeOn: true });
+	await expect(client.waits()).resolves.not.toHaveProperty("resumeOn");
+	expect(invoke.mock.calls[2]?.[1].body).toEqual({ schemaVersion: 1 });
+});
+
 it("lists the backend's recovery waits and rejects a malformed one", async () => {
 	const wait = {
 		agentId: "agent-1",

@@ -27,6 +27,7 @@ import type { RowRoute } from "./allSessions";
 import { currentLanguage, t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
 import type {
+  OutsideProjectConfirm,
   SessionAccountChoice,
   SessionAccountOutcome,
   SessionAccountSeparateLimit,
@@ -172,6 +173,154 @@ export function choiceId(choice: SessionAccountChoice): string | null {
   return choice.account_id ?? null;
 }
 
+/** The project name when the computer marked this account outside the
+ * session's project's allowed accounts. Absent or unknown values return
+ * undefined so an unfamiliar value never dims or hides an account. */
+export function outsideProjectName(
+  choice: Pick<SessionAccountChoice, "outside_project">,
+): string | undefined {
+  if (typeof choice.outside_project !== "string") return undefined;
+  const trimmed = choice.outside_project.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/** Validated confirmation context for a Step B confirmed outside-project
+ * switch. Absent or malformed values return undefined so the choice falls
+ * back safely to unpressable Step A copy. */
+export function outsideProjectConfirm(
+  choice: Pick<SessionAccountChoice, "outside_project" | "outside_project_confirm">,
+): OutsideProjectConfirm | undefined {
+  if (outsideProjectName(choice) === undefined) return undefined;
+  const raw = choice.outside_project_confirm;
+  if (!raw || typeof raw !== "object") return undefined;
+  const clean = (value: unknown) =>
+    typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+  const agent_id = clean(raw.agent_id);
+  const project_id = clean(raw.project_id);
+  const project_name = clean(raw.project_name);
+  const set_tag = clean(raw.set_tag);
+  if (!agent_id || !project_id || !project_name || !set_tag) return undefined;
+  return { agent_id, project_id, project_name, set_tag };
+}
+
+/** True when an outside-project account can be confirmed from this phone. */
+export function canConfirmOutsideProject(choice: SessionAccountChoice): boolean {
+  return !choice.signed_out && outsideProjectConfirm(choice) !== undefined;
+}
+
+/** Confirmation dialog copy: places the desktop's outside-project sentence
+ * in its own leading paragraph when switching outside the project's accounts,
+ * with the immediate restart description (no idle-wait promise, since an
+ * overridden switch never queues behind a running turn) below it. */
+export function accountConfirmCopy(
+  choice: SessionAccountChoice,
+  agentName: string,
+): { readonly lead?: string; readonly description: string } {
+  const account = accountName(choice);
+  const project = outsideProjectName(choice);
+  if (project === undefined) {
+    return { description: t("account.confirm.description", { account }) };
+  }
+  return {
+    lead: t("account.confirm.outsideProject", {
+      account,
+      project,
+      agent: agentName,
+    }),
+    description: t("account.confirm.descriptionImmediate", { account }),
+  };
+}
+
+function sameOutsideConfirm(
+  a: OutsideProjectConfirm | undefined,
+  b: OutsideProjectConfirm | undefined,
+): boolean {
+  return (
+    a !== undefined &&
+    b !== undefined &&
+    a.agent_id === b.agent_id &&
+    a.project_id === b.project_id &&
+    a.project_name === b.project_name &&
+    a.set_tag === b.set_tag
+  );
+}
+
+/** Strips Step B confirmability from outside-project rows when a remote server
+ * refuses because it goes by another computer's key. */
+function withoutOutsideProjectConfirm(
+  accounts: readonly SessionAccountChoice[],
+): SessionAccountChoice[] {
+  return accounts.map((choice) =>
+    choice.outside_project_confirm ? { ...choice, outside_project_confirm: null } : choice,
+  );
+}
+
+/** Picks the refreshed choice to re-open the confirmation dialog for when the
+ * project or its account set changed after the person read the list. Returns
+ * undefined if the account is gone, current, pending, signed out, or no longer
+ * confirmable on the phone. */
+function refreshedChoiceToReask(
+  accounts: readonly SessionAccountChoice[],
+  accountId: string | null,
+): SessionAccountChoice | undefined {
+  const match = accounts.find((choice) => choiceId(choice) === accountId);
+  if (!match || match.current || match.pending || match.signed_out) return undefined;
+  if (outsideProjectName(match) !== undefined && !canConfirmOutsideProject(match)) {
+    return undefined;
+  }
+  return match;
+}
+
+/** Resolves the sheet's next ready state after a switch answer. On a stale
+ * outside-project refusal (`project_accounts_not_allowed`), reads the list
+ * again and re-opens the question with the new names without sending anything
+ * by itself (#4643 Step B). */
+export async function resolveAccountSwitchAnswer(input: {
+  readonly answer: SessionAccountOutcome;
+  readonly accounts: readonly SessionAccountChoice[];
+  readonly accountId: string | null;
+  readonly confirmOutsideProject?: OutsideProjectConfirm;
+  readonly notice: (answer: SessionAccountOutcome) => AccountNotice | undefined;
+  readonly reloadAccounts: () => Promise<SessionAccountOutcome>;
+}): Promise<{
+  readonly accounts: readonly SessionAccountChoice[];
+  readonly confirm?: SessionAccountChoice;
+  readonly notice?: AccountNotice;
+}> {
+  const { answer, accounts, accountId, confirmOutsideProject, notice, reloadAccounts } = input;
+  if (
+    answer.outcome === "refused" &&
+    answer.code === "project_accounts_not_allowed" &&
+    confirmOutsideProject !== undefined
+  ) {
+    try {
+      const refreshed = await reloadAccounts();
+      if (refreshed.outcome !== "refused") {
+        const reask = refreshedChoiceToReask(refreshed.accounts, accountId);
+        // Re-open the question only if the account is now in the set or its
+        // confirmation facts changed since what was sent; otherwise show Step
+        // A's notice instead of looping on the same question.
+        const changed =
+          reask !== undefined &&
+          (outsideProjectName(reask) === undefined ||
+            !sameOutsideConfirm(outsideProjectConfirm(reask), confirmOutsideProject));
+        if (changed) return { accounts: refreshed.accounts, confirm: reask };
+        return { accounts: refreshed.accounts, notice: notice(answer) };
+      }
+    } catch {
+      // Fall through to the computer's refusal when re-reading fails.
+    }
+    return { accounts, notice: notice(answer) };
+  }
+  if (answer.outcome === "refused" && answer.code === "project_accounts_other_app") {
+    return { accounts: withoutOutsideProjectConfirm(accounts), notice: notice(answer) };
+  }
+  return {
+    accounts: answer.accounts.length > 0 ? answer.accounts : accounts,
+    notice: notice(answer),
+  };
+}
+
 /** A notice the sheet shows above the list, and how it is drawn. */
 export interface AccountNotice {
   readonly tone: "done" | "waiting" | "error";
@@ -191,6 +340,12 @@ export function stayedAccount(
   return choice.pending ? accounts.find((account) => account.current) : undefined;
 }
 
+/** Context for localized refusal messages that name the computer and project. */
+export interface AccountOutcomeContext {
+  readonly computer?: string;
+  readonly project?: string;
+}
+
 /**
  * A press on `choice` that is sent: the account the computer is asked for,
  * what the sheet says of its answer, and `key`, which tells one press from
@@ -201,13 +356,23 @@ export function stayedAccount(
 export function accountPress(
   accounts: readonly SessionAccountChoice[],
   choice: SessionAccountChoice,
-): { accountId: string | null; key: string; notice: (answer: SessionAccountOutcome) => AccountNotice | undefined } {
+  context?: AccountOutcomeContext,
+): {
+  accountId: string | null;
+  key: string;
+  confirmOutsideProject?: OutsideProjectConfirm;
+  notice: (answer: SessionAccountOutcome) => AccountNotice | undefined;
+} {
   const stays = stayedAccount(accounts, choice);
   const accountId = choiceId(stays ?? choice);
+  const confirmOutsideProject = stays ? undefined : outsideProjectConfirm(choice);
+  const project = outsideProjectName(choice) ?? context?.project;
+  const outcomeContext = context || project ? { ...context, ...(project ? { project } : {}) } : undefined;
   return {
     accountId,
     key: `${stays ? "stay" : "switch"}:${accountId ?? ""}`,
-    notice: (answer) => outcomeNotice(answer, accountName(choice), stays && accountName(stays)),
+    ...(confirmOutsideProject ? { confirmOutsideProject } : {}),
+    notice: (answer) => outcomeNotice(answer, accountName(choice), stays && accountName(stays), outcomeContext),
   };
 }
 
@@ -219,7 +384,12 @@ export function accountPress(
  * `target` is the account that was pressed. `stays` is the account the
  * session keeps when that press took a waiting switch back.
  */
-export function outcomeNotice(answer: SessionAccountOutcome, target: string, stays?: string): AccountNotice | undefined {
+export function outcomeNotice(
+  answer: SessionAccountOutcome,
+  target: string,
+  stays?: string,
+  context?: AccountOutcomeContext,
+): AccountNotice | undefined {
   if (stays !== undefined) {
     if (answer.outcome === "switched") {
       return { tone: "done", text: t("account.notice.stayed", { current: stays, account: target }) };
@@ -233,7 +403,7 @@ export function outcomeNotice(answer: SessionAccountOutcome, target: string, sta
       return { tone: "error", text: t("account.refused.cancelFailed") };
     }
     // Anything else is about the account the computer was asked for.
-    return outcomeNotice(answer, stays);
+    return outcomeNotice(answer, stays, undefined, context);
   }
   switch (answer.outcome) {
     case "listed":
@@ -245,7 +415,7 @@ export function outcomeNotice(answer: SessionAccountOutcome, target: string, sta
     case "in_progress":
       return { tone: "waiting", text: t("account.notice.inProgress") };
     case "refused":
-      return { tone: "error", text: refusalText(answer.code, answer.detail) };
+      return { tone: "error", text: refusalText(answer.code, answer.detail, context) };
   }
 }
 
@@ -259,7 +429,30 @@ const REFUSALS: Readonly<Record<string, string>> = {
   screen_silent: "account.refused.screenSilent",
 };
 
-export function refusalText(code: string | null, detail: string | null): string {
+export function refusalText(
+  code: string | null,
+  detail: string | null,
+  context?: AccountOutcomeContext,
+): string {
+  const kept = code === "project_accounts_not_allowed" && detail?.match(/^(.+) is kept for (.+)\.$/);
+  if (kept) {
+    return kept[1] === "default"
+      ? t("account.keptForDefault", { projects: kept[2] })
+      : t("account.keptFor", { account: kept[1], projects: kept[2] });
+  }
+  if (code === "phone_not_allowed" && context?.computer) {
+    return t("account.refused.phoneNotAllowed", { computer: context.computer });
+  }
+  if (
+    (code === "project_accounts_not_allowed" || code === "project_accounts_other_app") &&
+    context?.project &&
+    context?.computer
+  ) {
+    return t("account.outsideProject", { project: context.project, computer: context.computer });
+  }
+  if (code === "project_accounts_unreadable" && context?.project && context?.computer) {
+    return t("new.projectAccounts.unreadable", { project: context.project, computer: context.computer });
+  }
   const key = code ? REFUSALS[code] : undefined;
   if (key) return t(key);
   return detail?.trim() || t("account.refused.unknown");

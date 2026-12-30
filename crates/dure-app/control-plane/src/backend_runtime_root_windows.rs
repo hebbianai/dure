@@ -8,19 +8,27 @@ use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use dure_backend_client::local_stream::is_pipe_of_a_backend;
 use dure_private_files::{assert_owner_directory, create_private_directory};
 use sha2::{Digest, Sha256};
 
 use super::{ControlPlaneError, private_record};
 
-#[path = "backend_endpoint.rs"]
-mod endpoint;
+use dure_provider_runtime::backend_runtime_root as endpoint;
 pub(crate) use endpoint::endpoint_in;
 use endpoint::pipe_named;
 
 const NAMES_FILE: &str = "local-names";
 
-/// What the names are made from.
+fn random_bytes() -> Result<[u8; 32], ControlPlaneError> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| {
+        ControlPlaneError::Message(format!("random names for the backend failed: {error}"))
+    })?;
+    Ok(bytes)
+}
+
+/// What the names are made from that stay when a backend starts again.
 #[derive(Clone, Eq, PartialEq)]
 struct Names([u8; 32]);
 
@@ -47,12 +55,8 @@ impl Names {
     }
 
     fn make(root: &Path) -> Result<Self, ControlPlaneError> {
-        let mut bytes = [0_u8; 32];
-        getrandom::fill(&mut bytes).map_err(|error| {
-            ControlPlaneError::Message(format!("random names for the backend failed: {error}"))
-        })?;
         // Another process may have made them meanwhile: the first ones stay.
-        private_record::create_bytes(&root.join(NAMES_FILE), &bytes)?;
+        private_record::create_bytes(&root.join(NAMES_FILE), &random_bytes()?)?;
         Self::read(root)?.ok_or(ControlPlaneError::Invalid(
             "the backend's local names are missing",
         ))
@@ -90,21 +94,53 @@ impl BackendRuntimeRoot {
         Ok(pipe_named(digest))
     }
 
-    pub(crate) fn control_plane_socket(
+    /// The pipe of the backend `generation`, which starts and holds its lock: a
+    /// new one at every start. It is kept before the backend listens there, for
+    /// who looks for one that has not published its record yet.
+    pub(crate) fn socket_to_serve(&self, generation: &str) -> Result<PathBuf, ControlPlaneError> {
+        let socket = pipe_named(Sha256::new_with_prefix(random_bytes()?));
+        private_record::write_bytes(
+            &socket_name_path(&self.durable, generation),
+            socket.as_os_str().as_encoded_bytes(),
+        )?;
+        Ok(socket)
+    }
+
+    /// Whether a backend's record can name `socket`. Which pipe it is stands
+    /// only there, in a file that nobody but this account can write.
+    #[expect(clippy::unused_self, reason = "on macOS and Linux it takes the root")]
+    pub(crate) fn may_serve_at(
         &self,
         schema_version: u16,
-        generation: &str,
-    ) -> Result<PathBuf, ControlPlaneError> {
+        _generation: &str,
+        socket: &Path,
+    ) -> bool {
         // The first backend for Windows writes schema 5.
-        if schema_version != 5 {
-            return Err(ControlPlaneError::Invalid(
-                "control-plane descriptor schema is unsupported",
-            ));
-        }
-        self.address_for(&generation_socket_path(&self.durable, generation))
+        schema_version == 5 && is_pipe_of_a_backend(socket)
     }
 }
 
+/// Where the backend `generation` serves, of which `recorded` is kept. That
+/// may be from before it started again; the name of its last start is not.
+pub(crate) fn socket_served(
+    root: &Path,
+    generation: &str,
+    recorded: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let started_with = || {
+        let name = private_record::read(&socket_name_path(root, generation)).ok()??;
+        let socket = PathBuf::from(String::from_utf8(name).ok()?);
+        is_pipe_of_a_backend(&socket).then_some(socket)
+    };
+    started_with().or(recorded)
+}
+
+/// Keeps the name of the pipe that the backend `generation` started with last.
+pub(crate) fn socket_name_path(root: &Path, generation: &str) -> PathBuf {
+    root.join(format!("control-plane.{generation}.pipe"))
+}
+
+#[cfg(test)]
 pub(crate) fn generation_socket_path(root: &Path, generation: &str) -> PathBuf {
     root.join(dure_app::generation_socket_name(generation))
 }
@@ -149,6 +185,8 @@ pub(crate) fn name_for_test(root: &Path) {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -169,6 +207,37 @@ mod tests {
 
         let other = ensure(&home.path().join("other")).unwrap();
         assert_ne!(address(&other, "claude/host"), first);
+    }
+
+    #[test]
+    fn every_start_of_a_backend_gets_a_name_of_its_own() {
+        let home = tempfile::tempdir().unwrap();
+        let root = ensure(&home.path().join("dure")).unwrap();
+        let start = || root.socket_to_serve("local-v1-same").unwrap();
+        let served = |recorded: Option<&PathBuf>| {
+            let recorded = recorded.cloned();
+            socket_served(root.durable(), "local-v1-same", recorded)
+        };
+        assert_eq!(served(None), None);
+        let first = start();
+        // One of an earlier release kept no name, so its record counts.
+        fs::remove_file(socket_name_path(root.durable(), "local-v1-same")).unwrap();
+        assert_eq!(served(Some(&first)).as_ref(), Some(&first));
+        let second = start();
+        assert_ne!(first, second);
+        assert_eq!(served(None).as_ref(), Some(&second));
+        assert_eq!(served(Some(&first)).as_ref(), Some(&second));
+        for socket in [&first, &second] {
+            assert!(root.may_serve_at(5, "local-v1-same", socket));
+        }
+
+        assert!(!root.may_serve_at(4, "local-v1-same", &first));
+        for other in [r"\\.\pipe\other", r"C:\Users\Pat\file", ""] {
+            assert!(
+                !root.may_serve_at(5, "local-v1-same", Path::new(other)),
+                "{other:?}"
+            );
+        }
     }
 
     #[test]

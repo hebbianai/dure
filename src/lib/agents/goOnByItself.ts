@@ -20,14 +20,25 @@ export type GoOnLists = Pick<
 	"goOnWith" | "terminalsGoOnWith"
 >;
 
-/** Whether Dure moves `from`'s agents to another provider by itself. Back to
- * Claude they go by a person's press alone so far. */
-export function goesOnByItself(from: Provider): boolean {
-	return from === "claude";
-}
-
 /** Which of `GoOnLists` an agent goes by. */
 export type GoOnList = keyof GoOnLists;
+
+/** Whether Dure moves `from`'s agents to another provider by itself. */
+export function goesOnByItself(from: Provider): boolean {
+	return from === "claude" || from === "codex";
+}
+
+/** What a backend declares when its agents that go by `list` go on with `to`
+ * by themselves, beside having the lists: an older one takes Claude into them
+ * and moves nobody there. */
+export function goesOnCapabilities(to: Provider, list: GoOnList): readonly string[] {
+	if (to !== "claude") return [];
+	return [
+		list === "goOnWith"
+			? "account_recovery.go_on_with.to_claude.v1"
+			: "account_recovery.terminals_go_on_with.to_claude.v1",
+	];
+}
 
 /** Both lists as `change` leaves them, to save together: a save that names
  * only the Chats' would shorten the terminals' too. Without the terminals'

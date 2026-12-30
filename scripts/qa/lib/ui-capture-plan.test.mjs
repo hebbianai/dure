@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { issueTitles, teamProgress } from "../work-side.fixture-issues.ts";
 import {
   parseUiCaptureArguments,
   UI_CAPTURE_FIXTURES,
@@ -12,6 +13,23 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
+  it("shows removal pauses after setup in both modes, languages and themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["backend-setup-paused"]);
+    for (const lang of ["en", "ko"]) {
+      for (const state of ["pro-one", "pro-many", "basic-one", "basic-many"]) {
+        const scene = `setup-paused-${state}-${lang}`;
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
+  it("shows the Work digest deadline in English and Korean, wide and narrow", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-digest"]);
+    for (const scene of ["digest", "digest-ko", "digest-narrow", "digest-narrow-ko"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
   it("captures provider rules and a saved Hermes bypass in both themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["permission-words"]);
     for (const scene of ["settings-off", "settings-on", "permissions-goose", "permissions-claude", "permissions-oh-my-pi"]) {
@@ -92,6 +110,13 @@ it.each([960, 360])("shows Gemini setup at %i in both languages and themes", (wi
 });
 
 describe("ui:capture fixtures", () => {
+  it("captures given and declined secret replies in English and Korean", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-secret"]);
+    for (const scene of ["held", "declined", "held-ko", "declined-ko"]) {
+      expect(views).toContainEqual({ scene, theme: "dark" });
+    }
+  });
+
   it("shows short, folded, open and notice queues in a full and a small chat pane", () => {
     for (const [name, width, height] of [["chat-queue", 760, 480], ["chat-queue-narrow", 320, 400]]) {
       const fixture = UI_CAPTURE_FIXTURES[name];
@@ -115,6 +140,18 @@ describe("ui:capture fixtures", () => {
     }
   });
 
+  it("captures Work suggested replies at both widths and in both themes", () => {
+    const fixture = UI_CAPTURE_FIXTURES["work-questions"];
+    const views = uiCaptureViews(fixture);
+    for (const state of ["choices", "choices-long", "choices-sent", "choices-refused", "choices-ko"]) {
+      for (const scene of [state, `${state}-narrow`]) {
+        const viewport = fixture.viewportForScene?.(scene) ?? fixture.viewport;
+        expect(viewport.width).toBe(scene === state ? 900 : 400);
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
   it("shows the Work limit warning beside a folder question at three window widths", () => {
     for (const width of [1440, 1000, 720]) {
       const fixture = UI_CAPTURE_FIXTURES[`work-corner-${width}`];
@@ -130,7 +167,7 @@ describe("ui:capture fixtures", () => {
       const fixture = UI_CAPTURE_FIXTURES[width === 320 ? "accounts-setup-narrow" : "accounts-setup"];
       expect(fixture?.viewport.width).toBe(width);
       expect(uiCaptureViews(fixture)).toEqual(
-        (width === 320 ? ["en", "ko", "fr"] : ["en", "ko", "dialog"]).flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+        (width === 320 ? ["en", "ko", "fr"] : ["en", "ko", "dialog", "keep", "keep-ko", "keep-menu", "keep-menu-ko"]).flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
       );
     }
   });
@@ -189,6 +226,28 @@ describe("ui:capture fixtures", () => {
     }
   });
 
+  it("shows unstaffed issues and claimed jobs in Work in both themes", () => {
+    for (const [fixture, scenes] of Object.entries({
+      "work-unfinished": ["claim", "claim-four", "claim-interrupted", "claim-ended", "claim-long", "claim-four-ko"],
+      "work-side": ["team-progress", "team-progress-narrow", "team-progress-ko", "team-solo"],
+    })) {
+      const views = uiCaptureViews(UI_CAPTURE_FIXTURES[fixture]);
+      for (const scene of scenes) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
+  it("pairs an unstaffed title with the claimed agent that asks a question in team-progress", () => {
+    const lead = { id: "lead" };
+    const waiting = { id: "token-migration" };
+    const { agents, items } = teamProgress(false, 1, lead, { id: "runner" }, waiting);
+    expect(agents).toContain(waiting);
+    expect(items).toContainEqual(expect.objectContaining({ issue: "410", lead: lead.id, owner: waiting.id }));
+    const unstaffed = items.find((item) => item.state === "no_worker");
+    expect(issueTitles[unstaffed.issue]).toBe("Refresh expired tokens");
+  });
+
   it("shows command messages in both languages at the minimum and a wider window size", () => {
     for (const width of [900, 1200]) {
       const fixture = UI_CAPTURE_FIXTURES[width === 900 ? "backend-commands-narrow" : "backend-commands"];
@@ -209,6 +268,13 @@ describe("ui:capture fixtures", () => {
         ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"]
           .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
       );
+    }
+  });
+
+  it("shows unlisted namesakes in Work search in both languages and themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-search"]);
+    for (const scene of ["unlisted", "unlisted-ko", "same-day", "same-day-ko"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
     }
   });
 

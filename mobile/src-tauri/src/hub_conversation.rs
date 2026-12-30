@@ -285,7 +285,7 @@ fn background_work_on_stream<S: Read + Write>(
 
 /// One prompt on an open stream. See [`write_on_stream`] for why only an
 /// unwritten greeting is an error.
-fn prompt_on_stream<S: Read + Write>(
+pub(crate) fn prompt_on_stream<S: Read + Write>(
     stream: &mut S,
     token: &str,
     request: HubRequest,
@@ -838,6 +838,8 @@ pub enum AgentChatActionInput {
     Send {
         #[serde(flatten)]
         target: AgentChatTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_interaction_session_id: Option<String>,
         action_id: String,
         text: String,
     },
@@ -873,17 +875,27 @@ pub(crate) fn agent_chat_action_request(
     Ok(match input {
         AgentChatActionInput::Send {
             target,
+            expected_interaction_session_id,
             action_id,
             text,
         } => {
             valid(&action_id)?;
             let text = conversation::normalize_agent_prompt(&text)
                 .map_err(|error| refused(error.to_string()))?;
-            HubRequest::AgentChatSendV1 {
-                box_id: target.box_id,
-                agent_id: target.agent_id,
-                action_id,
-                text,
+            match expected_interaction_session_id {
+                Some(interaction_session_id) => HubRequest::AgentChatAlertSendV1 {
+                    box_id: target.box_id,
+                    agent_id: target.agent_id,
+                    interaction_session_id,
+                    action_id,
+                    text: text.into(),
+                },
+                None => HubRequest::AgentChatSendV1 {
+                    box_id: target.box_id,
+                    agent_id: target.agent_id,
+                    action_id,
+                    text,
+                },
             }
         }
         AgentChatActionInput::Interrupt {
@@ -1410,6 +1422,7 @@ pub(crate) mod tests {
 
     fn chat_send(text: &str) -> HubRequest {
         agent_chat_action_request(AgentChatActionInput::Send {
+            expected_interaction_session_id: None,
             target: chat_target(),
             action_id: "press-1".to_string(),
             text: text.to_string(),
@@ -1577,6 +1590,7 @@ pub(crate) mod tests {
         assert_eq!(text, "one\ntwo");
         for input in [
             AgentChatActionInput::Send {
+                expected_interaction_session_id: None,
                 target: chat_target(),
                 action_id: "press-1".to_string(),
                 text: "  ".to_string(),

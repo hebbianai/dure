@@ -28,6 +28,8 @@ export interface PushActivation {
 	readonly hub: string;
 	readonly sessionId: string;
 	readonly openWork?: boolean;
+	/** Only the phone's own delivery notice can return a draft. */
+	readonly unsent?: Unsent;
 	/**
 	 * Allow once or Deny, pressed on the alert while approvals need Face ID:
 	 * the app opened so its approval sheet can ask.
@@ -145,7 +147,7 @@ export function activatedRow(
 ): UnifiedRow | undefined {
 	const agent = alertedAgent(activation, listing);
 	return rows.find((row) => agent(row) && (sourceOpenable(row.source) ||
-		(activation.chatAnswer && row.source.kind === "hub" && row.source.session.agent_chat)));
+		((activation.chatAnswer || activation.unsent) && row.source.kind === "hub" && row.source.session.agent_chat)));
 }
 
 /**

@@ -6,7 +6,7 @@ import { PROVIDERS, type Agent, type Provider } from "@/types";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { forkAgent } from "@/lib/agents/fork";
-import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
+import { serverStartFailure } from "@/lib/agents/serverStartFailure";
 import { providerForkInheritsConversation } from "@/lib/agents/providerForkCapability";
 import {
   ContextMenu,
@@ -45,7 +45,7 @@ function useAgentFork(agent: Agent, presentFork: AgentForkPresenter) {
       try {
         forked = await forkAgent(agent.id, provider);
       } catch (e) {
-        await messageDialog(t("common.forkFailed", { e: serverSignInNeeded(e) ?? String(e) }), {
+        await messageDialog(t("common.forkFailed", { e: serverStartFailure(e) ?? String(e) }), {
           kind: "error",
         });
         return;

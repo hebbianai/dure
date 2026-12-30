@@ -1,13 +1,13 @@
 //! Architectural enforcement test for per-project allowed account sets (#4643, #3734).
 //!
-//! Lists EVERY production site in `dure-control-plane` that picks an account,
+//! Lists EVERY production site in the backend and provider runtime that picks an account,
 //! reads the global recovery policy, computes signed-out automatic switches,
 //! observes a recovery pool, checks an account/provider move boundary, or moves
 //! an agent between projects, with EXACT per-file counts for every tracked
 //! pattern.
 //!
 //! Fails if:
-//! 1. A new call site is added anywhere in `control-plane/src/` — even inside
+//! 1. A new call site is added in either source tree — even inside
 //!    an already-listed file such as `lib.rs` — without being audited here.
 //! 2. Any enforced site stops calling `project_accounts::` (or its audited
 //!    single owner).
@@ -39,7 +39,7 @@ struct AuditedSite {
     counts: &'static [(&'static str, usize)],
 }
 
-/// Every production file under `crates/dure-app/control-plane/src/` that picks
+/// Every production file under the backend and provider source roots that picks
 /// an account, reads the global recovery policy, evaluates a move/start
 /// boundary, or moves an agent between projects.
 const AUDITED_SITES: &[AuditedSite] = &[
@@ -47,11 +47,16 @@ const AUDITED_SITES: &[AuditedSite] = &[
     AuditedSite {
         file: "account_usage/lead_notices.rs",
         role: SiteRole::Enforced,
-        counts: &[("observe_pool(", 1), (".provider_recovery_policy(", 1)],
+        counts: &[
+            ("project_accounts::effective_recovery_policy_for_agent(", 1),
+            (".needs_check()", 2),
+            ("observe_pool(", 1),
+            (".provider_recovery_policy(", 1),
+        ],
     },
     // Recovery turn preparation (passes effective per-project policy from `agent_recovery.rs`).
     AuditedSite {
-        file: "agent_conversation.rs",
+        file: "provider-runtime/agent_conversation.rs",
         role: SiteRole::Delegates("prepare_agent_recovery_turn_with_policy("),
         counts: &[("prepare_agent_recovery_turn_with_policy(", 1)],
     },
@@ -60,6 +65,9 @@ const AUDITED_SITES: &[AuditedSite] = &[
         file: "agent_recovery.rs",
         role: SiteRole::Enforced,
         counts: &[
+            ("project_accounts::effective_set_for_agent(", 1),
+            ("project_accounts::effective_recovery_policy_for_agent(", 8),
+            (".needs_check()", 7),
             ("observe_pool(", 3),
             ("observe_recovery_pool(", 1),
             ("prepare_agent_recovery_with_policy(", 1),
@@ -71,37 +79,57 @@ const AUDITED_SITES: &[AuditedSite] = &[
     AuditedSite {
         file: "agent_runtime_transition_apply/admission.rs",
         role: SiteRole::Enforced,
-        counts: &[],
+        counts: &[("project_accounts::check_agent_account_switch(", 1)],
     },
     // Moving an agent between projects (widening refusal for CLI/agent).
     AuditedSite {
         file: "agent_runtime_transition_apply/project_move.rs",
         role: SiteRole::Enforced,
-        counts: &[("AgentRuntimeWorkspaceMoveV1", 2)],
+        counts: &[
+            ("project_accounts::check_project_move(", 1),
+            ("AgentRuntimeWorkspaceMoveV1", 2),
+        ],
     },
     // Cross-provider moves (`go_on_with` / explicit provider move).
     AuditedSite {
         file: "agent_runtime_transition_apply/provider_move.rs",
         role: SiteRole::Enforced,
-        counts: &[(".provider_recovery_policy(", 2)],
+        counts: &[
+            (".keep_refusal(", 1),
+            ("project_accounts::effective_set_for_agent(", 1),
+            (".needs_check()", 2),
+            (".provider_recovery_policy(", 2),
+            ("decide_account_move(", 1),
+        ],
     },
     // Repair/replacement successor account switches.
     AuditedSite {
         file: "agent_runtime_transition_apply/replacement.rs",
         role: SiteRole::Enforced,
-        counts: &[],
+        counts: &[("project_accounts::check_agent_account_switch(", 1)],
     },
     // Automatic & explicit agent starts, cloud starts, cross-project helpers.
     AuditedSite {
         file: "agent_spawn_preview.rs",
         role: SiteRole::Enforced,
-        counts: &[],
+        counts: &[
+            ("project_accounts::check_conversation_resume(", 1),
+            ("project_accounts::effective_set_for_start(", 1),
+            ("project_accounts::check_account_start(", 4),
+            (".needs_check()", 3),
+        ],
     },
     // Automatic account selection (New, cloud `for_cloud`, limit moves, suggestions).
     AuditedSite {
         file: "agent_spawn_preview/account.rs",
         role: SiteRole::Enforced,
         counts: &[
+            ("project_accounts::effective_set_for_agent(", 1),
+            ("project_accounts::allowed_start_logins(", 1),
+            ("project_accounts::build_effective_policy(", 2),
+            ("project_accounts::effective_set_for_start(", 1),
+            ("project_accounts::check_account_start(", 3),
+            (".needs_check()", 1),
             ("best_launch_account(", 1),
             ("observe_pool(", 1),
             ("observe_recovery_pool(", 1),
@@ -113,6 +141,13 @@ const AUDITED_SITES: &[AuditedSite] = &[
         file: "agent_spawn_preview/provider.rs",
         role: SiteRole::Enforced,
         counts: &[
+            ("project_accounts::allowed_start_logins(", 1),
+            (
+                "project_accounts::effective_set_for_start_optional_project(",
+                1,
+            ),
+            ("project_accounts::check_account_start(", 1),
+            (".needs_check()", 1),
             ("best_provider_for_launch(", 1),
             (".provider_recovery_policy(", 1),
         ],
@@ -121,13 +156,20 @@ const AUDITED_SITES: &[AuditedSite] = &[
     AuditedSite {
         file: "agent_spawn_preview/provider/suggest.rs",
         role: SiteRole::Enforced,
-        counts: &[],
+        counts: &[
+            ("project_accounts::effective_set_for_project(", 1),
+            ("project_accounts::effective_set_in(", 1),
+        ],
     },
     // Cloud destination choice (`agent_spawn.choose_place`) and blocked-account hint.
     AuditedSite {
         file: "agent_start/destination.rs",
         role: SiteRole::Enforced,
         counts: &[
+            ("project_accounts::build_effective_policy(", 1),
+            ("project_accounts::effective_set_for_start(", 1),
+            ("project_accounts::check_account_start(", 1),
+            (".needs_check()", 1),
             ("agent_spawn_preview::for_cloud(", 1),
             (".provider_recovery_policy(", 1),
         ],
@@ -136,13 +178,25 @@ const AUDITED_SITES: &[AuditedSite] = &[
     AuditedSite {
         file: "agent_start_queue.rs",
         role: SiteRole::Enforced,
-        counts: &[("observe_recovery_pool(", 1)],
+        counts: &[
+            ("project_accounts::build_effective_policy(", 1),
+            ("project_accounts::effective_set_for_start(", 1),
+            (".needs_check()", 1),
+            ("observe_recovery_pool(", 1),
+        ],
     },
     // Apply-time spawn re-check and `workflow.delegate_once` launch check.
     AuditedSite {
         file: "lib.rs",
         role: SiteRole::Enforced,
-        counts: &[("workflow_launch::launch_independent(", 1)],
+        counts: &[
+            ("project_accounts::effective_set_for_agent(", 1),
+            ("project_accounts::check_conversation_resume(", 1),
+            ("project_accounts::effective_set_for_start(", 1),
+            ("project_accounts::check_account_start(", 2),
+            (".needs_check()", 3),
+            ("workflow_launch::launch_independent(", 1),
+        ],
     },
     // Display-only: reports whether global recovery is on for an unattempted limit stop.
     AuditedSite {
@@ -150,47 +204,95 @@ const AUDITED_SITES: &[AuditedSite] = &[
         role: SiteRole::DisplayOnly,
         counts: &[(".provider_recovery_policy(", 1)],
     },
+    // Schedule history projects the same refusal as launch admission.
+    AuditedSite {
+        file: "schedule_runtime/observation.rs",
+        role: SiteRole::Enforced,
+        counts: &[
+            ("project_accounts::effective_set_for_project(", 1),
+            ("project_accounts::check_account_start(", 1),
+        ],
+    },
+    // New Agent on the phone must check even projects with no set.
+    AuditedSite {
+        file: "phone_hub/new_agents.rs",
+        role: SiteRole::Enforced,
+        counts: &[
+            (".keep_refusal(", 1),
+            ("project_accounts::effective_set_in(", 1),
+            (".needs_check()", 1),
+        ],
+    },
     // Limit-move offer picker (delegates to `agent_spawn_preview::candidate`
     // and checks every member's project set via `project_accounts::`).
     AuditedSite {
         file: "phone_hub/limit_moves.rs",
         role: SiteRole::Enforced,
-        counts: &[("agent_spawn_preview::candidate(", 1)],
+        counts: &[
+            ("project_accounts::effective_set_for_agent(", 1),
+            ("project_accounts::check_account_start(", 1),
+            ("agent_spawn_preview::candidate(", 1),
+        ],
     },
     // Phone hub recovery hold and signed-out switch projection.
     AuditedSite {
         file: "phone_hub/recovery.rs",
         role: SiteRole::Enforced,
-        counts: &[],
+        counts: &[("project_accounts::signed_out_switches(", 2)],
     },
     // Phone hub signed-out recovery alert watch.
     AuditedSite {
         file: "phone_hub/watch.rs",
         role: SiteRole::Enforced,
-        counts: &[],
+        counts: &[("project_accounts::signed_out_switches_on(", 1)],
     },
     // Recovery pool observation (used by recovery, New account choice, and moves).
     AuditedSite {
-        file: "provider_credential_profile.rs",
-        role: SiteRole::Enforced,
-        counts: &[("observe_recovery_pool(", 1)],
+        file: "provider-runtime/provider_credential_profile.rs",
+        role: SiteRole::Delegates("dure_app::decide_account_move("),
+        counts: &[
+            (".needs_check()", 6),
+            ("observe_recovery_pool(", 1),
+            ("decide_account_move(", 1),
+        ],
     },
     // Recovery API: enforces `project_accounts::` for waits/holds/switches;
     // the single `.provider_recovery_policy(` is display-only (`provider_recovery.get`).
     AuditedSite {
         file: "provider_recovery_api.rs",
         role: SiteRole::Enforced,
-        counts: &[(".provider_recovery_policy(", 1)],
+        counts: &[
+            ("project_accounts::signed_out_switches(", 1),
+            ("project_accounts::effective_recovery_policy_for_agent(", 1),
+            (".provider_recovery_policy(", 1),
+        ],
     },
 ];
 
 /// Account-picking, global recovery list, signed-out switch, and move-boundary
-/// patterns counted per production file under `crates/dure-app/control-plane/src/`.
+/// patterns counted per production file under the backend and provider source roots.
 const TRACKED_PATTERNS: &[&str] = &[
+    ".keep_refusal(",
+    "project_accounts::effective_set_for_agent(",
+    "project_accounts::effective_set_for_project(",
+    "project_accounts::check_conversation_resume(",
     "best_launch_account(",
+    ".needs_check()",
+    "project_accounts::effective_set_in(",
+    "project_accounts::effective_recovery_policy_for_agent(",
+    "project_accounts::check_agent_account_switch(",
+    "project_accounts::check_project_move(",
+    "project_accounts::check_account_start(",
+    "project_accounts::effective_set_for_start(",
+    "project_accounts::build_effective_policy(",
+    "project_accounts::signed_out_switches(",
+    "project_accounts::signed_out_switches_on(",
+    "project_accounts::effective_set_for_start_optional_project(",
+    "project_accounts::allowed_start_logins(",
     "best_provider_for_launch(",
     "observe_pool(",
     "observe_recovery_pool(",
+    "decide_account_move(",
     "cross_provider_move_boundary(",
     "may_move_with(",
     "prepare_agent_recovery(",
@@ -285,6 +387,16 @@ fn every_account_picking_site_is_audited_and_asks_project_accounts() {
     let root = src_root();
     let mut files = BTreeMap::new();
     collect_production_files(&root, &root, &mut files);
+    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../provider-runtime/src");
+    let mut providers = BTreeMap::new();
+    collect_production_files(&runtime, &runtime, &mut providers);
+    for (path, source) in providers {
+        assert!(
+            files
+                .insert(format!("provider-runtime/{path}"), source)
+                .is_none()
+        );
+    }
 
     // 1. Verify the single backend owner itself delegates to `dure_app`'s
     // single pure decision functions.
@@ -292,8 +404,9 @@ fn every_account_picking_site_is_audited_and_asks_project_accounts() {
         .get("project_accounts.rs")
         .expect("project_accounts.rs must exist");
     for required in [
+        ".keep_refusal(",
+        "list_account_keeps(",
         "decide_account_start(",
-        "decide_account_move(",
         "effective_recovery_policy(",
         "project_move_allowed_without_person(",
     ] {
@@ -302,6 +415,9 @@ fn every_account_picking_site_is_audited_and_asks_project_accounts() {
             "project_accounts.rs must delegate to dure_app::{required}"
         );
     }
+
+    // Both move sites use the domain decision directly.
+    assert!(!owner.contains("decide_account_move("));
 
     let tracked_set: BTreeSet<&str> = TRACKED_PATTERNS.iter().copied().collect();
     let mut expected_counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();

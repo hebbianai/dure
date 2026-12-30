@@ -56,7 +56,7 @@ impl UncheckedStream {
 pub enum PeerRefused {
     /// It belongs to another account.
     OtherAccount,
-    /// One side runs as administrator on Windows and the other does not.
+    /// Only one side runs as administrator on Windows, or in a sandbox.
     OtherRights,
     /// It could not be asked, as when it has just ended.
     Unknown,
@@ -67,7 +67,7 @@ impl std::fmt::Display for PeerRefused {
         formatter.write_str(match self {
             Self::OtherAccount => "the other end belongs to another account",
             Self::OtherRights => {
-                "one side runs as administrator and the other does not; start both the same way"
+                "only one side runs as administrator or in a sandbox; start both the same way"
             }
             Self::Unknown => "whose the other end is could not be checked",
         })
@@ -134,6 +134,10 @@ fn of_this_account(uid: u32) -> Result<(), PeerRefused> {
 /// copy of it; on Windows tokio's own read buffer may. A line that ends early
 /// was cut at the limit, or its client left.
 pub use platform::first_line;
+/// Whether the other end is open and has sent nothing that is still unread on
+/// `stream`, without waiting. On Windows a byte that is only just arriving
+/// may be missed.
+pub use platform::nothing_waits;
 /// Whether the other end closed `stream`. One that only finished sending is
 /// still there.
 pub use platform::other_end_left;

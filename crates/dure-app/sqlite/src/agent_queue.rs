@@ -10,13 +10,13 @@ use dure_app::{
     AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentRuntimeSelectionV1,
     AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
     AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, DomainStoreErrorV1,
-    DomainStoreFuture,
+    DomainStoreFuture, ProviderIdV1,
 };
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use crate::SqliteDomainStore;
-use crate::agent_queued_steer::{Waiting, next_for_person_turn_on, next_on};
+use crate::agent_queued_steer::{Waiting, ended_unread_on, next_for_person_turn_on, next_on};
 use crate::agent_runtime_transition::{active_transition_on, selection_on};
 use crate::agent_timeline::{
     active_turn_for_session, append_item_on, binding_for_agent_on, pending_for_runtime,
@@ -427,6 +427,32 @@ pub(crate) async fn cancel_pending_on(
     Ok(())
 }
 
+/// Withdraws the handover to `binding`'s provider that an unsettled move left
+/// unread, when the Agent goes back to `source`, which it moved away from:
+/// that provider knows the work. What else waits comes along.
+pub(crate) async fn withdraw_handover_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    source: &ProviderIdV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    for (id, notice) in crate::remote_message_notices::waiting_on(connection, session).await? {
+        if notice.from_provider.as_ref() != Some(source)
+            || notice.provider.as_ref() != Some(&binding.provider_id)
+        {
+            continue;
+        }
+        if let Some(handover) = receipt_on(connection, session, &id).await?
+            && handover.state == AgentQueuedTurnStateV1::Queued
+        {
+            let canceled = AgentQueuedTurnStateV1::Canceled;
+            record_state_on(connection, binding, &handover.intent, canceled, at_ms).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Whether an Agent on `profile` has a chat runtime to start the input
 /// queued in its conversation. A terminal has none.
 const fn runs_queued_input(profile: AgentInteractionProfileV1) -> bool {
@@ -513,16 +539,25 @@ pub(crate) async fn ensure_direct_input_order_on(
         || awaits_handover_on(connection, &binding).await?
         || match delivery {
             DirectInput::Start => has_pending_on(connection, session).await?,
-            DirectInput::Steer(Some(AgentInputOriginV1::Person)) => {
-                next_on(connection, session, &intent.runtime, Waiting::Person)
-                    .await?
-                    .is_some()
-            }
-            DirectInput::Steer(None) => {
-                next_for_person_turn_on(connection, session, &intent.runtime)
-                    .await?
-                    .is_some()
-            }
+            DirectInput::Steer(Some(AgentInputOriginV1::Person)) => next_on(
+                connection,
+                session,
+                &intent.runtime,
+                &intent.turn_id,
+                Some(intent.requested_at_ms),
+                Waiting::Person,
+            )
+            .await?
+            .is_some(),
+            DirectInput::Steer(None) => next_for_person_turn_on(
+                connection,
+                session,
+                &intent.runtime,
+                &intent.turn_id,
+                Some(intent.requested_at_ms),
+            )
+            .await?
+            .is_some(),
         };
     if waiting
         && turn_effect_on(connection, session, &intent.client_message_id)
@@ -826,6 +861,196 @@ async fn queue_start_on(
     Ok(QueueStart::Open { unanswered, next })
 }
 
+/// The handover of a move that left the Agent at rest, when it is what the
+/// queue would start next.
+async fn next_resting_handover_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+) -> Result<Option<(AgentStartTurnIntentV1, dure_app::AgentNoticeV1)>, DomainStoreErrorV1> {
+    let QueueStart::Open {
+        next: Some(next), ..
+    } = queue_start_on(connection, binding, None).await?
+    else {
+        return Ok(None);
+    };
+    let session = &binding.interaction_session_id;
+    let id = &next.client_message_id;
+    let notice = crate::remote_message_notices::notice_on(connection, session, id).await?;
+    Ok(notice
+        .filter(dure_app::AgentNoticeV1::hands_over_at_rest)
+        .map(|notice| (next, notice)))
+}
+
+/// The handovers in this timeline, newest first and each once, which no
+/// provider read ahead of `input`: of a move that left the Agent at rest, and
+/// one whose own turn was refused or ended unread. None where `input` is a
+/// command ([`provider_command`]), and none that `input` or a newer one holds:
+/// a handover given again has a note ahead of it, and one of a later move holds
+/// the one before.
+pub(crate) async fn unread_handovers(
+    pool: &SqlitePool,
+    session: &AgentInteractionSessionIdV1,
+    input: &str,
+) -> Result<Vec<String>, DomainStoreErrorV1> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| map_sqlx("read_unread_handovers", error))?;
+    let binding = required_binding(&mut connection, session).await?;
+    if provider_command(binding.provider_id.as_str(), input) {
+        return Ok(Vec::new());
+    }
+    let read = newest_read_turn_on(&mut connection, &binding).await?;
+    let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(HANDOVERS)
+        .bind(session.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(read.as_ref().map_or(0, |(started, _)| *started))
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_unread_handovers", error))?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let moves: Vec<(i64, &str)> = rows
+        .iter()
+        .map(|(sequence, provider, ..)| (*sequence, provider.as_str()))
+        .collect();
+    let oldest = moves.last().map_or(0, |(sequence, _)| *sequence);
+    // A turn ran on the provider of its own time.
+    let command = |started: i64, input: &str| {
+        let ran_on = moves.iter().find(|(moved, _)| *moved < started);
+        ran_on.is_some_and(|(_, provider)| provider_command(provider, input))
+    };
+    let later = read_turn_on(&mut connection, &binding, oldest, command).await?;
+    // A turn's start stands before the handover it was given itself.
+    let was_read = |at: i64, given: Option<&str>| {
+        let turns = [&read, &later].into_iter().flatten();
+        turns
+            .into_iter()
+            .any(|(started, message)| at < *started || given == Some(message.as_str()))
+    };
+    let mut unread = Vec::new();
+    for (_, _, row, _) in rows
+        .iter()
+        .take_while(|(at, _, _, given)| !was_read(*at, given.as_deref()))
+    {
+        if let AgentTimelineItemBodyV1::Notice { markdown, .. } =
+            serde_json::from_str(row).map_err(|error| serialization("handover", error))?
+            && !input.contains(&markdown)
+            && !unread.iter().any(|told: &String| told.contains(&markdown))
+        {
+            unread.push(markdown);
+        }
+    }
+    Ok(unread)
+}
+
+/// The handovers after ?3, newest first, each with the provider the Agent
+/// moved to, but one whose own turn is being started: that one is on its way.
+/// No index holds them, so ?3 keeps a long conversation from being read whole.
+pub(crate) const HANDOVERS: &str = "\
+    SELECT sequence, json_extract(body_json, '$.notice.provider'), body_json, \
+      client_message_id \
+    FROM agent_timeline_rows AS handover \
+    WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
+      AND body_type = 'notice' \
+      AND json_extract(body_json, '$.notice.fromProvider') IS NOT NULL \
+      AND (turn_id IS NULL OR NOT EXISTS ( \
+        SELECT 1 FROM agent_turn_effects AS effect \
+        WHERE effect.interaction_session_id = handover.interaction_session_id \
+          AND effect.client_message_id = handover.client_message_id \
+          AND effect.state = 'prepared')) \
+    ORDER BY sequence DESC";
+
+/// The newest turn between ?3 and ?4 that a provider accepted.
+pub(crate) const ACCEPTED_START: &str = "\
+    SELECT started.sequence, started.client_message_id \
+    FROM agent_timeline_rows AS started INDEXED BY agent_timeline_rows_lifecycle \
+    CROSS JOIN agent_turn_effects AS effect \
+      ON effect.interaction_session_id = started.interaction_session_id \
+     AND effect.client_message_id = started.client_message_id \
+    WHERE started.interaction_session_id = ?1 AND started.timeline_epoch = ?2 \
+      AND started.body_type = 'lifecycle' AND started.lifecycle_state = 'turn_started' \
+      AND started.sequence > ?3 AND started.sequence < ?4 \
+      AND effect.state = 'accepted' \
+    ORDER BY started.sequence DESC LIMIT 1";
+
+/// Where the newest turn after `since` began that a provider accepted and
+/// read, and its message. A turn doesn't count whose provider's process ended
+/// without reading its message, whatever became of that message since, nor
+/// one whose message `command` takes, by where it stands and its text: that
+/// one was given no handover.
+async fn read_turn_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    since: i64,
+    command: impl Fn(i64, &str) -> bool,
+) -> Result<Option<(i64, AgentClientMessageIdV1)>, DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    let mut started = accepted_start_on(connection, binding, since, i64::MAX).await?;
+    while let Some((mut sequence, message)) = started {
+        // Dure and the provider may each write the start of one turn, which
+        // began at the first.
+        let older = loop {
+            let older = accepted_start_on(connection, binding, since, sequence).await?;
+            match older {
+                Some((first, same)) if same == message => sequence = first,
+                older => break older,
+            }
+        };
+        let commanded = turn_effect_on(connection, session, &message)
+            .await?
+            .is_some_and(|effect| command(sequence, &effect.intent.input));
+        if !commanded && !ended_unread_on(connection, binding, sequence, &message).await? {
+            return Ok(Some((sequence, message)));
+        }
+        started = older;
+    }
+    Ok(None)
+}
+
+async fn accepted_start_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    since: i64,
+    before: i64,
+) -> Result<Option<(i64, AgentClientMessageIdV1)>, DomainStoreErrorV1> {
+    let started: Option<(i64, String)> = sqlx::query_as(ACCEPTED_START)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(since)
+        .bind(before)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_unread_handovers", error))?;
+    let Some((sequence, message)) = started else {
+        return Ok(None);
+    };
+    let message = AgentClientMessageIdV1::new(message)
+        .map_err(|error| corrupt_identifier("client_message_id", error))?;
+    Ok(Some((sequence, message)))
+}
+
+/// A turn whose provider had read every handover before it: what is looked for
+/// stands after it. A message like a command doesn't count
+/// here whatever provider it went to, which only looks further back.
+async fn newest_read_turn_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+) -> Result<Option<(i64, AgentClientMessageIdV1)>, DomainStoreErrorV1> {
+    read_turn_on(connection, binding, 0, |_, input| input.starts_with('/')).await
+}
+
+/// Whether `input` is a command of the provider's own, such as `/review`.
+/// Claude Code knows one only at the very start of what it is given.
+fn provider_command(provider: &str, input: &str) -> bool {
+    let name = input
+        .strip_prefix('/')
+        .and_then(|rest| rest.split(char::is_whitespace).next());
+    // A path is none.
+    provider == "claude" && name.is_some_and(|name| !name.is_empty() && !name.contains('/'))
+}
+
 fn earlier(count: i64) -> Option<AgentInputWaitV1> {
     (count > 0).then_some(AgentInputWaitV1::Earlier { count })
 }
@@ -892,7 +1117,8 @@ async fn queued_wait_on(
     runtime: dure_app::AgentQueueRuntimeV1,
 ) -> Result<Option<AgentInputWaitV1>, DomainStoreErrorV1> {
     if runtime.steers
-        && let Some(steer) = crate::agent_queued_steer::candidate_on(connection, binding).await?
+        && let Some(steer) =
+            crate::agent_queued_steer::candidate_on(connection, binding, None).await?
         && let Some(position) = steer.position_on(connection, id).await?
     {
         return Ok(earlier(position));
@@ -921,6 +1147,16 @@ async fn queued_wait_on(
 }
 
 impl AgentQueuedTurnStore for SqliteDomainStore {
+    fn next_queued_steer_retry_at_ms<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        runtime: &'a AgentProviderRuntimeFenceV1,
+    ) -> DomainStoreFuture<'a, Option<i64>> {
+        Box::pin(crate::agent_queued_steer::next_retry_at_ms(
+            &self.pool, session, runtime,
+        ))
+    }
+
     fn claim_queued_agent_steer<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,
@@ -1284,6 +1520,45 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
         })
     }
 
+    fn take_resting_handover<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        runtime: &'a AgentProviderRuntimeFenceV1,
+        at_ms: i64,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(async move {
+            let failed = |error| map_sqlx("take_resting_handover", error);
+            let mut connection = self.pool.acquire().await.map_err(failed)?;
+            let binding = validate_current_runtime(&mut connection, session, runtime).await?;
+            if next_resting_handover_on(&mut connection, &binding)
+                .await?
+                .is_none()
+            {
+                return Ok(false);
+            }
+            drop(connection);
+            let mut tx = self
+                .pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .map_err(failed)?;
+            let binding = validate_current_runtime(&mut tx, session, runtime).await?;
+            if awaits_handover_on(&mut tx, &binding).await? {
+                return Ok(false);
+            }
+            let Some((handover, notice)) = next_resting_handover_on(&mut tx, &binding).await?
+            else {
+                return Ok(false);
+            };
+            let taken = AgentQueuedTurnStateV1::Dispatched;
+            record_state_on(&mut tx, &binding, &handover, taken, at_ms).await?;
+            crate::agent_timeline::append_notice_on(&mut tx, &binding, &handover, notice, at_ms)
+                .await?;
+            tx.commit().await.map_err(failed)?;
+            Ok(true)
+        })
+    }
+
     fn queued_input_waits<'a>(
         &'a self,
         sessions: &'a [AgentInteractionSessionIdV1],
@@ -1365,16 +1640,20 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 return Ok(None);
             };
             // On a non-deferred start, the person's messages go first unless
-            // the head is Dure's LostAnswer question (#4436), an active
-            // context-action fence, or an unread cut-turn message (#5208).
+            // the head is Dure's LostAnswer question (#4436), the handover to
+            // another provider, which knows nothing of the work before it
+            // (#2857), an active context-action fence, or an unread cut-turn
+            // message (#5208).
             if !defer {
-                let head_is_lost_answer = crate::remote_message_notices::notice_on(
+                let head_stays_first = crate::remote_message_notices::notice_on(
                     &mut tx,
                     session,
                     &queued.client_message_id,
                 )
                 .await?
-                .is_some_and(|n| n.kind == AgentNoticeKindV1::LostAnswer);
+                .is_some_and(|notice| {
+                    notice.kind == AgentNoticeKindV1::LostAnswer || notice.provider.is_some()
+                });
                 let head_is_context_fence =
                     crate::agent_queued_steer::active_context_input_id_on(&mut tx, session)
                         .await?
@@ -1388,7 +1667,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 )
                 .await?;
                 if !selected_person
-                    && !head_is_lost_answer
+                    && !head_stays_first
                     && !head_is_context_fence
                     && !head_is_cut_copy
                 {
@@ -1485,6 +1764,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                         &primary_intent,
                         Some(input_body(None, combined_input)),
                         quiet,
+                        false,
                     )
                     .await?;
                     let secondary: Vec<(
@@ -1551,12 +1831,24 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .await?
                 .filter(|notice| notice.kind != AgentNoticeKindV1::Unknown),
             };
-            let delivered_input = if !crate::agent_queued_steer::is_protected_input_on(
-                &mut tx,
-                session,
-                &queued.client_message_id,
-            )
-            .await?
+            // Dispatch consumes the client mark. Keep ownership in the prepared
+            // effect so an interrupted queued start can be settled after restart.
+            let (person, mut client) =
+                crate::agent_queued_steer::sender_on(&mut tx, &queued).await?;
+            if taken.is_none() {
+                client |= crate::agent_queued_steer::given_again_on(&mut tx, &queued).await?;
+            }
+            let background_start = !defer
+                && !person
+                && !client
+                && !crate::agent_queued_steer::is_context_action_input(
+                    queued.client_message_id.as_str(),
+                    crate::agent_queued_steer::active_context_input_id_on(&mut tx, session)
+                        .await?
+                        .as_deref(),
+                );
+            let delivered_input = if !person
+                && !client
                 && crate::agent_queued_steer::original_unanswered_on(
                     &mut tx,
                     &binding.timeline_epoch,
@@ -1612,8 +1904,14 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 input: delivered_input,
                 ..queued
             };
-            let prepared =
-                crate::agent_timeline::prepare_start_on(&mut tx, &intent, body, quiet).await?;
+            let prepared = crate::agent_timeline::prepare_start_on(
+                &mut tx,
+                &intent,
+                body,
+                quiet,
+                background_start,
+            )
+            .await?;
             tx.commit()
                 .await
                 .map_err(|error| map_sqlx("prepare_queued_turn", error))?;

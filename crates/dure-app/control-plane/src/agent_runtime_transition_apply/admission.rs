@@ -36,7 +36,7 @@ impl TargetActivation {
     /// The target starts after a wake, not as part of the change, so the
     /// source must leave a conversation to wake, unless a restart that
     /// wakes after its stop starts a native Agent never given a message.
-    fn defers_target(self) -> bool {
+    pub(super) fn defers_target(self) -> bool {
         !matches!(self, Self::Immediate | Self::Recovery | Self::AtRest)
     }
 
@@ -169,7 +169,11 @@ pub(super) fn load_or_admit_with_activation<'a>(
     fingerprint: &'a str,
     activation: TargetActivation,
     ended_conversation: Option<&'a deferred::EndedConversationV1>,
-    at_rest: &'a at_rest::AtRest,
+    context: (
+        &'a at_rest::AtRest,
+        Option<&'a crate::project_accounts::ProjectAccountsManualMoveOverrideV1>,
+        Option<&'a mut bool>,
+    ),
 ) -> Pin<Box<dyn Future<Output = Result<AdmissionOutcome, crate::BackendDispatchError>> + Send + 'a>>
 {
     Box::pin(load_or_admit(
@@ -179,7 +183,7 @@ pub(super) fn load_or_admit_with_activation<'a>(
         fingerprint,
         activation,
         ended_conversation,
-        at_rest,
+        context,
     ))
 }
 
@@ -190,7 +194,11 @@ async fn load_or_admit(
     fingerprint: &str,
     activation: TargetActivation,
     ended_conversation: Option<&deferred::EndedConversationV1>,
-    at_rest: &at_rest::AtRest,
+    (at_rest, manual_override, used_override): (
+        &at_rest::AtRest,
+        Option<&crate::project_accounts::ProjectAccountsManualMoveOverrideV1>,
+        Option<&mut bool>,
+    ),
 ) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
     let mut observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
     if activation == TargetActivation::AtRest
@@ -336,7 +344,7 @@ async fn load_or_admit(
             } else {
                 return replacement::admit_replacement(
                     state,
-                    body,
+                    (body, activation),
                     &transition,
                     operation_id,
                     idempotency_key,
@@ -357,6 +365,7 @@ async fn load_or_admit(
     // The busy answer of a request that asked to wait for its Agent's rest
     // (#3902), held until its target passed every check.
     let mut kept_busy = None;
+    let mut manual_override_target = None;
     let (
         source,
         source_authority,
@@ -437,16 +446,20 @@ async fn load_or_admit(
             return Err(cloud_move_refusal());
         }
         let target_launch_selection = match &target_provider {
-            Some(target_provider) => Some(
-                provider_move::admit(
+            Some(target_provider) => {
+                let admitted = provider_move::admit(
                     state,
                     body,
-                    !activation.defers_target(),
+                    activation,
                     &source,
                     target_provider,
-                )
-                .await?,
-            ),
+                    manual_override,
+                );
+                match admitted.await {
+                    Ok(launch) => Some(launch),
+                    Err(refused) => return refused_target(activation, refused),
+                }
+            }
             None => body.target_launch_selection.clone(),
         };
         let effective_launch =
@@ -514,13 +527,39 @@ async fn load_or_admit(
         let switching_account =
             target_provider.is_some() || target_execution_profile != source.execution_profile;
         if switching_account || (cloud && source_already_stopped) {
-            crate::project_accounts::check_agent_account_switch(
+            if let Err(err) = crate::project_accounts::check_agent_account_switch(
                 state,
                 &source.agent_id,
                 provider,
                 profile,
+                // An account known by its ID alone gets its generation here.
+                target_provider.is_some()
+                    || profile.reference_id() != source.execution_profile.reference_id(),
             )
-            .await?;
+            .await
+            {
+                let target = dure_provider_profile::ManualMovePermitTargetV1::Account {
+                    provider_id: provider.clone(),
+                    account_id: profile
+                        .reference_id()
+                        .unwrap_or(dure_app::PROVIDER_DEFAULT_ACCOUNT_ID_V1)
+                        .to_owned(),
+                };
+                if err.code == dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1
+                    && crate::project_accounts::verify_manual_move_override(
+                        state,
+                        &source.agent_id,
+                        &target,
+                        manual_override,
+                        false,
+                    )
+                    .await?
+                {
+                    manual_override_target = Some(target);
+                } else {
+                    return Err(err);
+                }
+            }
         }
         let mode = body.target_interaction_profile;
         let wake = source_already_stopped || activation.wakes_after_stop();
@@ -612,14 +651,17 @@ async fn load_or_admit(
                     }
                 };
                 if let Some(target_provider) = &target_provider {
-                    provider_move::admit_terminal(
+                    let admitted = provider_move::admit_terminal(
                         state,
                         &source,
                         target_provider,
-                        &inspection,
+                        // A move that waits for rest waits for unsent text too.
+                        (!at_rest.never_ends_work()).then_some(&inspection),
                         provider_conversation_ref.as_option(),
-                    )
-                    .await?;
+                    );
+                    if let Err(refused) = admitted.await {
+                        return refused_target(activation, refused);
+                    }
                 }
                 if provider_conversation_ref.as_option().is_none()
                     && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Discard
@@ -745,8 +787,21 @@ async fn load_or_admit(
                 // limit at once and over unsent text, as without the move.
                 // A person's change that asks for no wait goes into Chat as
                 // before, and so does one that may not wait.
+                // The same holds a move to another provider (#2857), which ends
+                // those prompts and is told of them. At a limit none of them
+                // runs: it goes, as its person's own press does. Text that
+                // was not sent holds it there too.
+                let moves_at_rest = target_provider.is_some() && at_rest.never_ends_work();
+                if busy.is_none()
+                    && moves_at_rest
+                    && !inspection.is_exited_exact()
+                    && inspection.holds_unsent_text()
+                {
+                    busy = Some(source_busy(AgentBusyReason::InputPending, None));
+                }
                 if busy.is_none()
                     && !inspection.is_exited_exact()
+                    && !(moves_at_rest && goes_at_limit)
                     && at_rest::scheduled_prompts_hold_the_move(
                         at_rest.never_ends_work(),
                         &source,
@@ -853,13 +908,15 @@ async fn load_or_admit(
                 if let (Some(target_provider), AgentRuntimeBindingAuthorityV1::NativeCli { .. }) =
                     (&target_provider, &authority)
                 {
-                    provider_move::admit_conversation(
+                    let admitted = provider_move::admit_conversation(
                         state,
                         &source,
                         target_provider,
                         authority.provider_conversation_ref(),
-                    )
-                    .await?;
+                    );
+                    if let Err(refused) = admitted.await {
+                        return refused_target(activation, refused);
+                    }
                 }
                 let mut in_place = false;
                 if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority {
@@ -935,6 +992,26 @@ async fn load_or_admit(
                         reason: Some(reason),
                     });
                 }
+                // As a terminal's: prompts scheduled for later hold a move to
+                // another provider that waits for rest, but not at a limit.
+                if kept_busy.is_none()
+                    && !source_already_stopped
+                    && target_provider.is_some()
+                    && at_rest.never_ends_work()
+                    && !stopped_turn.is_some_and(crate::limit_stop::is_limit)
+                    && let Err(refusal) = refuse_recorded_work(
+                        state,
+                        &source,
+                        authority.provider_conversation_ref(),
+                        None,
+                    )
+                    .await
+                {
+                    if !at_rest.asked_to_wait() {
+                        return Err(refusal);
+                    }
+                    kept_busy = Some(refusal);
+                }
                 // A Chat's host doesn't report scheduled prompts at all.
                 if activation.scheduled_work_holds() && !source_already_stopped {
                     refuse_recorded_work(
@@ -982,6 +1059,12 @@ async fn load_or_admit(
         return Err(crate::BackendDispatchError::terminal(
             "agent_runtime_provider_conversation_unavailable",
         ));
+    }
+    if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &source_authority
+        && body.target_interaction_profile == AgentInteractionProfileV1::NativeCli
+        && target_provider.is_none()
+    {
+        Box::pin(refuse_unread_handover(state, binding)).await?;
     }
     source_authority
         .validate_for_transition(&source, &provider_conversation_ref)
@@ -1079,22 +1162,34 @@ async fn load_or_admit(
     };
     let prepared = match target_checks.await {
         Ok(prepared) => prepared,
-        // Its source rests and its target can't be used: the change ends
-        // with why instead of trying again at every rest (#3902). A check
-        // that could not be made says nothing of the target.
-        Err(refused)
-            if activation == TargetActivation::AtRest && at_rest::refuses_target(&refused) =>
-        {
-            return Ok(AdmissionOutcome::TargetRefused(Box::new(refused)));
-        }
-        Err(refused) => return Err(refused),
+        Err(refused) => return refused_target(activation, refused),
     };
+    // Last, so that the person is asked only about a move that can follow, and
+    // before one is kept: they are there now, not when their Agent rests.
+    if let Some(provider) = &target_provider {
+        let trusted = Box::pin(crate::folder_questions::moves::admit(
+            state,
+            &source,
+            provider,
+            &operation_id,
+            body,
+            if activation == TargetActivation::AtRest {
+                crate::folder_questions::moves::Asks::Nobody
+            } else {
+                crate::folder_questions::moves::Asks::ThePerson(at_rest.wait())
+            },
+        ));
+        if let Err(refused) = trusted.await {
+            return refused_target(activation, refused);
+        }
+    }
     // The person must not read "when it rests" for a change that could never
     // apply, so the busy answer waited for the checks above (#3902).
     if let Some(refusal) = kept_busy {
         return Ok(AdmissionOutcome::Kept(Box::new(at_rest::KeptSource {
-            choice: dure_app::AgentRuntimeAtRestChoiceV1::between(
+            choice: at_rest::kept_choice(
                 &source,
+                target_provider.as_ref(),
                 body.target_interaction_profile,
                 &target_execution_profile,
                 &effective_launch,
@@ -1102,18 +1197,6 @@ async fn load_or_admit(
             source,
             refusal,
         })));
-    }
-
-    // Last, so that the person is asked only about a move that can follow.
-    if let Some(provider) = &target_provider {
-        Box::pin(crate::folder_questions::moves::admit(
-            state,
-            &source,
-            provider,
-            &operation_id,
-            body,
-        ))
-        .await?;
     }
     crate::agent_runtime_checkout::ensure(state, &source, &source_authority).await?;
     let requested_at_ms = clock_at_least(
@@ -1146,6 +1229,24 @@ async fn load_or_admit(
     .going_on_with_another_model(at_rest.goes_on());
     // Boxed, as it reads the conversation: every apply holds this frame.
     let intent = super::session_settings::with_recorded_chat_selection(state, intent).await;
+    if let Some(target) = &manual_override_target {
+        if !crate::project_accounts::verify_manual_move_override(
+            state,
+            &intent.source.agent_id,
+            target,
+            manual_override,
+            true,
+        )
+        .await?
+        {
+            return Err(crate::BackendDispatchError::terminal(
+                dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
+            ));
+        }
+        if let Some(used) = used_override {
+            *used = true;
+        }
+    }
     if in_place {
         return commit_in_place(state, &intent, at_rest.mark()).await;
     }
@@ -1201,13 +1302,6 @@ async fn load_or_admit(
     Ok(AdmissionOutcome::Transition(Box::new(admitted), prepared))
 }
 
-fn is_own_entries_check(detail: Option<&str>) -> bool {
-    matches!(
-        crate::runtime_login_failures::preparation_check(detail),
-        Some("credential_overlay_wrong_type" | "credential_overlay_wrong_target")
-    )
-}
-
 /// Convert a target login launch failure into its wire refusal, enriching
 /// occupied-folder conflicts (`credential_overlay_wrong_type` /
 /// `credential_overlay_wrong_target`) with the next usable account that has
@@ -1220,7 +1314,8 @@ async fn occupied_target_refusal(
     target_execution_profile: &AgentExecutionProfileV1,
     failure: crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
 ) -> crate::BackendDispatchError {
-    let own_entries = is_own_entries_check(failure.detail.as_deref());
+    let own_entries =
+        crate::runtime_login_failures::is_own_entries_check(failure.detail.as_deref());
     let mut refused = crate::BackendDispatchError::from(failure);
     if !own_entries || target_provider_id != &source.provider_id {
         return refused;
@@ -1243,6 +1338,20 @@ async fn occupied_target_refusal(
         refused = refused.with_details(details);
     }
     refused
+}
+
+/// What a refusal by a check of the target comes to. Its source rests and its
+/// target can't be used: a change that waited ends with why instead of trying
+/// again at every rest (#3902). A check that could not be made says nothing of
+/// the target, and is the refusal it is for any other request.
+fn refused_target(
+    activation: TargetActivation,
+    refused: crate::BackendDispatchError,
+) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
+    if activation == TargetActivation::AtRest && at_rest::refuses_target(&refused) {
+        return Ok(AdmissionOutcome::TargetRefused(Box::new(refused)));
+    }
+    Err(refused)
 }
 
 /// Before refusing a person's switch to another login as busy, check whether
@@ -1289,7 +1398,7 @@ async fn refuse_occupied_or(
         .credential_profiles
         .check_launch_links(target_provider_id, target_execution_profile)
         .await
-        && is_own_entries_check(failure.detail.as_deref())
+        && crate::runtime_login_failures::is_own_entries_check(failure.detail.as_deref())
     {
         return occupied_target_refusal(
             state,
@@ -1757,4 +1866,26 @@ async fn chat_stopped_turn(
             None
         }
     }
+}
+
+/// A Chat whose provider has not read the handover of its move yet has it in
+/// the Chat alone (#2857): a terminal would start knowing nothing of the work.
+async fn refuse_unread_handover(
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+) -> Result<(), crate::BackendDispatchError> {
+    use dure_app::AgentTimelineStore as _;
+    let session = &binding.interaction_session_id;
+    let unread = state.store.unread_handovers(session, "").await;
+    if unread.map_err(store_error)?.is_empty() {
+        return Ok(());
+    }
+    let provider = dure_app::provider_display_name(binding.provider_id.as_str());
+    Err(
+        crate::BackendDispatchError::terminal("agent_runtime_provider_conversation_unavailable")
+            .with_message(&format!(
+                "{provider} hasn't been told of the earlier work yet. Send the agent a message, \
+                 then switch"
+            )),
+    )
 }

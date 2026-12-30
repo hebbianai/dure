@@ -8,6 +8,7 @@ import {
   verifyReleaseEntitlements,
 } from "./lib/macos-distribution-verification.mjs";
 import { buildsDictationHelper, verifyDictationHelper } from "./lib/macos-dictation-helper.mjs";
+import { carriesSessionStarter, verifySessionStarter } from "./lib/macos-session-starter.mjs";
 import { readEntitlements } from "./lib/macos-provisioning.mjs";
 
 const usage =
@@ -41,6 +42,11 @@ try {
   );
   // The release builds in the source it was asked for, which is also here.
   verifyDictationHelper(assets.app, { expected: buildsDictationHelper(process.cwd()) });
+  verifySessionStarter(assets.app, {
+    expected: carriesSessionStarter(process.cwd()),
+    sourceRoot: process.cwd(),
+    identity: process.env.APPLE_SIGNING_IDENTITY,
+  });
   fs.appendFileSync(
     githubOutput,
     [`dmg=${assets.dmg}`, `tarball=${assets.tarball}`, `sig=${assets.signature}`].join(

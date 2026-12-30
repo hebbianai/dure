@@ -680,9 +680,28 @@ function formatRuntimeIdentity(identity) {
     `  state: ${label(identity.state)}`,
     `  current_bundle: ${label(identity.currentBundlePath)}`,
     `  app_bundle: ${identity.app ? `${bundleLine(identity.app)} pid ${identity.app.processId}` : "unknown"}`,
+    ...(identity.backend
+      ? [
+          `  backend_launch: ${label(identity.backend.launchMode)} (pid ${identity.backend.processId}${
+            identity.backend.starterProcessId !== null
+              ? `, starter pid ${identity.backend.starterProcessId}`
+              : ""
+          })`,
+        ]
+      : []),
     `  session_bundle: ${identity.session
       ? `${bundleLine(identity.session)} via ${label(identity.session.role)} pid ${identity.session.processId} (${label(identity.session.attribution)})`
       : "none"}`,
+    ...(identity.session?.launchMode ? [`  session_launch: ${label(identity.session.launchMode)}`] : []),
+    ...((identity.sessions?.length ?? 0) > 0
+      ? [
+          "  sessions:",
+          ...identity.sessions.map((entry) =>
+            `    - host pid ${entry.processId}: ${label(entry.launchMode)}${
+              entry.starterProcessId !== null ? ` (starter pid ${entry.starterProcessId})` : ""
+            }`),
+        ]
+      : []),
     ...(identity.otherBundles ?? []).flatMap((group) => [
       `  other_bundle: ${bundleLine(group)}`,
       ...group.processes.map((entry) =>

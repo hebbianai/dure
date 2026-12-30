@@ -46,6 +46,7 @@ import {
 import { placeWaits, renderComputerAsks, waitShown } from "./workWaits";
 import type { PendingPhoneQueueUndo, PhoneQueuedEntry } from "./workQueue";
 import { renderWorkQueueBand } from "./workQueueView";
+import type { UnfinishedChoices } from "./unfinishedChoices";
 
 export interface CensusModel {
   /**
@@ -88,6 +89,8 @@ export interface CensusModel {
   readonly chatFailures?: Readonly<Record<string, AgentChatLastFailure | "running" | null>>;
   /** This phone's answers to chat-owned agent requests, by `needsYouKey`. */
   readonly chatAnswers?: Readonly<Record<string, ChatRequestAnswer>>;
+  /** Locally dismissed unfinished-agent episodes ("It's fine", #4859). */
+  readonly unfinishedChoices?: Pick<UnfinishedChoices, "isDismissed">;
   /** Home's answers to server keys, each under its card (`keyAskKey`). */
   readonly keyAnswers?: HomeAskAnswers;
   /** The same for folders an agent waits to start in (`folderCardKey`). */

@@ -585,17 +585,101 @@ pub(crate) async fn recover_turn_effects(
     binding: &AgentInteractionBindingV1,
     at_ms: i64,
     queues_steers: bool,
+    provider_idle: bool,
 ) -> Result<(), DomainStoreErrorV1> {
     let error = |e| map_sqlx("recover_agent_turn_effects", e);
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(error)?;
     validate_current_runtime(&mut tx, &binding.interaction_session_id, &binding.runtime).await?;
-    settle_prepared_on(&mut tx, binding, at_ms, Recovery::Attach { queues_steers }).await?;
+    settle_prepared_on(
+        &mut tx,
+        binding,
+        at_ms,
+        Recovery::Attach {
+            queues_steers,
+            provider_idle,
+        },
+    )
+    .await?;
     tx.commit().await.map_err(error)
 }
 
+pub(crate) async fn has_abandoned_queued_start(
+    pool: &SqlitePool,
+    binding: &AgentInteractionBindingV1,
+    client_message_id: &AgentClientMessageIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|e| map_sqlx("read_abandoned_queued_start", e))?;
+    let abandoned_prepared = sqlx::query_scalar::<_, i64>(
+        r#"
+        SELECT 1 FROM agent_turn_effects
+        WHERE interaction_session_id = ?1 AND client_message_id = ?2
+          AND runtime_generation = ?3 AND provider_epoch = ?4
+          AND state = 'prepared'
+          AND json_extract(provider_receipt_json, '$.owner') IS NOT ?5
+          AND json_extract(provider_receipt_json, '$.batchPrimary') IS NULL
+        LIMIT 1
+        "#,
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(client_message_id.as_str())
+    .bind(&binding.runtime.runtime_generation)
+    .bind(&binding.runtime.provider_epoch)
+    .bind(*OWNER)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|e| map_sqlx("read_abandoned_queued_start", e))?
+    .is_some();
+    if !abandoned_prepared {
+        return Ok(false);
+    }
+    Ok(crate::agent_queue::receipt_on(
+        &mut connection,
+        &binding.interaction_session_id,
+        client_message_id,
+    )
+    .await?
+    .is_some_and(|queued| queued.state == dure_app::AgentQueuedTurnStateV1::Dispatched))
+}
+
 enum Recovery {
-    Attach { queues_steers: bool },
-    Replace { continues: bool },
+    Attach {
+        queues_steers: bool,
+        provider_idle: bool,
+    },
+    Replace {
+        continues: bool,
+    },
+}
+
+pub(crate) const PREPARED_CLAIMS_SQL: &str = r#"
+        SELECT client_message_id, json_extract(provider_receipt_json, '$.background'), timeline_sequence
+        FROM agent_turn_effects
+        WHERE interaction_session_id = ?1 AND runtime_generation = ?2 AND provider_epoch = ?3
+          AND state = 'prepared' AND (?4 OR json_extract(provider_receipt_json, '$.owner') IS NOT ?5)
+          AND json_extract(provider_receipt_json, '$.batchPrimary') IS NULL
+        "#;
+
+pub(crate) const HAS_TURN_STARTED_SQL: &str = "SELECT 1 FROM agent_timeline_rows INDEXED BY agent_timeline_rows_lifecycle \
+     WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND body_type = 'lifecycle' \
+       AND lifecycle_state = 'turn_started' AND turn_id = ?3 AND client_message_id = ?4 LIMIT 1";
+
+pub(crate) async fn has_turn_started_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    intent: &AgentStartTurnIntentV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    sqlx::query_scalar::<_, i64>(HAS_TURN_STARTED_SQL)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(intent.turn_id.as_str())
+        .bind(intent.client_message_id.as_str())
+        .fetch_optional(connection)
+        .await
+        .map(|row| row.is_some())
+        .map_err(|error| map_sqlx("read_turn_started", error))
 }
 
 async fn settle_prepared_on(
@@ -605,112 +689,91 @@ async fn settle_prepared_on(
     recovery: Recovery,
 ) -> Result<(), DomainStoreErrorV1> {
     let replacing = matches!(recovery, Recovery::Replace { .. });
-    let (queues_steers, continues) = match recovery {
-        Recovery::Attach { queues_steers } => (queues_steers, true),
+    let (queues_steers, continues, provider_idle) = match recovery {
+        Recovery::Attach {
+            queues_steers,
+            provider_idle,
+        } => (queues_steers, true, provider_idle),
         // Replacement can precede attach. The launch journal still tells
         // where the old provider took its input, even after an update.
         Recovery::Replace { continues } => {
             let cloud = crate::agent_spawn::runs_in_cloud_on(connection, &binding.agent_id).await?;
-            (cloud, continues)
+            (cloud, continues, false)
         }
     };
     let session = &binding.interaction_session_id;
-    let rows = sqlx::query_as::<_, (String, Option<bool>)>(
-        r#"
-        SELECT client_message_id, json_extract(provider_receipt_json, '$.background')
-        FROM agent_turn_effects
-        WHERE interaction_session_id = ?1 AND runtime_generation = ?2 AND provider_epoch = ?3
-          AND state = 'prepared' AND (?4 OR json_extract(provider_receipt_json, '$.owner') IS NOT ?5)
-          AND json_extract(provider_receipt_json, '$.batchPrimary') IS NULL
-        ORDER BY timeline_sequence
-        "#,
-    )
-    .bind(session.as_str())
-    .bind(&binding.runtime.runtime_generation)
-    .bind(&binding.runtime.provider_epoch)
-    .bind(replacing)
-    .bind(*OWNER)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|e| map_sqlx("recover_agent_turn_effects", e))?;
-    for (id, background) in rows {
+    let mut rows = sqlx::query_as::<_, (String, Option<bool>, i64)>(PREPARED_CLAIMS_SQL)
+        .bind(session.as_str())
+        .bind(&binding.runtime.runtime_generation)
+        .bind(&binding.runtime.provider_epoch)
+        .bind(replacing)
+        .bind(*OWNER)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|e| map_sqlx("recover_agent_turn_effects", e))?;
+    // Only the outstanding claims need ordering. The primary key finds
+    // the session, but does not order its effects by timeline sequence.
+    rows.sort_unstable_by_key(|row| row.2);
+    for (id, background, _) in rows {
         let id = AgentClientMessageIdV1::new(id)
             .map_err(|e| corrupt_identifier("client_message_id", e))?;
         let mut effect = turn_effect_on(connection, session, &id)
             .await?
             .ok_or_else(|| storage("turn_effect_lost", "prepared turn effect disappeared"))?;
-        if read_prepared_batch_meta_on(connection, session, &id)
-            .await?
-            .is_some()
-        {
-            // Settle each batch member by its own sender kind: child results
-            // and inbox messages retry once with a duplicate note, while
-            // person messages and `dure send` stay unconfirmed (#5208). A
-            // prepared batch turn start on `Recovery::Attach` leaves its
-            // `TurnStarted` row open on the still-running runtime, so only
-            // steer drains or replaced runtimes requeue there.
-            let is_drain =
-                crate::agent_queued_steer::is_drained_on(connection, &effect.intent).await?;
-            effect.state = AgentTurnEffectStateV1::Uncertain;
-            effect.provider_receipt = Some(serde_json::json!({
-                "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
-            }));
-            effect.updated_at_ms = at_ms;
-            write_turn_outcome_on(
-                connection,
-                binding,
-                &effect,
-                false,
-                false,
-                true,
-                continues && !queues_steers && (is_drain || replacing),
-            )
-            .await?;
-            continue;
+        let is_start = has_turn_started_on(connection, binding, &effect.intent).await?;
+        let queued_start = is_start
+            && crate::agent_queue::receipt_on(connection, session, &id)
+                .await?
+                .is_some_and(|queued| queued.state == dure_app::AgentQueuedTurnStateV1::Dispatched);
+        // A start written before sending is indistinguishable from a live
+        // turn until the provider reports idle. Direct starts have no claim
+        // to return and retain their original uncertain outcome.
+        let mut retry = continues && !queues_steers;
+        if is_start && retry {
+            retry = queued_start
+                && (replacing
+                    || (provider_idle
+                        && close_unconfirmed_start_turn_on(
+                            connection, binding, &effect, at_ms, true,
+                        )
+                        .await?
+                        .is_some()));
         }
-        // The queue knows who sent a drain, even if an older backend
-        // marked every non-person drain as background. Only a direct
-        // steer needs the private bit to distinguish Dure from a CLI.
-        let sent = crate::agent_queued_steer::drain_sender_on(connection, &effect.intent).await?;
-        let own = sent.map_or(background == Some(true), |sent| !sent);
-        let already_retried_unanswered = if own && continues && !queues_steers {
-            crate::agent_queued_steer::original_unanswered_on(
-                connection,
-                &binding.timeline_epoch,
-                &effect.intent,
-            )
-            .await?
+        let sent = if is_start {
+            None
         } else {
-            false
+            crate::agent_queued_steer::drain_sender_on(connection, binding, &effect.intent).await?
         };
-        effect.state = if own && continues && !queues_steers && !already_retried_unanswered {
-            effect.provider_receipt = Some(serde_json::json!({
-                "errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE,
-                "recovered": true
-            }));
+        // Older backends marked all non-person drains as background. A
+        // surviving sender mark takes precedence over that private bit.
+        // A legacy handover claim can also carry the background bit.
+        // Preserve its failed local dispatch, but leave any resend to the
+        // handover action, which requires the person's confirmation.
+        let handover = queued_start
+            && background == Some(true)
+            && crate::agent_queued_steer::is_context_action_input(
+                id.as_str(),
+                crate::agent_queued_steer::active_context_input_id_on(connection, session)
+                    .await?
+                    .as_deref(),
+            );
+        let own = sent.map_or(background == Some(true) && !handover, |sent| !sent);
+        effect.state = if handover && continues && !queues_steers {
             AgentTurnEffectStateV1::Failed
         } else {
-            if sent == Some(true)
-                || (own && continues && !queues_steers)
-                || (queues_steers && (sent.is_some() || background.is_some()))
-            {
-                effect.provider_receipt = Some(serde_json::json!({
-                    "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
-                }));
-            }
             AgentTurnEffectStateV1::Uncertain
         };
         effect.updated_at_ms = at_ms;
-        write_turn_outcome_on(
-            connection,
-            binding,
-            &effect,
-            false,
-            own && !already_retried_unanswered,
-            true,
-            continues && !queues_steers,
-        )
-        .await?;
+        if queued_start
+            || sent == Some(true)
+            || (own && retry)
+            || (!is_start && queues_steers && (sent.is_some() || background.is_some()))
+        {
+            effect.provider_receipt = Some(serde_json::json!({
+                "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+            }));
+        }
+        write_turn_outcome_on(connection, binding, &mut effect, false, own, true, retry).await?;
     }
     Ok(())
 }
@@ -806,8 +869,49 @@ async fn replace_runtime_on(
         && current.provider_conversation_ref.is_some()
         && crate::agent_queue::context::held(connection, &current.interaction_session_id, true)
             .await?;
+    // The Agent's own provider takes over the Chat another one had (#2857): it
+    // goes back after a move that could not settle, or it moved in a terminal
+    // since and opens as a Chat again.
+    let moving =
+        crate::agent_runtime_transition::active_transition_on(connection, &current.agent_id)
+            .await?
+            .map(|moving| moving.intent);
+    let from_terminal = moving.as_ref().is_some_and(|moving| {
+        matches!(
+            moving.source_authority,
+            dure_app::AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+        )
+    });
+    let own = moving.filter(|moving| {
+        replacement
+            .target_provider_id
+            .as_ref()
+            .is_some_and(|provider| {
+                *provider != current.provider_id && moving.source.provider_id == *provider
+            })
+    });
+    if replacement.target_provider_id.is_some()
+        && replacement.provider_conversation_ref.is_some()
+        && own.is_none()
+    {
+        return Err(identity_conflict(
+            "agent_interaction_runtime",
+            replacement.interaction_session_id.as_str(),
+            "another provider starts a new provider conversation",
+        ));
+    }
+    // This timeline holds the conversation it goes back to, and the other
+    // provider added nothing to it. A terminal's conversation is not in here.
+    let goes_back = own.filter(|_| !from_terminal);
+    if let Some(moving) = &goes_back {
+        let at_ms = replacement.replaced_at_ms;
+        let source = &moving.source.provider_id;
+        crate::agent_queue::withdraw_handover_on(connection, &current, source, at_ms).await?;
+    }
     let target_timeline_epoch = if handover {
         current.new_timeline_epoch(&replacement.target, "")?
+    } else if goes_back.is_some() {
+        current.timeline_epoch.clone()
     } else {
         current.replacement_timeline_epoch(
             replacement.provider_conversation_ref.as_deref(),
@@ -815,7 +919,9 @@ async fn replace_runtime_on(
         )?
     };
     let opens_timeline = target_timeline_epoch != current.timeline_epoch;
-    if opens_timeline && !handover {
+    // An Agent in a terminal has no queue: what waits was sent during the switch
+    // to this Chat, and it runs here (#1365).
+    if opens_timeline && !handover && !from_terminal {
         crate::agent_queue::cancel_pending_on(connection, &current, replacement.replaced_at_ms)
             .await?;
     }
@@ -864,8 +970,8 @@ async fn replace_runtime_on(
     keep_streamed_text_on(connection, &current, replacement.replaced_at_ms).await?;
     let cut = converge_open_turns_on(connection, &current, replacement.replaced_at_ms).await?;
     // A conversation that goes on is given back the messages its provider
-    // never read (#3633). One that resumes another conversation had its queue
-    // canceled above: a prompt written for one is never sent into another.
+    // never read (#3633). One that resumes another conversation is not: a prompt
+    // written for one is never sent into another.
     // One turn runs at a time, whose start a runtime may write again: where
     // the turns of several messages stood open, none is read as unread. Nor
     // is any where the person had asked a turn to stop.
@@ -1031,7 +1137,7 @@ pub(crate) async fn required_binding(
         })
 }
 
-fn binding_from_row(
+pub(crate) fn binding_from_row(
     row: sqlx::sqlite::SqliteRow,
 ) -> Result<AgentInteractionBindingV1, DomainStoreErrorV1> {
     let execution_profile_json: String = row
@@ -1543,8 +1649,9 @@ async fn accept_input_on(
         return Ok(false);
     }
     let batch_members = if effect.state == AgentTurnEffectStateV1::Prepared {
-        read_prepared_batch_meta_on(connection, session, client_message_id)
+        read_prepared_meta_on(connection, session, client_message_id)
             .await?
+            .1
             .map(|batch| batch.members)
             .unwrap_or_default()
     } else {
@@ -3834,7 +3941,7 @@ pub(crate) async fn record_turn_intent_with_body_on(
     intent: &AgentStartTurnIntentV1,
     body: AgentTimelineItemBodyV1,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
-    prepare_start_on(connection, intent, Some(body), None).await
+    prepare_start_on(connection, intent, Some(body), None, false).await
 }
 
 /// A provider that acknowledges admission separately reserves just the effect.
@@ -3844,6 +3951,7 @@ pub(crate) async fn prepare_start_on(
     intent: &AgentStartTurnIntentV1,
     body: Option<AgentTimelineItemBodyV1>,
     quiet: Option<&AgentTimelineActiveTurnV1>,
+    background: bool,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     if let Some(mut receipt) = turn_effect_on(
         connection,
@@ -3904,7 +4012,7 @@ pub(crate) async fn prepare_start_on(
             interaction_session_id, client_message_id, runtime_generation,
             provider_epoch, turn_id, intent_json, state, provider_receipt_json,
             timeline_sequence, updated_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'prepared', json_object('owner', ?9), ?7, ?8)
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'prepared', json_object('owner', ?9, 'background', ?10), ?7, ?8)
         "#,
     )
     .bind(intent.interaction_session_id.as_str())
@@ -3916,6 +4024,7 @@ pub(crate) async fn prepare_start_on(
     .bind(timeline_cursor.sequence)
     .bind(intent.requested_at_ms)
     .bind(*OWNER)
+    .bind(background)
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("record_agent_turn_intent", error))?;
@@ -3979,6 +4088,35 @@ async fn append_user_on(
         created_at_ms: intent.requested_at_ms,
     };
     append_item_on(connection, binding, &user).await?;
+    Ok(())
+}
+
+/// Records `notice`, which `intent`'s input is, without starting a turn.
+pub(crate) async fn append_notice_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    intent: &AgentStartTurnIntentV1,
+    notice: dure_app::AgentNoticeV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let item = AgentTimelineItemDraftV1 {
+        item_id: stable_item_id(
+            "user-message",
+            &(
+                intent.interaction_session_id.clone(),
+                intent.client_message_id.clone(),
+            ),
+        )?,
+        turn_id: None,
+        client_message_id: Some(intent.client_message_id.clone()),
+        provider_message_id: None,
+        body: AgentTimelineItemBodyV1::Notice {
+            notice,
+            markdown: intent.input.clone(),
+        },
+        created_at_ms: at_ms,
+    };
+    append_item_on(connection, binding, &item).await?;
     Ok(())
 }
 
@@ -4172,16 +4310,16 @@ async fn complete_turn_effect_on(
     receipt.provider_receipt = completion.provider_receipt.clone();
     receipt.timeline_cursor.sequence = timeline_sequence;
     receipt.updated_at_ms = completion.updated_at_ms;
-    let batch_retry_unanswered =
+    let retry_unanswered =
         !reserved && !crate::agent_spawn::runs_in_cloud_on(connection, &binding.agent_id).await?;
     write_turn_outcome_on(
         connection,
         &binding,
-        &receipt,
+        &mut receipt,
         reserved,
         background,
         false,
-        batch_retry_unanswered,
+        retry_unanswered,
     )
     .await?;
     turn_effect_on(
@@ -4303,11 +4441,11 @@ pub(crate) async fn record_batch_members_on(
     Ok(())
 }
 
-async fn read_prepared_batch_meta_on(
+async fn read_prepared_meta_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
     client_message_id: &AgentClientMessageIdV1,
-) -> Result<Option<PreparedBatchMeta>, DomainStoreErrorV1> {
+) -> Result<(bool, Option<PreparedBatchMeta>), DomainStoreErrorV1> {
     let raw: Option<Option<String>> = sqlx::query_scalar(
         "SELECT provider_receipt_json FROM agent_turn_effects \
          WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'prepared'",
@@ -4317,12 +4455,17 @@ async fn read_prepared_batch_meta_on(
     .fetch_optional(&mut *connection)
     .await
     .map_err(|error| map_sqlx("read_prepared_batch_meta", error))?;
-    let Some(Some(raw)) = raw else {
-        return Ok(None);
+    let Some(value) = raw
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    else {
+        return Ok((false, None));
     };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return Ok(None);
-    };
+    let background = value["background"] == 1 || value["background"] == true;
+    Ok((background, prepared_batch_meta(&value)?))
+}
+
+fn prepared_batch_meta(value: &Value) -> Result<Option<PreparedBatchMeta>, DomainStoreErrorV1> {
     let Some(member_values) = value
         .get("batchMembers")
         .and_then(serde_json::Value::as_array)
@@ -4455,20 +4598,20 @@ async fn read_settled_batch_members_on(
 async fn write_turn_outcome_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
-    receipt: &AgentTurnEffectReceiptV1,
+    receipt: &mut AgentTurnEffectReceiptV1,
     reserved: bool,
     background: bool,
     from_recovery: bool,
-    batch_retry_unanswered: bool,
+    retry_unanswered: bool,
 ) -> Result<(), DomainStoreErrorV1> {
     // Read the claim and any in-flight batch metadata before the outcome
     // replaces the private prepared receipt.
     let session = &receipt.intent.interaction_session_id;
-    let batch_meta =
-        read_prepared_batch_meta_on(connection, session, &receipt.intent.client_message_id).await?;
+    let (prepared_background, batch_meta) =
+        read_prepared_meta_on(connection, session, &receipt.intent.client_message_id).await?;
     let primary_is_drain = !reserved
         && batch_meta.is_some()
-        && crate::agent_queued_steer::is_drained_on(connection, &receipt.intent).await?;
+        && crate::agent_queued_steer::is_drained_on(connection, binding, &receipt.intent).await?;
     let unconfirmed = dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref());
     let unanswered = dure_app::agent_input_is_unanswered(receipt.provider_receipt.as_ref());
     let batch_unanswered =
@@ -4488,12 +4631,14 @@ async fn write_turn_outcome_on(
                     "errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE
                 })
             });
-            let allow_requeue = !reserved && batch_retry_unanswered;
+            let allow_requeue = !reserved && retry_unanswered;
             let primary_protected = batch.primary_protected
-                || crate::agent_queued_steer::drain_sender_on(connection, &receipt.intent).await?
+                || crate::agent_queued_steer::drain_sender_on(connection, binding, &receipt.intent)
+                    .await?
                     == Some(true);
             let primary_requeue = allow_requeue
                 && !primary_protected
+                && crate::agent_queued_steer::can_requeue(&receipt.intent)
                 && !crate::agent_queued_steer::original_unanswered_on(
                     connection,
                     &binding.timeline_epoch,
@@ -4533,7 +4678,7 @@ async fn write_turn_outcome_on(
             .await
             .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
             if !reserved {
-                if primary_protected {
+                if primary_protected || (allow_requeue && !primary_requeue) {
                     say_unconfirmed_on(connection, binding, &receipt.intent, receipt.updated_at_ms)
                         .await?;
                 } else if primary_requeue {
@@ -4570,12 +4715,13 @@ async fn write_turn_outcome_on(
                     && !member_protected
                     && match &member_effect {
                         Some(effect) => {
-                            !crate::agent_queued_steer::original_unanswered_on(
-                                connection,
-                                &binding.timeline_epoch,
-                                &effect.intent,
-                            )
-                            .await?
+                            crate::agent_queued_steer::can_requeue(&effect.intent)
+                                && !crate::agent_queued_steer::original_unanswered_on(
+                                    connection,
+                                    &binding.timeline_epoch,
+                                    &effect.intent,
+                                )
+                                .await?
                         }
                         None => false,
                     };
@@ -4614,7 +4760,7 @@ async fn write_turn_outcome_on(
                     member_effect.state = member_state;
                     member_effect.provider_receipt = member_receipt;
                     if !reserved {
-                        if member_protected {
+                        if member_protected || (allow_requeue && !member_requeue) {
                             say_unconfirmed_on(
                                 connection,
                                 binding,
@@ -4676,8 +4822,12 @@ async fn write_turn_outcome_on(
             .await?;
             !primary_person
                 && (batch.primary_protected
-                    || crate::agent_queued_steer::drain_sender_on(connection, &receipt.intent)
-                        .await?
+                    || crate::agent_queued_steer::drain_sender_on(
+                        connection,
+                        binding,
+                        &receipt.intent,
+                    )
+                    .await?
                         == Some(true))
         } else {
             false
@@ -4776,10 +4926,50 @@ async fn write_turn_outcome_on(
         }
         return Ok(());
     }
-    let tell_sender = !reserved
+    let drain_sender = if !reserved && unanswered {
+        crate::agent_queued_steer::drain_sender_on(connection, binding, &receipt.intent).await?
+    } else {
+        None
+    };
+    let lost_start = !from_recovery
+        && prepared_background
         && unconfirmed
-        && crate::agent_queued_steer::drain_sender_on(connection, &receipt.intent).await?
-            == Some(true);
+        && receipt.state == AgentTurnEffectStateV1::Failed
+        && has_turn_started_on(connection, binding, &receipt.intent).await?;
+    let retry_own = !reserved
+        && retry_unanswered
+        && unanswered
+        && drain_sender != Some(true)
+        && (lost_start
+            || (from_recovery && background)
+            || (!unconfirmed && receipt.state == AgentTurnEffectStateV1::Failed));
+    let can_requeue = crate::agent_queued_steer::can_requeue(&receipt.intent);
+    // The provider can report either unanswered code on a retry. A
+    // first explicitly unconfirmed drain stays silent as before.
+    // An input whose retry ID would exceed the identifier limit cannot be
+    // requeued and settles visibly as unconfirmed instead of failing recovery.
+    let give_up = (retry_own && !can_requeue)
+        || ((retry_own || (drain_sender == Some(false) && unconfirmed))
+            && crate::agent_queued_steer::original_unanswered_on(
+                connection,
+                &binding.timeline_epoch,
+                &receipt.intent,
+            )
+            .await?);
+    let tell_sender = give_up || drain_sender == Some(true);
+    if tell_sender {
+        receipt.provider_receipt = Some(serde_json::json!({
+            "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+        }));
+    } else if retry_own {
+        receipt.state = AgentTurnEffectStateV1::Failed;
+        let mut value =
+            serde_json::json!({"errorCode": dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE});
+        if from_recovery {
+            value["recovered"] = true.into();
+        }
+        receipt.provider_receipt = Some(value);
+    }
     let provider_receipt_json = optional_json(
         "agent_turn_provider_receipt",
         receipt.provider_receipt.as_ref(),
@@ -4805,26 +4995,18 @@ async fn write_turn_outcome_on(
         if tell_sender {
             // The effect keeps naming the message's own row (#4301).
             say_unconfirmed_on(connection, binding, &receipt.intent, receipt.updated_at_ms).await?;
-        } else if !unconfirmed && receipt.state == AgentTurnEffectStateV1::Failed {
-            // Never retry an unanswered delivery a third time (#5208).
-            let cap_unanswered_retry = unanswered
-                && crate::agent_queued_steer::original_unanswered_on(
-                    connection,
-                    &binding.timeline_epoch,
-                    &receipt.intent,
-                )
-                .await?;
-            if !cap_unanswered_retry {
-                crate::agent_queued_steer::requeue_refused_item_on(
-                    connection,
-                    background,
-                    binding,
-                    receipt,
-                    receipt.updated_at_ms,
-                    None,
-                )
-                .await?;
-            }
+        } else if can_requeue
+            && (retry_own || (!unanswered && receipt.state == AgentTurnEffectStateV1::Failed))
+        {
+            crate::agent_queued_steer::requeue_refused_item_on(
+                connection,
+                background || lost_start,
+                binding,
+                receipt,
+                receipt.updated_at_ms,
+                None,
+            )
+            .await?;
         }
         // A drain kept the mark of what a client sent for the lines above.
         crate::agent_sent_inputs::drop_on(connection, &receipt.intent).await?;
@@ -4995,15 +5177,31 @@ async fn close_rejected_start_turn_on(
     receipt: &AgentTurnEffectReceiptV1,
     completion: &AgentCompleteTurnEffectV1,
 ) -> Result<Option<i64>, DomainStoreErrorV1> {
+    let unconfirmed = dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref())
+        && !crate::agent_spawn::runs_in_cloud_on(connection, &binding.agent_id).await?;
+    close_unconfirmed_start_turn_on(
+        connection,
+        binding,
+        receipt,
+        completion.updated_at_ms,
+        unconfirmed,
+    )
+    .await
+}
+
+async fn close_unconfirmed_start_turn_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    receipt: &AgentTurnEffectReceiptV1,
+    failed_at_ms: i64,
+    unconfirmed: bool,
+) -> Result<Option<i64>, DomainStoreErrorV1> {
     let Some(active_turn) = active_turn_for_session(connection, binding)
         .await?
         .filter(|turn| turn.client_message_id == receipt.intent.client_message_id)
     else {
         return Ok(None);
     };
-    let failed_at_ms = completion.updated_at_ms;
-    let unconfirmed = dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref())
-        && !crate::agent_spawn::runs_in_cloud_on(connection, &binding.agent_id).await?;
     if unconfirmed {
         say_unconfirmed_on(connection, binding, &receipt.intent, failed_at_ms).await?;
     }

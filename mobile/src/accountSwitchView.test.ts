@@ -444,4 +444,170 @@ describe("renderAccountSheet", () => {
       ?.click();
     expect(reload).toHaveBeenCalledOnce();
   });
+
+  it("lists outside-project choices last, dimmed and unpressable, with one line (#4643)", () => {
+    const choose = vi.fn();
+    const accounts: SessionAccountChoice[] = [
+      { account_id: "acct-work", label: "Work", current: true, pending: false, usage: { used_percent: 20, window: "five_hour" } },
+      { account_id: "acct-personal", label: "Personal", current: false, pending: false, outside_project: "Enterprise Billing Platform", usage: { used_percent: 10, window: "five_hour" }, agent_ran: false },
+      { account_id: "acct-backup", label: "Backup", current: false, pending: false, usage: { used_percent: 45, window: "five_hour" } },
+    ];
+    const host = renderAccountSheet(
+      { session: "claude-2", computer: "Mac Studio", stage: { kind: "ready", accounts } },
+      actions({ choose }),
+    );
+    document.body.append(host);
+
+    const rows = [...host.querySelectorAll<HTMLElement>(".account-sheet__row")];
+    // Current first, then allowed Backup, then outside-project Personal last.
+    expect(rows.map((r) => r.dataset.account)).toEqual(["acct-work", "acct-backup", "acct-personal"]);
+    const personal = rows[2]!;
+    expect(personal.tagName).toBe("DIV");
+    expect(personal.classList.contains("account-sheet__row--disabled")).toBe(true);
+    const details = [...personal.querySelectorAll(".account-sheet__detail")].map((el) => el.textContent);
+    expect(details).toEqual([
+      "Not one of Enterprise Billing Platform's accounts. Switch in Dure on Mac Studio.",
+    ]);
+    personal.click();
+    expect(choose).not.toHaveBeenCalled();
+
+    // Allowed Backup stays pressable.
+    expect(rows[1]!.tagName).toBe("BUTTON");
+    rows[1]!.click();
+    expect(choose).toHaveBeenCalledWith(accounts[2]);
+  });
+
+  it("ignores absent or unknown outside_project values from older or newer computers (#4643)", () => {
+    const choose = vi.fn();
+    const accounts: SessionAccountChoice[] = [
+      { account_id: "acct-work", label: "Work", current: true, pending: false },
+      { account_id: "acct-older", label: "Older", current: false, pending: false },
+      { account_id: "acct-weird", label: "Weird", current: false, pending: false, outside_project: { unknown: true } as unknown as string },
+    ];
+    const host = renderAccountSheet(
+      { session: "claude-2", computer: "Mac Studio", stage: { kind: "ready", accounts } },
+      actions({ choose }),
+    );
+    document.body.append(host);
+
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>("button.account-sheet__row")];
+    expect(buttons.map((b) => b.dataset.account)).toEqual(["acct-older", "acct-weird"]);
+    buttons[1]!.click();
+    expect(choose).toHaveBeenCalledWith(accounts[2]);
+  });
+
+  it("keeps a waiting switch in place with its waiting line and Cancel switch even when outside the project's set (#4643)", () => {
+    const cancelSwitch = vi.fn();
+    const accounts: SessionAccountChoice[] = [
+      { account_id: "acct-work", label: "Work", current: true, pending: false, usage: { used_percent: 30, window: "five_hour" } },
+      { account_id: "acct-waiting", label: "Waiting Outside", current: false, pending: true, outside_project: "Enterprise Portal", usage: { used_percent: 15, window: "five_hour" } },
+      { account_id: "acct-backup", label: "Backup", current: false, pending: false, usage: { used_percent: 40, window: "five_hour" } },
+      { account_id: "acct-personal", label: "Personal", current: false, pending: false, outside_project: "Enterprise Portal", usage: { used_percent: 5, window: "five_hour" } },
+    ];
+    const host = renderAccountSheet(
+      { session: "claude-2", computer: "Mac Studio", stage: { kind: "ready", accounts } },
+      actions({ cancelSwitch }),
+    );
+    document.body.append(host);
+
+    const rows = [...host.querySelectorAll<HTMLElement>(".account-sheet__row")];
+    // Waiting switch stays in its place ahead of Personal; only non-waiting Personal moves last.
+    expect(rows.map((r) => r.dataset.account)).toEqual(["acct-work", "acct-waiting", "acct-backup", "acct-personal"]);
+    const waitingRow = rows[1]!;
+    expect(waitingRow.tagName).toBe("BUTTON");
+    expect(waitingRow.classList.contains("account-sheet__row--disabled")).toBe(false);
+    expect(waitingRow.querySelector(".account-sheet__cancel")?.textContent).toBe(t("account.cancelSwitch"));
+    expect(waitingRow.textContent).not.toContain("Not one of");
+    expect(waitingRow.textContent).toContain("Switches when idle");
+    waitingRow.click();
+    expect(cancelSwitch).toHaveBeenCalledWith(accounts[1]);
+  });
+
+  it("Step B: makes confirmable outside-project rows pressable with the sentence plus usage/limit/first-run facts and opens a two-paragraph confirmation dialog (#4643)", () => {
+    const choose = vi.fn();
+    const confirmChoice: SessionAccountChoice = {
+      account_id: "acct-personal",
+      label: "Personal",
+      current: false,
+      pending: false,
+      outside_project: "enterprise-billing-and-customer-portal-v2",
+      outside_project_confirm: {
+        agent_id: "agent-1",
+        project_id: "project-1",
+        project_name: "enterprise-billing-and-customer-portal-v2",
+        set_tag: "v1:abc",
+      },
+      usage: { used_percent: 100, window: "five_hour", resets_in: "2h 10m" },
+      separate_limits: [{ name: "Opus", used_percent: 100, window: "weekly", resets_in: "3d 1h" }],
+      agent_ran: false,
+    };
+    const accounts: SessionAccountChoice[] = [
+      { account_id: "acct-work", label: "Work", current: true, pending: false },
+      confirmChoice,
+      { account_id: "acct-backup", label: "Backup", current: false, pending: false },
+    ];
+    const host = renderAccountSheet(
+      { session: "claude-review", computer: "Mac Studio", stage: { kind: "ready", accounts } },
+      actions({ choose }),
+    );
+    document.body.append(host);
+
+    const rows = [...host.querySelectorAll<HTMLElement>(".account-sheet__row")];
+    expect(rows.map((r) => r.dataset.account)).toEqual(["acct-work", "acct-backup", "acct-personal"]);
+    const personal = rows[2]!;
+    expect(personal.tagName).toBe("BUTTON");
+    expect(personal.classList.contains("account-sheet__row--disabled")).toBe(false);
+    const details = [...personal.querySelectorAll(".account-sheet__detail")];
+    expect(details.map((el) => el.textContent)).toEqual([
+      "Not one of enterprise-billing-and-customer-portal-v2's accounts.",
+      "100% of the 5-hour limit used · resets in 2\u00a0hr\u00a010\u00a0min",
+      "100% of the Opus weekly limit used · resets in 3\u00a0days\u00a01\u00a0hr",
+      t("account.noAgentRanYet"),
+    ]);
+    expect(details[0]!.classList.contains("account-sheet__detail--limited")).toBe(false);
+    expect(details[1]!.classList.contains("account-sheet__detail--limited")).toBe(true);
+    expect(details[2]!.classList.contains("account-sheet__detail--limited")).toBe(true);
+    personal.click();
+    expect(choose).toHaveBeenCalledWith(confirmChoice);
+
+    const confirming = renderAccountSheet(
+      {
+        session: "claude-review",
+        computer: "Mac Studio",
+        stage: { kind: "ready", accounts, confirm: confirmChoice },
+      },
+      actions(),
+    );
+    const dialog = confirming.querySelector(".confirm-dialog");
+    expect(dialog?.getAttribute("aria-describedby")).toBe(
+      "confirm-dialog-lead confirm-dialog-description",
+    );
+    expect(confirming.querySelector(".confirm-dialog__lead")?.textContent).toBe(
+      "Personal isn't one of enterprise-billing-and-customer-portal-v2's accounts. claude-review stays on it until you move it.",
+    );
+    expect(confirming.querySelector(".confirm-dialog__description")?.textContent).toBe(
+      "The session restarts on Personal and continues the same conversation.",
+    );
+    expect(confirming.querySelector(".confirm-dialog__button--confirm")?.textContent).toBe(
+      t("account.confirm.action"),
+    );
+
+    // An ordinary in-set confirmation keeps the single grey paragraph including
+    // the idle-wait sentence.
+    const ordinaryConfirm = renderAccountSheet(
+      {
+        session: "claude-review",
+        computer: "Mac Studio",
+        stage: { kind: "ready", accounts, confirm: accounts[2] },
+      },
+      actions(),
+    );
+    expect(ordinaryConfirm.querySelector(".confirm-dialog__lead")).toBeNull();
+    expect(ordinaryConfirm.querySelector(".confirm-dialog")?.getAttribute("aria-describedby")).toBe(
+      "confirm-dialog-description",
+    );
+    expect(ordinaryConfirm.querySelector(".confirm-dialog__description")?.textContent).toBe(
+      "The session restarts on Backup and continues the same conversation. If it is working, the switch waits until it is idle.",
+    );
+  });
 });

@@ -15,7 +15,8 @@ use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResul
 use dure_hub_protocol::git_status::BranchFacts;
 use dure_hub_protocol::session_account::{
     AccountSignedOut, AccountSignedOutObservation, AccountUsage, HubSessionAccountResult,
-    SeparateLimitUsage, SessionAccountChoice, SessionAccountOutcome, UsageWindow,
+    OutsideProjectConfirm, SeparateLimitUsage, SessionAccountChoice, SessionAccountOutcome,
+    UsageWindow,
 };
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use dure_hub_protocol::{
@@ -897,6 +898,61 @@ mod tests {
     }
 
     #[test]
+    fn outside_project_crosses_the_window_boundary_when_non_blank() {
+        let reply: HubSessionAccountReply = serde_json::from_value(serde_json::json!({
+            "outcome": "listed",
+            "accounts": [
+                {
+                    "accountId": "account-work",
+                    "label": "Work",
+                    "current": true
+                },
+                {
+                    "accountId": "account-personal",
+                    "label": "Personal",
+                    "outsideProject": "Client Portal",
+                    "outsideProjectConfirm": {
+                        "agentId": "agent-1",
+                        "projectId": "project-1",
+                        "projectName": "Client Portal",
+                        "setTag": "v1:abc"
+                    }
+                },
+                {
+                    "accountId": "account-blank",
+                    "label": "Blank",
+                    "outsideProject": "   ",
+                    "outsideProjectConfirm": {
+                        "agentId": "agent-1",
+                        "projectId": "project-1",
+                        "projectName": "Client Portal",
+                        "setTag": "v1:abc"
+                    }
+                }
+            ]
+        }))
+        .expect("reads");
+        let result = reply.into_result();
+        assert_eq!(result.accounts[0].outside_project, None);
+        assert_eq!(result.accounts[0].outside_project_confirm, None);
+        assert_eq!(
+            result.accounts[1].outside_project.as_deref(),
+            Some("Client Portal")
+        );
+        assert_eq!(
+            result.accounts[1].outside_project_confirm,
+            Some(OutsideProjectConfirm {
+                agent_id: "agent-1".to_string(),
+                project_id: "project-1".to_string(),
+                project_name: "Client Portal".to_string(),
+                set_tag: "v1:abc".to_string(),
+            })
+        );
+        assert_eq!(result.accounts[2].outside_project, None);
+        assert_eq!(result.accounts[2].outside_project_confirm, None);
+    }
+
+    #[test]
     fn git_status_reply_deserializes_as_one_named_value() {
         let reply: HubGitStatusReply = serde_json::from_value(serde_json::json!({
             "files": [{ "path": "src/main.ts", "status": "M" }],
@@ -1527,6 +1583,23 @@ struct HubSessionAccountChoiceReply {
     signed_out: Option<HubAccountSignedOutReply>,
     #[serde(default)]
     login_expires_at_ms: Option<i64>,
+    #[serde(default)]
+    outside_project: Option<String>,
+    #[serde(default)]
+    outside_project_confirm: Option<HubOutsideProjectConfirmReply>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HubOutsideProjectConfirmReply {
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    project_name: Option<String>,
+    #[serde(default)]
+    set_tag: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1585,47 +1658,63 @@ impl HubSessionAccountReply {
         let accounts = self
             .accounts
             .into_iter()
-            .map(|choice| SessionAccountChoice {
-                account_id: choice.account_id,
-                label: choice.label,
-                current: choice.current,
-                pending: choice.pending,
-                usage: choice.usage.and_then(|usage| {
-                    Some(AccountUsage {
-                        used_percent: reply_percent(usage.used_percent)?,
-                        window: usage.window,
-                        resets_in: reply_text(usage.resets_in),
-                    })
-                }),
-                separate_limits: choice
-                    .separate_limits
-                    .into_iter()
-                    .filter_map(|limit| {
-                        Some(SeparateLimitUsage {
-                            name: reply_text(limit.name),
-                            used_percent: reply_percent(limit.used_percent)?,
-                            window: limit.window,
-                            resets_in: reply_text(limit.resets_in),
-                        })
-                    })
-                    .collect(),
-                agent_ran: choice.agent_ran,
-                unnamed: choice.unnamed,
-                signed_out: choice
-                    .signed_out
+            .map(|choice| {
+                let outside_project = reply_text(choice.outside_project);
+                let outside_project_confirm = outside_project
                     .as_ref()
-                    .map(|signed_out| AccountSignedOut {
-                        since_ms: signed_out.since_ms.filter(|ms| *ms >= 0),
-                        last_seen: signed_out
-                            .last_seen
-                            .filter(|obs| *obs != AccountSignedOutObservation::Other),
+                    .and(choice.outside_project_confirm)
+                    .and_then(|confirm| {
+                        Some(OutsideProjectConfirm {
+                            agent_id: reply_text(confirm.agent_id)?,
+                            project_id: reply_text(confirm.project_id)?,
+                            project_name: reply_text(confirm.project_name)?,
+                            set_tag: reply_text(confirm.set_tag)?,
+                        })
+                    });
+                SessionAccountChoice {
+                    account_id: choice.account_id,
+                    label: choice.label,
+                    current: choice.current,
+                    pending: choice.pending,
+                    usage: choice.usage.and_then(|usage| {
+                        Some(AccountUsage {
+                            used_percent: reply_percent(usage.used_percent)?,
+                            window: usage.window,
+                            resets_in: reply_text(usage.resets_in),
+                        })
                     }),
-                login_expires_at_ms: choice
-                    .signed_out
-                    .is_none()
-                    .then_some(choice.login_expires_at_ms)
-                    .flatten()
-                    .filter(|ms| (1..=8_640_000_000_000_000).contains(ms)),
+                    separate_limits: choice
+                        .separate_limits
+                        .into_iter()
+                        .filter_map(|limit| {
+                            Some(SeparateLimitUsage {
+                                name: reply_text(limit.name),
+                                used_percent: reply_percent(limit.used_percent)?,
+                                window: limit.window,
+                                resets_in: reply_text(limit.resets_in),
+                            })
+                        })
+                        .collect(),
+                    agent_ran: choice.agent_ran,
+                    unnamed: choice.unnamed,
+                    signed_out: choice
+                        .signed_out
+                        .as_ref()
+                        .map(|signed_out| AccountSignedOut {
+                            since_ms: signed_out.since_ms.filter(|ms| *ms >= 0),
+                            last_seen: signed_out
+                                .last_seen
+                                .filter(|obs| *obs != AccountSignedOutObservation::Other),
+                        }),
+                    login_expires_at_ms: choice
+                        .signed_out
+                        .is_none()
+                        .then_some(choice.login_expires_at_ms)
+                        .flatten()
+                        .filter(|ms| (1..=8_640_000_000_000_000).contains(ms)),
+                    outside_project,
+                    outside_project_confirm,
+                }
             })
             .collect();
         let mut result = HubSessionAccountResult::answered(self.outcome, accounts);

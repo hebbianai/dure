@@ -475,6 +475,8 @@ export interface TeamMessage {
 	reactions?: readonly TeamReaction[];
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];
+	/** Optional replies to offer under these words. Only an ask waits for an answer. */
+	choices?: readonly string[];
 	ask?: TeamAsk;
 	answers?: TeamAnswers;
 	/** It is a newer version of an earlier message: `first` is the oldest
@@ -847,4 +849,17 @@ export function dmPartner(
 	if (conversation.kind !== "dm") return undefined;
 	const other = conversation.parties?.find((party) => party !== snapshot.viewer);
 	return other === undefined ? undefined : snapshot.directory.get(other);
+}
+
+/** Only the agent's last message may offer replies, and only at the end
+ * of the whole conversation. The page and the listing can disagree. */
+export function suggestedReplyMessage(
+	messages: readonly TeamMessage[] | undefined,
+	agent: PrincipalId,
+	lastSeq: number,
+) {
+	const last = messages?.[messages.length - 1];
+	if (!last?.choices || last.ask || last.deletedAtMs !== undefined || last.shownAs === "removed") return undefined;
+	if (last.threadRoot !== undefined || last.seq !== lastSeq || last.author !== agent) return undefined;
+	return { seq: last.seq, choices: last.choices };
 }

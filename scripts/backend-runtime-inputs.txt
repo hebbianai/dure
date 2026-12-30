@@ -27,6 +27,8 @@ crates/dure-app/protocol/Cargo.toml
 crates/dure-app/protocol/src
 crates/dure-app/provider-profile/Cargo.toml
 crates/dure-app/provider-profile/src
+crates/dure-app/provider-runtime/Cargo.toml
+crates/dure-app/provider-runtime/src
 crates/dure-app/control-plane/build.rs
 crates/dure-app/control-plane/Cargo.toml
 crates/dure-app/control-plane/resources/Info.plist
@@ -89,6 +91,8 @@ hmux/crates/hmux-local-platform/Cargo.toml
 hmux/crates/hmux-local-platform/src
 hmux/crates/hmux-session-protocol/Cargo.toml
 hmux/crates/hmux-session-protocol/src
+hmux/crates/hmux-session-starter/Cargo.toml
+hmux/crates/hmux-session-starter/src
 hmux/crates/hmux-ssh-transport/Cargo.toml
 hmux/crates/hmux-ssh-transport/src
 hmux/crates/terminal-core-ghostty/Cargo.toml

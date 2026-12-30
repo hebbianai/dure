@@ -114,12 +114,14 @@ pub fn follow_with_fault_sink(
             }
         })
         .map_err(stopped)?;
-    Ok(Box::new(HelperRecording {
+    let recording = HelperRecording {
         stream,
         heard,
         closing,
         reader: Some(reader),
-    }))
+    };
+    recording.heard.wait_for_input(SOUND_TIMEOUT)?;
+    Ok(Box::new(recording))
 }
 
 impl HelperRecording {
@@ -170,6 +172,42 @@ mod tests {
     };
 
     #[test]
+    fn opening_waits_for_samples_and_keeps_the_first_buffer_even_in_silence() {
+        let (dure, helper) = UnixStream::pair().unwrap();
+        let mut teller = Teller::new(&helper, &KEY);
+        teller.tell(&Said::Opened(FORMAT)).unwrap();
+        teller.tell(&Said::Sound(Vec::new())).unwrap();
+        let (ready, result) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let _ = ready.send(follow(dure, &KEY));
+        });
+        assert!(matches!(
+            result.recv_timeout(Duration::from_millis(100)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        teller.tell(&Said::Sound(vec![0.0; 80])).unwrap();
+        let recording = result
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(recording.drain().unwrap().samples, [0.0; 80]);
+        drop(recording);
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn a_first_word_in_the_opening_buffer_is_ready_for_the_first_live_read() {
+        let (dure, helper) = UnixStream::pair().unwrap();
+        let mut teller = Teller::new(&helper, &KEY);
+        teller.tell(&Said::Opened(FORMAT)).unwrap();
+        // Nobody reads yet, and macOS holds 8 KiB for a socket.
+        teller.tell(&Said::Sound(vec![0.002; 1600])).unwrap();
+        let recording = follow(dure, &KEY).unwrap();
+        assert_eq!(recording.drain().unwrap().samples, [0.002; 1600]);
+        assert!(recording.drain().is_none());
+    }
+
+    #[test]
     fn everything_the_helper_sends_before_it_ends_is_heard() {
         let (dure, mut helper) = UnixStream::pair().unwrap();
         let helper = std::thread::spawn(move || {
@@ -195,23 +233,25 @@ mod tests {
         let mut teller = Teller::new(helper.try_clone().unwrap(), &KEY);
         let format = Format {
             channels: 1,
-            sample_rate: 10,
+            sample_rate: 2,
         };
         teller.tell(&Said::Opened(format)).unwrap();
+        // Ten minutes, in less than the 8 KiB macOS holds for a socket that
+        // nobody reads yet.
+        teller.tell(&Said::Sound(vec![0.5; 1_200])).unwrap();
         let recording = follow(dure, &KEY).unwrap();
-        teller.tell(&Said::Sound(vec![0.5; 6_000])).unwrap();
         // Nobody has finished or dropped the recording.
         assert_eq!(helper.read(&mut [0u8; 1]).unwrap(), 0);
         assert_eq!(recording.meter().ended(), Some(crate::Ended::Full));
-        assert_eq!(recording.finish().unwrap().samples.len(), 6_000);
+        assert_eq!(recording.finish().unwrap().samples.len(), 1_200);
     }
 
     #[test]
     fn a_dropped_recording_ends_the_helper() {
         let (dure, mut helper) = UnixStream::pair().unwrap();
-        Teller::new(&helper, &KEY)
-            .tell(&Said::Opened(FORMAT))
-            .unwrap();
+        let mut teller = Teller::new(&helper, &KEY);
+        teller.tell(&Said::Opened(FORMAT)).unwrap();
+        teller.tell(&Said::Sound(vec![0.0; 4])).unwrap();
         drop(follow(dure, &KEY).unwrap());
         assert_eq!(helper.read(&mut [0u8; 1]).unwrap(), 0);
     }
@@ -277,15 +317,15 @@ mod tests {
         teller
             .tell(&Said::Failed("stream_invalidated: route reset".into()))
             .unwrap();
-        let recording = follow_with_fault_sink(
+        let error = follow_with_fault_sink(
             dure,
             &KEY,
             Some(Arc::new(move |fault, count| {
                 sink.lock().unwrap().push((fault, count))
             })),
         )
+        .err()
         .unwrap();
-        let error = recording.finish().unwrap_err();
         assert_eq!(error.code(), "recording_failed");
         assert_eq!(
             DictationFault::from_error(&error),
@@ -323,9 +363,9 @@ mod tests {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
         let (dure, helper) = UnixStream::pair().unwrap();
-        Teller::new(&helper, &KEY)
-            .tell(&Said::Opened(FORMAT))
-            .unwrap();
+        let mut teller = Teller::new(&helper, &KEY);
+        teller.tell(&Said::Opened(FORMAT)).unwrap();
+        teller.tell(&Said::Sound(vec![0.0; 4])).unwrap();
         drop(
             follow_with_fault_sink(
                 dure,

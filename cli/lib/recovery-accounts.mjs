@@ -3,7 +3,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { appRootDirectory } from "./app-control-location.mjs";
 import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "./contracts/provider-catalog.mjs";
-import { isAccountFolderEntryName, OWN_ENTRY_CHECKS } from "./contracts/account-preparation-check.mjs";
+import {
+  accountFolderConflictSentence,
+  isAccountFolderEntryName,
+  OWN_ENTRY_CHECKS,
+} from "./contracts/account-preparation-check.mjs";
+import { blockedAccountCommands } from "./spawn-credential-refusal.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { holderLabel, namedAgent } from "./run-reference.mjs";
 import {
@@ -343,6 +348,7 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
   const signedOut = signedOutLogins(result, providerId);
   const agentRan = agentRanLogins(result, providerId);
   const observed = observedLogins(result);
+  const blockedFolders = blockedProfileFolders(result, providerId);
   const listed = recoveryListing(result?.policy);
   const namesOf = registeredAccountNames({ providerId, result, local, environment, homeDirectory });
   const logins = new Map();
@@ -371,6 +377,7 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
     const loginExpiresAtMs = signedIn !== false
       ? parseLoginExpiresAtMs(login?.loginExpiresAtMs)
       : null;
+    const blockedFolder = blockedFolders?.get(credentialGeneration);
     return {
       referenceId,
       aliasReferenceIds: ids.filter((id) => id !== referenceId),
@@ -382,6 +389,7 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
       signedIn,
       ...(signedOutDetail ? { signedOut: signedOutDetail } : {}),
       ...(loginExpiresAtMs !== null ? { loginExpiresAtMs } : {}),
+      ...(blockedFolder ? { blockedFolder } : {}),
       usage,
       organization: organizationSummary(login?.organization),
       ...(result.agents && { agents: ids.flatMap((id) => {
@@ -577,8 +585,17 @@ function agentNote(agents) {
   return `Agents: ${shown}` + (rest.length ? ` and ${rest.length} more` : "") + (running ? ` (${running} running)` : "");
 }
 
+/** What `dure accounts list` notes under an account whose folder holds its own
+ * conflicting entries where Dure links shared provider state (#5218). */
+function formatBlockedFolderNote(blockedFolder, { providerId, accountId, backendId }) {
+  const sentence = accountFolderConflictSentence(blockedFolder);
+  if (!sentence) return null;
+  const { separateSignIn, forget } = blockedAccountCommands({ providerId, accountId, backendId });
+  return `${sentence} Sign in separately: ${separateSignIn}.` + (forget ? ` Forget this ID: ${forget}.` : "");
+}
+
 /** A row per login, with its notes, as dure accounts list shows them. */
-export function accountRows({ accounts, boundary, providerId }, nowMs) {
+export function accountRows({ accounts, boundary, providerId, backendId }, nowMs) {
   const lines = [];
   const idWidth = Math.max(0, ...accounts.map(({ referenceId }) => referenceId.length));
   const labelWidth = Math.max(0, ...accounts.map((account) => accountLabel(account).length));
@@ -588,14 +605,19 @@ export function accountRows({ accounts, boundary, providerId }, nowMs) {
     const summary = [
       isSignedOut ? formatSignedOutRow(account.signedOut, nowMs) : null,
       expiryRow,
+      account.blockedFolder ? "folder conflict" : null,
       account.recoveryListed === false ? NOT_LISTED : null,
       boundary ? formatOrganization(account.organization) : null,
       formatUsage(account.usage, nowMs, { signedOut: isSignedOut }),
     ].filter(Boolean).join(" · ");
     lines.push(`  ${account.referenceId.padEnd(idWidth)}  ${accountLabel(account).padEnd(labelWidth)}  ${summary}`);
     const signedOutNote = isSignedOut ? formatSignedOutNote(account.signedOut, providerId) : null;
+    const blockedNote = account.blockedFolder
+      ? formatBlockedFolderNote(account.blockedFolder, { providerId, accountId: account.referenceId, backendId })
+      : null;
     const notes = [
       ...(signedOutNote ? [signedOutNote] : []),
+      ...(blockedNote ? [blockedNote] : []),
       ...(account.aliasReferenceIds.length ? [`same login, also registered as ${account.aliasReferenceIds.join(", ")}`] : []),
       ...(account.agents?.length ? [agentNote(account.agents)] : []),
       ...(account.agentRan === false ? [NO_AGENT_RAN] : []),
@@ -609,10 +631,15 @@ export function accountRows({ accounts, boundary, providerId }, nowMs) {
 const NOT_LISTED = "not on the recovery list";
 
 /** One provider's heading and a row per login. */
-function providerLines({ providerId, policy, accounts, boundary }, backendId, nowMs) {
+function providerLines({ providerId, policy, accounts, boundary, result }, backendId, nowMs) {
   const lines = [`${providerId} accounts on backend ${backendId} (automatic recovery: ${policyState(policy)})`];
   if (accounts.length === 0) lines.push(`  No ${providerId} accounts are registered on this backend.`);
-  lines.push(...accountRows({ accounts, boundary, providerId }, nowMs));
+  lines.push(...accountRows({ accounts, boundary, providerId, backendId }, nowMs));
+  for (const keep of result?.accountKeeps ?? []) {
+    if (typeof keep?.accountId === "string" && Array.isArray(keep.projectIds)) {
+      lines.push("  " + keep.accountId + " is kept for " + keep.projectIds.join(", ") + ".");
+    }
+  }
   for (const group of Array.isArray(policy?.groups) ? policy.groups : []) {
     lines.push(`  recovery group ${group.name}: ${group.accounts.join(", ")}`);
   }

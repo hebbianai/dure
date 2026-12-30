@@ -8,12 +8,14 @@ import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-r
 import { addAccount, requestRegistration, signInGuidance, terminalCodeReader } from "./accounts-sign-in.mjs";
 import { showUsage, usageGuidance } from "./accounts-usage.mjs";
 import { processInterrupt } from "./process-interrupt.mjs";
+import { environmentValue } from "./program-launch.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { SIGN_IN_ID, validAnswer, validProfileDirectory, validSignInName } from "./contracts/provider-sign-in.mjs";
-import { formatRegisteredAccounts, readRegisteredAccounts, SIGN_IN_PROVIDERS, wordList } from "./recovery-accounts.mjs";
+import { formatRegisteredAccounts, onThisComputer, readRegisteredAccounts, SIGN_IN_PROVIDERS, wordList } from "./recovery-accounts.mjs";
+import { MULTIPLE_ACCOUNTS_UNSUPPORTED, ONE_SIGN_IN_ON_WINDOWS } from "./spawn-credential-refusal.mjs";
 
 const HELP_ARGUMENTS = new Set(["help", "--help", "-h"]);
 // A catalog entry's configEnv is what gives its provider separate accounts.
@@ -137,7 +139,8 @@ Dure never copies credentials between machines.
 The desktop app on the backend's own computer lists a registered login once
 you open Settings → Agents, the new-agent dialog or an agent's account menu.`;
 
-function registerGuidance({ remoteCode }, { providerId, directory }, profile) {
+function registerGuidance({ code, remoteCode }, { providerId, directory }, profile) {
+  if ((remoteCode ?? code) === MULTIPLE_ACCOUNTS_UNSUPPORTED) return ONE_SIGN_IN_ON_WINDOWS;
   const backendId = profile?.id;
   // Its own sign-in would sign the person's own login in, not the folder's.
   if (remoteCode === "provider_credential_profile_unavailable" && PROVIDERS[providerId]?.accountsThroughDure) {
@@ -195,8 +198,9 @@ async function listAccounts({ providerId, json, runningOnly }, { backend, reques
   const note = runningOnly && unknown
     ? `\nLeft out ${unknown} ${unknown === 1 ? "agent" : "agents"} because Dure couldn't tell whether they were running.` : "";
   output(json ? JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.list", backend: backend.profile.id,
-    providers: listings.map(({ providerId: id, policy, observed, accounts }) =>
-      ({ providerId: id, policy, loginsObserved: observed, registeredAccounts: accounts })) })
+    providers: listings.map(({ providerId: id, policy, observed, accounts, result }) =>
+      ({ providerId: id, policy, loginsObserved: observed, registeredAccounts: accounts,
+        ...(result.accountKeeps && { accountKeeps: result.accountKeeps }) })) })
     : formatRegisteredAccounts({ backend, listings, nowMs: now(), environment, homeDirectory }) + note +
       (timedOut ? "\nSome turn times and models are missing. Running the command again usually shows them." : ""));
   return true;
@@ -311,6 +315,7 @@ export function parseAccountsCommand(args) {
 /** Only login runs here. All other actions belong to the selected backend. */
 export async function runAccountsCommand(args, {
   resolveBackend,
+  platform = process.platform,
   loadRegistry,
   requestBackend = performBackendProfileRequest,
   output = (text) => process.stdout.write(`${text}\n`),
@@ -345,8 +350,15 @@ export async function runAccountsCommand(args, {
     return false;
   };
   try {
+    const windowsRegistration = command.action === "register" && platform === "win32";
     backend = await resolveBackend({ backend: command.backend,
-      backendSpecified: command.backend !== undefined });
+      backendSpecified: command.backend !== undefined }, { recordedOnly: windowsRegistration });
+    // Without a catalog or a selector, normal resolution would create the local backend.
+    const wouldBootstrap = backend.error?.code === "backend_profiles_config_missing" &&
+      command.backend === undefined && !environmentValue(environment, "DURE_BACKEND_PROFILE", platform);
+    if (windowsRegistration && (wouldBootstrap || (backend.profile && onThisComputer(backend.profile)))) {
+      return refuse({ code: MULTIPLE_ACCOUNTS_UNSUPPORTED, message: ONE_SIGN_IN_ON_WINDOWS });
+    }
     if (backend.error) throw backend.error;
     return await action.run(command, { backend, requestBackend, output, errorOutput, refuse, environment,
       homeDirectory, now, codeReader, onInterrupt, sleep, loadRegistry });

@@ -4,7 +4,7 @@ mod passing_fault;
 mod provider_choice;
 mod provider_lookup;
 mod quota_group;
-mod recovery_group_identity;
+pub(crate) mod recovery_group_identity;
 
 use super::*;
 use crate::agent_conversation::{
@@ -59,7 +59,7 @@ impl AgentProviderCommands for RecoveryCommands {
     }
 }
 
-struct RecoveryRuntime {
+pub(crate) struct RecoveryRuntime {
     store: Arc<SqliteDomainStore>,
     registry: Arc<AgentConversationRuntimeRegistry>,
     commands: Arc<RecoveryCommands>,
@@ -261,7 +261,7 @@ async fn recovery_fixture(
 /// with `accounts` allowed for recovery in that order. `prepare_host` runs
 /// after registration and before the failure, with the backend home, and
 /// says whether every target start fails with a retryable runtime error.
-async fn recovery_pool_fixture(
+pub(crate) async fn recovery_pool_fixture(
     accounts: &[&str],
     credential_unavailable: &[&str],
     prepare_host: impl FnOnce(&mut ServiceState, &Path) -> bool,
@@ -2358,6 +2358,22 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for Si
             .workspace_trusted(provider_id, directory, workspace)
     }
 
+    fn check_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Result<(), provider_credential_profile::ProviderCredentialLaunchFailureV1> {
+        self.delegate.check_links(provider_id, directory)
+    }
+
+    fn blocked_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Option<dure_provider_profile::BlockedProfileLinks> {
+        self.delegate.blocked_links(provider_id, directory)
+    }
+
     fn prepare(
         &self,
         provider_id: &ProviderIdV1,
@@ -2907,6 +2923,7 @@ async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
 /// The chat's own suggestion needs a reading of the window the agent stopped
 /// at: an account read for all models only can be full for this one.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_suggested_account_was_read_for_the_limit_the_agent_stopped_at() {
     let now = now_ms().unwrap() / 1000;
     for (read, expected) in [(false, "working"), (true, "first")] {
@@ -3856,7 +3873,7 @@ async fn a_switch_with_every_login_set_aside_waits_for_the_reset_instead() {
 }
 
 /// Every login answers signed in without running its provider.
-fn logins_signed_in(state: &mut ServiceState, home: &Path) {
+pub(crate) fn logins_signed_in(state: &mut ServiceState, home: &Path) {
     state.credential_profiles = Arc::new(
         provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
             home.to_path_buf(),
@@ -5180,6 +5197,7 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
 /// first, though the selected account has room. A picked account stays, and
 /// so does the selected one for a client that can't say why it changed.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first() {
     let now = now_ms().unwrap() / 1000;
     let accounts = ["work", "home", "unread"];
@@ -5722,6 +5740,7 @@ async fn one_press_moves_every_agent_of_a_limit_to_the_offered_account() {
 /// A group that names the default login doesn't say whose login that is. While
 /// it has room, a start from the phone leaves it only when its plan is known.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
     let now = now_ms().unwrap() / 1000;
     let (_root, state, _, _) = recovery_pool_fixture(&["home"], &[], |state, home| {
@@ -5795,6 +5814,7 @@ async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_it() {
     let now = now_ms().unwrap();
     let (_root, state, _, _) = recovery_pool_fixture_on(
@@ -5851,6 +5871,7 @@ async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_i
 /// with any used-up window is passed over for the next one, not taken or
 /// answered with "no room".
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_cloud_choice_passes_over_a_login_with_a_used_up_model() {
     let now = now_ms().unwrap();
     let accounts = ["used", "roomy"];
@@ -6286,12 +6307,14 @@ async fn a_late_start_after_an_account_move_keeps_the_goal_active() {
             .unwrap();
         socket.next().await
     });
-    let (client, incoming) =
-        crate::json_rpc_socket_client::JsonRpcSocketClient::connect(&path, Default::default())
-            .await
-            .unwrap();
+    let (client, incoming) = crate::timeline_bridge_test_support::JsonRpcSocketClient::connect(
+        &path,
+        Default::default(),
+    )
+    .await
+    .unwrap();
     let bridge = Arc::new(
-        crate::codex_timeline_bridge::CodexTimelineBridge::new(
+        crate::timeline_bridge_test_support::CodexTimelineBridge::new(
             binding.clone(),
             client,
             binding.provider_conversation_ref.clone().unwrap(),
@@ -6307,7 +6330,7 @@ async fn a_late_start_after_an_account_move_keeps_the_goal_active() {
         .await
         .unwrap(),
     );
-    let handler = bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+    let handler = bridge.spawn(crate::timeline_bridge_test_support::HandedOverIncoming {
         early: vec![],
         incoming,
     });
@@ -6670,6 +6693,7 @@ async fn first_setup_on_the_default_login_allows_chat_resume() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn first_setup_excludes_even_the_login_with_the_most_room() {
     let now = now_ms().unwrap();
     let (_root, state, _, _) = recovery_pool_fixture_on("antigravity", None, &["new", "ready"], &[], |state, home| {
@@ -6785,4 +6809,132 @@ async fn schedule_prune_keeps_a_sleeping_blocked_chat_waiting_for_a_reset() {
     ));
     put_to_rest(&state, &agent, "sleep").await;
     assert_eq!(cleanup(&state).await["reason"], "working");
+}
+
+mod project_accounts_tests {
+    use super::*;
+    use crate::project_accounts::keep_for;
+
+    #[tokio::test]
+    async fn keep_excludes_the_only_destination_but_reset_on_the_current_account_still_runs() {
+        let reset = now_ms().unwrap() - 5 * 60 * 1000;
+        let (_root, state, runtime, agent) =
+            recovery_pool_fixture_with(&["home"], &[], |_, _| false, Some(reset)).await;
+        keep_for(&state.home, "codex", "home", "notes");
+        keep_for(&state.home, "codex", "default", "notes");
+        let source = state
+            .store
+            .agent_interaction_for_agent(&agent)
+            .await
+            .unwrap()
+            .unwrap();
+        crate::agent_recovery::advance(&state, &agent)
+            .await
+            .unwrap();
+        assert_eq!(selected_reference(&state, &agent).await, "default");
+        let inputs = runtime.commands.inputs.lock().unwrap();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].runtime, source.runtime);
+        assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn keep_blocks_a_move_at_the_limit_and_names_the_reason_without_stopping_the_agent() {
+        let reset = now_ms().unwrap() + 60 * 60 * 1000;
+        let (_root, state, runtime, agent) =
+            recovery_pool_fixture_with(&["home"], &[], |_, _| false, Some(reset)).await;
+        keep_for(&state.home, "codex", "home", "notes");
+        let held = crate::agent_recovery::advance(&state, &agent)
+            .await
+            .unwrap();
+        assert!(matches!(
+            held,
+            crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(_)
+        ));
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+        assert_eq!(selected_reference(&state, &agent).await, "default");
+        // Also when Dure knows no project of the keep, it says what holds it.
+        for (named, message) in [
+            (
+                false,
+                "Dure can't name the projects that keep Shared account home.",
+            ),
+            (true, "Shared account home is kept for notes."),
+        ] {
+            if named {
+                crate::project_accounts::name_project(&state, "notes");
+            }
+            let read = request_over_test_connection(
+                Arc::clone(&state),
+                "agent_recovery.read",
+                "account_recovery.v1",
+                json!({"schemaVersion":1,"agentId":agent}),
+            )
+            .await;
+            assert_eq!(read["result"]["held"], "project_accounts", "{read}");
+            assert_eq!(read["result"]["heldMessage"], message, "{read}");
+            assert_eq!(read["result"].get("heldDetail").is_some(), named, "{read}");
+        }
+    }
+
+    #[tokio::test]
+    async fn keep_on_current_account_still_allows_automatic_departure() {
+        let (_root, state, runtime, agent) =
+            recovery_pool_fixture(&["home"], &[], |_, _| false).await;
+        keep_for(&state.home, "codex", "default", "notes");
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+        crate::agent_recovery::advance(&state, &agent)
+            .await
+            .unwrap();
+        assert_eq!(selected_reference(&state, &agent).await, "home");
+        let set = crate::project_accounts::effective_set_for_agent(&state, &agent)
+            .await
+            .unwrap();
+        assert!(
+            crate::project_accounts::check_account_start(
+                &state,
+                &set,
+                &ProviderIdV1::new("codex").unwrap(),
+                &AgentExecutionProfileV1::ProviderDefault,
+                now_ms().unwrap(),
+                false
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn keep_revokes_a_phone_limit_offer_before_it_can_move_anyone() {
+        let now = now_ms().unwrap() / 1000;
+        let (_root, state, runtime, agent) =
+            recovery_pool_fixture(&["home"], &[], |state, home| {
+                logins_signed_in(state, home);
+                let usage = |id: Option<&str>, used: f64| {
+                    json!({
+                        "credentialId":id, "capturedAt":now-10, "attemptedAt":now-10, "error":null,
+                        "rateLimits":[{"limitId":"codex","usedPercent":used,"resetsAt":now+600}]
+                    })
+                };
+                fs::write(
+                    home.join("codex-usage-snapshots.json"),
+                    json!({
+                        "schemaVersion":1,"snapshots":[usage(None,100.),usage(Some("home"),1.)]
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+                false
+            })
+            .await;
+        let moves = &state.limit_moves;
+        moves.remember(&agent, &AgentExecutionProfileV1::ProviderDefault);
+        moves
+            .observe_failed_chats(&state, std::slice::from_ref(&agent))
+            .await;
+        assert_eq!(moves.list(&state, now_ms().unwrap()).await.len(), 1);
+        keep_for(&state.home, "codex", "home", "notes");
+        assert!(moves.list(&state, now_ms().unwrap()).await.is_empty());
+        assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+    }
 }

@@ -28,7 +28,13 @@ import type {
 import { t } from "@/lib/i18n";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), missing: [] as string[] }));
+vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureBackendProfiles")>()),
+	listDureBackendProfilesIfAny: async () => [
+		{ id: `backend-${backend}`, protocolSupported: true, missingCapabilities: mocks.missing },
+	],
+}));
 vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
 	createAccountRecoveryClient: () => ({ get: mocks.get, put: mocks.put }),
 }));
@@ -111,6 +117,7 @@ function backendSays(
 beforeEach(() => {
 	backend += 1;
 	vi.clearAllMocks();
+	mocks.missing = [];
 	mocks.put.mockResolvedValue({ ...policy, revision: 5 });
 });
 afterEach(cleanup);
@@ -250,9 +257,40 @@ it("asks no backend for a move it can't make by itself", () => {
 	expect(mocks.get).not.toHaveBeenCalled();
 });
 
-it("offers nothing on the way back to Claude, which Dure doesn't take by itself (#2857)", async () => {
+it("offers the way back to Claude in a Chat where the backend goes there by itself (#2857)", async () => {
+	const back = { ...moved, provider: "claude", fromProvider: "codex" } as const;
+	const login = {
+		providerId: "claude",
+		executionProfile: {
+			kind: "credential_reference",
+			reference_id: "claude-work",
+			credential_generation: "generation-1",
+		},
+	} as const;
 	backendSays([], []);
-	const { container } = render(
+	mocks.missing = ["account_recovery.go_on_with.to_claude.v1"];
+	const older = show(back, login);
+	await act(async () => {});
+	expect(older.container.textContent).toBe("");
+	expect(mocks.get).not.toHaveBeenCalled();
+	older.unmount();
+
+	backend += 1;
+	backendSays([], []);
+	mocks.missing = [];
+	show(back, login);
+	const name = t("agents.chat.notice.byItself.allow", { provider: "Claude Code" });
+	fireEvent.click(await screen.findByRole("button", { name }));
+	expect(await screen.findByText(t("agents.chat.notice.byItself.on", { provider: "Claude Code" }))).toBeTruthy();
+	expect(mocks.put.mock.calls[0]?.[0]).toMatchObject({
+		providerId: "codex",
+		goOnWith: [{ profile: { providerId: "claude", referenceId: "claude-work" } }],
+		terminalsGoOnWith: [],
+	});
+});
+
+it("offers a terminal the way back to Claude where the backend goes there by itself (#2857)", async () => {
+	const line = () => (
 		<GoOnByItself
 			list="terminalsGoOnWith"
 			backendProfileId={`backend-${backend}`}
@@ -264,9 +302,27 @@ it("offers nothing on the way back to Claude, which Dure doesn't take by itself 
 				reference_id: "claude-work",
 				credential_generation: "generation-1",
 			}}
-		/>,
+		/>
 	);
+	backendSays([], []);
+	// One that takes only Chats back there.
+	mocks.missing = ["account_recovery.terminals_go_on_with.to_claude.v1"];
+	const older = render(line());
 	await act(async () => {});
-	expect(container.innerHTML).toBe("");
+	expect(older.container.innerHTML).toBe("");
 	expect(mocks.get).not.toHaveBeenCalled();
+	older.unmount();
+
+	backend += 1;
+	backendSays([], []);
+	mocks.missing = [];
+	render(line());
+	const name = t("agents.chat.notice.byItself.allow", { provider: "Claude Code" });
+	fireEvent.click(await screen.findByRole("button", { name }));
+	expect(await screen.findByText(t("agents.chat.notice.byItself.onTerminal", { provider: "Claude Code" }))).toBeTruthy();
+	expect(mocks.put.mock.calls[0]?.[0]).toMatchObject({
+		providerId: "codex",
+		goOnWith: [],
+		terminalsGoOnWith: [{ profile: { providerId: "claude", referenceId: "claude-work" } }],
+	});
 });

@@ -54,6 +54,11 @@ pub(crate) const ADD_AT_REST_INTERACTION_PROFILE: &str =
 pub(crate) const ADD_AT_REST_GOES_ON_FROM: &str =
     "ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN goes_on_from TEXT";
 
+/// The other provider a change may take its Agent to (#2857), as JSON. `NULL`
+/// is no such move.
+pub(crate) const ADD_AT_REST_MOVE_TO: &str =
+    "ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN move_to_json TEXT";
+
 // Keep the original, strictly decoded request answer readable. Its row
 // outlives both the pending change and the session that dropped the work.
 pub(crate) const ADD_RESTART_OUTCOMES: &str =
@@ -202,7 +207,8 @@ macro_rules! select_changes {
         concat!(
             "SELECT agent_id, change_id, asked_revision, changes_account, account_id, \
              changes_model, model, changes_effort, effort, interaction_profile, \
-             shares_conversations, goes_on_from, asked_at_ms, deadline_ms, cause, tries \
+             shares_conversations, goes_on_from, asked_at_ms, deadline_ms, cause, tries, \
+             move_to_json \
              FROM agent_runtime_at_rest_changes ",
             $tail
         )
@@ -251,6 +257,13 @@ fn change_from_row(row: &SqliteRow) -> Result<AgentRuntimeAtRestChangeV1, Domain
                 .map(|name| {
                     serde_json::from_value(serde_json::Value::String(name))
                         .map_err(|error| unreadable(error.to_string()))
+                })
+                .transpose()?,
+            move_to: row
+                .try_get::<Option<String>, _>("move_to_json")
+                .map_err(corrupt)?
+                .map(|json| {
+                    serde_json::from_str(&json).map_err(|error| unreadable(error.to_string()))
                 })
                 .transpose()?,
         },
@@ -500,6 +513,12 @@ impl SqliteDomainStore {
             return Err(fenced(&change.agent_id));
         }
         let choice = &change.choice;
+        let move_to_json = choice
+            .move_to
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| serialization("agent_runtime_at_rest_move", error))?;
         sqlx::query(
             // The whole row is replaced, so a column a newer build added
             // goes back to its default: what that build kept there is not
@@ -507,8 +526,8 @@ impl SqliteDomainStore {
             "INSERT OR REPLACE INTO agent_runtime_at_rest_changes (agent_id, change_id, \
             asked_revision, changes_account, account_id, changes_model, model, changes_effort, \
             effort, interaction_profile, shares_conversations, asked_at_ms, deadline_ms, cause, \
-            tries, goes_on_from) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, \
-            ?14, ?15, ?16)",
+            tries, goes_on_from, move_to_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, \
+            ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         )
         .bind(change.agent_id.as_str())
         .bind(&change.change_id)
@@ -538,6 +557,7 @@ impl SqliteDomainStore {
         .bind(change.cause.as_deref())
         .bind(i64::from(change.tries))
         .bind(change.goes_on_from.as_deref())
+        .bind(move_to_json)
         .execute(&mut *transaction)
         .await
         .map_err(|error| map_sqlx(OPERATION, error))?;

@@ -273,7 +273,7 @@ fn admission_request(
             provider_state_environment: &provider_state_environment,
             cwd: &cwd,
             path_supplement: path_supplement.as_deref(),
-            account_moved: launch.account_moved,
+            moved: launch.moved,
             launch_features: &launch.launch_features,
         },
     )
@@ -325,7 +325,7 @@ fn admission_request(
                     provider_state_environment: replacement.provider_state_environment(),
                     cwd: &cwd,
                     path_supplement: path_supplement.as_deref(),
-                    account_moved: false,
+                    moved: launch.moved,
                     launch_features: &launch.launch_features,
                 },
             )
@@ -584,7 +584,7 @@ mod tests {
             adapter_supports_explicit_resume: true,
             confirmed: true,
             managed_launch: Some(ManagedRecoveryLaunchRequest {
-                account_moved: false,
+                moved: Default::default(),
                 launch_features: Default::default(),
                 provider_id: "codex".into(),
                 permission_mode: PermissionMode::Default,
@@ -656,7 +656,8 @@ mod tests {
              \"message\":{\"model\":\"claude-opus-5-6\",\"content\":\"ok\"}}\n",
         )
         .unwrap();
-        let (environments, command) = compose("recovery-own", false, &[]);
+        let account = |account| crate::conversation_account::Moved { account, ..Default::default() };
+        let (environments, command) = compose("recovery-own", account(false), &[]);
         assert_eq!(environments, Vec::<serde_json::Value>::new());
         assert!(
             command.contains(" --model 'opus[1m]' --effort low --resume "),
@@ -664,17 +665,20 @@ mod tests {
         );
         let moved = serde_json::json!({ "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" });
         assert_eq!(
-            compose("recovery-moved", true, &[]).0,
+            compose("recovery-moved", account(true), &[]).0,
             std::slice::from_ref(&moved)
         );
         assert_eq!(
-            compose("recovery-code-mode", false, &["experimental_code_mode"]).0,
+            compose("recovery-code-mode", account(false), &["experimental_code_mode"]).0,
             [
                 moved,
                 serde_json::json!({ "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1" }),
             ],
             "Code Mode turned on in Settings joins the recovered launch's settings"
         );
+        let by_itself = crate::conversation_account::Moved { names_default_mode: true, ..Default::default() };
+        let (_, command) = compose("recovery-by-itself", by_itself, &[]);
+        assert!(command.contains(" --permission-mode default "), "{command}");
     }
 
     #[test]

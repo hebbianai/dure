@@ -9,24 +9,31 @@
 //! provider reports, as a Host reports it (`AgentActivityV1::add_background_work`).
 //! Clients that predate the field ignore it.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use dure_app::{
-    AgentClientMessageIdV1, AgentExecutionProfileV1, AgentInteractionBindingV1,
-    AgentQueuedInputWaitV1, AgentQueuedTurnStore as _, DomainStore as _, ProviderIdV1,
-    WorkflowSessionGenerationV1,
+    AgentExecutionProfileV1, AgentInteractionBindingV1, AgentQueuedInputWaitV1,
+    AgentQueuedTurnStore as _, DomainStore as _, ProviderIdV1, WorkflowSessionGenerationV1,
 };
 use serde::Serialize;
 use serde_json::Value;
 
 use tokio::time::Instant;
 
+use crate::agent_conversation::registry::QueueObservation;
 use crate::agent_conversation_activity::{AgentActivityV1, observe_with};
 use crate::agent_conversation_outcome::{ConversationAttention, read_tail};
 use crate::limit_stop::chat_reading;
 use crate::runtime_login_failures::wire_reason_code;
-use crate::structured_provider_runtime::BACKGROUND_WORK_READ;
 use crate::{ServiceState, now_ms};
+
+/// How long a reader waits on what a provider reports about its background
+/// work (`StructuredProviderRuntimeRegistry::source_work`).
+pub(crate) const BACKGROUND_WORK_READ: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(200)
+} else {
+    std::time::Duration::from_secs(1)
+};
 
 /// The row field that carries it.
 const FIELD: &str = "chatRuntime";
@@ -42,50 +49,6 @@ struct QueuedInputs {
     wait: AgentQueuedInputWaitV1,
     #[serde(skip_serializing_if = "Option::is_none")]
     turn_completed_while_waiting: Option<bool>,
-}
-
-/// Private to one runtime registration. The queue position and request
-/// time can both be reused, so compare the actual first eligible input.
-#[derive(Default)]
-pub(crate) struct QueueWait(Mutex<Option<Observation>>);
-
-struct Observation {
-    session: WorkflowSessionGenerationV1,
-    first: AgentClientMessageIdV1,
-    since_ms: i64,
-    through: i64,
-    completed: i64,
-    finished: bool,
-}
-
-impl QueueWait {
-    fn update(&self, current: Option<Observation>, now: i64) -> bool {
-        let Ok(mut last) = self.0.lock() else {
-            return false;
-        };
-        let Some(mut current) = current.filter(|o| {
-            o.since_ms > 0 && o.since_ms <= now && (0..=o.through).contains(&o.completed)
-        }) else {
-            *last = None;
-            return false;
-        };
-        if let Some(previous) = last.as_ref() {
-            // Concurrent listings can finish out of order.
-            if current.through < previous.through || current.completed < previous.completed {
-                return false;
-            }
-            if current.session == previous.session
-                && current.first == previous.first
-                && current.since_ms == previous.since_ms
-            {
-                // A later completion must also be beyond the earlier queue snapshot.
-                current.finished = previous.finished || current.completed > previous.through;
-            }
-        }
-        let show = current.finished && now - current.since_ms >= 15 * 60_000;
-        *last = Some(current);
-        show
-    }
 }
 
 #[derive(Serialize)]
@@ -215,13 +178,12 @@ async fn chat_runtime(
         if activity.activity != "working" || activity.attention != "none" {
             return None;
         }
-        Some(Observation {
+        Some(QueueObservation {
             session,
             first,
             since_ms,
             through,
             completed: activity.turn_completed_sequence.parse().ok()?,
-            finished: false,
         })
     });
     // A reconnect during the read invalidates even a matching generation.
@@ -307,13 +269,15 @@ fn live_generation(row: &Value) -> Option<WorkflowSessionGenerationV1> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_conversation::registry::QueueWait;
+    use dure_app::AgentClientMessageIdV1;
 
     #[test]
     fn a_wait_needs_comparable_observations_and_fifteen_minutes() {
         let wait = QueueWait::default();
         let floor = 1 + 15 * 60_000;
         let sample = |epoch: &str, through, completed| {
-            Some(Observation {
+            Some(QueueObservation {
                 session: WorkflowSessionGenerationV1 {
                     session_id: "session".into(),
                     workspace_id: "workspace".into(),
@@ -328,7 +292,6 @@ mod tests {
                 since_ms: 1,
                 through,
                 completed,
-                finished: false,
             })
         };
         assert!(!wait.update(sample("a", 5, 0), floor - 2));

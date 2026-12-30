@@ -68,9 +68,8 @@ enum Owed {
 }
 
 /// When the loop next owes a step: a recovery that waits for its provider's
-/// limit to reset, or a retry. A notification is the only wake-up for queued
-/// input, so a failure at that moment, such as store contention under load,
-/// would otherwise leave the input `queued` until some unrelated event.
+/// limit to reset, a refused steer waiting for another offer, or a failed
+/// step that needs a retry without waiting for another notification.
 #[derive(Default)]
 struct Wakes {
     at_ms: BTreeMap<Owed, Wake>,
@@ -254,7 +253,7 @@ async fn pend_registered(
     Err("agent_conversation_store_failed")
 }
 
-/// One step for an Agent; `Some` is when its recovery next needs a step.
+/// One step for an Agent. The result is its earliest scheduled wake-up.
 pub(crate) async fn advance(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -309,12 +308,26 @@ pub(crate) async fn advance(
         .map_err(|_| Stalled::owed("agent_queue_store_failed"))?
     {
         return match state.agent_conversations.start_queued_turn(&binding).await {
-            Ok(None) => {
-                let delay = state
-                    .agent_conversation_runtimes
-                    .resolve(&binding)
-                    .ok()
-                    .and_then(|p| p.admission(None).and_then(super::Admission::delay));
+            Ok(started) => {
+                let Ok(provider) = state.agent_conversation_runtimes.resolve(&binding) else {
+                    return Ok(wake_at_ms);
+                };
+                let mut wake_at_ms = wake_at_ms;
+                if provider.steers() {
+                    let retry = state
+                        .store
+                        .next_queued_steer_retry_at_ms(
+                            &binding.interaction_session_id,
+                            &binding.runtime,
+                        )
+                        .await
+                        .map_err(|_| Stalled::owed("agent_queue_store_failed"))?;
+                    wake_at_ms = wake_at_ms.into_iter().chain(retry).min();
+                }
+                if started.is_some() {
+                    return Ok(wake_at_ms);
+                }
+                let delay = provider.admission(None).and_then(super::Admission::delay);
                 match delay {
                     Some(delay) => {
                         let at = clock()
@@ -325,7 +338,6 @@ pub(crate) async fn advance(
                     None => Ok(wake_at_ms),
                 }
             }
-            Ok(_) => Ok(wake_at_ms),
             // A close fences this exact runtime before it stops its client.
             // Unlike a missing store record this cannot be fixed by retrying.
             Err(AgentConversationApiErrorV1::NotFound)
@@ -497,9 +509,36 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                 Ok(notification) => {
                     if notification.kinds.iter().all(|kind| *kind == AgentConversationNotificationKindV1::LiveText) { continue; }
                     let only_meta = notification.kinds.iter().all(|kind| matches!(kind, AgentConversationNotificationKindV1::LiveText | AgentConversationNotificationKindV1::Goal | AgentConversationNotificationKindV1::Recovery));
+                    let state_change = notification.kinds.iter().any(|kind| {
+                        matches!(
+                            kind,
+                            AgentConversationNotificationKindV1::Runtime
+                                | AgentConversationNotificationKindV1::PendingRequests
+                                | AgentConversationNotificationKindV1::Recovery
+                                | AgentConversationNotificationKindV1::Goal
+                        )
+                    });
+                    let timeline_change = notification
+                        .kinds
+                        .contains(&AgentConversationNotificationKindV1::Timeline);
                     match state.store.agent_interaction(&notification.interaction_session_id).await {
                         Ok(Some(binding)) => {
-                            state.agent_unfinished.runtime_changed(&binding.agent_id);
+                            if state_change {
+                                state.agent_unfinished.runtime_changed(&binding.agent_id);
+                            } else if timeline_change {
+                                let working = crate::agent_conversation_outcome::read_tail(
+                                    &state.store,
+                                    &binding,
+                                    1,
+                                )
+                                .await
+                                .ok()
+                                .flatten()
+                                .is_some_and(|page| page.active_turn.is_some());
+                                state
+                                    .agent_unfinished
+                                    .chat_timeline_changed(&binding.agent_id, working);
+                            }
                             if !only_meta {
                                 pending.insert(binding.agent_id);
                             }
@@ -553,10 +592,12 @@ pub(crate) async fn turn_left_without_provider(
     state: &ServiceState,
     binding: &dure_app::AgentInteractionBindingV1,
 ) -> Result<bool, Stalled> {
-    if !matches!(
-        state.agent_conversation_runtimes.resolve(binding),
-        Err(AgentConversationApiErrorV1::RuntimeUnavailable)
-    ) {
+    let without_provider = match state.agent_conversation_runtimes.resolve(binding) {
+        Ok(commands) => !commands.connection_open(),
+        Err(AgentConversationApiErrorV1::RuntimeUnavailable) => true,
+        Err(_) => false,
+    };
+    if !without_provider {
         return Ok(false);
     }
     shows_a_running_turn(state, binding)

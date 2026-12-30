@@ -132,6 +132,23 @@ pub struct HubHello {
     pub agent_load_v1: bool,
 }
 
+/// Words typed on a notification travel as a string, never in diagnostics.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AlertText<T = String>(pub T);
+
+impl<T> From<T> for AlertText<T> {
+    fn from(text: T) -> Self {
+        Self(text)
+    }
+}
+
+impl<T> std::fmt::Debug for AlertText<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HubRequest {
@@ -420,6 +437,12 @@ pub enum HubRequest {
         /// `--confirm-restart`.
         #[serde(default)]
         confirm_restart: bool,
+        /// Present when the person confirmed moving an agent to an account
+        /// outside its project's allowed accounts (#4643 Step B). Names the
+        /// agent, project, and set the person read; requires the phone to be
+        /// allowed to answer (`may_answer.rs`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm_outside_project: Option<crate::session_account::OutsideProjectConfirm>,
     },
     /// Resume the exact conversation offered on this ended terminal row.
     ResumeSessionV1 {
@@ -547,6 +570,17 @@ pub enum HubRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_conversation_id: Option<String>,
     },
+
+    /// Like an ordinary text prompt, but only at rest and once per phone
+    /// and notice. An older hub must never ignore these constraints.
+    AgentAlertPromptV1 {
+        box_id: String,
+        workspace_id: String,
+        session_id: String,
+        text: AlertText,
+        expected_terminal_epoch: String,
+        notice: String,
+    },
     /// [`Self::AgentPromptV1`] with pictures (#1749): its fields, and one
     /// header per picture. The pictures follow the greeting as raw byte
     /// frames, one per header in order (`prompt_image::write_image`); the text may
@@ -657,6 +691,16 @@ pub enum HubRequest {
         /// message it already sent instead of sending a second one.
         action_id: String,
         text: String,
+    },
+
+    /// AgentChatSendV1 with a required conversation fence. An older hub
+    /// treats this kind as unsupported instead of ignoring the fence.
+    AgentChatAlertSendV1 {
+        box_id: String,
+        agent_id: String,
+        action_id: String,
+        interaction_session_id: String,
+        text: AlertText,
     },
     /// Interrupt the running turn the timeline showed.
     AgentChatInterruptV1 {
@@ -830,6 +874,19 @@ pub enum HubRequest {
         /// It goes on as soon as its provider answers. Otherwise it stays
         /// stopped after this fault.
         go_on: bool,
+    },
+    /// Dismisses an unfinished-agent notice for its current episode on this
+    /// box's backend ("It's fine", `agent_unfinished.rs`, #4859).
+    ///
+    /// A write, admitted from phones that may send the agent a prompt.
+    /// Answered with `agent_unfinished::HubDismissUnfinishedResult`. The phone
+    /// sends it only for a row whose `presentation.unfinished.dismissable` is
+    /// true; an older hub never sets it and reads this as [`Self::Unsupported`].
+    DismissUnfinishedV1 {
+        /// The row's agent id.
+        agent_id: String,
+        /// The row's `presentation.unfinished.episode`.
+        episode: String,
     },
     /// The Hosts this phone reaches by itself, through the phone hub each of
     /// them runs (`held_hosts.rs`, #2247): all of them, in place of the last
@@ -1258,6 +1315,32 @@ mod tests {
     }
 
     #[test]
+    fn answer_reply_cannot_become_an_unfenced_write_after_a_downgrade() {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            AgentChatSendV1 {},
+            AgentPromptV1 {},
+            #[serde(other)]
+            Unsupported,
+        }
+        for request in [
+            serde_json::json!({"kind":"agent_chat_alert_send_v1", "box_id":"local","agent_id":"agent",
+                "interaction_session_id":"i","action_id":"p","text":"hello"}),
+            serde_json::json!({"kind":"agent_alert_prompt_v1","box_id":"local","workspace_id":"w","session_id":"s",
+                "notice":"t.0123456789abcdef0123456789abcdef","expected_terminal_epoch":"e","text":"hello"}),
+        ] {
+            let new: HubRequest = serde_json::from_value(request.clone()).unwrap();
+            assert!(!format!("{new:?}").contains("hello"));
+            assert_eq!(serde_json::to_value(&new).unwrap(), request);
+            assert!(matches!(
+                serde_json::from_value::<Older>(request).unwrap(),
+                Older::Unsupported
+            ));
+        }
+    }
+
+    #[test]
     fn only_the_phones_catalog_greeting_asks_for_turn_failures() {
         let phone = encode_phone_hello_for("token", HubRequest::Catalog).unwrap();
         let old = encode_hello_for("token", HubRequest::Catalog).unwrap();
@@ -1424,6 +1507,7 @@ mod tests {
             action_id: "press-1".to_string(),
             account_id: Some("account-spare".to_string()),
             confirm_restart: true,
+            confirm_outside_project: None,
         };
         for request in [read, switch] {
             let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
@@ -1452,7 +1536,26 @@ mod tests {
                 action_id: "a".to_string(),
                 account_id: None,
                 confirm_restart: false,
+                confirm_outside_project: None,
             }
+        );
+
+        let confirmed = HubRequest::SwitchSessionAccountV1 {
+            session_id: "s".to_string(),
+            action_id: "a2".to_string(),
+            account_id: Some("acct-spare".to_string()),
+            confirm_restart: true,
+            confirm_outside_project: Some(crate::session_account::OutsideProjectConfirm {
+                agent_id: "agent-1".to_string(),
+                project_id: "project-1".to_string(),
+                project_name: "Client Portal".to_string(),
+                set_tag: "v1:abc".to_string(),
+            }),
+        };
+        let framed = encode_hello_for("t", confirmed.clone()).expect("encodes");
+        assert_eq!(
+            read_hello(&mut framed.as_slice()).expect("reads").request,
+            confirmed
         );
     }
 
@@ -1490,6 +1593,27 @@ mod tests {
                 "kind": "settle_fault_v1",
                 "attempt_id": "attempt-1",
                 "go_on": true,
+            })
+        );
+        let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
+        assert_eq!(
+            read_hello(&mut framed.as_slice()).expect("reads").request,
+            request
+        );
+    }
+
+    #[test]
+    fn dismissing_an_unfinished_notice_round_trips() {
+        let request = HubRequest::DismissUnfinishedV1 {
+            agent_id: "agent-1".to_string(),
+            episode: "rest:term:ep1:1".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&request).expect("to value"),
+            serde_json::json!({
+                "kind": "dismiss_unfinished_v1",
+                "agent_id": "agent-1",
+                "episode": "rest:term:ep1:1",
             })
         );
         let framed = encode_hello_for("token-1", request.clone()).expect("encodes");

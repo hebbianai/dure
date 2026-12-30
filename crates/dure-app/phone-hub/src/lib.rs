@@ -32,6 +32,7 @@ pub mod agent_mute;
 pub mod agent_read;
 pub mod agent_remove;
 pub mod agent_setting;
+pub mod agent_unfinished;
 pub mod alerts;
 mod allow;
 // Only the app runs this, and it keeps no such log.

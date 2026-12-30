@@ -1,4 +1,23 @@
+use std::sync::LazyLock;
+
+use dure_backend_client::{APP_ANSWERS_CAPABILITY, AppCheckV1, MAX_APP_CHECK_BYTES};
+
 use super::*;
+
+/// The fixture stands in for the app on every platform, including those
+/// where a person cannot yet answer through the app.
+pub(crate) fn control_plane_capabilities() -> &'static [String] {
+    static CAPABILITIES: LazyLock<Vec<String>> = LazyLock::new(|| {
+        let mut list = control_plane_build_identity::capabilities().to_vec();
+        for name in [pull_requests::review::PERSON_ANSWER, APP_ANSWERS_CAPABILITY] {
+            if !list.iter().any(|listed| listed == name) {
+                list.push(name.into());
+            }
+        }
+        list
+    });
+    &CAPABILITIES
+}
 
 /// A start as a person's request makes it, launching also in a folder its
 /// provider doesn't trust.
@@ -51,13 +70,18 @@ pub(crate) async fn request_over_test_connection(
     serde_json::from_slice(&exchange_over_test_connection(state, &request).await).unwrap()
 }
 
-/// The request line for `operation` that requires `capabilities`.
+/// The request line for `operation` that requires `capabilities`, as the app
+/// sends one that is kept for the person.
 pub(crate) fn test_request(
     state: &ServiceState,
     operation: &str,
     capabilities: &[&str],
     body: Value,
 ) -> Value {
+    let mut capabilities = capabilities.to_vec();
+    if dure_backend_client::kept_for_the_person(operation).is_some() {
+        capabilities.push(dure_backend_client::APP_ANSWERS_CAPABILITY);
+    }
     json!({
         "schemaVersion": 1,
         "apiVersion": BACKEND_PROTOCOL_API,
@@ -78,7 +102,7 @@ pub(crate) fn test_request(
 }
 
 /// What the backend answers `request` with on a connection of its own:
-/// nothing for a line it can't read.
+/// nothing for a line it can't read. Asked for the app, it answers as the app.
 pub(crate) async fn exchange_over_test_connection(
     state: Arc<ServiceState>,
     request: &Value,
@@ -88,11 +112,24 @@ pub(crate) async fn exchange_over_test_connection(
     let mut source = serde_json::to_vec(request).unwrap();
     source.push(b'\n');
     client.write_all(&source).await.unwrap();
-    // A named pipe has no half to close, and a backend that has answered may
-    // have closed all of it by now.
-    #[cfg(unix)]
-    client.shutdown().await.unwrap();
     let mut response = Vec::new();
+    let required = request["expected"]["requiredCapabilities"].as_array();
+    if required.is_some_and(|names| names.contains(&json!(APP_ANSWERS_CAPABILITY))) {
+        first_line(&mut client, &mut response, MAX_APP_CHECK_BYTES)
+            .await
+            .unwrap();
+        let id = request["requestId"].as_str().unwrap();
+        if let Some(asked) = AppCheckV1::asked_about(id, &response) {
+            let answer = asked.answer().line().unwrap();
+            client.write_all(&answer).await.unwrap();
+            response.clear();
+        }
+    } else {
+        // A named pipe has no half to close, and a backend that has answered may
+        // have closed all of it by now.
+        #[cfg(unix)]
+        client.shutdown().await.unwrap();
+    }
     client.read_to_end(&mut response).await.unwrap();
     handled.await.unwrap().unwrap();
     response

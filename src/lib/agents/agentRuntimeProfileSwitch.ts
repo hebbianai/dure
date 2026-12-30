@@ -34,7 +34,7 @@ export interface AgentRuntimeProjectionContextOptionsV1 {
 	readonly projectionContext: DureAgentRuntimeProjectionContextV1;
 	readonly routeAuthority: DureBackendRouteAuthorityV1;
 	readonly sshHosts: readonly SshHostConfig[];
-	/** Set by a caller that takes the backend's state into the store: a Chat
+	/** Set by a caller that takes the backend's state into the store: an
 	 * agent may then read under the provider the backend moved it to (#2857).
 	 * Without it the agent's own provider is required, so nothing starts from
 	 * a store that has not yet heard of the move. */
@@ -236,14 +236,15 @@ export function resolveAgentRuntimeProjectionProject(
 }
 
 /** Whether `providerId`, the backend's provider of `agent`, may stand for
- * its own: the same one, or the provider a Chat agent went on with, which
- * stays the same agent (#2857). Only the backend moves an agent to another
- * provider, and only a Chat agent; its projection then takes the backend's.
- * A Terminal agent never changes provider. */
+ * its own: the same one, or the provider an agent the backend runs went on
+ * with, in Chat or in a terminal, which stays the same agent (#2857). Only
+ * the backend moves an agent to another provider; its projection then takes
+ * the backend's. */
 function backendProviderOf(agent: Agent, providerId: string): boolean {
 	return (
 		providerId === agent.provider ||
-		agent.interactionProfile?.kind === "structured_protocol"
+		agent.interactionProfile?.kind === "structured_protocol" ||
+		agent.runtimeBinding?.runtime === "hmux_managed_v1"
 	);
 }
 
@@ -444,7 +445,7 @@ export function projectNativeCliTransition(
 	const nativeBackendProfileId = managedBackendProfileId(agent);
 	if (
 		agent.id !== transition.agentId ||
-		agent.provider !== transition.providerId ||
+		!backendProviderOf(agent, transition.providerId) ||
 		project.id !== agent.projectId ||
 		(profile !== undefined && agent.runtimeBinding !== undefined) ||
 		(profile !== undefined && profile.backendProfileId !== backendProfileId) ||
@@ -529,6 +530,7 @@ function applyNativeCliProjection(
 	);
 	return {
 		...agent,
+		provider: transition.providerId,
 		sessionId: transition.sessionId,
 		sessionKind: project.kind === "local" ? "pty" : "ssh",
 		runtimeBinding: kept
@@ -584,9 +586,7 @@ export function projectRuntimeTransition(
 	});
 	if (
 		transition.agentId !== agent.id ||
-		(transition.interactionProfile === "structured_protocol"
-			? !backendProviderOf(agent, transition.providerId)
-			: transition.providerId !== agent.provider) ||
+		!backendProviderOf(agent, transition.providerId) ||
 		routeAuthority.profileId !== backendProfileId
 	) {
 		throw new Error("client_agent_runtime_transition_conflict");

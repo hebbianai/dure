@@ -19,6 +19,7 @@ use dure_app::{
     WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1, WorkflowSessionLaunchFailureV1,
     WorkflowSessionLaunchFutureV1, WorkflowSessionLaunchReceiptV1, WorkflowSessionLaunchRequestV1,
 };
+use dure_session_runtime::workflow_launch::started_hosts;
 use hmux_client::{
     FreshAgentPromptDelivery, LocalSessionCatalog, LocalSessionObserver,
     ManagedCreateAdvanceResolution, ManagedCreateFailureDisposition, ManagedSessionCreator,
@@ -41,7 +42,6 @@ const MANAGED_CREATE_PENDING_CODE: &str = "hmux_managed_create_pending";
 
 mod checkout;
 mod limit_menu;
-pub(crate) mod started_hosts;
 pub(crate) use checkout::launch_independent;
 mod managed_create;
 pub(crate) use managed_create::managed_create_request;
@@ -1154,6 +1154,7 @@ mod permission_tests {
                 conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                 account_moved: false,
                 launch_features: &std::collections::BTreeSet::new(),
+                names_default_mode: false,
             })
             .unwrap()
             .unwrap();

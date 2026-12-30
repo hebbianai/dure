@@ -1,7 +1,9 @@
 import { FolderInput } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useServerName } from "@/components/agents/useFolderQuestionNames";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -12,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ErrorText } from "@/components/ui/error-text";
+import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { agentProjectMoveFailure } from "@/lib/agents/agentProjectMoveFailure";
 import { localAgentProjectMovePort } from "@/lib/agents/agentProjectMovePort";
@@ -25,6 +28,14 @@ import type {
 } from "@/lib/agents/agentProjectMoveTypes";
 import { t } from "@/lib/i18n";
 import type { AgentProjectMovePlan } from "@/lib/ipc/dureAgentProjectMove";
+import {
+	keptForProjects,
+	isProjectAccountsMoveWidens,
+	isProjectAccountsNotAllowed,
+	projectAccountsGoesByOtherApp,
+	runWithManualMoveOverride,
+} from "@/lib/ipc/dureProjectAccounts";
+import { isMainWindow } from "@/lib/workspace/window/windows";
 
 interface AgentProjectMoveEntryOptions {
 	disabled?: boolean;
@@ -77,6 +88,12 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 	}>();
 	const [attempted, setAttempted] = useState(false);
 	const [repairAvailable, setRepairAvailable] = useState(false);
+	const [outsideConfirm, setOutsideConfirm] = useState<{
+		readonly kind: "not_allowed" | "widens";
+		readonly keptFor?: string;
+		readonly projectId: string;
+		readonly otherApp?: boolean;
+	}>();
 	const finish = () => {
 		setOpen(false);
 		setPrepared(undefined);
@@ -84,6 +101,7 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 		setProjectId("");
 		setAttempted(false);
 		setRepairAvailable(false);
+		setOutsideConfirm(undefined);
 		setError(undefined);
 	};
 	const prepare = async () => {
@@ -112,6 +130,23 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 		try {
 			await action();
 		} catch (cause) {
+			if (
+				(isProjectAccountsNotAllowed(cause) ||
+					isProjectAccountsMoveWidens(cause)) &&
+				prepared &&
+				projectId
+			) {
+				if (!isMainWindow()) {
+					setError({ message: t("agents.projectAccounts.mainWindowOnly") });
+					return;
+				}
+				setOutsideConfirm({
+					keptFor: keptForProjects(cause),
+					kind: isProjectAccountsMoveWidens(cause) ? "widens" : "not_allowed",
+					projectId,
+				});
+				return;
+			}
 			const failure = agentProjectMoveFailure(
 				cause,
 				plan ? "plan" : "prepare",
@@ -129,9 +164,45 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 			onBusyChange?.(false);
 		}
 	};
+	const confirmOutsideMove = (replace = false) => {
+		if (!outsideConfirm || !prepared || !prepared.agentId) return;
+		const pending = outsideConfirm;
+		void run(async () => {
+			try {
+				await runWithManualMoveOverride(
+					prepared.backendProfileId ?? "local",
+					prepared.agentId!,
+					{ kind: "project", projectId: pending.projectId },
+					async (override) => {
+						const nextPlan =
+							plan ?? (await prepared.preview(pending.projectId, override));
+						setPlan(nextPlan);
+						setAttempted(true);
+						await prepared.apply(nextPlan, override);
+					},
+					{ replace },
+				);
+				finish();
+			} catch (cause) {
+				if (projectAccountsGoesByOtherApp(cause)) {
+					setOutsideConfirm({ ...pending, otherApp: true });
+					return;
+				}
+				setOutsideConfirm(undefined);
+				throw cause;
+			}
+		});
+	};
 	// A move already attempted keeps its own next steps.
 	const limited = !attempted && error?.limit === true;
 	const toRun = attempted ? undefined : error?.commands;
+	const moveProfileId = prepared?.backendProfileId;
+	const otherAppServer =
+		useServerName(
+			moveProfileId && moveProfileId !== "local" ? moveProfileId : undefined,
+		) ??
+		moveProfileId ??
+		"";
 	return {
 		busy,
 		attempted,
@@ -170,6 +241,7 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 						onValueChange={(value) => {
 							setProjectId(value);
 							setPlan(undefined);
+							setOutsideConfirm(undefined);
 							// Another destination doesn't lift a limit.
 							if (!limited) setError(undefined);
 						}}
@@ -263,38 +335,86 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 					{toRun?.map((command) => (
 						<CopyableCommand key={command} command={command} wrap />
 					))}
-					<DialogActionFooter
-						busy={busy}
-						disabled={
-							repairAvailable ||
-							(!!prepared && !projectId) ||
-							error?.underWay === true ||
-							limited
-						}
-						onCancel={() => setOpen(false)}
-						confirmLabel={t(
-							!prepared
-								? "common.retry"
-								: plan
-									? "agents.projectMove.confirm"
-									: "agents.projectMove.preview",
-						)}
-						onConfirm={() =>
-							void run(async () => {
-								if (!prepared) {
-									await prepare();
-									return;
+					{outsideConfirm ? (() => {
+						const otherAppQuestion = t("settings.projectAccounts.otherApp", {
+							server: otherAppServer,
+						});
+						return (
+							<InlineConfirmRow
+								wholeQuestion
+								confirmVariant="default"
+								busy={busy}
+								question={
+									outsideConfirm.otherApp
+										? otherAppQuestion
+										: outsideConfirm.kind === "widens"
+											? t("agents.projectAccounts.moveWidens", {
+													target,
+													current: prepared?.currentProjectName ?? "",
+													agent:
+														prepared?.agentName ?? prepared?.agentId ?? "",
+												})
+											: t(outsideConfirm.keptFor
+													? "settings.accountKeep.move"
+													: "agents.projectAccounts.moveNotAllowed", {
+													projects: outsideConfirm.keptFor ?? "",
+													account:
+														prepared?.currentAccountLabel ??
+														t("common.systemDefault"),
+													target,
+													agent:
+														prepared?.agentName ?? prepared?.agentId ?? "",
+												})
 								}
-								if (!plan) {
-									setPlan(await prepared.preview(projectId));
-									return;
+								confirmLabel={
+									outsideConfirm.otherApp
+										? t("agents.projectAccounts.replaceAndMove")
+										: t("agents.projectAccounts.moveButton", { target })
 								}
-								setAttempted(true);
-								await prepared.apply(plan);
-								finish();
-							})
-						}
-					/>
+								onCancel={() => setOutsideConfirm(undefined)}
+								onConfirm={() =>
+									confirmOutsideMove(outsideConfirm.otherApp === true)
+								}
+							>
+								{outsideConfirm.otherApp ? (
+									<KeepWhole text={otherAppQuestion} name={otherAppServer} />
+								) : undefined}
+							</InlineConfirmRow>
+						);
+					})() : (
+						<DialogActionFooter
+							busy={busy}
+							disabled={
+								repairAvailable ||
+								(!!prepared && !projectId) ||
+								error?.underWay === true ||
+								limited
+							}
+							onCancel={() => setOpen(false)}
+							confirmLabel={t(
+								!prepared
+									? "common.retry"
+									: plan
+										? "agents.projectMove.confirm"
+										: "agents.projectMove.preview",
+							)}
+							onConfirm={() =>
+								void run(async () => {
+									if (!prepared) {
+										await prepare();
+										return;
+									}
+									if (!plan) {
+										setPlan(await prepared.preview(projectId));
+										return;
+									}
+									setAttempted(true);
+									await prepared.apply(plan);
+									finish();
+								})
+							}
+						/>
+					)}
 				</DialogContent>
 			</Dialog>
 		),

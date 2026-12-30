@@ -1,4 +1,4 @@
-#[path = "../src/fixture_files.rs"]
+#[path = "../../provider-runtime/src/fixture_files.rs"]
 pub mod fixture_files;
 
 #[path = "support/fixture_process.rs"]

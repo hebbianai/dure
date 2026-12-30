@@ -184,6 +184,17 @@ process.stdout.write(JSON.stringify({
 }
 
 describe("dure schedule", () => {
+  it("lists the exact resume command for each removal pause", () => {
+    const report = {
+      kind: "dure.schedules.list", source: { profileId: "vm" },
+      schedules: ["daily", "weekly"].map((scheduleId) => ({
+        scheduleId, revision: 7, enabled: false, pausedByRemoval: true, runTemplate: { projectId: "shop" },
+      })),
+    };
+    for (const id of ["daily", "weekly"])
+      expect(formatScheduleCommand(report)).toContain("dure schedule set " + id + " --expected-revision 7 --enabled --backend vm");
+  });
+
   it("points to terminal approvals when scheduling a new agent", () => {
     const schedule = { scheduleId: "weekly", enabled: true, runTemplate: { providerId: "oh-my-pi", projectId: "repo" } };
     const session = { sessionId: "running", workspaceId: "here", providerId: "oh-my-pi" };
@@ -200,6 +211,7 @@ describe("dure schedule", () => {
   it("advertises the opt-in progress fields to a current schedule reader", () => {
     const manifest = JSON.parse(readFileSync(new URL("../cli/lib/control-plane-build-identity.json", import.meta.url), "utf8"));
     expect(manifest.identity.capabilities).toContain("schedule.progress_v1");
+    expect(manifest.identity.capabilities).toContain("schedule.removal_pause_v1");
   });
 
   it.each([

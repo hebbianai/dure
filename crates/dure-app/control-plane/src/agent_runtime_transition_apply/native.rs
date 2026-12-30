@@ -668,7 +668,8 @@ async fn source_stop_fence(
             held =
                 super::recorded_running_work(state, &intent.source, inspection, conversation).await;
         }
-        // Its move into Chat ends no prompt scheduled for later either.
+        // Its move into Chat or to another provider ends no prompt scheduled
+        // for later either.
         if held.is_none()
             && super::at_rest::scheduled_prompts_hold_the_move(
                 true,
@@ -1373,6 +1374,11 @@ async fn target_launch(
         }
         None => false,
     };
+    let names_default_mode = state
+        .store
+        .agent_changed_provider_by_itself(&source.agent_id, Some(&transition.intent.operation_id))
+        .await
+        .map_err(|error| TargetStartFailure::retryable(store_error(error)))?;
     // The launch defaults as they stand when the process starts: a resumed
     // session takes up a feature a person turned on or off since.
     let provider_defaults = state
@@ -1389,6 +1395,7 @@ async fn target_launch(
         conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
         account_moved,
         launch_features: provider_defaults.launch_features(target_provider),
+        names_default_mode,
     };
     let mut provider = match &transition.intent.workspace_move {
         Some(movement) => state.agent_providers.project_move_session_launch_plan(

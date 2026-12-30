@@ -1,3 +1,4 @@
+import { QUIET_NEEDS_INBOX, WAKE_POLICY } from "./inbox-wake-policy.mjs";
 import { ownerOnly } from "./owner-file.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -29,7 +30,7 @@ async function invoke(backend, method, body, { deadlineMs, signal } = {}) {
   if (backend?.error) throw backend.error;
   const response = await performBackendProfileRequest(backend.profile, {
     operation: "orchestration.invoke", body: createOrchestrationRequest({ method, body }),
-    requiredCapabilities: TRACKED_CAPABILITIES,
+    requiredCapabilities: body.wakeUrgency || body.restingAgentId ? [...TRACKED_CAPABILITIES, WAKE_POLICY] : TRACKED_CAPABILITIES,
   }, { ...backend.transportOptions, deadlineMs, signal });
   if (!isOrchestrationResponse(response.result, method)) throw new Error("Invalid message observation receipt");
   return response.result.receipt;
@@ -173,27 +174,41 @@ async function resolveLimitMenuResetMs(live, deliveries, { backend, readWaits, d
 }
 
 /** The file retains only the exact read authority, never a second delivery state machine. */
-export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, sender, notAgent, environment = process.env, querySession = collectSessionQuery, request = invoke, readWaits = readRecoveryWaits } = {}) {
+export async function sendTrackedMessage(target, text, { backend, hmuxCommand, title, sender, name, wakeUrgency, restingSession, restingAgentId, notAgent, environment = process.env, querySession = collectSessionQuery, request = invoke, readWaits = readRecoveryWaits } = {}) {
   requireSendBackend(backend);
+  if ((wakeUrgency || restingAgentId) && !advertises(backend, WAKE_POLICY)) {
+    throw sendTargetUnavailable("Update the backend to choose how a message wakes this agent.");
+  }
   // A sender that asked to replace must never believe it did: an older
   // backend would keep both messages' wakes.
   if (sender?.replaceKey !== undefined && !advertises(backend, MESSAGE_REPLACE_KEY_CAPABILITY)) {
     throw new SendFailure("dure_send_replace_key_unsupported", "The backend does not record replace keys, so --replaces cannot take effect. Update Dure where the backend runs, or send without --replaces. Nothing was sent.");
   }
-  const report = await querySession({ action: "show", ...target, backend, hmuxCommand });
-  const live = report.session;
-  // An exited Session keeps its exact generation but can no longer resolve a message context.
-  if (!report.error && live?.liveness?.state === "exited") throw sessionExitedError(live.sessionId);
-  if (report.error && notAgent) throw sendTargetUnavailable(notAgentNorSession(notAgent, target.sessionId, report.error));
-  if (report.error || !live?.liveness?.exactGeneration || live.runtime?.sessionClass !== "managed") throw sendTargetUnavailable("Tracked send requires an observable exact managed Session. Nothing was sent.");
-  const session = { sessionId: live.sessionId, workspaceId: live.workspaceId, providerId: live.provider.id, ...live.runtime.generation };
+  let session = restingSession, live;
+  if (!session) {
+    const report = await querySession({ action: "show", ...target, backend, hmuxCommand });
+    live = report.session;
+    // An exited Session keeps its exact generation but can no longer resolve a message context.
+    if (!report.error && live?.liveness?.state === "exited") throw sessionExitedError(live.sessionId);
+    if (report.error && notAgent) throw sendTargetUnavailable(notAgentNorSession(notAgent, target.sessionId, report.error));
+    if (!report.error && wakeUrgency === "quiet" && live?.runtime?.sessionClass === "standalone") {
+      throw new SendFailure(CONTEXT_UNAVAILABLE, QUIET_NEEDS_INBOX);
+    }
+    if (report.error || !live?.liveness?.exactGeneration || live.runtime?.sessionClass !== "managed") throw sendTargetUnavailable("Tracked send requires an observable exact managed Session. Nothing was sent.");
+    session = { sessionId: live.sessionId, workspaceId: live.workspaceId, providerId: live.provider.id, ...live.runtime.generation };
+  }
   let context;
   try {
-    context = await messageContext(backend, session, request);
+    context = restingAgentId
+      ? await request(backend, "dispatch.context.get.exact-session", { schemaVersion: 1, session, restingAgentId })
+      : await messageContext(backend, session, request);
   } catch (error) {
     // Nothing is opened before the context resolves. Report typed codes and
     // the guidance derived from them only; backend messages may carry private paths.
     const detail = orchestrationFailureDetail(error);
+    if (wakeUrgency === "quiet" && detail.reasonCode === "session_dispatch_unassigned") {
+      throw new SendFailure(CONTEXT_UNAVAILABLE, QUIET_NEEDS_INBOX);
+    }
     const remote = remoteInboxWarning(detail, backend.profile, session.providerId);
     const guidance = remote?.message ?? (detail.message !== backendTransportErrorReport(error).error.message ? detail.message : null);
     const next = guidance ? `. ${guidance}` : "; check the target with dure ls --alive.";
@@ -204,13 +219,14 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
     participant: context.coordinatorGrant.participant, readCapability: context.interactionCapability };
   if (!query.readCapability || !context.endpointFence?.endpointRef) throw new SendFailure(CONTEXT_UNAVAILABLE, "Exact message context unavailable. Nothing was sent.");
   const receiptPath = writeMessageTracking({ environment, name: interactionId,
-    value: { apiVersion: "dure.message-tracking/v1", backendId: backend.profile.id, session, query } });
-  const accepted = async (deliveries) => {
-    const limitResetsAtMs = await resolveLimitMenuResetMs(live, deliveries, { backend, readWaits });
+    value: { apiVersion: "dure.message-tracking/v1", backendId: backend.profile.id, session, query, name } });
+  const accepted = async (deliveries, batchMs) => {
+    const limitResetsAtMs = live ? await resolveLimitMenuResetMs(live, deliveries, { backend, readWaits }) : null;
     return {
       sessionId: session.sessionId,
       workspaceId: session.workspaceId,
-      ...backgroundAtSend(live),
+      ...(live && backgroundAtSend(live)),
+      ...(batchMs ? { batchMs } : {}),
       ...(limitResetsAtMs !== null ? { limitResetsAtMs } : {}),
       receipt: { kind: "durable_message", interactionId, receiptPath, delivery: "accepted", deliveries },
     };
@@ -222,15 +238,16 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
       schemaVersion: 1, session, expectedEndpointRef: context.endpointFence.endpointRef,
       idempotencyKey: interactionId, interactionId, title, descriptionMarkdown: text, openedAtMs: Date.now(),
       ...(claim ? { sender: claim } : {}),
+      ...(wakeUrgency && { wakeUrgency }), ...(restingAgentId && { restingAgentId }),
     });
-    return await accepted(receipt.deliveries);
+    return await accepted(receipt.deliveries, receipt.batchMs);
   } catch (error) {
     failure = error;
   }
   // The request may have committed, so its exact query was kept before the write.
   // One exact read of that query settles what it can; it never resubmits.
   const stored = await storedDeliveries(backend, query, request);
-  if (stored) return await accepted(stored);
+  if (stored) return await accepted(stored.deliveries, stored.batchMs);
   // A backend answer means the request is no longer in flight, so only then does
   // a missing message prove it was never stored. A backend that did not answer
   // in time keeps working on the request and may still store it.
@@ -249,7 +266,7 @@ async function storedDeliveries(backend, query, request) {
   try {
     const progress = await readMessageProgress(backend, query, { deadlineMs: MESSAGE_READ_DEADLINE_MS }, request);
     if (progress.interactionId === query.interactionId && Array.isArray(progress.deliveries)) {
-      return progress.deliveries.map((entry) => entry.delivery);
+      return { deliveries: progress.deliveries.map((entry) => entry.delivery), batchMs: progress.batchMs };
     }
   } catch (error) {
     if (error.code === MESSAGE_NOT_STORED) return false;
@@ -287,6 +304,7 @@ export async function queryTrackedMessage({ tracking, backend, hmuxCommand, dead
     : null;
   return { receipt: { interactionId: receipt.interactionId, acceptedAtMs: receipt.acceptedAtMs, observed, acknowledged,
     wakeTurnStarted: turns.length > 0, wakeTurns: turns, dispatchState: receipt.dispatchState,
+    ...(receipt.batchMs && { batchMs: receipt.batchMs }),
     deliveries: receipt.deliveries, pendingDeliveryCount: pending.length,
     oldestPendingAgeMs: Math.max(0, ...pending.filter(d => Number.isSafeInteger(d.queuedAtMs)).map(d => Date.now() - d.queuedAtMs)),
     ...(limitResetsAtMs !== null ? { limitResetsAtMs } : {}),

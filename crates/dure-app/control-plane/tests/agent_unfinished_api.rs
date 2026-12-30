@@ -4,7 +4,7 @@
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;
-#[path = "../src/fixture_files.rs"]
+#[path = "../../provider-runtime/src/fixture_files.rs"]
 pub mod fixture_files;
 
 use std::path::Path;
@@ -528,7 +528,7 @@ async fn chat_failure_dismissal_subscription_and_validation_work_end_to_end() {
     ] {
         let resp = server.call(op, body).await;
         assert_eq!(
-            resp["error"]["code"], "backend_request_invalid",
+            resp["error"]["code"], "agent_activity_request_invalid",
             "expected invalid for {op}: {resp}"
         );
     }

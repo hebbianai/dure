@@ -87,17 +87,6 @@ pub(crate) struct AgentSpawnExecution<'a> {
 pub(crate) type ProviderStatePreparationFuture<'a> =
     Pin<Box<dyn Future<Output = Result<ProviderStateEnvironment, String>> + Send + 'a>>;
 
-/// A refused launch preparation as a spawn's error: the check a person can do
-/// something about, with what to do, or else the credential error's code.
-pub(super) fn spawn_preparation_error(
-    failure: &crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
-) -> String {
-    failure
-        .public_check()
-        .unwrap_or_else(|| failure.error.code())
-        .to_string()
-}
-
 pub(crate) type WorkspaceTrustFuture<'a> =
     Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>>;
 
@@ -174,7 +163,7 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
             self.prepare_for_launch_with_detail(provider_id, execution_profile)
                 .await
                 .map(|prepared| prepared.environment())
-                .map_err(|failure| spawn_preparation_error(&failure))
+                .map_err(|failure| failure.spawn_preparation_error())
         })
     }
 
@@ -389,7 +378,7 @@ enum FirstPromptStop {
 /// reading a prompt its launch command carried, which its native driver
 /// reports to the Host as `input_required` ahead of any turn; a prompt typed
 /// to Codex is confirmed by its reply alone. Claude takes its prompt however it
-/// arrived and ends that turn at sign-in, which its hook reports the same way.
+/// arrived and ends that turn at sign-in, which its hook reports by name.
 /// The Hub waits for that or for a turn that got past sign-in before it claims
 /// the prompt was read. Without either it claims nothing.
 async fn stop_ahead_of_prompt(
@@ -411,17 +400,19 @@ async fn stop_ahead_of_prompt(
         {
             Some(FirstPromptStop::HookReview)
         }
-        Some(LaunchPromptObservation::InputRequired(_)) => {
-            Some(FirstPromptStop::Gate(AgentSpawnStartupGateV1 {
-                kind: AgentSpawnStartupGateKindV1::Login,
-                launch_prompt_carried,
-            }))
-        }
+        Some(LaunchPromptObservation::InputRequired(Some(
+            hmux_client::AgentStartupGate::Login,
+        ))) => Some(FirstPromptStop::Gate(AgentSpawnStartupGateV1 {
+            kind: AgentSpawnStartupGateKindV1::Login,
+            launch_prompt_carried,
+        })),
         // The Host's own waits for a start stand only before the provider's
         // own report, which a typed prompt needs, and it raises none for a
-        // provider whose launch carries its prompt.
+        // provider whose launch carries its prompt. Claude's hook names its
+        // sign-in, so any other input it wants is about the prompt it took up.
         Some(
             LaunchPromptObservation::TakenUp
+            | LaunchPromptObservation::InputRequired(None)
             | LaunchPromptObservation::FirstRunPrompt
             | LaunchPromptObservation::StartHeld,
         )

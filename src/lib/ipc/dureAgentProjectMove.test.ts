@@ -177,22 +177,27 @@ it("uses the shared structured move receipt and decodes its committed project pr
 			},
 		},
 	});
-	f.invokeCommand.mockResolvedValue({
-		...f.envelope,
-		result: {
-			schemaVersion: 1,
-			state: "stable",
-			receipt,
-			projectionContext: {
-				...projectionContext,
-				workspaceMove: {
-					...projectionContext.workspaceMove,
-					sourceStructuredBinding: { ...binding, providerId: "codex" },
-				},
+	const movedFrom = (providerId: string) => {
+		const workspaceMove = {
+			...projectionContext.workspaceMove,
+			sourceStructuredBinding: { ...binding, providerId },
+		};
+		f.invokeCommand.mockResolvedValue({
+			...f.envelope,
+			result: {
+				schemaVersion: 1,
+				state: "stable",
+				receipt,
+				projectionContext: { ...projectionContext, workspaceMove },
 			},
+		});
+		return runtime.inspectExact("agent-1", f.envelope.routeAuthority);
+	};
+	// It went on with another provider since, and still reads (#2857).
+	await expect(movedFrom("codex")).resolves.toMatchObject({
+		projectionContext: {
+			workspaceMove: { sourceStructuredBinding: { providerId: "codex" } },
 		},
 	});
-	await expect(
-		runtime.inspectExact("agent-1", f.envelope.routeAuthority),
-	).rejects.toThrow();
+	await expect(movedFrom("no-provider")).rejects.toThrow();
 });

@@ -3,7 +3,8 @@ import policies from "../../cli/lib/provider-permissions.json";
 import { PROVIDER_IDS, PROVIDERS } from "../../cli/lib/contracts/provider-catalog.mjs";
 import { loginExpiryText, signedOutText } from "./accountSwitch";
 import { t } from "./i18n";
-import type { NewDraft, NewInput, NewOffer } from "./newAgent";
+import type { NewDraft, NewInput, NewOffer, NewPlace } from "./newAgent";
+import { filterOfferAccounts } from "./newAgentProjectAccounts";
 
 export type RunSetting = "provider" | "account" | "model" | "effort" | "permissions" | "reports";
 
@@ -67,13 +68,14 @@ export function runChoices(
 	setting: RunSetting,
 	offer: NewOffer | undefined,
 	providerId: string | undefined,
+	place: NewPlace = { kind: "no_project" },
 ): readonly RunChoice[] {
 	switch (setting) {
 		case "provider": {
 			// Another provider has other accounts, models and efforts.
 			const provided = (label: string, id: string | undefined): RunChoice => ({
 				label,
-				change: { providerId: id, executionProfile: undefined, model: undefined, effort: undefined },
+				change: { providerId: id, executionProfile: undefined, autoAccount: undefined, model: undefined, effort: undefined },
 				reload: true,
 			});
 			return [
@@ -81,15 +83,19 @@ export function runChoices(
 				...(offer?.providers ?? []).map((each) => provided(each.label, each.providerId)),
 			];
 		}
-		case "account":
+		case "account": {
+			const { accounts, inheritedAllowed } = filterOfferAccounts(offer, place);
 			return [
-				{ label: inherit(), change: { executionProfile: undefined }, reload: true },
-				...(offer?.accounts ?? []).map((account): RunChoice => ({
+				...(inheritedAllowed
+					? [{ label: inherit(), change: { executionProfile: undefined, autoAccount: undefined }, reload: true as const }]
+					: []),
+				...accounts.map((account): RunChoice => ({
 					label: accountChoice(account, providerId),
-					change: { executionProfile: account.executionProfile },
+					change: { executionProfile: account.executionProfile, autoAccount: undefined },
 					reload: true,
 				})),
 			];
+		}
 		case "model":
 			return [
 				{ label: inherit(), change: { model: undefined } },

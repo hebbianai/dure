@@ -4,7 +4,15 @@ import {
 	useAgentAccountChoices,
 } from "@/components/agents/useAgentAccountChoices";
 import type { ProviderMoveOffer } from "@/components/agents/chat/useUsageLimitDecision";
-import { isMoveAsking, isOccupiedFolderFailure, isSwitchNotFailed, isSwitchUnconfirmed, switchMayWorkAgain } from "@/lib/agents/accountSwitchFailure";
+import {
+	isMoveAsking,
+	isMoveAtLimit,
+	isOccupiedFolderFailure,
+	isSwitchNotFailed,
+	isSwitchUnconfirmed,
+	switchMayWorkAgain,
+} from "@/lib/agents/accountSwitchFailure";
+import { isProjectAccountsNotAllowed } from "@/lib/ipc/dureProjectAccounts";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
@@ -26,6 +34,7 @@ export function useProviderMoveLogins(
 		own,
 		currentCredentialId,
 		permissionMode,
+		atRest = false,
 	}: {
 		readonly accounts: AccountProfile[];
 		readonly project: Project | undefined;
@@ -33,47 +42,68 @@ export function useProviderMoveLogins(
 		readonly currentCredentialId: string | undefined;
 		/** The agent's mode, none while it isn't read. */
 		readonly permissionMode: DureProviderPermissionModeV1 | undefined;
+		/** For a move that answers no stop and must start no turn. */
+		readonly atRest?: boolean;
 	},
 ): {
 	readonly provider: Provider | undefined;
 	readonly choiceOf: AgentAccountChoices["choiceOf"];
 	readonly pool: readonly AccountChoice[];
+	/** For an entry that stays shown while the move can't be made (`atRest`):
+	 * where it would go, every login there, and what keeps it. */
+	readonly shown?: {
+		readonly provider: Provider;
+		readonly logins: readonly AccountChoice[];
+		readonly held?: "plan" | "outdated";
+		/** Whether a recovery group keeps the agent off that login. */
+		outsideGroup(id: string): boolean;
+	};
 } {
 	const terminal = agent.runtimeBinding?.runtime === "hmux_managed_v1";
 	const profileId = agentManagerBackendProfileId(agent);
 	const target = permissionMode && providerMoveTarget(agent.provider, permissionMode, terminal);
 	// An older backend moves fewer agents, such as Chats to Codex alone, and
 	// says which.
-	const asks = target !== undefined && asksBackendForMove(target, terminal);
-	const [answered, setAnswered] = useState<{ profileId: string; target: Provider; terminal: boolean; moves: boolean }>();
+	const asks = target !== undefined && asksBackendForMove(target, terminal, atRest);
+	const [answered, setAnswered] = useState<{ profileId: string; target: Provider; terminal: boolean; moves: boolean | undefined }>();
 	useEffect(() => {
 		if (!asks || profileId === undefined) return;
 		let shown = true;
-		void backendMovesAgent(profileId, target, terminal).then((moves) => {
+		void backendMovesAgent(profileId, target, terminal, atRest).then((moves) => {
 			if (shown) setAnswered({ profileId, target, terminal, moves });
 		});
 		return () => {
 			shown = false;
 		};
-	}, [asks, profileId, target, terminal]);
-	const moves =
-		!asks ||
-		(answered?.moves === true &&
-			answered.profileId === profileId &&
-			answered.target === target &&
-			answered.terminal === terminal);
-	const provider =
-		moves &&
-		!own.backend?.loading &&
-		!own.backend?.failed
-			? target
+	}, [asks, profileId, target, terminal, atRest]);
+	const answer =
+		answered?.profileId === profileId && answered?.target === target && answered?.terminal === terminal
+			? answered?.moves
 			: undefined;
-	const { choices, choiceOf, inRecoveryGroup } = useAgentAccountChoices(agent, { accounts, project, provider }, false);
-	const pool =
-		provider && !own.inRecoveryGroup(currentCredentialId)
-			? choices.filter((account) => !inRecoveryGroup(account.id))
-			: [];
-	return { provider, choiceOf, pool };
+	const moves = !asks || answer === true;
+	const ownRead = !own.backend?.loading && !own.backend?.failed;
+	const provider = moves && ownRead ? target : undefined;
+	const held = !atRest ? undefined : permissionMode === "plan" ? "plan" : asks && answer === false ? "outdated" : undefined;
+	const heldFrom = held && ownRead ? providerMoveTarget(agent.provider, "default", terminal) : undefined;
+	const listed = provider ?? heldFrom;
+	const { choices, choiceOf, inRecoveryGroup } = useAgentAccountChoices(agent, { accounts, project, provider: listed }, false);
+	const ownGrouped = own.inRecoveryGroup(currentCredentialId);
+	return {
+		provider,
+		choiceOf,
+		pool:
+			provider && !ownGrouped
+				? choices.filter((account) => !inRecoveryGroup(account.id))
+				: [],
+		...(atRest && listed && {
+			shown: {
+				provider: listed,
+				logins: choices,
+				...(held && { held }),
+				outsideGroup: (id: string) => ownGrouped || inRecoveryGroup(id),
+			},
+		}),
+	};
 }
 
 /** The provider an agent can go on with and its logins, and the move there. */
@@ -111,6 +141,8 @@ interface ProviderMovePress {
 	/** Refused for that login's own folder: another login may take the
 	 * agent. */
 	readonly folderTaken?: boolean;
+	/** The login is still at its limit. */
+	readonly atLimit?: boolean;
 	/** False while the move may still go ahead: under way, or not learnt
 	 * in time (#2662). */
 	readonly failed?: boolean;
@@ -121,7 +153,7 @@ interface ProviderMovePress {
 export function useProviderMovePress({
 	agentId,
 	failure,
-	move,
+	move: chosen,
 	moveTo,
 	locked,
 	handled,
@@ -151,6 +183,11 @@ export function useProviderMovePress({
 	moveToRef.current = moveTo;
 	const failureRef = useRef(failure);
 	failureRef.current = failure;
+	const pressed = press && press.failureAtMs === failure?.createdAtMs ? press : undefined;
+	// A login that a press found still at its limit has no room to be chosen by
+	// any more, yet the next press reads it again.
+	const kept = pressed?.atLimit && pressed.offer.provider === moveTo?.provider ? pressed.offer : undefined;
+	const move = chosen ?? kept;
 	const request = useCallback(async () => {
 		const other = moveToRef.current;
 		const latest = failureRef.current;
@@ -165,22 +202,27 @@ export function useProviderMovePress({
 			clear();
 			setPress(undefined);
 		} catch (error) {
+			if (isProjectAccountsNotAllowed(error)) {
+				setPress(undefined);
+				throw error;
+			}
 			setPress({
 				offer: move,
 				failureAtMs,
 				error: error instanceof Error ? error.message : String(error),
-				failed: !isSwitchNotFailed(error) && !isMoveAsking(error),
-				// A switch under way finishes by itself: nothing to press again.
+				failed: !isSwitchNotFailed(error) && !isMoveAsking(error) && !isMoveAtLimit(error),
+				// A login still at its limit may have room at the next press. A
+				// switch under way finishes by itself: nothing to press again.
 				// One Dure couldn't learn of in time is offered again, since a
 				// press reads the agent first and one that finds it there moves
 				// nothing (#2662).
-				final: !(switchMayWorkAgain(error) || isSwitchUnconfirmed(error)),
+				final: !(switchMayWorkAgain(error) || isSwitchUnconfirmed(error) || isMoveAtLimit(error)),
 				folderTaken: isOccupiedFolderFailure(error),
+				atLimit: isMoveAtLimit(error),
 			});
 			throw error;
 		}
 	}, [agentId, clear, locked, move]);
-	const pressed = press && press.failureAtMs === failure?.createdAtMs ? press : undefined;
 	return {
 		// The pressed offer stays on screen while it moves, under its own words.
 		moving: pressed && pressed.error === undefined ? { ...pressed.offer, moving: true } : undefined,

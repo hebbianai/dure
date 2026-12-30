@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-cli"
-version = "0.3.98"
+version = "0.3.107"
 dependencies = [
  "argon2",
  "base64",
@@ -1255,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime"
-version = "0.3.98"
+version = "0.3.107"
 dependencies = [
  "dure-provider-hooks",
  "fs2",
@@ -1264,6 +1264,7 @@ dependencies = [
  "hmux-host",
  "hmux-local-platform",
  "hmux-runtime-contract",
+ "hmux-session-starter",
  "hmux-ssh-transport",
  "libc",
  "portable-pty",
@@ -1306,6 +1307,7 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
  "mach2",
+ "tempfile",
 ]
 
 [[package]]

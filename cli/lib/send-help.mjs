@@ -29,25 +29,25 @@ Send and check
   By default Dure types the text and Enter in the current terminal or sends
   it to the Chat conversation. A terminal receipt proves only that Dure wrote
   to the PTY. The provider may queue or ignore it. There is no read receipt.
-  --track        Send through the inbox or Chat and keep a private tracking file.
-                 Use it to leave a message without typing into a busy terminal.
-  --replaces KEY With --track in a local inbox, wake the agent for the newest
-                 unread update from you with this key and label. Older copies stay.
-  --from NAME    Add " · label NAME" to the header. NAME and the replacement
-                 KEY take up to 64 characters each.
+  --urgent       Wake the recipient now, also when it holds messages for a digest. Use it only for what it must act on before then.
+  --quiet        Store in the inbox without waking. Both track; choose one.
+  --track        Send through the inbox or Chat and keep a tracking file.
+                 Leave a message without typing into a busy terminal.
+  --replaces KEY With --track in a local inbox, wake for the newest unread
+                 update from you with this key and label. Older copies stay.
+  --from NAME    Add " · label NAME" to the header (NAME and KEY: up to 64 chars).
   --json         Print the receipt or failure on stdout without message text.
 
-  Tracking needs a managed Session or Chat. Use the options under Drafts
-  only without tracking, and omit --deadline-ms when tracking.
-  An agent started with dure run --send-delivery inbox always tracks. It
-  never falls back to typing. A draft, turn or known limit can hold the wake.
-  The message stays in the inbox. A waking terminal without an inbox may
-  hold the first prompt instead. Either way, follow the printed dure wait command.
-  Chat can start a turn (sent), join it (steered) or wait (queued), even
-  with --track. An inbox can also wake a provider during a turn. To avoid
-  interrupting, check dure ls. If working, run dure wait NAME and confirm
-  the turn ended before sending. At a usage limit or while signed out, input
-  may sit unread.
+  Tracking needs a managed Session or Chat. Use Drafts options only without
+  tracking, and omit --deadline-ms when tracking. An agent started with
+  dure run --send-delivery inbox always tracks and never falls back to typing.
+  A draft, turn or known limit can hold the wake; the message stays in the inbox.
+  A waking terminal without an inbox may hold the first prompt instead. Either
+  way, follow the printed dure wait command.
+  Chat can start (sent), join (steered) or queue a turn, even with --track. An
+  inbox can also wake a provider during a turn. Check dure ls; if working, run
+  dure wait NAME to confirm the turn ended first. At a limit or while signed
+  out, input may sit unread.
 
   Use the printed Track command or receipt.receiptPath from --json.
   A failed send may give error.receiptPath instead.
@@ -57,16 +57,14 @@ Send and check
   message or a Chat turn took it up. Neither proves understanding or completion.
 
 If delivery is uncertain
-  Never resend a queued, held or uncertain message. A timeout or missing
-  receipt can mean it arrived. Check the tracking file as above, or inspect
-  the target with dure read NAME and dure inspect SESSION. For Chat use
-  dure transcript NAME. Check a client message with --status below.
+  Never resend a queued, held or uncertain message; a timeout or missing
+  receipt can mean it arrived. Check the tracking file, dure read NAME /
+  dure inspect SESSION, dure transcript NAME (Chat), or --status below.
   Errors go to stderr with a nonzero exit. In dure.send/v1 JSON, ok is false
-  and error.deliveryState is outcome_unknown if the message may have arrived.
-  Retry only after not_sent or confirmation it never arrived. Fix the cause first.
-  Dure checks uncertain tracked submissions before reporting them. It never
-  resubmits them. After a lost reply, Dure checks the same Chat input.
-  For app connection failures run dure diagnostics --json in the same channel.
+  and error.deliveryState is outcome_unknown when arrival is uncertain.
+  Retry only after not_sent or confirmation it never arrived, after fixing the
+  cause. Dure checks uncertain tracked sends and lost Chat replies without
+  resubmitting. For app connection errors run dure diagnostics --json.
 
 Drafts and questions (untracked input)
   --no-enter     Insert without submitting. For a Chat listed in the app,

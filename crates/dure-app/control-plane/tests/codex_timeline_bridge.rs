@@ -1,6 +1,6 @@
 use dure_control_plane::agent_conversation;
 
-#[path = "../src/json_rpc_socket_client.rs"]
+#[path = "../../provider-runtime/src/json_rpc_socket_client.rs"]
 #[allow(
     dead_code,
     reason = "these cases project incoming messages without opening a connection"

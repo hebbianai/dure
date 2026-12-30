@@ -1,3 +1,4 @@
+import { hostWaitOf, waitsInTerminal } from "@/lib/agents/inputReason";
 import { isActiveProvider } from "@/lib/agents/providerCatalog";
 import {
 	type AgentRuntimeProjectionProjectV1,
@@ -74,6 +75,8 @@ const WAIT_REASONS: ReadonlySet<string> = new Set<AgentUpdateWaitReason>([
 	"agent_provider_limit",
 ]);
 
+type ResumedTerminal = { sessionId: string; terminalEpoch: string };
+
 export type AgentUpdateRowState =
 	| { kind: "ready"; scheduled: boolean }
 	| { kind: "updating" }
@@ -81,6 +84,10 @@ export type AgentUpdateRowState =
 	 * the message to start it again didn't reach it so far. */
 	| {
 			kind: "updated";
+			/** The terminal that resumed the conversation, for its startup wait. */
+			resumed?: ResumedTerminal;
+			/** Display only. The restart itself succeeded and must never be retried. */
+			waitingForAnswer?: true;
 			untold?: true;
 			/** What became of the processes the person agreed to lose by it. */
 			agreed?: AgreedProcessesV1;
@@ -423,7 +430,7 @@ export function queuedChange(
 		return null;
 	}
 	return waiting(
-		change.account || change.model || change.effort
+		change.account || change.model || change.effort || change.moveTo
 			? "account_switch_pending"
 			: "chat_move_pending",
 	);
@@ -534,6 +541,49 @@ export function holdsRun(state: AgentUpdateRowState): boolean {
 	return state.kind === "start_failed" || state.kind === "checking";
 }
 
+/** The release changed. Only the terminal the backend started can say
+ * whether the conversation is waiting for the person to resume it. */
+export function updatedRuntime(
+	runtime: Extract<DureAgentRuntimeProjectionInspectResultV1, { state: "stable" }>,
+): Extract<AgentUpdateRowState, { kind: "updated" }> {
+	if (
+		runtime.interactionProfile !== "native_cli" ||
+		!runtime.providerConversationRef
+	)
+		return { kind: "updated" };
+	return {
+		kind: "updated",
+		resumed: {
+			sessionId: runtime.sessionId,
+			terminalEpoch: runtime.stopFence.terminalEpoch,
+		},
+	};
+}
+
+/** A dialog can appear after the backend committed the restart. A silent
+ * start can also wait for input without reporting which dialog it shows.
+ * Exclude later turns, a task's own questions and unsent drafts. */
+export function resumeWaitsForAnswer(
+	{ agentId, state }: { agentId: string; state: AgentUpdateRowState },
+	agents: readonly Pick<Agent, "id" | "sessionId">[],
+	runtimes: Readonly<Record<string, HmuxAgentRuntimeState>>,
+): boolean {
+	if (state.kind !== "updated" || !state.resumed) return false;
+	const { resumed } = state;
+	const runtime = runtimes[resumed.sessionId];
+	return (
+		runtime?.terminalEpoch === resumed.terminalEpoch &&
+		runtime.lifecycle === "running" &&
+		runtime.turnCompletedCount === "0" &&
+		runtime.attention === "input_required" &&
+		!runtime.questionRequest &&
+		(waitsInTerminal(hostWaitOf(runtime)) ||
+			(!runtime.inputReason && runtime.source === "process_lifecycle") ||
+			!!runtime.startupGate) &&
+		agents.some((agent) => agent.id === agentId && agent.sessionId === resumed.sessionId)
+	);
+}
+
 /** What an agent reads as after a restart whose answer said nothing sure:
  * running on the runtime it was asked to leave (`sourceRevision`), not
  * updated, with `message`; running on a newer one, updated; stopped or
@@ -548,7 +598,7 @@ export function afterRestart(
 		case "stable":
 			return observed.selectionRevision === sourceRevision
 				? { kind: "refused", message }
-				: { kind: "updated" };
+				: updatedRuntime(observed);
 		case "dormant":
 			return { kind: "start_failed", cause: null };
 		case "repair_required": {
@@ -593,6 +643,7 @@ const WAITS_FOR_PERSON: ReadonlySet<AgentUpdateWaitReason | null> =
 
 /** A row that waits for the person, not for its agent to rest. */
 function waitsForPerson(state: AgentUpdateRowState): boolean {
+	if (state.kind === "updated") return !!state.waitingForAnswer;
 	return state.kind === "waiting" && WAITS_FOR_PERSON.has(state.reason);
 }
 
@@ -608,13 +659,15 @@ export interface AgentUpdateCounts {
 export function agentUpdateCounts(
 	states: readonly AgentUpdateRowState[],
 ): AgentUpdateCounts {
-	const forYou = states.filter(waitsForPerson).length;
-	return {
-		total: states.length,
-		updated: states.filter((state) => state.kind === "updated").length,
-		waiting: states.filter((state) => state.kind === "waiting").length - forYou,
-		waitingForYou: forYou,
-	};
+	let updated = 0;
+	let waiting = 0;
+	let waitingForYou = 0;
+	for (const state of states) {
+		if (waitsForPerson(state)) waitingForYou++;
+		else if (state.kind === "updated") updated++;
+		else if (state.kind === "waiting") waiting++;
+	}
+	return { total: states.length, updated, waiting, waitingForYou };
 }
 
 /** Where a run the app started by itself stands, for its card: `going`
@@ -633,5 +686,5 @@ export function automaticAgentUpdateStage(
 		)
 	)
 		return "going";
-	return states.every((state) => state.kind === "updated") ? "done" : "left";
+	return agentUpdateCounts(states).updated === states.length ? "done" : "left";
 }

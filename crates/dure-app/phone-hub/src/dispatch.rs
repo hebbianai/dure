@@ -20,9 +20,10 @@ use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::trouble::{HubTrouble, report};
 use super::{
-    agent_chat, agent_follow_pr, agent_mute, agent_read, agent_remove, agent_setting, attach,
-    catalog, conversation, conversation_watch, fault_choice, file_diff, folder_browser, git_status,
-    personal, prompt_images, push, session_account, session_file, start_agent,
+    agent_chat, agent_follow_pr, agent_mute, agent_read, agent_remove, agent_setting,
+    agent_unfinished, attach, catalog, conversation, conversation_watch, fault_choice, file_diff,
+    folder_browser, git_status, personal, prompt_images, push, session_account, session_file,
+    start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
@@ -106,6 +107,9 @@ pub(super) fn serve(
             if let Some(questions) = hub.folder_questions {
                 questions.serve(&mut catalog);
             }
+            agent_unfinished::present(&mut catalog, hub.agent_unfinished, |box_id| {
+                hub.box_route(box_id) == conversation::BoxRoute::Local
+            });
             super::session_resume::offer(&mut catalog, hub.resumes, |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
@@ -410,6 +414,7 @@ pub(super) fn serve(
             action_id,
             account_id,
             confirm_restart,
+            confirm_outside_project,
         } => write_frame(
             &mut tls,
             dure_hub_protocol::session_account::encode(&session_account::answer_switch(
@@ -418,6 +423,7 @@ pub(super) fn serve(
                 action_id,
                 account_id,
                 confirm_restart,
+                confirm_outside_project,
                 &hub.permission,
             )),
             "account_answer",
@@ -485,6 +491,16 @@ pub(super) fn serve(
                 &hub.permission,
             )),
             "fault_choice_answer",
+        ),
+        HubRequest::DismissUnfinishedV1 { agent_id, episode } => write_frame(
+            &mut tls,
+            dure_hub_protocol::agent_unfinished::encode(&agent_unfinished::answer(
+                hub.agent_unfinished,
+                &agent_id,
+                &episode,
+                &hub.permission,
+            )),
+            "unfinished_dismiss_answer",
         ),
         HubRequest::RemoveAgentV1 {
             agent_id,
@@ -619,37 +635,65 @@ pub(super) fn serve(
             text,
             expected_terminal_epoch,
             expected_conversation_id,
+        } => write_prompt(
+            &mut tls,
+            hub,
+            &box_id,
+            conversation::PromptRequest {
+                workspace_id,
+                session_id,
+                text,
+                expected_terminal_epoch,
+                expected_conversation_id,
+                keep_during_handover: contexts.is_some(),
+                attachments: Vec::new(),
+            },
+            conversation::PromptSource::Composer,
+        ),
+        HubRequest::AgentAlertPromptV1 {
+            box_id,
+            workspace_id,
+            session_id,
+            text,
+            expected_terminal_epoch,
+            notice,
         } => {
-            let route = hub.box_route(&box_id);
-            let is_local = route == conversation::BoxRoute::Local;
-            let result = conversation::answer_prompt(
-                hub.conversations,
-                route,
+            use dure_hub_protocol::conversation::{
+                ConversationRefusal, HubAgentPromptResult, encode_prompt,
+            };
+            let stop = match crate::notice::claim_terminal(
+                registry,
+                &notice,
+                &device.device_id,
+                crate::devices::now_ms(),
+            ) {
+                Ok(true) => None,
+                Ok(false) => Some(HubAgentPromptResult::unknown(
+                    "Delivery could not be confirmed. Read the conversation before trying again",
+                )),
+                Err(()) => Some(HubAgentPromptResult::refused(
+                    ConversationRefusal::Unavailable,
+                    "Cannot record the reply",
+                )),
+            };
+            if let Some(result) = stop {
+                write_frame(&mut tls, encode_prompt(&result), "prompt_result");
+                return;
+            }
+            write_prompt(
+                &mut tls,
+                hub,
+                &box_id,
                 conversation::PromptRequest {
                     workspace_id,
-                    session_id: session_id.clone(),
-                    text,
+                    session_id,
+                    text: text.0,
                     expected_terminal_epoch,
-                    expected_conversation_id,
-                    keep_during_handover: contexts.is_some(),
+                    expected_conversation_id: None,
+                    keep_during_handover: false,
                     attachments: Vec::new(),
                 },
-                &hub.permission,
-            );
-            if is_local
-                && matches!(
-                    result.state,
-                    dure_hub_protocol::conversation::AgentPromptState::WrittenToPty
-                        | dure_hub_protocol::conversation::AgentPromptState::Unknown
-                )
-                && let Some(notices) = hub.notices
-            {
-                notices.activity().record_prompt(&session_id);
-            }
-            write_frame(
-                &mut tls,
-                dure_hub_protocol::conversation::encode_prompt(&result),
-                "prompt_result",
+                conversation::PromptSource::Alert,
             );
         }
         // The pictures follow the greeting: read before the answer.
@@ -787,6 +831,7 @@ pub(super) fn serve(
         request @ (HubRequest::AgentChatTimelineV1 { .. }
         | HubRequest::AgentChatContextV1 { .. }
         | HubRequest::AgentChatSendV1 { .. }
+        | HubRequest::AgentChatAlertSendV1 { .. }
         | HubRequest::AgentChatInterruptV1 { .. }
         | HubRequest::AgentChatAnswerV1 { .. }
         | HubRequest::AgentChatAlertAnswerV1 { .. }) => {
@@ -975,6 +1020,31 @@ fn write_answer(
         dure_hub_protocol::conversation::encode_prompt(result),
         "answer_result",
     );
+}
+
+fn write_prompt(
+    out: &mut impl Write,
+    hub: &ServedHub<'_>,
+    box_id: &str,
+    request: conversation::PromptRequest,
+    source: conversation::PromptSource,
+) {
+    use dure_hub_protocol::conversation::{AgentPromptState, encode_prompt};
+    let route = hub.box_route(box_id);
+    let is_local = route == conversation::BoxRoute::Local;
+    let session_id = request.session_id.clone();
+    let result =
+        conversation::answer_prompt(hub.conversations, route, request, &hub.permission, source);
+    if is_local
+        && matches!(
+            result.state,
+            AgentPromptState::WrittenToPty | AgentPromptState::Unknown
+        )
+        && let Some(notices) = hub.notices
+    {
+        notices.activity().record_prompt(&session_id);
+    }
+    write_frame(out, encode_prompt(&result), "prompt_result");
 }
 
 fn write_staged(out: &mut impl Write, result: &SessionFileResult) {

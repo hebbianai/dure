@@ -1,3 +1,4 @@
+import { WAKE_POLICY } from "./inbox-wake-policy.mjs";
 import { terminalApprovalLines } from "./permission-override.mjs";
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, sep } from "node:path";
@@ -14,10 +15,12 @@ import { claimPlannedName } from "./agent-name.mjs";
 import { formatRunReceipt } from "./spawn-receipt-text.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
 import { resolveAppSelectedAccount, selectedAccountNotOnBackend } from "./app-selected-account.mjs";
-import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { backendCapabilityUnsupported, backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, selectRegisteredAccount } from "./registered-account-profiles.mjs";
+import { onThisComputer } from "./recovery-accounts.mjs";
+import { accountRefusal, MULTIPLE_ACCOUNTS_UNSUPPORTED } from "./spawn-credential-refusal.mjs";
 import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
 import { agentLifecycleUnsupported, requestAgentLifecycle } from "./agent-lifecycle.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
@@ -174,9 +177,12 @@ function plannedInteractionProfile(receipt) {
  * when that is unknown instead of silently changing its account.
  */
 export async function resolveAgentRunAccount({ descriptor, providerId, backendProfileId, account, backend,
-  resolveAppBackend, requestBackend = performBackendProfileRequest, requestClient = requestAppControl }) {
+  platform = process.platform, resolveAppBackend, requestBackend = performBackendProfileRequest, requestClient = requestAppControl }) {
   const appSelects = descriptor?.capabilities?.includes("agent.launch_account_v1") === true;
   if (account === "default" || (account === undefined && !appSelects)) return { kind: "provider_default" };
+  if (account !== undefined && platform === "win32" && backend?.profile && onThisComputer(backend.profile)) {
+    throw new AppControlClientError(MULTIPLE_ACCOUNTS_UNSUPPORTED, accountRefusal(MULTIPLE_ACCOUNTS_UNSUPPORTED).message);
+  }
   let appError = new AppControlClientError("client_account_unavailable",
     "Selecting an account requires a connected app with agent.launch_account_v1 support.");
   if (appSelects) {
@@ -285,6 +291,7 @@ async function startAgentRun({
   issue,
   registry,
   appSelected = false,
+  explicitAccount = false,
   implicitProject = false,
   projectId,
   projectPath,
@@ -313,6 +320,7 @@ async function startAgentRun({
   startedByAgent,
   sendDelivery,
   notify,
+  notifyBatchMs,
   noRecovery = false,
   placeChoice,
   ephemeral = false,
@@ -356,7 +364,8 @@ async function startAgentRun({
   ].filter(Boolean);
   // A fact the backend can't record is refused before anything is planned,
   // and so is an inbox the provider has none of.
-  const refused = await sendDeliveryUnsupported({ providerId, sendDelivery, backend, deadlineMs }) ??
+  const refused = (notifyBatchMs === undefined ? null : backendCapabilityUnsupported(backend, WAKE_POLICY, "hold messages for a digest")) ??
+    await sendDeliveryUnsupported({ providerId, sendDelivery, notifyBatchMs, backend, deadlineMs }) ??
     recordBeforeStart.map((fact) => fact.unsupported(backend)).find(Boolean);
   if (refused) {
     const { code, ...details } = refused;
@@ -386,6 +395,7 @@ async function startAgentRun({
   const spawn = (selectedPreference, action = "preview", profile = executionProfile) => collectAgentSpawnQuery({
     action,
     previewWait,
+    notifyBatchMs,
     newAgent,
     unattended,
     startedByAgent,
@@ -401,9 +411,10 @@ async function startAgentRun({
     model,
     effort,
     executionProfile: profile,
+    explicitAccount,
     accountChoice: action === "preview" && executionProfile
       ? fixedAccount ? "fixed" : "app_selected" : undefined,
-    interactionPreference: selectedPreference,
+    interactionPreference: notifyBatchMs === undefined ? selectedPreference : "native_cli",
     parent,
     sendDelivery,
     setupCommand,
@@ -419,7 +430,7 @@ async function startAgentRun({
   let planned = await spawn(interactionPreference);
   // A refused plan records nothing, so the same key can ask the backend for
   // its default interface: the provider's chat runtime when it has one.
-  const refusal = chatFallback && interactionPreference === "native_cli" && setupCommand === undefined
+  const refusal = notifyBatchMs === undefined && chatFallback && interactionPreference === "native_cli" && setupCommand === undefined
     ? terminalOnlyRefusal(planned)
     : null;
   if (refusal) planned = await spawn(undefined);

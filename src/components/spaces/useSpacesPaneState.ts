@@ -17,7 +17,6 @@ export const ensureProjectForPath: AppState["ensureProjectForPath"] = (
   hostId,
 ) => useStore.getState().ensureProjectForPath(path, hostId);
 
-export const useSpaceSshHosts = () => useStore((state) => state.sshHosts);
 export const readSshHosts = () => useStore.getState().sshHosts;
 export const readAgentPanePreferences = () => useStore.getState().uiPrefs;
 
@@ -39,7 +38,7 @@ export function useSpacesPaneState() {
   const pinnedPanes = useStore((state) => state.pinnedPanes);
   const activeDesktopId = useStore((state) => state.activeDesktopId);
   const setActiveDesktop = useStore((state) => state.setActiveDesktop);
-  const sshHosts = useSpaceSshHosts();
+  const sshHosts = useStore((state) => state.sshHosts);
   return {
     agents, desktops, projects, pinnedPanes, activeDesktopId,
     setActiveDesktop,

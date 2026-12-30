@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use dure_session_runtime::workflow_launch::started_hosts::Carried;
 use serde_json::{Value, json};
 
 pub(crate) mod handover;
@@ -160,6 +161,8 @@ pub(crate) fn forget(root: &Path, current: &ServiceDescriptor) -> Vec<String> {
     for generation in &replaced {
         // The intent goes last: an older CLI takes the rest as finished without.
         let _ = remove_file(&kept_descriptor_path(root, generation));
+        #[cfg(windows)]
+        let _ = remove_file(&backend_runtime_root::socket_name_path(root, generation));
         let _ = remove_file(&intent_path(root, generation));
     }
     replaced
@@ -398,24 +401,16 @@ pub(crate) async fn ask_to_stop(
     root: &Path,
     generation: &str,
     proven: Option<&handover::Proven>,
-) -> (
-    Option<String>,
-    Vec<crate::workflow_launch::started_hosts::Carried>,
-) {
+) -> (Option<String>, Vec<Carried>) {
     let kept = kept_descriptor(root, generation);
-    let (schema_version, socket_path) = match kept.as_ref() {
-        Some(kept) => (kept.schema_version, kept.socket_path.clone()),
-        None => {
-            let schema_version = SERVICE_DESCRIPTOR_SCHEMA_VERSION;
-            let Ok(runtime_root) = backend_runtime_root::from_durable(root) else {
-                return (None, Vec::new());
-            };
-            let socket_path = runtime_root.control_plane_socket(schema_version, generation);
-            let Ok(socket_path) = socket_path else {
-                return (None, Vec::new());
-            };
-            (schema_version, socket_path)
-        }
+    let schema_version = kept
+        .as_ref()
+        .map_or(SERVICE_DESCRIPTOR_SCHEMA_VERSION, |kept| {
+            kept.schema_version
+        });
+    let recorded = kept.as_ref().map(|kept| kept.socket_path.clone());
+    let Some(socket_path) = backend_runtime_root::socket_served(root, generation, recorded) else {
+        return (None, Vec::new());
     };
     let body = if schema_version == 1 {
         json!({ "schemaVersion": 1 })

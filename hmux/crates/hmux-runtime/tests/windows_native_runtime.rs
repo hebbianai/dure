@@ -1982,6 +1982,76 @@ fn managed_windows_chain_stop_converges_every_precheckpoint_host_cut() {
     }
 }
 
+/// Each of them may take the Host's whole patience, three seconds, and there
+/// are more than it lets wait at once.
+#[test]
+fn clients_that_say_nothing_keep_no_other_client_waiting_on_windows() {
+    use hmux_local_platform::transport::windows_named_pipe::open_client_end;
+
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let runtime = env!("CARGO_BIN_EXE_hmux-runtime");
+    let created = ManagedSessionCreator::new(runtime)
+        .with_discovery_root(&discovery_root)
+        .create(
+            ManagedCreateRequest::new(
+                "windows-silent-clients-create",
+                "windows-silent-clients-session",
+                "windows-silent-clients-workspace",
+                "local-shell",
+                PermissionMode::Default,
+                state.path().canonicalize().unwrap(),
+                windows_shell_command(),
+                24,
+                80,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let descriptor = created.session().descriptor().clone();
+    let generation = created.receipt().generation_fence().unwrap();
+    let address = std::path::Path::new(&descriptor.endpoint.address);
+    let connect = || {
+        let from = Instant::now();
+        loop {
+            // The next end is there a moment after the last one is taken.
+            match open_client_end(address) {
+                Ok(end) => return end,
+                Err(error) => assert!(from.elapsed() < Duration::from_secs(2), "{error}"),
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let silent = [(); 20].map(|()| connect());
+
+    let from = Instant::now();
+    let observer = observe(&discovery_root, &descriptor);
+    let waited = from.elapsed();
+    observer.detach().unwrap();
+
+    ManagedSessionStopper::new(runtime, state.path())
+        .with_discovery_root(&discovery_root)
+        .stop(
+            ManagedStopRequest::new(
+                "windows-silent-clients-stop",
+                descriptor.session_id.clone(),
+                descriptor.workspace_id.clone(),
+            )
+            .unwrap()
+            .with_expected_fence(
+                generation.runner_principal(),
+                generation.runner_instance(),
+                generation.channel_epoch(),
+                generation.host_instance_id(),
+                generation.terminal_epoch(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    drop(silent);
+    assert!(waited < Duration::from_secs(3), "waited {waited:?}");
+}
+
 #[test]
 fn managed_windows_stop_refuses_wrong_provider_for_fresh_conversation() {
     let state = tempfile::tempdir().unwrap();
@@ -2053,11 +2123,11 @@ fn managed_windows_stop_refuses_wrong_provider_for_fresh_conversation() {
     assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
 }
 
-fn observe_quiescence(
+fn observe(
     discovery_root: &std::path::Path,
     descriptor: &hmux_client::SessionDescriptor,
-) -> ManagedStopQuiescenceFence {
-    let observer = LocalSessionObserver::connect(
+) -> LocalSessionObserver {
+    LocalSessionObserver::connect(
         &LocalSessionCatalog::new(discovery_root),
         &SessionSelector::new(
             descriptor.session_id.clone(),
@@ -2065,7 +2135,14 @@ fn observe_quiescence(
         ),
         ObserverAttachOptions::default(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn observe_quiescence(
+    discovery_root: &std::path::Path,
+    descriptor: &hmux_client::SessionDescriptor,
+) -> ManagedStopQuiescenceFence {
+    let observer = observe(discovery_root, descriptor);
     let snapshot = &observer.attachment().initial_snapshot;
     let runtime = snapshot.agent_runtime_state.as_ref().unwrap();
     assert_eq!(runtime.activity, AgentRuntimeActivity::Waiting);

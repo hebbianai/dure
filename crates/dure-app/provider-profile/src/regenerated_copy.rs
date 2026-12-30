@@ -12,17 +12,13 @@
 //! The backend's log holds no text from run time (#2570): it is told which
 //! copy was set aside, of a closed list. Any other process prints that.
 
-#[cfg(unix)]
 use std::io::ErrorKind;
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
-#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-#[cfg(unix)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(unix)]
+use dure_private_files::Entry;
+
 use super::{FileGeneration, sync_parent_directory, typed_error};
 
 /// A copy of its own that a provider left where Dure links the shared one.
@@ -30,20 +26,21 @@ use super::{FileGeneration, sync_parent_directory, typed_error};
 pub enum SetAside {
     /// Codex's system skills, in `skills/.system`.
     CodexSystemSkills,
+    /// The account's session index before it rejoined the shared one.
+    CodexSessionIndex,
 }
 
-#[cfg(unix)]
 impl SetAside {
     fn words(self) -> &'static str {
         match self {
             Self::CodexSystemSkills => "codex system skills set aside",
+            Self::CodexSessionIndex => "codex session index set aside",
         }
     }
 }
 
 /// A shared directory a provider regenerates, and the one shape of it that is
 /// set aside.
-#[cfg(unix)]
 #[derive(Clone, Copy)]
 pub(crate) struct RegeneratedCopy {
     /// The shared directory, as the overlay links it.
@@ -56,7 +53,6 @@ pub(crate) struct RegeneratedCopy {
     what: SetAside,
 }
 
-#[cfg(unix)]
 pub(crate) const CODEX_SYSTEM_SKILLS: RegeneratedCopy = RegeneratedCopy {
     directory: "skills",
     entry: ".system",
@@ -65,17 +61,15 @@ pub(crate) const CODEX_SYSTEM_SKILLS: RegeneratedCopy = RegeneratedCopy {
     what: SetAside::CodexSystemSkills,
 };
 
-#[cfg(unix)]
 impl RegeneratedCopy {
     /// The folder's own copy at `destination`, when it has exactly this shape:
     /// a real directory the person owns whose only entry is a real directory
     /// they own, which holds the marker as a real file.
     pub(crate) fn found_at(&self, destination: &Path) -> Option<FileGeneration> {
-        let euid = unsafe { libc::geteuid() };
         let owned_directory = |path: &Path| {
-            std::fs::symlink_metadata(path)
-                .ok()
-                .filter(|metadata| metadata.is_dir() && metadata.uid() == euid)
+            Entry::at(path).ok().filter(|entry| {
+                entry.metadata().is_dir() && !entry.is_link() && entry.is_this_accounts()
+            })
         };
         let copy = owned_directory(destination)?;
         let mut items = std::fs::read_dir(destination).ok()?;
@@ -85,10 +79,10 @@ impl RegeneratedCopy {
         }
         let entry = destination.join(self.entry);
         owned_directory(&entry)?;
-        std::fs::symlink_metadata(entry.join(self.marker))
+        Entry::at(&entry.join(self.marker))
             .ok()
-            .filter(|marker| marker.is_file())?;
-        Some(FileGeneration::from(&copy))
+            .filter(|marker| marker.metadata().is_file() && !marker.is_link())?;
+        Some(FileGeneration::of(&copy))
     }
 
     /// Move the copy at `destination` to a new name beside it, under the
@@ -135,20 +129,18 @@ impl RegeneratedCopy {
 }
 
 /// A copy an overlay transaction set aside.
-#[cfg(unix)]
 pub(crate) struct SetAsideDirectory {
     path: PathBuf,
     kept: PathBuf,
     what: SetAside,
 }
 
-#[cfg(unix)]
 impl SetAsideDirectory {
     /// Whether what moved is the directory inspected as `original`: a
     /// process outside the profile lock could have put another in its place.
     pub(crate) fn moved(&self, original: FileGeneration) -> bool {
-        std::fs::symlink_metadata(&self.kept)
-            .is_ok_and(|kept| FileGeneration::from(&kept).identity() == original.identity())
+        Entry::at(&self.kept)
+            .is_ok_and(|kept| FileGeneration::of(&kept).identity() == original.identity())
     }
 
     /// Move it back where it was, unless something took that place.
@@ -184,10 +176,9 @@ pub fn report_to(reporter: fn(SetAside)) {
     let _ = REPORTER.set(reporter);
 }
 
-#[cfg(unix)]
 #[allow(clippy::print_stderr)]
-fn report(what: SetAside) {
-    #[cfg(all(test, unix))]
+pub(super) fn report(what: SetAside) {
+    #[cfg(test)]
     REPORTED.with_borrow_mut(|reported| reported.push(what));
     match REPORTER.get() {
         Some(reporter) => reporter(what),
@@ -195,18 +186,18 @@ fn report(what: SetAside) {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 thread_local! {
     static REPORTED: std::cell::RefCell<Vec<SetAside>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// What this test's thread set aside since it last asked.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn take_reported() -> Vec<SetAside> {
     REPORTED.take()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "regenerated_copy_tests.rs"]
 mod tests;

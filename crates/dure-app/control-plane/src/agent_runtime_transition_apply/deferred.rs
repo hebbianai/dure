@@ -383,7 +383,7 @@ async fn change_locked(
         &request_replay::fingerprint(&transition_body)?,
         activation,
         body.ended_conversation.as_ref(),
-        &at_rest::AtRest::none(),
+        (&at_rest::AtRest::none(), None, None),
     )
     .await?;
     let AdmissionOutcome::Transition(transition, prepared) = admission else {
@@ -756,8 +756,9 @@ async fn start_for_message_locked(
     Ok(())
 }
 
-/// The Agent's account is at its usage limit, so a Message leaves it asleep.
-const AT_LIMIT: &str = "agent_runtime_wake_at_limit";
+/// The account is at its usage limit, so a Message leaves its Agent asleep, and
+/// no Agent of another provider moves there.
+pub(super) const AT_LIMIT: &str = "agent_runtime_wake_at_limit";
 /// A followed Message has no inbox to be opened in.
 const WITHOUT_INBOX: &str = "agent_runtime_wake_without_inbox";
 /// The Message was given, but the answer that says so could not be read.
@@ -783,7 +784,16 @@ pub(crate) async fn rests_for_a_message(
     let MessageWake::Wakes = message_wake(state, &transition).await else {
         return None;
     };
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
+        &transition.intent.source_authority
+    else {
+        return None;
+    };
     Some(Resting {
+        session: dure_app::WorkflowSessionGenerationV1::from_checkpoint_authority(
+            authority,
+            &transition.intent.source.provider_id,
+        ),
         agent_id: agent_id.clone(),
         provider_id: transition.intent.target_provider_id().clone(),
         has_inbox: rested_with_an_inbox(state, &transition).await,

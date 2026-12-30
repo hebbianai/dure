@@ -27,6 +27,7 @@ dure-provider-adapter = { path = "../provider-adapter" }
 dure-provider-hooks = { path = "../provider-hooks" }
 dure-phone-hub = { path = "../phone-hub" }
 dure-provider-profile = { path = "../provider-profile" }
+dure-provider-runtime = { path = "../provider-runtime" }
 dure-session-runtime = { path = "../session-runtime" }
 # Asks the code host through the same `gh` reader the desktop and the phone
 # gateway use (`pull_requests`).
@@ -70,10 +71,14 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 ureq = { version = "3.5", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Moves `dure-control-plane serve` under Dure's pre-signed macOS session starter
+# via launchd (#4060).
+hmux-session-starter = { path = "../../../hmux/crates/hmux-session-starter" }
 # The login keychain, which keeps the consent key (#1799).
 security-framework = "3"
 
 [dev-dependencies]
+dure-provider-runtime = { path = "../provider-runtime", features = ["test-support"] }
 # The in-memory host the rules are held to, which only tests may build.
 dure-team = { path = "../team", features = ["memory"] }
 # The phone hub's relay registration is tested against a real relay.

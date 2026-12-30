@@ -71,6 +71,8 @@ export const sessionsEnglishTranslations: Record<string, string> = {
 	"sessions.hubAccountSwitch.busy": "The session is busy and the switch could not be queued. Try again when the turn ends.",
 	"sessions.hubAccountSwitch.stillSwitching": "The account switch is still running on this computer. Check the session before trying again.",
 	"sessions.hubAccountSwitch.needsComputer": "This switch first changes how the account's conversations are listed, and that needs a look on the computer. Switch the agent there once; after that it also works from here.",
+	"sessions.hubAccountSwitch.projectAccountsNotAllowed": "Not one of {project}'s accounts. Switch in Dure on the computer.",
+	"sessions.hubAccountSwitch.projectAccountsUnreadable": "Dure on the computer can't read {project}'s accounts. Choose them again on that computer, under Settings → Agents.",
 	"sessions.hubAccountSwitch.failed": "Could not switch the account: {error}",
 	"sessions.identity.ambiguous": "Cannot pin this to a single conversation — the session has more than one open",
 	"sessions.identity.conversationNotStarted": "This session has not started a conversation yet — send a first message, then switch accounts",

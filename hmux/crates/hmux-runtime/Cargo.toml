@@ -32,6 +32,9 @@ uuid.workspace = true
 hebbian-process-sampler = { path = "../../../crates/hebbian-process-sampler" }
 libc.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+hmux-session-starter = { path = "../hmux-session-starter" }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",

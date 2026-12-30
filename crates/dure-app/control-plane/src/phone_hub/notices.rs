@@ -50,8 +50,8 @@ use std::time::{Duration, Instant, SystemTime};
 use dure_app::{AgentIdV1, DomainStore, WorkspaceIdV1};
 use dure_backend_client::local_stream::LocalStream;
 use dure_hub_protocol::notice::{
-    HubNoticeAnswer, LimitFacts, MAX_NOTICE_CODE_POINTS, NoticeTextRefusal, check_kept_notice_text,
-    check_notice_text, check_server_name, is_notice_id,
+    ANSWER_NOTICE_PREFIX, HubNoticeAnswer, LimitFacts, MAX_NOTICE_CODE_POINTS, NoticeReply,
+    NoticeTextRefusal, check_kept_notice_text, check_notice_text, check_server_name, is_notice_id,
 };
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
@@ -101,9 +101,6 @@ const MAX_SUBSCRIBERS: usize = 8;
 /// The notices a subscriber may fall behind; past them it is sent none and
 /// not waited for.
 const QUEUE: usize = 8;
-/// An alert of the answer to what the person typed at an agent (#3242). An
-/// app that knows it shows none while the person looks at that agent.
-const ANSWER_NOTICE_PREFIX: &str = "t.";
 /// The answers of one agent that alert: as many as a person asks for in a
 /// busy hour, then one every 20 minutes, should something else be asking.
 const ANSWER_PACE: Pace = Pace {
@@ -1498,8 +1495,8 @@ pub(super) async fn announce_limit(
 const ANSWER_PHONE_WAIT: Duration = Duration::from_secs(2);
 
 /// Context for an answer alert (#3242).
-#[derive(Clone, Copy)]
 struct AnswerAlert {
+    reply: Option<NoticeReply>,
     finished_at_ms: i64,
     from_phone: bool,
 }
@@ -1514,6 +1511,7 @@ pub(super) async fn alert_answer(
     text: String,
     finished_at_ms: i64,
     from_phone: bool,
+    reply: Option<NoticeReply>,
 ) {
     let agent = sender.agent_id.clone();
     let budgets = || {
@@ -1537,6 +1535,7 @@ pub(super) async fn alert_answer(
         None,
         RECEIPT_WAIT,
         Some(AnswerAlert {
+            reply,
             finished_at_ms,
             from_phone,
         }),
@@ -1627,7 +1626,7 @@ async fn alert_within_answer(
     // The person who looks at the agent on the desktop reads a desktop-prompted
     // answer there, so no phone rings for it. When a prompt of the turn came
     // from a phone, desktop visibility does not silence the phones (#3242).
-    let (told, answered) = if let Some(answer) = answer
+    let (told, answered) = if let Some(answer) = &answer
         && relayed.is_none()
     {
         let desktop = notices.desktop_within(told, desktop_wait).await;
@@ -1638,7 +1637,7 @@ async fn alert_within_answer(
     } else {
         (told, None)
     };
-    let phone = state.phone_hub.notice_to_phones(PhoneNotice {
+    let notice = PhoneNotice {
         id: &event.id,
         // The extension offers Reply only beside words it reads by this
         // place. Keep the place for a tap, even on a delayed summary.
@@ -1664,8 +1663,11 @@ async fn alert_within_answer(
         sender,
         told_by_host: relayed.map_or(&[], |origin| &origin.told_by_host),
         unless_read: event.kept.as_ref().filter(|_| told.is_some()),
-        answer_finished_at_ms: answer.map(|answer| answer.finished_at_ms),
-    });
+        answer_finished_at_ms: answer.as_ref().map(|answer| answer.finished_at_ms),
+    };
+    let phone = state
+        .phone_hub
+        .send_notice(notice, answer.and_then(|answer| answer.reply));
     let desktop = match (relayed, answered) {
         (Some(_), _) => DesktopReceipt::not_sent("relayed"),
         (None, Some(desktop)) => desktop,
@@ -1730,12 +1732,17 @@ pub(crate) struct PhoneNotice<'a> {
 }
 
 impl PhoneHubService {
+    #[cfg(test)]
+    pub(crate) fn notice_to_phones(&self, notice: PhoneNotice<'_>) -> PhonePart {
+        self.send_notice(notice, None)
+    }
+
     /// Hand the notice to the phones that can be sent it, from its own task,
     /// and say so without waiting for the push service: `queued` only when a
     /// push service is configured and a phone that takes messages is
     /// registered with it. One that waits for a desktop to read it is
     /// `queued` too: unless the person reads it there, it goes.
-    pub(crate) fn notice_to_phones(&self, notice: PhoneNotice<'_>) -> PhonePart {
+    fn send_notice(&self, notice: PhoneNotice<'_>, reply: Option<NoticeReply>) -> PhonePart {
         let agent_id = notice.sender.map(|sender| sender.agent_id.as_str());
         let route = self.notice_route(notice.key, agent_id, notice.told_by_host);
         let NoticeRoute {
@@ -1778,6 +1785,9 @@ impl PhoneHubService {
                 );
                 answer.summary_count = notice.summary_count;
                 answer.limit_count = notice.limit_count;
+                if server.is_none() {
+                    answer.reply = reply;
+                }
                 Some(answer.with_limit_facts(notice.limit_facts))
             }
             // Its server took no secret out of a command's words.

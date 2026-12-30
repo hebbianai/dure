@@ -6,8 +6,12 @@ const MIN_SNAPSHOT_INTERVAL_SECS: u64 = 600; // 10 minutes
 
 pub(crate) fn snapshot_directory() -> Result<PathBuf, String> {
     let (app_root, _) = crate::app_home::app_root_resolution()?;
+    snapshot_directory_in(&app_root)
+}
+
+fn snapshot_directory_in(app_root: &Path) -> Result<PathBuf, String> {
     let backup_dir = app_root.join("backups").join("app-state");
-    std::fs::create_dir_all(&backup_dir).map_err(|error| error.to_string())?;
+    dure_private_files::create_private_folders(&backup_dir).map_err(|error| error.to_string())?;
     Ok(backup_dir)
 }
 
@@ -229,6 +233,20 @@ mod tests {
             .unwrap()
             .owner_only());
         assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), state);
+    }
+
+    #[test]
+    fn the_folders_of_the_snapshots_open_for_this_account_only() {
+        #[cfg(windows)]
+        let (root, _) = crate::managed_hooks::windows_tests::folder_open_to_all("other");
+        #[cfg(unix)]
+        let root = tempfile::tempdir().unwrap();
+        let directory = snapshot_directory_in(root.path()).unwrap();
+        for folder in [directory.parent().unwrap(), &directory] {
+            assert!(dure_private_files::Entry::at(folder).unwrap().owner_only());
+        }
+        // The next snapshot finds them there.
+        assert_eq!(snapshot_directory_in(root.path()).unwrap(), directory);
     }
 
     #[test]

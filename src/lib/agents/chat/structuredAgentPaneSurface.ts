@@ -40,6 +40,9 @@ const ID_LIMIT = 512;
 interface StructuredAgentPaneRecoveryV1 {
 	/** The account the handoff policy chose from fresh usage, by name. */
 	readonly switchAccountTarget: string | null;
+	/** The account ID for `switchAccountTarget`, when a manual-move
+	 * confirmation outside a project's accounts needs it (#4643). */
+	readonly switchAccountTargetId?: string;
 	/** The button that signs the Agent's login in again, in words that name it
 	 * and its computer when that is another one; null when the pane can't. */
 	readonly signIn: string | null;
@@ -53,6 +56,8 @@ interface StructuredAgentPaneRecoveryV1 {
 	/** The backend continues the failed turn at this Unix millisecond, once
 	 * the provider's limit has reset. */
 	readonly continuesAtMs: number | null;
+	/** The other provider it goes on with then (#2857). */
+	readonly continuesOn?: Provider;
 	/** Why recovery keeps the conversation on its own account instead of
 	 * moving it, and that account's name. */
 	readonly held: StructuredAgentPaneRecoveryHeld | null;
@@ -67,6 +72,8 @@ interface StructuredAgentPaneRecoveryV1 {
 		/** The login's name, once another couldn't take the agent. */
 		readonly account?: string;
 		readonly moving: boolean;
+		readonly accountId?: string;
+		readonly accountName?: string;
 	} | null;
 	/** A model with room on the same login, by name, that the failed turn can
 	 * go on with (#4621); `failed` is what the last press came to. */
@@ -93,6 +100,10 @@ export interface StructuredAgentPaneRecoveryHeld {
 	readonly reason: RecoveryHold;
 	readonly account: string;
 	readonly detail?: string;
+	/** Project display name and identity for `project_accounts` holds (#4643). */
+	readonly project?: string;
+	readonly projectId?: string;
+	readonly profileId?: string;
 }
 
 /** One side of a move: the account's name and its organization's, null
@@ -284,11 +295,13 @@ function parseRecovery(
 		!candidate ||
 		!hasOnlyKeys(candidate, [
 			"switchAccountTarget",
+			"switchAccountTargetId",
 			"signIn",
 			"signInDirectory",
 			"answered",
 			"limit",
 			"continuesAtMs",
+			"continuesOn",
 			"held",
 			"moves",
 			"goOnWith",
@@ -296,10 +309,13 @@ function parseRecovery(
 			"moveFailure",
 		]) ||
 		!nullableText(candidate.switchAccountTarget, ID_LIMIT) ||
+		(candidate.switchAccountTargetId !== undefined &&
+			!identifier(candidate.switchAccountTargetId)) ||
 		!nullableText(candidate.signIn) ||
 		!nullableText(candidate.signInDirectory, ID_LIMIT) ||
 		typeof candidate.answered !== "boolean" ||
 		(candidate.limit !== undefined && !failureLimit(candidate.limit)) ||
+		(candidate.continuesOn !== undefined && !provider(candidate.continuesOn)) ||
 		(candidate.goOnWithModel !== undefined && !goOnWithModel(candidate.goOnWithModel)) ||
 		!(
 			candidate.continuesAtMs === null ||
@@ -320,6 +336,9 @@ function parseRecovery(
 		return undefined;
 	return {
 		switchAccountTarget: candidate.switchAccountTarget as string | null,
+		...(typeof candidate.switchAccountTargetId === "string" && {
+			switchAccountTargetId: candidate.switchAccountTargetId,
+		}),
 		signIn: candidate.signIn as string | null,
 		signInDirectory: candidate.signInDirectory as string | null,
 		answered: candidate.answered,
@@ -327,6 +346,9 @@ function parseRecovery(
 			limit: candidate.limit as FailureLimit,
 		}),
 		continuesAtMs: candidate.continuesAtMs as number | null,
+		...(candidate.continuesOn !== undefined && {
+			continuesOn: candidate.continuesOn as Provider,
+		}),
 		held,
 		moves,
 		goOnWith,
@@ -359,14 +381,28 @@ function parseGoOnWith(
 	if (value === null) return null;
 	const move = record(value);
 	return move &&
-		hasOnlyKeys(move, ["provider", "account", "moving"]) &&
+		hasOnlyKeys(move, [
+			"provider",
+			"account",
+			"moving",
+			"accountId",
+			"accountName",
+		]) &&
 		provider(move.provider) &&
 		(move.account === undefined || identifier(move.account)) &&
-		typeof move.moving === "boolean"
+		typeof move.moving === "boolean" &&
+		(move.accountId === undefined || identifier(move.accountId)) &&
+		(move.accountName === undefined || boundedText(move.accountName, ID_LIMIT))
 		? {
 				provider: move.provider,
 				...(move.account !== undefined && { account: move.account as string }),
 				moving: move.moving,
+				...(typeof move.accountId === "string"
+					? { accountId: move.accountId }
+					: {}),
+				...(typeof move.accountName === "string"
+					? { accountName: move.accountName }
+					: {}),
 			}
 		: undefined;
 }
@@ -443,20 +479,40 @@ function parseHeld(
 	const held = record(value);
 	if (
 		!held ||
-		!hasOnlyKeys(held, ["reason", "account", "detail"]) ||
+		!hasOnlyKeys(held, [
+			"reason",
+			"account",
+			"detail",
+			"project",
+			"projectId",
+			"profileId",
+		]) ||
 		!isRecoveryHold(held.reason) ||
 		!identifier(held.account)
 	)
 		return;
 	if (
 		held.detail !== undefined &&
-		!(typeof held.detail === "string" && held.detail.length > 0 && held.detail.length <= TEXT_LIMIT)
+		!(
+			typeof held.detail === "string" &&
+			held.detail.length > 0 &&
+			held.detail.length <= TEXT_LIMIT
+		)
+	)
+		return;
+	if (
+		(held.project !== undefined && !boundedText(held.project, ID_LIMIT)) ||
+		(held.projectId !== undefined && !identifier(held.projectId)) ||
+		(held.profileId !== undefined && !identifier(held.profileId))
 	)
 		return;
 	return {
 		reason: held.reason,
 		account: held.account,
 		...(typeof held.detail === "string" ? { detail: held.detail } : {}),
+		...(typeof held.project === "string" ? { project: held.project } : {}),
+		...(typeof held.projectId === "string" ? { projectId: held.projectId } : {}),
+		...(typeof held.profileId === "string" ? { profileId: held.profileId } : {}),
 	};
 }
 

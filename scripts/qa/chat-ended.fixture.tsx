@@ -29,6 +29,10 @@
 // `failed_limit_moves` is a Codex Chat at its limit that may go on with Claude
 // Code, `failed_limit_moving` the same after the press, and
 // `failed_limit_other_login` once the first login's folder couldn't take it.
+// `failed_limit_both` is a Claude Code Chat whose other provider is at its
+// limit too, and resets first.
+// `moved_to_claude` is the same Chat once its person moved it, with the offer to
+// do so by itself from then on.
 // `failed_unconfirmed` is a start that nobody confirmed (#4817), and
 // `failed_refused` one its host refused. `failed_deleted` is a turn that
 // failed for a cause that may pass after its sender deleted the message it
@@ -59,6 +63,7 @@ import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Agent } from "@/types";
 import "@/index.css";
 
@@ -428,6 +433,7 @@ const FAILURES = {
 	failed_words: { reason: "provider_error", code: "codex_app_server_error", words: "stream disconnected before completion: the response ended early" },
 	failed_limit: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_limit_moves: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
+	failed_limit_both: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_limit_moving: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_limit_other_login: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_again: { reason: "provider_error", code: "provider_assistant_error", words: "API Error: 529 Overloaded." },
@@ -614,6 +620,39 @@ if (cloudQuestion) {
 			: []),
 	];
 }
+const movedOn = scene === "moved_to_claude";
+if (movedOn) {
+	SCENES[scene] = [
+		...unread.slice(0, 2),
+		row(6, { type: "lifecycle", state: "turn_failed", detail: "usage_limit" }, "qa-message"),
+		row(7, { type: "lifecycle", state: "turn_started", detail: null }, "qa-moved"),
+		row(8, {
+			type: "notice",
+			notice: { kind: "account_move", stoppedBy: "usage_limit", provider: "claude", fromProvider: "codex", revision: "account-move" },
+			markdown: "What was said before.",
+		}, "qa-moved"),
+		row(9, { type: "message", role: "assistant", markdown: "They pass on Windows too: 212 tests." }, "qa-moved"),
+		row(10, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-moved"),
+	];
+	const authority = testDureBackendRouteAuthority("backend", "generation");
+	const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: unknown): Promise<unknown> } }).__TAURI_INTERNALS__;
+	const original = bridge.invoke.bind(bridge);
+	bridge.invoke = async (command, args) => {
+		if (command === "dure_backend_profiles")
+			return { schemaVersion: 1, profiles: [{ id: "local", default: true, kind: "local", target: { source: "local", hostId: "local" }, missingCapabilities: [], protocolSupported: true }] };
+		if (command === "dure_backend_route_assert") return authority;
+		const request = args as { operation?: string; body?: { providerId?: string } } | undefined;
+		if (command !== "dure_backend_request" || request?.operation !== "provider_recovery.get") return original(command, args);
+		const providerId = request.body?.providerId ?? "";
+		return {
+			schemaVersion: 1, routeAuthority: authority, backendId: authority.backend.id, backendGeneration: authority.backend.generation,
+			result: {
+				schemaVersion: 1, policy: null, goOnWith: [], terminalsGoOnWith: [],
+				profiles: [{ schemaVersion: 1, providerId, referenceId: `${providerId}-work`, credentialGeneration: `generation-${providerId}` }],
+			},
+		};
+	};
+}
 const hasTranscript = Object.hasOwn(SCENES, scene);
 const waits = scene === "waits" || scene === "unread";
 const base = qaChatSessionView({
@@ -643,6 +682,8 @@ if ((scene === "goes_on" || scene === "goes_on_unreached") && base.page) {
 }
 const movesOn = scene === "failed_limit_moves" || scene === "failed_limit_moving" || scene === "failed_limit_other_login";
 if (movesOn && base.page) base.page.binding.providerId = "codex";
+if (movedOn && base.page)
+	base.page.binding.executionProfile = { kind: "credential_reference", reference_id: "claude-work", credential_generation: "generation-claude" };
 if ((cloud || cloudResult || cloudPush || cloudQuestion || lost) && base.page) {
 	base.page.binding.providerId = "codex";
 	base.page.place = { kind: "cloud" };
@@ -691,6 +732,13 @@ function EndedChat() {
 				recovery={
 					cloud?.code === "cloud_sign_in"
 						? { signIn: { label: t("agents.chat.recovery.signIn"), run: () => {} } }
+						: scene === "failed_limit_both"
+							? {
+									limit: { resetsAtMs: Date.now() + 14_400_000 },
+									continuesAtMs: Date.now() + 7_200_000,
+									continuesOn: { from: "claude", to: "codex" },
+									goOnWith: { provider: "codex", moving: false, run: () => {} },
+								}
 						: scene === "failed_limit" || movesOn
 							? {
 									switchAccount: { targetName: "work", run: () => {} },

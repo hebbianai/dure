@@ -8,6 +8,7 @@ import type { Draft, Kept } from "./personalKept";
 import type { SecretPort } from "./secretCards";
 import type { TalkFilesOptions } from "./talkFiles";
 import type { QuestionDraft, Unanswered } from "./talkQuestion";
+import type { SuggestionDraft } from "./talkSuggestions";
 import type { LiveTurn } from "./workingTurn";
 
 export interface TalkViewOptions {
@@ -45,6 +46,8 @@ export interface TalkViewOptions {
 	readonly reads?: () => readonly string[] | undefined;
 	/** What the person did on its questions' cards, kept past this screen. */
 	readonly questionDrafts?: Map<number, QuestionDraft>;
+	/** The last suggested reply, kept apart from the field across openings. */
+	readonly suggestions?: SuggestionDraft;
 	/** The account Dure chose for the agent, said under the message that started it. */
 	readonly launch?: Launch;
 	/** What the agent asks the person now, drawn above the box (#3113), or
