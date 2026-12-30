@@ -54,6 +54,14 @@ const ENTER = {
 };
 
 describe("demo backend", () => {
+  it("names the demo session whose accounts it returns", async () => {
+    const id = STUDIO_HUB_ID;
+    const sessionId = "s-toast";
+    await expect(demoInvoke("hub_switch_session_account", { id, input: { sessionId, accountId: "demo-personal", confirmRestart: true } }))
+      .resolves.toMatchObject({ outcome: "switched", session_id: sessionId });
+    await expect(demoInvoke("hub_session_accounts", { id, sessionId })).resolves.toMatchObject({ outcome: "listed", session_id: sessionId });
+  });
+
   it("answers every command ipc.ts sends", () => {
     const named = commandsInIpc();
     expect(named.length).toBeGreaterThan(30);
