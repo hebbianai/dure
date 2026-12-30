@@ -1,0 +1,18 @@
+{
+  "hard": {
+    "claude": { "id": "claude-fable-5-2", "effort": { "kind": "fixed", "value": "xhigh" } },
+    "codex": { "displayName": "GPT-6.3 Astra", "effort": { "kind": "fixed", "value": "xhigh" } }
+  },
+  "medium": {
+    "claude": { "id": "claude-opus-5-6", "effort": { "kind": "auto", "low": "high", "high": "xhigh" } },
+    "codex": { "displayName": "GPT-6.3 Astra", "effort": { "kind": "auto", "low": "medium", "high": "high" } },
+    "antigravity": { "id": "gemini-4-neon", "effort": { "kind": "auto", "low": "high", "high": "xhigh" } },
+    "grok": { "displayName": "Grok 4.7", "effort": { "kind": "fixed", "value": "high" } }
+  },
+  "easy": {
+    "claude": { "id": "claude-sonnet-5-6", "effort": { "kind": "fixed", "value": "medium" } },
+    "codex": { "displayName": "GPT-6.2 Sol", "effort": { "kind": "fixed", "value": "medium" } },
+    "antigravity": { "id": "gemini-4-hydrogen", "effort": { "kind": "fixed", "value": "medium" } },
+    "grok": { "displayName": "Grok 4.7", "effort": { "kind": "fixed", "value": "medium" } }
+  }
+}

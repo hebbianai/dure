@@ -27,6 +27,7 @@ mod antigravity;
 mod claude;
 mod grok;
 mod opencode;
+pub mod work;
 
 const MAX_OUTPUT: u64 = 1024 * 1024;
 /// Total wall-clock budget for a single `provider_catalog.read` request,
