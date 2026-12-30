@@ -3,7 +3,7 @@
 // Only Dure's main window may edit or clear a project's accounts.
 import {
 	AccountKeepRow,
-	AccountKeepsContext,
+	AccountKeepsProvider,
 	ProjectAccountOption,
 } from "./AccountKeepRow";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -89,9 +89,9 @@ export function ProjectAccountsSection({
 
 	return (
 		<>
-			<AccountKeepsContext.Provider value={{ places, canEdit, onKeep: keep }}>
+			<AccountKeepsProvider places={places} canEdit={canEdit} onKeep={keep}>
 				{children}
-			</AccountKeepsContext.Provider>
+			</AccountKeepsProvider>
 			{shownPlaces.length > 0 && (
 				<SettingsSection
 					label={t("settings.projectAccounts.title")}
@@ -126,7 +126,6 @@ export function ProjectAccountsSection({
 										place={place}
 										canEdit={canEdit}
 										onKeep={keep}
-										showName
 									/>
 								))}
 							{place.keeps?.records
@@ -150,7 +149,6 @@ export function ProjectAccountsSection({
 										place={place}
 										canEdit={canEdit}
 										onKeep={keep}
-										showName
 									/>
 								))}
 							{place.projects.map((project) => (

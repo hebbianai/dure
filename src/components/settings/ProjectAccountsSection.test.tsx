@@ -501,7 +501,9 @@ it("shows keeps only on capable backends and warns before saving over a project 
 		),
 	).toBeTruthy();
 	expect(
-		screen.getByText("These schedules start on Work and won't run: Nightly."),
+		screen.getByText(
+			"These schedules start on Work and won't run: Nightly. Choose another account for them.",
+		),
 	).toBeTruthy();
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 	await waitFor(() =>
@@ -642,10 +644,13 @@ it("names the account whose keep can't be read and lets the person clear it", as
 	render(
 		<ProjectAccountsSection places={[place]} mainWindow onKeep={onKeep} />,
 	);
-	const line = screen.getByText(/^Couldn’t read the list of projects for Work\./);
+	const line = screen.getByText(
+		"Dure can't read which projects Work is kept for, so no agent moves onto it by itself. Choose them again.",
+	);
 	expect(screen.queryByText(/3f9a/)).toBeNull();
 	const row = line.closest<HTMLElement>("[data-slot=account-keep]")!;
-	fireEvent.click(within(row).getByText("Keep for projects…"));
+	expect(within(row).queryByText("Keep for projects…")).toBeNull();
+	fireEvent.click(within(row).getByText("Choose again…"));
 	fireEvent.click(within(row).getByRole("button", { name: "Save" }));
 	await waitFor(() =>
 		expect(onKeep).toHaveBeenCalledWith(

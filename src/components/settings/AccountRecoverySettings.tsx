@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ArrowDown, ArrowUp, Plus } from "lucide-react";
 import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import { Disclosure } from "@/components/ui/disclosure";
-import { AccountKeepControl } from "./AccountKeepRow";
+import { AccountKeepControl, AccountKeepMenu } from "./AccountKeepRow";
 import { AccountUsageSummary } from "./AccountUse";
 import { agentAccountUsage } from "@/lib/settings/agentAccountUsage";
 import { SettingRow } from "@/components/settings/SettingsSection";
@@ -136,12 +136,19 @@ export function RecoveryRule({ state, expanded }: {
 			{state.ready && (
 				<div className="space-y-2">
 					{state.remote && state.backendId && (
-						<AccountKeepControl
-							profileId={state.backendId}
-							providerId={state.provider}
-							accountId="default"
-							showName
-						/>
+						<div>
+							<AccountKeepMenu
+								profileId={state.backendId}
+								providerId={state.provider}
+								accountId="default"
+								showName
+							/>
+							<AccountKeepControl
+								profileId={state.backendId}
+								providerId={state.provider}
+								accountId="default"
+							/>
+						</div>
 					)}
 					{canRecover && hasUnselected && observations.length > 1 && (
 						<Button size="xs" variant="ghost" disabled={busy} onClick={state.allowAll}>
@@ -211,6 +218,13 @@ export function RecoveryRule({ state, expanded }: {
 													{t("agents.chat.recovery.signIn")}
 												</Button>
 											)}
+											{state.remote && state.backendId && (
+												<AccountKeepMenu
+													profileId={state.backendId}
+													providerId={state.provider}
+													accountId={account.id}
+												/>
+											)}
 										</span>
 									</div>
 									{expiryText && (
@@ -226,7 +240,7 @@ export function RecoveryRule({ state, expanded }: {
 											<span className={noteClass}>{observation.usage.note.label}</span>
 										</Titled>
 									)}
-									{state.backendId && state.backendId !== "local" && (
+									{state.remote && state.backendId && (
 										<AccountKeepControl
 											profileId={state.backendId}
 											providerId={state.provider}

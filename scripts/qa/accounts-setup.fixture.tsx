@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { AccountKeepsContext } from "@/components/settings/AccountKeepRow";
+import { AccountKeepsProvider } from "@/components/settings/AccountKeepRow";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import { BACKEND_FEATURES } from "@/lib/platform/backendCompatibility";
@@ -91,11 +91,21 @@ async function render() {
 		});
 		observer.observe(root, { childList: true, subtree: true });
 	}
+	if (scene?.startsWith("keep-menu")) {
+		// The system login's menu holds the one entry, or its sign-in too.
+		const observer = new MutationObserver(() => {
+			const trigger = root.querySelector<HTMLElement>('[data-provider="antigravity"] [role="radio"] [data-part="actions"]');
+			if (!trigger) return;
+			observer.disconnect();
+			trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+		});
+		observer.observe(root, { childList: true, subtree: true });
+	}
 	createRoot(root).render(
 		<main className="p-4 text-foreground">
-			<AccountKeepsContext.Provider value={{ places: keepPlaces, canEdit: true, onKeep: async () => {} }}>
+			<AccountKeepsProvider places={keepPlaces} canEdit onKeep={async () => {}}>
 				<AccountsPage />
-			</AccountKeepsContext.Provider>
+			</AccountKeepsProvider>
 		</main>,
 	);
 }

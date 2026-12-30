@@ -315,10 +315,35 @@ export function keptProjectNames(
 	);
 	return compact && names.length > 3
 		? t("settings.accountKeep.more", {
-				projects: names.slice(0, 3).join(", "),
-				count: names.length - 3,
+				projects: names.slice(0, 2).join(", "),
+				count: names.length - 2,
 			})
 		: names.join(", ");
+}
+
+/** The agents of projects left out that are on the account now. */
+export function keepOutsideAgentsLine(
+	account: ProjectAllowedAccountV1,
+	ids: readonly string[],
+	projects: readonly ResolvedProjectAccountsRow[],
+	keeps: AccountKeeps,
+): string | undefined {
+	if (!ids.length) return undefined;
+	const agents = keeps.agents
+		.filter((a) => !ids.includes(a.projectId) && sameKeptAccount(account, a))
+		.map((a) =>
+			t("settings.accountKeep.agentOf", {
+				agent: a.name,
+				project: keptProjectNames([a.projectId], projects),
+			}),
+		);
+	if (!agents.length) return undefined;
+	return t(
+		agents.length === 1
+			? "settings.accountKeep.outside"
+			: "settings.accountKeep.outsideSeveral",
+		{ agents: agents.join(", ") },
+	);
 }
 
 export function keepWarnings(

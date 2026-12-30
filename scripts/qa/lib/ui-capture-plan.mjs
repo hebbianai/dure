@@ -142,7 +142,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "accounts-setup": {
     ...accountsSetup,
-    scenes: ["en", "ko", "dialog", "keep", "keep-ko"],
+    scenes: ["en", "ko", "dialog", "keep", "keep-ko", "keep-menu", "keep-menu-ko"],
     viewport: { width: 720, height: 540 },
   },
   "accounts-setup-narrow": {

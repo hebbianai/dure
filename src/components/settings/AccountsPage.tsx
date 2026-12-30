@@ -4,7 +4,7 @@ import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Folder, PenLine, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
-import { AccountKeepControl } from "./AccountKeepRow";
+import { AccountKeepControl, useAccountKeepItem } from "./AccountKeepRow";
 import { AccountNameEditor } from "@/components/settings/AccountNameEditor";
 import { type AccountLogin, AccountRow } from "@/components/settings/AccountRow";
 import { PageTitle } from "@/components/settings/PageTitle";
@@ -95,6 +95,7 @@ export function AccountsPage({
 	initialAddingProvider?: Provider;
 }) {
 	const { accounts, skip, activeAccounts, addAccount, setActiveAccount, presentations, agents } = useAccountsPageState();
+	const keepItem = useAccountKeepItem();
 	const available = useAvailableProviders();
 	const loginProviders = useMemo(accountProviders, []);
 	const [opened, setOpened] = useState<Provider | undefined>(target?.provider ?? recovery?.provider ?? initialAddingProvider);
@@ -395,6 +396,15 @@ export function AccountsPage({
 											onSignIn: () => signIn(provider, system),
 										}}
 										onSelect={() => setActiveAccount(provider, undefined)}
+										items={
+											keepItem("local", provider, "default") &&
+											((signIn) => (
+												<>
+													{keepItem("local", provider, "default")}
+													{signIn}
+												</>
+											))
+										}
 									/>
 									<AccountKeepControl
 										profileId="local"
@@ -499,6 +509,7 @@ export function AccountsPage({
 														<PenLine />
 														{t("settings.accounts.rename")}
 													</DropdownMenuItem>
+													{keepItem("local", provider, a.id)}
 													{PROVIDERS[provider].accountUrl && (
 														<DropdownMenuItem
 															onSelect={() => {

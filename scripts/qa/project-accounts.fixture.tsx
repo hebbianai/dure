@@ -188,7 +188,7 @@ function SceneView() {
 			}
 		};
 		return <section className="rounded-md border border-border p-3">
-			<AccountKeepRow showName canEdit account={account} place={place} onKeep={noopAsync}
+			<AccountKeepRow canEdit account={account} place={place} onKeep={noopAsync}
 			initial={scene==="keep-warning"?"warning":scene==="keep-picker"?"picker":undefined}/>
 		</section>;
 	}
