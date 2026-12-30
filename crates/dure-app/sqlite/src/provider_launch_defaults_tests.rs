@@ -627,7 +627,9 @@ async fn work_level_stays_with_the_first_event_across_receipt_repair() {
     store.edit_work_level(&edit("medium", 1)).await.unwrap();
     assert!(matches!(
         plan("stale").await,
-        Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected { .. })
+        Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
+            code: "agent_spawn_revision_conflict"
+        })
     ));
     assert!(
         store

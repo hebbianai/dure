@@ -218,7 +218,7 @@ where
                 != Some(&choice.level_revision)
             {
                 return Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
-                    code: "agent_spawn_request_invalid",
+                    code: "agent_spawn_revision_conflict",
                 });
             }
         }
