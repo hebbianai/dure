@@ -796,13 +796,13 @@ impl crate::SqliteDomainStore {
 
     /// Rank every service with the same account order. The index keeps a
     /// reading paired with its model and effort, even for two on one login.
-    /// The second value says whether the winning observation was recent.
+    /// Return the eligible rows from this same read for Auto effort.
     pub async fn best_provider_for_launch(
         &self,
         request: Option<&AgentSpawnPreviewIntentV1>,
         rooms: &[ProviderLaunchRoomV1],
         now: i64,
-    ) -> Result<Option<(usize, bool)>, DomainStoreErrorV1> {
+    ) -> Result<Option<dure_app::ProviderLaunchSelectionV1>, DomainStoreErrorV1> {
         let mut connection = self
             .pool
             .acquire()
@@ -810,6 +810,7 @@ impl crate::SqliteDomainStore {
             .map_err(|error| map_sqlx("select_launch_provider", error))?;
         let mut best = None;
         let mut unknown = None;
+        let mut eligible = Vec::new();
         for provider in rooms
             .iter()
             .map(|room| &room.provider_id)
@@ -855,12 +856,14 @@ impl crate::SqliteDomainStore {
                     .reading
                     .filter(|(_, at)| ProviderRecoveryUsageV1::is_recent(*at, now))
                 else {
+                    eligible.push(index);
                     unknown.get_or_insert(index);
                     continue;
                 };
                 if !(0.0..100.0).contains(&used) {
                     continue;
                 }
+                eligible.push(index);
                 let matches = |profile: &AgentExecutionProfileV1| match &room.account {
                     Some(account) => account.profile.is_login(profile),
                     None => matches!(profile, AgentExecutionProfileV1::ProviderDefault),
@@ -886,7 +889,12 @@ impl crate::SqliteDomainStore {
         }
         Ok(best
             .map(|(index, _)| (index, true))
-            .or_else(|| unknown.map(|index| (index, false))))
+            .or_else(|| unknown.map(|index| (index, false)))
+            .map(|(index, fresh)| dure_app::ProviderLaunchSelectionV1 {
+                index,
+                fresh,
+                eligible,
+            }))
     }
 
     /// The same exclusions and tie break as recovery, but a launch needs

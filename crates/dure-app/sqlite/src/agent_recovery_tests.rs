@@ -1029,12 +1029,28 @@ async fn sign_in_expiry_counts_as_lost_and_last_hour_avoids_new_starts_while_ano
             login_expires_at_ms: None,
         },
     ];
-    let (provider_index, recent) = store
+    let selection = store
         .best_provider_for_launch(Some(&request), &provider_rooms, now)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!((provider_index, recent), (1, true));
+    assert_eq!((selection.index, selection.fresh), (1, true));
+    assert_eq!(selection.eligible, [0, 1]);
+
+    // An eligible login with unknown usage still matters for pace. A
+    // login already at its limit contributes nothing to the comparison.
+    let mut rooms = provider_rooms.to_vec();
+    let mut unknown = rooms[0].clone();
+    unknown.reading = None;
+    rooms[0].reading = Some((100.0, now));
+    rooms.push(unknown);
+    let selection = store
+        .best_provider_for_launch(Some(&request), &rooms, now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((selection.index, selection.fresh), (1, true));
+    assert_eq!(selection.eligible, [2, 1]);
 }
 
 /// A reading doesn't show the agents that came after it yet. They count, so
