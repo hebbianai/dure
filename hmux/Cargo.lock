@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-cli"
-version = "0.3.106"
+version = "0.3.107"
 dependencies = [
  "argon2",
  "base64",
@@ -1255,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime"
-version = "0.3.106"
+version = "0.3.107"
 dependencies = [
  "dure-code-signature",
  "dure-provider-hooks",
