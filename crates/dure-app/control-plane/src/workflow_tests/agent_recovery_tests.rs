@@ -6878,6 +6878,7 @@ mod project_accounts_tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
     async fn keep_on_current_account_still_allows_automatic_departure() {
         let (_root, state, runtime, agent) =
             recovery_pool_fixture(&["home"], &[], |_, _| false).await;
@@ -6905,6 +6906,7 @@ mod project_accounts_tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "only one account yet (#1954)")]
     async fn keep_revokes_a_phone_limit_offer_before_it_can_move_anyone() {
         let now = now_ms().unwrap() / 1000;
         let (_root, state, runtime, agent) =

@@ -146,7 +146,10 @@ fn exit_at_launch(folder: &Path) -> Programs {
 
 fn in_its_own_home(root: &Path) -> BTreeMap<String, String> {
     let root = root.to_string_lossy().into_owned();
-    BTreeMap::from([("HOME".into(), root.clone()), ("PATH".into(), root)])
+    BTreeMap::from([
+        (crate::person_home::VARIABLE.into(), root.clone()),
+        ("PATH".into(), root),
+    ])
 }
 
 /// Programs no test here starts.
