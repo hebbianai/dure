@@ -98,6 +98,9 @@ pub enum AgentInputReason {
     /// them, as makes `HeldPrompts` of unsent text. The person answers or
     /// closes it in the terminal.
     TerminalDialog,
+    /// The terminal asks whether to resume a long conversation from a
+    /// summary or in full. The selected option can move while it waits.
+    ResumeChoice,
     /// The person's unsent text at the prompt has held agent prompts back
     /// (`held_prompts`) long enough, or held enough of them, that the
     /// agent's messages wait on the person, while the agent itself waits at
@@ -128,6 +131,7 @@ impl AgentInputReason {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::TerminalDialog => "terminal_dialog",
+            Self::ResumeChoice => "resume_choice",
             Self::HeldPrompts => "held_prompts",
             Self::FirstRunPrompt => "first_run_prompt",
             Self::StartHeld => "start_held",

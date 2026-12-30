@@ -104,6 +104,8 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** The agent waits on a dialog its program shows in its terminal, as its
 	 * computer says: it is answered in that terminal, not with a reply. */
 	readonly terminalDialog?: true;
+	/** The attention ID of the choice of how to resume a long conversation. */
+	readonly resumeChoice?: string;
 	/** How many messages unsent text at the agent's prompt holds while its
 	 * computer waits on the person for that: the text is sent or cleared in
 	 * the terminal, and a reply would be held too. */
@@ -160,6 +162,8 @@ export interface NeedsYouCard {
 	 * (#2011): the computer carried it whole and takes its answer from the
 	 * phone (`question_answer`). Any other opens the agent. */
 	readonly question?: PendingQuestion;
+	/** Whether this route takes the summary choice through its guarded question answer. */
+	readonly resumeChoice?: { readonly attentionId: string; readonly canAnswer: boolean };
 	/**
 	 * The request a chat-owned agent waits on, read from its timeline
 	 * (`homeChatRequests.ts`), when this card answers it in place (#2471):
@@ -304,6 +308,17 @@ export function openRequests(
 			continue;
 		const approval = need.reason === "approval" ? answerableApproval(view) : undefined;
 		const question = status.kind === "input" ? questionToAnswer(view) : undefined;
+		const { source } = view.row;
+		// A different route can name the dialog but cannot vouch for its answer.
+		const resumeChoice = status.kind === "input" && !question && view.terminalDialog === true &&
+			typeof view.resumeChoice === "string" && view.resumeChoice &&
+			!(source.kind === "hub" && source.session.agent_chat)
+			? {
+					attentionId: view.resumeChoice,
+					canAnswer: source.kind === "hub" && source.session.question_answer === true &&
+						source.session.presentation?.resumeChoice === view.resumeChoice,
+				}
+			: undefined;
 		const chatRequest =
 			view.row.source.kind === "hub" && view.row.source.session.agent_chat === true
 				? homeChatRequestFor(status.kind, chatPending?.[view.row.key])
@@ -317,6 +332,7 @@ export function openRequests(
 			status,
 			...(approval ? { approval } : {}),
 			...(question ? { question } : {}),
+			...(resumeChoice ? { resumeChoice } : {}),
 			...(chatRequest ? { chatRequest } : {}),
 			...(failure === undefined ? {} : { failure }),
 			...(rawFailure === "running" ? { turnRunning: true as const } : {}),

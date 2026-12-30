@@ -1992,6 +1992,25 @@ fn limited(epoch: &str, attention_id: &str) -> Recovery {
     }
 }
 
+#[test]
+fn resume_choice_names_only_the_current_dialog_and_keeps_the_terminal_fallback() {
+    let rows = Rows::new();
+    let mut menu = reading(EPOCH, "waiting", "input_required", 0);
+    menu.input_reason = Some(hmux_session_protocol::AgentInputReason::ResumeChoice);
+    rows.read("a", 1, menu, T0);
+    assert_eq!(
+        serde_json::to_value(rows.served_with("a", T0, &Recovery::default())).unwrap(),
+        json!({"displayState": "input", "terminalDialog": true, "resumeChoice": "attention-1"})
+    );
+    rows.read("a", 2, working(0), T0);
+    assert_eq!(
+        rows.served_with("a", T0, &Recovery::default())
+            .unwrap()
+            .resume_choice,
+        None
+    );
+}
+
 /// A terminal agent at Claude's own limit dialog travels as a turn that
 /// failed at the limit does, in the fields a phone already out reads: the
 /// error, its reset and no dialog. Any other episode or terminal, and a reset

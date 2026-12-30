@@ -3,6 +3,7 @@ import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { useNativeAgentQuestionAnswering } from "@/components/agents/useNativeAgentQuestionAnswering";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { Button } from "@/components/ui/button";
 import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import {
@@ -36,6 +37,7 @@ import {
 	answerableQuestion,
 	type PendingQuestion,
 } from "@/lib/agents/questionRequest";
+import { RESUME_SUMMARY_ANSWER } from "@/lib/agents/inputReason";
 import { t } from "@/lib/i18n";
 import {
 	answerNativeAgentApproval,
@@ -45,7 +47,7 @@ import {
 import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
-import type { Agent } from "@/types";
+import { type Agent, PROVIDERS } from "@/types";
 
 /** Where a surface keeps its one answer to the request it shows: the Chat's
  * runtime-owned conversation state, or the Work conversation's own. */
@@ -58,6 +60,8 @@ export interface NativeAgentRequestAnswerState {
  * surface gives it. */
 export interface NativeAgentRequestsView extends NativeAgentRequests {
 	readonly agentId: string;
+	readonly agentTitle?: string;
+	resumeFromSummary(onRefused?: () => void): void;
 	readonly terminalEpoch?: string;
 	/** This window's answers to the whole ask, where the Host takes them. */
 	readonly answering?: NativeAgentQuestionAnswering;
@@ -86,6 +90,7 @@ export function useNativeAgentRequests(
 	);
 	const { approval, question, answerable, answer, stage } = requests;
 	const terminalEpoch = runtime?.terminalEpoch;
+	const agentTitle = useAgentTitle(requests.resumeChoice ? agent : undefined);
 	const backendProfileId = managedBackendProfileId(agent);
 	// The attention the agent waits on when a refusal comes back.
 	const waitsOn = useRef<string>(undefined);
@@ -106,6 +111,7 @@ export function useNativeAgentRequests(
 			backendProfileId: string;
 			expectedTerminalEpoch: string;
 		}) => Promise<unknown>,
+		onRefused?: () => void,
 	) => {
 		if (
 			!backendProfileId ||
@@ -127,6 +133,7 @@ export function useNativeAgentRequests(
 				state: "failed",
 				failure: nativeAgentInputFailure(cause),
 			});
+			if (waitsOn.current === attentionId) onRefused?.();
 		}
 	};
 	const sendOption = (
@@ -198,6 +205,17 @@ export function useNativeAgentRequests(
 	return {
 		...requests,
 		agentId: agent.id,
+		agentTitle,
+		resumeFromSummary: (onRefused) => {
+			if (!requests.resumeChoice) return;
+			const { attentionId } = requests.resumeChoice;
+			const { question, option } = RESUME_SUMMARY_ANSWER;
+			void sendAnswer(
+				attentionId,
+				(target) => answerNativeAgentQuestion(target, attentionId, question, option),
+				onRefused,
+			);
+		},
 		...(given ? { answering: given } : {}),
 		pick: (index, option, multiSelect) =>
 			redraft((draft) => withOption(draft, index, option, multiSelect)),
@@ -245,7 +263,31 @@ export function NativeAgentRequestCards({
 }) {
 	const { approval, question, answerable, answer, stage, terminalEpoch } =
 		requests;
-	if ((!approval && !question) || terminalEpoch === undefined) return null;
+	if (terminalEpoch === undefined) return null;
+	if (requests.resumeChoice) {
+		return (
+			<ChatAlert tone="neutral" role="status" className={className} data-slot="resume-choice">
+				{t("agents.resumeChoice.message", {
+					agent: requests.agentTitle ?? requests.agentId,
+					provider: PROVIDERS.claude.label,
+				})}
+				<div className="mt-2 flex flex-wrap gap-2">
+					{requests.answersHere && (
+						<Button type="button" size="sm" disabled={answer?.state === "sending"}
+							onClick={() => requests.resumeFromSummary(onContinueInTerminal)}>
+							{t("agents.resumeChoice.summary")}
+						</Button>
+					)}
+					{onContinueInTerminal && (
+						<Button type="button" size="sm" variant="outline" onClick={onContinueInTerminal}>
+							{t("agents.resumeChoice.terminal")}
+						</Button>
+					)}
+				</div>
+			</ChatAlert>
+		);
+	}
+	if (!approval && !question) return null;
 	const place = { agentId: requests.agentId, terminalEpoch };
 	const busy = answer?.state === "sending" || stage === "sending";
 	const { draft, outcome } = requests.answering ?? {};

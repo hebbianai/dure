@@ -14,6 +14,8 @@
 
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import { RESUME_SUMMARY_ANSWER } from "@/lib/agents/inputReason";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { answerableQuestion } from "@/lib/agents/questionRequest";
 import { modelWaitKeys } from "@/lib/agents/chat/modelChangeWait";
@@ -44,7 +46,7 @@ import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import type { ModelOfferPress } from "./modelOfferPresses";
 import { createRequestPresses, type RequestPresses } from "./requestPress";
-import type { TextPart } from "./textParts";
+import { drawParts, partsNaming, type TextPart } from "./textParts";
 import "./agentChatView.css";
 import "./workWaits.css";
 
@@ -113,9 +115,9 @@ export function rowRequestKey(
 	]);
 }
 
-export function requestIdOf({ approval, question, chatRequest, failure }: NeedsYouCard): string | undefined {
+export function requestIdOf({ approval, question, resumeChoice, chatRequest, failure }: NeedsYouCard): string | undefined {
 	const failed = failure ? `failure:${failure.sequence}` : undefined;
-	return (approval ?? question)?.attentionId ?? chatRequest?.pending.request_id ?? failed;
+	return (approval ?? question ?? resumeChoice)?.attentionId ?? chatRequest?.pending.request_id ?? failed;
 }
 
 export function needsYouKey(card: NeedsYouCard): string {
@@ -140,7 +142,7 @@ export function waitShown(
 	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
 ): boolean {
 	const key = needsYouKey(card);
-	const pending = card.approval ?? card.question;
+	const pending = card.approval ?? card.question ?? card.resumeChoice;
 	if (pending) return pendingRequestShown(pending, answers[key]);
 	if (card.chatRequest) {
 		const answer = chatAnswers[key];
@@ -160,7 +162,7 @@ export function waitsOnApproval(card: NeedsYouCard): boolean {
  * wait, or a single-choice question of a terminal agent (#2011) or of a
  * chat-owned one (#2471). */
 export function waitsInline(card: NeedsYouCard): boolean {
-	return waitsOnApproval(card) || card.question !== undefined || card.chatRequest?.kind === "question";
+	return waitsOnApproval(card) || card.resumeChoice !== undefined || card.question !== undefined || card.chatRequest?.kind === "question";
 }
 
 /** Tells the presses which answers stand this draw, the computers' asks first, so a new
@@ -231,6 +233,10 @@ export function stoppedAtLimit({ status, failure, view }: NeedsYouCard, nowMs = 
 /** What the row says its agent waits for, where it has no words of its own:
  * an answer, an error, a limit, an exit. */
 export function waitParts(card: NeedsYouCard): readonly TextPart[] {
+	if (card.resumeChoice)
+		return partsNaming(card.view.row.title, (agent) =>
+			t("home.resumeChoice.body", { agent, provider: PROVIDERS.claude.label }),
+		);
 	const said = terminalWaitText(card);
 	if (said !== undefined) return [{ text: said }];
 	if (card.status.kind === "error") {
@@ -571,6 +577,45 @@ function askedInRow(
 	};
 }
 
+/** Only the computer can confirm the cursor is still on the summary option. */
+function renderResumeChoice(
+	card: NeedsYouCard,
+	answers: Readonly<Record<string, ApprovalAnswer>>,
+	actions: WaitActions,
+	head: HTMLElement,
+): HTMLElement {
+	const { row } = card.view;
+	const key = needsYouKey(card);
+	const item = element("li", "needs-you__card work-approval");
+	item.dataset.needsYou = row.sessionId;
+	item.dataset.request = key;
+	const open = () => (actions.openTerminal ?? actions.open)(row.source);
+	wireCardOpen(item, open);
+	const ask = element("p", "needs-you__ask");
+	ask.append(...drawParts(waitParts(card)));
+	item.append(head, ask);
+	const answer = answers[key];
+	if (answer?.problem) {
+		const problem = element("p", "needs-you__problem", t(answer.problem));
+		problem.setAttribute("role", "alert");
+		item.append(problem);
+	}
+	const buttons = element("div", "needs-you__actions");
+	const pick = actions.answerQuestion;
+	if (card.resumeChoice?.canAnswer && pick) {
+		const summary = element("button", "needs-you__action", t("home.resumeChoice.summary"));
+		summary.type = "button";
+		presses.wire(summary, key, () => answer?.state === "sending", () => pick(card, RESUME_SUMMARY_ANSWER.option));
+		buttons.append(summary);
+	}
+	const terminal = element("button", "needs-you__action", t("home.resumeChoice.terminal"));
+	terminal.type = "button";
+	terminal.addEventListener("click", open);
+	buttons.append(terminal);
+	item.append(buttons);
+	return item;
+}
+
 /** An agent's single-choice question answered in its row: a terminal agent's
  * (#2011), or a chat-owned one's (#2471). */
 export function renderQuestionRow(
@@ -580,6 +625,7 @@ export function renderQuestionRow(
 	head: HTMLElement,
 	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
 ): HTMLElement {
+	if (card.resumeChoice) return renderResumeChoice(card, answers, actions, head);
 	const asked = askedInRow(card, answers, chatAnswers, actions);
 	if (!asked) return renderApprovalRow(card, answers, actions, head, chatAnswers);
 	const { row } = card.view;

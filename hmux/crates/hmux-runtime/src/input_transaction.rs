@@ -194,7 +194,13 @@ impl InputAdmission {
                     hmux_host::terminal_replay::AttentionResponse {
                         expected_attention_id: response.expected_attention_id.clone(),
                         key: match response.keys.as_slice() {
-                            [key] if key.modifiers == 0 && !key.repeat => Some(key.key.clone()),
+                            [key]
+                                if key.modifiers == 0
+                                    && !key.repeat
+                                    && (key.key != "Enter" || key.code == "Enter") =>
+                            {
+                                Some(key.key.clone())
+                            }
                             _ => None,
                         },
                         arrived_at: std::time::Instant::now(),

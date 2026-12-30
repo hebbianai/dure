@@ -59,6 +59,132 @@ fn raise_dialog(replay: &mut TerminalReplay) -> (AgentRuntimeStateProjection, In
     (raised, opened)
 }
 
+// The short lines from the terminal recording in #5384. The text above the
+// choices wraps, and the recording omits any blank rows.
+const RESUME_MENU: &str = concat!(
+    "  This session is 1h 47m old and 353.4k tokens.\r\n",
+    "  Resuming the full session uses a lot of your usage limits. Resuming from a\r\n",
+    "  summary uses less.\r\n\r\n",
+    "  ❯ 1. Resume from summary (instant, recommended)\r\n",
+    "    2. Resume full session as-is\r\n",
+    "    3. Don't ask again\r\n\r\n",
+    "  enter to confirm · esc to cancel",
+);
+
+fn with_menu(provider: AgentProvider, screen: &str) -> TerminalReplay {
+    let mut replay = TerminalReplay::new(fence(), 16, 80, TerminalReplayLimits::default()).unwrap();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(provider)))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    replay.ingest_output(screen.as_bytes()).unwrap();
+    replay
+}
+
+#[test]
+fn resume_choice_is_named_only_while_the_dialog_is_open() {
+    let mut replay = with_menu(AgentProvider::Claude, RESUME_MENU);
+    assert_eq!(replay.agent_runtime_state().unwrap().input_reason, None);
+    let (raised, _) = raise_dialog(&mut replay);
+    assert_eq!(
+        raised.input_reason.map(AgentInputReason::as_str),
+        Some("resume_choice")
+    );
+    assert_eq!(raised.attention, AgentRuntimeAttention::InputRequired);
+    assert!(raised.question_request.is_none());
+    assert!(replay.input_reserved_for_person());
+    let id = raised.attention_id.as_deref().unwrap();
+    assert!(!admits(&replay, "stale", "Enter"));
+    for other in ["1", "2", "3", "Escape", "ArrowDown"] {
+        assert!(!admits(&replay, id, other));
+    }
+    assert!(admits(&replay, id, "Enter"));
+    replay.record_controller_key_input();
+    assert!(!admits(&replay, id, "Enter"));
+    let closed = reported(replay.ingest_output(b"\x1b]7501;state=idle\x07").unwrap());
+    assert_eq!(closed.input_reason, None);
+    assert_eq!(closed.attention, AgentRuntimeAttention::None);
+    assert!(!admits(&replay, id, "Enter"));
+}
+
+#[test]
+fn resume_choice_with_the_pointer_elsewhere_waits_for_the_person_in_the_terminal() {
+    for choice in ["2.", "3."] {
+        let moved = RESUME_MENU
+            .replace("❯ 1.", "  1.")
+            .replace(&format!("  {choice}"), &format!("❯ {choice}"));
+        let mut replay = with_menu(AgentProvider::Claude, &moved);
+        let (raised, _) = raise_dialog(&mut replay);
+        assert_eq!(
+            raised.input_reason.map(AgentInputReason::as_str),
+            Some("resume_choice")
+        );
+        assert!(!admits(
+            &replay,
+            raised.attention_id.as_deref().unwrap(),
+            "Enter"
+        ));
+    }
+}
+
+#[test]
+fn a_silent_start_at_the_resume_choice_takes_one_enter_only_on_the_summary() {
+    use super::super::start_hold::{StartEnd, StartObstacle, UNNAMED_OBSTACLE_GRACE};
+    use super::start_hold::start_behind;
+
+    for (screen, summary) in [
+        (RESUME_MENU.to_owned(), true),
+        (RESUME_MENU.replace(" (instant, recommended)", ""), true),
+        (
+            RESUME_MENU.replace("❯ 1.", "  1.").replace("  2.", "❯ 2."),
+            false,
+        ),
+        (
+            RESUME_MENU.replace("❯ 1.", "  1.").replace("  3.", "❯ 3."),
+            false,
+        ),
+        (format!("{RESUME_MENU}\r\n❯ "), false),
+        (format!("{RESUME_MENU}\r\n  Another question?"), false),
+    ] {
+        let mut replay = with_menu(AgentProvider::Claude, &screen);
+        replay.expect_start(
+            Instant::now() - UNNAMED_OBSTACLE_GRACE,
+            start_behind(StartObstacle::Unnamed, StartEnd::ProgramStatus),
+        );
+        let raised = replay
+            .expire_agent_runtime_state(Instant::now())
+            .unwrap()
+            .unwrap();
+        assert_eq!(raised.attention, AgentRuntimeAttention::InputRequired);
+        assert!(replay.input_reserved_for_person());
+        let id = raised.attention_id.as_deref().unwrap();
+        assert_eq!(admits(&replay, id, "Enter"), summary, "{screen}");
+        replay.record_controller_key_input();
+        assert!(!admits(&replay, id, "Enter"));
+    }
+}
+
+#[test]
+fn resume_choice_needs_all_four_lines_at_the_end_of_the_right_terminal() {
+    for screen in [
+        RESUME_MENU.replace("1. Resume from summary", "1. Resume"),
+        RESUME_MENU.replace("2. Resume full session as-is", "2. Start again"),
+        RESUME_MENU.replace("3. Don't ask again", ""),
+        RESUME_MENU.replace("enter to confirm · esc to cancel", ""),
+        RESUME_MENU.replace('❯', " "),
+        format!("{RESUME_MENU}\r\n  Another question?"),
+    ] {
+        let mut replay = with_menu(AgentProvider::Claude, &screen);
+        assert_eq!(person_wait(&raise_dialog(&mut replay).0), DIALOG_WAIT);
+    }
+    let mut other = with_menu(AgentProvider::Codex, RESUME_MENU);
+    assert_eq!(person_wait(&raise_dialog(&mut other).0), DIALOG_WAIT);
+}
+
 #[test]
 fn a_dialog_nothing_reports_is_an_input_wait_until_the_program_closes_it() {
     let (mut replay, _) = provider_ready_for_agent_prompt();

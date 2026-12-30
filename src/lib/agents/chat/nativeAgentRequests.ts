@@ -12,6 +12,7 @@ import {
 	nativeAgentQuestionStage,
 	type QuestionBackend,
 } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
+import { hostWaitOf } from "@/lib/agents/inputReason";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import {
 	type AgentQuestion,
@@ -28,6 +29,7 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 export interface NativeAgentRequests {
 	readonly approval?: PendingApproval;
 	readonly question?: PendingQuestion;
+	readonly resumeChoice?: { readonly attentionId: string };
 	/** The question the card answers with a key, when it answers one so. */
 	readonly answerable?: AgentQuestion;
 	/** Where a whole ask stands, or why a key can only be given in the terminal. */
@@ -63,8 +65,11 @@ export function nativeAgentRequests(
 		pending: T | undefined,
 	) => (pendingRequestShown(pending, requestAnswer) ? pending : undefined);
 	const approval = shown(pendingApproval(runtime));
-	const { question, stage } = approval
-		? { stage: nativeAgentKeyStage(approval.attentionId, backend, requestAnswer) }
+	const wait = runtime?.attention === "input_required" ? hostWaitOf(runtime) : undefined;
+	const resumeChoice = shown(wait?.reason === "resume_choice" ? wait : undefined);
+	const keyed = approval ?? resumeChoice;
+	const { question, stage } = keyed
+		? { stage: nativeAgentKeyStage(keyed.attentionId, backend, requestAnswer) }
 		: nativeAgentQuestionStage(
 				runtime,
 				shown(pendingQuestion(runtime)),
@@ -72,10 +77,11 @@ export function nativeAgentRequests(
 				answering,
 				requestAnswer,
 			);
-	const asked = approval ?? question;
+	const asked = keyed ?? question;
 	const answerable =
 		question && !stage ? answerableQuestion(question.request) : undefined;
 	const answersHere =
+		(resumeChoice !== undefined && !stage) ||
 		(approval !== undefined && !stage && approval.request.choices.length > 0) ||
 		answerable !== undefined ||
 		stage === "open" ||
@@ -83,6 +89,7 @@ export function nativeAgentRequests(
 	const unshown = approval && answersHere && approvalUnshown(approval.request);
 	return {
 		...(approval ? { approval } : {}),
+		...(resumeChoice ? { resumeChoice } : {}),
 		...(question ? { question } : {}),
 		...(answerable ? { answerable } : {}),
 		...(stage ? { stage } : {}),

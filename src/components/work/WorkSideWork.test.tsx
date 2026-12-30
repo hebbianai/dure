@@ -14,6 +14,7 @@ import { managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/
 
 const mocks = vi.hoisted(() => ({ answers: vi.fn(), hidden: vi.fn() }));
 vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
+	answerNativeAgentQuestion: (...args: unknown[]) => mocks.answers(...args),
 	answerNativeAgentQuestions: (...args: unknown[]) => mocks.answers(...args),
 }));
 vi.mock("@/components/work/WorkBackgroundWork", () => ({
@@ -53,7 +54,7 @@ const questions = [
 	{ question: "Why?", options: [], otherAnswer: true },
 ] as const;
 
-function hostSays(questionRequest: AgentQuestionRequest | undefined) {
+function hostSays(questionRequest: AgentQuestionRequest | "resume_choice" | undefined) {
 	act(() =>
 		useStore.setState({
 			sessionAgentRuntimeState: {
@@ -66,7 +67,8 @@ function hostSays(questionRequest: AgentQuestionRequest | undefined) {
 					attention: questionRequest ? "input_required" : "none",
 					source: "provider_event",
 					...(questionRequest
-						? { attentionId: "attention-8", questionRequest }
+						? { attentionId: "attention-8", ...(questionRequest === "resume_choice"
+							? { inputReason: questionRequest } : { questionRequest }) }
 						: {}),
 				},
 			},
@@ -149,4 +151,30 @@ it("pins the approval over an SSH terminal only when Work can answer it", () => 
 	rerender(<WorkSideWork agent={remote()} nativeView="conversation" onSelectNativeView={() => {}} />);
 	expect(card()).toBeNull();
 	expect(mocks.hidden.mock.lastCall).toEqual([false]);
+});
+
+it("leaves a resume choice to the person and opens the terminal on refusal", async () => {
+	hostSays("resume_choice");
+	const select = vi.fn();
+	render(<WorkSideWork agent={agent} nativeView="conversation" onSelectNativeView={select} />);
+	expect(mocks.answers).not.toHaveBeenCalled();
+	mocks.answers.mockRejectedValueOnce({ code: "hmux_attention_response_changed" });
+	const summary = screen.getByRole("button", { name: t("agents.resumeChoice.summary") });
+	await act(async () => fireEvent.click(summary));
+	expect(mocks.answers).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ agentId: agent.id, expectedTerminalEpoch: "epoch-1" }),
+		"attention-8", "Resume this long conversation?", "Resume from summary",
+	);
+	expect(select).toHaveBeenCalledWith("terminal");
+	hostSays(undefined);
+	expect(card()).toBeNull();
+});
+
+it("opens the resume menu in its terminal without answering", () => {
+	hostSays("resume_choice");
+	const select = vi.fn();
+	render(<WorkSideWork agent={agent} nativeView="conversation" onSelectNativeView={select} />);
+	fireEvent.click(screen.getByRole("button", { name: t("agents.resumeChoice.terminal") }));
+	expect(select).toHaveBeenCalledWith("terminal");
+	expect(mocks.answers).not.toHaveBeenCalled();
 });

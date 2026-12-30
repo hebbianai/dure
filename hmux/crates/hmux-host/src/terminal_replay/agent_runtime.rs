@@ -1371,10 +1371,9 @@ impl TerminalReplay {
     /// settle, a program that wrote nothing for `ANSWER_QUIET`), and its key
     /// goes to the dialog of the approval or question the person read
     /// (`takes_answer`). The caller checks under the serialized PTY writer, so
-    /// nothing can interleave before the first byte. Only a provider's own
-    /// request whose dialog its adapter describes takes a response: any
-    /// other wait, such as a terminal dialog nothing reported, has no answer
-    /// the Host could write.
+    /// nothing can interleave before the first byte. A provider's request
+    /// takes its adapter's choices. The only Host-raised wait that takes a
+    /// response is the resume menu, and only Enter on the summary.
     #[must_use]
     pub fn attention_response_admitted(
         &self,
@@ -1382,12 +1381,26 @@ impl TerminalReplay {
         read: ProgramStatusRead,
         now: Instant,
     ) -> bool {
+        let Some(key) = response.key.as_deref() else {
+            return false;
+        };
+        if !self.output_applied(read, now) {
+            return false;
+        }
+        // The Host raised this attention over the observed state. Recheck
+        // the published identity and the live selection under the same lock.
+        if let Some(state) = self.agent_runtime_state()
+            && state.input_reason == Some(crate::local_protocol::AgentInputReason::ResumeChoice)
+        {
+            return key == "Enter"
+                && state.attention_id.as_deref() == Some(response.expected_attention_id.as_str())
+                && !self.keys_since_raised.any()
+                && ((self.program_reports_blocked() && self.program_status.dialog_unanswered())
+                    || self.start_obstacle_due(now) == Some(super::StartObstacle::Unnamed))
+                && self.resume_choice() == Some(1);
+        }
         self.attention_unanswered(&response.expected_attention_id)
-            && self.output_applied(read, now)
-            && response
-                .key
-                .as_deref()
-                .is_some_and(|key| self.takes_answer(key, response.arrived_at.min(now)))
+            && self.takes_answer(key, response.arrived_at.min(now))
     }
 
     /// Whether what the program wrote by `now` counts as applied, so that a

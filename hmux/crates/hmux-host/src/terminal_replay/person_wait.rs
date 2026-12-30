@@ -191,13 +191,29 @@ fn present(
 }
 
 impl TerminalReplay {
-    fn wait_facts(&self, now: Instant) -> WaitFacts {
-        WaitFacts {
+    fn person_wait(
+        &self,
+        observed: &AgentRuntimeStateProjection,
+        now: Instant,
+    ) -> Option<RaisedWait> {
+        let facts = WaitFacts {
             dialog_due: self.terminal_dialog_due(now),
             sign_in_confirmation: self.sign_in_confirmation_holds_keys(),
             start_obstacle: self.start_obstacle_due(now),
             held_prompts_due: self.held_prompts_due(now),
+        };
+        let wait = raised_wait(observed, facts)?;
+        // A menu can explain a wait the Host already raised. It neither
+        // creates a wait on its own nor replaces a provider's own question.
+        let may_resume = match wait {
+            RaisedWait::Input(AgentInputReason::TerminalDialog) => self.program_reports_blocked(),
+            RaisedWait::Input(AgentInputReason::StartHeld) => true,
+            _ => false,
+        };
+        if may_resume && self.resume_choice().is_some() {
+            return Some(RaisedWait::Input(AgentInputReason::ResumeChoice));
         }
+        Some(wait)
     }
 
     /// Publishes the observed projection, with a wait raised over it when
@@ -215,11 +231,7 @@ impl TerminalReplay {
             return None;
         }
         let previous = self.published_agent_runtime_state.as_ref();
-        let published = present(
-            observed,
-            previous,
-            raised_wait(observed, self.wait_facts(now)),
-        );
+        let published = present(observed, previous, self.person_wait(observed, now));
         let counted_for = observed
             .attention_id
             .as_ref()
@@ -386,7 +398,7 @@ impl TerminalReplay {
             return false;
         }
         let published = self.published_agent_runtime_state.as_ref();
-        match raised_wait(observed, self.wait_facts(now)) {
+        match self.person_wait(observed, now) {
             Some(raised) => !published.is_some_and(|published| raised.names(published)),
             None => published.is_some_and(|published| {
                 (published.input_reason, published.startup_gate) != (None, observed.startup_gate)
