@@ -703,8 +703,8 @@ fn an_answer_taken_back_leaves_no_copy_whose_origin_is_unknown() {
         std::fs::create_dir_all(homes.home.join(".codex")).unwrap();
         std::fs::write(homes.home.join(".codex/config.toml"), "# mine\n").unwrap();
         let folder = homes.project.to_str().unwrap();
-        let account = |name| dure.join("accounts").join(format!("codex-{name}"));
-        let prepare = |name| {
+        let account = |name: &str| dure.join("accounts").join(format!("codex-{name}"));
+        let prepare = |name: &str| {
             let root = account(name);
             std::fs::create_dir_all(&root).unwrap();
             prepare_provider_profile_launch("codex", &dure, &homes.home, &root, None).unwrap();
@@ -719,7 +719,7 @@ fn an_answer_taken_back_leaves_no_copy_whose_origin_is_unknown() {
             at_ms: 7,
         };
         let names = ["work", "lost", "answered", "fresh"];
-        for name in &names[..3] {
+        for name in ["work", "lost", "answered"] {
             assert_eq!(prepare(name), Ok(false));
         }
         // One login is answered before its first start.
