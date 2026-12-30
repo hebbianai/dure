@@ -252,6 +252,8 @@ describe("AgentUsageSection", () => {
 		).toBeTruthy();
 		expect(within(row).getByText("Itself")).toBeTruthy();
 		expect(within(row).getByText("Its forks")).toBeTruthy();
+		// A source with nothing now or before has no row.
+		expect(within(row).queryByText("Unknown")).toBeNull();
 	});
 
 	it("renders prior-only rows with em-dash when current window is incomplete and 0 when complete", async () => {
@@ -411,7 +413,11 @@ describe("AgentUsageSection", () => {
 		expect(await screen.findByText(/backend unreachable/)).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
 		expect(
-			await screen.findByText(t("settings.stats.byAgent.olderCompare")),
+			await screen.findByText(
+				t("settings.stats.byAgent.olderCompare", {
+					host: t("settings.stats.byAgent.localBackend"),
+				}),
+			),
 		).toBeTruthy();
 		expect(screen.getByText("Finch")).toBeTruthy();
 	});
@@ -455,7 +461,7 @@ describe("AgentUsageSection", () => {
 		});
 		const { unmount } = render(<AgentUsageSection initialHours={24} />);
 		expect(
-			await screen.findByText(/Some logs in the last 24h could not be read completely/),
+			await screen.findByText(/Couldn't read all of the last 24h/),
 		).toBeTruthy();
 		expect(
 			screen.queryByText(

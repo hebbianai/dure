@@ -70,6 +70,12 @@ function windowSummary(
 	return { tokens: fmtTokens(totals.totalTokens), calls: callsText(totals.calls) };
 }
 
+function hasTotalsActivity(totals: AccountUsageTotals | null): boolean {
+	return (
+		totals !== null && (totals.calls > 0 || accountUsageTokens(totals) > 0)
+	);
+}
+
 /** One-line inline split summary showing only non-zero parts when non-own calls exist. */
 function inlineSplitSummary(
 	current: AgentUsageWindowTotals | null,
@@ -296,13 +302,18 @@ export function AgentUsageRow({
 					["forks", t("settings.stats.byAgent.sourceForks")],
 					["unknown", t("settings.stats.byAgent.sourceUnknown")],
 				] as const
-			).map(([key, label]) => ({
-				key,
-				label: <span className="text-muted-foreground">{label}</span>,
-				current: agent.current?.breakdown?.[key] ?? null,
-				previous: agent.previous?.breakdown?.[key] ?? null,
-				dataRow: `source:${key}`,
-			}))
+			)
+				.map(([key, label]) => ({
+					key,
+					label: <span className="text-muted-foreground">{label}</span>,
+					current: agent.current?.breakdown?.[key] ?? null,
+					previous: agent.previous?.breakdown?.[key] ?? null,
+					dataRow: `source:${key}`,
+				}))
+				.filter(
+					(row) =>
+						hasTotalsActivity(row.current) || hasTotalsActivity(row.previous),
+				)
 		: [];
 
 	const modelRows: UsageMetricRowSpec[] = agent.models.map((entry) => ({

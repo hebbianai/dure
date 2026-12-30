@@ -208,12 +208,16 @@ export function AgentUsageSection({
 				<>
 					{!state.report.compareSupported && (
 						<p className="text-xs text-muted-foreground">
-							{t("settings.stats.byAgent.olderCompare")}
+							{t("settings.stats.byAgent.olderCompare", {
+								host: selectedBackendLabel,
+							})}
 						</p>
 					)}
 					{state.report.compareSupported && !state.report.modelsSupported && (
 						<p className="text-xs text-muted-foreground">
-							{t("settings.stats.byAgent.olderModels")}
+							{t("settings.stats.byAgent.olderModels", {
+								host: selectedBackendLabel,
+							})}
 						</p>
 					)}
 					{!state.report.currentComplete && (
