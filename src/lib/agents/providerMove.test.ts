@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { providerMoveTarget } from "./providerMove";
+import { describe, expect, it, vi } from "vitest";
+import { backendMovesAgent, providerMoveTarget } from "./providerMove";
+
+const profiles = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureBackendProfiles")>()),
+	listDureBackendProfilesIfAny: profiles,
+}));
 
 describe("providerMoveTarget", () => {
 	it("offers no move for an agent whose service ended", () => {
@@ -29,5 +35,16 @@ describe("providerMoveTarget", () => {
 
 	it("offers nothing to an agent in Plan", () => {
 		expect(providerMoveTarget("claude", "plan", true)).toBeUndefined();
+	});
+});
+
+describe("backendMovesAgent", () => {
+	it("asks for a terminal's own capability for a move at rest", async () => {
+		const missing = "agent_runtime.transition.provider_move.terminal.at_rest.v1";
+		profiles.mockResolvedValue([{ id: "local", protocolSupported: true, missingCapabilities: [missing] }]);
+		// It would tell a terminal at rest to go on with its last turn.
+		expect(await backendMovesAgent("local", "codex", true, true)).toBe(false);
+		expect(await backendMovesAgent("local", "codex", true)).toBe(true);
+		expect(await backendMovesAgent("local", "codex", false, true)).toBe(true);
 	});
 });

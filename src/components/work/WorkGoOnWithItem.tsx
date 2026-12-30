@@ -27,16 +27,17 @@ import { t } from "@/lib/i18n";
 import { type Agent, PROVIDERS } from "@/types";
 
 /** "Go on with …" in a Work menu (#2857): the same agent, in the same
- * conversation, on a login of another provider. Only for a Chat: a terminal
- * can't be told yet what was said. What the person can change, such as Plan,
- * keeps the entry shown and says what to do. */
+ * conversation, in the view it has, on a login of another provider. Only for
+ * agents whose backend can move them. What the person can change, such as
+ * Plan, keeps the entry shown and says what to do. */
 export function WorkGoOnWithItem({ agent, dropdown }: { agent: Agent; dropdown: boolean }) {
-	return agent.interactionProfile?.kind === "structured_protocol" ? (
-		<ChatGoOnWithItem agent={agent} dropdown={dropdown} />
+	const moves = agent.interactionProfile?.kind === "structured_protocol" || agent.runtimeBinding?.runtime === "hmux_managed_v1";
+	return moves ? (
+		<GoOnWithItem agent={agent} dropdown={dropdown} />
 	) : null;
 }
 
-function ChatGoOnWithItem({ agent, dropdown }: { agent: Agent; dropdown: boolean }) {
+function GoOnWithItem({ agent, dropdown }: { agent: Agent; dropdown: boolean }) {
 	const { launch, project, accounts, busy } = useWorkLaunchSelection(agent);
 	const own = useAgentAccountChoices(agent, { accounts, project }, true);
 	const current = own.current(agentCredentialReferenceId(agent));
