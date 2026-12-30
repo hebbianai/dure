@@ -8,9 +8,9 @@ use dure_app::{
     AgentPendingRequestKindV1, AgentProviderRuntimeFenceV1, AgentQueueRuntimeRead,
     AgentQueuedInputPageV1, AgentQueuedInputRouteV1, AgentQueuedInputV1, AgentQueuedInputWaitV1,
     AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentRuntimeSelectionV1,
-    AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
-    AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, DomainStoreErrorV1,
-    DomainStoreFuture,
+    AgentStartTurnIntentV1, AgentTimelineCursorV1, AgentTimelineEpochV1, AgentTimelineItemBodyV1,
+    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTurnEffectReceiptV1,
+    AgentTurnEffectStateV1, DomainStoreErrorV1, DomainStoreFuture,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection, SqlitePool};
@@ -96,7 +96,47 @@ fn conflict(id: &AgentClientMessageIdV1, reason: &str) -> DomainStoreErrorV1 {
     }
 }
 
+/// A requeued input can keep an earlier queue position than its receipt.
+pub struct QueuedInputPosition {
+    pub requested_at_ms: i64,
+    pub queued_sequence: i64,
+    pub cursor: AgentTimelineCursorV1,
+}
+
 impl SqliteDomainStore {
+    /// Read all waiting positions together, including ties across a handover.
+    /// Paging by sequence alone can skip inputs from another timeline.
+    pub async fn queued_input_positions(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+    ) -> Result<Vec<QueuedInputPosition>, DomainStoreErrorV1> {
+        let sql = format!(
+            "SELECT json_extract(queued.record_json, '$.intent.requestedAtMs'),
+                    queued.queued_sequence,
+                    json_extract(queued.record_json, '$.timelineCursor.epoch'),
+                    json_extract(queued.record_json, '$.timelineCursor.sequence')
+             {} ORDER BY queued.queued_sequence",
+            turn_inputs_sql()
+        );
+        sqlx::query_as::<_, (i64, i64, String, i64)>(sqlx::AssertSqlSafe(sql))
+            .bind(session.as_str())
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_queued_input_positions", error))?
+            .into_iter()
+            .map(|(requested_at_ms, queued_sequence, epoch, sequence)| {
+                let epoch = AgentTimelineEpochV1::new(epoch)
+                    .map_err(|error| corrupt_identifier("queued input epoch", error))?;
+                Ok(QueuedInputPosition {
+                    requested_at_ms,
+                    queued_sequence,
+                    cursor: AgentTimelineCursorV1 { epoch, sequence },
+                })
+            })
+            .collect()
+    }
+
     /// A canceled input (including a refused steer's fallback) stays withdrawn
     /// unless an edit is in the queue or has reached a turn. Read only indexed
     /// IDs and states, even when the provider has stopped. Domain IDs cannot

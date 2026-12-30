@@ -13,11 +13,11 @@ use crate::{
 };
 use dure_app::{
     AgentClientMessageIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
-    AgentInteractionSessionIdV1, AgentQueuedInputPageV1, AgentQueuedTurnStateV1,
-    AgentQueuedTurnStore, AgentRuntimeBindingAuthorityV1, AgentTimelineCursorV1,
-    AgentTimelineEpochV1, AgentTimelinePageV1, AgentTimelineStore, DomainStoreErrorV1,
+    AgentInteractionSessionIdV1, AgentQueuedInputWaitV1, AgentQueuedTurnStateV1,
+    AgentQueuedTurnStore, AgentRuntimeBindingAuthorityV1, AgentTimelineEpochV1,
+    AgentTimelinePageV1, AgentTimelineStore, DomainStoreErrorV1,
 };
-use dure_app_sqlite::ContextStep;
+use dure_app_sqlite::{ContextStep, QueuedInputPosition};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
@@ -25,17 +25,61 @@ const LONG_WAIT: i64 = 2 * 60 * 60 * 1_000;
 
 pub(super) struct Pile {
     session: AgentInteractionSessionIdV1,
-    epoch: AgentTimelineEpochV1,
-    through: i64,
+    through: BTreeMap<AgentTimelineEpochV1, i64>,
+}
+
+struct Bounds {
+    min: i64,
+    max: i64,
+}
+
+// Handover keeps waiting inputs but restarts timeline numbering. Queue
+// positions are comparable only within an epoch, and need not follow age.
+struct Queue {
+    bounds: BTreeMap<AgentTimelineEpochV1, Bounds>,
+    oldest: QueuedInputPosition,
+}
+
+impl Queue {
+    fn from_positions(
+        inputs: Vec<QueuedInputPosition>,
+        wait: AgentQueuedInputWaitV1,
+    ) -> Option<Self> {
+        if inputs.len() as i64 != wait.count {
+            return None;
+        }
+        let mut bounds = BTreeMap::new();
+        for input in &inputs {
+            let seq = input.queued_sequence;
+            let range = bounds
+                .entry(input.cursor.epoch.clone())
+                .or_insert(Bounds { min: seq, max: seq });
+            range.min = range.min.min(seq);
+            range.max = range.max.max(seq);
+        }
+        let oldest = inputs
+            .into_iter()
+            .min_by_key(|input| input.requested_at_ms)?;
+        (oldest.requested_at_ms == wait.since_ms).then_some(Self { bounds, oldest })
+    }
+
+    fn input_id(&self, binding: &AgentInteractionBindingV1) -> String {
+        let epoch = if self.bounds.contains_key(&binding.timeline_epoch) {
+            &binding.timeline_epoch
+        } else {
+            &self.oldest.cursor.epoch
+        };
+        format!("{}{}", Pile::prefix(binding, epoch), self.bounds[epoch].max)
+    }
 }
 
 impl Pile {
-    fn prefix(&self, id: &AgentIdV1) -> String {
+    fn prefix(binding: &AgentInteractionBindingV1, epoch: &AgentTimelineEpochV1) -> String {
         let key = format!(
-            "{}:{}:{}",
-            id.as_str(),
-            self.session.as_str(),
-            self.epoch.as_str()
+            "{}\0{}\0{}",
+            binding.agent_id.as_str(),
+            binding.interaction_session_id.as_str(),
+            epoch.as_str()
         );
         format!("queue-wait-{:x}-", Sha256::digest(key))
     }
@@ -72,19 +116,30 @@ impl Compactions {
         self.settled_queues.lock().unwrap().contains_key(id)
     }
 
-    // A drain and refill may coalesce into one event. Only overlapping
-    // inputs in the same timeline extend the pile we already reported.
-    fn already_settled(&self, id: &AgentIdV1, pile: &Pile, oldest: i64) -> bool {
+    // A drain and refill may coalesce into one event. Any overlapping
+    // epoch connects the whole queue to the pile we already reported.
+    fn already_settled(&self, binding: &AgentInteractionBindingV1, queue: &Queue) -> bool {
+        let id = &binding.agent_id;
         let mut settled = self
             .settled_queues
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(prior) = settled.get_mut(id)
-            && prior.session == pile.session
-            && prior.epoch == pile.epoch
-            && oldest <= prior.through
+            && prior.session == binding.interaction_session_id
+            && queue.bounds.iter().any(|(epoch, range)| {
+                prior
+                    .through
+                    .get(epoch)
+                    .is_some_and(|&seq| range.min <= seq)
+            })
         {
-            prior.through = prior.through.max(pile.through);
+            for (epoch, range) in &queue.bounds {
+                prior
+                    .through
+                    .entry(epoch.clone())
+                    .and_modify(|seq| *seq = (*seq).max(range.max))
+                    .or_insert(range.max);
+            }
             return true;
         }
         settled.remove(id);
@@ -278,27 +333,22 @@ fn body(id: &AgentIdV1, count: i64, elapsed: i64, ended: bool) -> String {
     )
 }
 
-// read_tail includes the first 64 queued inputs, independently of its row
-// limit. Inspect subsequent pages of both the subject and manager queues.
-async fn visit_queue(
+async fn previous(
     state: &ServiceState,
-    first: &AgentQueuedInputPageV1,
-    mut visit: impl FnMut(&dure_app::AgentQueuedInputV1),
-) -> Result<(), DomainStoreErrorV1> {
-    first.inputs.iter().for_each(&mut visit);
-    let mut next = first.next_after;
-    while let Some(after) = next {
-        let page = state
-            .store
-            .read_queued_agent_turns(&first.interaction_session_id, after)
-            .await?;
-        page.inputs.iter().for_each(&mut visit);
-        next = page.next_after;
+    manager: &AgentIdV1,
+    binding: &AgentInteractionBindingV1,
+    queue: &Queue,
+) -> Result<bool, DomainStoreErrorV1> {
+    for (epoch, range) in &queue.bounds {
+        let prefix = Pile::prefix(binding, epoch);
+        if previous_in_epoch(state, manager, &prefix, range.min).await? {
+            return Ok(true);
+        }
     }
-    Ok(())
+    Ok(false)
 }
 
-async fn previous(
+async fn previous_in_epoch(
     state: &ServiceState,
     manager: &AgentIdV1,
     prefix: &str,
@@ -358,13 +408,21 @@ async fn previous(
             }
         }
     }
-    let queue = state.store.read_queued_agent_turns(session, 0).await?;
-    let mut found = false;
-    visit_queue(state, &queue, |input| {
-        found |= overlaps(input.client_message_id.as_str())
-    })
-    .await?;
-    Ok(found)
+    let mut after = 0;
+    loop {
+        let page = state.store.read_queued_agent_turns(session, after).await?;
+        if page
+            .inputs
+            .iter()
+            .any(|input| overlaps(input.client_message_id.as_str()))
+        {
+            return Ok(true);
+        }
+        let Some(next) = page.next_after else {
+            return Ok(false);
+        };
+        after = next;
+    }
 }
 
 async fn alive(state: &ServiceState, binding: &AgentInteractionBindingV1) -> bool {
@@ -493,39 +551,12 @@ async fn inspect(state: &ServiceState, id: &AgentIdV1, now: i64) -> Result<(), D
     let Some(page) = read_tail(&state.store, &binding, OUTCOME_TAIL_ROWS).await? else {
         return Ok(());
     };
-    let Some(first) = page.queued_inputs.inputs.first() else {
-        return Ok(());
-    };
-    let mut max_seq = first.sequence;
-    let mut count = 0;
-    visit_queue(state, &page.queued_inputs, |input| {
-        count += 1;
-        max_seq = input.sequence;
-    })
-    .await?;
-    if count != wait.count {
+    let inputs = state.store.queued_input_positions(session).await?;
+    let Some(queue) = Queue::from_positions(inputs, wait) else {
         // The queue changed between reads. Its notification will refresh it.
         return Ok(());
-    }
-    let Some(AgentInputReceiptV1::Queued { receipt }) = state
-        .store
-        .inspect_agent_input(session, &first.client_message_id)
-        .await?
-    else {
-        return Ok(());
     };
-    if receipt.state != AgentQueuedTurnStateV1::Queued {
-        return Ok(());
-    }
-    // A handover can carry a waiting input into a different timeline.
-    // Its queue position belongs to the epoch where it began waiting.
-    let cursor = receipt.timeline_cursor;
-    let pile = Pile {
-        session: session.clone(),
-        epoch: cursor.epoch.clone(),
-        through: max_seq,
-    };
-    if service.already_settled(id, &pile, first.sequence) || now < deadline {
+    if service.already_settled(&page.binding, &queue) || now < deadline {
         return Ok(());
     }
     let Ok(Some(recipient)) = crate::agent_manager::manager_of(&state.store, id).await else {
@@ -545,19 +576,17 @@ async fn inspect(state: &ServiceState, id: &AgentIdV1, now: i64) -> Result<(), D
     if !can_run(state, &observed, &page.binding).await || !eligible(state, &page, now).await? {
         return Ok(());
     }
-    let prefix = pile.prefix(id);
-    if previous(state, &recipient, &prefix, first.sequence).await?
-        || notify(
-            state,
-            &page,
-            &cursor,
-            &recipient,
-            format!("{prefix}{max_seq}"),
-            wait,
-            now,
-        )
-        .await?
+    if previous(state, &recipient, &page.binding, &queue).await?
+        || notify(state, &page.binding, &queue, &recipient, wait, now).await?
     {
+        let pile = Pile {
+            session: session.clone(),
+            through: queue
+                .bounds
+                .into_iter()
+                .map(|(epoch, range)| (epoch, range.max))
+                .collect(),
+        };
         service
             .settled_queues
             .lock()
@@ -569,23 +598,24 @@ async fn inspect(state: &ServiceState, id: &AgentIdV1, now: i64) -> Result<(), D
 
 async fn notify(
     state: &ServiceState,
-    page: &AgentTimelinePageV1,
-    cursor: &AgentTimelineCursorV1,
+    binding: &AgentInteractionBindingV1,
+    queue: &Queue,
     recipient: &AgentIdV1,
-    input_id: String,
-    wait: dure_app::AgentQueuedInputWaitV1,
+    wait: AgentQueuedInputWaitV1,
     now: i64,
 ) -> Result<bool, DomainStoreErrorV1> {
-    let id = &page.binding.agent_id;
+    let id = &binding.agent_id;
     let pending = &state.compactions.pending.queue;
     // A busy provider gives an input back at its original place, with a
     // newer receipt. A turn may have ended between those two rows.
-    let first = &page.queued_inputs.inputs[0];
-    let ended = latest_turn_completed(&state.store, &page.binding)
+    let oldest = &queue.oldest;
+    let ended = latest_turn_completed(&state.store, binding)
         .await?
         .is_some_and(|seq| {
-            cursor.epoch != page.binding.timeline_epoch || seq > cursor.sequence.min(first.sequence)
+            oldest.cursor.epoch != binding.timeline_epoch
+                || seq > oldest.cursor.sequence.min(oldest.queued_sequence)
         });
+    let input_id = queue.input_id(binding);
     let message = InboxMessage {
         ids: InboxMessageIds {
             interaction_id: format!("message.{input_id}"),

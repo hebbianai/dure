@@ -135,6 +135,32 @@ async fn one_notice_per_pile_survives_partial_drains_restart_and_backdated_input
     );
 }
 
+async fn replace_chat(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    conversation: Option<&str>,
+) -> AgentInteractionBindingV1 {
+    state
+        .store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            expected_binding_revision: binding.binding_revision,
+            source: binding.runtime.clone(),
+            source_execution_profile: binding.execution_profile.clone(),
+            target: AgentProviderRuntimeFenceV1 {
+                runtime_generation: "new-runtime".into(),
+                provider_epoch: "new-provider".into(),
+            },
+            target_execution_profile: binding.execution_profile.clone(),
+            provider_conversation_ref: conversation.map(str::to_owned),
+            replaced_at_ms: binding.updated_at_ms + 1,
+            target_provider_id: None,
+        })
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn a_new_timeline_can_start_a_pile_at_a_lower_sequence_in_the_same_session() {
     for restart in [false, true] {
@@ -152,25 +178,7 @@ async fn a_new_timeline_can_start_a_pile_at_a_lower_sequence_in_the_same_session
             .read_queued_agent_turns(session, 0)
             .await
             .unwrap();
-        let next = state
-            .store
-            .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
-                schema_version: 1,
-                interaction_session_id: session.clone(),
-                expected_binding_revision: binding.binding_revision,
-                source: binding.runtime.clone(),
-                source_execution_profile: binding.execution_profile.clone(),
-                target: AgentProviderRuntimeFenceV1 {
-                    runtime_generation: "new-runtime".into(),
-                    provider_epoch: "new-provider".into(),
-                },
-                target_execution_profile: binding.execution_profile.clone(),
-                provider_conversation_ref: Some("another-conversation".into()),
-                replaced_at_ms: binding.updated_at_ms + 1,
-                target_provider_id: None,
-            })
-            .await
-            .unwrap();
+        let next = replace_chat(&state, binding, Some("another-conversation")).await;
         assert_ne!(next.timeline_epoch, binding.timeline_epoch);
         assert_eq!(&next.interaction_session_id, session);
         chat.binding = next;
@@ -208,6 +216,143 @@ async fn a_young_refill_forgets_the_settled_pile_even_when_the_drain_was_missed(
     assert_eq!(busy.provider.steered().len(), 1);
     check(&state, &chat, now + TWO_HOURS).await;
     assert_eq!(busy.provider.steered().len(), 2);
+}
+
+async fn waiting(
+    state: &ServiceState,
+    chat: &ChatConversation,
+) -> Vec<dure_app::AgentQueuedInputV1> {
+    state
+        .store
+        .read_queued_agent_turns(&chat.binding.interaction_session_id, 0)
+        .await
+        .unwrap()
+        .inputs
+}
+
+async fn before_handover(now: i64) -> (TempDir, ServiceState, ChatConversation, ChatConversation) {
+    let (root, state, _, _) = fixture(vec![]).await;
+    let (manager, _) = chat_coordinator(&state).await;
+    let (mut chat, _) = chat_agent(&state, "worker", "Worker", "child", "worker-session").await;
+    choose(&state, &chat, json!({"agentId": manager.binding.agent_id})).await;
+    // Give the carried input a much higher sequence than the next timeline's first few rows.
+    let history = (0..50)
+        .map(|i| {
+            chat.message(
+                &format!("old-{i}"),
+                AgentTimelineMessageRoleV1::Assistant,
+                "Earlier",
+            )
+        })
+        .collect();
+    chat.commit(&state, history).await;
+    enqueue(&state, &chat, "carried", now - TWO_HOURS - 60_000).await;
+    (root, state, manager, chat)
+}
+
+async fn hand_over(state: &ServiceState, chat: &mut ChatConversation, now: i64) {
+    hold_for_handover(state, chat, now).await;
+    let next = replace_chat(state, &chat.binding, None).await;
+    assert_ne!(next.timeline_epoch, chat.binding.timeline_epoch);
+    chat.binding = next;
+    chat.sequence = 0;
+    chat.commit(
+        state,
+        vec![chat.lifecycle("done", AgentTimelineLifecycleStateV1::TurnCompleted)],
+    )
+    .await;
+    enqueue(state, chat, "current", now - TWO_HOURS).await;
+    state
+        .store
+        .finish_context_action(&chat.binding.agent_id)
+        .await
+        .unwrap();
+    let queue = waiting(state, chat).await;
+    assert_eq!(queue.len(), 2);
+    assert_eq!(queue[0].client_message_id.as_str(), "current");
+    assert_eq!(queue[1].client_message_id.as_str(), "carried");
+    assert!(queue[0].sequence < queue[1].sequence);
+}
+
+#[tokio::test]
+async fn mixed_epochs_extend_a_reported_pile_through_handover_and_partial_drain() {
+    for restart in [false, true] {
+        let now = crate::now_ms().unwrap();
+        let (_root, mut state, manager, mut chat) = before_handover(now).await;
+        check(&state, &chat, now).await;
+        assert_eq!(waiting(&state, &manager).await.len(), 1);
+        hand_over(&state, &mut chat, now).await;
+        if restart {
+            state.compactions = Default::default();
+        }
+        check(&state, &chat, now).await;
+        assert_eq!(
+            waiting(&state, &manager).await.len(),
+            1,
+            "restart={restart}"
+        );
+        withdraw(&state, &chat, "carried").await;
+        check(&state, &chat, now).await;
+        assert_eq!(
+            waiting(&state, &manager).await.len(),
+            1,
+            "restart={restart}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mixed_epochs_report_the_turn_since_the_oldest_request_even_when_it_sorts_last() {
+    let now = crate::now_ms().unwrap();
+    let (_root, state, manager, mut chat) = before_handover(now).await;
+    hand_over(&state, &mut chat, now).await;
+    check(&state, &chat, now).await;
+    let notices = waiting(&state, &manager).await;
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].preview.starts_with("2 messages have been waiting for this agent, the oldest for 2 h 1 min. A turn has ended since it began waiting."));
+    withdraw(&state, &chat, "current").await;
+    check(&state, &chat, now).await;
+    assert_eq!(waiting(&state, &manager).await, notices);
+}
+
+#[tokio::test]
+async fn mixed_epochs_do_not_suppress_a_fresh_pile_below_the_carried_sequence() {
+    let now = crate::now_ms().unwrap();
+    let (_root, mut state, manager, mut chat) = before_handover(now).await;
+    hand_over(&state, &mut chat, now).await;
+    let mixed = waiting(&state, &chat).await;
+    check(&state, &chat, now).await;
+    assert_eq!(waiting(&state, &manager).await.len(), 1);
+    withdraw(&state, &chat, "carried").await;
+    // The mixed notice is recoverable by the current epoch alone.
+    state.compactions = Default::default();
+    check(&state, &chat, now).await;
+    assert_eq!(waiting(&state, &manager).await.len(), 1);
+    withdraw(&state, &chat, "current").await;
+    check(&state, &chat, now).await;
+    enqueue(&state, &chat, "fresh", now - TWO_HOURS).await;
+    let fresh = waiting(&state, &chat).await;
+    assert!(mixed[0].sequence < fresh[0].sequence && fresh[0].sequence < mixed[1].sequence);
+    state.compactions = Default::default();
+    check(&state, &chat, now).await;
+    check(&state, &chat, now).await;
+    assert_eq!(waiting(&state, &manager).await.len(), 2);
+}
+
+#[tokio::test]
+async fn colons_in_agent_and_session_ids_cannot_alias_another_queue_notice() {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    let (manager, _) = chat_coordinator(&state).await;
+    let now = crate::now_ms().unwrap();
+    for (agent, session) in [("worker:a", "session"), ("worker", "a:session")] {
+        let (chat, _) = chat_agent(&state, agent, "Worker", "child", session).await;
+        choose(&state, &chat, json!({"agentId": manager.binding.agent_id})).await;
+        enqueue(&state, &chat, "first", now - TWO_HOURS).await;
+        check(&state, &chat, now).await;
+    }
+    let notices = waiting(&state, &manager).await;
+    assert_eq!(notices.len(), 2);
+    assert_ne!(notices[0].client_message_id, notices[1].client_message_id);
 }
 
 #[tokio::test]
@@ -438,19 +583,10 @@ async fn an_exited_manager_is_never_started() {
     assert!(busy.provider.steered().is_empty());
 }
 
-#[tokio::test]
-async fn neither_an_inbox_batch_nor_a_handover_is_a_stuck_queue() {
+async fn hold_for_handover(state: &ServiceState, chat: &ChatConversation, now: i64) {
     use dure_app_sqlite::{ContextAction, ContextStep};
-    let (_root, state, busy, chat) = setup().await;
-    let now = crate::now_ms().unwrap();
-    let id = &chat.binding.agent_id;
-    enqueue(&state, &chat, "first", now - TWO_HOURS).await;
-    state.store.put_wake_batch(id, Some(30_000)).await.unwrap();
-    check(&state, &chat, now).await;
-    assert!(busy.provider.steered().is_empty());
-    state.store.put_wake_batch(id, None).await.unwrap();
     let job = ContextAction {
-        agent: id.clone(),
+        agent: chat.binding.agent_id.clone(),
         asked_at_ms: now,
         progress_at_ms: now,
         attempts: 0,
@@ -466,6 +602,19 @@ async fn neither_an_inbox_batch_nor_a_handover_is_a_stuck_queue() {
         step: ContextStep::Waiting,
     };
     state.store.keep_context_action(&job, None).await.unwrap();
+}
+
+#[tokio::test]
+async fn neither_an_inbox_batch_nor_a_handover_is_a_stuck_queue() {
+    let (_root, state, busy, chat) = setup().await;
+    let now = crate::now_ms().unwrap();
+    let id = &chat.binding.agent_id;
+    enqueue(&state, &chat, "first", now - TWO_HOURS).await;
+    state.store.put_wake_batch(id, Some(30_000)).await.unwrap();
+    check(&state, &chat, now).await;
+    assert!(busy.provider.steered().is_empty());
+    state.store.put_wake_batch(id, None).await.unwrap();
+    hold_for_handover(&state, &chat, now).await;
     check(&state, &chat, now).await;
     assert!(busy.provider.steered().is_empty());
     state.store.finish_context_action(id).await.unwrap();
