@@ -81,6 +81,7 @@ export function previewRequest(options) {
       ? {}
       : { projectPath: options.projectPath }),
     providerId: options.providerId,
+    ...(options.workLevel === undefined ? {} : { workLevel: options.workLevel }),
     ...(options.model === undefined ? {} : { model: options.model }),
     ...(options.effort === undefined ? {} : { effort: options.effort }),
     ...(options.executionProfile === undefined ? {} : { executionProfile: options.executionProfile }),

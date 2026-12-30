@@ -12,6 +12,7 @@ import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestEr
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim, nobodyAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { WORK_LEVEL, QUEUED_WORK_LEVEL, validLevelRequest } from "./contracts/work-level-launch.mjs";
 import { PROVIDER_CHECKING, PROVIDER_CHOICE } from "./contracts/launch-provider.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { spawnParentRequestFields } from "./contracts/spawn-parent.mjs";
@@ -58,6 +59,7 @@ export function formatQueueWaitReason(reason) {
     case "permission_removed":
       return "chosen permission is no longer allowed";
     case "model_unavailable":
+      if (!reason.model && reason.providerId === "auto") return "no model matches the requested choices";
       return reason.model ? `model "${reason.model}" is no longer available` : "chosen model is no longer available";
     case "folder_unavailable":
       return reason.trustRequired ? "waits for folder trust" : "project folder is unavailable";
@@ -78,6 +80,7 @@ function queueRequest(backend, operation, body, { requestBackend, deadlineMs, ex
     requiredCapabilities: [
       AGENT_SPAWN_QUEUE_CAPABILITY,
       ...(body.start?.providerId === "auto" ? [PROVIDER_CHOICE] : []),
+      ...(body.start?.workLevel ? [WORK_LEVEL, QUEUED_WORK_LEVEL] : []),
       ...(approval ? [approval] : []),
       ...(body.issue ? [PROGRESS_CAPABILITY] : []),
       ...(body.start?.notifyBatchMs === undefined ? [] : [WAKE_POLICY]),
@@ -141,6 +144,15 @@ function queueCatchError(error, profile) {
   };
 }
 
+function levelQueueProblem(backend, level, providerId, model) {
+  if (level === undefined) return null;
+  if (providerId !== "auto" || model !== undefined || !validLevelRequest(level)) {
+    return { code: "agent_spawn_request_invalid", message: "Choose a valid kind of work or a model." };
+  }
+  return backendCapabilityUnsupported(backend, WORK_LEVEL, "start by kind of work") ??
+    backendCapabilityUnsupported(backend, QUEUED_WORK_LEVEL, "queue a start by kind of work");
+}
+
 function autoQueueProblem(backend, executionProfile, worktree) {
   if (executionProfile !== undefined || worktree?.kind === "cloud") {
     return { code: "agent_spawn_request_invalid", message: "Choose a service to use a specific account or the cloud." };
@@ -157,7 +169,7 @@ export async function enqueueAgentRun({
   implicitProject = false,
   projectId,
   projectPath,
-  providerId,
+  providerId, workLevel,
   worktree = { kind: "project_root" },
   permissionOverride,
   model,
@@ -184,7 +196,9 @@ export async function enqueueAgentRun({
   warn = (text) => process.stderr.write(text),
 } = {}) {
   const base = { schemaVersion: 1, apiVersion: "dure.run-queue/v1", action: "enqueue" };
-  const refusal = approvalRefusal(backend?.profile, providerId, permissionOverride) ?? unsupportedError(backend, "queue a start for when there is room");
+  const refusal = approvalRefusal(backend?.profile, providerId, permissionOverride) ??
+    unsupportedError(backend, "queue a start for when there is room") ??
+    levelQueueProblem(backend, workLevel, providerId, model);
   if (refusal) return { ...base, ok: false, error: refusal };
 
   if (issue && !backend.profile.expected?.capabilities?.includes(PROGRESS_CAPABILITY)) {
@@ -248,6 +262,7 @@ export async function enqueueAgentRun({
     providerId,
     ...(worktree ? { worktree } : {}),
     ...(permissionOverride === undefined ? {} : { permissionOverride }),
+    ...(workLevel === undefined ? {} : { workLevel }),
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(executionProfile ? { executionProfile } : {}),
@@ -320,7 +335,7 @@ export async function enqueueAgentRunWhenMemoryShort({
   implicitProject = false,
   projectId,
   projectPath,
-  providerId,
+  providerId, workLevel,
   worktree = { kind: "project_root" },
   permissionOverride,
   model,
@@ -350,6 +365,15 @@ export async function enqueueAgentRunWhenMemoryShort({
   warn = (text) => process.stderr.write(text),
 } = {}) {
   const caps = backend?.profile?.expected?.capabilities ?? [];
+  // Only a definite negative reply may let a guarded start by kind go
+  // directly to preparation. Never discard the list or skip the guard.
+  const unavailable = (error) => workLevel !== undefined && startedByAgent ? {
+    schemaVersion: 1, apiVersion: "dure.run-queue/v1", ok: false, queued: false, state: "error",
+    error: error ?? { code: "agent_spawn_request_invalid",
+      message: "Dure couldn't check memory for this kind of work on the selected computer. Nothing started." },
+  } : { queued: false };
+  const levelError = levelQueueProblem(backend, workLevel, providerId, model);
+  if (levelError) return unavailable(levelError);
   if (
     !startedByAgent ||
     !backend?.profile ||
@@ -360,25 +384,25 @@ export async function enqueueAgentRunWhenMemoryShort({
     (handOffWorkers.length > 0 && !caps.includes(NOTICES_CAPABILITY)) ||
     !caps.includes(AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY)
   ) {
-    return { queued: false };
+    return unavailable();
   }
   if (runtime === "chat" && PROVIDERS[providerId] && !PROVIDERS[providerId].structuredChat) {
-    return { queued: false };
+    return unavailable();
   }
   if (providerId === "auto") permissionOverride ??= "require_approvals";
   if (approvalRefusal(backend?.profile, providerId, permissionOverride)) {
-    return { queued: false };
+    return unavailable();
   }
   if (notifyBatchMs !== undefined && !caps.includes(WAKE_POLICY)) {
-    return { queued: false };
+    return unavailable();
   }
   const parentFields = spawnParentRequestFields(parent, true);
   if (parentFields.parentClient) {
-    return { queued: false };
+    return unavailable();
   }
   const previewWait = createPreviewWait({ deadlineMs, generatedKey, json, warn });
   const project = await wholeProjectId(projectId, { backend, requestBackend, previewWait });
-  if (project.error) return { queued: false };
+  if (project.error) return unavailable(project.error);
 
   const unattended = nobodyThere &&
     caps.includes(AGENT_SPAWN_UNATTENDED_CAPABILITY) === true;
@@ -398,6 +422,7 @@ export async function enqueueAgentRunWhenMemoryShort({
     providerId,
     ...(worktree ? { worktree } : {}),
     ...(permissionOverride === undefined ? {} : { permissionOverride }),
+    ...(workLevel === undefined ? {} : { workLevel }),
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(executionProfile ? { executionProfile } : {}),
@@ -501,7 +526,7 @@ export async function maybeQueueAgentRun(opts, context) {
     return false;
   }
   const {
-    projectPath, providerId, worktree, executionProfile, runInterface,
+    projectPath, providerId, workLevel, worktree, executionProfile, runInterface,
     runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, handOff, backend, deadlineMs,
   } = context;
   const guarded = await enqueueAgentRunWhenMemoryShort({
@@ -511,7 +536,7 @@ export async function maybeQueueAgentRun(opts, context) {
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,
-    providerId,
+    providerId, workLevel,
     worktree,
     permissionOverride: runPermissions(opts).permissionOverride,
     setupCommand: opts.setupCommand,
@@ -552,7 +577,7 @@ export async function maybeQueueAgentRun(opts, context) {
 
 /** Runs `dure run --when-room`, writing the output and setting `process.exitCode`. */
 export async function runQueuedAgent(opts, {
-  projectPath, providerId, worktree, executionProfile, runInterface,
+  projectPath, providerId, workLevel, worktree, executionProfile, runInterface,
   runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, backend, deadlineMs,
 }) {
   const queued = await enqueueAgentRun({
@@ -562,7 +587,7 @@ export async function runQueuedAgent(opts, {
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,
-    providerId,
+    providerId, workLevel,
     worktree,
     permissionOverride: runPermissions(opts).permissionOverride,
     setupCommand: opts.setupCommand,

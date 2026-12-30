@@ -21,7 +21,7 @@ const launchOptions = {
   "--no-recovery": 0, "--ephemeral": 0, "--runtime": 1, "--send-delivery": 1, "--space": 1, "--notify": 1, "--notify-batch": 1,
 };
 export const RUN_OPTIONS = {
-  ...launchOptions,
+  ...launchOptions, "--kind": 1,
   "--issue": 1, "--hand-off": 0, "--reporter": 1, "--with": 1, "--when-room": 0, "--now": 0,
   "--cloud": 0, "--cloud-if-possible": 0, "--here": 0, "--push": 0, "--no-push": 0, "--env": 1, "--list-environments": 0, "--lead": 0, "--merge-policy": 1,
 };

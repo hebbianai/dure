@@ -2,6 +2,9 @@ import type { Provider } from "./provider-catalog.mjs";
 import type { ProviderNotice } from "./launch-provider.mjs";
 import type { WorkLevel } from "./work-levels.mjs";
 
+export declare const WORK_LEVEL: "agent_spawn.work_level.v1";
+export declare const QUEUED_WORK_LEVEL: "agent_spawn.queue.work_level.v1";
+
 export interface WorkLevelRequest {
   readonly kind: WorkLevel;
   readonly levelRevision?: number;
@@ -15,7 +18,7 @@ export type WorkLevelNotice = ProviderNotice & {
 };
 
 export declare function validLevelRequest(value: unknown): value is WorkLevelRequest;
-export declare function readLevelSelection(wanted: unknown, actual: unknown, notice: unknown): {
+export declare function readLevelSelection(wanted: unknown, actual: unknown, notice: unknown, options?: { preparation: boolean }): {
   provider: Provider;
   model: string;
   effort: string;

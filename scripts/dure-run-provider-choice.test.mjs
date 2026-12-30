@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { enqueueAgentRun, enqueueAgentRunWhenMemoryShort, formatQueueWaitReason, maybeQueueAgentRun } from "../cli/lib/run-queue.mjs";
 import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
-import { collectAgentRun, resolveAgentRunAccount } from "../cli/lib/agent-run.mjs";
+import { collectAgentRun, resolveAgentRunAccount, resolveRunSelection } from "../cli/lib/agent-run.mjs";
 import { PROVIDER_CHOICE, providerRefusal, validProviderNotice } from "../cli/lib/contracts/launch-provider.mjs";
 import { validAutomaticSelection } from "../cli/lib/contracts/provider-launch-selection.mjs";
 import { BackendTransportError, remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
@@ -10,7 +10,9 @@ import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { cloudRunProblem } from "../cli/lib/agent-start-query.mjs";
 import { CHOOSE_PLACE, CLOUD_CHOICE } from "../cli/lib/contracts/start-place.mjs";
 import { placeForRun } from "../cli/lib/run-place.mjs";
-import { runUsageProblem } from "../cli/lib/run-usage.mjs";
+import { WORK_LEVEL, QUEUED_WORK_LEVEL, readLevelSelection } from "../cli/lib/contracts/work-level-launch.mjs";
+import { AUTO_HELP, WORK_LEVEL_HELP } from "../cli/lib/contracts/work-levels.mjs";
+import { requestedRunProvider, runUsageProblem } from "../cli/lib/run-usage.mjs";
 import { RUN_HELP } from "../cli/lib/agent-run-help.mjs";
 
 const profile = { kind: "credential_reference", reference_id: "work", credential_generation: "gen-1" };
@@ -55,6 +57,115 @@ async function run({ capabilities = [start, PROVIDER_CHOICE], notice = room, cha
   });
   return { report, calls, warn };
 }
+
+describe("dure run --kind", () => {
+  const capabilities = [start, PROVIDER_CHOICE, WORK_LEVEL];
+  const workLevel = { kind: "medium", providerId: "codex", executionProfile: profile };
+  const choice = { kind: "medium", levelRevision: 5, reason: "low", effort: "high" };
+  const change = (plan) => Object.assign(plan.request, { model: "host-model", effort: "high" });
+
+  it("explains each kind and leaves the kind for a named model", () => {
+    for (const line of [AUTO_HELP, ...Object.values(WORK_LEVEL_HELP)]) expect(RUN_HELP).toContain(line);
+    expect(requestedRunProvider({ kind: "hard", provider: "codex" })).toMatchObject({
+      requestedProviderId: "auto", level: { kind: "hard", providerId: "codex" },
+    });
+    expect(requestedRunProvider({ kind: "medium", provider: "codex", model: "manual" })).toEqual({ requestedProviderId: "codex" });
+    expect(requestedRunProvider({ kind: "unknown" }).refusal).toBeDefined();
+    expect(requestedRunProvider({ kind: "hard", cloud: true }).refusal).toBeDefined();
+    expect(requestedRunProvider({ kind: "easy", cloudIfPossible: true }).level).toEqual({ kind: "easy" });
+  });
+
+  it("requires the provider for an account and resolves the ID only there", async () => {
+    const requestClient = vi.fn(async (request) => ({
+      ok: true, schemaVersion: 1, executionProfile: { ...profile, credential_generation: request.body.providerId + "-1" },
+    }));
+    const options = { descriptor: { capabilities: ["agent.launch_account_v1"] }, requestClient, providerId: "auto", platform: "linux" };
+    for (const account of ["work","default"]) {
+      for (const provider of [undefined,"auto"]) {
+        expect(requestedRunProvider({ kind: "hard", account, provider }).refusal.message).toContain("--provider NAME");
+      }
+    }
+    for (const providerId of ["codex", "claude"]) {
+      const level = { kind: "medium", providerId };
+      expect(await resolveRunSelection(level, options)).toEqual({ workLevel: level });
+      expect(await resolveRunSelection(level, { ...options, account: "default" })).toEqual({
+        workLevel: { ...level, executionProfile: { kind: "provider_default" } },
+      });
+      expect(await resolveRunSelection(level, { ...options, account: "work" })).toEqual({
+        workLevel: { ...level, executionProfile: { ...profile, credential_generation: providerId + "-1" } },
+      });
+    }
+    expect(requestClient).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([undefined,"high"])("applies the exact target plan once with effort override %s", async (effort) => {
+    const notice = { ...room, workLevel: { ...choice, reason: effort ? "override" : "low" } };
+    const { report, calls, warn } = await run({ capabilities, notice, change, options: { workLevel, effort } });
+    expect(report.error).toBeUndefined();
+    expect(calls).toHaveLength(2);
+    expect(calls[0].requiredCapabilities).toEqual(expect.arrayContaining(capabilities));
+    expect(calls[0].body).toMatchObject({ workLevel, providerId: "auto", prepareOnly: true, permissionOverride: "require_approvals" });
+    expect(calls[0].body).not.toHaveProperty("executionProfile");
+    expect(calls[0].body).not.toHaveProperty("accountChoice");
+    expect(calls[1].body).toMatchObject({ providerId: "codex", model: "host-model", effort: "high", executionProfile: profile,
+      prepareOnly: false, idempotencyKey: calls[0].body.idempotencyKey });
+    expect(calls[1].body).not.toHaveProperty("workLevel");
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls[0][0]).toContain("Medium work uses codex (Work) on remote, host-model at high effort");
+  });
+
+  it.each([5, 4])("applies the recorded choice once after previewing revision %i", async (levelRevision) => {
+    const notice = { reason: "planned", workLevel: choice };
+    const { report, calls, warn } = await run({ capabilities, notice, change,
+      options: { workLevel: { ...workLevel, levelRevision } } });
+    expect(report.error).toBeUndefined();
+    expect(calls).toHaveLength(2);
+    expect(calls[0].body.prepareOnly).toBe(true);
+    expect(calls[1].body).toMatchObject({ prepareOnly: false, idempotencyKey: calls[0].body.idempotencyKey,
+      providerId: "codex", executionProfile: profile, effort: "high", model: "host-model" });
+    expect(calls[1].body).not.toHaveProperty("workLevel");
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls[0][0]).toContain("same choice as the original plan");
+  });
+
+  it("only a recorded plan can differ from the preview revision and never from the pins", async () => {
+    const requested = { ...workLevel, levelRevision: 4 };
+    const actual = { providerId: "codex", executionProfile: profile, model: "host-model", effort: "high" };
+    const notice = { reason: "planned", workLevel: choice };
+    expect(readLevelSelection({ workLevel: requested }, actual, notice)).toBeUndefined();
+    expect(readLevelSelection({ workLevel }, actual, notice)).toBeDefined();
+    for (const reason of [undefined, "future_reason"]) {
+      const result = await run({ capabilities, notice: { reason, workLevel: choice }, change, options: { workLevel: requested } });
+      expect(result.report.error).toBeDefined();
+      expect(result.calls).toHaveLength(1);
+    }
+    for (const options of [
+      { workLevel: { ...requested, kind: "hard" } },
+      { workLevel: { ...requested, providerId: "claude" } },
+      { workLevel: { ...requested, executionProfile: { ...profile, credential_generation: "new" } } },
+      { workLevel: requested, effort: "medium" },
+    ]) {
+      const result = await run({ capabilities, notice: { reason: "planned", workLevel: choice }, change, options });
+      expect(result.report.error).toBeDefined();
+      expect(result.calls).toHaveLength(1);
+    }
+  });
+
+  it("never drops a kind on an older host or accepts a different pin or effort", async () => {
+    for (const missing of [WORK_LEVEL, PROVIDER_CHOICE]) {
+      const old = await run({ capabilities: capabilities.filter((cap) => cap !== missing), options: { workLevel } });
+      expect(old.calls).toHaveLength(0);
+      expect(old.report.error.message).toContain("kind of work");
+    }
+    for (const override of [{ kind: "hard" }, { providerId: "claude" },
+      { executionProfile: { ...profile, credential_generation: "new" } }, { levelRevision: 6 }]) {
+      const result = await run({ capabilities, notice: { ...room, workLevel: choice }, change,
+        options: { workLevel: { ...workLevel, ...override } } });
+      expect(result.report.error).toBeDefined();
+      expect(result.calls).toHaveLength(1);
+    }
+  });
+});
 
 describe("dure run --provider auto", () => {
   it("accepts only the evaluated Gemini group for an automatic Antigravity choice", () => {
@@ -291,6 +402,31 @@ describe("Auto in the start queue", () => {
   const item = { position: 1, title: "Test", queueId: "queue-test", waitReason: {
     kind: "start_blocked", code: "agent_spawn_provider_checking",
   } };
+
+  it("distinguishes a kind without a usable model from waiting for a reset", () => {
+    expect(formatQueueWaitReason({ kind: "model_unavailable", providerId: "auto" }))
+      .toBe("no model matches the requested choices");
+  });
+
+  it.each([false, true])("keeps a kind and pins through the queue, memory guard %s", async (memory) => {
+    const requestBackend = vi.fn(async () => ({ result: { queued: true, item } }));
+    const enqueue = memory ? enqueueAgentRunWhenMemoryShort : enqueueAgentRun;
+    const workLevel = { kind: "hard", providerId: "codex", executionProfile: profile };
+    const caps = [queue, PROVIDER_CHOICE, WORK_LEVEL, QUEUED_WORK_LEVEL, ...(memory ? [guard] : [])];
+    const input = { ...options, model: undefined, workLevel, requestBackend };
+    for (const missing of caps) {
+      const denied = await enqueue({ ...input, backend: backend(...caps.filter((cap) => cap !== missing)) });
+      expect(denied.ok).toBe(false);
+      expect(requestBackend).not.toHaveBeenCalled();
+    }
+    const result = await enqueue({ ...input, backend: backend(...caps) });
+    expect(result.ok).toBe(true);
+    expect(requestBackend).toHaveBeenCalledOnce();
+    const [, req] = requestBackend.mock.calls[0];
+    expect(req.requiredCapabilities).toEqual(expect.arrayContaining(caps));
+    expect(req.body.start).toMatchObject({ workLevel, providerId: "auto", effort: "high", permissionOverride: "require_approvals" });
+    expect(req.body.start).not.toHaveProperty("executionProfile");
+  });
 
   it.each([false, true])("defers the pick to the target, memory guard %s", async (memory) => {
     const requestBackend = vi.fn(async () => ({ result: { queued: true, item } }));

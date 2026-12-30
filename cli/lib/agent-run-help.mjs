@@ -1,3 +1,4 @@
+import { AUTO_HELP, WORK_LEVEL_HELP } from "./contracts/work-levels.mjs";
 import { RUN_ACCOUNT_HELP } from "./run-account-help.mjs";
 import { RUN_HEADLESS_HELP } from "./run-headless-help.mjs";
 import { RUN_PROMPT_HELP } from "./run-prompt.mjs";
@@ -14,39 +15,42 @@ Usage:
   dure run --worktree fix-12 --prompt-file brief.md
   dure run --provider codex --model MODEL --effort EFFORT "Review"
 
-Without --worktree, a local agent shares your checkout at the project root;
-use --worktree for edits. From an agent, omit --space for no pane. Closing
-a pane leaves the agent running.
+Local agents share the project root. Use --worktree for edits.
+From an agent, omit --space for no pane. Closing it keeps the agent running.
 
 Task and folder
 ${RUN_PROMPT_HELP}
-  --project, -p PROJECT  Name, ID or ID prefix (6+) from dure projects list.
-  --path PATH      Choose the registered project containing PATH. On SSH
-    give an absolute path. Local paths start here.
-  --backend ID     Select a backend profile. See dure profiles list.
-  Dure defaults to the enclosing project or registers this folder on acceptance.
-  Home, a filesystem root and ~/Dure/Agents/ give a separate No-project folder.
-  --worktree NAME  Make a checkout on a new branch agent/NAME.
-  --no-worktree    Explicitly share the project root.
-  --branch REF     Override the new branch name.
-  --base-commit SHA  Start at this commit (default HEAD).
-  --setup-command COMMAND  Run in the new worktree before launch (terminal only).
-  --name NAME      Set a name. Defaults to the worktree name or a unique
-    handle from the task.
+  --project, -p PROJECT  Name, ID or prefix (6+) from dure projects list.
+  --path PATH  Enclosing project. Absolute on SSH, relative to here locally.
+  --backend ID  See dure profiles list.
+  Default is the enclosing project, else register this folder on acceptance.
+  Home, filesystem roots and ~/Dure/Agents/ get a No-project folder.
+  --worktree NAME  New checkout on branch agent/NAME.
+  --no-worktree    Share the root.
+  --branch REF     Choose the new branch name.
+  --base-commit SHA  Base (default HEAD).
+  --setup-command COMMAND  Before launch in a new terminal worktree.
+  --name NAME  Default is the worktree name or a unique task handle.
 
 Provider and account
   --provider ID    Default claude, or codex with --cloud.
-  --provider auto  Takes the service with the most usage left.
+  --provider auto  ${AUTO_HELP}
     Omit --account and --cloud.
+  --kind hard|medium|easy  Use only the target's list.
+    hard    ${WORK_LEVEL_HELP.hard}
+    medium  ${WORK_LEVEL_HELP.medium}
+    easy    ${WORK_LEVEL_HELP.easy}
+    --provider limits the list. Required with --account.
+    --effort applies once. --model overrides --kind.
 ${RUN_ACCOUNT_HELP}
 ${RUN_LAUNCH_SELECTION_HELP}
 
 Pane and permissions
 ${RUN_HEADLESS_HELP}
-  --when-room      Wait until computer and login have room (dure runs queue).
-  --now            Start right away even when memory is short.
-  --send-delivery inbox  Make every dure send a tracked inbox message.
-    Requires a terminal. No fallback to typing or later change.
+  --when-room  Wait for computer and login capacity (dure runs queue).
+  --now  Start even if memory is short.
+  --send-delivery inbox  Track every dure send in the terminal inbox.
+    No typing fallback or later change.
 
 Children and leads
   The local caller's Session or Chat agent ID is the default parent.
@@ -55,8 +59,8 @@ Children and leads
   --parent-workspace ID  Pair with --parent SESSION_ID from dure ls.
   --no-parent      Record no parent.
   --notify-batch DUR  Hold other agents' messages for one digest (30s to 2h).
-  --notify all|attention|none  Tell parent all results (default), skip finished
-    turns and resting stops, or none.
+  --notify all|attention|none  All results (default), skip finished turns
+    and resting stops, or none.
   --ephemeral      Remove idle agent after observed PRs merge and a grace period
     (default 30m). Keep worktrees and history.
   --issue N  Check local Git claims if supported. Other owners don't block
@@ -86,13 +90,13 @@ Cloud
 Receipt and retries
   --idempotency-key KEY  One per start; if omitted, save Retry key from stderr.
     A new key can start a second agent.
-  --deadline-ms N  Limit lookup, preview and launch to 1-60000 ms each. Preview
-    waits 15 seconds and retries once on timeout by default; N skips that retry.
-    The profile's deadlineMs (10 seconds by default) still caps the launch;
+  --deadline-ms N  1-60000 ms per lookup, preview and launch. Preview defaults
+    to 15 seconds and one timeout retry. N skips the retry.
+    The profile's deadlineMs (10 seconds by default) still caps the launch.
     Dure never retries launch automatically.
-  --json     Print summary first, then the receipt and pane result.
-  --verbose  Add full backend capabilities.
-  -h, --help Show help without starting.
+  --json  Summary, receipt and pane result.
+  --verbose  Include backend capabilities.
+  -h, --help  Show help.
 
 Exit codes
   0  Started.
@@ -104,9 +108,10 @@ Exit codes
   On 3 or 4 never start another. Check dure runs show NAME. Resend the
   task only when instructed.
 
-Examples and receipts   dure skills get dure run
-Parent messages         dure skills get dure children
-Account selection       dure skills get dure accounts
+More help
+  dure skills get dure run
+  dure skills get dure children
+  dure skills get dure accounts
 
 Legacy forms (no --lead)
   dure spawn [run options] [prompt | --prompt-file PATH | -]

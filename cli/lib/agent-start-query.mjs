@@ -1,5 +1,6 @@
 import { approvalCapability, approvalRefusal } from "./permission-override.mjs";
 import { PROVIDER_CHOICE, validProviderNotice } from "./contracts/launch-provider.mjs";
+import { readLevelSelection, validLevelRequest, WORK_LEVEL } from "./contracts/work-level-launch.mjs";
 import { validAutomaticSelection } from "./contracts/provider-launch-selection.mjs";
 import { KNOWN_CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
 import { validEnvironmentName } from "./contracts/cloud-environments.mjs";
@@ -84,14 +85,20 @@ export function launchSupport(profile, starts, request, choice, unattended, star
   if (refusal) return { unsupported: { code: refusal.code, details: {
     message: refusal.message, disposition: "terminal", profileId: profile.id,
   } } };
-  const support = starts ? startSupport(profile, worktree, providerId, choice, executionProfile, unattended, startedByAgent)
+  if (request.workLevel !== undefined && (!starts || providerId !== "auto" || request.model !== undefined ||
+      executionProfile !== undefined || choice || worktree.kind === "cloud" || !validLevelRequest(request.workLevel))) {
+    return { unsupported: { code: "agent_spawn_request_invalid", details: {
+      message: "Choose a valid kind of work for a new start on this computer or a server.", disposition: "terminal",
+    } } };
+  }
+  const support = starts ? startSupport(profile, worktree, providerId, choice, executionProfile, unattended, startedByAgent, request.workLevel)
     : { required: ["agent_spawn.preview.v2"] };
   const capability = approvalCapability(providerId, permissionOverride);
   if (capability) support.required?.push(capability);
   return support;
 }
 
-export function startSupport(profile, worktree, providerId, choice, executionProfile, unattended, startedByAgent) {
+export function startSupport(profile, worktree, providerId, choice, executionProfile, unattended, startedByAgent, workLevel) {
   const required = worktree.kind === "cloud"
     ? ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"]
     : ["agent_spawn.start.v1"];
@@ -99,6 +106,7 @@ export function startSupport(profile, worktree, providerId, choice, executionPro
   const remote = worktree.kind === "cloud" && providerId === "antigravity";
   if (remote) required.push(REMOTE_WRITER);
   if (providerId === "auto") required.push(PROVIDER_CHOICE);
+  if (workLevel) required.push(WORK_LEVEL);
   if (unattended) required.push(AGENT_SPAWN_UNATTENDED_CAPABILITY);
   if (startedByAgent === true && acceptsAgentOrigin(profile)) required.push(AGENT_ORIGIN);
   if ((!remote || supportsRemote) && required.every((capability) => profile.expected?.capabilities?.includes(capability))) {
@@ -115,7 +123,8 @@ export function startSupport(profile, worktree, providerId, choice, executionPro
     details: {
       message: worktree.kind === "cloud"
         ? "Update the backend to start a Cloud agent."
-        : "Update the backend to start a new agent from this note.",
+        : workLevel ? "Update the selected backend to start by kind of work."
+          : "Update the backend to start a new agent from this note.",
       disposition: "terminal", profileId: profile.id,
     },
   } };
@@ -155,7 +164,8 @@ export function startPayload(value, expected, handleSupplied, readReceipt, accou
   const automatic = expected.providerId === "auto";
   const optional = ["presentationProject"];
   if (automatic) {
-    if (expected.executionProfile !== undefined || accountChoice || !validProviderNotice(value?.providerNotice)) {
+    if (expected.executionProfile !== undefined || accountChoice ||
+        (expected.workLevel === undefined && !validProviderNotice(value?.providerNotice))) {
       return { error: "backend_agent_spawn_payload_invalid" };
     }
     optional.push("providerNotice");
@@ -175,7 +185,12 @@ export function startPayload(value, expected, handleSupplied, readReceipt, accou
     includePresentationProject: value.presentationProject !== undefined,
   };
   if (automatic) {
-    if (!validAutomaticSelection(actual.providerId, actual.executionProfile, actual.model, wanted.model) || !actual.executionProfile) {
+    if (wanted.workLevel !== undefined) {
+      const choice = readLevelSelection(wanted, actual, value.providerNotice, { preparation: true });
+      if (!choice || wanted.model !== undefined) return { error: "backend_agent_spawn_payload_invalid" };
+      delete wanted.workLevel;
+      wanted.effort = choice.effort;
+    } else if (!validAutomaticSelection(actual.providerId, actual.executionProfile, actual.model, wanted.model) || !actual.executionProfile) {
       return { error: "backend_agent_spawn_payload_invalid" };
     }
     wanted.providerId = actual.providerId;
