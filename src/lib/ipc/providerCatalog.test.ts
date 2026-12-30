@@ -7,6 +7,28 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 beforeEach(() => vi.clearAllMocks());
 
 describe("provider catalog transport", () => {
+	it("uses only the requested generation for a work level catalog", async () => {
+		const authority = testDureBackendRouteAuthority("backend-1", "generation-1", "server");
+		const request = { providerId: "codex", authority };
+		const answer = {
+			schemaVersion: 1,
+			backendId: "backend-1",
+			backendGeneration: "generation-1",
+			routeAuthority: authority,
+			result: { schemaVersion: 1, models: [], workLevels: { state: "unavailable", reason: "unconfirmed" } },
+		};
+		vi.mocked(invoke).mockResolvedValueOnce(answer).mockResolvedValueOnce({
+			...answer,
+			backendGeneration: "generation-2",
+			routeAuthority: testDureBackendRouteAuthority("backend-1", "generation-2", "server"),
+		});
+		expect((await readProviderCatalog(request)).workLevels).toEqual(answer.result.workLevels);
+		expect(invoke).toHaveBeenCalledWith("dure_backend_request", expect.objectContaining({
+			route: { kind: "exact", authority },
+		}));
+		await expect(readProviderCatalog(request)).rejects.toMatchObject({ code: "provider_catalog_backend_changed" });
+		expect(invoke).toHaveBeenCalledTimes(2);
+	});
 	it("accepts newly reported models on the selected backend route", async () => {
 		vi.mocked(invoke).mockResolvedValue({
 			schemaVersion: 1,

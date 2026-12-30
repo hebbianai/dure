@@ -28,4 +28,5 @@ export interface WorkLevelEditV1 {
   readonly level: WorkLevel;
   readonly change: { readonly kind: "set"; readonly choices: readonly WorkChoice[] } | { readonly kind: "reset" };
 }
+export declare function validChoice(value: unknown): value is WorkChoice;
 export declare function validWorkLevels(value: unknown): value is WorkLevelsV1;

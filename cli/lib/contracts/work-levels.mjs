@@ -12,7 +12,7 @@ export const WORK_LEVEL_HELP = Object.freeze({
 
 // Match the wire grammar, independent of this client's installed providers,
 // model list and effort ladder. Keep newer effort fields intact on edits.
-function validChoice(choice) {
+export function validChoice(choice) {
   if (!record(choice)) return false;
   const { providerId, model, effort } = choice;
   if (typeof providerId !== "string" || providerId.length > 128 ||
