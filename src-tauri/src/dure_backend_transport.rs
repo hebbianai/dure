@@ -1207,7 +1207,8 @@ mod tests {
         assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
         assert_eq!(summary["takesFolderAnswers"], false);
         assert_eq!(summary["offersProviderChoice"], false);
-        assert_eq!(summary.as_object().unwrap().len(), 8);
+        assert_eq!(summary["storesWorkLevels"], false);
+        assert_eq!(summary.as_object().unwrap().len(), 9);
     }
 
     /// A profile pinned for an app SSH Host names that Host (#1949); one
