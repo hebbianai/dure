@@ -157,9 +157,8 @@ pub use orchestration::{
 #[derive(Clone)]
 pub struct SqliteDomainStore {
     pool: SqlitePool,
-    // Let only one history batch compete for the write lock. Other Chats
-    // wait here without taking the connections needed by incoming requests.
-    history_writer: std::sync::Arc<tokio::sync::Mutex<()>>,
+    // Parallel history reads must leave a connection for incoming requests.
+    history_batches: std::sync::Arc<tokio::sync::Semaphore>,
     path: PathBuf,
     schema_info: StoreSchemaInfoV1,
     /// Waits between `BEGIN IMMEDIATE` attempts that found the write lock held
@@ -215,7 +214,9 @@ impl SqliteDomainStore {
         }
         Ok(Self {
             pool,
-            history_writer: Default::default(),
+            history_batches: std::sync::Arc::new(tokio::sync::Semaphore::new(
+                (schema::MAX_CONNECTIONS - 1) as usize,
+            )),
             path,
             schema_info,
             busy_retry_delays: schema::BEGIN_IMMEDIATE_RETRY_DELAYS,

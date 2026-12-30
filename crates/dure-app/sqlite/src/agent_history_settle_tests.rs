@@ -435,3 +435,92 @@ async fn latest_turn_compares_time_then_rowid_across_batches_epochs_and_the_unin
     assert!(extend(&store.pool, sid, epoch, 6).await.unwrap());
     latest("new-tie").await;
 }
+
+#[tokio::test]
+async fn cold_history_reads_leave_the_writer_free_for_input() {
+    use dure_app::AgentQueuedTurnStore;
+    use std::time::Duration;
+
+    let root = TempDir::new().unwrap();
+    let store = moved_into_chat(&root).await;
+    let binding = interaction_binding();
+    for event in 1..=9 {
+        let messages = (0..64)
+            .map(|n| {
+                message(
+                    &format!("old-{event}-{n}"),
+                    AgentTimelineMessageRoleV1::Assistant,
+                )
+            })
+            .collect();
+        commit(&store, event, messages).await;
+    }
+
+    // Stop inside the first batch, after the short tail lookup. A second
+    // connection with no busy timeout must be able to queue input immediately.
+    let reader = store.contending_writer(&[]).await;
+    let writer = store.contending_writer(&[]).await;
+    let (paused, scanning) = tokio::sync::oneshot::channel();
+    let (resume, resumed) = std::sync::mpsc::channel();
+    let mut paused = Some(paused);
+    reader
+        .pool
+        .acquire()
+        .await
+        .unwrap()
+        .lock_handle()
+        .await
+        .unwrap()
+        .set_progress_handler(1000, move || {
+            if let Some(paused) = paused.take() {
+                let _ = paused.send(());
+                return resumed.recv_timeout(Duration::from_secs(10)).is_ok();
+            }
+            true
+        });
+    let task = tokio::spawn(async move {
+        crate::agent_history_index::prepare(&reader, &interaction_binding().interaction_session_id)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), scanning)
+        .await
+        .unwrap()
+        .unwrap();
+    writer
+        .enqueue_agent_turn(&start_turn(), None)
+        .await
+        .unwrap();
+
+    // Another recovery publishes the same first batch. The paused reader
+    // must still cover its original tail, leaving a new gap for settlement.
+    assert!(
+        crate::agent_history_index::extend(
+            &writer.pool,
+            &binding.interaction_session_id,
+            binding.timeline_epoch.as_str(),
+            576,
+        )
+        .await
+        .unwrap()
+    );
+    commit(
+        &writer,
+        10,
+        vec![boundary(PROVIDER_HISTORY_TRUNCATED_BOUNDARY_V1)],
+    )
+    .await;
+    resume.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT MAX(sequence) FROM agent_history_index")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap(),
+        576
+    );
+    commit(&store, 11, vec![settle()]).await;
+    let page = tail(&store).await;
+    assert!(!page.binding.history_complete);
+    assert_eq!(page.queued_inputs.inputs.len(), 1);
+    assert_eq!(page.queued_inputs.inputs[0].preview, start_turn().input);
+}

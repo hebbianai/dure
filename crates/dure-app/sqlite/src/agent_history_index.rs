@@ -5,7 +5,7 @@
 //! owns the actual bodies, omission reasons and item IDs.
 
 use dure_app::{AgentInteractionSessionIdV1, DomainStoreErrorV1};
-use sqlx::SqlitePool;
+use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
 use crate::error::map_sqlx;
 
@@ -73,9 +73,9 @@ ORDER BY created_at_ms DESC, position DESC LIMIT 1
 "#
 );
 
-// Each statement advances from the last committed batch, including one
-// another connection finished. Interruption can only leave a longer suffix.
-const EXTEND: &str = concat!(
+// Read the cold pages without taking the write lock. Only the sparse keys
+// cross the connection boundary, never message bodies.
+const READ_BATCH: &str = concat!(
     r#"
 WITH batch AS MATERIALIZED (
     SELECT sequence, created_at_ms,
@@ -94,8 +94,7 @@ WITH batch AS MATERIALIZED (
       AND sequence <= ?3
     ORDER BY sequence LIMIT 512
 )
-INSERT INTO agent_history_index (interaction_session_id, timeline_epoch, sequence, is_boundary, turn_at_ms)
-SELECT ?1, ?2, sequence, kind IS 'boundary', CASE WHEN kind = 'turn' THEN created_at_ms END
+SELECT sequence, kind IS 'boundary', CASE WHEN kind = 'turn' THEN created_at_ms END
 FROM batch
 WHERE kind = 'boundary' OR sequence = (SELECT MAX(sequence) FROM batch)
    OR (kind = 'turn' AND created_at_ms = (SELECT MAX(created_at_ms) FROM batch WHERE kind = 'turn'))
@@ -108,14 +107,38 @@ pub(crate) async fn extend(
     epoch: &str,
     through: i64,
 ) -> Result<bool, DomainStoreErrorV1> {
-    sqlx::query(EXTEND)
+    let keys = sqlx::query_as::<_, (i64, bool, Option<i64>)>(READ_BATCH)
         .bind(id.as_str())
         .bind(epoch)
         .bind(through)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_history_batch", error))?;
+    if keys.is_empty() {
+        return Ok(false);
+    }
+
+    // Within an epoch these facts are immutable. Another recovery can have
+    // committed overlapping keys in the meantime. Publish the entire batch
+    // atomically and read again even if every key was already present.
+    let mut insert = QueryBuilder::<Sqlite>::new(
+        "INSERT INTO agent_history_index
+         (interaction_session_id, timeline_epoch, sequence, is_boundary, turn_at_ms) ",
+    );
+    insert.push_values(keys, |mut row, (sequence, boundary, turn_at_ms)| {
+        row.push_bind(id.as_str())
+            .push_bind(epoch)
+            .push_bind(sequence)
+            .push_bind(boundary)
+            .push_bind(turn_at_ms);
+    });
+    insert.push(" ON CONFLICT (interaction_session_id, timeline_epoch, sequence) DO NOTHING");
+    insert
+        .build()
         .execute(pool)
         .await
-        .map(|result| result.rows_affected() > 0)
-        .map_err(|error| map_sqlx("index_agent_history", error))
+        .map_err(|error| map_sqlx("index_agent_history", error))?;
+    Ok(true)
 }
 
 /// Stop at the original tail, even if the provider keeps appending. No
@@ -136,14 +159,15 @@ pub(crate) async fn prepare(
     .map_err(|error| map_sqlx("read_agent_history_tail", error))?;
     if let Some((epoch, through)) = tail {
         while crate::schema::retry_busy_start(store.busy_retry_delays, || async {
-            let _writer = store.history_writer.lock().await;
+            let _batch = store
+                .history_batches
+                .acquire()
+                .await
+                .expect("the store never closes the history semaphore");
             extend(&store.pool, id, &epoch, through).await
         })
         .await?
-        {
-            // Give waiting writers a turn even when this Chat has a long backlog.
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        }
+        {}
     }
     Ok(())
 }
