@@ -4,6 +4,7 @@
 
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import { accountFolderSentence, firstSetupLogin } from "./contracts/account-preparation-check.mjs";
+import { providerRefusal } from "./contracts/launch-provider.mjs";
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
@@ -251,6 +252,7 @@ export function remoteRefusalDetails(profile, error) {
     ...(validTransportToken(pendingCheck) ? { pendingCheck } : {}),
     // What a refused project move names for `claude stop` (#3893).
     ...moveBackgroundDetails(error.details),
+    ...(error.code === "agent_spawn_no_provider_room" ? providerRefusal(error.details ?? {}) : {}),
     ...(provider ? { providerCode: provider.providerCode } : {}),
     ...integrationRefusalDetails(error.details),
     ...environmentRecipeRefusalDetails(error.details),

@@ -26,7 +26,7 @@ import { agentLifecycleUnsupported, requestAgentLifecycle } from "./agent-lifecy
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
 import { withLaunchNamesakes } from "./run-namesakes.mjs";
 import { launchNamesakeLine } from "./live-agent-names.mjs";
-import { readHostWarnings } from "./run-host-check.mjs";
+import { hostName, readHostWarnings } from "./run-host-check.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
 import { appAdoptsBackgroundRuns, formatRunPresentation, runReceiptGuidance } from "./run-presentation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -178,6 +178,11 @@ function plannedInteractionProfile(receipt) {
  */
 export async function resolveAgentRunAccount({ descriptor, providerId, backendProfileId, account, backend,
   platform = process.platform, resolveAppBackend, requestBackend = performBackendProfileRequest, requestClient = requestAppControl }) {
+  if (providerId === "auto") {
+    if (account !== undefined) throw new AppControlClientError("agent_spawn_request_invalid",
+      "Choose a service to use a specific account.");
+    return undefined;
+  }
   const appSelects = descriptor?.capabilities?.includes("agent.launch_account_v1") === true;
   if (account === "default" || (account === undefined && !appSelects)) return { kind: "provider_default" };
   if (account !== undefined && platform === "win32" && backend?.profile && onThisComputer(backend.profile)) {
@@ -250,6 +255,18 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
     throw new AppControlClientError("client_account_response_invalid", "The app did not confirm the requested Run account.");
   }
   return profile;
+}
+
+function providerLine({ providerId, executionProfile }, notice, target) {
+  const account = notice.accountName || executionProfile.reference_id || "default account";
+  const window = notice.window === "weekly" ? " this week" : notice.window === "5h" ? " in this 5-hour window" : "";
+  const why = notice.reason === "room" && Number.isInteger(notice.leftPercent)
+    ? `${notice.leftPercent}% left${window} at the last check`
+    : notice.reason === "only_login" ? "only available account"
+      : notice.reason === "planned" ? "same choice as the original plan" : "selected automatically";
+  const skipped = notice.leftOut?.length
+    ? " Used the latest recorded usage for confirmed logins and skipped unconfirmed ones." : "";
+  return `Auto chose ${providerId} (${account}) on ${target}, ${why}.${skipped}`;
 }
 
 function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed, shared) {
@@ -364,8 +381,14 @@ async function startAgentRun({
   ].filter(Boolean);
   // A fact the backend can't record is refused before anything is planned,
   // and so is an inbox the provider has none of.
+  const automatic = providerId === "auto";
+  if (automatic && (!newAgent || executionProfile || worktree.kind === "cloud")) {
+    return { report: failed("preview", "agent_spawn_request_invalid", {
+      disposition: "terminal", message: "Use --provider auto on a new local or remote Run without --account.",
+    }), presentationProject: null };
+  }
   const refused = (notifyBatchMs === undefined ? null : backendCapabilityUnsupported(backend, WAKE_POLICY, "hold messages for a digest")) ??
-    await sendDeliveryUnsupported({ providerId, sendDelivery, notifyBatchMs, backend, deadlineMs }) ??
+    (automatic ? null : await sendDeliveryUnsupported({ providerId, sendDelivery, notifyBatchMs, backend, deadlineMs })) ??
     recordBeforeStart.map((fact) => fact.unsupported(backend)).find(Boolean);
   if (refused) {
     const { code, ...details } = refused;
@@ -392,7 +415,7 @@ async function startAgentRun({
   const unattended = nobodyThere && newAgent &&
     backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_UNATTENDED_CAPABILITY) === true;
   const fixedAccount = !appSelected || noRecovery;
-  const spawn = (selectedPreference, action = "preview", profile = executionProfile) => collectAgentSpawnQuery({
+  const spawn = (selectedPreference, action = "preview", prepared) => collectAgentSpawnQuery({
     action,
     previewWait,
     notifyBatchMs,
@@ -402,15 +425,15 @@ async function startAgentRun({
     implicitProject,
     projectId: project.projectId,
     projectPath,
-    providerId,
+    providerId: prepared?.providerId ?? providerId,
     agentName,
     agentNameSupplied,
     worktree,
-    permissionOverride,
+    permissionOverride: automatic ? permissionOverride ?? "require_approvals" : permissionOverride,
     handOff,
-    model,
+    model: prepared?.model ?? model,
     effort,
-    executionProfile: profile,
+    executionProfile: prepared?.executionProfile ?? executionProfile,
     explicitAccount,
     accountChoice: action === "preview" && executionProfile
       ? fixedAccount ? "fixed" : "app_selected" : undefined,
@@ -430,7 +453,7 @@ async function startAgentRun({
   let planned = await spawn(interactionPreference);
   // A refused plan records nothing, so the same key can ask the backend for
   // its default interface: the provider's chat runtime when it has one.
-  const refusal = notifyBatchMs === undefined && chatFallback && interactionPreference === "native_cli" && setupCommand === undefined
+  const refusal = !automatic && notifyBatchMs === undefined && chatFallback && interactionPreference === "native_cli" && setupCommand === undefined
     ? terminalOnlyRefusal(planned)
     : null;
   if (refusal) planned = await spawn(undefined);
@@ -440,6 +463,14 @@ async function startAgentRun({
   const { presentationProject, ...previewReport } = planned;
   if (agentSpawnQueryExitCode(previewReport) !== 0 || !previewReport.receipt) {
     return { report: previewReport, presentationProject: null, interactionFallback };
+  }
+  if (automatic && (sendDelivery || notifyBatchMs !== undefined)) {
+    const problem = await sendDeliveryUnsupported({ providerId: previewReport.receipt.plan.request.providerId,
+      sendDelivery, notifyBatchMs, backend, deadlineMs });
+    if (problem) {
+      const { code, ...details } = problem;
+      return { report: failed("preview", code, { disposition: "terminal", ...details }), presentationProject: null };
+    }
   }
   if (runtime === "chat" && plannedInteractionProfile(previewReport.receipt) !== "structured_protocol") {
     return {
@@ -531,7 +562,7 @@ async function startAgentRun({
         : `Results can't reach you automatically, so follow the worker with \`${follow}\`.`;
     hostWarnings.push({ code: "run_parent_unreachable", cause: missingRoute, message });
   }
-  const place = placeChoice && await import("./run-place.mjs");
+  const place = !automatic && placeChoice && await import("./run-place.mjs");
   if (accountNotice && (!checkLead || gemini) && !place?.placeSaysAccount(placeChoice, accountNotice)) hostWarnings.unshift(accountWarning(false));
   if (place) hostWarnings.unshift({ code: "place_chosen", cause: placeChoice.destination.kind, message: place.placeLine(placeChoice, previewReport) });
   const assignment = issue && await (await import("./run-issue.mjs")).prepareIssue({
@@ -540,7 +571,7 @@ async function startAgentRun({
   for (const { message } of hostWarnings) warn(`${message}\n`);
 
   const started = newAgent ? await spawn(refusal ? undefined : interactionPreference, "apply",
-    previewReport.receipt.plan.request.executionProfile) : await collectAgentSpawnQuery({
+    request) : await collectAgentSpawnQuery({
     action: "apply",
     operationId: previewReport.receipt.operationId,
     planToken: previewReport.receipt.plan.planToken,
@@ -558,6 +589,13 @@ async function startAgentRun({
     }
   }
   const report = hostWarnings.length > 0 ? { ...started, hostWarnings } : started;
+  if (previewReport.providerNotice && report.receipt?.state === "succeeded") {
+    report.providerNotice = previewReport.providerNotice;
+    const line = providerLine(report.receipt.plan.request, report.providerNotice, hostName(backend.profile)) +
+      (placeChoice ? " Cloud currently requires a named provider." : "");
+    if (placeChoice) report.hostWarnings = [{ code: "place_chosen", cause: "here", message: line }, ...hostWarnings];
+    if (!json) warn(line + "\n");
+  }
   if (assignment) report.issue = await assignment(report, generatedKey);
   // The agent of this computer that started the Run is introduced to that
   // backend only now that it started there (#1799).

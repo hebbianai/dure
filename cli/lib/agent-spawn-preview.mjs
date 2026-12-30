@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { BackendTransportError } from "./backend-transport-error.mjs";
+import { prepareWithProviderCheck } from "./contracts/launch-provider.mjs";
+import { backendRefusalCode, BackendTransportError } from "./backend-transport-error.mjs";
 
 export const DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS = 15_000;
 export const MAX_AGENT_SPAWN_DEADLINE_MS = 60_000;
@@ -44,6 +45,18 @@ export function createPreviewWait({ deadlineMs, generatedKey = false, json, warn
   }
 
   return { deadlineMs: deadlineMs ?? DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, waitFor, timeout };
+}
+
+// Only preparation can exceed the profile deadline. An uncertain Auto
+// response stops here. Only a definite pre-plan refusal can repeat.
+export function requestPreview(wait, requestBackend, profile, envelope, options, retry) {
+  const send = (_, deadlineMs = options.deadlineMs) =>
+    requestBackend({ ...profile, deadlineMs }, envelope, { ...options, deadlineMs });
+  if (envelope.operation === "agent_spawn.start" && envelope.body.providerId === "auto") {
+    return wait.waitFor(() => prepareWithProviderCheck(envelope.body, send,
+      { refusalCode: backendRefusalCode, deadlineMs: options.deadlineMs }));
+  }
+  return wait.waitFor(send, { retry });
 }
 
 export const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;

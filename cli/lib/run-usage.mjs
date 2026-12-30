@@ -39,14 +39,14 @@ export function runPermissions(opts) {
 }
 
 /** What is wrong with the approvals a start asks for, or null. */
-export function permissionProblem(opts, provider = opts.provider) {
+export function permissionProblem(opts, provider = opts.provider, { automatic = false } = {}) {
   const override = opts.skipPermissions ? "bypass_approvals" : opts.permissionOverride;
   return first([
     [opts.skipPermissions === true && opts.permissionOverride !== undefined,
       "--skip-permissions and --permission-override both choose the approvals: give one."],
     [opts.permissionOverride !== undefined && !isPermissionOverride(opts.permissionOverride),
       `--permission-override is ${oneOf(Object.keys(PERMISSION_OVERRIDE_MODES))}.`],
-  ]) ?? permissionRefusal(provider || "claude", override)?.message ?? null;
+  ]) ?? (automatic ? null : permissionRefusal(provider || "claude", override)?.message ?? null);
 }
 
 /** The first thing wrong with the options of a `dure run` (or a bare `dure
@@ -86,7 +86,10 @@ export function runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn = 
     [true, runParentProblem(opts)],
     [true, launchSelectionProblem(opts)],
     [opts.notify !== undefined && !notifyModes.includes(opts.notify), `--notify is ${oneOf(notifyModes)}.`],
-    [true, permissionProblem(opts, opts.provider || (legacySpawn && opts.agent) || (opts.cloud ? "codex" : "claude"))],
+    // Auto still validates the mode above. Its selected provider must
+    // support that exact mode when the target prepares the plan.
+    [true, permissionProblem(opts, opts.provider || (legacySpawn && opts.agent) || (opts.cloud ? "codex" : "claude"),
+      { automatic: !legacySpawn && opts.provider === "auto" })],
     // Last, so that an option that is wrong is named before a task that is missing.
     [!opts.listEnvironments && !legacySpawn && !prompt,
       opts.lead === true ? `--lead needs the goal: ${task}.` : `Give the task: ${task}.`],

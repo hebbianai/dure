@@ -1,4 +1,6 @@
 import { approvalCapability, approvalRefusal } from "./permission-override.mjs";
+import { PROVIDER_CHOICE, validProviderNotice } from "./contracts/launch-provider.mjs";
+import { validAutomaticSelection } from "./contracts/provider-launch-selection.mjs";
 import { KNOWN_CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
 import { validEnvironmentName } from "./contracts/cloud-environments.mjs";
 import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
@@ -25,13 +27,6 @@ export function cloudTask(task, push) {
   return push ? `${task}\n\n${PUSH_WORDS[[...push][0]]}` : task;
 }
 
-/** Provider Auto stays gated behind #4605 until signed-in measurements land. */
-export function queuedAutoProviderProblem(providerId) {
-  if (providerId === "auto") {
-    return "Pass an explicit --provider with --when-room (for example, --provider claude or --provider codex).";
-  }
-}
-
 export function cloudRunProblem(providerId, opts) {
   if (opts.here && (opts.cloud || opts.cloudIfPossible)) return "Pass --here or a cloud option, not both.";
   if (opts.now && opts.whenRoom) return "Pass --now or --when-room, not both.";
@@ -41,10 +36,7 @@ export function cloudRunProblem(providerId, opts) {
   if (opts.whenRoom && opts.handOff) {
     return "Pass --hand-off without --when-room; hand-off starts immediately.";
   }
-  if (opts.whenRoom) {
-    const autoProblem = queuedAutoProviderProblem(providerId);
-    if (autoProblem) return autoProblem;
-  }
+  if (providerId === "auto" && opts.account !== undefined) return "Choose a service to use a specific account.";
   if (opts.cloudIfPossible) {
     if (opts.cloud) return "Pass --cloud or --cloud-if-possible, not both.";
     if (opts.listEnvironments || opts.environmentId !== undefined || opts.push) {
@@ -106,6 +98,7 @@ export function startSupport(profile, worktree, providerId, choice, executionPro
   if (worktree.kind === "cloud" && providerId === "claude") required.push("agent_spawn.cloud_claude.v1");
   const remote = worktree.kind === "cloud" && providerId === "antigravity";
   if (remote) required.push(REMOTE_WRITER);
+  if (providerId === "auto") required.push(PROVIDER_CHOICE);
   if (unattended) required.push(AGENT_SPAWN_UNATTENDED_CAPABILITY);
   if (startedByAgent === true && acceptsAgentOrigin(profile)) required.push(AGENT_ORIGIN);
   if ((!remote || supportsRemote) && required.every((capability) => profile.expected?.capabilities?.includes(capability))) {
@@ -159,7 +152,14 @@ export function startRequest(request, { prompt, implicitProject, name, prepareOn
  * The caller's receipt parser remains the one owner of its validation. */
 export function startPayload(value, expected, handleSupplied, readReceipt, accountChoice) {
   const notice = value?.accountNotice;
+  const automatic = expected.providerId === "auto";
   const optional = ["presentationProject"];
+  if (automatic) {
+    if (expected.executionProfile !== undefined || accountChoice || !validProviderNotice(value?.providerNotice)) {
+      return { error: "backend_agent_spawn_payload_invalid" };
+    }
+    optional.push("providerNotice");
+  }
   if (validAccountNotice(notice, accountChoice)) optional.push("accountNotice");
   if (!exactKeysWithOptional(value, ["schemaVersion", "receipt", "place", "conversation"], optional) ||
       value.schemaVersion !== 1 || !validProjectPath(value.place?.path) ||
@@ -174,6 +174,15 @@ export function startPayload(value, expected, handleSupplied, readReceipt, accou
     ...(!handleSupplied ? { agentName: actual.agentName } : {}),
     includePresentationProject: value.presentationProject !== undefined,
   };
+  if (automatic) {
+    if (!validAutomaticSelection(actual.providerId, actual.executionProfile, actual.model, wanted.model) || !actual.executionProfile) {
+      return { error: "backend_agent_spawn_payload_invalid" };
+    }
+    wanted.providerId = actual.providerId;
+    wanted.executionProfile = actual.executionProfile;
+    wanted.permissionOverride ??= "require_approvals";
+    if (actual.model !== undefined) wanted.model = actual.model;
+  }
   if (allowsLaunchAccountChange(accountChoice, notice, expected.worktree,
       expected.executionProfile, actual.executionProfile)) {
     wanted.executionProfile = actual.executionProfile;
@@ -183,5 +192,5 @@ export function startPayload(value, expected, handleSupplied, readReceipt, accou
   const parsed = readReceipt({ schemaVersion: value.schemaVersion, receipt: value.receipt,
     ...(value.presentationProject ? { presentationProject: value.presentationProject } : {}),
   }, "preview", wanted);
-  return { ...parsed, place: value.place, conversation: value.conversation, accountNotice: notice };
+  return { ...parsed, place: value.place, conversation: value.conversation, accountNotice: notice, providerNotice: value.providerNotice };
 }

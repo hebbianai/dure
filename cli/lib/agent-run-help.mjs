@@ -36,6 +36,10 @@ ${RUN_PROMPT_HELP}
 
 Provider and account
   --provider ID    Default claude, or codex with --cloud.
+  --provider auto  Takes the service with the most usage left. Uses the
+    selected computer and its allowed logins. Omit --account. The agent
+    must support your model, effort and permissions. With --cloud-if-possible
+    it stays on that computer. --cloud requires a named provider.
 ${RUN_ACCOUNT_HELP}
 ${RUN_LAUNCH_SELECTION_HELP}
 
