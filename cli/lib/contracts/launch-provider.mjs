@@ -50,11 +50,10 @@ export function allFullUntil({ logins, nextRoomAtMs }, now) {
 
 export const PROVIDER_CHECKING = "agent_spawn_provider_checking";
 
-// Older targets can send the same incomplete evidence with a refusal.
-// That affects what we show and when we refresh a read, never a write.
-export function providerCheckIncomplete(code, details) {
-  return code === PROVIDER_CHECKING || (code === "agent_spawn_no_provider_room" &&
-    providerRefusal(details).logins?.some((login) => login.reason === "unconfirmed") === true);
+// A completed check may still have an unconfirmed login, even on
+// current targets. Show its reason and any known reset without retrying.
+export function providerCheckIncomplete(code) {
+  return code === PROVIDER_CHECKING;
 }
 
 const CHECK_DELAY_MS = 3_000;
@@ -88,7 +87,7 @@ export async function prepareWithProviderCheck(body, send, { refusalCode, signal
   try {
     return await send(body, deadlineMs);
   } catch (error) {
-    if (!automatic || refusalCode(error) !== PROVIDER_CHECKING || !canRepeat() ||
+    if (!automatic || !providerCheckIncomplete(refusalCode(error)) || !canRepeat() ||
         (deadlineMs !== undefined && remaining() <= CHECK_DELAY_MS)) throw error;
     onChecking?.();
     await waitForProviderCheck(signal);
