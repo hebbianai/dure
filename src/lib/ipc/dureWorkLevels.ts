@@ -3,6 +3,7 @@ import {
 	type WorkLevelEditV1,
 	type WorkLevelsV1,
 } from "../../../cli/lib/contracts/work-levels.mjs";
+import { type WorkCatalogRead, workLevelSuggestions } from "@/lib/agents/workLevelSuggestions";
 import { t } from "@/lib/i18n";
 import {
 	createDureBackendRequester,
@@ -37,7 +38,9 @@ export function createWorkLevelsClient(invokeCommand?: DureBackendInvoke) {
 	});
 	let epoch = 0;
 	let current: WorkLevelsSnapshot | undefined;
+	let latest: ReturnType<typeof workLevelSuggestions> | undefined;
 	function close() {
+		latest = undefined;
 		epoch++;
 		current = undefined;
 	}
@@ -77,13 +80,24 @@ export function createWorkLevelsClient(invokeCommand?: DureBackendInvoke) {
 			}
 			return (await call(authority))?.snapshot;
 		},
+		suggestions(snapshot: WorkLevelsSnapshot, reads: readonly WorkCatalogRead[]) {
+			if (snapshot !== current) return;
+			latest = workLevelSuggestions(snapshot.routeAuthority, reads);
+			return latest;
+		},
 		async edit(
 			snapshot: WorkLevelsSnapshot,
 			level: WorkLevelEditV1["level"],
 			change: WorkLevelEditV1["change"],
+			editWithout?: ReturnType<typeof workLevelSuggestions>,
 		) {
 			if (snapshot !== current) return;
-			close();
+			// The first edit freezes a whole list. Once reads settle, a
+			// partial list needs consent to this exact set of omissions.
+			if (change.kind === "set" && snapshot.levels[level] === undefined &&
+				(!latest || latest.pending.length || (!latest.complete && editWithout !== latest))) return;
+			epoch++;
+			current = undefined;
 			return call(snapshot.routeAuthority, {
 				schemaVersion: 1, expectedRevision: snapshot.revision, level, change,
 			});
