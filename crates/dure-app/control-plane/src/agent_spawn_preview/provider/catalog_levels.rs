@@ -23,6 +23,11 @@ pub(crate) async fn scope(state: &ServiceState, body: &Value) -> Result<Scope, &
     let logins = allowed_logins(state, &provider, &allowed, now)
         .await
         .map_err(|_| "unconfirmed")?;
+    // No checkable login is different from a restriction or a different
+    // selected login. The client needs to account for an unanswered service.
+    if logins.is_empty() && !allowed.is_restricted() {
+        return Err("unconfirmed");
+    }
     let mut matching = logins
         .into_iter()
         .filter(|(profile, _)| match profile.reference_id() {
@@ -58,9 +63,8 @@ pub(crate) async fn scope(state: &ServiceState, body: &Value) -> Result<Scope, &
     if login.signed_in == Some(false) || login.signed_out.is_some() {
         return Err("signed_out");
     }
-    if profile.reference_id().is_none() && login.account.is_none() {
-        return Err("unconfirmed");
-    }
+    // System credentials can lack an account ID. Compare it when known.
+    // The client still needs separate, current evidence of sign-in.
     Ok(Scope {
         provider,
         profile,
