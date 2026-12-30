@@ -2640,6 +2640,7 @@ pub fn run() {
             hub::host_commands::hub_host_phone_remove,
             hub::commands::hub_start_agent_result,
             hub::commands::hub_session_account_result,
+            hub::commands::hub_provider_move_result,
             hub::commands::hub_agent_setting_result,
             hub::commands::hub_agent_remove_result,
             remote_hmux::remote_hmux_pane_depart_gracefully,

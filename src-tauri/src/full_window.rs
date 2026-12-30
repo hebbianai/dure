@@ -234,6 +234,7 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "hub_tell_host_alert_choices",
     "hub_start_agent_result",
     "hub_session_account_result",
+    "hub_provider_move_result",
     "hub_agent_setting_result",
     "hub_agent_remove_result",
     "hub_git_status_result",

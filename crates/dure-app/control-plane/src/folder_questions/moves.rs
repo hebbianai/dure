@@ -267,7 +267,9 @@ pub(crate) async fn admit(
              agent goes on with {name}. Until then it stays as it is.",
             place.folder
         ),
-    );
+    )
+    // Where it is asked: a phone brings that question into view.
+    .with_details(json!({ "operationId": row_of(agent_id)? }));
     // Recovery, which goes through the accounts it may use, asks about the
     // first, and never in place of what the person asked for.
     let asks = match (&recovery, waiting(state, agent_id).await?) {

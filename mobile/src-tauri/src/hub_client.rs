@@ -314,6 +314,26 @@ pub fn send_session_account(
         .map_err(|error| HubClientError::Protocol(error.to_string()))
 }
 
+/// Read where an agent can go on with another provider, let it, or take a
+/// waiting move back (#2857).
+///
+/// The same round trip as an account switch, with an answer document of its
+/// own; a press's `action_id` lets the desktop recognise a retry.
+///
+/// # Errors
+/// As for [`send_session_account`].
+pub fn send_provider_move(
+    relay: Option<(&str, &str)>,
+    pinned_fingerprint: &str,
+    token: &str,
+    request: HubRequest,
+) -> Result<dure_hub_protocol::provider_move::HubProviderMoveResult, HubClientError> {
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
+    let _ack = handshake_for(&mut tls, token, request)?;
+    dure_hub_protocol::provider_move::read(&mut tls)
+        .map_err(|error| HubClientError::Protocol(error.to_string()))
+}
+
 /// Change one setting of an agent on the paired computer, such as muting its
 /// notifications. The same round trip as the others; the setting carries its
 /// value, so a retry sets the same value again.
