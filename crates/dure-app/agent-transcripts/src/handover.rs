@@ -122,6 +122,10 @@ pub enum Whole<'a> {
     Terminal { room: usize, rests: bool },
 }
 
+/// The last line of a handover that asks for no work.
+pub const WAITS: &str = "Don't start on it yet. Answer in one sentence that you have the work, \
+                         then wait for the person.";
+
 /// The text the new provider is told first: `rows` are the conversation's,
 /// oldest first; `whole` says where the rest of it is, and `by_itself` that
 /// Dure moved it at a limit rather than its person. Where it has too little
@@ -339,9 +343,7 @@ fn text_with(
         )
     } else if turn.finished || !turn.started || matches!(whole, Whole::Terminal { rests: true, .. })
     {
-        "Don't start on it yet. Answer in one sentence that you have the work, then wait for the \
-         person."
-            .to_owned()
+        WAITS.to_owned()
     } else {
         "Go on from where the last turn stopped.".to_owned()
     });

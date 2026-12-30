@@ -3304,6 +3304,40 @@ async fn a_move_that_waits_keeps_a_terminals_unsent_text_uses_real_hmux() {
     fixture.close("provider-move-waits").await;
 }
 
+/// A terminal at rest is told of its work and, last of all, to wait (#2857):
+/// moving it starts nothing, also where its last turn never finished.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_resting_terminal_is_told_to_wait_uses_real_hmux() {
+    let mut fixture = claude_at_a_limit("provider-move-rests", 3 * 60 * 60 * 1000).await;
+    let to_codex = codex_to_go_on_with(&mut fixture).await;
+    let original = fixture.hmux.session(&fixture.source);
+    fixture.write_records(&[asked_for_semicolons()]);
+    state_reporter::report_conversation(
+        &fixture.hmux,
+        &fixture.source,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
+        Some(CONVERSATION),
+    );
+    agent_runtime_transition_apply::apply(&fixture.state, "move-at-rest", to_codex())
+        .await
+        .unwrap();
+    RealHmux::assert_exited(&original).await;
+    let typed = fixture.prompts.requests();
+    assert_eq!(typed.len(), 1);
+    let told = &typed[0].handoff;
+    assert!(told.contains("Export as CSV with semicolons."), "{told}");
+    assert!(told.contains(" and stopped before it finished:"), "{told}");
+    assert!(!told.contains("Go on from where"), "{told}");
+    assert!(
+        told.ends_with(dure_agent_transcripts::handover::WAITS),
+        "{told}"
+    );
+    fixture.close("provider-move-rests").await;
+}
+
 /// Codex may not know the folder that Claude's terminal runs in (#2857). A move,
 /// the person's own or one at a limit, asks first and leaves the terminal
 /// running; Trust alone moves it, with its handover told once.
