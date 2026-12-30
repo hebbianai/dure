@@ -69,6 +69,7 @@ export function GraphInspector({
 		);
 		return (
 			<GraphInputField
+				profileId={profileId}
 				commandApproval={supported}
 				inheritsBypass={inheritsBypass && !!provider && supportsNativeBypass(provider)}
 				key={field}

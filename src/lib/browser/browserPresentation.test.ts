@@ -401,17 +401,11 @@ it("refuses window authority failures before reading the Browser", async () => {
 	}
 });
 
-it("the real presentation entry checks the selected window in Basic and production", async () => {
+it("the real presentation entry checks the selected window in development and production", async () => {
 	try {
-		for (const [storedMode, production] of [
-			[undefined, false],
-			["basic", false],
-			["unknown", false],
-			["pro", true],
-		] as const) {
+		for (const production of [false, true]) {
 			vi.stubEnv("PROD", production);
 			vi.mocked(useStore.getState).mockReturnValue({
-				uiPrefs: { interfaceMode: storedMode },
 				spaces: [],
 			} as unknown as ReturnType<typeof useStore.getState>);
 			await expect(presentBrowserPage(request)).rejects.toMatchObject({

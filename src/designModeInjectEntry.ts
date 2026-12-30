@@ -113,7 +113,7 @@ const api: DesignModeApi = {
 };
 
 /** Install the standalone window bridge explicitly. Merely evaluating the
- * bundle for a Pro capture neither changes the URL nor installs listeners. */
+ * bundle for a capture neither changes the URL nor installs listeners. */
 export function install() {
 	if (injectedConfig()) {
 		if (document.readyState !== "loading") {

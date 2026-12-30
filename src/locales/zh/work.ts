@@ -130,6 +130,8 @@ export const work: Record<string, string> = {
 	"work.new.hasLead": "{project}已有负责人。",
 	"work.new.writeToLead": "写给{name}",
 	"work.new.weekUse": "本周 {percent}%",
+	"work.new.otherAgents": "其他智能体",
+	"work.new.noTurnEndOnWindows": "暂不支持 Windows。Dure 在 Windows 上无法判断回合何时结束。",
 	"work.new.runSettings": "运行设置",
 	"work.cloud.remoteProject": "远程项目",
 	"work.cloud.remoteId": "请输入准确的远程项目 ID。",

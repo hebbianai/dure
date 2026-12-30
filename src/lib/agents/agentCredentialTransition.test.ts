@@ -31,6 +31,7 @@ import {
 	targetSignedOutFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
+import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { t } from "@/lib/i18n";
 import {
 	DureAgentRuntimeChangeRefusal,
@@ -81,6 +82,16 @@ beforeEach(() => {
 });
 
 describe("requestAgentCredentialTransition", () => {
+	it("does not hand an ambiguous pane to an app-owned switch", async () => {
+		mocks.backendRuntime = false;
+		useStore.setState({ agents: [
+			{ ...agent, runtimeBinding: managedBindingFixture({ backendProfileId: "other" }) },
+			agent,
+		] });
+		await expect(agentCredentialPort(agent.id, "local").switch(null)).rejects.toThrow("client_agent_runtime_transition_conflict");
+		expect(mocks.switchManaged).not.toHaveBeenCalled();
+	});
+
 	it.each([false, true])(
 		"publishes progress before preparation and clears it on failure=%s",
 		async (fails) => {

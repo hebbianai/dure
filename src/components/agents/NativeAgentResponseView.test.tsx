@@ -37,6 +37,7 @@ import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { previousBackendFixture } from "@/test/previousBackendFixture";
 import { openSelect } from "@/test/select";
 import { useAgentHostBuildStore } from "@/lib/agents/agentHostBuildRead";
+import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
 import { useStore } from "@/store";
 import {
 	hmuxSessionMetadataFixture,
@@ -220,10 +221,10 @@ beforeEach(() => {
 	useAgentHostBuildStore.setState({ backends: {} });
 	mocks.inputWhileWorking = "idle_only";
 	vi.stubEnv("PROD", false);
-	vi.stubEnv("VITE_DURE_INTERFACE_MODE_POLICY", "");
+
 	useStore
 		.getState()
-		.setUiPrefs({ interfaceMode: "pro", agentFinalResponseOnly: true });
+		.setUiPrefs({ agentFinalResponseOnly: true });
 	mocks.read.mockResolvedValue(reply());
 	// The pane's view is remembered on the Agent record in the store.
 	useStore.setState({ agents: [agent] });
@@ -266,7 +267,7 @@ function olderRelease() {
 	seedAgentHostBuild(agent, "0.2.142");
 }
 
-describe("Pro final response presentation", () => {
+describe("Final response presentation", () => {
 	it("does not cover a terminal with another generation's conversation identity", () => {
 		runtime("waiting", "1", "epoch-replacement");
 		render(view());
@@ -312,36 +313,16 @@ describe("Pro final response presentation", () => {
 		expect(mocks.mounted).toHaveBeenCalledTimes(1);
 		expect(mocks.unmounted).not.toHaveBeenCalled();
 	});
-	it("hides both the setting and presentation after switching to Basic, retaining the saved preference", async () => {
-		render(
-			<>
-				<TerminalPage />
-				{view()}
-			</>,
-		);
+	it("honors a saved final response preference and shows its switch", async () => {
+		render(<><TerminalPage />{view()}</>);
 		await screen.findByText("Final answer");
-		act(() => useStore.getState().setUiPrefs({ interfaceMode: "basic" }));
-		expect(
-			screen.queryByRole("switch", {
-				name: t("settings.terminal.finalResponseOnly.title"),
-			}),
-		).toBeNull();
-		expect(screen.getByRole("textbox")).toBeTruthy();
+		expect(screen.getByRole("switch", { name: t("settings.terminal.finalResponseOnly.title") }).getAttribute("aria-checked")).toBe("true");
 		expect(useStore.getState().uiPrefs.agentFinalResponseOnly).toBe(true);
 	});
-	it("obeys Basic-only build policy even with a saved Beta preference", () => {
-		vi.stubEnv("VITE_DURE_INTERFACE_MODE_POLICY", "basic-only");
-		render(
-			<>
-				<TerminalPage />
-				{view()}
-			</>,
-		);
-		expect(
-			screen.queryByRole("switch", {
-				name: t("settings.terminal.finalResponseOnly.title"),
-			}),
-		).toBeNull();
+	it("offers final response presentation off by default", () => {
+		useStore.getState().setUiPrefs({ agentFinalResponseOnly: DEFAULT_UI_PREFS.agentFinalResponseOnly });
+		render(<><TerminalPage />{view()}</>);
+		expect(screen.getByRole("switch", { name: t("settings.terminal.finalResponseOnly.title") }).getAttribute("aria-checked")).toBe("false");
 		expect(screen.getByRole("textbox")).toBeTruthy();
 		expect(mocks.read).not.toHaveBeenCalled();
 	});
@@ -425,7 +406,7 @@ describe("Pro final response presentation", () => {
 	);
 });
 
-describe("Pro conversation view", () => {
+describe("Conversation view", () => {
 	const conversationName = () => t("agents.nativeChat.conversation");
 	const history = (
 		entries: ProviderConversationTranscriptV1["entries"] = [],
@@ -2260,8 +2241,7 @@ describe("Pro conversation view", () => {
 		).toBe(true);
 	});
 
-	it("shows the Conversation only for a live local terminal of this generation, in Basic too", async () => {
-		act(() => useStore.getState().setUiPrefs({ interfaceMode: "basic" }));
+	it("shows the Conversation only for a live local terminal of this generation", async () => {
 		showConversation();
 		const mounted = render(view());
 		await screen.findByText("First answer");

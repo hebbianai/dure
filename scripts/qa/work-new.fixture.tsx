@@ -104,7 +104,7 @@ useStore.setState((state) => ({ sessionTitle: Object.fromEntries(places.map(({ s
     ? [{ id: "lab", name: "Build box", host: "backend.example.test", port: 22, user: "dure", auth: "key" }] : [],
   accounts: [{ id: accountId, name: "Personal", provider, dir: `/qa/accounts/${accountId}` }],
   installedAgents: [provider], activeAccounts: { [provider]: accountId },
-  uiPrefs: { ...state.uiPrefs, defaultProvider: provider, ...(permissions || settings ? { interfaceMode: "pro" as const } : {}) },
+  uiPrefs: { ...state.uiPrefs, defaultProvider: provider },
 }));
 useWorkNewStore.setState({ open: true, folderWaits: waits, choices: { projectId: scene === "empty" ? null : project.id, hostId: serverScene ? "lab" : null,
   provider, cloud: refusal?.worktree, accountId: scene === "failed" || refusal || serverScene ? null : accountId, model: null, effort: null,

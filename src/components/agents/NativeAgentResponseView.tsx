@@ -6,7 +6,6 @@ import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplay
 import { useNativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { Button } from "@/components/ui/button";
-import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
@@ -45,7 +44,6 @@ export function NativeAgentResponseView({
 	setView: NativeAgentViewPort["setView"];
 	children: ReactNode;
 }) {
-	const mode = useInterfaceMode();
 	const { enabled, runtime, state, view } = useNativeAgentResponseState(agent);
 	// The pane shows only the running session's conversation.
 	const record = nativeConversationRecord(agent, runtime, state, disabled);
@@ -70,11 +68,8 @@ export function NativeAgentResponseView({
 		nativeAgentChatRest({ runtime, state }),
 	);
 	const conversation = view === "conversation" ? live : undefined;
-	// The final-response presentation stays a Pro setting; the Conversation
-	// view itself is offered in Basic and Pro alike.
 	const eligible =
 		live !== undefined &&
-		mode === "pro" &&
 		enabled &&
 		runtime?.attention === "none" &&
 		(state === "working" || state === "waiting");

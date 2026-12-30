@@ -898,12 +898,6 @@ export function validateScenario(scenario) {
   ) {
     errors.push("terminalFontSize must be a half-pixel step between 8 and 30");
   }
-  if (
-    scenario?.interfaceMode !== undefined &&
-    !["basic", "pro"].includes(scenario.interfaceMode)
-  ) {
-    errors.push('interfaceMode must be "basic" or "pro" when provided');
-  }
   errors.push(...validateCaptureStage(scenario?.captureStage, scenario?.viewport));
   for (const [label, size] of [
     ["liveTerminalSize", scenario?.liveTerminalSize],

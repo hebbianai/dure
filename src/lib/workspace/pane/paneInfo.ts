@@ -102,6 +102,7 @@ interface PaneInfoProject
 
 export interface BuildPaneInfoModelInput {
 	paneId: string;
+	hostId?: string;
 	component: string;
 	title: string;
 	spaceId?: string;
@@ -241,7 +242,7 @@ export function buildPaneInfoModel(
 
 	const sessionFields = compactFields([
 		field("runtime", runtime, "runtime"),
-		field("hostId", input.binding?.hostId),
+		field("hostId", input.binding?.hostId ?? input.hostId),
 		field("provider", input.agent?.provider ?? input.provider, "provider"),
 		field("sessionName", metadata?.sessionName),
 		field("sessionId", sessionId),

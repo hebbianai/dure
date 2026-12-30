@@ -1,6 +1,6 @@
 import { DEFAULT_UI_PREFS, type UiPrefs } from "@/lib/settings/uiPrefs";
 import { normalizeQuickCommands } from "@/lib/workspace/pane/quickCommands";
-import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
+import { agentSpawnInteractionPreference } from "@/lib/agents/agentSpawnInteractionPreference";
 import { planUiPrefsUpdate, readUiPrefsSetting } from "./cliSettings";
 
 interface SettingsDependencies {

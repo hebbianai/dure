@@ -1,4 +1,6 @@
 import { agentRuntimeTransitionStatePatch } from "@/lib/agents/agentRuntimeStoreProjection";
+import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { findTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import { exactGenerationConversationIdentity } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { DureAgentRuntimeTransitionResultV1 } from "@/lib/ipc/dureAgentRuntime";
@@ -152,6 +154,10 @@ function agentProjectsManagedRehostTarget(
 	);
 }
 
+function rehostAgent({ agentId, sourceBinding }: ManagedAgentRehostSyncPayload) {
+	return findTargetAgent({ agentId, backendProfileId: managedBackendProfileId({ runtimeBinding: sourceBinding }) });
+}
+
 /** Project the active commit's receipt, never a historical notification.
  * Peer windows recover the current durable projection through startWindowSync. */
 export function applyCommittedManagedAgentRehostProjection(
@@ -176,9 +182,7 @@ export function applyCommittedManagedAgentRehostProjection(
 	let applied = false;
 	const permissionMode = backendReceipt?.launchSelection.permissionMode;
 	useStore.setState((current) => {
-		const currentAgent = current.agents.find(
-			(candidate) => candidate.id === payload.agentId,
-		);
+		const currentAgent = rehostAgent(payload);
 		// Client source drift is not a launch veto; the backend owns the commit.
 		if (!currentAgent) return current;
 		const generationInstalled =
@@ -266,7 +270,7 @@ export function applyCommittedManagedAgentRehostProjection(
 			currentAgent.worktreePath ?? payload.cwd;
 		return {
 			agents: current.agents.map((agent) =>
-				agent.id === payload.agentId ? projected : agent,
+				agent === currentAgent ? projected : agent,
 			),
 			...(!generationInstalled
 				? {
@@ -285,9 +289,7 @@ export function applyCommittedManagedAgentRehostProjection(
 function hasCommittedManagedAgentProjection(
 	payload: ManagedAgentRehostSyncPayload,
 ): boolean {
-	const agent = useStore
-		.getState()
-		.agents.find((candidate) => candidate.id === payload.agentId);
+	const agent = rehostAgent(payload);
 	return agent ? agentProjectsManagedRehostTarget(agent, payload) : false;
 }
 
@@ -380,9 +382,7 @@ export async function commitManagedAgentRehostReceipt(
 		return projected;
 	}
 	const currentState = useStore.getState();
-	const currentAgent = currentState.agents.find(
-		(candidate) => candidate.id === payload.agentId,
-	);
+	const currentAgent = rehostAgent(payload);
 	if (!currentAgent) {
 		return null;
 	}

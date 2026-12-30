@@ -234,7 +234,6 @@ useStore.setState({
 	language,
 	uiPrefs: {
 		...useStore.getState().uiPrefs,
-		interfaceMode: "pro",
 		hiddenToolbarControls: [],
 	},
 	agents: [agent],

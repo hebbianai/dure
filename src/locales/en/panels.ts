@@ -124,7 +124,6 @@ export const panelsEnglishTranslations: Record<string, string> = {
 	"panels.agent.account.copied": "Copied account '{name}' to {host} ({files})",
 	"panels.agent.account.copyFailed": "Account copy failed",
 	"panels.agent.account.loginFailed": "Account login failed",
-	"panels.agent.forkSessionHint": "Right-click: fork session",
 	"panels.agent.window.openDiff": "View diff in a new window",
 	"panels.agent.window.openSourceControl": "Open source control in a new window",
 	"panels.browser.forward": "Forward",
