@@ -36,6 +36,8 @@ ${RUN_PROMPT_HELP}
 
 Provider and account
   --provider ID    Default claude, or codex with --cloud.
+  --provider auto  Takes the service with the most usage left.
+    Omit --account and --cloud.
 ${RUN_ACCOUNT_HELP}
 ${RUN_LAUNCH_SELECTION_HELP}
 
