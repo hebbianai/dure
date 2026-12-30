@@ -8,9 +8,6 @@
 
 mod account_sharing_log;
 mod account_usage;
-pub mod acp_connection_driver;
-mod acp_timeline_bridge;
-mod activity;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
 mod agent_compaction;
@@ -75,56 +72,23 @@ mod agent_spawn_structured;
 mod agent_spawn_support;
 mod agent_start_queue;
 mod asked_folders;
-mod attach_progress;
-mod backend_dispatch_error;
-pub mod backend_log;
 #[cfg(unix)]
 mod backend_runtime_root;
 #[cfg(windows)]
 #[path = "backend_runtime_root_windows.rs"]
 mod backend_runtime_root;
 mod backend_scope;
-mod bounded_log;
 mod browser_service;
 mod chat_limits;
 mod child_result_delivery;
 mod child_result_notices;
 mod child_result_policy;
-pub mod claude_conversation_host;
 pub mod claude_process_relay;
-pub mod claude_sdk_host_client;
-pub mod claude_sdk_host_supervisor;
-pub mod claude_structured_runtime;
-pub mod macos_starter_cleanup;
-pub mod claude_timeline_bridge {
-    mod turn_settings;
-    include!("claude_timeline_bridge.rs");
-
-    #[cfg(test)]
-    #[path = "outcome_tests.rs"]
-    mod tests;
-}
 #[cfg(windows)]
 pub mod cli_command;
-mod codex_app_server_protocol;
-pub mod codex_connection_driver;
-mod codex_connection_driver_protocol;
-mod codex_structured_connection;
-mod codex_timeline_bridge;
-mod control_plane_error;
 mod conversation_folder;
 mod dispatch_deadlines;
-mod exact_path;
-mod file_access;
 mod first_prompt;
-#[cfg(test)]
-pub mod fixture_executable;
-#[cfg(test)]
-pub mod fixture_files;
-#[cfg(test)]
-mod fixture_programs;
-#[cfg(test)]
-mod fixture_stream;
 mod folder_questions;
 mod gateway;
 mod gemini_extension;
@@ -142,26 +106,19 @@ mod hub_run_record;
 mod inbox_wake_policy;
 mod installation_identity;
 mod interaction_wake;
-mod json_rpc_socket_client;
+pub mod macos_starter_cleanup;
 // Hmux's own tests of the reporter use the rest of it.
 #[cfg(all(test, unix))]
 #[allow(dead_code)]
 #[path = "../../../../hmux/crates/hmux-client/src/report_agent_state/late_host.rs"]
 mod late_host;
-mod launch_failures;
 mod limit_menu;
 mod limit_stop;
-mod listed_sign_ins;
 // Claude reads the error output of a hook.
 #[allow(clippy::print_stderr)]
 pub mod managed_claude_hook;
-pub mod managed_conversation_identity;
-#[cfg(all(test, unix))]
-mod managed_create_recovery_test_support;
 #[cfg(any(windows, test))]
 mod managed_launch;
-mod managed_launch_left;
-mod managed_provider_connection;
 mod managed_rehost_preflight;
 pub mod slow_statement_log;
 pub use dure_agent_transcripts::person_home;
@@ -169,7 +126,6 @@ pub use dure_agent_transcripts::person_home;
 pub use managed_launch::managed_launch;
 pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
-mod managed_stop;
 mod managed_structured_runtime;
 pub mod mcp_stdio_relay;
 mod message_sender;
@@ -179,46 +135,25 @@ mod orchestration_event_inspection;
 mod orchestration_invoke;
 mod orchestration_session_observation;
 mod orchestration_wake_inspection;
-mod owned_process_group;
-mod owner_write_access;
 mod person_request;
 mod phone_hub;
 pub mod pi_connection_driver;
-mod pi_session_client;
-mod pi_timeline_bridge;
 mod previous_backend;
-mod primary_checkout;
-#[cfg(unix)]
-mod private_driver_socket;
-#[cfg(windows)]
-#[path = "private_driver_socket_windows.rs"]
-mod private_driver_socket;
-mod private_record;
-mod project_catalog;
 mod project_resolve;
 mod provider_account_name;
-mod provider_account_process;
 mod provider_commands;
 pub mod provider_credential_profile;
-mod provider_executable;
-mod provider_login_observation;
+mod provider_model_catalog;
 mod provider_recovery_api;
-mod provider_sign_in;
 mod refusal_record;
 mod release_use;
 pub use release_use::release_use;
 mod workspace_environment;
 use provider_executable::resolve_provider_executable;
-mod provider_model_catalog;
 mod provider_permission;
-mod provider_timeline_journal;
-mod provider_turn_boundary;
-mod provider_turn_settings;
 mod pull_requests;
 mod request_execution;
-mod reread;
 mod run_links;
-mod runtime_login_failures;
 mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
@@ -234,19 +169,37 @@ mod session_chat_runtime;
 mod signed_folder_trust;
 mod start_attendance;
 mod start_gate;
-mod stdio_connection_driver;
 mod storage_api;
 mod storage_warning;
 mod store_upkeep;
 mod structured_provider_composition;
-mod structured_provider_runtime;
 mod team;
-#[cfg(test)]
-mod timeline_bridge_test_support;
 mod timeline_turns;
-mod wall_clock;
 mod work_claim;
-mod workspace_git;
+
+#[cfg(all(test, unix))]
+use dure_provider_runtime::managed_create_recovery_test_support;
+#[cfg(any(unix, windows))]
+use dure_provider_runtime::private_driver_socket;
+pub use dure_provider_runtime::{
+    acp_connection_driver, backend_log, claude_conversation_host, claude_sdk_host_client,
+    claude_sdk_host_supervisor, claude_structured_runtime, claude_timeline_bridge,
+    codex_connection_driver, managed_conversation_identity,
+};
+use dure_provider_runtime::{
+    acp_timeline_bridge, attach_progress, backend_dispatch_error, bounded_log,
+    codex_structured_connection, control_plane_build_identity, exact_path, file_access,
+    launch_failures, managed_launch_left, managed_provider_connection, managed_stop,
+    owned_process_group, owner_write_access, pi_session_client, pi_timeline_bridge,
+    primary_checkout, private_record, project_catalog, provider_executable, provider_extension,
+    provider_login_observation, provider_sign_in, provider_timeline_journal,
+    provider_turn_boundary, provider_turn_settings, reread, runtime_login_failures,
+    stdio_connection_driver, structured_provider_runtime, wall_clock, workspace_git,
+};
+#[cfg(test)]
+pub use dure_provider_runtime::{fixture_executable, fixture_files};
+#[cfg(test)]
+use dure_provider_runtime::{fixture_programs, fixture_stream, timeline_bridge_test_support};
 
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
@@ -318,14 +271,14 @@ use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
 
 use backend_dispatch_error::{BackendDispatchError, BackendFailureDispositionV1};
-pub use control_plane_error::ControlPlaneError;
+pub use dure_provider_runtime::ControlPlaneError;
+#[cfg(windows)]
+use file_access::made_or_opened;
 pub(crate) use file_access::may_run;
-use file_access::{made_or_opened, owner_append_file, owner_file};
+use file_access::{owner_append_file, owner_file};
 use project_catalog::{register_project, valid_project_id, valid_project_path};
-use wall_clock::now_ms;
-mod control_plane_build_identity;
-mod provider_extension;
 pub use provider_extension::provider_runtime_integration_status;
+use wall_clock::now_ms;
 mod runtime_extension;
 mod workflow_launch;
 

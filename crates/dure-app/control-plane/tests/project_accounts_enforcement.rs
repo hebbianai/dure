@@ -1,13 +1,13 @@
 //! Architectural enforcement test for per-project allowed account sets (#4643, #3734).
 //!
-//! Lists EVERY production site in `dure-control-plane` that picks an account,
+//! Lists EVERY production site in the backend and provider runtime that picks an account,
 //! reads the global recovery policy, computes signed-out automatic switches,
 //! observes a recovery pool, checks an account/provider move boundary, or moves
 //! an agent between projects, with EXACT per-file counts for every tracked
 //! pattern.
 //!
 //! Fails if:
-//! 1. A new call site is added anywhere in `control-plane/src/` — even inside
+//! 1. A new call site is added in either source tree — even inside
 //!    an already-listed file such as `lib.rs` — without being audited here.
 //! 2. Any enforced site stops calling `project_accounts::` (or its audited
 //!    single owner).
@@ -39,7 +39,7 @@ struct AuditedSite {
     counts: &'static [(&'static str, usize)],
 }
 
-/// Every production file under `crates/dure-app/control-plane/src/` that picks
+/// Every production file under the backend and provider source roots that picks
 /// an account, reads the global recovery policy, evaluates a move/start
 /// boundary, or moves an agent between projects.
 const AUDITED_SITES: &[AuditedSite] = &[
@@ -56,7 +56,7 @@ const AUDITED_SITES: &[AuditedSite] = &[
     },
     // Recovery turn preparation (passes effective per-project policy from `agent_recovery.rs`).
     AuditedSite {
-        file: "agent_conversation.rs",
+        file: "provider-runtime/agent_conversation.rs",
         role: SiteRole::Delegates("prepare_agent_recovery_turn_with_policy("),
         counts: &[("prepare_agent_recovery_turn_with_policy(", 1)],
     },
@@ -248,7 +248,7 @@ const AUDITED_SITES: &[AuditedSite] = &[
     },
     // Recovery pool observation (used by recovery, New account choice, and moves).
     AuditedSite {
-        file: "provider_credential_profile.rs",
+        file: "provider-runtime/provider_credential_profile.rs",
         role: SiteRole::Delegates("dure_app::decide_account_move("),
         counts: &[
             (".needs_check()", 6),
@@ -270,7 +270,7 @@ const AUDITED_SITES: &[AuditedSite] = &[
 ];
 
 /// Account-picking, global recovery list, signed-out switch, and move-boundary
-/// patterns counted per production file under `crates/dure-app/control-plane/src/`.
+/// patterns counted per production file under the backend and provider source roots.
 const TRACKED_PATTERNS: &[&str] = &[
     ".keep_refusal(",
     "project_accounts::effective_set_for_agent(",
@@ -387,6 +387,16 @@ fn every_account_picking_site_is_audited_and_asks_project_accounts() {
     let root = src_root();
     let mut files = BTreeMap::new();
     collect_production_files(&root, &root, &mut files);
+    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../provider-runtime/src");
+    let mut providers = BTreeMap::new();
+    collect_production_files(&runtime, &runtime, &mut providers);
+    for (path, source) in providers {
+        assert!(
+            files
+                .insert(format!("provider-runtime/{path}"), source)
+                .is_none()
+        );
+    }
 
     // 1. Verify the single backend owner itself delegates to `dure_app`'s
     // single pure decision functions.

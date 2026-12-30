@@ -479,9 +479,48 @@ describe("shownWorkRow", () => {
 
 describe("alikeAgentDetails", () => {
 	const fixer = (key: string, facts: object = {}) => ({ key, reads: "Fixer\nshop", ...facts });
+	const now = new Date(2027, 0, 10).getTime();
+	const at = (day: number, hour: number) => new Date(2026, 11, day, hour, 40).getTime();
 
 	it("says nothing of an agent that reads like no other", () => {
 		expect(alikeAgentDetails([fixer("a", { branch: "main" }), { key: "b", reads: "Docs", branch: "main" }])).toEqual(new Map());
+	});
+
+	it("keeps the listed agent's branch and dates only its unlisted namesake in the same place", () => {
+		const details = alikeAgentDetails([
+			fixer("known", { branch: "main", startedAt: 1 }),
+			fixer("unlisted", { lastMessageAt: at(24, 15) }),
+			{ key: "elsewhere", reads: "Fixer\nsite", lastMessageAt: at(24, 11) },
+		], "en", now);
+		expect([...details]).toEqual([["known", { where: "main" }], ["unlisted", { lastMessage: "Dec 24" }]]);
+	});
+
+	it("adds the time only to last messages whose dates read alike", () => {
+		const details = alikeAgentDetails([
+			fixer("a", { lastMessageAt: at(24, 15) }),
+			fixer("b", { lastMessageAt: at(24, 9) }),
+			fixer("c", { lastMessageAt: at(22, 9) }),
+		], "en", now);
+		expect(details).toEqual(new Map([
+			["a", { lastMessage: "Dec 24, 3:40 PM" }],
+			["b", { lastMessage: "Dec 24, 9:40 AM" }],
+			["c", { lastMessage: "Dec 22" }],
+		]));
+	});
+
+	it("keeps the usual clock for recent messages, even when two read the same to the minute", () => {
+		const today = new Date(2027, 0, 10, 9, 40).getTime();
+		const yesterday = new Date(2027, 0, 9, 9, 40).getTime();
+		const details = alikeAgentDetails([
+			fixer("a", { lastMessageAt: today }),
+			fixer("b", { lastMessageAt: today + 1000 }),
+			fixer("c", { lastMessageAt: yesterday }),
+		], "en", today + 2000);
+		expect(details).toEqual(new Map([
+			["a", { lastMessage: "9:40 AM" }],
+			["b", { lastMessage: "9:40 AM" }],
+			["c", { lastMessage: "Sat 9:40 AM" }],
+		]));
 	});
 
 	it("tells those that read alike apart by branch, else by folder", () => {
@@ -524,6 +563,10 @@ describe("workRowDetails", () => {
 
 	it("adds nothing to names no other row has", () => {
 		expect(workRowDetails([place("a", "lead", "This computer"), place("b", "docs", "Build server")])).toEqual(new Map());
+	});
+
+	it("keeps unlisted namesakes on one computer plain in the menu bar and quick message box", () => {
+		expect(workRowDetails([place("a", "Fixer", "Studio"), place("b", "Fixer", "Studio")])).toEqual(new Map());
 	});
 
 	it("adds the computer to each row of a name that runs on more than one", () => {

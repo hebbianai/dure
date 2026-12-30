@@ -1,7 +1,7 @@
 #[path = "support/blocking_stream.rs"]
 pub mod blocking_stream;
 
-#[path = "../src/fixture_files.rs"]
+#[path = "../../provider-runtime/src/fixture_files.rs"]
 pub mod fixture_files;
 
 #[path = "../src/fixture_executable.rs"]

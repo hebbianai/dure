@@ -1,6 +1,6 @@
 // Load the log and its dependencies from their normal source directory.
 // A test program calls only the entries used by the module it exercises.
-#[path = "../../src"]
+#[path = "../../../provider-runtime/src"]
 #[allow(dead_code)]
 mod source {
     pub(crate) mod backend_log;
@@ -12,7 +12,7 @@ mod source {
     pub(crate) mod wall_clock;
 }
 
-#[path = "../../src/structured_provider_runtime/error_kind.rs"]
+#[path = "../../../provider-runtime/src/structured_provider_runtime/error_kind.rs"]
 // The log classifies errors but does not perform the runtime's login checks.
 #[allow(dead_code)]
 pub(crate) mod structured_provider_runtime;

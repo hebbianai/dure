@@ -271,6 +271,35 @@ describe("WorkNewComposer Start when there is room", () => {
 		expect(launch).not.toHaveBeenCalled();
 	});
 
+	it("keeps Enter from launching the same task after leaving and reopening New during a queue request", async () => {
+		let refuse!: (error: Error) => void;
+		const queue = vi.fn(() => new Promise<never>((_, reject) => { refuse = reject; }));
+		const launch = vi.fn();
+		const composer = <WorkNewComposer queue={queue} launch={launch} />;
+		const view = render(composer);
+		const queueButton = () => screen.getByRole("button", { name: t("work.new.startWhenRoom") });
+		fireEvent.click(queueButton());
+		expect(queue).toHaveBeenCalledOnce();
+
+		// Selecting a conversation unmounts New. Opening it again keeps the draft.
+		view.unmount();
+		const work = useWorkNewStore.getState();
+		work.close();
+		work.show(work.choices!);
+		render(composer);
+		const input = screen.getByPlaceholderText(t("work.new.placeholder")) as HTMLTextAreaElement;
+		fireEvent.keyDown(input, { key: "Enter" });
+		expect(launch).not.toHaveBeenCalled();
+		expect(input.readOnly).toBe(true);
+		expect(queueButton().getAttribute("aria-busy")).toBe("true");
+		expect(document.querySelector('[data-slot="work-new-starting"]')).toBeNull();
+
+		refuse(new Error("Queue full"));
+		await waitFor(() => expect(input.readOnly).toBe(false));
+		expect(input.value).toBe("Investigate flaky test");
+		expect(queueButton().getAttribute("aria-busy")).toBeNull();
+	});
+
 	it("reuses the same requestId on a second press after a lost answer, and allocates a fresh key when the draft changes", async () => {
 		const queue = vi
 			.fn()

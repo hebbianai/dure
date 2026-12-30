@@ -711,39 +711,12 @@ fn prepare_local_managed_create_launch(
         .validate()
         .map_err(|error| error.to_string())?;
     let home = crate::app_home::person_home_text()?;
-    let selected_provider_state_environment = accounts::prepare_managed_provider_profile(
+    let provider_state_environment = accounts::prepare_managed_provider_profile(
         &provider_id,
         &home,
         credential_id.as_deref(),
         credential_directory.as_deref(),
-    );
-    let (credential_id, credential_generation, provider_state_environment) =
-        match selected_provider_state_environment {
-            Ok(environment) => (credential_id, credential_generation, environment),
-            // A provider that keeps an account's login in the account's folder
-            // would run on the person's own login instead: say why it can't
-            // start rather than resume there.
-            Err(error)
-                if (credential_id.is_some() || credential_directory.is_some())
-                    && dure_app::provider_account_invocation_v1(&provider_id).is_some() =>
-            {
-                return Err(error);
-            }
-            Err(_error) if replace_current => {
-                eprintln!("managed exact Resume credential fallback: invalid_profile");
-                (
-                    None,
-                    None,
-                    accounts::prepare_managed_provider_profile(
-                        &provider_id,
-                        &home,
-                        None,
-                        None,
-                    )?,
-                )
-            }
-            Err(error) => return Err(error),
-        };
+    )?;
     Ok(hmux::ManagedCreateLaunch {
         replace_current,
         idempotency_key,
@@ -1928,22 +1901,26 @@ mod tests {
         assert!(caps.features.contains(&"ssh.host-key-asks-v1"));
     }
 
-    #[test]
-    fn exact_resume_falls_back_before_a_stale_credential_can_reject_launch() {
-        let launch = prepare_local_managed_create_launch(
+    fn prepare_account_launch(
+        provider: &str,
+        credential_id: Option<&str>,
+        credential_directory: Option<&str>,
+        replace_current: bool,
+    ) -> Result<super::hmux::ManagedCreateLaunch, String> {
+        prepare_local_managed_create_launch(
             super::managed_create_resolution::ManagedCreateCommandPayload {
-                replace_current: true,
+                replace_current,
                 idempotency_key: "resume-source-create".into(),
                 session_id: "resume-source-session".into(),
                 workspace_id: "resume-workspace".into(),
-                provider_id: "fixture".into(),
+                provider_id: provider.into(),
                 conversation_id: Some("resume-conversation".into()),
                 permission_mode: hmux_client::PermissionMode::Default,
-                credential_id: Some("stale-account".into()),
-                credential_directory: None,
-                credential_generation: Some(9),
+                credential_id: credential_id.map(String::from),
+                credential_directory: credential_directory.map(String::from),
+                credential_generation: credential_id.map(|_| 9),
                 cwd: "/tmp".into(),
-                command: "fixture".into(),
+                command: provider.into(),
                 initial_prompt: None,
                 rows: 24,
                 columns: 80,
@@ -1951,43 +1928,95 @@ mod tests {
                 terminal_default_colors: Default::default(),
             },
         )
-        .expect("replace-current must fall back to provider default");
-
-        assert!(launch.credential_id.is_none());
-        assert!(launch.credential_generation.is_none());
-        assert!(launch.provider_state_environment.values().is_empty());
     }
 
-    /// An Antigravity account that can't be prepared never resumes on the
-    /// person's own login, which a launch without the account would use.
+    fn assert_same_profile_error(
+        provider: &str,
+        id: Option<&str>,
+        directory: Option<&str>,
+        prefix: &str,
+    ) {
+        let prepare = |replace_current| {
+            prepare_account_launch(provider, id, directory, replace_current)
+                .map(|launch| (launch.credential_id, launch.credential_generation))
+        };
+        let error = prepare(false).expect_err("a new start must reject the profile");
+        assert!(error.starts_with(prefix), "{provider}: {error}");
+        assert_eq!(prepare(true), Err(error), "{provider}: {directory:?}");
+    }
+
     #[test]
-    fn an_antigravity_exact_resume_never_falls_back_to_the_person_s_own_login() {
-        for (credential_id, credential_directory) in [
-            (Some("acc-agy"), None),
-            (Some("acc-agy"), Some("/nonexistent/.dure/accounts/antigravity-work")),
-        ] {
-            let refused = prepare_local_managed_create_launch(
-                super::managed_create_resolution::ManagedCreateCommandPayload {
-                    replace_current: true,
-                    idempotency_key: "resume-agy-create".into(),
-                    session_id: "resume-agy-session".into(),
-                    workspace_id: "resume-workspace".into(),
-                    provider_id: "antigravity".into(),
-                    conversation_id: Some("549a466f-1b1a-4923-93fb-2d0ab52d9a51".into()),
-                    permission_mode: hmux_client::PermissionMode::Default,
-                    credential_id: credential_id.map(String::from),
-                    credential_directory: credential_directory.map(String::from),
-                    credential_generation: Some(9),
-                    cwd: "/tmp".into(),
-                    command: "agy".into(),
-                    initial_prompt: None,
-                    rows: 24,
-                    columns: 80,
-                    terminal_env: None,
-                    terminal_default_colors: Default::default(),
+    fn exact_resume_rejects_invalid_accounts_just_like_a_new_start() {
+        let home = tempfile::tempdir().unwrap();
+        let _environment = crate::test_environment::TestEnvironment::set([(
+            dure_agent_transcripts::person_home::VARIABLE,
+            home.path(),
+        )]);
+        for provider in ["codex", "claude", "antigravity", "fixture"] {
+            let missing = format!("/nonexistent/.dure/accounts/{provider}-work");
+            assert_same_profile_error(
+                provider,
+                Some("stale-account"),
+                None,
+                "credential_directory_required:",
+            );
+            assert_same_profile_error(
+                provider,
+                None,
+                Some(&missing),
+                "credential_reference_required:",
+            );
+            assert_same_profile_error(
+                provider,
+                Some("acc-work"),
+                Some(&missing),
+                if cfg!(windows) {
+                    "credential_multiple_accounts_unsupported:"
+                } else {
+                    "credential_directory_untrusted:"
                 },
             );
-            assert!(refused.is_err(), "{credential_directory:?}");
+
+            let launch = prepare_account_launch(provider, None, None, true).unwrap();
+            assert!(launch.credential_id.is_none());
+            assert!(launch.credential_generation.is_none());
+            assert!(launch.provider_state_environment.values().is_empty());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exact_resume_rejects_removed_linked_and_conflicting_account_folders() {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path();
+        let _environment = crate::test_environment::TestEnvironment::set([("HOME", home)]);
+        let accounts = crate::app_home::app_root_under(home).join("accounts");
+        std::fs::create_dir_all(&accounts).unwrap();
+        let account = accounts.join("codex-work");
+        let link = accounts.join("codex-link");
+        let id = Some("acc-work");
+        let untrusted = "credential_directory_untrusted:";
+        assert_same_profile_error("codex", id, account.to_str(), untrusted);
+
+        std::fs::create_dir(&account).unwrap();
+        std::os::unix::fs::symlink(&account, &link).unwrap();
+        assert_same_profile_error("codex", id, link.to_str(), untrusted);
+
+        let launch = prepare_account_launch("codex", id, account.to_str(), true).unwrap();
+        assert_eq!(launch.credential_id.as_deref(), id);
+        assert_eq!(launch.credential_generation, Some(9));
+
+        for provider in ["codex", "claude"] {
+            let conflict = accounts.join(format!("{provider}-conflict"));
+            std::fs::create_dir(&conflict).unwrap();
+            std::fs::create_dir_all(home.join(format!(".{provider}/rules"))).unwrap();
+            std::fs::write(conflict.join("rules"), b"private").unwrap();
+            assert_same_profile_error(
+                provider,
+                id,
+                conflict.to_str(),
+                "credential_overlay_wrong_type:",
+            );
         }
     }
 
