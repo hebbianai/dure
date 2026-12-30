@@ -68,6 +68,60 @@ describe("shared New transport", () => {
 			createAgentStartClient(invoke).start(body, authority),
 		).rejects.toThrow();
 	});
+	it("previews a level with both overrides and returns the exact list revision the host used", async () => {
+		const login = { kind: "credential_reference", reference_id: "work", credential_generation: "g1" } as const;
+		const workLevel = { kind: "medium", providerId: "codex", executionProfile: login } as const;
+		const question = {
+			workLevel, effort: "high", permissionOverride: "require_approvals",
+			projectId: "proj-a", interactionPreference: "native_cli",
+		} as const;
+		const picked = { kind: "medium", levelRevision: 3, reason: "override", effort: "high" };
+		const result = {
+			schemaVersion: 1, providerId: "codex", executionProfile: login,
+			providerNotice: { reason: "room", window: "weekly", leftPercent: 72, workLevel: picked },
+			model: "opaque-id", effort: "high", levelRevision: 3,
+		};
+		const invoke = vi.fn(async () => response(result));
+		const client = createAgentStartClient(invoke);
+		await expect(client.suggestWorkLevel(question, authority)).resolves.toEqual({
+			provider: "codex", profile: login, levelRevision: 3,
+			model: "opaque-id", effort: "high", notice: result.providerNotice,
+		});
+		expect(invoke).toHaveBeenCalledWith("dure_backend_request", expect.objectContaining({
+			operation: "agent_spawn.suggest_provider",
+			body: { schemaVersion: 1, providerId: "auto", hasSetupCommand: false, ...question },
+		}));
+		for (const changed of [
+			{ providerId: "claude" }, { model: undefined }, { levelRevision: 2 }, { effort: "low" },
+			{ model: "bad\nmodel" }, { providerNotice: result.providerNotice.workLevel },
+			{ providerNotice: { ...result.providerNotice, workLevel: { ...picked, reason: "fixed" } } },
+			{ executionProfile: { ...login, credential_generation: "g2" } },
+			{ providerNotice: { ...result.providerNotice, workLevel: { ...picked, kind: "easy" } } },
+		]) {
+			const other = createAgentStartClient(async () => response({ ...result, ...changed }));
+			await expect(other.suggestWorkLevel(question, authority)).rejects.toThrow();
+		}
+		await expect(client.suggestWorkLevel({ ...question, workLevel: { ...workLevel, levelRevision: 4 } }, authority)).rejects.toThrow();
+	});
+
+	it("does not retry a work level without its project or the required capabilities", async () => {
+		const invoke = vi.fn().mockRejectedValue({
+			code: "backend_transport_capability_missing",
+			message: "missing capability",
+			details: { capability: "project_accounts.v1" },
+		});
+		const client = createAgentStartClient(invoke);
+		await expect(client.suggestWorkLevel({
+			workLevel: { kind: "hard" }, projectId: "proj-a", permissionOverride: "require_approvals",
+		}, authority)).rejects.toThrow();
+		expect(invoke).toHaveBeenCalledOnce();
+		await expect(client.suggestWorkLevel({
+			workLevel: { kind: "easy", executionProfile: { kind: "provider_default" } },
+			permissionOverride: "require_approvals",
+		}, authority)).rejects.toThrow();
+		expect(invoke).toHaveBeenCalledOnce();
+	});
+
 	it("asks only the selected host for a provider, without a note or start key", async () => {
 		const result = {
 			schemaVersion: 1,
