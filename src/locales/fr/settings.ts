@@ -1185,7 +1185,7 @@ export const settings: Record<string, string> = {
 	"settings.storage.revealInFolder": "Afficher dans le dossier",
 	"settings.macosPerms.fullDisk.desc": "Recommandé lorsque des projets, worktrees ou fichiers liés symboliquement touchent des dossiers protégés par macOS",
 	"settings.general.defaultProvider.title": "Agent par défaut",
-	"settings.general.defaultProvider.desc": "Auto choisit le service qui a le plus de quota disponible.",
+	"settings.general.defaultProvider.desc": "Auto choisit l’agent qui a le plus de quota disponible.",
 	"settings.general.defaultProvider.moved": "Auto se base désormais sur le quota restant. Les nouveaux agents utilisent toujours {label}. Sélectionnez Auto pour activer ce choix.",
 	"settings.general.defaultProvider.auto": "Auto",
 	"settings.shortcuts.unassign": "Retirer l'attribution",
