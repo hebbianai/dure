@@ -1613,6 +1613,9 @@ describe("dure backend install", () => {
         const script = spawn("/bin/sh", ["-c", under(shell, command)], { env: host.environment, stdio: ["pipe", "pipe", "ignore"] });
         const closed = new Promise((resolve) => script.once("exit", resolve));
         await waiting;
+        // What a client on Windows sends meanwhile (`keepAnswersComing`) isn't its end.
+        script.stdin.write("\n\n");
+        await new Promise((resolve) => setTimeout(resolve, 300));
 
         const running = processesOf(host.home);
         expect(running.some(({ command: [program] }) => /curl$/.test(program))).toBe(true);
@@ -1656,6 +1659,22 @@ describe("dure backend install", () => {
         script.stdin.end("no\n");
         expect(await closed).not.toBe(0);
         host.untouched();
+      });
+
+      it.each(SHELLS)("takes the client's answer after its empty lines, and only the right one, under %s", async (_name, shell) => {
+        for (const [answer, goesOn] of [["0".repeat(32), true], ["1".repeat(32), false]]) {
+          const host = await realHost();
+          const command = under(shell, hostDownloadCommand("0".repeat(32), { root: BACKEND_PAYLOAD_ROOT, url: URL_OF_PAYLOAD, size: host.payload.length }));
+          const script = spawn("/bin/sh", ["-c", command], { env: host.environment, stdio: ["pipe", "pipe", "ignore"] });
+          let said = "";
+          script.stdout.on("data", (chunk) => {
+            if (!said.includes("step approve\n") && `${said}${chunk}`.includes("step approve\n")) script.stdin.end(`\n\n${answer}\n`);
+            said += chunk;
+          });
+          script.stdin.write("\n");
+          await new Promise((resolve) => script.once("close", resolve));
+          expect(said.includes("step extract\n")).toBe(goesOn);
+        }
       });
 
       /** Runs the install on a host whose download fails for its own reason,
