@@ -345,6 +345,7 @@ describe("split pane launcher", () => {
 	it("preserves the inherited SSH host for both terminal and agent selection", async () => {
 		setDesktopPlatform("windows");
 		useStore.setState({
+			installedAgents: ["claude", "codex", "antigravity"],
 			sshHosts: [
 				{
 					id: "ssh-1",

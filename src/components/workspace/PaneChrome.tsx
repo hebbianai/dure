@@ -16,7 +16,8 @@ import {
   SquareSplitHorizontal,
   SquareSplitVertical,
   Undo2,
-  X,} from "lucide-react";
+  X,
+} from "lucide-react";
 import { Titled } from "@/components/ui/tooltip";
 import { PaneChromeIcon } from "@/components/workspace/PaneChromeIcon";
 import {
@@ -139,8 +140,6 @@ function PaneAgentIcon({ agent }: { agent: Agent }) {
 /** One DockView group is one pane. This native header is the pane's drag surface,
  * not a second navigation layer; pane-specific controls stay in the content. */
 export function PaneChrome(props: IDockviewPanelHeaderProps) {
-  // 기본 모드 간소화(2026-08-31): 세션 분리 창(Expand)과 managed 승격 방패는
-  // 멀티윈도우·런타임 오케스트레이션 표면이라 pro에서만 그린다.
   const isGroupActive = useDockviewGroupActive(props.api);
   const floating = useDockviewPaneFloating(props.api);
   const desktopId = useWorkspaceRuntimeDesktopId();

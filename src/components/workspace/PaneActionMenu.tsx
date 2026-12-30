@@ -250,7 +250,7 @@ function SubmenuContent({
 function DropdownItems({ sections, selectItem, foldedHeader }: MenuItemsProps) {
   return visibleSections(sections, "dropdown", foldedHeader).map((section, sectionIndex) => (
     <div key={section.id} role="presentation">
-      {sectionIndex > 0 && <DropdownMenuSeparator />}
+      {sectionIndex > 0 && <DropdownMenuSeparator className="only:hidden" />}
       {section.items.map((item) =>
         isSubmenu(item) ? (
           <DropdownMenuSub key={item.id}>
@@ -284,7 +284,7 @@ function DropdownItems({ sections, selectItem, foldedHeader }: MenuItemsProps) {
 function ContextItems({ sections, selectItem }: MenuItemsProps) {
   return visibleSections(sections, "context").map((section, sectionIndex) => (
     <div key={section.id} role="presentation">
-      {sectionIndex > 0 && <ContextMenuSeparator />}
+      {sectionIndex > 0 && <ContextMenuSeparator className="only:hidden" />}
       {section.items.map((item) =>
         isSubmenu(item) ? (
           <ContextMenuSub key={item.id}>

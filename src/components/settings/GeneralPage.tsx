@@ -22,7 +22,6 @@ export function InterfaceSettings() {
     hiddenToolbarControls: ui.hiddenToolbarControls,
   });
 
-
   return (
     <>
       <SettingsSection first label={t("settings.common.app")}>
@@ -43,35 +42,35 @@ export function InterfaceSettings() {
       <DictationModelSection />
       {hiddenControls.length > 0 && (
         <SettingsSection label={t("settings.general.section.interface")}>
-            <SettingRow
-              title={t("settings.general.hiddenControls.title")}
-              desc={t("settings.general.hiddenControls.desc")}
-            >
-              <div className="flex flex-col items-end gap-1">
-                {hiddenControls.map((control) => (
-                  <div key={control.id} className="flex items-center gap-2">
-                    <span className="text-xs text-muted-foreground">
-                      {t(control.labelKey)}
-                    </span>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      onClick={() =>
-                        setUi({
-                          hiddenToolbarControls: withAgentToolbarControlRestored(
-                            ui.hiddenToolbarControls,
-                            control.id,
-                          ),
-                        })
-                      }
-                    >
-                      {t("settings.general.hiddenControls.restore")}
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            </SettingRow>
+          <SettingRow
+            title={t("settings.general.hiddenControls.title")}
+            desc={t("settings.general.hiddenControls.desc")}
+          >
+            <div className="flex flex-col items-end gap-1">
+              {hiddenControls.map((control) => (
+                <div key={control.id} className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    {t(control.labelKey)}
+                  </span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() =>
+                      setUi({
+                        hiddenToolbarControls: withAgentToolbarControlRestored(
+                          ui.hiddenToolbarControls,
+                          control.id,
+                        ),
+                      })
+                    }
+                  >
+                    {t("settings.general.hiddenControls.restore")}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </SettingRow>
         </SettingsSection>
       )}
 

@@ -215,6 +215,13 @@ describe("refreshInstalledProviders", () => {
   });
 });
 
+it.each(["macos", "linux"] as const)("offers non-core Antigravity only once installed on %s", (platform) => {
+  expect(availableProviders([], platform)).toEqual(["claude", "codex", "kimi"]);
+  expect(availableProviders(["gemini", "antigravity"], platform)).toEqual([
+    "claude", "codex", "kimi", "antigravity", "gemini",
+  ]);
+});
+
 describe("available launch providers on Windows", () => {
 	it("excludes agents that need the POSIX turn-end plugin even when installed", () => {
 		useStore.setState({ installedAgents: Object.keys(PROVIDERS) as Provider[] });

@@ -42,7 +42,8 @@ export interface ProviderLaunchRow {
 }
 
 /**
- * Launcher rows in the same order as New. The command preview reads the same projected
+ * Launcher rows in quick-start rank: what this machine has first, catalog
+ * order inside each group. The command preview reads the same projected
  * launch-defaults the spawn applies, so the row never promises a permission
  * posture the run won't have.
  */

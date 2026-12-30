@@ -109,7 +109,7 @@ export function availableProviders(
   platform: DesktopPlatform = detectDesktopPlatform(),
 ): Provider[] {
   return orderedProviders(installed).filter((id) =>
-    (PROVIDERS[id].featured || installed.includes(id)) && canLaunchProvider(id, platform),
+    (PROVIDERS[id].core || installed.includes(id)) && canLaunchProvider(id, platform),
   );
 }
 

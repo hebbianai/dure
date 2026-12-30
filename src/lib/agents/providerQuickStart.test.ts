@@ -1,22 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { quickStartProviders } from "@/lib/agents/providerQuickStart";
 
-// The order shared by the provider menu and its buttons.
+// The shape availableProviders() produces: catalog order, core first because
+// the three core providers are the first three catalog keys, then whatever
+// else the PATH probe found.
 const AVAILABLE = ["claude", "codex", "kimi", "gemini", "cursor"] as const;
 
 describe("quickStartProviders", () => {
-	it("keeps featured providers ahead of other installed providers", () => {
+	/** The bug this function exists for: an uninstalled core provider must not
+	 *  take a button from one the user actually has. */
+	it("puts installed providers ahead of core-but-absent ones", () => {
 		expect(quickStartProviders(AVAILABLE, ["claude", "gemini"], 3)).toEqual([
 			"claude",
+			"gemini",
 			"codex",
-			"kimi",
 		]);
 	});
 
-	it("keeps the offered order regardless of installation probe order", () => {
+	it("keeps catalog order inside each group", () => {
 		expect(
-			quickStartProviders(AVAILABLE, ["cursor", "gemini", "codex"], 5),
-		).toEqual(AVAILABLE);
+			quickStartProviders(AVAILABLE, ["cursor", "gemini", "codex"], 3),
+		).toEqual(["codex", "gemini", "cursor"]);
 	});
 
 	/** Before the PATH probe resolves, installedAgents is empty — the row still

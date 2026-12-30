@@ -265,6 +265,27 @@ describe("pane action menu", () => {
 });
 
 describe("pane action menu surfaces", () => {
+  it("separates agent actions immediately after the pane group", async () => {
+    const built = buildPaneActionMenuSections(builderArgs());
+    const pane = built.findIndex((section) => section.id === "pane");
+    expect(built[pane + 1].id).toBe("agent");
+    render(<OpenedDropdown sections={built} />);
+    const rows = rowsIn(await screen.findByRole("menu")).map((row) => row?.trim());
+    const restart = rows.indexOf(t("agents.restart.action"));
+    expect(restart).toBeGreaterThan(0);
+    expect(rows.slice(restart - 1, restart + 4)).toEqual([
+      "---", t("agents.restart.action"), t("agents.keepAwake.on"), t("agents.followChecks.on"), "---",
+    ]);
+  });
+
+  it("omits the agent group and its divider on a pane without an agent", async () => {
+    const built = buildPaneActionMenuSections(builderArgs({ agent: undefined }));
+    expect(built.some((section) => section.id === "agent")).toBe(false);
+    render(<OpenedDropdown sections={built} />);
+    const rows = rowsIn(await screen.findByRole("menu"));
+    expect(rows.join("|")).not.toContain("---|---");
+  });
+
   it("copies a bounded transcript from the pane dropdown submenu", async () => {
     const copyTranscript = vi.fn();
     const menuSections = buildPaneActionMenuSections(

@@ -1,6 +1,6 @@
 // 상단 바 자원 위젯 — CPU·메모리·세션 수·워크스페이스 볼륨 여유.
 //
-// Pro에서 설정(외관 > 상태 표시줄 > 자원 관리자)으로 켜고 끈다. 기본은 꺼짐.
+// The resource monitor is off by default. Enable it under Appearance & language → Status bar.
 // 렌더하지 않을 때는 폴링도 시작하지 않는다 — 안 보이는 사람에게는
 // 주기적인 표본 하나도 돌지 않아야 한다.
 //

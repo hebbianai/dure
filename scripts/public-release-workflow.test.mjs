@@ -475,7 +475,7 @@ test("keeps the selection and signed assets for the promotion and recovery windo
   expect(upload("build", "release-assets-").with["retention-days"]).toBe(90);
 });
 
-test("only the protected build step receives signing credentials and offers the Beta interface", () => {
+test("only the protected build step receives signing credentials", () => {
   const compile = workflow.jobs.build.steps.find(
     (step) => step.name === "Compile frontend and desktop app",
   );

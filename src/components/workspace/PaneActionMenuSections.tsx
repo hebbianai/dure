@@ -420,21 +420,25 @@ export function buildPaneActionMenuSections({
       items: narrowActions,
     });
   }
-  sections.push({
-    id: "pane", items: paneActions,
-    extra: agent ? (dropdown) => {
-      const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
-      return (
-        <>
-          {dropdown && <AgentMenuEntry menuId={panelId} action="goal" />}
-          {dropdown && <AgentMenuEntry menuId={panelId} action="move" />}
-          <AgentRestartItem agent={agent} Item={Item} />
-          <AgentKeepAwakeItem agent={agent} Item={Item} />
-          <AgentFollowChecksItem agent={agent} Item={Item} />
-        </>
-      );
-    } : undefined,
-  });
+  sections.push({ id: "pane", items: paneActions });
+  if (agent) {
+    sections.push({
+      id: "agent",
+      items: [],
+      extra: (dropdown) => {
+        const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
+        return (
+          <>
+            {dropdown && <AgentMenuEntry menuId={panelId} action="goal" />}
+            {dropdown && <AgentMenuEntry menuId={panelId} action="move" />}
+            <AgentRestartItem agent={agent} Item={Item} />
+            <AgentKeepAwakeItem agent={agent} Item={Item} />
+            <AgentFollowChecksItem agent={agent} Item={Item} />
+          </>
+        );
+      },
+    });
+  }
 
   const placementActions: PaneActionMenuSection["items"] = [];
   const moveTargets = spaces.filter((space) => space.id !== desktopId && space.kind !== "popout");
