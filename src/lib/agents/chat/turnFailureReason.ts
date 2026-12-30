@@ -147,7 +147,7 @@ export const TURN_FAILURE_REASONS = Object.keys(REASON_COPY) as readonly TurnFai
 
 /** Only codes for Dure's own sentences have translations. For older rows
  * and codes a newer backend added, keep the message as written. */
-export function cloudTurnFailure(code?: string | null) {
+export function cloudTurnFailure(code?: string | null, message?: string | null) {
 	const vars = { name: "Codex Cloud", provider: "Codex", version: "0.179.0" };
 	switch (code) {
 		case "cloud_cli_missing":
@@ -158,6 +158,8 @@ export function cloudTurnFailure(code?: string | null) {
 			return { key: "work.cloud.signIn", vars };
 		case "cloud_environment_unavailable":
 			return { key: "work.cloud.publish", vars };
+		case "cloud_start_refused":
+			return message ? { key: "work.cloud.startRefusedWithMessage", vars: { message } } : { key: "work.cloud.startRefused" };
 		case "cloud_turn_failed":
 			return { key: "agents.chat.cloudContactLost.check" };
 		case "cloud_not_resumable":
@@ -174,7 +176,7 @@ export function cloudTurnFailure(code?: string | null) {
 export function turnErrorDetail(
 	{ code, message }: { code?: string | null; message: string },
 ): TurnFailureDetail {
-	return cloudTurnFailure(code) ?? message;
+	return cloudTurnFailure(code, message) ?? message;
 }
 
 /** What a provider's own cause says about a generic provider error, first

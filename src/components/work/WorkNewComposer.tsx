@@ -617,6 +617,10 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 							terminal={terminal}
 							state={state}
 							cause={cause}
+							onStartOn={(startOn) => {
+								const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
+								if (state.attempt && !current.sending) void sendAttempt({ ...state.attempt, startOn }, false);
+							}}
 							failure={failureDetails && error ? { text: error, details: failureDetails } : undefined}
 							onInstalled={() => {
 								setCause(undefined);

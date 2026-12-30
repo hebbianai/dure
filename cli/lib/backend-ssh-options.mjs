@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { win32 } from "node:path";
+
 /**
  * The fixed `ssh -o` options every backend profile connection runs with, in
  * the order passed. The app's backend client passes the same ones
@@ -34,6 +37,36 @@ export const PROFILE_SSH_OPTIONS = Object.freeze([
   "ServerAliveInterval=15",
   "ServerAliveCountMax=3",
 ]);
+
+/**
+ * The `ssh` a backend profile connects with. On Windows it is the system's
+ * own, by its full path, whatever PATH names first: it is the one that knows
+ * Windows' key agent, and it refuses a private key that other accounts can
+ * open. Null where that optional part of Windows is missing.
+ */
+export function profileSshProgram({
+  platform = process.platform,
+  systemRoot = process.env.SystemRoot,
+  exists = existsSync,
+} = {}) {
+  if (platform !== "win32") return "ssh";
+  const program = win32.join(systemRoot || "C:\\Windows", "System32", "OpenSSH", "ssh.exe");
+  return exists(program) ? program : null;
+}
+
+/**
+ * `path` as the value of an ssh option that names a file. ssh splits such a
+ * value at spaces and expands `%` and `${…}` in it. Unix paths reach it under
+ * plain names of Dure's own (`pinBackendSshMaterial`). A Windows path is
+ * quoted, with `/` and each `%` doubled; null for one that ssh would read as
+ * another, since nothing escapes `${`.
+ */
+export function sshOptionPath(path, platform = process.platform) {
+  if (platform !== "win32") return path;
+  return path.includes("${") || path.includes('"')
+    ? null
+    : `"${path.replaceAll("\\", "/").replaceAll("%", "%%")}"`;
+}
 
 /**
  * The known_hosts name a profile's pinned keys are filed under: the address

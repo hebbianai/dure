@@ -2615,6 +2615,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_next_start_waits_for_the_completion_commit_to_release_the_turn() {
+        let (dir, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let (bridge, _incoming) =
+            take_over((dir.path(), "end.sock"), &binding, &service, true, &[]).await;
+        let sequence = bridge.sequence.lock().await;
+        let mut ending = std::pin::pin!(end_turn(&bridge));
+        assert!(futures_util::poll!(&mut ending).is_pending());
+        let intent = AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: AgentTurnIdV1::new("next-turn").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("next-message").unwrap(),
+            input: "Continue".into(),
+            requested_at_ms: 1,
+        };
+        let mut next = bridge.start_turn(&binding, &intent);
+        assert!(futures_util::poll!(&mut next).is_pending());
+        drop(sequence);
+        ending.await;
+        drop(next);
+        assert!(!bridge.activity().await.working);
+    }
+
+    #[tokio::test]
     async fn context_usage_keeps_only_the_last_window_of_this_turn() {
         for (compact, window, expected) in [
             (true, None, vec![]),

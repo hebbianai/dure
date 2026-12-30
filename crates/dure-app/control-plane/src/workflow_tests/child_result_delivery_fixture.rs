@@ -543,6 +543,7 @@ pub(super) struct RecordingCommands {
     steer_ids: StdMutex<Vec<String>>,
     lacks_steering: AtomicBool,
     steer_refusal: StdMutex<Option<&'static str>>,
+    pub(super) start_refusal: StdMutex<Option<&'static str>>,
     /// Whether a Stop drops the steers it took but never read, as Claude
     /// drops a steer it has not reached its next step for.
     drops_steers: AtomicBool,
@@ -597,6 +598,14 @@ impl AgentProviderCommands for RecordingCommands {
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a> {
         self.inputs.lock().unwrap().push(intent.input.clone());
+        if let Some(code) = *self.start_refusal.lock().unwrap() {
+            return Box::pin(async move {
+                Err(crate::agent_conversation::AgentProviderCommandErrorV1::new(
+                    code,
+                    "the provider did not take the start",
+                ))
+            });
+        }
         Box::pin(async { Ok(json!({ "accepted": true })) })
     }
 

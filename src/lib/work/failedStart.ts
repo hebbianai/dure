@@ -66,7 +66,7 @@ export function failedStep(
 	const worktree = asRecord(planned.worktree);
 	const providerId = typeof planned.providerId === "string" ? planned.providerId : undefined;
 	const cloud = worktree?.kind === "cloud";
-	const sentence = cloud && providerId ? cloudProvider(providerId as Provider)?.failure(errorCode) : undefined;
+	const sentence = cloud && providerId ? cloudProvider(providerId as Provider)?.failure(errorCode, detail) : undefined;
 	return {
 		stage,
 		errorCode,

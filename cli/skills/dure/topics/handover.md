@@ -10,7 +10,8 @@ new job. When your job is done, say so, so that you can be ended.
 ### When you have too much to do
 
 Give away a part that can go on independently when that would help and the
-person and project allow it. Otherwise keep going. For example:
+person and project allow it. Count what will still come in for that part, not
+only what is open now. Otherwise keep going. For example:
 
 ```sh
 dure run --hand-off "Review the tests in crates/x for #4890 and tell me what fails"

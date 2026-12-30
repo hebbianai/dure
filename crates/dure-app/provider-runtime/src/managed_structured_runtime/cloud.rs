@@ -14,6 +14,19 @@ pub mod repository;
 
 pub const TASK_LIMIT: &str = "Codex Cloud can't take more tasks on this login right now.";
 
+/// What a cloud turn's error says to an agent that leads. A refused start
+/// records Codex's own line alone, or nothing, so it gets the sentence that
+/// the clients put around that line.
+pub fn failure_words(code: &str, message: &str) -> String {
+    match (code, message) {
+        ("cloud_start_refused", "") => "Codex Cloud didn't start this task.".to_owned(),
+        ("cloud_start_refused", line) => {
+            format!("Codex Cloud didn't start this task. Codex said: “{line}”")
+        }
+        (_, message) => message.to_owned(),
+    }
+}
+
 /// The branch a cloud agent's changes are pushed to, the same for its whole
 /// conversation.
 pub fn result_branch(binding: &AgentInteractionBindingV1) -> String {
@@ -223,4 +236,18 @@ pub fn valid_github_name(name: &str) -> bool {
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     })
+}
+
+#[cfg(test)]
+#[test]
+fn an_agent_that_leads_gets_the_sentence_around_the_clouds_line() {
+    assert_eq!(
+        failure_words("cloud_start_refused", "try  later"),
+        "Codex Cloud didn't start this task. Codex said: “try  later”"
+    );
+    assert_eq!(
+        failure_words("cloud_start_refused", ""),
+        "Codex Cloud didn't start this task."
+    );
+    assert_eq!(failure_words("cloud_task_limit", TASK_LIMIT), TASK_LIMIT);
 }

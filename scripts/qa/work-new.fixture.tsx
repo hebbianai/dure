@@ -13,6 +13,7 @@ import { withCheckout } from "@/lib/work/newAgentCheckout";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentFixture } from "@/test/agentFixtures";
+import { cloudStartRefused } from "@/qa/cloudStartRefused";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "project";
@@ -47,6 +48,7 @@ const original = bridge.invoke.bind(bridge);
 const route = serverScene
   ? testDureBackendRouteAuthority("qa-remote-backend", "qa-remote-gen", "build-box")
   : testDureBackendRouteAuthority("qa-backend", "qa-generation");
+const refusal = scene.startsWith("cloud-refused") ? cloudStartRefused(scene.includes("long"), route.backend) : undefined;
 const answer = (result: unknown) => ({ schemaVersion: 1, backendId: route.backend.id, backendGeneration: route.backend.generation, routeAuthority: route, result });
 bridge.invoke = async (command, args = {}) => {
   if (command === "dure_backend_profiles" && serverScene) {
@@ -90,6 +92,8 @@ bridge.invoke = async (command, args = {}) => {
         providerNotice: { reason: "room", leftPercent: 77, window: "weekly", accountName: "Work", resetsAtMs } });
     }
     if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "Review the cache and explain why the refresh is slow." });
+    if (refusal && args.operation === "agent_spawn.start") return answer(refusal.start);
+    if (refusal && args.operation === "agent_spawn.choose_place") return answer(refusal.place);
     if (args.operation === "agent_spawn.start" && (args.body as { prepareOnly?: boolean })?.prepareOnly) {
       if (scene.startsWith("auto-wait")) return new Promise(() => {});
       if (scene.startsWith("auto-incomplete")) {
@@ -148,7 +152,8 @@ useStore.setState((state) => ({ sessionTitle: Object.fromEntries(places.map(({ s
   defaultProviderUpgrade: moved ? "moved" : undefined,
 }));
 useWorkNewStore.setState({ open: true, folderWaits: waits, choices: { projectId: scene === "empty" || older ? null : project.id, hostId: serverScene ? "lab" : null,
-  provider, accountId: scene === "failed" || serverScene || (automatic && !untouched) ? null : accountId, ...(automatic ? { autoProvider: untouched ? undefined : true, accountChoice: "app_selected" as const } : {}), model: null, effort: null, permission: scene === "server-override" ? "auto_edit" : "inherit", name: null, reportsTo: null,
+  provider, cloud: refusal?.worktree, accountId: scene === "failed" || refusal || serverScene || (automatic && !untouched) ? null : accountId, ...(automatic ? { autoProvider: untouched ? undefined : true, accountChoice: "app_selected" as const } : {}), model: null, effort: null,
+  permission: scene === "server-override" ? "auto_edit" : "inherit", name: null, reportsTo: null,
 } });
 useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ sending: waits, body: scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));
 if (settings || permissions) useStore.setState({
@@ -184,13 +189,13 @@ if (settings) {
   };
   requestAnimationFrame(expand);
 }
-if (scene === "failed") {
-  // Sends the note once, then opens the details of the failure.
+if (scene === "failed" || refusal) {
+  // Send once. Only the details scene opens the failure.
   let sent = false;
   const step = () => {
     const form = document.querySelector("form");
     const view = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("common.viewErrorDetails")}"]`);
-    if (view) return view.click();
+    if (view) return refusal ? undefined : view.click();
     if (form && !sent) { sent = true; form.requestSubmit(); }
     setTimeout(step, 100);
   };

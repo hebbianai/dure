@@ -61,7 +61,7 @@ pub(super) fn agent_notice(
         facts.push(format!("and you ran {commands} {unit} yourself"));
     }
     format!(
-        "{ADVICE_OPENING}{}. If part of your work can go on independently, you can hand it off. For example, `dure run --hand-off \"Review the tests in crates/x for #4890 and tell me what fails\"`. Dure won't tell you again in this episode.",
+        "{ADVICE_OPENING}{}. Every step makes you read your whole conversation again. Decide before your next step: can another agent take over a part of your work, including what will still come in for it? If so, hand it off now, for example with `dure run --hand-off \"Review the tests in crates/x for #4890 and tell me what fails\"`. If not, say why in one sentence and carry on. Dure won't tell you again in this episode.",
         facts.join("; ")
     )
 }
@@ -270,9 +270,9 @@ mod notice_tests {
         };
         assert_eq!(
             agent_notice(&r, &senders, 42, 210),
-            r#"Dure: you may have too much to do. In the last 3 hours you compacted 7 times, 1 h 30 min of it holding you up; you got 42 messages: 18 from roadmap-2662, 11 from the person and 13 from 6 other agents; and you ran 210 commands yourself. If part of your work can go on independently, you can hand it off. For example, `dure run --hand-off "Review the tests in crates/x for #4890 and tell me what fails"`. Dure won't tell you again in this episode."#
+            r#"Dure: you may have too much to do. In the last 3 hours you compacted 7 times, 1 h 30 min of it holding you up; you got 42 messages: 18 from roadmap-2662, 11 from the person and 13 from 6 other agents; and you ran 210 commands yourself. Every step makes you read your whole conversation again. Decide before your next step: can another agent take over a part of your work, including what will still come in for it? If so, hand it off now, for example with `dure run --hand-off "Review the tests in crates/x for #4890 and tell me what fails"`. If not, say why in one sentence and carry on. Dure won't tell you again in this episode."#
         );
         let fast = Reading { held_ms: 0, ..r };
-        assert!(agent_notice(&fast, &[], 0, 0).contains("you compacted 7 times. If part"));
+        assert!(agent_notice(&fast, &[], 0, 0).contains("you compacted 7 times. Every step"));
     }
 }

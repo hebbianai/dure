@@ -281,6 +281,56 @@ describe("agent spawn query contract", () => {
       expect(JSON.stringify(report)).not.toContain("private path");
     });
 
+  it.each([true, false])("quotes a refused cloud start and explains a supplied key (%s)", async (supplied) => {
+    const root = temporaryRoot();
+    const { profile, socketPath } = managedLocalCatalog(root, ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1",
+      "agent_spawn.cloud.v1", "agent_spawn.choose_place.v1"], { backendId: "fixture" });
+    let applied;
+    const backend = localBackendServer(profile, ({ operation, body }) => {
+      if (operation === "agent_spawn.choose_place") return { schemaVersion: 1, destination: { kind: "cloud", refused: {
+        agentId: applied.plan.agentId, operationId: applied.operationId, code: "cloud_start_refused", alternative: "spare",
+      } } };
+      const { note, place, name, prepareOnly, ...settings } = body;
+      applied = succeededStructuredReceipt({ ...settings, agentName: name, agentNameSupplied: true,
+        projectId: place.projectId, promptDigest: "sha256:" + createHash("sha256").update(note).digest("hex") });
+      const preview = receipt(applied.plan.request);
+      preview.plan = applied.plan;
+      applied.state = "retry_required";
+      applied.recovery = { kind: "retry_required", stage: "structured_prompt_delivery", failed_attempt: 1,
+        inputs: applied.completed.pop().inputs, error_code: "cloud_start_refused", error_detail: "<b>not today</b>" };
+      return { schemaVersion: 1, receipt: prepareOnly ? preview : applied,
+        place: { kind: "project", projectId: place.projectId, path: root },
+        conversation: prepareOnly ? null : { conversation: "personal-start", seq: 1 } };
+    });
+    try {
+      await listen(backend.server, socketPath);
+      const result = await runCliAsync(root, ["run", "--cloud", "--provider", "codex", "--project", "dure",
+        "--name", "worker", "--no-parent", ...(supplied ? ["--idempotency-key", "given"] : []), prompt],
+      { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stdout).toContain("Codex Cloud didn't start this task. Codex said: “<b>not today</b>”");
+      expect(result.stdout.match(/<b>not today<\/b>/g)).toHaveLength(1);
+      expect(result.stdout).toContain("Login “spare” has room. To start it there, run the same command with --account spare.");
+      expect(result.stdout.includes("new --idempotency-key")).toBe(supplied);
+      expect(backend.requests.filter(({ operation }) => operation === "agent_spawn.choose_place")
+        .map(({ body }) => body.idempotencyKey)).toEqual([applied.plan.request.idempotencyKey]);
+    } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+  });
+
+  it("says only that the cloud didn't start a task when Codex said nothing", () => {
+    const request = { providerId: "codex", worktree: { kind: "cloud" } };
+    const recovery = { stage: "structured_prompt_delivery", error_code: "cloud_start_refused" };
+    expect(runReceiptGuidance({ receipt: { plan: { request }, recovery } })).toBe("Codex Cloud didn't start this task.");
+  });
+
+  it("names the need for a new key even when no other login has room", () => {
+    const request = { providerId: "codex", worktree: { kind: "cloud" } };
+    const recovery = { stage: "structured_prompt_delivery", error_code: "cloud_start_refused" };
+    const receipt = { plan: { request }, recovery };
+    expect(runReceiptGuidance({ receipt, cloudRefusal: { suppliedKey: true } }))
+      .toBe("Codex Cloud didn't start this task. Use a new --idempotency-key.");
+  });
+
   it("explains the cloud task limit without telling the person to fix setup or replay the task", () => {
     const request = { providerId: "codex", worktree: { kind: "cloud" } };
     const recovery = { stage: "structured_prompt_delivery", error_code: "cloud_task_limit" };
