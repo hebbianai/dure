@@ -46,6 +46,8 @@ impl From<&AgentSpawnPreviewIntentV1> for Settings {
 }
 
 type Answer = Result<Value, BackendDispatchError>;
+// A different kind, override or observed revision is a different question.
+type Question = (Settings, Option<super::work::Request>);
 
 /// Only live callers keep their question alive. An equal concurrent caller
 /// waits for the same result. When the initializer leaves, another waiter
@@ -53,7 +55,7 @@ type Answer = Result<Value, BackendDispatchError>;
 /// reads can outlive it. They hold no pending selection or launch.
 #[derive(Default)]
 pub(crate) struct Queue {
-    pending: Mutex<Vec<(Settings, Weak<OnceCell<Answer>>)>>,
+    pending: Mutex<Vec<(Question, Weak<OnceCell<Answer>>)>>,
     active: Mutex<()>,
     pub(super) late: super::lookup::LateChecks,
     pub(super) warmed: Mutex<std::collections::BTreeSet<dure_app::ProviderIdV1>>,
@@ -62,8 +64,8 @@ pub(crate) struct Queue {
 impl Queue {
     async fn ask<F: Future<Output = Answer>>(
         &self,
-        settings: Settings,
-        read: impl FnOnce(Settings, Instant) -> F,
+        settings: Question,
+        read: impl FnOnce(Question, Instant) -> F,
     ) -> Answer {
         // Waiting for another model consumes the same budget as its checks.
         // The final allocation read may finish after a check times out so a
@@ -79,9 +81,9 @@ impl Queue {
 
     async fn queued<F: Future<Output = Answer>>(
         &self,
-        settings: Settings,
+        settings: Question,
         deadline: Instant,
-        read: impl FnOnce(Settings, Instant) -> F,
+        read: impl FnOnce(Question, Instant) -> F,
     ) -> Answer {
         let cell = {
             let mut pending = self.pending.lock().await;
@@ -125,8 +127,35 @@ pub(crate) async fn read(state: &ServiceState, request: &BackendRequest) -> Answ
         ));
     }
     let invalid = || BackendDispatchError::terminal("agent_spawn_request_invalid");
-    let mut settings: Settings =
-        serde_json::from_value(request.body.clone()).map_err(|_| invalid())?;
+    let mut body = request.body.clone();
+    if body.get("workLevel").is_some() {
+        if !request
+            .expected
+            .required_capabilities
+            .iter()
+            .any(|cap| cap == super::work::CAPABILITY)
+        {
+            return Err(BackendDispatchError::terminal(
+                "backend_capability_required",
+            ));
+        }
+        if body["providerId"] != "auto"
+            || !body["workLevel"].is_object()
+            || body.get("model").is_some()
+        {
+            return Err(invalid());
+        }
+        body.as_object_mut()
+            .ok_or_else(invalid)?
+            .remove("providerId");
+    }
+    let level = body
+        .as_object_mut()
+        .and_then(|object| object.remove("workLevel"))
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| invalid())?;
+    let mut settings: Settings = serde_json::from_value(body).map_err(|_| invalid())?;
     if settings.schema_version != 1
         || settings.send_delivery.is_some() && settings.interaction_preference.is_none()
     {
@@ -141,16 +170,30 @@ pub(crate) async fn read(state: &ServiceState, request: &BackendRequest) -> Answ
     };
     state
         .provider_suggestions
-        .ask(settings, |settings, deadline| async move {
-            let (choice, notice) =
-                super::select(state, settings, None, &project_set, deadline).await?;
-            let mut result = json!({"schemaVersion":1,"providerId":choice.provider_id,
+        .ask(
+            (settings, level),
+            |(settings, level), deadline| async move {
+                let (choice, notice) = super::select(
+                    state,
+                    settings,
+                    None,
+                    &project_set,
+                    level.as_ref(),
+                    deadline,
+                )
+                .await?;
+                let mut result = json!({"schemaVersion":1,"providerId":choice.provider_id,
             "executionProfile":choice.execution_profile,"providerNotice":notice});
-            if let Some(model) = choice.settings.model {
-                result["model"] = json!(model);
-            }
-            Ok(result)
-        })
+                if let Some(work) = notice.get("workLevel") {
+                    result["levelRevision"] = work["levelRevision"].clone();
+                    result["effort"] = work["effort"].clone();
+                }
+                if let Some(model) = choice.settings.model {
+                    result["model"] = json!(model);
+                }
+                Ok(result)
+            },
+        )
         .await
 }
 
@@ -159,8 +202,11 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn query(command: bool) -> Settings {
-        serde_json::from_value(json!({"schemaVersion":1, "hasSetupCommand":command})).unwrap()
+    fn query(command: bool) -> Question {
+        (
+            serde_json::from_value(json!({"schemaVersion":1, "hasSetupCommand":command})).unwrap(),
+            None,
+        )
     }
 
     #[tokio::test]
@@ -168,7 +214,7 @@ mod tests {
         let queue = Queue::default();
         let calls = AtomicUsize::new(0);
         let active = AtomicUsize::new(0);
-        let check = |_: Settings, _: Instant| async {
+        let check = |_: Question, _: Instant| async {
             assert_eq!(active.fetch_add(1, Ordering::SeqCst), 0);
             let count = calls.fetch_add(1, Ordering::SeqCst);
             tokio::task::yield_now().await;
@@ -186,8 +232,11 @@ mod tests {
         assert_eq!(queue.ask(query(false), check).await.unwrap(), 2);
     }
 
-    fn model(value: &str) -> Settings {
-        serde_json::from_value(json!({"schemaVersion":1,"model":value})).unwrap()
+    fn model(value: &str) -> Question {
+        (
+            serde_json::from_value(json!({"schemaVersion":1,"model":value})).unwrap(),
+            None,
+        )
     }
 
     #[tokio::test(start_paused = true)]
@@ -197,7 +246,7 @@ mod tests {
         let first = queue.ask(model("first"), |_, _| std::future::pending());
         tokio::pin!(first);
         assert!(futures_util::poll!(first.as_mut()).is_pending());
-        let skipped = |_: Settings, _: Instant| async { panic!("obsolete probe") };
+        let skipped = |_: Question, _: Instant| async { panic!("obsolete probe") };
         {
             let obsolete = queue.ask(model("second"), skipped);
             tokio::pin!(obsolete);

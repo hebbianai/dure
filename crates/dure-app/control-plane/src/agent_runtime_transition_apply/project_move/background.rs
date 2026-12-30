@@ -1129,18 +1129,28 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn only_a_live_claude_that_names_the_conversation_is_counted() {
+        use std::io::Read as _;
         use std::os::unix::process::CommandExt as _;
 
         // A conversation of its own: another run of this test may be alive.
         let conversation = format!("conversation-{}", std::process::id());
         let start = |name: &str| {
-            std::process::Command::new("/bin/sh")
+            let mut started = std::process::Command::new("/bin/sh")
                 .arg0(name)
-                .args(["-c", "read _", &format!("/history/{conversation}.jsonl")])
+                .args([
+                    "-c",
+                    "echo; read _",
+                    &format!("/history/{conversation}.jsonl"),
+                ])
                 .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
                 .spawn()
-                .unwrap()
+                .unwrap();
+            // The process table can show the shell before it shows its
+            // arguments. Once the shell has said a line, it shows them.
+            let said = started.stdout.as_mut().unwrap();
+            said.read_exact(&mut [0; 1]).unwrap();
+            started
         };
         let (mut claude, mut other) = (start("claude"), start("editor"));
         let found = super::running(&conversation).unwrap();

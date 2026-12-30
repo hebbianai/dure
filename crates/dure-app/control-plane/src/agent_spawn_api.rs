@@ -181,6 +181,7 @@ struct PreviewInput<'a> {
     worktree_base_reconciliation: WorktreeBaseReconciliation,
     recorded_at_ms: i64,
     start: Option<StartIdentity<'a>>,
+    work: Option<&'a dure_app::WorkLevelStartV1>,
     start_folder: Option<&'a str>,
 }
 
@@ -270,6 +271,7 @@ pub(crate) async fn preview_with_start_folder(
             worktree_base_reconciliation: WorktreeBaseReconciliation::Exact,
             recorded_at_ms,
             start: None,
+            work: None,
             start_folder,
         },
     )
@@ -296,6 +298,7 @@ pub(crate) async fn preview_with_service_resolved_base(
             worktree_base_reconciliation: WorktreeBaseReconciliation::ServiceResolved,
             recorded_at_ms,
             start: None,
+            work: None,
             start_folder: None,
         },
     )
@@ -311,9 +314,9 @@ pub(crate) async fn preview_for_start(
     project: ProjectProjection,
     request: AgentSpawnPreviewIntentV1,
     recorded_at_ms: i64,
-    identity: (StartIdentity<'_>, bool),
+    identity: (StartIdentity<'_>, bool, Option<&dure_app::WorkLevelStartV1>),
 ) -> Result<AgentSpawnJournalReceiptV1, String> {
-    let (start, service_resolved_base) = identity;
+    let (start, service_resolved_base, work) = identity;
     preview_inner(
         store,
         agent_providers,
@@ -324,6 +327,7 @@ pub(crate) async fn preview_for_start(
             request,
             recorded_at_ms,
             start: Some(start),
+            work,
             worktree_base_reconciliation: if service_resolved_base {
                 WorktreeBaseReconciliation::ServiceResolved
             } else {
@@ -348,6 +352,7 @@ async fn preview_inner(
         worktree_base_reconciliation,
         recorded_at_ms,
         start,
+        work,
         start_folder,
     } = input;
     let authority = spawn_authority(backend_id, backend_generation, project)?;
@@ -415,7 +420,7 @@ async fn preview_inner(
             start.is_some_and(|start| start.started_by_agent),
             dure_app_sqlite::AgentSpawnOptions {
                 start_folder,
-                work_level: None,
+                work_level: work,
             },
             |plan| {
                 let plan = if plan.request.permission_mode

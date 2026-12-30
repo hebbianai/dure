@@ -31,6 +31,7 @@ pub(super) struct ProfileFit {
     offers_provider_choice: bool,
     /// Reading and editing the lists is separate from starting by kind.
     stores_work_levels: bool,
+    offers_work_level_choice: bool,
 }
 
 /// Every capability a request or a subscription from one of the app's
@@ -48,6 +49,9 @@ pub(super) fn profile_fit(expected: &ExpectedBackend) -> ProfileFit {
             .iter()
             .any(|declared| declared == capability)
     };
+    let offers_provider_choice = declares(SUGGEST_PROVIDER)
+        && declares("agent_spawn.provider_choice.v1")
+        && declares("agent_spawn.start.v1");
     ProfileFit {
         missing_capabilities: app_capabilities()
             .into_iter()
@@ -55,9 +59,9 @@ pub(super) fn profile_fit(expected: &ExpectedBackend) -> ProfileFit {
             .collect(),
         takes_folder_answers: declares(FOLDER_ANSWERS),
         stores_work_levels: declares(WORK_LEVELS),
-        offers_provider_choice: declares(SUGGEST_PROVIDER)
-            && declares("agent_spawn.provider_choice.v1")
-            && declares("agent_spawn.start.v1"),
+        offers_provider_choice,
+        offers_work_level_choice: offers_provider_choice
+            && declares(dure_backend_client::WORK_LEVEL_CAPABILITY),
         protocol_supported: compare_version(&expected.protocol.minimum, &APP_PROTOCOL).is_le()
             && compare_version(&expected.protocol.maximum, &APP_PROTOCOL).is_ge(),
     }
@@ -108,6 +112,7 @@ mod tests {
                 takes_folder_answers: true,
                 offers_provider_choice: true,
                 stores_work_levels: true,
+                offers_work_level_choice: true,
             }
         );
     }
@@ -154,6 +159,7 @@ mod tests {
                 takes_folder_answers: true,
                 offers_provider_choice: true,
                 stores_work_levels: true,
+                offers_work_level_choice: true,
             }
         );
     }
@@ -172,6 +178,7 @@ mod tests {
                 takes_folder_answers: false,
                 offers_provider_choice: true,
                 stores_work_levels: true,
+                offers_work_level_choice: true,
             }
         );
     }
@@ -187,12 +194,23 @@ mod tests {
     }
 
     #[test]
+    fn storing_work_levels_does_not_qualify_a_host_for_level_starts() {
+        let mut older = this_release();
+        older.retain(|cap| cap != dure_backend_client::WORK_LEVEL_CAPABILITY);
+        let fit = profile_fit(&expected(older, (1, 0), (1, 0)));
+        assert!(fit.stores_work_levels && fit.offers_provider_choice);
+        assert!(!fit.offers_work_level_choice);
+        assert!(fit.missing_capabilities.is_empty());
+    }
+
+    #[test]
     fn manual_starts_still_fit_when_either_half_of_auto_is_absent() {
         for absent in [SUGGEST_PROVIDER, "agent_spawn.provider_choice.v1"] {
             let mut older = this_release();
             older.retain(|capability| capability != absent);
             let fit = profile_fit(&expected(older, (1, 0), (1, 0)));
             assert!(!fit.offers_provider_choice);
+            assert!(!fit.offers_work_level_choice);
             assert!(fit.missing_capabilities.is_empty());
         }
     }

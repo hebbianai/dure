@@ -54,6 +54,7 @@ export interface DureBackendProfileSummary extends DureBackendProfileChoice {
 	/** The host declared both the read-only suggestion and the Auto start. */
 	offersProviderChoice?: true;
 	storesWorkLevels?: true;
+	offersWorkLevelChoice?: true;
 }
 
 const MAX_MISSING_CAPABILITIES = 1024;
@@ -138,6 +139,8 @@ export async function listDureBackendProfiles(): Promise<
 			protocolSupported: entry.protocolSupported,
 			...(entry.takesFolderAnswers === true && { takesFolderAnswers: true as const }),
 			...(workLevelStorageAvailable(entry) && { storesWorkLevels: true as const }),
+			...(entry.protocolSupported === true && entry.offersProviderChoice === true &&
+				entry.offersWorkLevelChoice === true && { offersWorkLevelChoice: true as const }),
 			...(entry.offersProviderChoice === true && { offersProviderChoice: true as const }),
 		};
 	});
