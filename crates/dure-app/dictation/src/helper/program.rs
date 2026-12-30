@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use hmux_local_platform::local_peer_identity::socket_peer_audit_token;
@@ -38,7 +38,7 @@ unsafe extern "C" {
     fn CFRunLoopStop(rl: *mut std::ffi::c_void);
 }
 
-/// Once a recording starts, Dure reads the sound as it comes.
+/// How long to wait for Dure to read the sound or close after an error.
 const DURE_TIMEOUT: Duration = Duration::from_secs(10);
 
 enum Event {
@@ -103,42 +103,44 @@ fn capture<D>(
     stream.set_write_timeout(Some(DURE_TIMEOUT))?;
     let mut dure = wire::Teller::new(stream.try_clone()?, &key);
     let (events, happened) = mpsc::channel();
-    let open = Arc::new(AtomicBool::new(false));
+    let opening = Arc::new(AtomicBool::new(true));
     std::thread::spawn({
-        let from = stream.try_clone()?;
-        let (events, open) = (events.clone(), Arc::clone(&open));
+        let (events, opening) = (events.clone(), Arc::clone(&opening));
         move || {
             // Dure says nothing: this returns when it closes its side. A word
             // would be somebody else's, and ends it as well. A signal while
             // waiting for the person's permission answer never ends it early.
-            let _ = wire::closes(&from, None);
+            let _ = wire::closes(&stream, None);
             let _ = events.send(Event::Closed);
             // Nobody waits for the person's answer any more.
-            if !open.load(Ordering::SeqCst) {
+            if opening.load(Ordering::SeqCst) {
                 std::process::exit(0);
             }
         }
     });
-    let device = match start(&events) {
+    let started = start(&events);
+    opening.store(false, Ordering::SeqCst);
+    let device = match started {
         Ok(device) => device,
-        Err(DictationError::MicrophoneNotAllowed) => {
-            dure.tell(&Said::NotAllowed)?;
-            return Ok(true);
-        }
-        Err(DictationError::MicrophoneMissing) => {
-            dure.tell(&Said::NoMicrophone)?;
-            return Ok(true);
-        }
-        Err(DictationError::MicrophoneUnavailable(detail)) => {
-            dure.tell(&Said::Failed(detail))?;
-            return Ok(true);
-        }
         Err(error) => {
-            dure.tell(&Said::Failed(error.to_string()))?;
+            let reply = match error {
+                DictationError::MicrophoneNotAllowed => Said::NotAllowed,
+                DictationError::MicrophoneMissing => Said::NoMicrophone,
+                DictationError::MicrophoneUnavailable(detail) => Said::Failed(detail),
+                other => Said::Failed(other.to_string()),
+            };
+            dure.tell(&reply)?;
+            // Dure may still need our live process to authenticate the socket.
+            // Ignore any format or samples queued before opening failed.
+            let until = Instant::now() + DURE_TIMEOUT;
+            while let Some(left) = until.checked_duration_since(Instant::now()) {
+                if !matches!(happened.recv_timeout(left), Ok(Event::Say(_))) {
+                    break;
+                }
+            }
             return Ok(true);
         }
     };
-    open.store(true, Ordering::SeqCst);
     while let Ok(Event::Say(said)) = happened.recv() {
         dure.tell(&said)?;
     }
@@ -218,7 +220,6 @@ mod tests {
     use crate::helper::{launch, recording};
     use std::os::unix::net::UnixListener;
     use std::process::{Child, Command};
-    use std::time::Instant;
 
     const SERVICE: &str = "DURE_TEST_DICTATION_SERVICE";
     const KEY: wire::Key = [7; 32];
@@ -237,16 +238,20 @@ mod tests {
         assert_eq!(socket_peer_audit_token(stream.as_fd()).unwrap()[5], parent);
         capture(stream, key, |events| {
             std::fs::write(Path::new(&socket).with_extension("ready"), []).unwrap();
-            match std::env::var("DURE_TEST_INPUT").unwrap().as_str() {
+            let input = std::env::var("DURE_TEST_INPUT").unwrap();
+            match input.as_str() {
                 "denied" => Err(DictationError::MicrophoneNotAllowed),
                 "missing" => Err(DictationError::MicrophoneMissing),
-                "sound" => {
+                "sound" | "failed" => {
                     events
                         .send(Event::Say(Said::Opened(Format {
                             channels: 1,
                             sample_rate: 16_000,
                         })))
                         .unwrap();
+                    if input == "failed" {
+                        return Err(DictationError::MicrophoneUnavailable("busy".into()));
+                    }
                     Teller(events.clone()).hear(&[0.25; 320]);
                     Ok(())
                 }
@@ -329,10 +334,12 @@ mod tests {
     }
 
     #[test]
-    fn refusal_expires_even_if_the_app_keeps_the_connection() {
-        let (child, stream) = delayed_accept("denied");
+    fn opening_failure_expires_even_if_the_app_keeps_the_connection() {
+        let (mut child, stream) = delayed_accept("failed");
+        stream.set_read_timeout(Some(DURE_TIMEOUT)).unwrap();
         let mut from = wire::Hearer::new(&stream, &KEY);
-        assert_eq!(from.hear().unwrap(), Some(Said::NotAllowed));
+        assert_eq!(from.hear().unwrap(), Some(Said::Failed("busy".into())));
+        assert!(child.try_wait().unwrap().is_none());
         exits(child, DURE_TIMEOUT + Duration::from_secs(2));
         assert_eq!(from.hear().unwrap(), None);
     }
