@@ -121,6 +121,7 @@ pub(crate) async fn invoke(
         )
         .await;
         state.agent_runtime_changes.announce(id);
+        state.compactions.queue_changed(id);
     }
     let batch = state.store.wake_batch(id).await.map_err(unavailable)?;
     let mut answer =

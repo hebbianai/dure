@@ -52,7 +52,7 @@ async fn next_turn(state: &ServiceState, busy: &mut BusyCoordinator) {
         .unwrap();
 }
 
-async fn database(state: &ServiceState) -> sqlx::SqlitePool {
+pub(super) async fn database(state: &ServiceState) -> sqlx::SqlitePool {
     sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
     )

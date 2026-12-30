@@ -4,6 +4,8 @@ use super::*;
 /// A Run was discovered, its conversation changed or its file grew.
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     use futures_util::{StreamExt, stream::FuturesUnordered};
+    use tokio::sync::broadcast::error::RecvError;
+    let mut notifications = state.agent_conversations.state_notifications();
     let pending = &state.compactions.pending;
     let accepted = pending.clone();
     state
@@ -11,6 +13,7 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
         .service()
         .on_accepted_input(move |id| accepted.changed(id));
     state.wait_for_mutation_authority().await;
+    queue_wait::seed(&state).await;
     state.compactions.restore_actions(&state).await;
     let mut after = None;
     while let Ok(page) = state
@@ -34,6 +37,17 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     let mut active = std::collections::BTreeSet::new();
     loop {
         tokio::select! {
+            () = state.compactions.queue_deadline() => {},
+            event = notifications.recv() => match event {
+                Ok(event) => {
+                    if let Ok(Some(binding)) = state.agent_conversations.binding(&event.interaction_session_id).await {
+                        state.compactions.queue_changed(&binding.agent_id);
+                        pending.retry_queue(Some(&binding.agent_id));
+                    }
+                }
+                Err(RecvError::Lagged(_)) => queue_wait::seed(&state).await,
+                Err(RecvError::Closed) => return,
+            },
             ()=pending.ready.notified()=>{},
             Some(id)=jobs.next(),if !jobs.is_empty()=>{active.remove(&id);}
         }
@@ -58,6 +72,14 @@ pub(super) async fn process(
     change: Change,
     binding: &tokio::sync::Semaphore,
 ) -> AgentIdV1 {
+    if change != Change::Append
+        && let Ok(now) = now_ms()
+    {
+        Box::pin(queue_wait::check(state, &id, now)).await;
+    }
+    if change == Change::Queue {
+        return id;
+    }
     if change != Change::Append
         && state
             .compactions
@@ -129,7 +151,8 @@ pub(super) async fn bound(
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
-        state.compactions.pending.forget(id);
+        state.compactions.pending.load.forget(id);
+        state.compactions.forget_queue(id);
         state
             .compactions
             .terminals

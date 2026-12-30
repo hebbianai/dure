@@ -66,7 +66,7 @@ async fn only_a_running_unblocked_host_reading_retries_a_terminal() {
         compactions.pending.agents.lock().unwrap().remove(&id)
     };
     pass("waiting", "none");
-    compactions.pending.wait_for(&id, &id);
+    compactions.pending.load.wait_for(&id, &id);
     assert!(pass("working", "input_required").is_none());
     assert!(pass("waiting", "none").is_none());
     assert!(matches!(pass("working", "none"), Some(Change::Retry)));
@@ -106,7 +106,7 @@ async fn compaction_an_early_change_is_remembered_on_the_next_eligible_pass() {
             after: now + 300_000,
         });
     }
-    service.pending.wait_for(&id, &id);
+    service.pending.load.wait_for(&id, &id);
     assert!(!report_current(&state, &id, &slot, now + 1, true).await);
     assert!(service.pending.agents.lock().unwrap().is_empty());
     service.terminal(&reading);
@@ -142,6 +142,7 @@ pub(crate) fn waiting_for(state: &ServiceState, id: &AgentIdV1) -> Option<AgentI
     state
         .compactions
         .pending
+        .load
         .waiting
         .lock()
         .unwrap()
