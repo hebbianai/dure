@@ -324,7 +324,7 @@ async fn check(
         return Err(signed_out());
     }
     let requested = candidate.settings.model.as_ref().map(|m| m.as_str());
-    let model = quota_model(provider, requested)?;
+    let model = auto_model_on_host(provider, requested, cfg!(windows))?;
     let automatic_group = requested.is_none() && model.is_some();
     let mut room = included_room(provider, account, &login, model, now)?;
     if !automatic_group && !supported(state, candidate) {
@@ -455,15 +455,17 @@ fn apply_check_result(
 
 /// Automatic choices can spend only the Gemini allowance on Antigravity.
 /// An explicit service and model bypass the selector altogether.
-fn quota_model<'a>(
+fn auto_model_on_host<'a>(
     provider: &ProviderIdV1,
     model: Option<&'a str>,
+    windows: bool,
 ) -> Result<Option<&'a str>, Value> {
     if provider.as_str() != "antigravity" {
         return Ok(model);
     }
+    // Only the POSIX launcher installs this provider's turn-end plugin.
     let model = model.unwrap_or("gemini");
-    if dure_app::quota_family_word(model).as_deref() != Some("gemini") {
+    if windows || dure_app::quota_family_word(model).as_deref() != Some("gemini") {
         return Err(json!({"reason":"unsupported"}));
     }
     Ok(Some(model))
@@ -1088,6 +1090,28 @@ mod tests {
     }
 
     #[test]
+    fn provider_choice_needs_turn_end_reports_on_the_execution_host() {
+        let agy = ProviderIdV1::new("antigravity").unwrap();
+        let claude = ProviderIdV1::new("claude").unwrap();
+        for model in [None, Some("gemini-test")] {
+            let error = auto_model_on_host(&agy, model, true).unwrap_err();
+            assert_eq!(error["reason"], "unsupported");
+            assert_eq!(
+                auto_model_on_host(&agy, model, false).unwrap(),
+                model.or(Some("gemini"))
+            );
+        }
+        let eligible = |windows| {
+            [&agy, &claude]
+                .into_iter()
+                .filter(|provider| auto_model_on_host(provider, None, windows).is_ok())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(eligible(true), [&claude]);
+        assert_eq!(eligible(false), [&agy, &claude]);
+    }
+
+    #[test]
     fn provider_choice_pins_a_listed_gemini_model_and_only_counts_its_quota_group() {
         use dure_provider_profile::login_usage::GroupUsageWindowV1;
         let catalog = json!({"models":[{"value":"other"}, {"value":"gemini-test","supportedEffortLevels":["high"]}]});
@@ -1095,10 +1119,13 @@ mod tests {
         assert_eq!(model, Some("gemini-test"));
         assert_eq!(gemini_model(&catalog, Some("max"), true), None);
         let id = ProviderIdV1::new("antigravity").unwrap();
-        assert_eq!(quota_model(&id, None).unwrap(), Some("gemini"));
-        assert_eq!(quota_model(&id, model).unwrap(), model);
+        assert_eq!(
+            auto_model_on_host(&id, None, false).unwrap(),
+            Some("gemini")
+        );
+        assert_eq!(auto_model_on_host(&id, model, false).unwrap(), model);
         for other in ["claude-test", "gpt-test"] {
-            assert!(quota_model(&id, Some(other)).is_err());
+            assert!(auto_model_on_host(&id, Some(other), false).is_err());
         }
         let group = |name: &str, used| GroupUsageWindowV1 {
             group: name.into(),
