@@ -210,10 +210,6 @@ impl Dictation {
         let model = self.model.take().expect("start supplied the model");
         let mut guard = model.lock().unwrap_or_else(|lost| lost.into_inner());
         let transcriber = guard.acquire()?;
-        // The recording is closed. Overlap preparation with the final read.
-        if !stop.stopped() {
-            self.source.keep_warm(true);
-        }
         let result = if stop.stopped() {
             Err(DictationError::NotRecording)
         } else if has_voice {
@@ -224,6 +220,10 @@ impl Dictation {
             Ok(None)
         };
         drop(guard);
+        // A launch must not compete with the final read.
+        if !stop.stopped() {
+            self.source.keep_warm(true);
+        }
         self.model = Some(model);
         self.used = Some(Instant::now());
         Ok(live.finish(result?))
@@ -736,6 +736,45 @@ mod tests {
         dictation.unload_idle(Duration::ZERO);
         dictation.cancel();
         assert!(dictation.model.is_none());
+    }
+
+    #[test]
+    fn preparation_waits_for_the_final_read_even_when_it_fails() {
+        struct Read {
+            warm: Arc<Mutex<bool>>,
+            fail: bool,
+        }
+        impl Transcriber for Read {
+            fn transcribe(
+                &mut self,
+                _: &Speech,
+                _: crate::Reading,
+                _: &Stop,
+            ) -> Result<Transcript, DictationError> {
+                assert!(!*self.warm.lock().unwrap());
+                if self.fail {
+                    return Err(DictationError::EngineFailed("read failed".into()));
+                }
+                Ok(Transcript {
+                    text: "done".into(),
+                    language: None,
+                })
+            }
+        }
+
+        let mut bench = bench(voice());
+        put(&bench);
+        for fail in [false, true] {
+            let read = Read {
+                warm: bench.warm.clone(),
+                fail,
+            };
+            let dictation = &mut bench.dictation;
+            dictation.model = Some(Arc::new(Mutex::new(Model::Ready(Ok(Box::new(read))))));
+            dictation.start(&Stop::default()).unwrap();
+            assert_eq!(dictation.finish(&Stop::default()).is_err(), fail);
+            assert!(*bench.warm.lock().unwrap());
+        }
     }
 
     #[test]
