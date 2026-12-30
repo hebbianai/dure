@@ -17,6 +17,7 @@ import { runInNewContext } from "node:vm";
 import { parse as parseToml } from "smol-toml";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { testCommands } from "./app-core-tests.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { REPLACED_ENTRY_STEP } from "./lib/main-merge-queue.mjs";
 import { PUSH_GATE_SCRIPTS } from "./lib/push-gate-contract.mjs";
@@ -1254,7 +1255,7 @@ describe("public CI workflow wiring", () => {
       expect(job["runs-on"]).toBe("ubuntu-24.04");
     }
     const { set: sets } = build.strategy.matrix;
-    expect(sets).toEqual(["workspace", "library", "programs"]);
+    expect(sets).toEqual(["workspace", "service", "workflow", "programs"]);
     const slices = Object.groupBy(run.strategy.matrix.include, ({ set }) => set);
     expect(Object.keys(slices)).toEqual(sets);
     // The slices of a set are 1/N to N/N, so that no test is left out.
@@ -1282,11 +1283,12 @@ describe("public CI workflow wiring", () => {
     const cargoTest = "cargo test --locked --manifest-path crates/dure-app/Cargo.toml";
     // A program that starts or measures a real backend builds it optimized, as
     // `cargo build` does (#3787); only the library tests, which start none, are too large
-    // to optimize. Each command names the whole workspace, so that no other crate compiles twice.
+    // to optimize. Only the control plane needs two library builds.
     const everyTest = `${cargoTest} --workspace`;
     const hubTests = `${cargoTest} -p dure-provider-transcript --features hub`;
     expect(packageScripts["app:test"].split(" && ")).toEqual([
-      `${everyTest} --lib`,
+      `${everyTest} --exclude dure-control-plane --lib`,
+      "pnpm app:verify:library",
       `${everyTest} --profile dev --bins --test '*'`,
       `${everyTest} --profile dev --doc`,
       hubTests,
@@ -1297,9 +1299,12 @@ describe("public CI workflow wiring", () => {
     expect(packageScripts["app:verify:workspace"]).toBe(
       `${everyTest} --exclude dure-control-plane ${unoptimized} && ${hubTests} ${unoptimized}`,
     );
-    // The second has the control plane's library tests, and the third its programs and doc tests.
+    // The next two sets cover the control plane library, the last its programs and docs.
     const plane = `${cargoTest} -p dure-control-plane`;
-    expect(packageScripts["app:verify:library"]).toBe(`${plane} --lib`);
+    expect(packageScripts["app:verify:library"]).toBe("node scripts/app-core-tests.mjs library");
+    for (const part of ["service", "workflow"]) {
+      expect(testCommands(packageScripts, part)).toEqual([`${plane} --lib --features test-${part}`.split(" ").slice(1)]);
+    }
     expect(packageScripts["app:verify:programs"]).toBe(`${plane} --profile dev --bins --test '*' && ${plane} --profile dev --doc`);
     // A program without Cargo's test harness lists no test, so no slice would run it,
     // and Cargo builds no new file of a package that names its tests itself.
@@ -1314,7 +1319,7 @@ describe("public CI workflow wiring", () => {
     expect(cache.with).toEqual({
       workspaces: "crates/dure-app\n",
       "shared-key": "app-core",
-      "save-if": "${{ github.ref == 'refs/heads/main' && matrix.set == 'library' }}",
+      "save-if": "${{ github.ref == 'refs/heads/main' && matrix.set == 'service' }}",
     });
     const toolchain = build.steps.findIndex((step) => step.run === "rustup show active-toolchain");
     expect(toolchain).toBeGreaterThan(-1);
@@ -2956,8 +2961,9 @@ describe("Rust job inputs", () => {
       if (!packageScripts[name] || seen.has(name)) return [];
       return commandsOf(packageScripts[name], seen.add(name));
     }),
-    // It builds what this package script tests.
-    ...[...command.matchAll(/\bapp-core-tests\.mjs build (\w+)/g)].flatMap(([, set]) => commandsOf(packageScripts[`app:verify:${set}`], seen)),
+    // Use the build job's actual Cargo arguments, including both library features.
+    ...[...command.matchAll(/\bapp-core-tests\.mjs build (\w+)/g)].flatMap(([, set]) =>
+      testCommands(packageScripts, set).map((args) => ["cargo", ...args].join(" "))),
   ];
   const CARGO_BUILD = /\bcargo (?:\+\S+ )?(?:build|check|clippy|run|test)\b/;
   const cargoBuilds = (commands) =>

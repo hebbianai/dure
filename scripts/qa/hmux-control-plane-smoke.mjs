@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { runWithBuildStorage } from "../run-with-build-storage.mjs";
 import { hmuxTestBinaries, linuxTestRunnerVariable } from "../run-hmux-tests.mjs";
 import { builtPrograms, listedTests } from "../lib/cargo-tests.mjs";
+import { testsInPart } from "../lib/control-plane-tests.mjs";
 import { PROVIDER_TESTS, selectOnDemandTests, smokeLibraries, TEST_FILES } from "./lib/on-demand-backend-tests.mjs";
 
 const test = process.argv[2];
@@ -56,12 +57,16 @@ if (!suppliedCli) {
     "--manifest-path", "hmux/Cargo.toml", "--package", "hmux-cli", "--package", "hmux-runtime"]);
 }
 const buildSlot = [process.execPath, join(root, "scripts/lib/native-build-slot.mjs"), "--"];
-// All in one command, so that they share one build.
-const backend = ["--locked", "--manifest-path", "crates/dure-app/Cargo.toml",
-  ...libraries.flatMap((library) => ["--package", library])];
-const testCommand = suppliedTest
-  ? [suppliedTest]
-  : [...buildSlot, "cargo", "test", ...backend, "--lib", ...(all ? TEST_FILES.flatMap((file) => ["--test", file]) : [])];
+const manifest = ["--locked", "--manifest-path", "crates/dure-app/Cargo.toml"];
+const backend = [...manifest, ...libraries.flatMap((library) => ["--package", library])];
+const split = !suppliedTest && libraries.includes("dure-control-plane");
+const testCommand = suppliedTest ? [suppliedTest] : [
+  ...buildSlot, "cargo", "test", ...backend, "--lib",
+  ...(split ? ["--features", "dure-control-plane/test-service"] : []),
+  ...(all ? TEST_FILES.flatMap((file) => ["--test", file]) : []),
+];
+const workflowCommand = [...buildSlot, "cargo", "test", ...manifest, "--package", "dure-control-plane",
+  "--lib", "--features", "test-workflow"];
 const environment = {
   ...process.env,
   CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
@@ -73,8 +78,26 @@ const environment = {
   DURE_QA_HMUX_RUNTIME: hmuxRuntime,
 };
 
+function printed([program, ...args], env) {
+  return execFileSync(program, args, {
+    cwd: root, encoding: "utf8", env, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"],
+  });
+}
+
+const list = ["--ignored", "--list", "--format", "terse"];
+function workflowTests(env) {
+  run("cli", [...workflowCommand, "--no-run"], env);
+  return testsInPart(listedTests(printed([...workflowCommand, "--", ...list], env)), "workflow");
+}
+
 if (all) runAll();
-else run("cli", [...testCommand, test, ...(suppliedTest ? [] : ["--"]), "--ignored", "--nocapture"], environment);
+else {
+  run("cli", [...testCommand, test, ...(suppliedTest ? [] : ["--"]), "--ignored", "--nocapture"], environment);
+  if (split) {
+    const names = workflowTests(environment).filter((name) => name.includes(test));
+    if (names.length) run("cli", [...workflowCommand, "--", "--ignored", "--nocapture", "--exact", ...names], environment);
+  }
+}
 
 /** Everything any of the tests starts, built, then the tests. */
 function runAll() {
@@ -97,19 +120,20 @@ function runAll() {
     DURE_CODEX_APP_SERVER_FIXTURE_BIN: join(programs, "examples/codex_app_server_fixture"),
   });
   run("cli", [...testCommand, "--no-run"], native);
-  const printed = ([program, ...args]) => execFileSync(program, args, {
-    cwd: root, encoding: "utf8", env: native, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"],
-  });
-  native.DURE_QA_CONTROL_PLANE_TEST_BINARY = builtPrograms(printed([...testCommand, "--no-run", "--message-format=json"]))
+  native.DURE_QA_CONTROL_PLANE_TEST_BINARY = builtPrograms(printed([...testCommand, "--no-run", "--message-format=json"], native))
     .find((built) => built.target.name === "dure_control_plane").executable;
-  const list = ["--ignored", "--list", "--format", "terse"];
-  const listed = listedTests(printed([...testCommand, "--", ...list]));
-  const controlPlane = listedTests(printed([native.DURE_QA_CONTROL_PLANE_TEST_BINARY, ...list]));
+  const workflow = workflowTests(native);
+  const listed = [...listedTests(printed([...testCommand, "--", ...list], native)), ...workflow];
+  const controlPlane = [...listedTests(printed([native.DURE_QA_CONTROL_PLANE_TEST_BINARY, ...list], native)), ...workflow];
   const selected = selectOnDemandTests(listed, controlPlane);
   console.log(`on-demand backend tests: ${selected.length} of ${listed.length}`);
   const failed = [];
+  const commands = [testCommand, workflowCommand].flatMap((command) => {
+    const names = selected.filter((name) => workflow.includes(name) === (command === workflowCommand));
+    return names.length ? [[...command, "--no-fail-fast", "--", "--ignored", "--exact", "--test-threads=3", ...names]] : [];
+  });
   for (const tests of [
-    [...testCommand, "--no-fail-fast", "--", "--ignored", "--exact", "--test-threads=3", ...selected],
+    ...commands,
     // Two files of Claude's driver have tests that skip themselves without the built relay.
     [process.execPath, "--test", `${claudeDriver}/relay-spawned-process.test.mjs`, `${claudeDriver}/shared-sdk-host-relay.test.mjs`],
     ...Object.values(PROVIDER_TESTS).map((script) => [process.execPath, script]),

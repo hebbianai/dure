@@ -1,5 +1,5 @@
 use super::super::inbox_digest_tests::worker_read;
-use super::stops::{Boundary, finish_chat_turn, stop_terminal, stop_via_api};
+use super::stops::{Boundary, stop_terminal};
 use super::*;
 
 async fn spawn_for_session(
