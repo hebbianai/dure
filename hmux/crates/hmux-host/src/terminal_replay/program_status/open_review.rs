@@ -59,6 +59,10 @@ pub(super) struct OpenReviews {
     /// What the program shows from now on is not the resume's: the review of
     /// the resume was freed, or a key reached the program.
     resume_over: bool,
+    /// Whether the current root `done` status is the review that a resumed
+    /// conversation had left open and `NamedTurn::Resumed` freed, with no
+    /// input or later program status since.
+    resumed_review_freed: bool,
 }
 
 impl Default for OpenReviews {
@@ -67,6 +71,7 @@ impl Default for OpenReviews {
             is_one: |_| false,
             named: None,
             resume_over: false,
+            resumed_review_freed: false,
         }
     }
 }
@@ -74,6 +79,7 @@ impl Default for OpenReviews {
 impl OpenReviews {
     /// What the program's own `status` comes to as it is reported.
     pub(super) fn reported(&mut self, status: ProgramStatusProjection) -> ProgramStatusProjection {
+        self.resumed_review_freed = false;
         if status.state == ProgramStatusState::Working {
             self.forget_turn();
         }
@@ -83,6 +89,13 @@ impl OpenReviews {
     /// No report so far speaks of what the program shows from now on.
     pub(super) fn forget_turn(&mut self) {
         self.named = None;
+        self.resumed_review_freed = false;
+    }
+
+    /// Clears the resumed-review flag when the root status is removed or
+    /// superseded.
+    pub(super) fn clear_resumed_review(&mut self) {
+        self.resumed_review_freed = false;
     }
 
     /// The turn before a resume has had its say.
@@ -98,6 +111,7 @@ impl OpenReviews {
         };
         if turn == NamedTurn::Resumed {
             self.end_resume();
+            self.resumed_review_freed = true;
         }
         ProgramStatusProjection {
             state: ProgramStatusState::Done,
@@ -116,12 +130,20 @@ impl ProgramStatus {
     /// A key reached the program, so what it shows may be that key's doing.
     pub(in crate::terminal_replay) fn key_reached_program(&mut self) {
         self.open_reviews.end_resume();
+        self.open_reviews.clear_resumed_review();
+    }
+
+    /// Whether the current root status is a resumed conversation's open review
+    /// freed by `NamedTurn::Resumed` before any input or later status.
+    pub(in crate::terminal_replay) fn is_resumed_open_review(&self) -> bool {
+        self.open_reviews.resumed_review_freed && self.state() == Some(ProgramStatusState::Done)
     }
 
     /// Takes the turn the provider's report names, if any. Returns whether
     /// that made a review the program had reported the turn's end.
     fn hear_of_turn(&mut self, named: Option<NamedTurn>, now: Instant) -> bool {
         self.open_reviews.named = named;
+        self.open_reviews.clear_resumed_review();
         let Some(root) = self.records.root() else {
             return false;
         };

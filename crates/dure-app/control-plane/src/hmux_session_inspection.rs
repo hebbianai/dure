@@ -206,6 +206,34 @@ impl HmuxSessionInspection {
             .is_some_and(|state| state.source.as_deref() == Some("provider_event"))
     }
 
+    /// Whether this session rests at its prompt before its provider's first
+    /// report, as a resumed Antigravity terminal does before a new turn runs.
+    /// Matches the Host's before-first-report stop boundary (`is_stop_boundary`)
+    /// while excluding other providers and hookless controller-turn providers.
+    pub(crate) fn rests_before_first_report_for_idle(&self) -> bool {
+        if !self.is_agent_quiescent()
+            || self.controller_input_pending != Some(false)
+            || self.program_prevents_stop()
+            || self.limit_menu_open()
+            || self.turn_completed_count() != Some(0)
+            || matches!(self.first_prompt(&self.terminal_epoch), FirstPrompt::Held)
+        {
+            return false;
+        }
+        let Some(state) = self.agent_runtime_state.as_ref() else {
+            return false;
+        };
+        if state.source.as_deref() != Some("process_lifecycle") {
+            return false;
+        }
+        state.program_status.as_deref().is_some_and(|status| {
+            dure_provider_hooks::program_status::rests_before_first_report(
+                &self.provider_id,
+                status,
+            )
+        })
+    }
+
     /// Whether the Host shows nothing said here yet: no conversation and no
     /// finished turn.
     pub(crate) fn before_first_turn(&self) -> bool {
@@ -1081,4 +1109,189 @@ fn canonical_positive_u64(value: &str) -> Option<u64> {
 
 fn zero_u64_string() -> String {
     "0".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn inspection_with_provider(
+        provider_id: &str,
+        runtime_overrides: serde_json::Value,
+        controller_input_pending: Option<bool>,
+    ) -> HmuxSessionInspection {
+        let mut state = json!({
+            "terminal_epoch": "terminal-1",
+            "revision": "2",
+            "observed_through_output_seq": "5",
+            "turn_completed_count": "0",
+            "source": "process_lifecycle",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "attention_id": null,
+            "background_work": false,
+            "program_status": { "state": "idle", "app": "antigravity" },
+        });
+        state
+            .as_object_mut()
+            .unwrap()
+            .extend(runtime_overrides.as_object().unwrap().clone());
+        let expected = ExpectedHmuxSession {
+            session_id: "session-1",
+            workspace_id: "workspace-1",
+            runner_principal: "principal-1",
+            runner_instance: "instance-1",
+            channel_epoch: "1",
+            host_instance_id: "host-1",
+            terminal_epoch: "terminal-1",
+        };
+        let payload = json!({
+            "schema_version": 1,
+            "session_id": expected.session_id,
+            "workspace_id": expected.workspace_id,
+            "session_class": "managed",
+            "lifecycle": "ready",
+            "provider_id": provider_id,
+            "runner_principal": expected.runner_principal,
+            "runner_instance": expected.runner_instance,
+            "channel_epoch": expected.channel_epoch,
+            "host_instance_id": expected.host_instance_id,
+            "terminal_epoch": expected.terminal_epoch,
+            "output_seq": "5",
+            "health": "healthy",
+            "failure": null,
+            "agentRuntimeState": state,
+            "controllerInputPending": controller_input_pending,
+            "semanticIdleMs": null,
+            "providerConversationIdentity": null,
+        });
+        parse_exact_hmux_session(&serde_json::to_vec(&payload).unwrap(), &expected).unwrap()
+    }
+
+    fn inspection_with(
+        runtime_overrides: serde_json::Value,
+        controller_input_pending: Option<bool>,
+    ) -> HmuxSessionInspection {
+        inspection_with_provider("antigravity", runtime_overrides, controller_input_pending)
+    }
+
+    #[test]
+    fn rests_before_first_report_for_idle_requires_idle_or_freed_review_and_clean_prompt() {
+        assert!(inspection_with(json!({}), Some(false)).rests_before_first_report_for_idle());
+        assert!(
+            inspection_with(
+                json!({
+                    "program_status": {
+                        "state": "done",
+                        "app": "antigravity",
+                        "message": "Approve plan"
+                    }
+                }),
+                Some(false),
+            )
+            .rests_before_first_report_for_idle()
+        );
+
+        for provider in ["claude", "codex", "goose"] {
+            assert!(
+                !inspection_with_provider(provider, json!({}), Some(false))
+                    .rests_before_first_report_for_idle(),
+                "{provider} must not rest before first report"
+            );
+        }
+
+        for (label, overrides, pending) in [
+            ("input pending", json!({}), Some(true)),
+            ("input unknown", json!({}), None),
+            (
+                "limit menu open",
+                json!({ "limit_menu_since_unix_ms": 100 }),
+                Some(false),
+            ),
+            (
+                "missing program app",
+                json!({ "program_status": { "state": "idle" } }),
+                Some(false),
+            ),
+            (
+                "mismatched program app",
+                json!({ "program_status": { "state": "idle", "app": "goose" } }),
+                Some(false),
+            ),
+            (
+                "no program status",
+                json!({ "program_status": null }),
+                Some(false),
+            ),
+            (
+                "plain done",
+                json!({ "program_status": { "state": "done", "app": "antigravity" } }),
+                Some(false),
+            ),
+            (
+                "blocked review",
+                json!({
+                    "program_status": {
+                        "state": "blocked",
+                        "blocked_kind": "permission",
+                        "app": "antigravity",
+                        "message": "Approve plan"
+                    }
+                }),
+                Some(false),
+            ),
+            (
+                "program working",
+                json!({ "program_status": { "state": "working", "app": "antigravity" } }),
+                Some(false),
+            ),
+            (
+                "working activity",
+                json!({ "activity": "working" }),
+                Some(false),
+            ),
+            (
+                "background work",
+                json!({ "background_work": true }),
+                Some(false),
+            ),
+            (
+                "scheduled work",
+                json!({ "background_work": true, "scheduled_only": true }),
+                Some(false),
+            ),
+            (
+                "controller input source",
+                json!({ "source": "controller_input" }),
+                Some(false),
+            ),
+            (
+                "provider event source",
+                json!({ "source": "provider_event" }),
+                Some(false),
+            ),
+            (
+                "completed turn",
+                json!({ "turn_completed_count": "1" }),
+                Some(false),
+            ),
+            (
+                "held fresh prompt",
+                json!({ "fresh_prompt": { "state": "held" } }),
+                Some(false),
+            ),
+            (
+                "attention open",
+                json!({ "attention": "input_required", "attention_id": "attn-1" }),
+                Some(false),
+            ),
+        ] {
+            assert!(
+                !inspection_with(overrides, pending).rests_before_first_report_for_idle(),
+                "{label} must not rest before first report"
+            );
+        }
+    }
 }
