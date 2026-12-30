@@ -23,7 +23,7 @@ import {
 } from "@/lib/usage/agentIdleDiagnostics";
 import { useUsageAgents } from "./useProviderUsageState";
 
-/** Mounted only by the Pro resource widget; a closed dialog owns no reads. */
+/** Mounted only by the resource widget; a closed dialog owns no reads. */
 export function AgentCleanupDiagnostics({
 	title,
 	children,

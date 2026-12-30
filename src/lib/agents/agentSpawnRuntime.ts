@@ -1,7 +1,7 @@
 import type { LaunchRuntime } from "@/lib/agents/providerModelRequirements";
 import { supportsStructuredChat } from "@/lib/agents/providers";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
-import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
+import { agentSpawnInteractionPreference } from "@/lib/agents/agentSpawnInteractionPreference";
 import type { Agent, Provider } from "@/types";
 
 /** Where a new agent runs: in Chat when its provider has one, unless the

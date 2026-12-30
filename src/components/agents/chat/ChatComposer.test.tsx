@@ -2120,13 +2120,6 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 });
 
 describe("ChatComposer launch-selection controls", () => {
-	beforeEach(() => {
-		// These flows exercise the Permissions pill too, which only Beta
-		// (pro) shows; Basic shows Model and Effort.
-		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
-		}));
-	});
 	afterEach(() => {
 		cleanup();
 		mocks.launch.switchSelection.mockClear();

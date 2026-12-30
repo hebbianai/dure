@@ -40,6 +40,8 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => ({
 vi.mock("@/lib/agents/agentInstalls", () => ({ useAvailableProviders: () => [], useVisibleProviders: () => [] }));
 
 import { AgentProjectMoveDialogHost } from "@/components/agents/AgentProjectMove";
+import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
+import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 
 const project: Project = { id: "project-1", name: "dure", kind: "local", path: "/repo", isRepo: true };
@@ -105,6 +107,21 @@ afterEach(() => {
 	useAgentAttention.setState({ displayStates: {} });
 	useStore.setState({ agents: [], projects: [] });
 	useAgentProjectMoveRequest.setState({ agentId: null });
+});
+
+it("opens Set goal in the Work composer without changing the pane showing the same agent", async () => {
+	const pane = chatComposerSessionFixture(agent.provider);
+	const conversation = chatComposerSessionFixture(agent.provider);
+	render(<AgentGoalBar session={pane} menuId="an-open-pane" />);
+	render(<AgentGoalBar session={conversation} menuId={`work:${agent.id}`} />);
+	openMenu();
+	fireEvent.click(screen.getByRole("menuitem", { name: t("agents.goal.set") }));
+	fireEvent.change(await screen.findByRole("textbox", { name: t("agents.goal.objective") }), {
+		target: { value: "Check the build" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: t("agents.goal.save") }));
+	await waitFor(() => expect(conversation.putGoal).toHaveBeenCalledOnce());
+	expect(pane.putGoal).not.toHaveBeenCalled();
 });
 
 describe("a Work title's Move to another project (#4172)", () => {

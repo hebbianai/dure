@@ -5,10 +5,10 @@ import type { Provider } from "@/types";
  *
  * `preferred` is the stored `uiPrefs.defaultProvider` (undefined = Auto).
  * A persisted preference can outlive an uninstall or a catalog change, so it
- * is honored only while it is still in `available` (installed + core set);
+ * is honored only while it is still in `available` (featured or installed);
  * otherwise Auto wins. When `installed` providers are known and non-empty,
  * Auto prefers the first available provider that is installed before falling
- * back to uninstalled core providers. Both new-agent surfaces call this rather
+ * back to uninstalled featured providers. Both new-agent surfaces call this rather
  * than carrying their own literal fallback. */
 export function resolveDefaultProvider(
 	preferred: Provider | undefined,

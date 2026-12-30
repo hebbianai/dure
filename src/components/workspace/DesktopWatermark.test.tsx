@@ -97,17 +97,17 @@ describe("DesktopWatermark", () => {
 		);
 	});
 
-	it("설치된 provider가 core보다 먼저 온다", () => {
+	it("keeps featured providers in catalog order when Kimi is installed", () => {
 		useStore.setState({ installedAgents: ["kimi"] });
 		render(<DesktopWatermark />);
 		const commands = screen
 			.getAllByRole("button")
 			.map((button) => button.textContent);
-		const kimiIndex = commands.findIndex((text) => text === "kimi");
-		const claudeIndex = commands.findIndex((text) => text === "claude");
+		const kimiIndex = commands.indexOf("kimi");
+		const claudeIndex = commands.indexOf("claude");
 		expect(kimiIndex).toBeGreaterThanOrEqual(0);
 		expect(claudeIndex).toBeGreaterThanOrEqual(0);
-		expect(kimiIndex).toBeLessThan(claudeIndex);
+		expect(claudeIndex).toBeLessThan(kimiIndex);
 	});
 
 	// 미리보기 커맨드는 실제 spawn이 읽는 것과 같은 projection을 읽는다 —

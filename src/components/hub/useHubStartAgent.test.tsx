@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Agent, Project, Space, SshHostConfig } from "@/types";
@@ -81,7 +82,6 @@ beforeEach(() => {
 	mocks.receipt.mockResolvedValue({ state: "succeeded", steps: [] });
 	mocks.report.mockResolvedValue(true);
 	useStore.setState({
-		uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" },
 		desktops: [{ id: "s1", name: "Main" }] as Space[],
 		projects: [
 			{
@@ -709,14 +709,12 @@ describe("a phone start without a typed branch", () => {
 	);
 });
 
-it("refuses a stale Pro launch request after switching to Basic", async () => {
-	useStore.setState({ installedAgents: ["gemini"] });
+it("refuses a new local start that cannot report turn end on Windows", async () => {
+	setDesktopPlatform("windows");
+	useStore.setState({ installedAgents: ["antigravity"] });
 	renderHook(() => useHubStartAgent());
-	useStore.setState({
-		uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "basic" },
-	});
 	mocks.handlers[0]?.({
-		payload: { ...press, kind_id: "gemini", use_worktree: false },
+		payload: { ...press, kind_id: "antigravity", use_worktree: false },
 	});
 	await waitFor(() => expect(mocks.report).toHaveBeenCalled());
 	expect(mocks.createSaga).not.toHaveBeenCalled();

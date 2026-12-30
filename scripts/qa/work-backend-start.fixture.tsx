@@ -164,7 +164,6 @@ const hostState = {
 	turnCompletedCount: "1",
 };
 useStore.setState({
-	uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" },
 	agents: unread ? [] : agents,
 	projects: [
 		{ id: shown.projectId, name: "release-tools", path: "/fixture/release-tools", kind: "local", isRepo: true },

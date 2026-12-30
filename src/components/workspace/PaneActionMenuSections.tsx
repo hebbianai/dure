@@ -28,7 +28,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { message as messageDialog } from "@tauri-apps/plugin-dialog";
+import { AgentForkChoices, useAgentFork } from "@/components/agents/AgentContextMenu";
+import { AgentMenuEntry } from "@/components/agents/AgentMenuEntry";
+import { AgentRestartItem } from "@/components/agents/AgentRestartItem";
+import { AgentKeepAwakeItem } from "@/components/agents/AgentKeepAwakeItem";
+import { AgentFollowChecksItem } from "@/components/agents/AgentFollowChecksItem";
+import { presentForkInAgentPanelDesktop } from "@/components/panels/AgentPanelToolbarFrame";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { ContextMenuItem } from "@/components/ui/context-menu";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import type {
   PaneActionMenuGroup,
@@ -36,19 +43,15 @@ import type {
 } from "@/components/workspace/PaneActionMenu";
 import type { PaneMaximizeToggle } from "@/components/workspace/PaneMaximizeButton";
 import type { RunningConversationPeer } from "@/components/sessions/useRunningConversationPeers";
-import { availableProviders } from "@/lib/agents/agentInstalls";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import {
   agentNotificationsMuted,
   setAgentNotificationsMuted,
 } from "@/lib/agents/agentNotificationMute";
-import { forkAgent } from "@/lib/agents/fork";
-import { serverStartFailure } from "@/lib/agents/serverStartFailure";
-import { providerForkInheritsConversation } from "@/lib/agents/providerForkCapability";
 import type { FileTarget } from "@/lib/files/fileTarget";
 import { t } from "@/lib/i18n";
 import { shareFileAtPointer } from "@/lib/platform/share";
-import { movePaneToSpaceFromMenu, openAgentPanel } from "@/lib/workspace/dock";
+import { movePaneToSpaceFromMenu } from "@/lib/workspace/dock";
 import { balanceActiveSpacePanes } from "@/lib/workspace/pane/paneShortcuts";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { popOutPanels, returnPopoutPanels } from "@/lib/workspace/window/popout";
@@ -56,7 +59,7 @@ import type {
   ExternalOpenTarget,
   ExternalOpenTargetGroup,
 } from "@/lib/ipc/externalWorkspace";
-import { PROVIDERS, type Agent, type Space, type SshHostConfig } from "@/types";
+import type { Agent, Space, SshHostConfig } from "@/types";
 import {
   AGENT_TRANSCRIPT_ENTRY_LIMITS,
   type AgentTranscriptEntryLimit,
@@ -79,16 +82,23 @@ function externalTargetGroupLabel(group: ExternalOpenTargetGroup) {
   return t("common.editor");
 }
 
+function PaneForkChoices({ agent, desktopId, panelId, dropdown }: {
+  agent: Agent; desktopId: string; panelId: string; dropdown: boolean;
+}) {
+  const { fork, busy } = useAgentFork(agent, (forked) =>
+    presentForkInAgentPanelDesktop({ desktopId, panelId }, forked));
+  return <AgentForkChoices agent={agent} busy={busy} onFork={fork} dropdown={dropdown} heading={false} />;
+}
+
 export function buildPaneActionMenuSections({
   agent,
-  basicInterface = false,
+  managedPromotion,
   changePermissionMode,
   closePane,
   conversationPeers = [],
   conversionBusy,
   conversionTarget,
   convertSession,
-  copyIdentifier,
   copyTranscript,
   delegateTask,
   desktopId,
@@ -97,7 +107,6 @@ export function buildPaneActionMenuSections({
   externalOpenTargets = [],
   hide,
   history,
-  hostId,
   newAgent,
   openAgentRename,
   openExternalWorkspace,
@@ -127,11 +136,7 @@ export function buildPaneActionMenuSections({
   maximize,
 }: {
   agent: Agent | undefined;
-  /** 기본 모드 간소화(2026-08-31): 오케스트레이션·멀티윈도우·플러밍 항목을
-   * 접는다. 핀은 켜져 있는 동안(닫기 확인이라는 저장 상태가 동작 중) 남고,
-   * popout의 원위치 방향은 항상 남는다. skip-permissions 위험 신호는 이
-   * 메뉴가 아니라 툴바 권한 핀의 mustShow가 계속 표시한다. */
-  basicInterface?: boolean;
+  managedPromotion?: { disabled: boolean; reason: string };
   changePermissionMode?: () => void;
   closePane: () => void;
   /** Other running Agents that hold this pane's conversation. */
@@ -139,7 +144,6 @@ export function buildPaneActionMenuSections({
   conversionBusy: boolean;
   conversionTarget: "managed" | "standalone" | undefined;
   convertSession: () => void;
-  copyIdentifier: (value: string) => void;
   copyTranscript?: (entryLimit: AgentTranscriptEntryLimit) => void;
   delegateTask: (() => void) | undefined;
   desktopId: string | undefined;
@@ -148,7 +152,6 @@ export function buildPaneActionMenuSections({
   externalOpenTargets?: readonly ExternalOpenTarget[];
   hide: (() => void) | undefined;
   history: (() => void) | undefined;
-  hostId: string | undefined;
   newAgent: () => void;
   openAgentRename: (() => void) | undefined;
   openExternalWorkspace?: (targetId: string) => void;
@@ -345,30 +348,13 @@ export function buildPaneActionMenuSections({
       ],
     });
   }
-  if (hostId && !basicInterface) {
-    paneActions.push({
-      id: "copy-host-id",
-      label: t("workspace.paneMenu.copyHostId"),
-      icon: <Copy />,
-      onSelect: () => copyIdentifier(hostId),
-    });
-  }
-  if (!basicInterface) {
-    paneActions.push({
-      id: "copy-pane-id",
-      label: t("workspace.paneMenu.copyPaneId"),
-      icon: <Copy />,
-      onSelect: () => copyIdentifier(panelId),
-    });
-  }
   const pinItem = {
     id: "pin",
     label: pinned ? t("workspace.paneMenu.unpin") : t("workspace.paneMenu.pin"),
     icon: pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />,
     onSelect: togglePin,
   };
-  const pinIsPaneAction = !basicInterface || pinned;
-  if (pinIsPaneAction) paneActions.push(pinItem);
+  paneActions.push(pinItem);
   if (agent) {
     const muted = agentNotificationsMuted(agent);
     paneActions.push({
@@ -413,10 +399,7 @@ export function buildPaneActionMenuSections({
       onSelect: reviewConversation,
     });
   }
-  // Below 260 px the header folds its pin and maximize buttons, and this
-  // section carries them (owner review #1302). Pin rides along only where it
-  // is no pane action already: basic mode keeps pin out of the menu itself
-  // (2026-08-31) but still shows the header button.
+  // Pin is already a pane action at every width.
   const narrowActions: PaneActionMenuSection["items"] = [
     ...(maximize
       ? [
@@ -428,7 +411,6 @@ export function buildPaneActionMenuSections({
           },
         ]
       : []),
-    ...(pinIsPaneAction ? [] : [pinItem]),
   ];
   if (narrowActions.length > 0) {
     sections.push({
@@ -438,7 +420,21 @@ export function buildPaneActionMenuSections({
       items: narrowActions,
     });
   }
-  sections.push({ id: "pane", items: paneActions });
+  sections.push({
+    id: "pane", items: paneActions,
+    extra: agent ? (dropdown) => {
+      const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
+      return (
+        <>
+          {dropdown && <AgentMenuEntry menuId={panelId} action="goal" />}
+          {dropdown && <AgentMenuEntry menuId={panelId} action="move" />}
+          <AgentRestartItem agent={agent} Item={Item} />
+          <AgentKeepAwakeItem agent={agent} Item={Item} />
+          <AgentFollowChecksItem agent={agent} Item={Item} />
+        </>
+      );
+    } : undefined,
+  });
 
   const placementActions: PaneActionMenuSection["items"] = [];
   const moveTargets = spaces.filter((space) => space.id !== desktopId && space.kind !== "popout");
@@ -478,7 +474,7 @@ export function buildPaneActionMenuSections({
       ],
     });
   }
-  if (desktopId && (!basicInterface || desktopKind === "popout")) {
+  if (desktopId) {
     placementActions.push({
       id: "popout",
       label:
@@ -502,7 +498,7 @@ export function buildPaneActionMenuSections({
       onSelect: () => void shareFileAtPointer(sharePath),
     });
   }
-  if (delegateTask && !basicInterface) {
+  if (delegateTask) {
     placementActions.push({
       id: "delegate-task",
       label: t("common.delegateTask"),
@@ -511,39 +507,13 @@ export function buildPaneActionMenuSections({
       onSelect: delegateTask,
     });
   }
-  if (agent && desktopId && !basicInterface) {
+  if (agent && desktopId) {
     placementActions.push({
       id: "fork",
       label: t("common.conversationFork"),
       icon: <GitFork />,
-      groups: [
-        {
-          id: "providers",
-          items: availableProviders().map((provider) => ({
-            id: provider,
-            label: `${PROVIDERS[provider].label} · ${
-              providerForkInheritsConversation(agent.provider, provider)
-                ? t("common.conversationFork")
-                : t("common.newConversation")
-            }`,
-            // 교체 서브메뉴와 같은 이유로 12px 고정 — <img> 로고는 [&_svg]가
-            // 못 잡는다.
-            icon: <ProviderGlyph provider={provider} className="size-3" />,
-            onSelect: () => {
-              forkAgent(agent.id, provider)
-                .then((forked) => openAgentPanel(desktopId, forked))
-                .catch((error) =>
-                  messageDialog(
-                    t("workspace.paneMenu.forkFailed", {
-                      error: serverStartFailure(error) ?? String(error),
-                    }),
-                    { kind: "error" },
-                  ),
-                );
-            },
-          })),
-        },
-      ],
+      groups: [],
+      content: (dropdown) => <PaneForkChoices {...{ agent, desktopId, panelId, dropdown }} />,
     });
   }
   if (desktopId) {
@@ -588,7 +558,7 @@ export function buildPaneActionMenuSections({
   }
 
   const runtimeActions: PaneActionMenuSection["items"] = [];
-  if (agent && changePermissionMode && !basicInterface) {
+  if (agent && changePermissionMode) {
     runtimeActions.push({
       id: "permission-mode",
       label: t("workspace.paneMenu.changePermissionMode"),
@@ -598,7 +568,7 @@ export function buildPaneActionMenuSections({
       onSelect: changePermissionMode,
     });
   }
-  if (rehostAvailable && !basicInterface) {
+  if (rehostAvailable) {
     runtimeActions.push({
       id: "rehost",
       label: rehostLabel,
@@ -607,7 +577,17 @@ export function buildPaneActionMenuSections({
       onSelect: rehostToCurrentBuild,
     });
   }
-  if (conversionTarget === "standalone" && !basicInterface) {
+  if (conversionTarget === "managed" && managedPromotion) {
+    runtimeActions.push({
+      id: "convert-managed",
+      label: t("common.switchToManagedSession"),
+      detail: managedPromotion.disabled ? managedPromotion.reason : undefined,
+      icon: <Terminal />,
+      disabled: conversionBusy || managedPromotion.disabled,
+      onSelect: convertSession,
+    });
+  }
+  if (conversionTarget === "standalone") {
     runtimeActions.push({
       id: "convert-standalone",
       label: t("workspace.paneMenu.convertToStandalone"),

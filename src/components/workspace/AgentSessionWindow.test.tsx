@@ -587,10 +587,6 @@ function launchPresentation(model = "gpt-5.5") {
 }
 
 beforeEach(() => {
-	// The large-view fork flows are pro surfaces; basic folds the fork menu.
-	useStore.setState((state) => ({
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
-	}));
 	mocks.autoObserveGeometry = true;
 	mocks.geometryObserved = undefined;
 	mocks.autoChatReady = true;

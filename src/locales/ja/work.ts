@@ -130,6 +130,8 @@ export const work: Record<string, string> = {
 	"work.new.hasLead": "{project}にはリードがいます。",
 	"work.new.writeToLead": "{name}に書く",
 	"work.new.weekUse": "今週 {percent}%",
+	"work.new.otherAgents": "その他のエージェント",
+	"work.new.noTurnEndOnWindows": "Windows ではまだ利用できません。Windows では Dure がターンの終了を検出できません。",
 	"work.new.runSettings": "実行設定",
 	"work.cloud.remoteProject": "リモートプロジェクト",
 	"work.cloud.remoteId": "リモートプロジェクトの正確な ID を入力してください。",

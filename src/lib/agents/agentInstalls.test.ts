@@ -31,7 +31,6 @@ beforeEach(() => {
   useStore.setState({
     installedAgents: [],
     installedAgentsDetected: false,
-    uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" },
   });
   mocks.homeDir.mockReset().mockResolvedValue("C:\\Users\\me");
   mocks.providerPreflight.mockReset().mockImplementation(async ({ provider }) => ({
@@ -216,46 +215,28 @@ describe("refreshInstalledProviders", () => {
   });
 });
 
-describe("provider rollout", () => {
-	it("hides installed unqualified providers in Basic", () => {
-		useStore.setState({
-			installedAgents: Object.keys(PROVIDERS) as Provider[],
-			uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "basic" },
-		});
-		expect(availableProviders()).toEqual(["claude", "codex", "kimi"]);
+describe("available launch providers on Windows", () => {
+	it("excludes agents that need the POSIX turn-end plugin even when installed", () => {
+		useStore.setState({ installedAgents: Object.keys(PROVIDERS) as Provider[] });
+		expect(availableProviders()).not.toContain("antigravity");
+		expect(availableProviders()).toContain("gemini");
+		expect(useStore.getState().installedAgents).toContain("antigravity");
 	});
 
-	it("uses effective Basic under the Basic-only policy even with a saved Beta preference", () => {
-		vi.stubEnv("VITE_DURE_INTERFACE_MODE_POLICY", "basic-only");
-		useStore.setState({ installedAgents: ["gemini"] });
-		expect(availableProviders()).toEqual(["claude", "codex", "kimi"]);
-	});
-
-	it("offers installed Beta providers in a production build", () => {
+	it("offers installed providers in a production build", () => {
 		vi.stubEnv("PROD", true);
 		useStore.setState({ installedAgents: ["gemini"] });
-		expect(availableProviders()).toContain("gemini");
+		expect(availableProviders()).toEqual(["claude", "codex", "kimi", "gemini"]);
 	});
 
-	it("updates launch menus when the mode changes without changing installed facts", () => {
+	it("updates launch menus when detection changes", () => {
 		useStore.setState({ installedAgents: ["gemini", "codex"] });
-		const { result } = renderHook(() => ({
-			available: useAvailableProviders(),
-		}));
-		expect(result.current.available).toContain("gemini");
-		act(() =>
-			useStore.setState({
-				uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "basic" },
-			}),
-		);
-		expect(result.current.available).toEqual(["claude", "codex", "kimi"]);
-		expect(useStore.getState().installedAgents).toEqual(["gemini", "codex"]);
-		act(() =>
-			useStore.setState({
-				uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" },
-			}),
-		);
-		expect(result.current.available).toContain("gemini");
+		const { result } = renderHook(() => useAvailableProviders());
+		expect(result.current).toContain("gemini");
+		act(() => useStore.setState({ installedAgents: ["codex"] }));
+		expect(result.current).toEqual(["claude", "codex", "kimi"]);
+		act(() => useStore.setState({ installedAgents: ["gemini", "codex"] }));
+		expect(result.current).toContain("gemini");
 	});
 });
 

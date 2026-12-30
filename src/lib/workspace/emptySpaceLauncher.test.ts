@@ -60,14 +60,15 @@ describe("defaultLaunchDirectory", () => {
 });
 
 describe("providerLaunchRows", () => {
-	it("설치된 provider가 먼저 오고, 각 그룹 안은 카탈로그 순서다", () => {
+	it("keeps the menu order and the installation flag for each provider", () => {
 		const rows = providerLaunchRows({
 			available: ["claude", "codex", "kimi"],
 			installed: ["kimi"],
 			skipPermissions: {},
 		});
-		expect(rows.map((row) => row.provider)).toEqual(["kimi", "claude", "codex"]);
-		expect(rows[0].installed).toBe(true);
+		expect(rows.map((row) => row.provider)).toEqual(["claude", "codex", "kimi"]);
+		expect(rows[2].installed).toBe(true);
+		expect(rows[0].installed).toBe(false);
 		expect(rows[1].installed).toBe(false);
 	});
 

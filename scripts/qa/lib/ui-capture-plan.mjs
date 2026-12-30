@@ -128,6 +128,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "one-interface": {
+    page: "scripts/qa/one-interface.fixture.html",
+    viewport: { width: 1480, height: 940 },
+    viewportForScene: (scene) => scene.startsWith("menu-") ? { width: 900, height: 600 } : undefined,
+    scenes: ["en", "ko"].flatMap((lang) => [
+      "toolbar", "menu", "new", "other", "windows", "title", "more", "schedule",
+      "environment", "terminal", "appearance", "general", "goal", "empty-goal", "goal-menu", "work-goal-menu",
+    ].map((scene) => scene + "-" + lang)),
+    about: "Agent and Work actions, launches, automations and settings",
+  },
   ...Object.fromEntries([960, 360].map((width) => [`gemini-extension-${width}`, {
     page: "scripts/qa/gemini-extension.fixture.html",
     scenes: ["en", "ko"].flatMap((lang) =>
@@ -276,8 +286,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/backend-host-setup.fixture.html",
     viewport: { width: 780, height: 560 },
     scenes: ["en", "ko"].flatMap((lang) =>
-      ["pro-one", "pro-many", "basic-one", "basic-many"].map((state) => `setup-paused-${state}-${lang}`)),
-    about: "Settings → Servers after setup finds schedules paused by a removal, in Beta and Basic",
+      ["one", "many"].map((state) => `setup-paused-${state}-${lang}`)),
+    about: "Settings → Servers after setup finds schedules paused by a removal",
   },
   "backend-login-denied": {
     page: "scripts/qa/backend-host-setup.fixture.html",

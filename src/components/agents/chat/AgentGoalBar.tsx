@@ -2,7 +2,9 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { PaneLine } from "@/components/ui/pane-line";
 import { Textarea } from "@/components/ui/textarea";
-import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
+import { useAgentMenuEntry } from "@/components/agents/AgentMenuEntry";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { Target } from "lucide-react";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentGoalUpdateV1 } from "@/lib/agents/chat/agentConversationContract";
 import { goalDetailLine } from "@/lib/agents/chat/goalDetail";
@@ -10,12 +12,13 @@ import { messageLang, t } from "@/lib/i18n";
 
 export function AgentGoalBar({
 	session,
+	menuId,
 	disabled = false,
 }: {
 	session: AgentChatSessionView;
+	menuId?: string;
 	disabled?: boolean;
 }) {
-	const pro = useInterfaceMode() === "pro";
 	const [draft, setDraft] = useState<AgentGoalUpdateV1>();
 	const goal = session.page?.goal;
 	const detail = goalDetailLine(goal?.detail);
@@ -26,79 +29,70 @@ export function AgentGoalBar({
 		session.phase !== "ready";
 	const revision = goal?.revision ?? 0;
 	const changed = draft !== undefined && draft.expectedRevision !== revision;
-	if (!pro && !goal) return null;
+	useAgentMenuEntry(
+		menuId,
+		"goal",
+		!goal && !draft ? (
+			<DropdownMenuItem
+				disabled={busy}
+				onSelect={() =>
+					setDraft({ objective: "", status: "active", expectedRevision: 0 })
+				}
+			>
+				<Target /> {t("agents.goal.set")}
+			</DropdownMenuItem>
+		) : null,
+	);
+	if (!goal && !draft) return null;
 	async function save(update: AgentGoalUpdateV1) {
 		if (await session.putGoal(update)) setDraft(undefined);
 	}
 	return (
 		<PaneLine aria-label={t("agents.goal.label")}>
-			<div className="flex items-center gap-2">
-				{goal ? (
-					<>
-						<span className="shrink-0 text-muted-foreground">
-							{t(`agents.goal.status.${goal.status}`)}
-						</span>
-						<p className="min-w-0 flex-1 truncate" title={goal.objective}>
-							{goal.objective}
-						</p>
-						{pro && !draft && (
-							<Button
-								size="xs"
-								variant="ghost"
-								disabled={busy}
-								onClick={() =>
-									setDraft({
-										objective: goal.objective,
-										status: goal.status,
-										expectedRevision: revision,
-									})
-								}
-							>
-								{t("agents.goal.edit")}
-							</Button>
-						)}
-						{/* A pause the person caused lasts until a person resumes the
-						    goal, so Basic offers Resume as well as Pause. */}
-						{(pro || goal.status === "active" || goal.status === "paused") && (
-							<Button
-								size="xs"
-								variant="ghost"
-								disabled={busy}
-								onClick={() =>
-									void session.putGoal({
-										objective: goal.objective,
-										status: goal.status === "active" ? "paused" : "active",
-										expectedRevision: revision,
-									})
-								}
-							>
-								{t(
-									goal.status === "active"
-										? "agents.goal.pause"
-										: "agents.goal.resume",
-								)}
-							</Button>
-						)}
-					</>
-				) : (
-					!draft && (
+			{goal && (
+				<div className="flex items-center gap-2">
+					<span className="shrink-0 text-muted-foreground">
+						{t(`agents.goal.status.${goal.status}`)}
+					</span>
+					<p className="min-w-0 flex-1 truncate" title={goal.objective}>
+						{goal.objective}
+					</p>
+					{!draft && (
 						<Button
 							size="xs"
 							variant="ghost"
 							disabled={busy}
 							onClick={() =>
 								setDraft({
-									objective: "",
-									status: "active",
-									expectedRevision: 0,
+									objective: goal.objective,
+									status: goal.status,
+									expectedRevision: revision,
 								})
 							}
 						>
-							{t("agents.goal.set")}
+							{t("agents.goal.edit")}
 						</Button>
-					)
-				)}
-			</div>
+					)}
+					<Button
+						size="xs"
+						variant="ghost"
+						disabled={busy}
+						onClick={() =>
+							void session.putGoal({
+								objective: goal.objective,
+								status: goal.status === "active" ? "paused" : "active",
+								expectedRevision: revision,
+							})
+						}
+					>
+						{t(
+							goal.status === "active"
+								? "agents.goal.pause"
+								: "agents.goal.resume",
+						)}
+					</Button>
+				</div>
+			)}
 			{detail && (
 				<p
 					lang={"text" in detail ? messageLang(detail.text) : undefined}
@@ -107,7 +101,7 @@ export function AgentGoalBar({
 					{"key" in detail ? t(detail.key) : detail.text}
 				</p>
 			)}
-			{pro && draft && (
+			{draft && (
 				<form
 					className="mt-2 space-y-2"
 					onSubmit={(event) => {
@@ -119,6 +113,7 @@ export function AgentGoalBar({
 					}}
 				>
 					<Textarea
+						autoFocus
 						aria-label={t("agents.goal.objective")}
 						placeholder={t("agents.goal.hint")}
 						value={draft.objective}

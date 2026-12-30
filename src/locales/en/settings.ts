@@ -2,7 +2,6 @@ import type { EnglishTranslationDictionary } from "@/lib/settings/englishTransla
 
 /** Settings, plugins, privacy, permissions, MCP, and shortcut copy. */
 export const settingsEnglishTranslations = {
-	"settings.nav.beta": "{label} is available in Beta mode.",
 	"settings.nav.connections": "Connections",
 	"settings.nav.apps": "Apps",
 	"settings.apps.aiData": "What they read goes to the AI service they use. Use an AI service that doesn't train on your data.",
@@ -76,6 +75,7 @@ export const settingsEnglishTranslations = {
 	"settings.nav.keyword.agentPane": "Default agent pane",
 	"settings.nav.keyword.activeAccount": "Active account",
 	"settings.nav.keyword.permissionPrompts": "Permission prompts skipped",
+	"settings.nav.keyword.legacyInterface": "Interface mode",
 	"settings.nav.keyword.otherAgents": "Other agents",
 	"settings.nav.keyword.extensions": "Extensions",
 	"settings.nav.keyword.pluginCatalog": "Plugin catalog",
@@ -561,7 +561,7 @@ export const settingsEnglishTranslations = {
 	"environments.destroy": "Destroy",
 	"environments.destroyConfirm": "Destroy this environment and all its files? Running sessions will stop.",
 	"environments.suspendConfirm": "Suspend this environment? Running sessions will disconnect.",
-	"environments.proRequired": "Resuming requires the Beta interface. Existing environments can still be suspended or destroyed.",
+	"environments.resumeCost": "Resuming may cost money at the provider.",
 	"environments.empty": "No environments yet.",
 	"environments.failed": "Could not complete the request. Refresh to check the environment before trying again.",
 	"environments.providerFailed": "The provider operation failed. Inspect your recipe’s private logs; destroy the environment if it is no longer needed.",
@@ -779,10 +779,6 @@ export const settingsEnglishTranslations = {
 	"settings.general.hiddenControls.desc": "Hidden via right-click on a pane toolbar control.",
 	"settings.general.hiddenControls.restore": "Restore",
 	"settings.general.hiddenControls.title": "Hidden toolbar controls",
-	"settings.general.interfaceMode.basic": "Basic",
-	"settings.general.interfaceMode.desc": "Basic keeps the workspace focused on essentials. Beta unlocks Automations, Pinpoint, VM environments, and extra pane and status bar controls.",
-	"settings.general.interfaceMode.pro": "Beta",
-	"settings.general.interfaceMode.title": "Interface mode",
 	"settings.general.section.interface": "Interface",
 	"settings.general.diffWordWrap.title": "Diff word wrap",
 	"settings.agentTooling.orchestrationIntegration": "Durable orchestration integration",

@@ -13,12 +13,10 @@ import {
   PanelsTopLeft,
   Pin,
   PinOff,
-  ShieldCheck,
   SquareSplitHorizontal,
   SquareSplitVertical,
   Undo2,
   X,} from "lucide-react";
-import { DureLoader } from "@/components/ui/dure-loader";
 import { Titled } from "@/components/ui/tooltip";
 import { PaneChromeIcon } from "@/components/workspace/PaneChromeIcon";
 import {
@@ -53,7 +51,6 @@ import {
   paneTitleTooltip,
   resolveAgentPaneTitle,
 } from "@/lib/workspace/pane/paneTitle";
-import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
 import { paneHealthChip } from "@/lib/workspace/pane/paneHealthChip";
@@ -78,7 +75,6 @@ import {
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { createPaneTranscriptCopyAction } from "@/lib/agents/chat/agentTranscriptClipboard";
 import { usePaneRenameControls } from "@/components/workspace/PaneRenameControls";
-import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { usePaneQuickCommands } from "@/components/workspace/usePaneQuickCommands";
 import { QuickCommandDialog } from "@/components/workspace/QuickCommandDialog";
 import { ErrorText } from "@/components/ui/error-text";
@@ -145,7 +141,6 @@ function PaneAgentIcon({ agent }: { agent: Agent }) {
 export function PaneChrome(props: IDockviewPanelHeaderProps) {
   // 기본 모드 간소화(2026-08-31): 세션 분리 창(Expand)과 managed 승격 방패는
   // 멀티윈도우·런타임 오케스트레이션 표면이라 pro에서만 그린다.
-  const interfaceMode = useInterfaceMode();
   const isGroupActive = useDockviewGroupActive(props.api);
   const floating = useDockviewPaneFloating(props.api);
   const desktopId = useWorkspaceRuntimeDesktopId();
@@ -486,7 +481,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
 
   const maximize = usePaneMaximizeToggle(props);
   const paneMenuSections = buildPaneActionMenuSections({
-    basicInterface: interfaceMode === "basic",
     agent,
     changePermissionMode: permissionModeAvailable
       ? () => setPermissionModeOpen(true)
@@ -494,10 +488,12 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     closePane,
     conversationPeers,
     conversionBusy: conversion.busy,
+    managedPromotion: managedPromotion === "hidden" ? undefined : {
+      disabled: managedPromotion !== "eligible",
+      reason: managedPromotionLabel,
+    },
     conversionTarget: conversion.target,
     convertSession: () => void conversion.convert(),
-    copyIdentifier: (value) =>
-      void copyTextToClipboard(value, { paneId: props.api.id }),
     copyTranscript: createPaneTranscriptCopyAction(agent, hmuxBinding, props.api.id),
     delegateTask:
       agent && desktopId
@@ -509,7 +505,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     spaces,
     hide: hideAndHistoryActions.hide,
     history: hideAndHistoryActions.history,
-    hostId: paneActionBinding?.hostId ?? paneActionParams?.hostId,
     newAgent: () => setNewAgentOpen(true),
     openAgentRename: renameControls.openAgentRename,
     openExternalWorkspace: externalWorkspaceOpen.open
@@ -547,6 +542,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
         agent,
         project,
         binding: paneActionBinding,
+        hostId: paneActionParams?.hostId,
         sessionId,
         cwd: agentCwd ?? (liveCwd || params?.cwd),
         executionLocation: resolvePaneInfoExecutionLocation({
@@ -679,29 +675,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
         active={isGroupActive}
         sourcePaneOwnerId={paneRuntimeId}
       />
-      {interfaceMode === "pro" &&
-        conversion.target === "managed" &&
-        managedPromotion !== "hidden" && (
-        <Titled title={managedPromotionLabel}>
-          <button
-            type="button"
-            className="flex size-5 shrink-0 items-center justify-center rounded bg-primary/10 text-primary transition-[color,background-color,opacity] duration-150 hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:bg-transparent disabled:text-muted-foreground disabled:opacity-40"
-            aria-label={managedPromotionLabel}
-            disabled={conversion.busy || managedPromotion !== "eligible"}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation();
-              void conversion.convert();
-            }}
-          >
-            {conversion.busy ? (
-              <DureLoader decorative />
-            ) : (
-              <ShieldCheck className="size-3" />
-            )}
-          </button>
-        </Titled>
-      )}
       {/* Additional icons container (2070:31475) — 22px 버튼 3개, 간격 4px.
           분할 두 개는 우클릭·⋮가 공유하는 pane action model의 빠른 진입점이다.
           Fold thresholds: the five buttons take 142px with their gaps and the

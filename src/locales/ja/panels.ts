@@ -124,7 +124,6 @@ export const panels: Record<string, string> = {
 	"panels.agent.account.copied": "アカウント '{name}' を {host} にコピーしました（{files}）",
 	"panels.agent.account.copyFailed": "アカウントのコピーに失敗しました",
 	"panels.agent.account.loginFailed": "アカウントのログインに失敗しました",
-	"panels.agent.forkSessionHint": "右クリック: セッションをフォーク",
 	"panels.agent.window.openDiff": "変更内容の diff を新しいウィンドウで表示",
 	"panels.agent.window.openSourceControl": "ソース管理を新しいウィンドウで表示",
 	"panels.browser.forward": "進む",

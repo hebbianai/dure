@@ -293,6 +293,7 @@ function WorkChatConversation({
 				</ChatAlert>
 			)}
 			<AgentGoalBar
+				menuId={`work:${agent.id}`}
 				key={`${identity.backendProfileId}:${identity.agentId}:${identity.interactionSessionId}`}
 				session={session}
 			/>

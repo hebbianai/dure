@@ -488,7 +488,6 @@ test("only the protected build step receives signing credentials and offers the 
   const build = workflow.jobs.build.steps.find(
     (step) => step.name === "Build signed and notarized beta",
   );
-  expect(build.env).not.toHaveProperty("VITE_DURE_INTERFACE_MODE_POLICY");
   expect(build.run).toContain("node ../scripts/check-macos-signing.mjs");
   expect(build.run).toContain(
     "node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri bundle --config src-tauri/tauri.beta.conf.json \"$@\" --bundles app",

@@ -129,6 +129,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.new.hasLead": "{project} has a lead.",
 	"work.new.writeToLead": "Write to {name}",
 	"work.new.weekUse": "{percent}% this week",
+	"work.new.otherAgents": "Other agents",
+	"work.new.noTurnEndOnWindows": "Not on Windows yet. Dure can't tell there when its turn ends.",
 	"work.new.runSettings": "Run settings",
 	"work.cloud.remoteProject": "Remote project",
 	"work.cloud.remoteId": "Enter the exact remote project ID.",

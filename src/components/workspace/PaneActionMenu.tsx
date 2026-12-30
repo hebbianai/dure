@@ -59,6 +59,7 @@ export interface PaneActionMenuGroup {
 }
 
 interface PaneActionMenuSubmenu {
+  content?: (dropdown: boolean) => ReactNode;
   id: string;
   label: string;
   icon?: ReactNode;
@@ -72,6 +73,8 @@ interface PaneActionMenuSubmenu {
 export type PaneHeaderFold = "split" | "narrow";
 
 export interface PaneActionMenuSection {
+  /** Mounted with the open menu so agent actions can read live state. */
+  extra?: (dropdown: boolean) => ReactNode;
   id: string;
   /**
    * 이 표면에서는 섹션을 그리지 않는다.
@@ -126,7 +129,7 @@ function ItemLabel({ item }: { item: PaneActionMenuItem }) {
       <span className="min-w-0 flex-1 text-xs">
         <span className="block truncate">{item.label}</span>
         {item.detail && (
-          <span className="block truncate text-[10px] leading-tight text-muted-foreground">
+          <span className="block whitespace-normal text-[10px] leading-tight text-muted-foreground">
             {item.detail}
           </span>
         )}
@@ -220,7 +223,7 @@ function SubmenuContent({
       ))}
     </div>
   );
-  const groups = item.groups.map(renderGroup);
+  const groups = item.content?.(!context) ?? item.groups.map(renderGroup);
   return (
     <Content
       className={cn(
@@ -273,6 +276,7 @@ function DropdownItems({ sections, selectItem, foldedHeader }: MenuItemsProps) {
           </DropdownMenuItem>
         ),
       )}
+      {section.extra?.(true)}
     </div>
   ));
 }
@@ -306,6 +310,7 @@ function ContextItems({ sections, selectItem }: MenuItemsProps) {
           </ContextMenuItem>
         ),
       )}
+      {section.extra?.(false)}
     </div>
   ));
 }
@@ -331,7 +336,7 @@ export function PaneActionDropdown({
       <DropdownMenuContent
         align="end"
         collisionPadding={8}
-        className="w-56"
+        className="w-max min-w-56 max-w-[min(21rem,calc(100vw-1rem))] overflow-y-auto"
         onCloseAutoFocus={onCloseAutoFocus}
       >
         <DropdownItems

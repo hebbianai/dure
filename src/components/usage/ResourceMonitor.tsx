@@ -21,7 +21,6 @@ import {
 	resourceFacts,
 	type SystemResources,
 } from "@/lib/usage/systemResources";
-import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { Button } from "@/components/ui/button";
 import { HoverFacts } from "@/components/ui/hover-facts";
 import { AgentCleanupDiagnostics } from "./AgentCleanupDiagnostics";
@@ -32,13 +31,12 @@ import { DEFAULT_UI_PREFS, useStore } from "@/store";
 const SAMPLE_INTERVAL_MS = 4000;
 
 export function ResourceMonitor() {
-	const interfaceMode = useInterfaceMode();
 	const enabled =
 		useStore(
 			(state) =>
 				state.uiPrefs.showResourceMonitor ??
 				DEFAULT_UI_PREFS.showResourceMonitor,
-		) && interfaceMode === "pro";
+		);
 	const sessions = useStore((state) => state.agents.length);
 	// 디스크는 어느 볼륨인지 정해야 잴 수 있다 — 첫 프로젝트 경로를 기준으로
 	// 삼는다. 프로젝트가 없으면 디스크 항목 없이 CPU·메모리만 보인다.

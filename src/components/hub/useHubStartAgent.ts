@@ -23,7 +23,7 @@
 
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useRef } from "react";
-import { visibleProviders } from "@/lib/agents/agentInstalls";
+import { canLaunchProvider, isActiveProvider, launchPlatform } from "@/lib/agents/providerCatalog";
 import {
 	loadRepoBranchState,
 	type RepoBranchState,
@@ -331,13 +331,14 @@ export function useHubStartAgent(): void {
 						};
 					},
 					kindAllowed: (kindId, projectId) => {
-						if (!visibleProviders().includes(kindId as Provider)) return false;
+						if (!isActiveProvider(kindId)) return false;
 						const project = useStore
 							.getState()
 							.projects.find((one) => one.id === projectId);
 						return (
 							project?.kind === "ssh" ||
-							current.current.installedAgents.includes(kindId as Provider)
+							(canLaunchProvider(kindId, launchPlatform(false)) &&
+								current.current.installedAgents.includes(kindId))
 						);
 					},
 					reveal: revealSpace,

@@ -180,7 +180,6 @@ const emptyUsage = () => ({
 
 beforeEach(() => {
 	useStore.setState({
-		uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" },
 	});
 	signOut();
 });
@@ -1571,7 +1570,8 @@ describe("AccountsPage 제공업체 열거", () => {
 	// A provider outside the core set (Antigravity) is listed by detection and
 	// interface mode; once it has accounts the page keeps it, since only here
 	// can they be renamed, switched or removed.
-	it("keeps a provider that has accounts listed when it is not detected or offered", () => {
+	it("keeps saved accounts when a provider is neither installed nor offered on Windows", () => {
+		setDesktopPlatform("windows");
 		if (!accountProviders().includes("antigravity")) return;
 		setInstalled([]);
 		expect(availableProviders()).not.toContain("antigravity");
