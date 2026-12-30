@@ -21,6 +21,13 @@ pub enum ModelOwner {
     ManagedFiles(Vec<std::ffi::OsString>),
 }
 
+/// An older answer can still suggest a model. Its omissions cannot rule one out.
+#[derive(Debug, PartialEq)]
+pub enum ModelList {
+    Current(Value),
+    Refreshing(Value),
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Identity {
     pub provider: ProviderIdV1,
@@ -207,7 +214,7 @@ impl Login {
         now: i64,
         allow_hint: bool,
         read: impl Future<Output = Option<Value>> + Send + 'static,
-    ) -> Option<Value> {
+    ) -> Option<ModelList> {
         let mut facts = self.lock();
         if facts.invalidated {
             return None;
@@ -217,7 +224,7 @@ impl Login {
             && !facts.hint_only
             && recent(*at, now)
         {
-            return Some(models.clone());
+            return Some(ModelList::Current(models.clone()));
         }
         if !facts.listing {
             facts.listing = true;
@@ -240,7 +247,7 @@ impl Login {
             .filter(|(at, _)| {
                 *at <= now && self.identity.identified() && (!facts.hint_only || allow_hint)
             })
-            .map(|(_, models)| models.clone())
+            .map(|(_, models)| ModelList::Refreshing(models.clone()))
     }
 
     pub fn confirmed(&self, now: i64) -> bool {
@@ -419,7 +426,7 @@ mod tests {
         assert!(login.confirmed(now));
         assert_eq!(
             login.models(now, false, async { None }),
-            Some(json!(["gemini"]))
+            Some(ModelList::Refreshing(json!(["gemini"])))
         );
     }
 
@@ -437,7 +444,7 @@ mod tests {
         assert!(renewed.models(25, false, std::future::pending()).is_none());
         assert_eq!(
             renewed.models(25, true, async { None }),
-            Some(json!(["gemini"]))
+            Some(ModelList::Refreshing(json!(["gemini"])))
         );
     }
 
@@ -531,7 +538,7 @@ mod tests {
         let memory = Memory::default();
         let login = with_models(&memory, identity("first")).await;
         let now = TEN_MINUTES + 10;
-        let original = Some(json!(["gemini"]));
+        let original = Some(ModelList::Refreshing(json!(["gemini"])));
         assert_eq!(login.models(now, false, async { None }), original);
         tokio::task::yield_now().await;
         assert_eq!(
@@ -545,7 +552,7 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(
             login.models(now + 2, false, std::future::pending()),
-            Some(json!(["new"]))
+            Some(ModelList::Current(json!(["new"])))
         );
         assert!(!login.confirmed(now + 2));
     }
@@ -581,7 +588,7 @@ mod tests {
         assert!(login.lock().models.is_none());
         assert_eq!(
             next.models(4000, false, async { panic!("warm lookup") }),
-            Some(listing)
+            Some(ModelList::Current(listing))
         );
         assert!(!next.confirmed(4000));
     }

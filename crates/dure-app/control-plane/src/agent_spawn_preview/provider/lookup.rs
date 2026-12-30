@@ -203,7 +203,7 @@ impl Source {
         needs_models: bool,
         allow_hint: bool,
         room: &mut ProviderLaunchRoomV1,
-    ) -> Result<Option<Value>, Value> {
+    ) -> Result<Option<ModelList>, Value> {
         let login = self.bind(seen, now).await?;
         if !login.confirmed(now) && !self.ask(&login, now).await? {
             return Err(unknown());
@@ -252,7 +252,7 @@ impl Source {
     }
 
     /// Never wait for model discovery on the suggestion's deadline.
-    fn models(&self, login: &Arc<Login>, now: i64, allow_hint: bool) -> Option<Value> {
+    fn models(&self, login: &Arc<Login>, now: i64, allow_hint: bool) -> Option<ModelList> {
         let source = self.clone();
         let initial = Arc::clone(login);
         login.models(now, allow_hint, async move {

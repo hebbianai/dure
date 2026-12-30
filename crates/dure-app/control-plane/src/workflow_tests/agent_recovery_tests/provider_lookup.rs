@@ -143,43 +143,56 @@ fn install(state: &mut Arc<ServiceState>) -> (Arc<SlowLogins>, BackendRequest) {
     (logins, wire)
 }
 
-#[tokio::test]
-async fn provider_suggestion_first_named_request_after_a_pause_includes_both_logins() {
+async fn hold_catalog_refresh(
+    state: &ServiceState,
+    provider: &str,
+    listing: Option<Value>,
+    age: i64,
+) {
     use dure_provider_profile::login_evidence::Identity;
 
+    let id = ProviderIdV1::new(provider).unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    let now = now_ms().unwrap();
+    let earlier = now - age;
+    for account in &policy.accounts {
+        let login = state.credential_profiles.lookup.bind(
+            Identity {
+                provider: id.clone(),
+                profile: account.execution_profile(),
+                account: Some(account.profile.reference_id.clone()),
+                model_owner: None,
+                paid: false,
+                written: None,
+            },
+            earlier,
+        );
+        login.confirm(earlier, earlier);
+        if let Some(listing) = listing.clone() {
+            login.models(earlier, false, async move { Some(listing) });
+            tokio::task::yield_now().await;
+        }
+        // Hold a synthetic background refresh open. No program is run.
+        login.models(now, false, std::future::pending());
+    }
+}
+
+const ELEVEN_MINUTES: i64 = 11 * 60 * 1000;
+
+#[tokio::test]
+async fn provider_suggestion_first_named_request_after_a_pause_includes_both_logins() {
     for (provider, model) in [("claude", "default"), ("codex", "fixture")] {
         let (_root, mut state, _, _) =
             recovery_pool_fixture_on(provider, None, &["east", "west"], &[], |_, _| false, None)
                 .await;
         let (logins, mut wire) = install(&mut state);
-        let id = ProviderIdV1::new(provider).unwrap();
-        let policy = state
-            .store
-            .provider_recovery_policy(&id)
-            .await
-            .unwrap()
-            .unwrap();
-        let now = now_ms().unwrap();
-        let earlier = now - 11 * 60 * 1000;
-        for account in &policy.accounts {
-            let login = state.credential_profiles.lookup.bind(
-                Identity {
-                    provider: id.clone(),
-                    profile: account.execution_profile(),
-                    account: Some(account.profile.reference_id.clone()),
-                    model_owner: None,
-                    paid: false,
-                    written: None,
-                },
-                earlier,
-            );
-            login.confirm(earlier, earlier);
-            let listing = json!({"models":[{"value":model}]});
-            login.models(earlier, false, async move { Some(listing) });
-            tokio::task::yield_now().await;
-            // Hold a synthetic background refresh open. No program is run.
-            login.models(now, false, std::future::pending());
-        }
+        let listing = json!({"models":[{"value":model}]});
+        hold_catalog_refresh(&state, provider, Some(listing), ELEVEN_MINUTES).await;
         // One service has a fresh reading, the other has to ask its fixture runtime.
         let probe = provider == "codex";
         logins.failed_usage.store(probe, Ordering::SeqCst);
@@ -196,6 +209,41 @@ async fn provider_suggestion_first_named_request_after_a_pause_includes_both_log
             logins.probes.load(Ordering::SeqCst),
             if probe { 2 } else { 0 }
         );
+    }
+}
+
+#[tokio::test]
+async fn provider_suggestion_an_old_list_cannot_exclude_the_only_login() {
+    let catalog = json!({"chatRuntimeVersion":"1.0.0","models":[
+        {"value":"fixture","supportedEffortLevels":["low"]},
+        {"value":"default","minimumRuntimeVersion":"2.0.0"}
+    ]});
+    for (listing, age) in [
+        (None, 0),
+        (Some(catalog.clone()), ELEVEN_MINUTES),
+        (Some(catalog), 0),
+    ] {
+        let (_root, mut state, _, _) =
+            recovery_pool_fixture_on("claude", None, &["east"], &[], |_, _| false, None).await;
+        let (_, mut wire) = install(&mut state);
+        let current = listing.is_some() && age == 0;
+        hold_catalog_refresh(&state, "claude", listing, age).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for (model, effort) in [
+            ("new-model", None),
+            ("fixture", Some("high")),
+            ("default", None),
+        ] {
+            wire.body = json!({"schemaVersion":1, "model":model, "effort":effort});
+            let answer = dispatch(&state, &wire).await;
+            if current {
+                assert_eq!(answer.unwrap_err().code, "agent_spawn_no_provider_room");
+            } else {
+                let answer = answer.unwrap();
+                assert_eq!(answer["providerNotice"]["reason"], "only_login");
+                assert_eq!(answer["model"], model);
+            }
+        }
     }
 }
 
