@@ -180,7 +180,15 @@ async fn unhear_on(
         if part.unhear(dropped) {
             if current_on(connection, &part).await? {
                 parts.push(part);
-            } else {
+            } else if crate::agent_spawn::validated_receipt_by_operation(
+                connection,
+                &part.operation_id,
+            )
+            .await
+            .is_ok()
+            {
+                // An unreadable receipt leaves the part as it is: it names
+                // the outcome's ID, and must not keep an agent from stopping.
                 transfer_on(connection, &mut part).await?;
                 put_on(connection, &[part]).await?;
             }

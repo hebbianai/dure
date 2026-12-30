@@ -704,6 +704,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["none", "one", "three", "open", "answered", "three-ko", "answered-ko"],
     about: "A picture an agent sent again because it changed: sent once, with one and with two earlier versions folded, both open, and one the person answered, which stays with a line to the newer one",
   },
+  "usage-by-agent": {
+    page: "scripts/qa/usage-by-agent.fixture.html",
+    viewport: { width: 780, height: 920 },
+    scenes: ["full-en", "full-ko", "partial-prior-en", "partial-prior-ko", "older-host-en", "older-host-ko"],
+    about: "Settings › Stats and usage › Usage by agent with own/fork/unknown split, model and login detail, incomplete prior span, and older-host fallback in English and Korean",
+  },
 });
 
 export const UI_CAPTURE_USAGE = `Usage: pnpm ui:capture <fixture> [--before [<ref>]]
