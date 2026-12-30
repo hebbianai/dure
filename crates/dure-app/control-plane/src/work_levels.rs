@@ -11,7 +11,7 @@ pub(crate) const GET: &str = "work_levels.get";
 pub(crate) const PUT: &str = "work_levels.put";
 
 fn invalid() -> BackendDispatchError {
-    BackendDispatchError::terminal("work_levels_request_invalid")
+    BackendDispatchError::terminal("request_invalid")
         .with_message("Check the request to read or edit the work choices.")
 }
 

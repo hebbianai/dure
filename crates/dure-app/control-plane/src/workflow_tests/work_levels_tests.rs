@@ -17,13 +17,19 @@ async fn work_levels_require_storage_support_and_report_the_current_document_on_
     request.body["level"] = json!("hard");
     assert_eq!(
         dispatch(&state, &request).await.unwrap_err().code,
-        "work_levels_request_invalid"
+        "request_invalid"
     );
     request.operation = crate::work_levels::PUT.into();
     request.body = json!({
         "schemaVersion":1, "level":"hard","expectedRevision":0,
         "change":{"kind":"set","choices":[]}
     });
+    let mut incomplete = request.clone();
+    incomplete.body["change"] = json!({"kind":"set"});
+    assert_eq!(
+        dispatch(&state, &incomplete).await.unwrap_err().code,
+        "request_invalid"
+    );
     let saved = dispatch(&state, &request).await.unwrap();
     assert_eq!(saved["conflict"], false);
     assert_eq!(saved["document"]["levels"]["hard"], json!([]));
@@ -35,7 +41,7 @@ async fn work_levels_require_storage_support_and_report_the_current_document_on_
     request.body["level"] = json!("future");
     assert_eq!(
         dispatch(&state, &request).await.unwrap_err().code,
-        "work_levels_request_invalid"
+        "request_invalid"
     );
     request.body["level"] = json!("hard");
     request.body["expectedRevision"] = json!(1);
