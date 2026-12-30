@@ -24,6 +24,14 @@ type Table = BTreeMap<WorkLevelV1, BTreeMap<String, Recommendation>>;
 static RECOMMENDATIONS: LazyLock<Table> =
     LazyLock::new(|| serde_json::from_str(include_str!("work.json")).unwrap_or_default());
 
+/// Providers with initial catalog suggestions for this level.
+pub fn suggested_services(level: WorkLevelV1) -> impl Iterator<Item = &'static str> {
+    RECOMMENDATIONS
+        .get(&level)
+        .into_iter()
+        .flat_map(|entries| entries.keys().map(String::as_str))
+}
+
 impl Recommendation {
     fn resolve(&self, provider: &ProviderIdV1, rows: &[Value]) -> Option<WorkChoiceV1> {
         // Resolve the label before checking efforts. A second row with a
@@ -160,26 +168,93 @@ mod tests {
     }
 
     #[test]
+    fn work_levels_codex_matches_the_catalog_ids_in_both_runtimes() {
+        let provider = ProviderIdV1::new("codex").unwrap();
+        let mut catalog = json!({"models":[
+            {"value": "gpt-6.3-astra", "displayName": "GPT-6.3-Astra", "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]},
+            {"value": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max", "ultra"]}
+        ]});
+        let levels = WorkLevelsV1::empty();
+        for chat in [true, false] {
+            for (level, id, effort) in [
+                (
+                    Hard,
+                    "gpt-6.3-astra",
+                    json!({"kind":"fixed","value":"xhigh"}),
+                ),
+                (
+                    Medium,
+                    "gpt-6.3-astra",
+                    json!({"kind":"auto","low":"medium","high":"high"}),
+                ),
+                (
+                    Easy,
+                    "gpt-6.2-sol",
+                    json!({"kind":"fixed","value":"medium"}),
+                ),
+            ] {
+                let matches = choices(&levels, level, &provider, &catalog, chat);
+                assert_eq!(matches.len(), 1, "{level:?}, chat={chat}");
+                assert_eq!(matches[0].model.as_str(), id);
+                assert_eq!(json!(matches[0].effort), effort);
+            }
+        }
+        // A matching label on another model cannot substitute for the ID.
+        let row = &mut catalog["models"][0];
+        row["value"] = json!("other");
+        row["displayName"] = json!("GPT-6.3 Astra");
+        let other = json!({"models":[row]});
+        assert!(choices(&levels, Hard, &provider, &other, true).is_empty());
+    }
+
+    #[test]
+    fn work_levels_match_resolved_aliases_and_the_two_gemini_ids() {
+        let claude = json!({"chatRuntimeVersion":"2.1.290", "models":[
+            {"value":"fable","resolvedModel":"claude-fable-5-2","minimumRuntimeVersion":"2.1.290","supportedEffortLevels":["low","medium","high","xhigh","max"]},
+            {"value":"opus","resolvedModel":"claude-opus-5-6","supportedEffortLevels":["low","medium","high","xhigh","max"]},
+            {"value":"sonnet","resolvedModel":"claude-sonnet-5-6","supportedEffortLevels":["low","medium","high","xhigh","max"]}
+        ]});
+        let gemini = json!({"models":[
+            {"value":"gemini-4-neon","supportedEffortLevels":["low","medium","high","xhigh"]},
+            {"value":"gemini-4-hydrogen","supportedEffortLevels":["low","medium","high","xhigh"]}
+        ]});
+        for (service, catalog, level, model) in [
+            ("claude", &claude, Hard, "fable"),
+            ("claude", &claude, Medium, "opus"),
+            ("claude", &claude, Easy, "sonnet"),
+            ("antigravity", &gemini, Medium, "gemini-4-neon"),
+            ("antigravity", &gemini, Easy, "gemini-4-hydrogen"),
+        ] {
+            let provider = ProviderIdV1::new(service).unwrap();
+            for chat in [false, true] {
+                let result = choices(&WorkLevelsV1::empty(), level, &provider, catalog, chat);
+                assert_eq!(result.len(), 1, "{level:?} {service}, chat={chat}");
+                assert_eq!(result[0].model.as_str(), model);
+            }
+        }
+    }
+
+    #[test]
     fn work_levels_catalog_resolves_unique_labels_only_within_the_service() {
-        let row = json!({"displayName":"GPT-6.3 Astra", "value":"opaque/42", "supportedEffortLevels":["medium","high","xhigh"]});
-        let codex = from_catalog("codex", Medium, json!([row]));
-        assert_eq!(codex.len(), 1);
-        assert_eq!(codex[0].model.as_str(), "opaque/42");
+        let row = json!({"displayName":"Grok 4.7", "value":"opaque/42", "supportedEffortLevels":["medium","high"]});
+        let result = from_catalog("grok", Medium, json!([row]));
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].model.as_str(), "opaque/42");
         assert_eq!(
-            json!(codex[0].effort),
-            json!({"kind":"auto","low":"medium","high":"high"})
+            json!(result[0].effort),
+            json!({"kind":"fixed","value":"high"})
         );
-        assert!(from_catalog("claude", Medium, json!([row])).is_empty());
-        let other = json!({"displayName":"GPT-6.3 Astra","value":"b","supportedEffortLevels":[]});
-        assert!(from_catalog("codex", Medium, json!([row, other])).is_empty());
-        assert!(from_catalog("codex", Hard, json!([row, other])).is_empty());
-        assert!(from_catalog("codex", Hard, json!([])).is_empty());
-        assert!(from_catalog("codex", Easy, json!([row])).is_empty());
+        assert!(from_catalog("codex", Medium, json!([row])).is_empty());
+        let other = json!({"displayName":"Grok 4.7","value":"b","supportedEffortLevels":[]});
+        assert!(from_catalog("grok", Medium, json!([row, other])).is_empty());
+        assert!(from_catalog("grok", Easy, json!([row, other])).is_empty());
+        assert!(from_catalog("grok", Easy, json!([])).is_empty());
+        assert!(from_catalog("grok", Hard, json!([row])).is_empty());
     }
 
     #[test]
     fn work_levels_catalog_never_guesses_an_effort_or_uses_an_unsupported_runtime() {
-        let mut row = json!({"displayName":"GPT-6.3 Astra","value":"opaque","supportedEffortLevels":["medium"]});
+        let mut row = json!({"displayName":"GPT-6.3-Astra","value":"gpt-6.3-astra","supportedEffortLevels":["medium"]});
         assert!(from_catalog("codex", Medium, json!([row])).is_empty());
         assert!(from_catalog("codex", Hard, json!([row])).is_empty());
         row["supportedEffortLevels"] = json!(["high"]);
@@ -215,7 +290,7 @@ mod tests {
         }
         for (provider, id, label) in [
             ("claude", "claude-sonnet-5-6", ""),
-            ("codex", "a", "GPT-6.2 Sol"),
+            ("codex", "gpt-6.2-sol", "GPT-6.2-Sol"),
             ("antigravity", "gemini-4-hydrogen", ""),
         ] {
             let rows = json!([{"value":id,"displayName":label,"supportedEffortLevels":["medium"]}]);
@@ -243,7 +318,7 @@ mod tests {
     #[test]
     fn work_levels_catalog_does_not_rewrite_unavailable_explicit_choices() {
         let provider = ProviderIdV1::new("codex").unwrap();
-        let catalog = json!({"models":[{"value":"new","displayName":"GPT-6.3 Astra","supportedEffortLevels":["xhigh"]}]});
+        let catalog = json!({"models":[{"value":"gpt-6.3-astra","displayName":"GPT-6.3-Astra","supportedEffortLevels":["xhigh"]}]});
         let mut document = WorkLevelsV1::empty();
         document.levels.insert("hard".into(), vec![]);
         assert!(choices(&document, Hard, &provider, &catalog, false).is_empty());
@@ -251,8 +326,8 @@ mod tests {
             "hard".into(),
             serde_json::from_value(json!([
                 {"providerId":"codex","model":"original","effort":{"kind":"fixed","value":"xhigh"}},
-                {"providerId":"codex","model":"new","effort":{"kind":"later","rule":"future"}},
-                {"providerId":"claude","model":"new","effort":{"kind":"fixed","value":"xhigh"}}
+                {"providerId":"codex","model":"gpt-6.3-astra","effort":{"kind":"later","rule":"future"}},
+                {"providerId":"claude","model":"gpt-6.3-astra","effort":{"kind":"fixed","value":"xhigh"}}
             ]))
             .unwrap(),
         );
