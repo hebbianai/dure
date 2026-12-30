@@ -201,6 +201,8 @@ describe("what the sheet says of an answer", () => {
     const waiting = offer({ waiting: { change_id: "change-1" } });
     expect(say({ outcome: "scheduled", offer: waiting })).toBeUndefined();
     expect(say({ outcome: "scheduled", offer: offer() })?.text).toBe(t("move.stays", { name: "cedar", provider: "Claude Code" }));
+    // Made before the lost answer was read again: the offer leads back by now.
+    expect(say({ outcome: "scheduled", provider: "codex", offer: { ...offer(), from_provider: "codex", to_provider: "claude" } })?.text).toBe(t("move.alreadyThere", { provider }));
     expect(say({ outcome: "scheduled" })?.text).toBe(t("move.waits", { provider }));
     expect(moveSectionAfter(offered(), { outcome: "scheduled" })).toEqual({ kind: "failed" });
     expect(moveSectionAfter(offered(), { outcome: "in_progress" })).toEqual(offered());

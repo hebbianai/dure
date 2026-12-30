@@ -312,8 +312,9 @@ export function sessionAccountChoices(
 		const signedOut =
 			choice.reading?.signedIn === false
 				? wireSignedOut(choice.reading.signedOut ?? localLoginUsage?.signedOut)
-				: // No registry reads the default login: this computer's check does.
-					choice.id === null && localLoginUsage?.signedOut
+				: // No registry reads the default login: this computer's last check
+					// does. Only a move that would leave the agent there goes by it.
+					readings.ofAnotherProvider && choice.id === null && localLoginUsage?.signedOut
 					? wireSignedOut(localLoginUsage.signedOut)
 					: undefined;
 		const loginExpiresAtMs =

@@ -51,7 +51,7 @@ import "./accountSwitchView.css";
 type AccountSheetStage =
   | { readonly kind: "loading" }
   /** `after`: what a move came to, whose new session then couldn't be read. */
-  | { readonly kind: "failed"; readonly message: string; readonly after?: AccountNotice }
+  | { readonly kind: "failed"; readonly message?: string; readonly after?: AccountNotice }
   | {
       readonly kind: "ready";
       readonly accounts: readonly SessionAccountChoice[];
@@ -131,7 +131,7 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
     panel.append(waiting);
   } else if (stage.kind === "failed") {
     if (stage.after) panel.append(notice(stage.after));
-    panel.append(notice({ tone: "error", text: stage.message }));
+    if (stage.message) panel.append(notice({ tone: "error", text: stage.message }));
     const retry = element("button", "pair-button pair-button--solid pair-button--block", t("account.reload"));
     retry.type = "button";
     retry.addEventListener("click", actions.reload);

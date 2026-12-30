@@ -55,7 +55,8 @@ export function createAccountSheetFlow(ports: AccountSheetPorts) {
   /** Where the person scrolled the open sheet, which every redraw builds anew,
    * and the line it was drawn with. */
   let place: { top: number; line?: string } = { top: 0 };
-  /** The newest read of the section: an older one is not drawn. */
+  /** The newest read of the section: an older one, also of a sheet closed
+   * since, is not drawn. */
   let moveReads = 0;
 
   /**
@@ -148,6 +149,7 @@ export function createAccountSheetFlow(ports: AccountSheetPorts) {
         stage: { kind: "loading" },
       };
       place = { top: 0 };
+      moveReads += 1;
       ports.show(open);
       void loadSessionAccounts(open);
     });
@@ -213,7 +215,10 @@ export function createAccountSheetFlow(ports: AccountSheetPorts) {
       const press = { key, actionId, keep: moveRetryKeepsPress(answer) };
       // The agent runs on another provider or in another session than the lists
       // were read for: both are read again before anything can be pressed.
-      if ((answer.provider && answer.provider !== move.offer.from_provider) || (answer.session_id && answer.session_id !== sheet.sessionId)) {
+      if (answer.provider && answer.provider !== move.offer.from_provider && !answer.session_id) {
+        // The computer doesn't know the new session yet: no list stands.
+        updateAccountSheet(open, (current) => ({ ...current, press, provider: answer.provider, stage: { kind: "failed", ...(notice && { after: notice }) } }));
+      } else if ((answer.provider && answer.provider !== move.offer.from_provider) || (answer.session_id && answer.session_id !== sheet.sessionId)) {
         updateAccountSheet(open, (current) => ({ ...current, press, sessionId: answer.session_id ?? current.sessionId, provider: answer.provider ?? current.provider }));
         await loadSessionAccounts(open, notice);
       } else {

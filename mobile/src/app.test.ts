@@ -8792,6 +8792,14 @@ describe("세션 화면의 데스크탑 묶음", () => {
       expect(asked().slice(-1)[0]).toEqual({ kind: "read", sessionId: "hub-next" });
     });
 
+    it("offers no account of the old provider while the new session isn't known", async () => {
+      providerMoveAnswer = async (input) => (input.kind === "read" ? { outcome: "listed", offer: moveOffer } : { outcome: "already_elsewhere", provider: "codex" });
+      const root = await openSheet({ providerMove: true });
+      await goOn(root);
+      expect(root.querySelector(".account-sheet__notice--done")?.textContent).toBe(t("move.alreadyThere", { provider: "Codex" }));
+      expect(root.querySelector(".account-sheet__list")).toBeNull();
+    });
+
     it("cancels exactly the move that waits", async () => {
       const waits = { ...moveOffer, waiting: { change_id: "change-7", account_id: "codex-work" } };
       providerMoveAnswer = async (input) => (input.kind === "cancel" ? { outcome: "cancelled", offer: moveOffer } : { outcome: "listed", offer: waits });

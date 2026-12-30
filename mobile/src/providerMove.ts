@@ -150,6 +150,8 @@ export function moveNotice(offer: ProviderMoveOffer, wish: ProviderMoveWish, ans
     case "moved":
       return { tone: "done", text: t("move.moved", { provider }) };
     case "scheduled":
+      // A lost answer read again, after the turn ended: the move was made.
+      if (answer.provider && answer.provider !== offer.from_provider) return moveNotice(offer, wish, { ...answer, outcome: "already_elsewhere" }, session, computer);
       if (answer.offer?.waiting) return undefined;
       // A lost answer read again: the move was cancelled or ended meanwhile.
       return answer.offer
