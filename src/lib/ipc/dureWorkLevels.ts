@@ -80,9 +80,15 @@ export function createWorkLevelsClient(invokeCommand?: DureBackendInvoke) {
 			}
 			return (await call(authority))?.snapshot;
 		},
-		suggestions(snapshot: WorkLevelsSnapshot, reads: readonly WorkCatalogRead[]) {
+		suggestions(
+			snapshot: WorkLevelsSnapshot,
+			reads: readonly WorkCatalogRead[],
+			expectedProviderIds: readonly string[],
+		) {
 			if (snapshot !== current) return;
-			latest = workLevelSuggestions(snapshot.routeAuthority, reads);
+			latest = expectedProviderIds.length
+				? workLevelSuggestions(snapshot.routeAuthority, reads, expectedProviderIds)
+				: undefined;
 			return latest;
 		},
 		async edit(

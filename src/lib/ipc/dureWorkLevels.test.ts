@@ -40,7 +40,7 @@ describe("saved work choices on the execution backend", () => {
 		expect(first?.levels.hard?.[0].model).toBe("local");
 		expect(second?.levels.hard?.[0].model).toBe("server-b");
 		expect(await client.edit(first!, "easy", { kind: "reset" })).toBeUndefined();
-		client.suggestions(second!, [answered(confirmed)]);
+		client.suggestions(second!, [answered(confirmed)], ["claude"]);
 		const stale = await client.edit(second!, "medium", { kind: "set", choices: [] });
 		expect(invoke).toHaveBeenCalledTimes(3);
 		expect(invoke).toHaveBeenLastCalledWith("dure_backend_request", {
@@ -120,6 +120,33 @@ const answered = (login: CatalogLogin, observed = login) => ({
 });
 
 describe("the first edit on a server", () => {
+	it.each([
+		{ name: "no reads", reads: [], pending: ["claude", "codex"] },
+		{ name: "one missing service", reads: [answered(confirmed)], pending: ["codex"] },
+	])("holds the first edit with $name even with consent", async ({ reads, pending }) => {
+		const invoke = vi.fn().mockResolvedValue(response(server));
+		const client = createWorkLevelsClient(invoke);
+		const snapshot = (await client.read(profile(server), server))!;
+		const result = client.suggestions(snapshot, reads, ["claude", "codex"]);
+		expect(result).toMatchObject({ complete: false, pending });
+		const change = { kind: "set" as const, choices: result!.suggestions.medium };
+		expect(await client.edit(snapshot, "medium", change)).toBeUndefined();
+		expect(await client.edit(snapshot, "medium", change, result)).toBeUndefined();
+		expect(invoke).toHaveBeenCalledOnce();
+	});
+
+	it("invalidates previous suggestions while the target provider list is unknown", async () => {
+		const invoke = vi.fn().mockResolvedValue(response(server));
+		const client = createWorkLevelsClient(invoke);
+		const snapshot = (await client.read(profile(server), server))!;
+		const reads = [answered(confirmed)];
+		const previous = client.suggestions(snapshot, reads, ["claude"]);
+		expect(previous?.complete).toBe(true);
+		expect(client.suggestions(snapshot, reads, [])).toBeUndefined();
+		expect(await client.edit(snapshot, "medium", { kind: "set", choices: [] }, previous)).toBeUndefined();
+		expect(invoke).toHaveBeenCalledOnce();
+	});
+
 	it("requires current sign-in for this computer, account and reading, even after a default switch", async () => {
 		const invoke = vi.fn().mockResolvedValue(response(server));
 		const client = createWorkLevelsClient(invoke);
@@ -135,11 +162,11 @@ describe("the first edit on a server", () => {
 			answered({ ...confirmed, recovery: recovery("claude", "login-a", "generation-a", null) }),
 			answered({ ...own, localIdentity: { providerId: "claude", status: "authenticated" } }),
 		]) {
-			const joined = client.suggestions(snapshot, [read]);
+			const joined = client.suggestions(snapshot, [read], ["claude"]);
 			expect(joined?.suggestions.hard).toEqual([]);
 			expect(joined?.unconfirmed).toEqual(["claude"]);
 		}
-		const good = client.suggestions(snapshot, [answered(confirmed), answered(other)]);
+		const good = client.suggestions(snapshot, [answered(confirmed), answered(other)], ["claude"]);
 		expect(good?.complete).toBe(true);
 		expect(good?.suggestions).toEqual(available.levels);
 	});
@@ -154,7 +181,7 @@ describe("the first edit on a server", () => {
 			localIdentity: { providerId: "claude", status: "authenticated", directory: "claude-a" },
 			recovery: { ...recovery("claude", "login-a", "generation-a", null), routeAuthority: local } };
 		for (const candidate of [own, login]) {
-			expect(client.suggestions(snapshot, [answered(candidate)])?.suggestions.hard).toHaveLength(1);
+			expect(client.suggestions(snapshot, [answered(candidate)], ["claude"])?.suggestions.hard).toHaveLength(1);
 		}
 		const signedOut = { ...login, recovery: {
 			...recovery("claude", "login-a", "generation-a", false), routeAuthority: local,
@@ -162,7 +189,7 @@ describe("the first edit on a server", () => {
 		for (const candidate of [signedOut, { ...login, directory: "claude-b" },
 			{ ...own, localIdentity: login.localIdentity }, { ...own, localIdentity: undefined },
 			{ ...own, localIdentity: { providerId: "codex", status: "authenticated" as const } }]) {
-			expect(client.suggestions(snapshot, [answered(candidate)])?.suggestions.hard).toHaveLength(0);
+			expect(client.suggestions(snapshot, [answered(candidate)], ["claude"])?.suggestions.hard).toHaveLength(0);
 		}
 	});
 
@@ -176,10 +203,10 @@ describe("the first edit on a server", () => {
 		expect(await client.edit(snapshot, "medium", change)).toBeUndefined();
 		const waiting = client.suggestions(snapshot, [
 			answered(confirmed), { login: { ...missing, current: false }, result: { state: "pending" } },
-		]);
+		], ["claude", "codex"]);
 		expect(waiting?.pending).toEqual(["codex"]);
 		expect(await client.edit(snapshot, "medium", change, waiting)).toBeUndefined();
-		const settled = client.suggestions(snapshot, [answered(confirmed), answered(missing)]);
+		const settled = client.suggestions(snapshot, [answered(confirmed), answered(missing)], ["claude", "codex"]);
 		expect(settled?.unconfirmed).toEqual(["codex"]);
 		expect(settled?.failed).toEqual([]);
 		expect(settled?.suggestions.hard).toHaveLength(1);
@@ -187,7 +214,8 @@ describe("the first edit on a server", () => {
 		expect(snapshot.levels.medium).toBeUndefined();
 		expect(invoke).toHaveBeenCalledOnce();
 		const changed = client.suggestions(snapshot, [answered(confirmed), answered(missing),
-			{ login: { ...confirmed, providerId: "antigravity" }, result: { state: "failed" } }]);
+			{ login: { ...confirmed, providerId: "antigravity" }, result: { state: "failed" } }],
+			["claude", "codex", "antigravity"]);
 		expect(changed?.failed).toEqual(["antigravity"]);
 		expect(changed?.unconfirmed).toEqual(["codex"]);
 		expect(await client.edit(snapshot, "medium", change, settled)).toBeUndefined();
@@ -204,13 +232,13 @@ describe("the first edit on a server", () => {
 		const client = createWorkLevelsClient(invoke);
 		const snapshot = (await client.read(profile(server), server))!;
 		const failed = { login: confirmed, result: { state: "failed" as const } };
-		const first = client.suggestions(snapshot, [failed]);
+		const first = client.suggestions(snapshot, [failed], ["claude"]);
 		expect(first?.failed).toEqual(["claude"]);
 		expect(first?.unconfirmed).toEqual([]);
 		client.close();
 		const next = (await client.read(profile(server), server))!;
 		expect(next.levels.medium).toBeUndefined();
-		client.suggestions(next, [failed]);
+		client.suggestions(next, [failed], ["claude"]);
 		expect(await client.edit(next, "medium", { kind: "set", choices: [] }, first)).toBeUndefined();
 		expect(invoke).toHaveBeenCalledTimes(2);
 	});
@@ -219,7 +247,7 @@ describe("the first edit on a server", () => {
 		const invoke = vi.fn().mockResolvedValueOnce(response(server)).mockResolvedValueOnce(response(server, 5));
 		const client = createWorkLevelsClient(invoke);
 		const snapshot = (await client.read(profile(server), server))!;
-		client.suggestions(snapshot, [{ login: confirmed, result: { state: "pending" } }]);
+		client.suggestions(snapshot, [{ login: confirmed, result: { state: "pending" } }], ["claude"]);
 		expect(await client.edit(snapshot, "hard", { kind: "set", choices: [] })).toBeDefined();
 	});
 });

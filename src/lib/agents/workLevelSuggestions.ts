@@ -90,13 +90,20 @@ export interface WorkCatalogRead {
 export function workLevelSuggestions(
 	target: DureBackendRouteAuthorityV1,
 	reads: readonly WorkCatalogRead[],
+	expectedProviderIds: readonly string[],
 ) {
+	// The provider list belongs to the target, independently of which
+	// account lists have loaded. A missing read is still outstanding.
+	const expected = new Set(expectedProviderIds);
+	const missing = new Set(expected);
 	const suggestions: Suggestions = { hard: [], medium: [], easy: [] };
 	const pending = new Set<string>();
 	const failed = new Set<string>();
 	const unconfirmed = new Set<string>();
 	for (const { login, result } of reads) {
 		const id = login.providerId;
+		if (!expected.has(id)) continue;
+		missing.delete(id);
 		if (result.state === "pending") {
 			pending.add(id);
 			continue;
@@ -131,6 +138,7 @@ export function workLevelSuggestions(
 			}
 		}
 	}
+	for (const id of missing) pending.add(id);
 	return {
 		suggestions,
 		complete: !pending.size && !failed.size && !unconfirmed.size,
