@@ -226,18 +226,22 @@ it("restores a refusal, ends its agent and starts once on the named login in its
 
 it("starts nothing when another message invalidates the proof", async () => {
 	await refusedCloud(proof);
-	backend.choose.mockResolvedValueOnce(proof).mockResolvedValue({ kind: "cloud" });
+	const cloud = { kind: "cloud", environmentId: "asenvcfg_research" };
+	backend.choose.mockResolvedValueOnce(proof).mockResolvedValueOnce(cloud).mockResolvedValue({ kind: "cloud" });
 	await act(async () => void fireEvent.click(button()!));
+	expect(backend.discard).toHaveBeenCalledOnce();
 	expect(backend.start).toHaveBeenCalledOnce();
 	expect(document.body.textContent).toContain(t("work.place.sentAgain", { cloud: "Codex Cloud" }));
 });
 
-it("never falls back here when the chosen login has no proven cloud environment", async () => {
+it("ends nothing and never falls back here when the chosen login has no proven cloud environment", async () => {
 	await refusedCloud(proof);
-	backend.choose.mockResolvedValueOnce(proof).mockResolvedValueOnce(proof)
+	backend.choose.mockResolvedValueOnce(proof)
 		.mockResolvedValue({ kind: "here", why: { reason: "unused" } });
 	await act(async () => void fireEvent.click(button()!));
+	expect(backend.discard).not.toHaveBeenCalled();
 	expect(backend.start).toHaveBeenCalledOnce();
+	expect(document.body.textContent).toContain("Codex Cloud didn't start this task.");
 });
 
 it("keeps the refusal if the other login no longer has room", async () => {

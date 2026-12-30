@@ -110,6 +110,12 @@ async function followRefusal(
 			...(startOn ? { accountId: startOn, accountChoice: "fixed", cloud: undefined, cloudIfPossible: true } : {}),
 		};
 		const local = await prepare(here);
+		// Ends nothing unless that login's own cloud can take the task.
+		const chosen = startOn ? await placeStart(here, local) : undefined;
+		const chosenLogin = chosen?.body.executionProfile;
+		if (startOn && (chosen?.chosenPlace?.kind !== "cloud" ||
+			chosenLogin?.kind !== "credential_reference" || chosenLogin.reference_id !== startOn))
+			return { proven: true as const };
 		// The lead hears of the agent that has the task, not of this one's end.
 		if (prepared.body.parentClaim) await tellNoParent(refused.operationId).catch(() => {});
 		if (!(await endRefused(refused))) return { said: t("work.place.stays", { cloud }) };
@@ -118,13 +124,12 @@ async function followRefusal(
 		if (confirmed?.agentId !== refused.agentId || confirmed.operationId !== refused.operationId)
 			return { said: t("work.place.sentAgain", { cloud }) };
 		const login = parseAgentExecutionProfileV1(refused.executionProfile);
-		const other = startOn || refused.code === "cloud_task_limit" ? await placeStart(here, local) : undefined;
+		const other = chosen ?? (refused.code === "cloud_task_limit" ? await placeStart(here, local) : undefined);
 		const target = other?.body.executionProfile;
 		const again = other?.chosenPlace?.kind === "cloud" && target?.kind === "credential_reference" &&
 			target.credential_generation && (login?.kind !== "credential_reference" ||
 				target.credential_generation !== login.credential_generation);
-		if (startOn && (!again || target.reference_id !== startOn || confirmed.alternative !== startOn))
-			return { said: t("work.place.stays", { cloud }) };
+		if (startOn && !again) return { said: t("work.place.stays", { cloud }) };
 		const next: NewAgentAttempt = {
 			schemaVersion: 1,
 			request: here,

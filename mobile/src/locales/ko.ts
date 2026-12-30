@@ -942,7 +942,7 @@ export const ko: Record<string, string> = {
   "work.cloud.install": "{name}에서 실행하려면 {provider} CLI {version} 이상을 설치하세요.",
   "work.cloud.update": "{name}에서 실행하려면 {provider} CLI를 {version} 이상으로 업데이트하세요.",
   "work.cloud.startRefused": "Codex Cloud에서 이 작업을 시작하지 못했어요.",
-  "work.cloud.startRefusedWithMessage": "Codex Cloud에서 이 작업을 시작하지 못했어요. Codex의 답변은 “{message}”예요.",
+  "work.cloud.startRefusedWithMessage": "Codex Cloud에서 이 작업을 시작하지 못했어요. Codex가 보낸 메시지: “{message}”",
   "work.cloud.taskLimit": "지금은 이 계정으로 Codex Cloud에 작업을 더 맡길 수 없습니다.",
   "work.cloud.loginWithRoom": "“{account}” 계정에는 여유가 있습니다.",
   "work.cloud.notResumable": "클라우드 스레드 ID가 없어 이 에이전트를 재개할 수 없어요. {provider}에서 스레드를 확인하세요.",
