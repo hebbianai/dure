@@ -961,7 +961,7 @@ it("shows a message on another backend, which takes no request to send it again"
 
 vi.mock("@/lib/work/openWorkRow", () => ({ openWorkRow: vi.fn() }));
 
-it("shows the entire first line and links to the recipient on this backend", async () => {
+it("clamps a long hand-off to three lines without a tooltip and keeps the recipient pressable", async () => {
 	const work = `Check {name} & ${"one long instruction ".repeat(30).trimEnd()}`;
 	vi.mocked(readAgentLoad).mockResolvedValue({
 		...facts,
@@ -970,9 +970,26 @@ it("shows the entire first line and links to the recipient on this backend", asy
 	});
 	render(<AgentLoadLine agentId="parent" profile="build" busy={false} />);
 	const target = await screen.findByRole("button", { name: "Test team" });
-	expect(target.closest('[data-slot="agent-hand-off"]')?.textContent).toBe(
+	const row = target.closest('[data-slot="agent-hand-off"]');
+	expect(row?.textContent).toBe(
 		`Handed to Test team: ${work}`,
 	);
+	expect(row?.querySelector(".line-clamp-3")?.textContent).toContain(work);
+	expect(target.closest("[title]")).toBeNull();
+	expect(row?.querySelector("[title]")).toBeNull();
+	fireEvent.mouseEnter(target);
+	expect(screen.queryByRole("tooltip")).toBeNull();
 	fireEvent.click(target);
 	expect(openWorkRow).toHaveBeenCalledWith({ key: "build\nchild" });
+});
+
+it.each([[1, "1 worker"], [3, "3 workers"]] as const)("names %i workers beside the recipient", async (workers, words) => {
+  vi.mocked(readAgentLoad).mockResolvedValue({
+    ...facts, line: undefined, handOff: { agentId: "child", name: "Sam", work: "Review the tests", workers },
+  });
+  render(<AgentLoadLine agentId="parent" profile="build" busy={false} />);
+  const target = await screen.findByRole("button", { name: "Sam" });
+  expect(target.closest('[data-slot="agent-hand-off"]')?.textContent).toBe(
+    `Handed to Sam with ${words}: Review the tests`,
+  );
 });

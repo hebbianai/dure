@@ -525,3 +525,10 @@ INSERT INTO agent_runtime_at_rest_changes (agent_id, change_id, asked_revision, 
 VALUES ('agent-that-moves', 'at-rest-7b4f2e3d1c0a9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706', 7, 0, 0, 0, 0, 1699999980000, 1700003580000, '{"providerId":"codex","account":{"id":"account-codex"}}');
 INSERT INTO agent_runtime_transition_requests (idempotency_key, agent_id, fingerprint, outcome_json)
 VALUES ('at-rest-7b4f2e3d1c0a9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706', 'agents.agent_id', 'at-rest-move-fingerprint', '{"kind":"at_rest","change":{"agentId":"agents.agent_id","changeId":"at-rest-7b4f2e3d1c0a9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706","askedRevision":7,"choice":{"moveTo":{"providerId":"codex","account":{"id":"account-codex"}}},"askedAtMs":1699999980000,"deadlineMs":1700003580000},"reasonCode":"agent_working"}');
+
+-- step 128 -> 129
+INSERT INTO agent_notice_parents (agent_id, parent_id, active, last_question)
+VALUES ('agent-worker', 'agent-lead', 0, 'input_required:terminal:1:request-1');
+UPDATE agent_hand_offs SET workers_json = '["agent-4"]' WHERE agent_id = 'agent-1';
+INSERT INTO child_result_terminal_deliveries (outcome_id, message_id, operation_id, part_json, generation, waiting)
+VALUES ('message.child-result.abc', 'message.child-result.abc.1', 'run-1', '{"run":"run-1","outcome_id":"message.child-result.abc","marker":"turn_completed:1","name":"Scout","outcome":"turn_completed","title":"Scout finished","markdown":"Scout finished a turn."}', 1, 1);

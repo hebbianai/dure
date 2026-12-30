@@ -597,8 +597,7 @@ function collectSources(): AgentAttentionSource[] {
   } = useAgentAttention.getState();
   const reportsTo = runReportsToOf(st.agents);
   const listed = new Set(st.agents.map((agent) => agent.id));
-  // The lead is the agent that is told: the one that started this agent,
-  // wherever a person put it since. A dispatched worker's requests are told
+  // The lead is the agent that gets notices. A dispatched worker's requests are told
   // to nobody, nor are those of a Run whose lead asked not to hear of it.
   const leadOf = (agent: Agent): AgentAttentionSource["lead"] => {
     if (agent.workflowDispatch || agent.leadNotTold) return undefined;

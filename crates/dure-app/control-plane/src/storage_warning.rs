@@ -294,12 +294,13 @@ async fn child_runs(state: &ServiceState, run: &RunLink) -> bool {
 async fn live_leads(
     state: &ServiceState,
     projects: &[ProjectProjection],
+    routes: &crate::run_links::NoticeParents,
 ) -> BTreeMap<String, ChildParent> {
     let project_ids: BTreeSet<&str> = projects.iter().map(|project| project.id.as_str()).collect();
     let mut leads = BTreeMap::new();
     for run in state.run_links.in_projects(&project_ids) {
         // A lead on a computer that uses this backend isn't warned here.
-        let LinkedParent::Here(parent) = &run.parent else {
+        let LinkedParent::Here(parent) = &routes.current(&run.agent_id, &run.parent) else {
             continue;
         };
         let key = lead_key(parent);
@@ -393,7 +394,10 @@ async fn warn_leads(
     projects: &[ProjectProjection],
     at: Instant,
 ) -> bool {
-    let leads = live_leads(state, projects).await;
+    let Ok(routes) = crate::run_links::NoticeParents::read(&state.store).await else {
+        return false;
+    };
+    let leads = live_leads(state, projects, &routes).await;
     let has_unsettled = warnings
         .volumes
         .get(&volume.id)
@@ -424,7 +428,11 @@ async fn warn_leads(
             continue;
         }
         let ids = message_ids(&volume.id, &episode, &key);
-        let settled = match AgentInbox::of(state, &lead).await {
+        let inbox = AgentInbox::of(state, &lead).await;
+        let Some(_delivery) = routes.try_delivery(state).await else {
+            break;
+        };
+        let settled = match inbox {
             // A lead that is gone for good has nothing to hear.
             Ok(None) => true,
             Ok(Some(inbox)) => inbox

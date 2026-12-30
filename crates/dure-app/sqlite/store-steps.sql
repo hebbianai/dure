@@ -2670,3 +2670,22 @@ ALTER TABLE schedules ADD COLUMN removal_pause_revision INTEGER;
 
 -- step 127 -> 128 (oldest reader 53, oldest writer 53)
 ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN move_to_json TEXT;
+
+-- step 128 -> 129 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_notice_parents (
+    agent_id TEXT NOT NULL,
+    parent_id TEXT NOT NULL CHECK (parent_id <> agent_id),
+    active INTEGER NOT NULL DEFAULT 1,
+    last_question TEXT,
+    PRIMARY KEY (agent_id, parent_id)
+);
+CREATE INDEX IF NOT EXISTS agent_notice_parents_by_parent ON agent_notice_parents(parent_id, agent_id);
+CREATE UNIQUE INDEX IF NOT EXISTS agent_notice_parents_current ON agent_notice_parents(agent_id) WHERE active = 1;
+ALTER TABLE agent_hand_offs ADD COLUMN workers_json TEXT;
+ALTER TABLE child_result_terminal_deliveries ADD COLUMN operation_id TEXT;
+ALTER TABLE child_result_terminal_deliveries ADD COLUMN part_json TEXT;
+ALTER TABLE child_result_terminal_deliveries ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE child_result_terminal_deliveries ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS child_result_terminal_runs ON child_result_terminal_deliveries(operation_id);
+CREATE INDEX IF NOT EXISTS child_result_terminal_messages ON child_result_terminal_deliveries(message_id);
+CREATE INDEX IF NOT EXISTS child_result_terminal_waiting ON child_result_terminal_deliveries(operation_id) WHERE waiting = 1;

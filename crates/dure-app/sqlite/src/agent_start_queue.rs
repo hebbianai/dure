@@ -294,12 +294,17 @@ impl SqliteDomainStore {
         begin_immediate(&mut connection, "remove_queued_agent_start").await?;
         let result = async {
             let existing = by_id_on(&mut connection, queue_id).await?;
-            if existing.is_some() {
+            if let Some(entry) = &existing {
                 sqlx::query("DELETE FROM agent_start_queue WHERE queue_id = ?1")
                     .bind(queue_id.as_str())
                     .execute(&mut *connection)
                     .await
                     .map_err(|error| map_sqlx("remove_queued_agent_start", error))?;
+                let key = match entry {
+                    QueuedStartEntryV1::Ready(item) => &item.idempotency_key,
+                    QueuedStartEntryV1::Unreadable(item) => &item.idempotency_key,
+                };
+                forget_removed_hand_off(&mut connection, key).await?;
             }
             Ok(existing)
         }
@@ -492,6 +497,7 @@ impl AgentStartQueueStore for SqliteDomainStore {
             .await
             .map_err(|e| map_sqlx("finish_queued_agent_start", e))?;
             if removed.rows_affected() == 1 {
+                forget_removed_hand_off(&mut tx, &item.idempotency_key).await?;
                 if parked {
                     // A fast answer may have released the hold before we got the write lock.
                     claim_answered_start(&mut tx, issue, &receipt.operation_id).await?;
@@ -543,20 +549,41 @@ impl AgentStartQueueStore for SqliteDomainStore {
     }
 }
 
+/// The caller's removal deliberately kept this reservation while the start
+/// was queued. Release it in the same transaction that takes the start out.
+async fn forget_removed_hand_off(
+    connection: &mut SqliteConnection,
+    key: &str,
+) -> Result<(), DomainStoreErrorV1> {
+    use crate::agent_runtime_removal::completed_removal_predicate;
+    sqlx::query(concat!(
+        "DELETE FROM agent_hand_offs WHERE request_key = ?1 AND agent_id IN ",
+        "(SELECT agent_id FROM agent_runtime_closes WHERE ",
+        completed_removal_predicate!("removal_json"),
+        ")"
+    ))
+    .bind(key)
+    .execute(connection)
+    .await
+    .map_err(|e| map_sqlx("forget_removed_hand_off", e))?;
+    Ok(())
+}
+
 pub(crate) async fn finish_held_issue(
     connection: &mut SqliteConnection,
     operation_id: &dure_app::OperationIdV1,
 ) -> Result<(), DomainStoreErrorV1> {
-    let assignment: Option<String> = sqlx::query_scalar(
+    let assignment: Option<(String, String)> = sqlx::query_as(
         "DELETE FROM agent_start_queue WHERE position=0
          AND json_extract(wait_reason_json,'$.heldOperationId')=?1
-         RETURNING json_extract(wait_reason_json,'$.assignment')",
+         RETURNING idempotency_key, json_extract(wait_reason_json,'$.assignment')",
     )
     .bind(operation_id.as_str())
     .fetch_optional(&mut *connection)
     .await
     .map_err(|e| map_sqlx("finish_queued_agent_start", e))?;
-    if let Some(assignment) = assignment {
+    if let Some((key, assignment)) = assignment {
+        forget_removed_hand_off(connection, &key).await?;
         let issue =
             serde_json::from_str(&assignment).map_err(|e| serialization("queued issue", e))?;
         claim_answered_start(connection, &issue, operation_id).await?;

@@ -99,10 +99,16 @@ pub(crate) async fn run_page(
     after: Option<&OperationIdV1>,
     listing: AgentSpawnListing<'_>,
 ) -> Result<(Vec<AgentSpawnJournalReceiptV1>, Option<OperationIdV1>), String> {
-    let mut receipts = store
+    let receipts = store
         .list_agent_spawn_receipts(after, listing)
         .await
         .map_err(store_error)?;
+    Ok(page(receipts))
+}
+
+pub(crate) fn page(
+    mut receipts: Vec<AgentSpawnJournalReceiptV1>,
+) -> (Vec<AgentSpawnJournalReceiptV1>, Option<OperationIdV1>) {
     let more = receipts.len() > 64;
     receipts.truncate(64);
     let next_cursor = if more {
@@ -110,7 +116,7 @@ pub(crate) async fn run_page(
     } else {
         None
     };
-    Ok((receipts, next_cursor))
+    (receipts, next_cursor)
 }
 
 /// A Run record as a listing shows it.

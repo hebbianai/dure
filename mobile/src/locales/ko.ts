@@ -1,5 +1,8 @@
 /** Korean translations for semantic message IDs. */
 export const ko: Record<string, string> = {
+  "agents.compaction.handed": "{name}에게 맡겼습니다: {work}",
+  "agents.compaction.handedOne": "작업자 1명과 함께 {name}에게 맡겼습니다: {work}",
+  "agents.compaction.handedMany": "작업자 {count}명과 함께 {name}에게 맡겼습니다: {work}",
   "agents.handover.action": "인수인계하고 새 대화 시작",
   "agents.handover.title": "새 대화를 시작할까요?",
   "agents.handover.body": "에이전트가 먼저 목표, 마친 일, 남은 일과 변경한 내용을 인수인계로 정리합니다. 같은 폴더에서 같은 계정과 모델로 이 내용을 바탕으로 새 대화를 시작합니다. 이 대화는 기록에 남습니다.",

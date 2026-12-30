@@ -63,6 +63,8 @@ mod agent_conversation_history_tests;
 mod agent_conversation_recovery_tests;
 mod agent_goal_tests;
 mod agent_lifecycle_tests;
+#[path = "agent_manager/move_tests.rs"]
+mod agent_manager_move_tests;
 mod agent_manager_tests;
 mod agent_mute_tests;
 mod agent_name_tests;

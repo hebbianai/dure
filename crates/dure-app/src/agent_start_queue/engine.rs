@@ -523,6 +523,8 @@ pub struct QueueEnqueueBodyV1 {
     /// Direct reports to notify when a queued `--hand-off` starts later.
     #[serde(default)]
     pub hand_off_reporters: Vec<AgentIdV1>,
+    #[serde(default)]
+    pub hand_off_workers: Vec<AgentIdV1>,
 }
 
 #[derive(Deserialize)]
@@ -1169,6 +1171,7 @@ pub trait QueuedStartHost: Sync {
         idempotency_key: &'a str,
         brief: &'a str,
         reporters: &'a [AgentIdV1],
+        workers: &'a [AgentIdV1],
     ) -> QueueFuture<'a, Result<Option<QueuedHandOffV1>, Self::Error>>;
 
     fn complete_queued_hand_off<'a>(
@@ -1176,7 +1179,8 @@ pub trait QueuedStartHost: Sync {
         hand_off: &'a QueuedHandOffV1,
         idempotency_key: &'a str,
         agent_id: &'a AgentIdV1,
-    ) -> QueueFuture<'a, ()>;
+        since_launch: Duration,
+    ) -> QueueFuture<'a, Result<(), Self::Error>>;
 
     fn launch_scheduled_occurrence<'a>(
         &'a self,
@@ -1366,10 +1370,12 @@ pub fn agent_start_queue_capabilities(
     body: &Value,
 ) -> impl Iterator<Item = &'static str> {
     let enqueue = operation == AGENT_START_QUEUE_ENQUEUE_OPERATION;
+    let workers = enqueue && body.get("handOffWorkers").is_some();
     let memory_guard = enqueue
         && (body.get("onlyWhenMemoryShort").is_some()
             || body.get("callerClaim").is_some()
-            || body.get("handOffReporters").is_some());
+            || body.get("handOffReporters").is_some()
+            || workers);
     [
         Some(AGENT_START_QUEUE_CAPABILITY),
         (enqueue && !body["issue"].is_null()).then_some(crate::WORK_CLAIM_PROGRESS_CAPABILITY),
@@ -1377,6 +1383,7 @@ pub fn agent_start_queue_capabilities(
         (enqueue && body["start"]["providerId"] == "auto")
             .then_some(AGENT_SPAWN_PROVIDER_CHOICE_CAPABILITY),
         memory_guard.then_some(AGENT_START_QUEUE_MEMORY_GUARD_CAPABILITY),
+        workers.then_some("agent_manager.notices.v1"),
     ]
     .into_iter()
     .flatten()
@@ -1457,6 +1464,8 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
     if incoming.schema_version != AGENT_START_QUEUE_SCHEMA_VERSION_V1
         || !valid_queue_token(&incoming.idempotency_key)
         || incoming.hand_off_reporters.len() > 32
+        || incoming.hand_off_workers.len() > 32
+        || (!incoming.hand_off_workers.is_empty() && !incoming.only_when_memory_short)
     {
         return Err(host.map_error(QueueError::Invalid(None)));
     }
@@ -1485,12 +1494,14 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
             let caller = caller_claim_for_enqueue(&incoming, &core);
             let hand_off = if incoming.idempotency_key.starts_with("split-")
                 || !incoming.hand_off_reporters.is_empty()
+                || !incoming.hand_off_workers.is_empty()
             {
                 host.prepare_queued_hand_off(
                     caller.as_ref(),
                     &incoming.idempotency_key,
                     &core.note,
                     &incoming.hand_off_reporters,
+                    &incoming.hand_off_workers,
                 )
                 .await?
             } else {
@@ -1589,13 +1600,15 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
     let caller = caller_claim_for_enqueue(&incoming, &core);
     let hand_off = if incoming.only_when_memory_short
         && (incoming.idempotency_key.starts_with("split-")
-            || !incoming.hand_off_reporters.is_empty())
+            || !incoming.hand_off_reporters.is_empty()
+            || !incoming.hand_off_workers.is_empty())
     {
         host.prepare_queued_hand_off(
             caller.as_ref(),
             &incoming.idempotency_key,
             &core.note,
             &incoming.hand_off_reporters,
+            &incoming.hand_off_workers,
         )
         .await?
     } else {
@@ -1819,16 +1832,12 @@ async fn start_now<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
         record_wait(host, &item, &reason, now).await;
         return Err(host.map_error(QueueError::StartBlocked(item.queue_id, reason)));
     }
-    match execute_queued_start(host, &item, true).await {
+    match execute_queued_start(host, &item, true, now).await {
         Ok(QueuedStartOutcome::Launched {
             payload,
             agent_id,
             is_terminal,
         }) => {
-            if let Some(hand_off) = &item.request.hand_off {
-                host.complete_queued_hand_off(hand_off, &item.idempotency_key, &agent_id)
-                    .await;
-            }
             if is_terminal {
                 host.tracker().note_started_terminal(agent_id);
             }
@@ -1838,19 +1847,13 @@ async fn start_now<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
         Ok(QueuedStartOutcome::AlreadyLaunched {
             agent_id,
             operation_id,
-        }) => {
-            if let Some(hand_off) = &item.request.hand_off {
-                host.complete_queued_hand_off(hand_off, &item.idempotency_key, &agent_id)
-                    .await;
-            }
-            Ok(json!({
-                "schemaVersion": 1,
-                "queueId": item.queue_id,
-                "alreadyStarted": true,
-                "agentId": agent_id,
-                "operationId": operation_id,
-            }))
-        }
+        }) => Ok(json!({
+            "schemaVersion": 1,
+            "queueId": item.queue_id,
+            "alreadyStarted": true,
+            "agentId": agent_id,
+            "operationId": operation_id,
+        })),
         Ok(QueuedStartOutcome::ParkedFolderTrust { payload }) => {
             host.tracker().clear_probe_caches();
             Ok(json!({ "schemaVersion": 1, "queueId": item.queue_id, "started": payload }))
@@ -2012,16 +2015,32 @@ async fn finish_start<H: QueuedStartHost>(
     host: &H,
     item: &QueuedStartRecordV1,
     receipt: &AgentSpawnJournalReceiptV1,
-) {
-    if host
-        .store()
+    observed_at_ms: i64,
+) -> Result<(), H::Error> {
+    // Keep the queue row until the worker receipts are durable. A restart
+    // can then complete any remaining moves from the same launch receipt.
+    if let Some(hand_off) = &item.request.hand_off
+        && (receipt.state == AgentSpawnJournalStateV1::Succeeded
+            || (hand_off.workers.is_empty()
+                && receipt.state == AgentSpawnJournalStateV1::PromptDeliveryUncertain))
+    {
+        let since_launch = observed_at_ms.saturating_sub(receipt.updated_at_ms).max(0);
+        host.complete_queued_hand_off(
+            hand_off,
+            &item.idempotency_key,
+            &receipt.plan.agent_id,
+            Duration::from_millis(since_launch as u64),
+        )
+        .await?;
+    }
+    host.store()
         .finish_queued_agent_start(item, receipt)
         .await
-        .is_ok()
-        && item.request.issue.is_some()
-    {
+        .map_err(|err| host.map_error(QueueError::from_store(err)))?;
+    if item.request.issue.is_some() {
         host.issue_changed();
     }
+    Ok(())
 }
 
 /// Returns `true` when the item's journal receipt already settled it (removed
@@ -2041,19 +2060,7 @@ async fn reconcile_queued_receipt<H: QueuedStartHost>(
         return false;
     };
     if leaves_queue(&existing, host.config().folder_waiting_code) {
-        if matches!(
-            existing.state,
-            AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain
-        ) && let Some(hand_off) = &listed.request.hand_off
-        {
-            host.complete_queued_hand_off(
-                hand_off,
-                &listed.idempotency_key,
-                &existing.plan.agent_id,
-            )
-            .await;
-        }
-        finish_start(host, listed, &existing).await;
+        let _ = finish_start(host, listed, &existing, observed_at_ms).await;
         return true;
     }
     if existing.state != AgentSpawnJournalStateV1::Failed {
@@ -2229,16 +2236,12 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
             }
             continue;
         }
-        match execute_queued_start(host, &item, false).await {
+        match execute_queued_start(host, &item, false, observed_at_ms).await {
             Ok(QueuedStartOutcome::Launched {
                 agent_id,
                 is_terminal,
                 ..
             }) => {
-                if let Some(hand_off) = &item.request.hand_off {
-                    host.complete_queued_hand_off(hand_off, &item.idempotency_key, &agent_id)
-                        .await;
-                }
                 if is_terminal {
                     host.tracker().note_started_terminal(agent_id);
                 }
@@ -2251,12 +2254,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
                     started_memory_only_under_load = true;
                 }
             }
-            Ok(QueuedStartOutcome::AlreadyLaunched { agent_id, .. }) => {
-                if let Some(hand_off) = &item.request.hand_off {
-                    host.complete_queued_hand_off(hand_off, &item.idempotency_key, &agent_id)
-                        .await;
-                }
-            }
+            Ok(QueuedStartOutcome::AlreadyLaunched { .. }) => {}
             Ok(QueuedStartOutcome::ParkedFolderTrust { .. }) => {
                 host.tracker().clear_probe_caches();
                 current_room = computer_room(host).await;
@@ -2343,12 +2341,12 @@ enum AttemptKeyResolution {
     TerminalFailed(String),
 }
 
-async fn resolve_attempt_key<S: AgentSpawnJournalStore + AgentStartQueueStore>(
-    store: &S,
+async fn resolve_attempt_key<H: QueuedStartHost>(
+    host: &H,
     item: &QueuedStartRecordV1,
-    folder_waiting_code: &str,
     manual_start_now: bool,
-) -> Result<AttemptKeyResolution, DomainStoreErrorV1> {
+    observed_at_ms: i64,
+) -> Result<AttemptKeyResolution, H::Error> {
     let dynamic = item.request.is_dynamic_account_or_provider();
     let max = if dynamic || manual_start_now {
         MAX_DYNAMIC_RETRY_ATTEMPTS
@@ -2357,11 +2355,18 @@ async fn resolve_attempt_key<S: AgentSpawnJournalStore + AgentStartQueueStore>(
     };
     for attempt in 0..=max {
         let key = attempt_idempotency_key(&item.idempotency_key, attempt);
-        let Some(receipt) = store.agent_spawn_receipt_by_idempotency_key(&key).await? else {
+        let Some(receipt) = host
+            .store()
+            .agent_spawn_receipt_by_idempotency_key(&key)
+            .await
+            .map_err(|err| host.map_error(QueueError::from_store(err)))?
+        else {
             return Ok(AttemptKeyResolution::UseKey(key));
         };
-        if leaves_queue(&receipt, folder_waiting_code) {
-            store.finish_queued_agent_start(item, &receipt).await?;
+        if leaves_queue(&receipt, host.config().folder_waiting_code) {
+            // The receipt confirms the start even when a pending hand-off
+            // leaves this row for the next reconciliation pass.
+            let _ = finish_start(host, item, &receipt, observed_at_ms).await;
             return Ok(AttemptKeyResolution::AlreadyLaunched(
                 receipt.plan.agent_id,
                 receipt.operation_id,
@@ -2389,6 +2394,7 @@ async fn execute_queued_start<H: QueuedStartHost>(
     host: &H,
     item: &QueuedStartRecordV1,
     manual_start_now: bool,
+    observed_at_ms: i64,
 ) -> Result<QueuedStartOutcome, (String, Option<Value>)> {
     if item.request.schedule {
         let outcome = host
@@ -2404,20 +2410,12 @@ async fn execute_queued_start<H: QueuedStartHost>(
         }
         return Ok(outcome);
     }
-    let attempt_key = match resolve_attempt_key(
-        host.store(),
-        item,
-        host.config().folder_waiting_code,
-        manual_start_now,
-    )
-    .await
-    .map_err(|_| ("agent_start_queue_store_failed".into(), None))?
+    let attempt_key = match resolve_attempt_key(host, item, manual_start_now, observed_at_ms)
+        .await
+        .map_err(|_| ("agent_start_queue_store_failed".into(), None))?
     {
         AttemptKeyResolution::UseKey(key) => key,
         AttemptKeyResolution::AlreadyLaunched(agent_id, operation_id) => {
-            if item.request.issue.is_some() {
-                host.issue_changed();
-            }
             return Ok(QueuedStartOutcome::AlreadyLaunched {
                 agent_id,
                 operation_id,
@@ -2455,7 +2453,7 @@ async fn execute_queued_start<H: QueuedStartHost>(
             code: queued_receipt_failure_code(&applied_receipt),
         });
     }
-    finish_start(host, item, &applied_receipt).await;
+    let _ = finish_start(host, item, &applied_receipt, observed_at_ms).await;
     if applied_receipt.state == AgentSpawnJournalStateV1::RetryRequired {
         return Ok(QueuedStartOutcome::ParkedFolderTrust { payload: applied });
     }
@@ -2776,6 +2774,26 @@ mod tests {
                 "agent_spawn.provider_choice.v1"
             ]
         );
+    }
+
+    #[test]
+    fn queued_workers_require_notice_support_and_old_hand_offs_round_trip() {
+        let mut body = json!({"onlyWhenMemoryShort":true,"handOffReporters":["reporter"]});
+        let caps = |body: &Value| {
+            agent_start_queue_capabilities(AGENT_START_QUEUE_ENQUEUE_OPERATION, body)
+                .collect::<Vec<_>>()
+        };
+        let mut expected = vec![
+            AGENT_START_QUEUE_CAPABILITY,
+            AGENT_START_QUEUE_MEMORY_GUARD_CAPABILITY,
+        ];
+        assert_eq!(caps(&body), expected);
+        let old = json!({"callerAgentId":"lead","summary":"Review","reporters":["reporter"]});
+        let saved: QueuedHandOffV1 = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(saved).unwrap(), old);
+        body["handOffWorkers"] = json!(["worker"]);
+        expected.push("agent_manager.notices.v1");
+        assert_eq!(caps(&body), expected);
     }
 
     #[test]

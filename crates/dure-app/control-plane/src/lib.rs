@@ -889,7 +889,7 @@ struct ServiceState {
     project_catalog_lock: Mutex<()>,
     workflow_lock: Mutex<()>,
     /// Serializes `agent_manager.choose`, so crossing moves can't store a loop.
-    agent_manager_lock: Mutex<()>,
+    agent_manager_lock: tokio::sync::RwLock<()>,
     request_slots: Arc<Semaphore>,
     /// For requests to stop: work that never ends may hold every other slot.
     stop_slots: Arc<Semaphore>,

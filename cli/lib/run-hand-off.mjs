@@ -1,5 +1,7 @@
 // A handoff keeps the normal Run's parent, admission checks, receipt and
 // recovery. Only the backend can decide which effect a retry must follow.
+import { NOTICES_CAPABILITY } from "./agent-manager-choice.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { inspectRepository, requestClaim } from "./claim-command.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -31,6 +33,18 @@ export async function planHandOff({ opts, backend, registry, caller, brief, retr
   if (!backend.profile.expected?.capabilities?.includes(operation)) refuse("Update this backend to hand work off with dure run.");
   if (!brief.trim() || runPromptRefusal(brief)) refuse("Give one task in at most 16 KiB.");
   const scope = { backend, registry, environment, requestBackend, caller, collect };
+  const requiredCapabilities = [operation];
+  const workers = [];
+  if (opts.workers) {
+    if (!backend.profile.expected.capabilities.includes(NOTICES_CAPABILITY)) refuse("Update this backend to hand off workers.");
+    requiredCapabilities.push(NOTICES_CAPABILITY);
+    for (const selector of opts.workers) {
+      const found = await resolveRunAgent({ ...scope, selector, strict: true,
+        retry: (id) => ["run", "--hand-off", "--prompt-file", "brief.md", "--with", id] });
+      if (found.error) refuse(found.error.message);
+      workers.push((found.run ?? found.agent).agentId);
+    }
+  }
   const reporters = [];
   for (const selector of opts.reporters ?? []) {
     const found = await resolveRunAgent({ ...scope, selector, strict: true,
@@ -41,23 +55,27 @@ export async function planHandOff({ opts, backend, registry, caller, brief, retr
   const route = await chooseOwner(scope, opts.issue, projectPath);
   const request = async (finish) => {
     const { result } = await requestBackend(backend.profile, {
-      operation, requiredCapabilities: [operation],
-      body: { schemaVersion: 1, caller, brief, retryKey, reporters, issue: opts.issue, ...route, finish },
+      operation, requiredCapabilities,
+      body: { schemaVersion: 1, caller, brief, retryKey, reporters, ...(workers.length ? { workers } : {}), issue: opts.issue, ...route, finish },
     }, backend.transportOptions);
     if (!result || typeof result.state !== "string") refuse("Check dure runs list before trying again. The handoff answer was unreadable.");
     if (result.state === "start") {
       if (finish || route.claimed || route.reuse || !isDureDomainIdV1(result.key)) refuse("Check dure runs list before trying again. No new agent was started.");
-      return { key: result.key, reporters, finish: () => request(result.key) };
+      return { key: result.key, reporters, ...(workers.length ? { workers } : {}), finish: () => request(result.key) };
     }
     return { result, ...describe(result) };
   };
   return request();
 }
 
-function describe({ state, agentId, name, pending, replay }) {
+function describe({ state, agentId, name, pending, replay, workers, failedWorkers, leadsNotTold }) {
   if (state === "handed" && isDureDomainIdV1(agentId) && typeof name === "string") {
     const left = pending ? ` Delivery of the new reporting address is unconfirmed for ${pending}. Check before sending again.` : "";
-    return { ok: true, message: `${replay ? "Already handed" : "Handed"} to ${name} (${agentId}).${left}` };
+    const count = workers ? ` with ${workers} worker${workers === 1 ? "" : "s"}` : "";
+    const quiet = leadsNotTold?.length ? ` ${leadsNotTold.join(", ")}: --notify none. The new parent won't hear from them.` : "";
+    const retry = failedWorkers?.map((id) =>
+      `Could not move ${id}. Retry with ${dureCommandLine(["runs", "parent", id, "--parent", agentId])}`).join("\n");
+    return { ok: !retry, message: [`${replay ? "Already handed" : "Handed"} to ${name} (${agentId})${count}.${left}${quiet}`, retry].filter(Boolean).join("\n") };
   }
   const message = {
     already: `No new agent started. This episode's work went to ${name}. Write to it with dure send ${agentId} "your message".`,

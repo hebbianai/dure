@@ -704,10 +704,11 @@ impl QueuedStartHost for QueueHost<'_> {
         idempotency_key: &'a str,
         brief: &'a str,
         reporters: &'a [da::AgentIdV1],
+        workers: &'a [da::AgentIdV1],
     ) -> QueueFuture<'a, Result<Option<da::QueuedHandOffV1>, Self::Error>> {
         Box::pin(async move {
             let Some(caller) = caller else {
-                if !reporters.is_empty() {
+                if !reporters.is_empty() || !workers.is_empty() {
                     return Err(self.map_error(da::QueueError::Invalid(None)));
                 }
                 return Ok(None);
@@ -716,8 +717,13 @@ impl QueuedStartHost for QueueHost<'_> {
                 agent_id: caller.agent_id.clone(),
                 session: caller.session.clone(),
             };
-            let Some(agent_id) = claim.agent(self.state).await else {
-                if !reporters.is_empty() {
+            let agent_id = if workers.is_empty() {
+                claim.agent(self.state).await
+            } else {
+                crate::agent_manager::caller(self.state, Some(&claim)).await?
+            };
+            let Some(agent_id) = agent_id else {
+                if !reporters.is_empty() || !workers.is_empty() {
                     return Err(self.map_error(da::QueueError::Invalid(None)));
                 }
                 return Ok(None);
@@ -728,6 +734,7 @@ impl QueuedStartHost for QueueHost<'_> {
                 idempotency_key,
                 brief,
                 reporters,
+                workers,
             )
             .await
         })
@@ -738,18 +745,24 @@ impl QueuedStartHost for QueueHost<'_> {
         hand_off: &'a da::QueuedHandOffV1,
         idempotency_key: &'a str,
         agent_id: &'a da::AgentIdV1,
-    ) -> QueueFuture<'a, ()> {
+        since_launch: Duration,
+    ) -> QueueFuture<'a, Result<(), Self::Error>> {
         Box::pin(async move {
             let reporters: BTreeSet<_> = hand_off.reporters.iter().cloned().collect();
-            let _ = crate::agent_compaction::hand_off::complete_for_recipient(
+            crate::agent_compaction::hand_off::complete_for_recipient(
                 self.state,
                 &hand_off.caller_agent_id,
                 idempotency_key,
                 agent_id,
                 &hand_off.summary,
                 reporters,
+                crate::agent_manager::HandOffWorkers::Queued {
+                    workers: &hand_off.workers,
+                    since_launch,
+                },
             )
-            .await;
+            .await
+            .map(|_| ())
         })
     }
 

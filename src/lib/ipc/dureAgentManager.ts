@@ -46,7 +46,7 @@ export const AGENT_MANAGER_BATCH = 128;
  * computers, or even Run parents. Asking it again until it is replaced only
  * fails the same way, and moving an agent there needs an update. */
 export function agentManagerUnsupported(error: unknown): boolean {
-	return [CAPABILITY, SERVERS_CAPABILITY, RUN_PARENTS_CAPABILITY].some(
+	return [CAPABILITY, SERVERS_CAPABILITY, "agent_manager.notices.v1", RUN_PARENTS_CAPABILITY].some(
 		(capability) => dureBackendCapabilityMissing(error, capability),
 	);
 }
@@ -148,6 +148,21 @@ export async function readAgentManagerLinks(
 	}
 }
 
+/** The same worker-to-recipient IDs appear on a link read and on a
+ * top-level move. The backend resolves them independently of the listing. */
+function readNoticeParents(value: unknown): Map<string, string> | undefined {
+	const record = asRecord(value ?? {});
+	if (!record) return undefined;
+	const parents = new Map<string, string>();
+	for (const [worker, agentId] of Object.entries(record)) {
+		if (typeof agentId !== "string" || agentId === worker || !parseAgentRunParentV1({ agentId })) {
+			return undefined;
+		}
+		parents.set(worker, agentId);
+	}
+	return parents;
+}
+
 /** Exactly one answer per requested Agent at most, each with a fact; anything
  * else is not this read's answer. */
 function parseLinks(
@@ -164,6 +179,8 @@ function parseLinks(
 	) {
 		return undefined;
 	}
+	const noticeParents = readNoticeParents(result.noticeParents);
+	if (!noticeParents) return undefined;
 	const links = new Map<string, AgentManagerLinkV1>();
 	for (const entry of answers) {
 		const item = asRecord(entry);
@@ -192,7 +209,9 @@ function parseLinks(
 		) {
 			return undefined;
 		}
+		const noticeParentId = noticeParents.get(agentId);
 		links.set(agentId, {
+			...(noticeParentId ? { noticeParentId } : {}),
 			...(runParent ? { runParent } : {}),
 			...(managerChoice ? { managerChoice } : {}),
 		});
@@ -236,21 +255,26 @@ function parseLinks(
 /** Back where an Agent was before a person moved it. */
 const LET_GO: AgentManagerChoiceV1 = { runParent: true };
 
-/** Records where a person put these Agents, which `profileId` runs: with
- * `managerHere`, under an agent of this computer that a server they run on
- * knows nothing of, so this computer's backend keeps it; otherwise on the
- * backend that runs them, and then no agent of this computer has them. Under
- * another of its agents, the server is asked first, as it can refuse. Out from
- * under any, this computer lets go first, so that a server that is away or too
- * old doesn't keep an Agent here. Resolves once every Agent is confirmed; a
- * refused choice rejects with the backend's code. */
+export type MoveNotice =
+	| "quiet"
+	| "unchanged"
+	| "update"
+	| "unsent"
+	| {
+			readonly agentId: string;
+			readonly name?: string;
+			readonly reason?: "unchanged" | "quiet";
+	  };
+
+/** Release a local listing first for top level and back, even if the server is away. */
 export async function chooseAgentManager(
 	profileId: string,
 	agentIds: readonly string[],
 	managerChoice: AgentManagerChoiceV1,
 	managerHere = false,
 	invokeCommand?: DureBackendInvoke,
-): Promise<void> {
+): Promise<ReadonlyMap<string, MoveNotice> | undefined> {
+	let retained: ReadonlyMap<string, MoveNotice> | undefined;
 	const own = { source: { profileId }, choice: managerChoice };
 	const here = {
 		source: agentManagerSourceHere(profileId),
@@ -260,7 +284,8 @@ export async function chooseAgentManager(
 	const steps = managerHere ? [here] : profileId === LOCAL ? [own] : both;
 	for (const { source, choice } of steps) {
 		try {
-			await recordChoice(source, agentIds, choice, invokeCommand);
+			const recipients = await recordChoice(source, agentIds, choice, invokeCommand);
+			if (recipients) retained = recipients;
 		} catch (error) {
 			// A backend that predates the record has none to let go of.
 			if (!("runParent" in choice && agentManagerUnsupported(error))) {
@@ -268,6 +293,7 @@ export async function chooseAgentManager(
 			}
 		}
 	}
+	return retained;
 }
 
 async function recordChoice(
@@ -275,11 +301,23 @@ async function recordChoice(
 	agentIds: readonly string[],
 	managerChoice: AgentManagerChoiceV1,
 	invokeCommand?: DureBackendInvoke,
-): Promise<void> {
-	const { result } = await requester(source.profileId, invokeCommand)(
+): Promise<ReadonlyMap<string, MoveNotice> | undefined> {
+	const request = requester(source.profileId, invokeCommand);
+	const body = { ...requestBody(source, agentIds), managerChoice };
+	const listing = Boolean(source.serverProfileId);
+	let legacy = false;
+	const { result } = await request(
 		"agent_manager.choose",
-		{ ...requestBody(source, agentIds), managerChoice },
-	);
+		listing ? body : { ...body, caller: null },
+	).catch((error: unknown) => {
+		if (
+			listing ||
+			!dureBackendCapabilityMissing(error, "agent_manager.notices.v1")
+		)
+			throw error;
+		legacy = true;
+		return request("agent_manager.choose", body);
+	});
 	const receipt = asRecord(result);
 	const agents = receipt?.agents;
 	if (
@@ -296,6 +334,37 @@ async function recordChoice(
 	) {
 		throw invalidResponse();
 	}
+	if (managerChoice === LET_GO) return;
+	const notes = new Map<string, MoveNotice>();
+	const parents = readNoticeParents(receipt.noticeParents);
+	const names = asRecord(receipt.names);
+	const top = "topLevel" in managerChoice;
+	for (const id of agentIds) {
+		if (legacy) {
+			notes.set(id, "update");
+			continue;
+		}
+		if (!top && Array.isArray(receipt.listingOnly) && receipt.listingOnly.includes(id)) {
+			notes.set(id, "unsent");
+			continue;
+		}
+		const unchanged = listing ||
+			(Array.isArray(receipt.unchangedResults) && receipt.unchangedResults.includes(id));
+		const quiet = Array.isArray(receipt.leadsNotTold) && receipt.leadsNotTold.includes(id);
+		const reason = unchanged ? "unchanged" : !top && quiet ? "quiet" : undefined;
+		const agentId = parents?.get(id);
+		if (!agentId) {
+			if (reason) notes.set(id, reason);
+			continue;
+		}
+		const name = names?.[agentId];
+		notes.set(id, {
+			agentId,
+			...(reason ? { reason } : {}),
+			...(typeof name === "string" && name.trim() && name !== agentId ? { name } : {}),
+		});
+	}
+	return notes.size ? notes : undefined;
 }
 
 export interface AgentNameChangeV1 {

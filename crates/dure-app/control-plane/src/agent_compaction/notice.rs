@@ -1,6 +1,19 @@
 //! One advisory input to the affected agent or, for time alone, its manager.
 use super::*;
 
+// Manager advisories predate transfers. In the absence of a transfer keep
+// using the listing, including an older client's choice.
+async fn manager(
+    state: &ServiceState,
+    id: &AgentIdV1,
+) -> Result<Option<AgentIdV1>, BackendDispatchError> {
+    let routes = crate::run_links::NoticeParents::read(&state.store).await?;
+    if let Some(to) = routes.moved(id) {
+        return Ok(Some(to.clone()));
+    }
+    crate::agent_manager::manager_of(&state.store, id).await
+}
+
 pub(super) fn duration(seconds: i64) -> String {
     let minutes = seconds / 60;
     match (minutes / 60, minutes % 60) {
@@ -79,10 +92,7 @@ pub(super) async fn previous(
     chat: Option<&dure_app::AgentInteractionBindingV1>,
 ) -> Result<Vec<Prior>, ()> {
     let prefix = notice_prefix(id, conversation);
-    let managing = if let Some(manager) = crate::agent_manager::manager_of(&state.store, id)
-        .await
-        .map_err(|_| ())?
-    {
+    let managing = if let Some(manager) = manager(state, id).await.map_err(|_| ())? {
         state
             .agent_conversations
             .service()
@@ -174,13 +184,21 @@ pub(super) struct Delivery {
 
 impl Delivery {
     pub async fn send(self, state: &ServiceState, id: &AgentIdV1) -> Advice {
+        let _serial = if self.agent {
+            None
+        } else {
+            let Ok(guard) = state.agent_manager_lock.try_read() else {
+                return Advice::Wait;
+            };
+            Some(guard)
+        };
         let recipient = if self.agent {
             id.clone()
         } else {
             let Ok(Some(_)) = crate::agent_manager::run_parent(&state.store, id).await else {
                 return Advice::Wait;
             };
-            let Ok(Some(manager)) = crate::agent_manager::manager_of(&state.store, id).await else {
+            let Ok(Some(manager)) = manager(state, id).await else {
                 return Advice::Wait;
             };
             manager

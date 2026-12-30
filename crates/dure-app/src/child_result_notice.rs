@@ -33,6 +33,28 @@ pub struct ChildResultSummaryPart<'a> {
 
 pub const CHILD_RESULT_NOTICE_SCHEMA_VERSION_V1: u16 = 1;
 
+/// Stable identity for an outcome, including when a dropped Chat input
+/// goes to a terminal. Only a Session parent includes its workspace.
+pub fn child_result_digest(
+    run: &OperationIdV1,
+    parent: &str,
+    workspace: Option<&str>,
+    marker: &str,
+) -> String {
+    let mut hash = Sha256::new();
+    for value in [Some(run.as_str()), Some(parent), workspace, Some(marker)]
+        .into_iter()
+        .flatten()
+    {
+        hash.update((value.len() as u64).to_be_bytes());
+        hash.update(value.as_bytes());
+    }
+    hash.finalize()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// One child Run's part in its Chat parent's notices.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

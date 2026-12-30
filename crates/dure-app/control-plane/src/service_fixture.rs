@@ -754,7 +754,7 @@ fn open_service(
         runtime_idle: Default::default(),
         project_catalog_lock: Mutex::new(()),
         workflow_lock: Mutex::new(()),
-        agent_manager_lock: Mutex::new(()),
+        agent_manager_lock: tokio::sync::RwLock::new(()),
         request_slots: Arc::new(Semaphore::new(1)),
         stop_slots: Arc::new(Semaphore::new(1)),
         subscription_slots: Arc::new(Semaphore::new(1)),

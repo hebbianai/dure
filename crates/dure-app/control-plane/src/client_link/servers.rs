@@ -112,22 +112,7 @@ pub(crate) async fn managers(
         .client_link_run_parents((profile_id, &now.destination.backend_id), agent_ids)
         .await
         .map_err(|error| WIRE.store_error(error))?;
-    // Only a link brings this computer what a child there reports, and only
-    // under a consent for that server.
-    // While the consents can't be read, none counts, and clients ask again
-    // once they can.
-    let brought = !started.is_empty()
-        && settled_holding_consents(state)
-            .await
-            .unwrap_or_else(|()| {
-                state.client_links.answered_unread();
-                Vec::new()
-            })
-            .iter()
-            .any(|consent| {
-                account_of(&state.home, consent)
-                    .is_ok_and(|account| account.iter().any(|one| one.profile_id == profile_id))
-            });
+    let brought = !started.is_empty() && brings_results(state, profile_id).await;
     let leads_not_told = if brought {
         Vec::new()
     } else {
@@ -155,6 +140,24 @@ pub(crate) async fn managers(
     ))
 }
 
+async fn brings_results(state: &ServiceState, profile_id: &str) -> bool {
+    // Only a link brings this computer what a child there reports, and only
+    // under a consent for that server.
+    // While the consents can't be read, none counts, and clients ask again
+    // once they can.
+    settled_holding_consents(state)
+        .await
+        .unwrap_or_else(|()| {
+            state.client_links.answered_unread();
+            Vec::new()
+        })
+        .iter()
+        .any(|consent| {
+            account_of(&state.home, consent)
+                .is_ok_and(|account| account.iter().any(|one| one.profile_id == profile_id))
+        })
+}
+
 async fn chosen(
     state: &ServiceState,
     server_id: &str,
@@ -167,6 +170,9 @@ async fn chosen(
         .map_err(|error| WIRE.store_error(error))
 }
 
+/// A known link with no receiving parent is distinct from an unknown link.
+type Recipients = BTreeMap<AgentIdV1, Option<AgentIdV1>>;
+
 /// Puts `agent_ids`, agents of the server `profile_id` reaches, under this
 /// computer's agent `manager`, or under none of its agents, and says which of
 /// them that moved. The caller has checked that `manager` is one, and holds
@@ -176,12 +182,26 @@ pub(crate) async fn put_under(
     profile_id: &str,
     agent_ids: &[AgentIdV1],
     manager: Option<&AgentIdV1>,
-) -> Result<Vec<bool>, BackendDispatchError> {
+) -> Result<(Vec<bool>, Recipients), BackendDispatchError> {
     let (now, server) = server_at(state, profile_id).await?;
+    let mut parents = Recipients::new();
+    if manager.is_some() {
+        let started = state
+            .store
+            .client_link_run_parents((profile_id, &now.destination.backend_id), agent_ids)
+            .await
+            .map_err(|error| WIRE.store_error(error))?;
+        let brought = !started.is_empty() && brings_results(state, profile_id).await;
+        for (worker, parent) in started {
+            let receives =
+                brought && crate::agent_manager::can_receive(&state.store, &parent).await?;
+            parents.insert(worker, receives.then_some(parent));
+        }
+    }
     let server = match (server, manager) {
         (Some(server), _) => server,
         // Nothing is kept for a server without an ID.
-        (None, None) => return Ok(vec![false; agent_ids.len()]),
+        (None, None) => return Ok((vec![false; agent_ids.len()], parents)),
         (None, Some(_)) => named(state, &now, random_id()?).await?,
     };
     let earlier = chosen(state, &server, agent_ids).await?;
@@ -196,5 +216,5 @@ pub(crate) async fn put_under(
             .await
             .map_err(|error| WIRE.store_error(error))?;
     }
-    Ok(changed)
+    Ok((changed, parents))
 }

@@ -1,5 +1,8 @@
 /** Canonical English copy. New messages use semantic IDs; legacy source keys remain supported. */
 export const en: Record<string, string> = {
+  "agents.compaction.handed": "Handed to {name}: {work}",
+  "agents.compaction.handedOne": "Handed to {name} with 1 worker: {work}",
+  "agents.compaction.handedMany": "Handed to {name} with {count} workers: {work}",
   "agents.handover.action": "Start fresh with a handover",
   "agents.handover.title": "Start a fresh conversation?",
   "agents.handover.body": "The agent first writes a handover: its goal, what's done, what's open and what it changed. A new conversation then starts from that handover, in the same folder with the same account and model. This conversation stays in History.",

@@ -244,6 +244,13 @@ async fn a_notice_that_joined_a_cut_turn_waits_again_behind_the_message_that_beg
 async fn cut_child_results(
     root: &TempDir,
 ) -> (SqliteDomainStore, AgentTurnEffectReceiptV1, AgentNoticeV1) {
+    cut_with_move(root, false).await
+}
+
+async fn cut_with_move(
+    root: &TempDir,
+    moved: bool,
+) -> (SqliteDomainStore, AgentTurnEffectReceiptV1, AgentNoticeV1) {
     let store = provision(&root.path().join("unread-child-results.sqlite")).await;
     let input = notice_input("child-results-1", "The child finished.");
     store.enqueue_agent_turn(&input, None).await.unwrap();
@@ -264,6 +271,25 @@ async fn cut_child_results(
         .unwrap()
         .expect("the notice begins a turn");
     acknowledge(&store, 1, "child-results-1").await;
+    if moved {
+        let mut tx = store.pool.begin().await.unwrap();
+        crate::child_result_notices::detach_on(
+            &mut tx,
+            &dure_app::OperationIdV1::new("work-5").unwrap(),
+            None,
+            130,
+            false,
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_notice_parents(agent_id,parent_id) VALUES('agent-work-5','next')",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
     host_records(&store, 1, 1, exited(KILLED)).await;
     store
         .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
@@ -722,4 +748,53 @@ async fn a_long_conversation_is_not_read_whole_for_its_handovers() {
             "{steps:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn cut_turn_does_not_return_a_moved_result_to_the_old_parent() {
+    let root = TempDir::new().unwrap();
+    let (store, _, _) = cut_with_move(&root, true).await;
+    assert!(waiting(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_cut_turn_keeps_both_notices_after_a_newer_result_was_heard() {
+    use super::super::child_result_notices::{notice, spawn_worker};
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("two-notices.sqlite")).await;
+    spawn_worker(&store, "work-5", false).await;
+    for (index, input) in ["first", "second"].into_iter().enumerate() {
+        let mut part = notice("work-5", Some(input));
+        let pending = part.pending.as_mut().unwrap();
+        pending.marker = format!("turn_completed:work-5:{index}");
+        pending.markdown = format!("Result {input}.");
+        store.put_child_result_notices(&[part]).await.unwrap();
+        store
+            .enqueue_agent_turn(&notice_input(input, input), None)
+            .await
+            .unwrap();
+        if index == 0 {
+            store
+                .prepare_queued_agent_turn(&session(), &runtime(1), 111)
+                .await
+                .unwrap()
+                .unwrap();
+        } else {
+            store
+                .prepare_queued_agent_steer(&session(), &runtime(1), 120)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        acknowledge(&store, 1, input).await;
+    }
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert_eq!(waiting(&store).await, ["first-queued", "second-queued"]);
+    let queue = tail(&store).await.queued_inputs.inputs;
+    assert!(queue[0].preview.contains("Result first."));
+    assert!(queue[1].preview.contains("Result second."));
 }
