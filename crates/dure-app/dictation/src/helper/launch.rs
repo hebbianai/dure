@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use dure_code_signature::AuditToken;
 use hmux_local_platform::local_peer_identity::socket_peer_audit_token;
 
+use super::copy::{Placement, placed};
 use super::handover::Counter;
+use super::recording::follow_with_fault_sink;
 use super::wire::Key;
-use super::{copy::placed, recording::follow_with_fault_sink};
 use crate::{AudioSource, DictationError, FaultSink, Recording, Stop};
 
 /// A helper that has not connected by now will not.
@@ -106,13 +107,17 @@ impl HelperMicrophone {
         self.on_fault = Some(on_fault);
         self
     }
+}
 
-    fn verified_copy(&self) -> io::Result<(PathBuf, String)> {
-        let requirement = HELPER.parse().map_err(io::Error::other)?;
-        placed(&self.carried, &self.folder, &|path| {
-            dure_code_signature::sealed_code_hash(path, &requirement)
-        })
-    }
+fn verified_copy(
+    carried: &Path,
+    folder: &Path,
+    placement: Placement,
+) -> io::Result<(PathBuf, String)> {
+    let requirement = HELPER.parse().map_err(io::Error::other)?;
+    placed(carried, folder, placement, &|path| {
+        dure_code_signature::sealed_code_hash(path, &requirement)
+    })
 }
 
 fn failed(error: io::Error) -> DictationError {
@@ -237,16 +242,22 @@ impl AudioSource for HelperMicrophone {
         if !warm {
             self.prepared = None;
         } else if self.prepared.is_none() {
-            self.prepared = self
-                .verified_copy()
-                .and_then(|(place, _)| Meeting::launch(place))
-                .ok();
+            // Check signatures off the transcription thread. Only a press
+            // can repair the copy, even when it races this check.
+            let carried = self.carried.clone();
+            let folder = self.folder.clone();
+            self.prepared = Meeting::begin(move |name, socket| {
+                let (place, _) = verified_copy(&carried, &folder, Placement::ExistingOnly)?;
+                open(&place, name, socket)
+            })
+            .ok();
         }
     }
 
     fn start(&mut self, stop: &Stop) -> Result<Box<dyn Recording>, DictationError> {
         let prepared = self.prepared.take();
-        let (place, hash) = self.verified_copy().map_err(failed)?;
+        let (place, hash) = verified_copy(&self.carried, &self.folder, Placement::InstallIfNeeded)
+            .map_err(failed)?;
         let exact = format!("cdhash H\"{hash}\"")
             .parse()
             .map_err(io::Error::other)
