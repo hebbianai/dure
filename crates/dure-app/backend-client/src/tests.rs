@@ -1483,8 +1483,11 @@ async fn a_server_with_another_key_is_told_apart_from_a_lost_connection() {
         let endpoint = ProfileEndpoint::UnixSocket {
             path: "/srv/dure/backend/control-plane.sock".into(),
         };
+        // It reads the request first: an answer whose write failed was never
+        // delivered, and would leave no doubt.
         let script = format!(
-            "printf 'It is hidden.\\nHost key verif' >&2\n\
+            "IFS= read -r line || exit 1\n\
+            printf 'It is hidden.\\nHost key verif' >&2\n\
             printf 'ication failed.\\n' >&2\nexit {status}"
         );
         let error = ended_ssh_script(endpoint, &script).await;
