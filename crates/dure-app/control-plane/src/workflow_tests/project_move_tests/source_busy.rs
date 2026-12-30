@@ -1471,6 +1471,7 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
 /// append another `source_retained` row or duplicate `source_kept` log entry
 /// when retried for the same reason, and starts fresh after a new turn.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn repeated_idle_source_retained_backs_off_without_storing_duplicate_rows() {
     use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
     use std::time::Duration;
@@ -1670,6 +1671,7 @@ async fn an_idle_terminal_that_no_message_wakes_stays_awake() {
 /// unsent text, background/scheduled work, active turns, unfreed reviews, plain
 /// `done`, or a held first prompt keep it awake.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_resumed_antigravity_agent_rests_before_its_first_report_unless_busy_or_drafting() {
     use agent_runtime_transition_apply::deferred::idle::{IdleRule, Look, look_at_terminal};
     use std::time::Duration;

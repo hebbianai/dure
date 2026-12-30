@@ -655,6 +655,7 @@ async fn account_switch_without_override_is_refused_and_valid_override_passes_ga
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn keep_alone_requires_the_same_once_only_move_proof() {
     exercise_account_switch(true, false).await;
     exercise_account_switch(true, true).await;
