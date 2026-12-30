@@ -259,7 +259,8 @@ where
             let document =
                 serde_json::to_string(choice).map_err(|e| serialization("start choice", e))?;
             sqlx::query(
-                "INSERT INTO agent_spawn_work_levels (operation_id,selection_json) VALUES (?1,?2)",
+                "INSERT INTO agent_spawn_work_levels (operation_id, plan_sequence, selection_json) \
+                 VALUES (?1, 1, ?2)",
             )
             .bind(operation_id.as_str())
             .bind(document)

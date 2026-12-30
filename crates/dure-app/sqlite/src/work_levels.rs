@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS work_levels (
 pub(crate) const CREATE_START_CHOICES: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_spawn_work_levels (
     operation_id TEXT PRIMARY KEY NOT NULL,
-    plan_sequence INTEGER NOT NULL DEFAULT 1 CHECK (plan_sequence = 1),
+    plan_sequence INTEGER NOT NULL CHECK (plan_sequence = 1),
     selection_json TEXT NOT NULL,
     FOREIGN KEY (operation_id, plan_sequence) REFERENCES agent_spawn_events(operation_id, sequence) ON DELETE CASCADE
 )

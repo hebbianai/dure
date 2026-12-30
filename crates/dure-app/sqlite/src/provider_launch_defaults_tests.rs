@@ -570,8 +570,6 @@ async fn the_planned_event_keeps_agent_origin_outside_the_version_one_plan() {
     assert_eq!(events[0], events[1]);
 }
 
-/// A Run launches with the features its plan resolved, however often its
-/// apply retries and whatever a person turned on or off since.
 #[tokio::test]
 async fn work_level_stays_with_the_first_event_across_receipt_repair() {
     use super::AgentSpawnOptions;
@@ -660,6 +658,8 @@ async fn work_level_stays_with_the_first_event_across_receipt_repair() {
     );
 }
 
+/// A Run launches with the features its plan resolved, however often its
+/// apply retries and whatever a person turned on or off since.
 #[tokio::test]
 async fn launch_features_are_frozen_beside_the_spawn_plan() {
     let root = tempfile::tempdir().unwrap();
