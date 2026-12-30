@@ -1,3 +1,4 @@
+import { workLevelStorageAvailable } from "./dureWorkLevels";
 import { invoke } from "@tauri-apps/api/core";
 import {
 	type BackendPresentationTarget,
@@ -52,6 +53,7 @@ export interface DureBackendProfileSummary extends DureBackendProfileChoice {
 	takesFolderAnswers?: true;
 	/** The host declared both the read-only suggestion and the Auto start. */
 	offersProviderChoice?: true;
+	storesWorkLevels?: true;
 }
 
 const MAX_MISSING_CAPABILITIES = 1024;
@@ -135,6 +137,7 @@ export async function listDureBackendProfiles(): Promise<
 			missingCapabilities,
 			protocolSupported: entry.protocolSupported,
 			...(entry.takesFolderAnswers === true && { takesFolderAnswers: true as const }),
+			...(workLevelStorageAvailable(entry) && { storesWorkLevels: true as const }),
 			...(entry.offersProviderChoice === true && { offersProviderChoice: true as const }),
 		};
 	});

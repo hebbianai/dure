@@ -254,6 +254,8 @@ mod team_personal_tests;
 mod terminal_inbox_tests;
 #[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod work_claim_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
+mod work_levels_tests;
 mod worktree_trust;
 
 /// What the backend answers for the start of the runtime the Agent is on

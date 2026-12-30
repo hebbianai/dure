@@ -190,6 +190,7 @@ mod structured_provider_composition;
 mod team;
 mod timeline_turns;
 mod work_claim;
+mod work_levels;
 
 #[cfg(all(test, unix))]
 use dure_provider_runtime::managed_create_recovery_test_support;
@@ -4863,6 +4864,9 @@ pub(crate) async fn dispatch_authorized(
             boxed_operation(|| show_agent_spawn(state, body))
                 .await
                 .map_err(Into::into)
+        }
+        work_levels::GET | work_levels::PUT => {
+            boxed_operation(|| work_levels::dispatch(state, request)).await
         }
         "provider_launch_defaults.get"
         | "provider_launch_defaults.put"

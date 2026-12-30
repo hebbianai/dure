@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::{
     compare_version,
-    operation_capability::{requestable_capabilities, SUGGEST_PROVIDER},
+    operation_capability::{requestable_capabilities, SUGGEST_PROVIDER, WORK_LEVELS},
     subscription::{subscription_capabilities, FOLDER_ANSWERS},
     ExpectedBackend, ProtocolVersion,
 };
@@ -29,6 +29,8 @@ pub(super) struct ProfileFit {
     takes_folder_answers: bool,
     /// The optional Auto choice needs both the read and the launch.
     offers_provider_choice: bool,
+    /// Reading and editing the lists is separate from starting by kind.
+    stores_work_levels: bool,
 }
 
 /// Every capability a request or a subscription from one of the app's
@@ -52,6 +54,7 @@ pub(super) fn profile_fit(expected: &ExpectedBackend) -> ProfileFit {
             .filter(|capability| !declares(capability))
             .collect(),
         takes_folder_answers: declares(FOLDER_ANSWERS),
+        stores_work_levels: declares(WORK_LEVELS),
         offers_provider_choice: declares(SUGGEST_PROVIDER)
             && declares("agent_spawn.provider_choice.v1")
             && declares("agent_spawn.start.v1"),
@@ -104,6 +107,7 @@ mod tests {
                 protocol_supported: true,
                 takes_folder_answers: true,
                 offers_provider_choice: true,
+                stores_work_levels: true,
             }
         );
     }
@@ -149,6 +153,7 @@ mod tests {
                 protocol_supported: true,
                 takes_folder_answers: true,
                 offers_provider_choice: true,
+                stores_work_levels: true,
             }
         );
     }
@@ -166,8 +171,19 @@ mod tests {
                 protocol_supported: true,
                 takes_folder_answers: false,
                 offers_provider_choice: true,
+                stores_work_levels: true,
             }
         );
+    }
+
+    #[test]
+    fn a_host_without_work_levels_still_supports_ordinary_starts() {
+        let mut older = this_release();
+        older.retain(|capability| capability != WORK_LEVELS);
+        let fit = profile_fit(&expected(older, (1, 0), (1, 0)));
+        assert!(!fit.stores_work_levels);
+        assert!(fit.offers_provider_choice);
+        assert!(fit.missing_capabilities.is_empty());
     }
 
     #[test]
