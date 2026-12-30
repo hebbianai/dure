@@ -246,12 +246,7 @@ async fn canceling_a_waiting_goal_write_does_not_poison_the_next_goal_write() {
         .await
         .unwrap();
     assert_eq!(pool.num_idle(), 1);
-    let store = SqliteDomainStore {
-        pool,
-        path: original.path.clone(),
-        schema_info: original.schema_info.clone(),
-        busy_retry_delays: original.busy_retry_delays,
-    };
+    let store = SqliteDomainStore { pool, ..original };
     let mut writer =
         sqlx::SqliteConnection::connect_with(&crate::schema::writable_connect_options(&file))
             .await
@@ -1390,12 +1385,7 @@ async fn canceling_a_goal_projection_read_does_not_poison_the_next_write() {
         .await
         .unwrap();
     assert_eq!(pool.num_idle(), 1);
-    let store = SqliteDomainStore {
-        pool,
-        path: original.path.clone(),
-        schema_info: original.schema_info.clone(),
-        busy_retry_delays: original.busy_retry_delays,
-    };
+    let store = SqliteDomainStore { pool, ..original };
     let request = AgentTimelineReadRequestV1 {
         schema_version: 1,
         interaction_session_id: interaction_binding().interaction_session_id,

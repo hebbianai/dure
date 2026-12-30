@@ -249,6 +249,10 @@ struct ServerHarness {
 
 impl ServerHarness {
     async fn start() -> Self {
+        Self::start_with_chats(&[]).await
+    }
+
+    async fn start_with_chats(ids: &[&str]) -> Self {
         let temp = fixture_files::private_tempdir("dure-unfinished-");
         let root = temp.path().to_path_buf();
         let backend_root = root.join("backend");
@@ -282,6 +286,18 @@ impl ServerHarness {
             .await
             .unwrap();
 
+        for id in ids {
+            let mut chat = ChatFixture::create(&store, id, now_ms() - 10_000).await;
+            chat.commit(
+                &store,
+                vec![
+                    chat.lc("start", Lc::TurnStarted),
+                    chat.msg("answer", Role::Assistant, "All done."),
+                    chat.lc("done", Lc::TurnCompleted),
+                ],
+            )
+            .await;
+        }
         let prepared = prepare_with_agent_conversation_runtimes(
             ServeOptions {
                 home: root,
@@ -413,6 +429,18 @@ impl ServerHarness {
         let _ = timeout(Duration::from_secs(10), self.task).await;
         self.store.close().await;
     }
+}
+
+#[tokio::test]
+async fn list_and_dismiss_respond_while_chats_recover_at_startup() {
+    // More Chats than store connections. Recovery publishes changes while
+    // the compaction worker is still binding the other conversations.
+    let chats: Vec<_> = (0..13).map(|i| format!("chat-{i}")).collect();
+    let ids: Vec<_> = chats.iter().map(String::as_str).collect();
+    let server = ServerHarness::start_with_chats(&ids).await;
+    server.list(&ids).await;
+    assert!(server.dismiss(ids[0], "previous-episode").await);
+    server.stop().await;
 }
 
 #[tokio::test]
