@@ -136,6 +136,7 @@ async fn work_levels_require_separate_support_and_refuse_ambiguous_requests() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn work_levels_pin_both_account_and_effort_for_one_preparation_then_replay_the_plan() {
     let now = now_ms().unwrap() / 1000;
     let (_root, mut state, _, _) = recovery_pool_fixture_on(
@@ -417,6 +418,7 @@ async fn work_levels_catalog_needs_no_account_id_to_describe_the_providers_own_m
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn work_levels_only_use_the_requested_list_and_effort() {
     let (_root, mut state, _, _) = recovery_pool_fixture_on(
         "claude",
@@ -485,6 +487,7 @@ async fn work_levels_only_use_the_requested_list_and_effort() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn work_levels_auto_effort_projects_to_each_reset_before_adding_the_remaining_room() {
     const SPAN: i64 = 6 * 3600;
     let (_root, mut state, _, _) = recovery_pool_fixture_on(
@@ -541,6 +544,7 @@ async fn work_levels_auto_effort_projects_to_each_reset_before_adding_the_remain
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn work_levels_separate_unconfirmed_services_from_full_and_excluded_logins() {
     let now = now_ms().unwrap() / 1000;
     let (_root, mut state, _, _) = recovery_pool_fixture_on(
@@ -681,6 +685,24 @@ async fn work_levels_follow_the_fresh_service_readings_only_until_prepared() {
             .scope(catalog, dispatch(state, &request))
             .await
     };
+    if cfg!(windows) {
+        // Registered profiles need links that Windows cannot prepare yet (#1954).
+        // Even a fresh balance for each provider must not stand in for that check.
+        let refusal = plan("one").await.unwrap_err();
+        assert_eq!(refusal.code, "agent_spawn_no_provider_room");
+        let details = refusal.details.unwrap();
+        let logins = details["logins"].as_array().unwrap();
+        assert_eq!(logins.len(), 2);
+        for id in ["claude", "codex"] {
+            assert!(
+                logins
+                    .iter()
+                    .any(|row| row["providerId"] == id && row["reason"] == "unconfirmed")
+            );
+        }
+        assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+        return;
+    }
     let first = plan("one").await.unwrap();
     let chosen = &first["receipt"]["plan"]["request"];
     assert_eq!(chosen["providerId"], "codex");
