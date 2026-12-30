@@ -538,9 +538,9 @@ function openTo({ user, rules }, rights = WINDOWS_READ_OR_WRITE) {
 }
 
 /**
- * Why Windows' own ssh doesn't use the private key at `path`: another account
- * owns it, or an entry of its access list allows anyone but this account,
- * SYSTEM and the Administrators group anything at all. For the second there is
+ * Why Windows' own ssh doesn't use the private key at `path`: its drive keeps
+ * no access lists, another account owns it, or an entry of its access list allows anyone but this account,
+ * SYSTEM and the Administrators group anything at all. For the last there is
  * a `command` that closes it, quoted for PowerShell. Undefined where neither
  * holds, or the list can't be read. It starts PowerShell, so it is asked only
  * after a server refused the login.
@@ -548,6 +548,13 @@ function openTo({ user, rules }, rights = WINDOWS_READ_OR_WRITE) {
 export function refusedKeyFile(path, { run = spawnSync, systemRoot = process.env.SystemRoot } = {}) {
   const read = readWindowsSecurity(path, { run, systemRoot, file: true });
   if (!read) return undefined;
+  // Windows' answer for a drive that keeps no owners and no access lists.
+  if (read.owner === "S-1-1-0") {
+    return {
+      why: `The drive of the key file ${path} can't keep other accounts out, so ssh doesn't use the key. ` +
+        "Keep it on a drive formatted with NTFS.",
+    };
+  }
   if (!ownedHere(read) && read.owner !== "S-1-5-18") {
     return {
       why: `Another account on this computer owns the key file ${path}, so ssh doesn't use it. ` +

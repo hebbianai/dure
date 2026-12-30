@@ -9,7 +9,9 @@ use super::{
     PathOwner, SecurityInfo, StorageError, administrators_sid, current_sids, owner_of,
     well_known_sid,
 };
-use crate::windows_security::{OwnedSid, PrivateSecurityDescriptor, WindowsSecurityError};
+use crate::windows_security::{
+    OwnedSid, PrivateSecurityDescriptor, WindowsSecurityError, copy_sid,
+};
 use std::ffi::{OsString, c_void};
 use std::fs::File;
 use std::io;
@@ -24,7 +26,7 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
     GetSecurityDescriptorDacl, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, WinCreatorOwnerRightsSid, WinCreatorOwnerSid,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSID, WinCreatorOwnerRightsSid, WinCreatorOwnerSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_APPEND_DATA, FILE_BASIC_INFO, FILE_DELETE_CHILD,
@@ -405,6 +407,55 @@ const WRITES: u32 = FILE_WRITE_DATA
 /// Every right that reads a file, or the names in a folder.
 const READS: u32 = FILE_READ_DATA | GENERIC_READ;
 
+/// The `icacls` line with which the person closes the file at `path`, which
+/// `file` has open, to everyone but this account and the system. It is quoted
+/// for PowerShell and names accounts by their numbers, which Windows takes in
+/// every language.
+///
+/// # Errors
+/// The list can't be read, or holds a kind of entry this does not read, which
+/// the command would leave.
+pub fn closing_command(path: &Path, file: &File) -> Result<String, StorageError> {
+    let failed =
+        |error: WindowsSecurityError| StorageError::io("name an account", path, error.into_io());
+    let security = SecurityInfo::read(path, file.as_raw_handle(), DACL_SECURITY_INFORMATION)?;
+    let (current, system) = current_sids(path)?;
+    let (current, system) = (
+        current.to_string().map_err(failed)?,
+        system.to_string().map_err(failed)?,
+    );
+    let mut others = std::collections::BTreeSet::new();
+    let whole = security.dacl.is_null()
+        || each_allowed(path, &security, |sid, _| {
+            let sid = copy_sid(sid, "copy an account's number").map_err(failed)?;
+            others.insert(sid.to_string().map_err(failed)?);
+            Ok(())
+        })?;
+    if !whole {
+        return Err(StorageError::io(
+            "read every entry of an access list",
+            path,
+            std::io::ErrorKind::Unsupported.into(),
+        ));
+    }
+    others.remove(&current);
+    others.remove(&system);
+    // PowerShell ends such a text at a curly apostrophe too.
+    let mut name = path.display().to_string();
+    for quote in ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+        name = name.replace(quote, &format!("{quote}{quote}"));
+    }
+    let mut command =
+        format!("icacls '{name}' /inheritance:r /grant:r '*{current}:F' '*{system}:F'");
+    if !others.is_empty() {
+        command.push_str(" /remove:g");
+        for other in others {
+            command.push_str(&format!(" '*{other}'"));
+        }
+    }
+    Ok(command)
+}
+
 /// Whom the list gives access. No list at all gives it to everyone.
 fn named(path: &Path, security: &SecurityInfo) -> Result<Named, StorageError> {
     if security.dacl.is_null() {
@@ -421,6 +472,33 @@ fn named(path: &Path, security: &SecurityInfo) -> Result<Named, StorageError> {
         others_may_write_inside: false,
         others_may_open: false,
     };
+    let whole = each_allowed(path, security, |sid, entry| {
+        // SAFETY: both are valid SIDs that outlive the call.
+        let is = |known: &OwnedSid| unsafe { EqualSid(sid, known.as_ptr()) != 0 };
+        if is(&current) || is(&system) || is(&administrators) {
+            return Ok(());
+        }
+        named.only_this_account = false;
+        // One that is only for what is made inside a folder says nothing about
+        // the folder itself.
+        let applies = u32::from(entry.Header.AceFlags) & INHERIT_ONLY_ACE == 0;
+        let writes = entry.Mask & WRITES != 0 && !is(&installer);
+        named.others_may_write |= applies && writes;
+        named.others_may_write_inside |= writes && (applies || !is(&creator) && !is(&owner));
+        named.others_may_open |= entry.Mask & (WRITES | READS) != 0 && !is(&creator) && !is(&owner);
+        Ok(())
+    })?;
+    // A kind this does not read may give access to anyone.
+    Ok(if whole { named } else { Named::ANYONE })
+}
+
+/// Hands `take` the account and the entry of everything the list, which there
+/// has to be, allows. False when it stopped at a kind this does not read.
+fn each_allowed(
+    path: &Path,
+    security: &SecurityInfo,
+    mut take: impl FnMut(PSID, &ACCESS_ALLOWED_ACE) -> Result<(), StorageError>,
+) -> Result<bool, StorageError> {
     // SAFETY: the list is non-null and belongs to the live descriptor.
     let count = unsafe { (*security.dacl).AceCount };
     for index in 0..u32::from(count) {
@@ -435,30 +513,14 @@ fn named(path: &Path, security: &SecurityInfo) -> Result<Named, StorageError> {
             ACCESS_DENIED_ACE_TYPE => continue,
             ACCESS_ALLOWED_ACE_TYPE
                 if usize::from(header.AceSize) >= size_of::<ACCESS_ALLOWED_ACE>() => {}
-            // A kind this does not read may give access to anyone.
-            _ => return Ok(Named::ANYONE),
+            _ => return Ok(false),
         }
-        // SAFETY: the header says this is a whole ACCESS_ALLOWED_ACE.
+        // SAFETY: the header says this is a whole ACCESS_ALLOWED_ACE, whose
+        // SidStart begins the SID that ends it.
         let entry = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
-        let sid = std::ptr::from_ref(&entry.SidStart)
-            .cast_mut()
-            .cast::<c_void>();
-        // SAFETY: SidStart begins the SID that ends this entry, and the known
-        // ones are live values.
-        let is = |known: &OwnedSid| unsafe { EqualSid(sid, known.as_ptr()) != 0 };
-        if is(&current) || is(&system) || is(&administrators) {
-            continue;
-        }
-        named.only_this_account = false;
-        // One that is only for what is made inside a folder says nothing about
-        // the folder itself.
-        let applies = u32::from(header.AceFlags) & INHERIT_ONLY_ACE == 0;
-        let writes = entry.Mask & WRITES != 0 && !is(&installer);
-        named.others_may_write |= applies && writes;
-        named.others_may_write_inside |= writes && (applies || !is(&creator) && !is(&owner));
-        named.others_may_open |= entry.Mask & (WRITES | READS) != 0 && !is(&creator) && !is(&owner);
+        take(std::ptr::from_ref(&entry.SidStart).cast_mut().cast(), entry)?;
     }
-    Ok(named)
+    Ok(true)
 }
 
 /// Windows' own installer (TrustedInstaller), which may change every program

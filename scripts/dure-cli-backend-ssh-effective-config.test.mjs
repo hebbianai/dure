@@ -163,12 +163,19 @@ it.for([
   }
 });
 
-it.each([255, 1])("keeps only a split login refusal from stderr on SSH exit %i", async (code) => {
-  const script = `process.stderr.write("/private/hidden: Permission den");
-    setTimeout(() => { process.stderr.write("ied (publickey).\\n"); process.exitCode = ${code}; }, 30);`;
+it.each([
+  [255, "loginDenied", "Permission den", "ied (publickey)."],
+  [1, "loginDenied", "Permission den", "ied (publickey)."],
+  [255, "serverKeyRefused", "Host key verif", "ication failed."],
+  [1, "serverKeyRefused", "Host key verif", "ication failed."],
+])("keeps only a split refusal from stderr on SSH exit %i: %s", async (code, refusal, before, after) => {
+  const script = `process.stderr.write("/private/hidden: ${before}");
+    setTimeout(() => { process.stderr.write("${after}\\n"); process.exitCode = ${code}; }, 30);`;
   const result = await exchangeSshBackendRequest([process.execPath, "-e", script], Buffer.alloc(0), {
     deadlineMs: 5000,
   });
-  expect(result.loginDenied === true).toBe(code === 255);
+  for (const each of ["loginDenied", "serverKeyRefused"]) {
+    expect(result[each] === true).toBe(code === 255 && each === refusal);
+  }
   expect(JSON.stringify(result)).not.toContain("hidden");
 });
