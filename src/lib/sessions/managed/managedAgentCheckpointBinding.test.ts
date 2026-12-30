@@ -26,6 +26,19 @@ describe("managed Agent checkpoint binding", () => {
 		useStore.setState({ agents: [], projects: [], accounts: [], sshHosts: [] });
 	});
 
+	it("adopts and commits the checkpoint of the agent on the named backend", async () => {
+		const binding = managedBindingFixture({ stopFence: stopFenceFixture() });
+		const agent = managedAgentFixture({ runtimeBinding: binding });
+		const other = managedAgentFixture({ name: "other", runtimeBinding: managedBindingFixture({ backendProfileId: "other" }) });
+		useStore.setState({ agents: [other, agent] });
+		const route = testDureBackendRouteAuthority("local", "one");
+		const ensure = vi.fn();
+		const commit = (authority: typeof route) =>
+			commitManagedAgentCheckpointBinding(authority, agent.id, binding, (() => ({ ensureCoordinatorBinding: ensure })) as never);
+		await adoptCurrentManagedAgentCheckpoint(agent.id, route, commit);
+		expect(ensure).toHaveBeenCalledWith(route, expect.objectContaining({ displayName: agent.name }));
+	});
+
 	it("adopts one exact local managed checkpoint", async () => {
 		const binding = managedBindingFixture({
 			backendProfileId: "local",
