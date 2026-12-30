@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -37,6 +37,7 @@ import {
 } from "./backend-profiles.mjs";
 import {
   pinBackendSshMaterial,
+  removeFolder,
   selectBackendSshMaterial,
   selectKnownHosts,
 } from "./backend-ssh-material.mjs";
@@ -503,7 +504,7 @@ export async function withRegisteredSshHost(
       },
     });
   } finally {
-    rmSync(probeDirectory, { recursive: true, force: true });
+    removeFolder(probeDirectory);
   }
 }
 

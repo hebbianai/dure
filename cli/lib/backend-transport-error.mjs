@@ -68,6 +68,8 @@ const MESSAGES = Object.freeze({
     "Dure on Windows can't follow an SSH config alias yet; save this Host with the server's own address",
   backend_transport_ssh_unavailable: "the SSH executable is unavailable",
   backend_transport_timeout: "the backend request exceeded its deadline",
+  backend_transport_trust_outside_home:
+    "a file that says which server is the right one is outside Dure's own folder, so Dure on Windows doesn't use it (`dure profiles add <ID> --host <SSH host ID>` saves it there)",
   backend_transport_unavailable: "the backend endpoint is unavailable",
 });
 
@@ -282,6 +284,11 @@ export class BackendTransportError extends Error {
     this.name = "BackendTransportError";
   }
 }
+
+/** A refusal of a file Dure trusts a server by that says what to do: where the
+ * file must be, or who can open the Dure home. */
+export const saysWhatToDo = (error) =>
+  error?.code === "backend_transport_trust_outside_home" || String(error?.code).startsWith("dure_root_");
 
 /** The code of the backend's own refusal, when `error` is the backend
  * answering a request with one; undefined for every other failure. */

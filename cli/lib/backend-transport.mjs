@@ -14,6 +14,7 @@ import {
   environmentRecipeRefusalDetails,
   integrationRefusalDetails,
   remoteRefusalDetails,
+  saysWhatToDo,
   validTransportToken as validToken,
 } from "./backend-transport-error.mjs";
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
@@ -786,7 +787,7 @@ export async function performBackendProfileRequest(
     } catch (error) {
       // A profile that pins no host key says so, with the way to pin one
       // again (#2232); any other failure to read its material stays opaque.
-      if (error?.code === "backend_transport_host_key_not_pinned") throw error;
+      if (error?.code === "backend_transport_host_key_not_pinned" || saysWhatToDo(error)) throw error;
       fail("backend_transport_reference_unavailable");
     }
     exchange = await exchangeOverSshProfile(

@@ -2,7 +2,7 @@
 // path reaches it, and what it says of a key that ssh passes over. The last
 // tests need Windows' own files, access lists and ssh.
 import { spawnSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -54,7 +54,9 @@ describe("a command that ends without reading its input", () => {
     expect(input.readableLength).toBe(0);
 
     const elsewhere = new PassThrough();
-    keepAnswersComing(elsewhere, { platform: "linux", everyMs: 1 })();
+    const stopElsewhere = keepAnswersComing(elsewhere, { platform: "linux", everyMs: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    stopElsewhere();
     expect(elsewhere.readableLength).toBe(0);
   });
 });
@@ -62,7 +64,7 @@ describe("a command that ends without reading its input", () => {
 describe("a key file that Windows' ssh passes over", () => {
   const ME = "S-1-5-21-1-2-3-1001";
   const OTHER = "S-1-5-21-1-2-3-1002";
-  const key = "C:\\Users\\me\\.ssh\\id";
+  const key = "C:\\Users\\me\\$HOME's keys\\id";
   const said = (owner, ...rules) =>
     refusedKeyFile(key, {
       systemRoot: "C:\\Windows",
@@ -75,14 +77,16 @@ describe("a key file that Windows' ssh passes over", () => {
     expect(said("S-1-5-32-544", ...own, `${OTHER} Deny 1`)).toBeUndefined();
     // Reading, writing, and only its attributes.
     for (const rights of [131209, 278, 128]) {
-      const advice = said(ME, ...own, `${OTHER} Allow ${rights}`, "S-1-1-0 Allow 131209");
-      expect(advice).toContain(`can open the key file ${key} (${OTHER}, Everyone)`);
-      expect(advice).toContain(`icacls "${key}" /inheritance:r /grant:r "*${ME}:F" "*S-1-5-18:F" /remove:g "*${OTHER}" "*S-1-1-0"`);
+      const { why, command } = said(ME, ...own, `${OTHER} Allow ${rights}`, "S-1-1-0 Allow 131209");
+      expect(why).toContain(`can open the key file ${key} (${OTHER}, Everyone)`);
+      expect(command).toBe(`icacls '${key.replace("'", "''")}' /inheritance:r /grant:r '*${ME}:F' '*S-1-5-18:F' /remove:g '*${OTHER}' '*S-1-1-0'`);
     }
   });
 
   it("is named as another account's, and nothing is said where the list can't be read", () => {
-    expect(said(OTHER, `${ME} Allow 2032127`)).toContain(`Another account on this computer owns the key file ${key}`);
+    const { why, command } = said(OTHER, `${ME} Allow 2032127`);
+    expect(why).toContain(`Another account on this computer owns the key file ${key}`);
+    expect(command).toBeUndefined();
     expect(refusedKeyFile(key, { run: () => ({ status: 1, stdout: "" }) })).toBeUndefined();
   });
 });
@@ -147,8 +151,16 @@ describe.runIf(process.platform === "win32")("on Windows", () => {
 
   it("host keys count only in the Dure home, and a key only as a plain file of its own", () => {
     const outside = saved({ knownHosts: (root) => join(root, "known_hosts") });
-    expect(outside.resolve).toThrow(expect.objectContaining({ code: "backend_transport_reference_unavailable" }));
-    expect(() => selectKnownHosts(outside.paths.known_hosts_file, outside.environment)).toThrow();
+    const refused = { code: "backend_transport_trust_outside_home", message: expect.stringContaining(outside.paths.known_hosts_file) };
+    expect(outside.resolve).toThrow(expect.objectContaining(refused));
+    expect(() => selectKnownHosts(outside.paths.known_hosts_file, outside.environment)).toThrow(expect.objectContaining(refused));
+    // A link out of the home, and one into it, which is followed only once.
+    symlinkSync(outside.root, join(outside.home, "out"), "junction");
+    expect(() => selectKnownHosts(join(outside.home, "out", "known_hosts"), outside.environment)).toThrow(expect.objectContaining({ code: refused.code }));
+    writeFileSync(join(outside.home, "known_hosts"), "server ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA\n");
+    symlinkSync(outside.home, join(outside.root, "in"), "junction");
+    const selected = selectKnownHosts(join(outside.root, "in", "known_hosts"), outside.environment);
+    expect(selected.path).toBe(join(realpathSync.native(outside.home), "known_hosts"));
 
     const linked = saved();
     linkSync(linked.paths.identity_file, join(linked.root, "second name"));

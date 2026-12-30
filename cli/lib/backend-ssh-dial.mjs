@@ -1,4 +1,6 @@
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { refusedKeyFile } from "./app-control-location.mjs";
 import { profileHostLink } from "./backend-profiles.mjs";
 import { profileSshProgram } from "./backend-ssh-options.mjs";
@@ -61,13 +63,31 @@ function agentRuns() {
   }
 }
 
-function loginFailure(profile, references, { identityPath }) {
-  let advice;
-  if (profile.auth.kind === "identity_file") {
-    // ssh skips such a key and goes on without one, so the server's refusal
-    // says nothing of it.
-    const refused = WINDOWS && refusedKeyFile(identityPath);
+/** The keys ssh tries for a Host without a key file, as the backend client's
+ * `default_ssh_key_paths` lists them. */
+const DEFAULT_KEYS = ["id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_xmss", "id_dsa"];
+
+/** Why Windows' ssh passed over a key this profile offers, if it did. It goes
+ * on without such a key, so the server's refusal says nothing of it. */
+function passedOver(profile, identityPath) {
+  if (!WINDOWS) return undefined;
+  const keys = profile.auth.kind === "identity_file"
+    ? [identityPath]
+    : DEFAULT_KEYS.map((name) => join(homedir(), ".ssh", name)).filter((path) => existsSync(path));
+  for (const key of keys) {
+    const refused = refusedKeyFile(key);
     if (refused) return refused;
+  }
+  return undefined;
+}
+
+function loginFailure(profile, references, { identityPath }) {
+  const refused = passedOver(profile, identityPath);
+  if (refused?.command) return `${refused.why} Close it in PowerShell, then try again: ${refused.command}`;
+  let advice;
+  if (refused) {
+    advice = refused.why;
+  } else if (profile.auth.kind === "identity_file") {
     advice = "The server rejected the selected key. Check Key file for this Host and the server's authorized keys.";
   } else if (agentRuns()) {
     advice = "The server accepted no key. Dure tried the ssh-agent and the default keys in ~/.ssh. " +

@@ -15,11 +15,11 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
-import { insideClosedHome } from "./app-control-location.mjs";
+import { pathInClosedHome } from "./app-control-location.mjs";
 import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { pinnedHostKeys, pinsAKey } from "./backend-ssh-options.mjs";
 import { ROUTE_REPORT_FILE } from "./backend-ssh-route-command.mjs";
-import { BackendTransportError } from "./backend-transport.mjs";
+import { BackendTransportError, saysWhatToDo } from "./backend-transport-error.mjs";
 import { readVerifiedOwnerBytes } from "./fd-verified-read.mjs";
 import { realPath } from "./owner-file.mjs";
 import { beforeSignalEnds } from "./process-interrupt.mjs";
@@ -114,9 +114,14 @@ function readWindowsRegular(filePath, maximumBytes, selected) {
 
 /** The catalogs and the pinned host keys say which server is the right one.
  * On Unix each file's owner and mode vouch for it; on Windows the closed Dure
- * home it must be in. */
+ * home it must be in. Gives the path to read it at. */
 function requireTrusted(path, environment) {
-  if (WINDOWS && !insideClosedHome(path, environment)) unavailable();
+  if (!WINDOWS) return path;
+  const inside = pathInClosedHome(path, environment);
+  if (inside === undefined) {
+    throw new BackendTransportError("backend_transport_trust_outside_home", { details: { context: path } });
+  }
+  return inside;
 }
 
 function readOwnerOnlyRegular(filePath, maximumBytes, selected) {
@@ -171,10 +176,10 @@ export function readBackendSshCatalog(filePath, maximumBytes, environment = proc
       if (error?.code === "ENOENT") return null;
       unavailable();
     }
-    requireTrusted(filePath, environment);
-    read = readOwnerOnlyRegular(filePath, maximumBytes);
+    read = readOwnerOnlyRegular(requireTrusted(filePath, environment), maximumBytes);
     return new TextDecoder("utf-8", { fatal: true }).decode(read.source);
-  } catch {
+  } catch (error) {
+    if (saysWhatToDo(error)) throw error;
     unavailable();
   } finally {
     read?.source.fill(0);
@@ -204,8 +209,7 @@ export function selectBackendSshMaterial(path) {
 /** A known_hosts file as `selectBackendSshMaterial` selects a key. */
 export function selectKnownHosts(path, environment = process.env) {
   assertMaterialPath(path);
-  requireTrusted(path, environment);
-  return selectBackendSshMaterial(path);
+  return selectBackendSshMaterial(requireTrusted(path, environment));
 }
 
 /**
@@ -221,26 +225,29 @@ export function selectPinnedKnownHosts(path, notPinned, environment = process.en
     if (error?.code === "ENOENT") notPinned();
     unavailable();
   }
-  requireTrusted(path, environment);
+  const trusted = requireTrusted(path, environment);
   const { source, snapshot, digest } = readOwnerOnlyRegular(
-    path,
+    trusted,
     MAX_MATERIAL_BYTES,
   );
   const pins = pinsAKey(source);
   const hostKeys = pinnedHostKeys(source);
   source.fill(0);
   if (!pins) notPinned();
-  return Object.freeze({ path, snapshot, digest, hostKeys });
+  return Object.freeze({ path: trusted, snapshot, digest, hostKeys });
 }
 
 // The folders this process's connections hold, removed however it ends.
 const held = new Set();
 let stopListening;
 
+// A scanner on Windows may hold a file for a moment.
+export const removeFolder = (root) => rmSync(root, { recursive: true, force: true, maxRetries: WINDOWS ? 5 : 0 });
+
 function removeHeld() {
   for (const root of held) {
     try {
-      rmSync(root, { recursive: true, force: true });
+      removeFolder(root);
     } catch {}
   }
   held.clear();
@@ -286,8 +293,7 @@ export function pinBackendSshMaterial({ identityFile, ...copied }, environment =
   const dispose = () => {
     if (disposed || root === undefined) return;
     try {
-      // A scanner on Windows may hold a file for a moment.
-      rmSync(root, { recursive: true, force: true, maxRetries: WINDOWS ? 5 : 0 });
+      removeFolder(root);
     } catch {
       unavailable();
     }
