@@ -60,7 +60,7 @@ import {
 	useComposerDrafts,
 } from "@/lib/team/composerDrafts";
 import { conversationKey } from "@/lib/team/teamModel";
-import { NEW_AGENT_DRAFT, appendNewAgentDraft } from "@/lib/work/newAgentDraft";
+import { NEW_AGENT_DRAFT, appendNewAgentDraft, launchIntent } from "@/lib/work/newAgentDraft";
 import { useWorkNewTerminal } from "./useWorkNewTerminal";
 import { usesIsolatedWorktree } from "@/lib/work/newAgentCheckout";
 import {
@@ -296,7 +296,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 	const leadName = useRowName(state.lead);
 	const attachments = useWorkNewAttachments({
 		files: draft.files,
-		submitTarget: state.attempt?.requestId ?? JSON.stringify(state.choices),
+		submitTarget: state.attempt?.requestId ?? JSON.stringify(launchIntent(state.choices)),
 		refusedBy: failed ?? state.auto?.error,
 		submit: (manual) => void submit(manual),
 		onError: (message) => {
@@ -375,6 +375,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		try {
 			const result = await providerCheck.send(
 				checkOnly ? { ...attempt, checkOnly: true } : attempt,
+				(manual) => { attempt = manual; checked.current = manual.requestId; },
 			);
 			state.setStarted(result);
 			markOnboardingDismissed();

@@ -16,7 +16,7 @@ export function useWorkProviderCheck(state: ReturnType<typeof useWorkNew>, launc
 		current.current?.abort();
 		current.current = undefined;
 	}, []);
-	async function send(request: StartNewAgentRequest) {
+	async function send(request: StartNewAgentRequest, onManual: (request: StartNewAgentRequest) => void) {
 		if (!request.autoProvider || request.checkOnly) return launch(request);
 		const controller = new AbortController();
 		current.current = controller;
@@ -42,9 +42,12 @@ export function useWorkProviderCheck(state: ReturnType<typeof useWorkNew>, launc
 			});
 		} catch (error) {
 			if (!manual || current.current !== controller || !state.open ||
-				!(error instanceof NewAgentNotStarted) || error.cause !== signal.reason)
-				throw error;
-			state.setAttempt(manual);
+				!(error instanceof NewAgentNotStarted)) throw error;
+			// A definite refusal may have arrived while the person was
+			// picking. Unlock also recovers files omitted from storage.
+			if (error.draft) manual = { ...manual, files: error.draft.files };
+			onManual(manual);
+			state.restoreAttempt(manual, true);
 			return launch(manual);
 		} finally {
 			current.current = undefined;

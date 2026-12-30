@@ -125,7 +125,9 @@ export function useWorkNew(observe = true) {
 		: awaitingPlace ? { ...suggestion, pending: true } : suggestion;
 	const choices: NewAgentChoices = auto.enabled
 		? { ...automatic, autoProvider: true, provider: auto.pick?.provider ?? saved.provider, accountId: null }
-		: state.attempt ?? { ...saved, autoProvider: false };
+		: state.attempt?.autoProvider
+			? { ...state.attempt, permission: autoPermission(state.attempt.permission) }
+			: state.attempt ?? { ...saved, autoProvider: false };
 	// If local provider detection resolves after Work + New already opened on
 	// an Auto default, switch to the resolved installed provider unless the
 	// person explicitly chose one, picked a server/cloud, or started sending.
@@ -343,7 +345,7 @@ export function useWorkNew(observe = true) {
 		inspectChosenFolder,
 		change(patch: Partial<NewAgentChoices>) {
 			if (patch.autoProvider) {
-				state.change({ ...patch, accountId: null, accountChoice: "app_selected", model: null, effort: null,
+				state.change({ ...patch, permission: "require_approvals", accountId: null, accountChoice: "app_selected", model: null, effort: null,
 					cloud: undefined, cloudIfPossible: undefined });
 				return;
 			}
@@ -361,7 +363,7 @@ export function useWorkNew(observe = true) {
 				patch = { ...patch, permission: patch.permission ?? choices.permission };
 			const { provider, hostId } = { ...choices, ...patch };
 			const brings = (!!patch.provider && (provider !== saved.provider || auto.enabled)) || hostId !== saved.hostId;
-			state.change(brings ? { ...patch, accountId: selectedAccount(provider, hostId) } : patch);
+			state.change(brings ? { ...patch, accountId: selectedAccount(provider, hostId), accountChoice: "app_selected" } : patch);
 		},
 		show(prefill?: QuickDispatchPrefill) {
 			const project =

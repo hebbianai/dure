@@ -144,7 +144,7 @@ beforeEach(() => {
 		principal: "agent-1",
 	});
 	fixture.listAgent.mockResolvedValue(true);
-	fixture.request.mockResolvedValue(response());
+	fixture.request.mockReset().mockResolvedValue(response());
 });
 
 it("sends the place chosen for this project, and none for the usual worktree", async () => {
@@ -194,14 +194,18 @@ describe("New's account preview", () => {
 		expect(fixture.request.mock.calls[1]?.[1]).toMatchObject({ executionProfile: work, permissionOverride: "require_approvals" });
 	});
 
-	it("never resends a manual choice after a lost start reply and a missing receipt", async () => {
+	it("retries a manual choice only on request, with the original key and account", async () => {
 		const sent = request({ accountChoice: "fixed", accountId: work.reference_id, permission: "require_approvals",
 			manualLogin: { ...work, kind: "credential_reference" } });
 		fixture.credential.mockResolvedValueOnce(work);
 		fixture.request.mockResolvedValueOnce(planned(sent, work)).mockRejectedValueOnce(new Error("lost"));
 		await expect(startNewAgent(sent)).rejects.toThrow();
-		await expect(startNewAgent(sent)).rejects.toThrow();
+		await expect(startNewAgent({ ...sent, checkOnly: true })).rejects.toThrow();
 		expect(fixture.request).toHaveBeenCalledTimes(2);
+		fixture.request.mockResolvedValue(planned(sent, work));
+		await expect(startNewAgent(sent)).resolves.toMatchObject({ agentId: "agent-1" });
+		expect(fixture.request.mock.calls.slice(2)).toEqual(fixture.request.mock.calls.slice(0, 2));
+		expect(fixture.credential).toHaveBeenCalledOnce();
 	});
 
 	it("names the provider default when it moves and when it is picked", async () => {
@@ -1508,6 +1512,76 @@ describe("Work Auto", () => {
 			await expect(startNewAgent(start)).rejects.toThrow();
 			expect(fixture.request).toHaveBeenCalledTimes(1);
 		});
+	it.each([false, true])("releases a lost preparation on a confirmed missing receipt (reload %s)", async (reload) => {
+		const start = automatic();
+		fixture.request.mockRejectedValueOnce(new Error("backend_request_deadline_exceeded"));
+		await expect(startNewAgent(start)).rejects.toThrow();
+		const restored = readNewAgentAttempt()!.request;
+		expect(fixture.request.mock.calls[0][1]).toMatchObject({ providerId: "auto", prepareOnly: true });
+		await expect(startNewAgent(reload ? { ...restored, checkOnly: true } : start))
+			.rejects.toMatchObject({ draft: { body: start.body } });
+		expect(readNewAgentAttempt()).toBeNull();
+		expect(fixture.request).toHaveBeenCalledOnce();
+		const next = automatic();
+		const ready = selection(next.requestId);
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
+			.mockResolvedValueOnce(ready);
+		await expect(startNewAgent(next)).resolves.toMatchObject({ providerNotice: { provider: "claude" } });
+		expect(fixture.request).toHaveBeenCalledTimes(3);
+	});
+
+	it("allows an explicit retry of a lost apply only after a clear missing receipt on the pinned route", async () => {
+		const start = automatic();
+		const ready = selection(start.requestId);
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
+			.mockRejectedValueOnce(new Error("lost"));
+		await expect(startNewAgent(start)).rejects.toThrow();
+		fixture.status.mockRejectedValueOnce(new Error("unavailable"))
+			.mockResolvedValueOnce({ ...ready, result: { schemaVersion: 1 } })
+			.mockResolvedValueOnce({ ...ready, result: { schemaVersion: 1, receipt: {} } })
+			.mockResolvedValueOnce({ ...ready, routeAuthority: testDureBackendRouteAuthority("backend-1", "other"),
+				result: { schemaVersion: 1, receipt: null } });
+		for (let n = 0; n < 4; n++) await expect(startNewAgent(start)).rejects.toThrow();
+		expect(fixture.request).toHaveBeenCalledTimes(2);
+		fixture.request.mockResolvedValueOnce(ready);
+		await expect(startNewAgent(start)).resolves.toMatchObject({ providerNotice: { provider: "claude" } });
+		expect(fixture.request).toHaveBeenCalledTimes(3);
+		expect(fixture.request.mock.calls[2]).toEqual(fixture.request.mock.calls[1]);
+	});
+
+	it("releases the draft if a restored preparation is definitively refused", async () => {
+		const start = automatic();
+		const ready = selection(start.requestId);
+		fixture.request.mockRejectedValueOnce(new Error("lost"));
+		await expect(startNewAgent(start)).rejects.toThrow();
+		fixture.status.mockResolvedValueOnce(response({
+			plan: ready.result.receipt.plan, state: "applying", recovery: { kind: "continue" },
+		}));
+		fixture.request.mockRejectedValueOnce(new DureBackendRequestError(
+			"agent_spawn_no_provider_room", "No room", { kind: "operation", disposition: "terminal" },
+		));
+		await expect(startNewAgent(start)).rejects.toMatchObject({ draft: { body: start.body } });
+		expect(readNewAgentAttempt()).toBeNull();
+		expect(fixture.request.mock.calls.map(([, body]) => body.prepareOnly)).toEqual([true, true]);
+	});
+
+	it("never repins an unanswered Auto apply when a successor has no receipt", async () => {
+		const start = automatic();
+		const ready = selection(start.requestId);
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice: notice } })
+			.mockRejectedValueOnce(new Error("lost"));
+		await expect(startNewAgent(start)).rejects.toThrow();
+		const successor = testDureBackendRouteAuthority("backend-1", "generation-2");
+		fixture.route.mockResolvedValue(successor);
+		fixture.status.mockRejectedValueOnce(new DureBackendRequestError(
+			"backend_route_changed", "Restarted", { kind: "authority_changed" },
+		)).mockResolvedValueOnce({ backend: successor.backend, routeAuthority: successor,
+			result: { schemaVersion: 1, receipt: null } });
+		await expect(startNewAgent(start)).rejects.toThrow();
+		expect(readNewAgentAttempt()?.prepared.route).toEqual(route);
+		expect(fixture.request).toHaveBeenCalledTimes(2);
+	});
+
 	it("keeps the resolved account on a lost reply without preparing or applying again", async () => {
 		const start = automatic();
 		const ready = selection(start.requestId);
@@ -1515,7 +1589,7 @@ describe("Work Auto", () => {
 			.mockRejectedValueOnce(new Error("lost"));
 		await expect(startNewAgent(start)).rejects.toThrow();
 		expect(readNewAgentAttempt()?.prepared.body.executionProfile).toEqual(profile);
-		await expect(startNewAgent(start)).rejects.toThrow();
+		await expect(startNewAgent({ ...start, checkOnly: true })).rejects.toThrow();
 		expect(fixture.request).toHaveBeenCalledTimes(2);
 		fixture.status.mockResolvedValueOnce(ready);
 		expect((await startNewAgent({ ...start, checkOnly: true })).providerNotice).toEqual({ provider: "claude", notice });

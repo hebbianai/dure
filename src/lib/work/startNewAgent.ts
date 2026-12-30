@@ -42,7 +42,7 @@ import {
 	stageFailed,
 	agentRunTransportError,
 } from "@/lib/ipc/dureAgentRun";
-import { sameDureBackendRouteTarget } from "@/lib/ipc/dureBackendRoute";
+import { sameDureBackendRouteAuthority, sameDureBackendRouteTarget } from "@/lib/ipc/dureBackendRoute";
 import {
 	acceptLaunchAccount,
 	readNewAgentAttempt,
@@ -206,6 +206,10 @@ async function statusOf(attempt: NewAgentAttempt) {
 			!sameDureBackendRouteTarget(route.target, previous.target)
 		)
 			throw cause;
+		// A successor may report a completed start. It cannot authorize a
+		// second apply of a choice pinned on the previous generation.
+		if (attempt.request.autoProvider || attempt.request.manualLogin)
+			return client.status(attempt.request.requestId, route);
 		attempt.prepared = { ...attempt.prepared, route };
 		await keepNewAgentAttempt(attempt);
 		return client.status(attempt.request.requestId, route);
@@ -272,11 +276,14 @@ export const startNewAgent: StartNewAgent = async (asked, check) => {
 		const status = await statusOf(attempt).catch((cause: unknown) => {
 			throw agentRunTransportError(cause);
 		});
-		if (missingReceipt(status)) {
-			if (!attempt.uncertain)
+		const missing = missingReceipt(status);
+		if (attempt.request.autoProvider || attempt.request.manualLogin) verifyProviderStatus(attempt, status, missing);
+		if (missing) {
+			// The resolved provider is always saved before apply. A lost
+			// preparation alone cannot have delivered the draft.
+			if (!attempt.uncertain || awaitingProvider(attempt))
 				return unlock(attempt, new Error(t("work.new.notStarted")));
-			if (request.checkOnly || attempt.request.autoProvider || attempt.request.manualLogin)
-				throw new Error(t("work.new.startPending"));
+			if (request.checkOnly) throw new Error(t("work.new.startPending"));
 		} else if (removedRun(status) && (request.checkOnly || attempt.prepared.chosenPlace?.kind !== "cloud")) {
 			return unlock(attempt, new Error(whyEnded(status)));
 		} else {
@@ -327,12 +334,38 @@ export const startNewAgent: StartNewAgent = async (asked, check) => {
 	return sendKept(request, attempt, check);
 };
 
+/** Only the original route can authorize a retry. A final receipt from
+ * a successor is read-only and still has to match the original plan. */
+function verifyProviderStatus({ request, prepared }: NewAgentAttempt, status: DureBackendResponse, missing: boolean) {
+	const receipt = asRecord(status.result.receipt);
+	const recovery = asRecord(receipt?.recovery);
+	const lifecycle = recovery && parseReceiptLifecycle(receipt?.state, recovery, receipt?.terminalCode);
+	if (lifecycle?.state !== "succeeded" && lifecycle?.state !== "failed" &&
+		lifecycle?.state !== "prompt_delivery_uncertain" &&
+		!sameDureBackendRouteAuthority(status.routeAuthority, prepared.route)) throw invalidRunReceipt();
+	if (missing) return;
+	const plan = asRecord(receipt?.plan);
+	if (!lifecycle || receipt?.schemaVersion !== 1 || !plan ||
+		lifecycle.state === "manual_intervention_required") throw invalidRunReceipt();
+	if (request.autoProvider) verifyAutoPlan(prepared, plan);
+	else {
+		const target = asRecord(plan.request);
+		const login = parseAgentExecutionProfileV1(target?.executionProfile);
+		if (!login || !request.manualLogin || !sameAgentExecutionProfileV1(login, request.manualLogin) ||
+			target?.idempotencyKey !== request.requestId || target.providerId !== request.provider) throw invalidRunReceipt();
+	}
+}
+
+function awaitingProvider({ request, prepared }: NewAgentAttempt) {
+	return request.autoProvider && prepared.body.providerId === "auto" && !prepared.providerNotice;
+}
+
 async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt, check?: ProviderCheck): Promise<StartedNewAgent> {
 	// A stored attempt can still read an earlier answer on this build.
 	const cloud = startCloud(attempt.request, attempt.prepared.chosenPlace);
 	if (cloud && !cloudWriter(attempt.request.provider))
 		throw new NewAgentNotStarted(new Error(t("work.new.backendRequired")));
-	const previousUncertainty = attempt.uncertain;
+	const previousUncertainty = attempt.uncertain && !awaitingProvider(attempt);
 	attempt.uncertain = true;
 	try {
 		await keepNewAgentAttempt(attempt);
@@ -454,7 +487,7 @@ async function sendStart(attempt: NewAgentAttempt, check?: ProviderCheck): Promi
 		? request.accountChoice ?? (!request.cloud && profile.kind === "credential_reference" ? "fixed" : undefined)
 		: undefined;
 	let preview: DureBackendResponse | undefined;
-	if (request.autoProvider && !prepared.providerNotice) {
+	if (awaitingProvider(attempt)) {
 		const refusalCode = (error: unknown) =>
 			error instanceof DureBackendRequestError && error.failure.kind === "operation" ? error.code : undefined;
 		const signal = check?.signal;

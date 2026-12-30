@@ -96,6 +96,11 @@ export interface NewAgentChoices {
 	reportsTo: string | null;
 }
 
+/** Ignore a changing suggestion while keeping every explicit launch choice. */
+export function launchIntent(choices: NewAgentChoices) {
+	return choices.autoProvider ? { ...choices, provider: "auto" } : choices;
+}
+
 /** A place on another computer must not carry a local login or parent with it. */
 export function changeNewAgentChoices(
 	current: NewAgentChoices,
@@ -143,7 +148,7 @@ export function changeNewAgentChoices(
 				: {}),
 		...("folderPath" in patch ? { folderIsRepo: undefined } : {}),
 		...patch,
-		...(patch.autoProvider || moved || providerChanged
+		...(patch.autoProvider || patch.accountChoice === "app_selected" || moved || providerChanged
 			? { accountChoice: "app_selected" as const }
 			: patch.accountId !== undefined
 				? { accountChoice: "fixed" as const }

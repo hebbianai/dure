@@ -10,6 +10,7 @@ import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
 	NEW_AGENT_DRAFT,
+	launchIntent,
 	type NewAgentChoices,
 	type StartNewAgentRequest,
 } from "@/lib/work/newAgentDraft";
@@ -104,7 +105,7 @@ export function useWorkNewQueueAction(
 			...(state.isRepo ? {} : { checkouts: undefined }),
 		};
 		const fingerprint = JSON.stringify({
-			choices: normalizedChoices.autoProvider ? { ...normalizedChoices, provider: "auto" } : normalizedChoices,
+			choices: launchIntent(normalizedChoices),
 			body: current.body,
 			files: current.files,
 		});

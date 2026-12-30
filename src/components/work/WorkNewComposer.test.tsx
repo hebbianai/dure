@@ -45,6 +45,7 @@ const fixture = vi.hoisted(() => ({
 	hosts: [] as { id: string; name: string }[],
 	providers: ["claude", "codex", "kimi"] as Provider[],
 	installed: [] as Provider[],
+	suggested: undefined as Provider | undefined,
 	installedDetected: false,
 	firstLocalChatNoticeKey: undefined as string | undefined,
 	platform: "macos" as "macos" | "windows",
@@ -63,10 +64,13 @@ vi.mock("./useWorkNew", async () => {
 	return {
 		useWorkNew: () => {
 			const store = useWorkNewStore();
-			const choices = store.choices!;
+			const choices = fixture.suggested && store.choices?.autoProvider
+				? { ...store.choices, provider: fixture.suggested }
+				: store.choices!;
 			const project = fixture.projects.find((item) => item.id === choices.projectId);
 			return {
 				...store,
+				choices,
 				project,
 				projects: fixture.projects,
 				folder: checkout.newAgentFolder(choices, fixture.projects),
@@ -171,6 +175,7 @@ beforeEach(() => {
 	fixture.hosts = [];
 	fixture.providers = ["claude", "codex", "kimi"];
 	fixture.installed = [];
+	fixture.suggested = undefined;
 	fixture.installedDetected = false;
 	fixture.firstLocalChatNoticeKey = undefined;
 	fixture.platform = "macos";
@@ -1037,6 +1042,51 @@ it.each(["provider", "login"])("keeps one pending Send and accepts a manual %s d
 		accountChoice: what === "provider" ? "app_selected" : "fixed",
 		body: "Review the draft", permission: "require_approvals",
 	});
+});
+
+it("keeps a Send waiting for a file when only the suggested provider changes", async () => {
+	useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, autoProvider: true } }));
+	let resolve!: (payloads: files.DroppedFilePayload[]) => void;
+	vi.spyOn(files, "prepareDroppedFilePayloads").mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+	const launch = vi.fn<StartNewAgent>().mockResolvedValue(result);
+	const view = render(<WorkNewComposer launch={launch} />);
+	write("With a file");
+	fireEvent.change(view.container.querySelector("input[type=file]")!, {
+		target: { files: [new File(["a"], "test.txt", { type: "text/plain" })] },
+	});
+	await act(async () => { fireEvent.submit(box().closest("form")!); });
+	expect(launch).not.toHaveBeenCalled();
+	fixture.suggested = "claude";
+	view.rerender(<WorkNewComposer launch={launch} />);
+	await act(async () => resolve([{ fileName: "test.txt", dataB64: "YQ==" }]));
+	vi.restoreAllMocks();
+	expect(launch).toHaveBeenCalledOnce();
+	expect(launch.mock.calls[0][0]).toMatchObject({ autoProvider: true, files: [{ fileName: "test.txt" }] });
+});
+
+it("keeps a manual pick, restored file and correct installer through a definite Auto refusal", async () => {
+	useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, autoProvider: true } }));
+	const cause = new DureBackendRequestError("agent_spawn_no_provider_room", "No room",
+		{ kind: "operation", disposition: "terminal" });
+	const missing = new DureAgentRunError("agent_spawn_provider_preflight_failed", "missing", {
+		reasonCode: "provider_executable_unavailable",
+	});
+	const launch = vi.fn<StartNewAgent>().mockImplementationOnce(async (request, check) => {
+		check!.checking(true);
+		await new Promise<void>((resolve) => check!.signal.addEventListener("abort", () => resolve()));
+		check!.checking(false);
+		const draft = { ...request, files: [{ fileName: "test.txt", dataB64: "YQ==", mediaType: "text/plain", bytes: 1 }] };
+		throw Object.assign(new NewAgentNotStarted(cause), { cause, draft });
+	}).mockRejectedValueOnce(Object.assign(new NewAgentNotStarted(missing), { cause: missing }));
+	render(<WorkNewComposer launch={launch} />);
+	write("Review the draft");
+	await act(async () => { fireEvent.submit(box().closest("form")!); });
+	await act(async () => { fireEvent.click(screen.getByText("Pick provider")); });
+	expect(launch).toHaveBeenCalledTimes(2);
+	expect(launch.mock.calls[1][0]).toMatchObject({ provider: "claude", files: [{ dataB64: "YQ==" }] });
+	expect(useWorkNewStore.getState().choices).toMatchObject({ provider: "claude", autoProvider: false });
+	expect(screen.queryByTestId("cause")).not.toBeNull();
+	expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).files[0]?.dataB64).toBe("YQ==");
 });
 
 it("drops a pending manual pick if New closes before preparation releases the draft", async () => {

@@ -146,6 +146,36 @@ describe("useWorkNew Auto provider selection (N4)", () => {
 		expect(suggest.mock.lastCall?.[2].interactionPreference).toBeUndefined();
 		expect(result.current.choices.interactionPreference).toBeUndefined();
 	});
+	it("resets a provider permission when switching to Auto but allows an explicit mode afterwards", () => {
+		const { result } = renderHook(() => useWorkNew(false));
+		act(() => result.current.show());
+		act(() => result.current.change({ provider: "codex", permission: "bypass_approvals" }));
+		act(() => result.current.change({ autoProvider: true }));
+		expect(useWorkNewStore.getState().choices?.permission).toBe("require_approvals");
+		act(() => result.current.change({ permission: "auto_edit" }));
+		expect(useWorkNewStore.getState().choices?.permission).toBe("auto_edit");
+	});
+
+	it("shows the effective permission while a saved Auto start is pending", () => {
+		const { result } = renderHook(() => useWorkNew(false));
+		act(() => result.current.show());
+		act(() => result.current.setAttempt({
+			...result.current.choices, autoProvider: true, permission: "inherit", files: [], body: "draft", requestId: "key",
+		}));
+		expect(result.current.choices.permission).toBe("require_approvals");
+	});
+
+	it("keeps the app-selected account when leaving Auto for its original provider", () => {
+		vi.spyOn(suggestions, "useProviderSuggestion").mockReturnValue({
+			afterSetup: vi.fn(), supported: true, enabled: true, pending: false, missing: false, error: undefined, pick: undefined,
+		});
+		const { result } = renderHook(() => useWorkNew());
+		act(() => result.current.show());
+		const provider = result.current.initial.provider;
+		act(() => result.current.change({ provider, accountId: null, permission: "require_approvals" }));
+		expect(useWorkNewStore.getState().choices).toMatchObject({ provider, autoProvider: false, accountChoice: "app_selected" });
+	});
+
 	it("asks for models only after a pick and uses the login a manual model would start on", () => {
 		const account = { provider: "codex" as const, id: "selected", name: "Example", dir: "/fixture/selected" };
 		useStore.setState({ accounts: [account], activeAccounts: { codex: account.id } });
