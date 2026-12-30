@@ -3312,15 +3312,18 @@ async fn a_resting_terminal_is_told_to_wait_uses_real_hmux() {
     let mut fixture = claude_at_a_limit("provider-move-rests", 3 * 60 * 60 * 1000).await;
     let to_codex = codex_to_go_on_with(&mut fixture).await;
     let original = fixture.hmux.session(&fixture.source);
-    fixture.write_records(&[asked_for_semicolons()]);
-    state_reporter::report_conversation(
-        &fixture.hmux,
-        &fixture.source,
-        AgentRuntimeActivity::Waiting,
-        AgentRuntimeAttention::None,
-        true,
-        Some(CONVERSATION),
-    );
+    fixture.write_records(&[
+        asked_for_semicolons(),
+        json!({ "type": "assistant", "message": {
+            "role": "assistant", "stop_reason": "tool_use", "content": [{
+                "type": "tool_use", "id": "call-1", "name": "Bash",
+                "input": { "command": "cargo test" } }] } }),
+    ]);
+    // A later turn, which its person interrupted, took the limit's stop away.
+    state_reporter::report_prompt_taken_up(&fixture.hmux, &fixture.source, 1, "later-turn");
+    state_reporter::report_turn_ended(&fixture.hmux, &fixture.source, 2, "later-turn");
+    let rests = host(&fixture.state, &fixture.source).await;
+    assert_eq!(rests.settled_turn_failure(), None);
     agent_runtime_transition_apply::apply(&fixture.state, "move-at-rest", to_codex())
         .await
         .unwrap();
