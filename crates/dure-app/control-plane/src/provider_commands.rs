@@ -123,7 +123,14 @@ pub(super) async fn dispatch(
         }
         "provider_extension.gemini" => gemini_extension::dispatch(state, &request.body).await,
         "provider_catalog.read" => {
-            provider_model_catalog::read(request.body.clone(), &state.structured_runtimes).await
+            use crate::agent_spawn_preview::catalog_levels;
+            let before = catalog_levels::scope(state, &request.body).await;
+            let mut result =
+                provider_model_catalog::read(request.body.clone(), &state.structured_runtimes)
+                    .await?;
+            let after = catalog_levels::scope(state, &request.body).await;
+            result["workLevels"] = catalog_levels::metadata(before, after, &result);
+            Ok(result)
         }
         _ => Err("provider_operation_unsupported".into()),
     }

@@ -17,6 +17,9 @@ use crate::{BackendDispatchError, ServiceState, agent_spawn_api, provider_model_
 pub(crate) mod lookup;
 pub(crate) mod suggest;
 
+/// The catalog uses the same login boundary without making a selection.
+pub(crate) mod catalog_levels;
+
 pub(crate) use suggest::Settings as AutoSettings;
 use suggest::Settings;
 
