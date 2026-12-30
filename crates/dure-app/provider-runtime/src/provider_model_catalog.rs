@@ -152,6 +152,7 @@ impl Drop for CatalogProcess {
 
 #[cfg_attr(not(test), cfg(feature = "test-support"))]
 tokio::task_local! {
+    pub static TEST_CATALOG: Value;
     pub static CATALOG_FAILURE: &'static str;
 }
 
@@ -159,6 +160,10 @@ pub async fn read(
     body: Value,
     chat_runtimes: &StructuredProviderRuntimeRegistry,
 ) -> Result<Value, BackendDispatchError> {
+    #[cfg_attr(not(test), cfg(feature = "test-support"))]
+    if let Ok(catalog) = TEST_CATALOG.try_with(Clone::clone) {
+        return Ok(catalog);
+    }
     #[cfg_attr(not(test), cfg(feature = "test-support"))]
     if let Ok(code) = CATALOG_FAILURE.try_with(|code| *code) {
         return Err(code.into());

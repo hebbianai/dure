@@ -7,6 +7,7 @@ mod provider_choice;
 mod provider_lookup;
 mod quota_group;
 mod recovery_group_identity;
+mod work_level;
 
 /// Waits for the recovery worker's first input to be accepted. The worker
 /// stops the source, opens the target and sends, which takes well over 3 s on
