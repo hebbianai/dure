@@ -158,6 +158,47 @@ printf '{"id":1,"result":{"codexHome":"%s/other"}}\n' "$CODEX_HOME"
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn provider_choice_takes_a_late_inconclusive_probe_once_and_preserves_the_reset() {
+    let (root, mut state, runtime, _) =
+        recovery_pool_fixture(&["east", "west"], &[], |_, _| false).await;
+    let _repo = super::super::child_result_delivery_tests::register_child_project(&state).await;
+    let (logins, mut wire) = install(&mut state);
+    logins.west_full.store(true, Ordering::SeqCst);
+    logins.via_runtime.store(true, Ordering::SeqCst);
+    let program = root.path().join("late-close");
+    crate::fixture_executable::write_fixture_executable(
+        &program,
+        "#!/bin/sh\nread -r init\nsleep 3\n",
+    );
+    *runtime.login_probe.lock().unwrap() = Some(Probe::Slow(program));
+    wire.operation = crate::agent_start::OPERATION.into();
+    wire.expected.required_capabilities = vec![
+        crate::agent_start::CAPABILITY.into(),
+        "agent_spawn.provider_choice.v1".into(),
+    ];
+    wire.body = json!({"schemaVersion":1, "idempotencyKey":"late-close", "note":"Compare",
+        "providerId":"auto","place":{"kind":"project","projectId":"child-result-project"},
+        "worktree":{"kind":"project_root"},"prepareOnly":true});
+
+    let first = dispatch(&state, &wire).await.unwrap_err();
+    assert_eq!(first.code, "agent_spawn_provider_checking");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let retry = dispatch(&state, &wire).await.unwrap_err();
+    assert_eq!(logins.probes.load(Ordering::SeqCst), 1);
+    assert_eq!(retry.code, "agent_spawn_no_provider_room");
+    let details = retry.details.unwrap();
+    assert_eq!(details["logins"][0]["reason"], "unconfirmed");
+    assert_eq!(details["logins"][1]["reason"], "limit");
+    assert!(details["nextRoomAtMs"].is_i64());
+    assert_eq!(
+        details["nextRoomAtMs"],
+        details["logins"][1]["limit"]["resetsAtMs"]
+    );
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn provider_choice_a_late_check_beats_a_limit_on_the_same_prepare_key() {
     let (_root, mut state, runtime, _) =
