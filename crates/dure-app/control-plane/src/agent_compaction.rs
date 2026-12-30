@@ -103,14 +103,15 @@ impl Episode {
 
     /// Replay the union of the rules' active intervals from the receipt.
     /// Three full hours below all three limits separate two episodes.
-    fn restore(&mut self, prior: notice::Prior, stops: &[Stop], arrivals: &[i64], now: i64) {
+    fn restore(&mut self, prior: notice::Prior, reader: &Reader, arrivals: &[i64], now: i64) {
         let mut intervals = Vec::new();
         for group in arrivals.windows(MESSAGE_LIMIT + 1) {
             if group[MESSAGE_LIMIT] < group[0] + WINDOW {
                 intervals.push((group[MESSAGE_LIMIT], group[0] + WINDOW));
             }
         }
-        let mut recent: Vec<_> = stops
+        let mut recent: Vec<_> = reader
+            .stops
             .iter()
             .copied()
             .filter(|s| s.end <= now && s.end > prior.at - WINDOW)
@@ -125,7 +126,11 @@ impl Episode {
             }
         }
         intervals.sort_unstable();
-        let mut until = prior.at;
+        // A byte-limited tail cannot establish quiet before its first
+        // timestamp. From there, require the usual three observed hours.
+        let mut until = reader
+            .limited_since()
+            .map_or(prior.at, |edge| prior.at.max(edge));
         for (start, end) in intervals {
             if start >= until + WINDOW {
                 return;
@@ -354,6 +359,7 @@ struct Track {
     episode: Episode,
     day_start: Option<i64>,
     chat: Option<dure_app::AgentInteractionBindingV1>,
+    terminal_inputs: bool,
     messages: messages::Messages,
     live: bool,
     recovered: bool,
@@ -548,6 +554,7 @@ impl Track {
             runs: live,
             chat,
         } = current;
+        let provider = selection.provider_id.as_str();
         if !live {
             self.live = false;
             self.unfollow();
@@ -565,7 +572,11 @@ impl Track {
             *self = Self::default();
             self.conversation = conversation.clone();
             self.reader = Arc::new(Mutex::new(Reader::with_sender(messages::terminal_sender)));
+            self.terminal_inputs = chat.is_some()
+                && matches!(provider, "claude" | "codex")
+                && messages::continued_terminal(state, &selection, &conversation).await;
         }
+        self.terminal_inputs |= chat.is_none();
         if chat.is_some() != self.chat.is_some() {
             // Switch the source of inputs without losing the episode.
             self.messages = messages::Messages::default();
@@ -580,7 +591,6 @@ impl Track {
         }
         self.live = live;
         self.chat = chat;
-        let provider = selection.provider_id.as_str();
         if self.follow.is_some() || !matches!(provider, "claude" | "codex") {
             return true;
         }
@@ -590,16 +600,24 @@ impl Track {
             return self.chat.is_some();
         };
         let sink = Sink(id.clone(), state.compactions.pending.clone());
+        let cached = self.path.clone();
         let provider = provider.to_owned();
         let found = tokio::task::spawn_blocking(move || {
             let file = FollowedConversation {
                 provider,
                 conversation_id: conversation,
             };
-            let path = follow::transcript_path(&file, |provider, conversation| {
-                newest_conversation_file(&roots, &[], provider, conversation)
-            })
-            .ok()?;
+            // Even without a watch, Host state changes and accepted Chat
+            // inputs revisit this track. Retry the slot without scanning
+            // the session directories again while the file still exists.
+            let path = if !cached.as_os_str().is_empty() && cached.try_exists().unwrap_or(true) {
+                cached
+            } else {
+                follow::transcript_path(&file, |provider, conversation| {
+                    newest_conversation_file(&roots, &[], provider, conversation)
+                })
+                .ok()?
+            };
             let page = FollowPage {
                 window: PAGE.into(),
                 generation: 0,
@@ -654,6 +672,7 @@ impl Track {
             let path = self.path.clone();
             let start = since.min(replay_from);
             let chat = self.chat.is_some();
+            let terminal_inputs = self.terminal_inputs;
             let result = tokio::task::spawn_blocking(move || {
                 let mut reader = reader.lock().unwrap_or_else(PoisonError::into_inner);
                 let read = reader.read(&path, start)?;
@@ -664,11 +683,12 @@ impl Track {
                     while (!chat || edge > now - HISTORY)
                         && reader.advice_at.is_none_or(|at| at - WINDOW < edge)
                         && (reader.stops.iter().any(|s| s.end <= edge + 2 * WINDOW)
-                            || reader
-                                .inputs()
-                                .filter(|(at, _)| *at <= edge + 2 * WINDOW)
-                                .nth(MESSAGE_LIMIT)
-                                .is_some())
+                            || terminal_inputs
+                                && reader
+                                    .inputs()
+                                    .filter(|(at, _)| *at <= edge + 2 * WINDOW)
+                                    .nth(MESSAGE_LIMIT)
+                                    .is_some())
                     {
                         // Even when the first block contained the whole
                         // episode, the reader set older records aside. Bring
@@ -686,8 +706,12 @@ impl Track {
                 Ok::<_, std::io::Error>((read.changed, reader.advice_at))
             })
             .await;
-            let Ok(Ok((news, typed))) = result else {
-                return false;
+            let (news, typed) = match result {
+                Ok(Ok(facts)) => facts,
+                // Chat deliveries have their own cursor and remain
+                // available even if the provider has archived the file.
+                _ if chat => (false, None),
+                _ => return false,
             };
             changed = news;
             if cold
@@ -708,6 +732,7 @@ impl Track {
         }
         let mut earlier = Vec::new();
         if changed || refresh || cold {
+            let before = self.messages.count();
             if let Some(binding) = &self.chat {
                 let Some((news, times)) =
                     self.messages.read(state, binding, now, replay_from).await
@@ -718,9 +743,9 @@ impl Track {
                 changed |= news;
             }
             let reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
-            if self.chat.is_none() {
-                let before = self.messages.count();
-                earlier = self.messages.terminal(&reader, now, replay_from);
+            if self.terminal_inputs {
+                earlier.extend(self.messages.terminal(&reader, now, replay_from));
+                earlier.sort_unstable();
                 changed |= before != self.messages.count();
             }
             let times = self.messages.times();
@@ -732,7 +757,7 @@ impl Track {
                 prior.sort_by_key(|p| (p.hand_off, matches!(p.outcome, Advice::Accepted), p.at));
                 earlier.extend(times);
                 for receipt in prior {
-                    self.episode.restore(receipt, &reader.stops, &earlier, now);
+                    self.episode.restore(receipt, &reader, &earlier, now);
                 }
                 self.recovered = true;
             }
@@ -755,7 +780,7 @@ impl Track {
             let r = measure(&reader.stops, now, now);
             agent_notice(
                 &r,
-                &self.messages.breakdown(),
+                &self.messages.description(),
                 self.messages.count(),
                 reader.commands(now),
             )

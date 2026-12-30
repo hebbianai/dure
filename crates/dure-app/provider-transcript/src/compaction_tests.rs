@@ -228,6 +228,7 @@ fn a_gigabyte_read_stops_at_an_old_record_or_at_the_byte_bound() {
         let mut reader = Reader::default();
         let read = reader.read(file.path(), END - WINDOW).unwrap();
         assert_eq!(read.bytes, if old { BLOCK } else { MAX_BYTES });
+        assert_eq!(reader.limited_since(), (!old).then_some(END));
         assert_eq!(reader.stops, [stopped(2701)]);
     }
 }

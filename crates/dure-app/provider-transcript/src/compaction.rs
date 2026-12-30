@@ -129,6 +129,7 @@ pub struct Reader {
     offset: u64,
     start: u64,
     covered_since: i64,
+    first_at: Option<i64>,
     // A headless follow only needs three hours. About may subsequently
     // need earlier blocks, including the record split at the oldest edge.
     prefix: Vec<u8>,
@@ -167,6 +168,13 @@ impl Reader {
         self.inputs
             .values()
             .map(|(at, name)| (*at, name.as_deref()))
+    }
+
+    /// The first complete timestamp in a byte-limited tail. Earlier time
+    /// is unknown. A read that reached the beginning has no such gap.
+    pub fn limited_since(&self) -> Option<i64> {
+        self.first_at
+            .filter(|_| self.start != 0 && self.offset - self.start >= MAX_BYTES as u64)
     }
 
     pub fn commands(&self, now: i64) -> usize {
@@ -286,6 +294,7 @@ impl Reader {
         }
         self.subagent |= older.subagent;
         self.start = start;
+        self.first_at = older.first_at.or(self.first_at);
         self.advice_at = self.advice_at.max(older.advice_at);
         self.stops.extend(older.stops);
         self.inputs.append(&mut older.inputs);
@@ -303,7 +312,8 @@ impl Reader {
             if part.ends_with(b"\n") {
                 if !self.skipping
                     && let Ok(line) = std::str::from_utf8(&self.partial)
-                    && (line.contains("compact")
+                    && (self.first_at.is_none()
+                        || line.contains("compact")
                         || line.contains("tool_use")
                         || line.contains("user")
                         || line.contains("queued_command")
@@ -312,6 +322,7 @@ impl Reader {
                         || line.contains("session_meta"))
                     && let Ok(record) = serde_json::from_str::<Value>(line)
                 {
+                    self.first_at = self.first_at.or_else(|| timestamp(&record));
                     self.record(&record);
                 }
                 self.partial.clear();

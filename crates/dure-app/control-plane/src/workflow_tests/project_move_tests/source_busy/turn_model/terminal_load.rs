@@ -1,5 +1,8 @@
 use super::*;
 use crate::agent_compaction::{read, report_current_for_test};
+use crate::workflow_tests::child_result_delivery_tests::{
+    ChatConversation, RecordingCommands, move_child_to_chat,
+};
 use std::io::Write;
 
 fn input(provider: &str, at: i64, text: &str) -> Value {
@@ -80,11 +83,7 @@ async fn terminal_load_counts_turn_inputs_once_and_remembers_the_notice() {
         );
         report_current_for_test(&state, &id).await;
         let notice = &deliverer.requests()[0].handoff;
-        assert!(
-            notice.contains(
-                "you got 46 messages: 30 from planner, 10 from builder and 6 from others."
-            )
-        );
+        assert!(notice.contains("you got 46 messages: 30 from planner and 10 from builder."));
         append(
             &root,
             provider,
@@ -135,6 +134,11 @@ async fn terminal_load_leaves_a_draft_alone_and_retries_in_a_running_turn() {
         running_again(&state, &id).await;
         let requests = deliverer.requests();
         assert_eq!(requests.len(), 2);
+        assert!(
+            requests[1]
+                .handoff
+                .contains("you got 46 messages. Every step")
+        );
         assert_eq!(
             requests[0].delivery_idempotency_key,
             requests[1].delivery_idempotency_key
@@ -197,6 +201,21 @@ async fn terminal_load_follows_codex_compactions_without_inventing_a_duration() 
 }
 
 #[tokio::test]
+async fn terminal_load_when_a_follow_is_refused_uses_the_cached_path_on_a_host_event() {
+    let (root, _destination, state) = claude_agent(None).await;
+    let now = crate::now_ms().unwrap() - 1000;
+    let id = AgentIdV1::new("coordinator-1").unwrap();
+    let body = json!({"schemaVersion":1,"agentId":id,"dayStartMs":now});
+    read(&state, &body).await.unwrap();
+    let path = root.path().join("cached.jsonl");
+    let mut file = fs::File::create(&path).unwrap();
+    for n in 0..46 {
+        writeln!(file, "{}", input("claude", now + n, "Hello")).unwrap();
+    }
+    crate::agent_compaction::checks::without_watch(&state, &id, path).await;
+}
+
+#[tokio::test]
 async fn terminal_load_switches_message_sources_without_resetting_the_episode() {
     for provider in ["claude", "codex"] {
         let (root, _destination, state, _) = setup_provider_mode(
@@ -210,6 +229,137 @@ async fn terminal_load_switches_message_sources_without_resetting_the_episode() 
         append(&root, provider, &lines);
         let id = AgentIdV1::new("coordinator-1").unwrap();
         crate::agent_compaction::checks::switch_message_sources(&state, &id).await;
+    }
+}
+
+async fn deliver_to_chat(
+    state: &ServiceState,
+    id: &AgentIdV1,
+    count: usize,
+) -> Arc<RecordingCommands> {
+    let binding = state
+        .agent_conversations
+        .service()
+        .binding_for_agent(id)
+        .await
+        .unwrap()
+        .unwrap();
+    let commands = Arc::new(RecordingCommands::default());
+    state
+        .agent_conversation_runtimes
+        .register(binding.clone(), commands.clone())
+        .unwrap();
+    let mut chat = ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    chat.commit(
+        state,
+        vec![
+            chat.message("first", dure_app::AgentTimelineMessageRoleV1::User, "Work"),
+            chat.lifecycle(
+                "started",
+                dure_app::AgentTimelineLifecycleStateV1::TurnStarted,
+            ),
+        ],
+    )
+    .await;
+    for n in 0..count {
+        let intent = crate::agent_inbox::input_intent(
+            &chat.binding,
+            format!("dure-send-{n}"),
+            "[dure send · from editor] Review".into(),
+        )
+        .unwrap();
+        state
+            .agent_conversations
+            .deliver_input(&intent, None)
+            .await
+            .unwrap();
+    }
+    commands
+}
+
+#[tokio::test]
+async fn terminal_load_keeps_only_pre_chat_inputs_across_a_move_and_restart() {
+    for provider in ["claude", "codex"] {
+        for moved in [false, true] {
+            let mode = if moved {
+                AgentInteractionProfileV1::NativeCli
+            } else {
+                AgentInteractionProfileV1::StructuredProtocol
+            };
+            let (root, _destination, mut state, _) =
+                setup_provider_mode(vec![], provider, mode).await;
+            let id = AgentIdV1::new("coordinator-1").unwrap();
+            let now = crate::now_ms().unwrap() - 60_000;
+            let body = json!({"schemaVersion":1,"agentId":id,"dayStartMs":now});
+            let lines: Vec<_> = (0..40)
+                .map(|n| input(provider, now + n, "[dure send · from planner] Go"))
+                .collect();
+            append(&root, provider, &lines);
+            if moved {
+                write_restart_inspection(
+                    &mut state,
+                    provider,
+                    json!({"activity":"working"}),
+                    false,
+                    None,
+                );
+                assert_eq!(
+                    read(&state, &body).await.unwrap()["load"]["messageCount"],
+                    40
+                );
+                move_child_to_chat(&state, &id).await;
+            }
+            let commands = deliver_to_chat(&state, &id, 20).await;
+            let after = crate::now_ms().unwrap();
+            let echoes: Vec<_> = (0..20)
+                .map(|n| input(provider, after, &format!("Chat echo {n}")))
+                .collect();
+            append(&root, provider, &echoes);
+            for restart in [false, true] {
+                if restart {
+                    state.compactions = Default::default();
+                }
+                let load = &read(&state, &body).await.unwrap()["load"];
+                assert_eq!(
+                    load["messageCount"],
+                    if moved { 60 } else { 20 },
+                    "{provider} moved={moved} restart={restart}"
+                );
+                assert_eq!(load["line"] == "messages", moved);
+                assert_eq!(load["toldAgent"], moved && restart);
+                report_current_for_test(&state, &id).await;
+                assert_eq!(commands.steered().len(), if moved { 21 } else { 20 });
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn terminal_load_chat_delivery_does_not_require_a_readable_transcript() {
+    for provider in ["claude", "codex"] {
+        let (root, _destination, mut state, _) = setup_provider_mode(
+            vec![],
+            provider,
+            AgentInteractionProfileV1::StructuredProtocol,
+        )
+        .await;
+        let id = AgentIdV1::new("coordinator-1").unwrap();
+        let commands = deliver_to_chat(&state, &id, 46).await;
+        let compressed = root.path().join("archive.jsonl.zst");
+        fs::write(&compressed, b"").unwrap();
+        for path in [
+            root.path().join("missing"),
+            compressed,
+            root.path().to_owned(),
+        ] {
+            state.compactions = Default::default();
+            crate::agent_compaction::checks::chat_file(&state, &id, path, 46).await;
+            report_current_for_test(&state, &id).await;
+            assert_eq!(commands.steered().len(), 47);
+        }
     }
 }
 

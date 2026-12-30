@@ -31,10 +31,10 @@ pub(crate) async fn switch_message_sources(state: &ServiceState, id: &AgentIdV1)
     assert!(track.episode.needs_notice(now));
     track.episode.record(true, 1, Advice::Accepted);
     let key = track.episode.key.clone();
-    for (current, count) in [(chat, 0), (back, 46)] {
+    for current in [chat, back] {
         assert!(track.bind(state, id, current, false).await);
         track.update(state, id, now, true).await;
-        assert_eq!(track.messages.count(), count);
+        assert_eq!(track.messages.count(), 46);
         assert_eq!(track.episode.key, key);
         assert!(track.episode.told_agent);
         assert!(!track.episode.needs_notice(now));
@@ -46,6 +46,101 @@ pub(crate) async fn draft_refusal(state: &ServiceState, id: &AgentIdV1) {
     let now = now_ms().unwrap() - 300_001;
     assert!(!report_current(state, id, &slot, now, false).await);
     assert!(slot.lock().await.episode.retry_after(now).is_some());
+}
+
+pub(crate) async fn chat_file(state: &ServiceState, id: &AgentIdV1, path: PathBuf, count: usize) {
+    let slot = bound(state, id, false, false).await.unwrap();
+    let mut track = slot.lock().await;
+    assert!(track.chat.is_some());
+    track.path = path;
+    track.update(state, id, now_ms().unwrap(), true).await;
+    assert_eq!(track.messages.count(), count);
+}
+
+pub(crate) async fn without_watch(state: &ServiceState, id: &AgentIdV1, path: PathBuf) {
+    let slot = state.compactions.existing(id).unwrap();
+    {
+        let mut track = slot.lock().await;
+        track.unfollow();
+        track.path = path.clone();
+    }
+    state.compactions.terminal(&host_reading(state).await);
+    let change = state
+        .compactions
+        .pending
+        .agents
+        .lock()
+        .unwrap()
+        .remove(id)
+        .unwrap();
+    worker::process(state, id.clone(), change, &tokio::sync::Semaphore::new(1)).await;
+    let track = slot.lock().await;
+    assert_eq!(track.path, path);
+    assert_eq!(track.messages.count(), 46);
+}
+
+#[test]
+fn terminal_load_distinguishes_a_byte_limit_from_three_observed_quiet_hours() {
+    use std::io::{Seek, Write};
+    let now = 10 * WINDOW;
+    let stamp = |at| {
+        chrono::DateTime::from_timestamp_millis(at)
+            .unwrap()
+            .to_rfc3339()
+    };
+    for provider in ["claude", "codex"] {
+        for prompts in [true, false] {
+            for quiet in [true, false] {
+                let mut file = tempfile::NamedTempFile::new().unwrap();
+                file.as_file_mut().set_len(17 * 1024 * 1024).unwrap();
+                file.seek(std::io::SeekFrom::End(0)).unwrap();
+                let first = now - 60_000;
+                let edge = if quiet { first - WINDOW } else { first - 1 };
+                writeln!(
+                    file,
+                    "\n{}",
+                    json!({"type":"assistant","timestamp":stamp(edge)})
+                )
+                .unwrap();
+                for i in 0..if prompts { 46 } else { 6 } {
+                    let mut record = match (provider, prompts) {
+                        ("claude", true) => json!({"type":"user","message":{"content":"Go"}}),
+                        ("codex", true) => {
+                            json!({"type":"event_msg","payload":{"type":"user_message","message":"Go"}})
+                        }
+                        ("claude", false) => json!({"type":"system","subtype":"compact_boundary"}),
+                        _ => json!({"type":"compacted"}),
+                    };
+                    record["timestamp"] = json!(stamp(first + i));
+                    writeln!(file, "{record}").unwrap();
+                }
+                let at = now - 3 * WINDOW;
+                let mut reader = Reader::default();
+                let read = reader.read(file.path(), at - WINDOW).unwrap();
+                assert_eq!(read.bytes, 16 * 1024 * 1024);
+                let mut messages = messages::Messages::default();
+                messages.terminal(&reader, now, at - WINDOW);
+                let times = messages.times();
+                let mut episode = Episode::default();
+                episode.update("work", &reader.stops, &times, now);
+                assert!(episode.needs_notice(now));
+                let receipt = notice::Prior {
+                    at,
+                    agent: true,
+                    hand_off: false,
+                    started: at,
+                    number: 1,
+                    outcome: Advice::Accepted,
+                };
+                episode.restore(receipt, &reader, &times, now);
+                assert_eq!(
+                    episode.needs_notice(now),
+                    quiet,
+                    "{provider} prompts={prompts} quiet={quiet}"
+                );
+            }
+        }
+    }
 }
 
 pub(crate) async fn running_again(state: &ServiceState, id: &AgentIdV1) {

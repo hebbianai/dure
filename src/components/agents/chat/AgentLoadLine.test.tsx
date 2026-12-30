@@ -568,6 +568,44 @@ it("an unconfirmed handover shows its own failure without sending compact", asyn
 	expect(readAgentLoad).toHaveBeenCalledTimes(1);
 });
 
+it.each([0, 30])(
+	"keeps the whole terminal total when %i inputs have headers",
+	async (named) => {
+		vi.mocked(readAgentLoad).mockResolvedValue({
+			...facts,
+			line: "messages",
+			messageCount: 46,
+			senders: named ? [{ kind: "agent", name: "planner", count: named }] : [],
+		});
+		render(
+			<>
+				<NativeAgentLoad
+					profile="local"
+					agent={managedAgentFixture({ provider: "codex" })}
+					runtime={{
+						activity: "working",
+						lifecycle: "running",
+						attention: "none",
+						terminalEpoch: "one",
+						revision: "1",
+						observedThroughOutputSeq: "1",
+						source: "provider_event",
+					}}
+				/>
+				<AgentLoadFacts profile="local" agentId="agent-1" terminal />
+			</>,
+		);
+		const line = await screen.findByText("This agent got 46 messages in the last 3 hours.");
+		expect(await screen.findByText("46")).toBeTruthy();
+		expect(screen.queryByText("Others")).toBeNull();
+		if (named) {
+			expect(screen.getByText("planner").nextElementSibling?.textContent).toBe("30");
+			focusByKeyboard(line);
+			expect((await screen.findByRole("tooltip")).textContent).toBe("30 from planner.");
+		} else expect(line.tabIndex).toBe(-1);
+	},
+);
+
 it("keeps a terminal handover failure visible when the agent ends", async () => {
 	vi.mocked(readAgentLoad).mockResolvedValue({
 		...facts,

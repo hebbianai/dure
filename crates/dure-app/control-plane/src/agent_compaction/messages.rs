@@ -1,6 +1,9 @@
 //! One event per accepted Chat input or main terminal prompt.
 use super::{AgentIdV1, Reader, ServiceState, WINDOW};
-use dure_app::{AgentInteractionBindingV1, AgentNoticeKindV1};
+use dure_app::{
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentNoticeKindV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionStore,
+};
 use dure_app_sqlite::DeliveredInput;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -15,6 +18,7 @@ enum Source {
 #[derive(Default)]
 pub(super) struct Messages {
     pub(super) cursor: i64,
+    first_chat: Option<i64>,
     arrivals: Vec<(i64, i64, Source)>,
     names: BTreeMap<AgentIdV1, String>,
 }
@@ -34,15 +38,45 @@ pub(super) struct Sender {
     pub count: usize,
 }
 
+/// Follow the selection's journal back through changes of model or
+/// account. A fresh conversation never inherits another one's prompts.
+pub(super) async fn continued_terminal(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    conversation: &str,
+) -> bool {
+    let mut current = selection.clone();
+    while let Some(operation) = &current.selected_by_operation_id {
+        let Ok(Some(change)) = state.store.agent_runtime_transition(operation).await else {
+            break;
+        };
+        let source = change.intent.source;
+        if source.revision >= current.revision
+            || source.agent_id != current.agent_id
+            || source.provider_id != current.provider_id
+            || change.intent.provider_conversation_ref.as_option() != Some(conversation)
+        {
+            break;
+        }
+        if source.interaction_profile == AgentInteractionProfileV1::NativeCli {
+            return true;
+        }
+        current = source;
+    }
+    false
+}
+
 impl Messages {
     /// The incremental reader owns the file cursor. Replace the window
     /// from its facts so a rebind, truncation or replacement never adds a
     /// second copy. Only a cold replay needs times outside the window.
     pub fn terminal(&mut self, reader: &Reader, now: i64, since: i64) -> Vec<i64> {
         let mut earlier = Vec::new();
-        self.arrivals.clear();
+        // Journal sequences start at one. Zero identifies a transcript
+        // input and never advances the Chat cursor.
+        self.arrivals.retain(|(sequence, _, _)| *sequence != 0);
         for (at, name) in reader.inputs() {
-            if at > now {
+            if at > now || self.first_chat.is_some_and(|first| at >= first) {
                 continue;
             }
             if at > now - WINDOW {
@@ -71,12 +105,19 @@ impl Messages {
             .delivered_inputs(binding, self.cursor, since)
             .await
             .ok()?;
+        self.arrivals.retain(|(sequence, _, _)| *sequence != 0);
         let before = (self.arrivals.len(), self.arrivals.last().map(|r| r.0));
         self.arrivals
             .retain(|(seq, at, _)| *seq <= self.cursor && *at > now - WINDOW);
         let mut earlier = Vec::new();
         let caught_up = deliveries.iter().all(|input| input.at_ms <= now);
         for input in deliveries {
+            // Even a delivery excluded from load can appear as a prompt
+            // in the provider file. Hold the boundary across cursor reads.
+            self.first_chat = Some(
+                self.first_chat
+                    .map_or(input.at_ms, |first| first.min(input.at_ms)),
+            );
             if input.at_ms <= now
                 && let Some(source) = source(&input)
             {
@@ -139,13 +180,23 @@ impl Messages {
         self.arrivals.len()
     }
 
+    pub fn description(&self) -> String {
+        // A prompt with no header could have come from the person. Only
+        // the Chat journal identifies unregistered senders as others.
+        let identified = self
+            .arrivals
+            .iter()
+            .filter(|(seq, _, source)| *seq != 0 || !matches!(source, Source::Others))
+            .count();
+        description(&self.breakdown(), identified)
+    }
+
     pub fn next_expiry(&self) -> i64 {
         self.arrivals.first().map_or(0, |(_, at, _)| at + WINDOW)
     }
 
-    /// The difference from messageCount belongs to others. A batch of
-    /// children has no single sender, and no known number of other senders
-    /// can be inferred from unregistered messages.
+    /// Only known senders have rows. Batches, unregistered messages
+    /// and unlabelled terminal inputs still contribute to the total.
     pub fn breakdown(&self) -> Vec<Sender> {
         let mut counts = BTreeMap::new();
         for (_, _, source) in &self.arrivals {

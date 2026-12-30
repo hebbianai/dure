@@ -50,7 +50,7 @@ export function loadSentence(fact: AgentLoadV1) {
 	return fact.toldAgent ? sentences([lead, t("agents.compaction.told")]) : lead;
 }
 
-function senderGroups(fact: AgentLoadV1, limit: number) {
+function senderGroups(fact: AgentLoadV1, limit: number, terminal: boolean) {
 	const { senders, messageCount: count } = fact;
 	// An older backend may omit the breakdown. An empty list with a
 	// positive total means none of those deliveries identified the sender.
@@ -58,16 +58,18 @@ function senderGroups(fact: AgentLoadV1, limit: number) {
 	const known = [...senders].sort((a, b) => b.count - a.count);
 	const top = known.slice(0, limit);
 	const rest = known.slice(limit);
-	const remaining = count - top.reduce((sum, sender) => sum + sender.count, 0);
-	// A delivery without a sender counts toward the total, but we don't
-	// know how many distinct senders those deliveries represent.
-	const unidentified =
-		remaining > rest.reduce((sum, sender) => sum + sender.count, 0);
+	// Unlabelled terminal prompts may be the person's own typing. Only
+	// group known senders there. A Chat also counts unregistered deliveries.
+	const grouped = rest.reduce((sum, sender) => sum + sender.count, 0);
+	const remaining = terminal
+		? grouped
+		: count - top.reduce((sum, sender) => sum + sender.count, 0);
+	const unidentified = remaining > grouped;
 	return { count, top, rest, remaining, unidentified };
 }
 
-export function loadSenderRows(fact: AgentLoadV1) {
-	const groups = senderGroups(fact, 3);
+export function loadSenderRows(fact: AgentLoadV1, terminal = false) {
+	const groups = senderGroups(fact, 3, terminal);
 	if (!groups) return [];
 	const { top, rest, remaining, unidentified } = groups;
 	const rows = top.map(({ kind, name, count }) => ({
@@ -85,8 +87,8 @@ export function loadSenderRows(fact: AgentLoadV1) {
 	return rows;
 }
 
-export function loadSenders(fact: AgentLoadV1) {
-	const groups = senderGroups(fact, 2);
+export function loadSenders(fact: AgentLoadV1, terminal = false) {
+	const groups = senderGroups(fact, 2, terminal);
 	if (!groups) return;
 	const { count, top, rest, remaining, unidentified } = groups;
 	const parts = top.map((sender) =>
