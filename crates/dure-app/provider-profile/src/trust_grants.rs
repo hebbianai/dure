@@ -6,17 +6,15 @@
 //! never one the person made elsewhere.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::claude_shared_state::TRUST_WAIT;
 use crate::trust_ledger::TrustLedger;
 use crate::trust_made::MadeFolder;
 use crate::{
     WORKSPACE_TRUST_RECORDS, WorkspaceTrustRecord, account_folders, claude_shared_state,
-    kept_settings, lock_profile_until, prepare_provider_default_profile_state,
-    prune_worktree_trust, shared_accounts, takes_folder_trust,
+    prepare_provider_default_profile_state, prune_worktree_trust, shared_accounts,
+    takes_folder_trust,
 };
 
 /// Where the person answered. Versions up to 0.3.31 read nothing but `window`
@@ -262,7 +260,7 @@ pub fn take_back_folder_trust(
     let grant = grant.normalized();
     let grant = grant.as_ref();
     let (record, settings) = grant.target(dure_home, platform_home)?;
-    let answered = {
+    {
         let Some(ledger) = TrustLedger::existing(dure_home)? else {
             return Err("this answer is not recorded".into());
         };
@@ -274,64 +272,10 @@ pub fn take_back_folder_trust(
             (record.untrust)(&settings, &grant.folder)?;
         }
         ledger.remove_grant(grant)?;
-        ledger.grants()?
-    };
-    let unknown = if record.provider == "codex" && grant.account.is_none() {
-        take_back_unknown_copies(dure_home, record, &grant.folder, &answered)
-    } else {
-        Ok(())
-    };
+    }
     // What can't be taken back now is tried again at every later prune.
     let _ = prune_worktree_trust(dure_home, platform_home);
-    unknown
-}
-
-/// A Codex account's next launch drops what it took from the person's own
-/// settings, by its record of the last one. Without that record nobody knows
-/// whose its trust is, so it goes now: at worst Dure asks once more. The
-/// account's lock has a launch that read those settings earlier end first. One
-/// of the `answered` accounts has an answer of its own, which stays.
-fn take_back_unknown_copies(
-    dure_home: &Path,
-    record: &WorkspaceTrustRecord,
-    folder: &str,
-    answered: &[FolderTrustGrant],
-) -> Result<(), String> {
-    let accounts = dure_home.join("accounts");
-    let deadline = Instant::now() + TRUST_WAIT;
-    let mut refused = Vec::new();
-    for directory in account_folders(&accounts)? {
-        let Some(name) = directory.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        let settings = record.at(&directory);
-        if !name.starts_with("codex-")
-            || !settings.exists()
-            || answered.iter().any(|other| {
-                other.provider == record.provider
-                    && other.account.as_deref() == Some(name)
-                    && other.folder == folder
-            })
-        {
-            continue;
-        }
-        let taken = lock_profile_until(&accounts, name, deadline).and_then(|_launch| {
-            if !kept_settings::knows_the_homes(&directory, record.account_path)
-                && (record.lists)(&settings, folder)?
-            {
-                (record.untrust)(&settings, folder)?;
-            }
-            Ok(())
-        });
-        if let Err(error) = taken {
-            refused.push(format!("{name}: {error}"));
-        }
-    }
-    if refused.is_empty() {
-        Ok(())
-    } else {
-        Err(refused.join("; "))
-    }
+    Ok(())
 }
 
 impl FolderTrustGrant {

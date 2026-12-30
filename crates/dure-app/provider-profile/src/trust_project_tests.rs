@@ -691,7 +691,7 @@ fn dures_own_entry_counts_only_while_the_repository_is_trusted() {
 #[cfg(unix)]
 #[test]
 fn an_answer_taken_back_leaves_no_copy_whose_origin_is_unknown() {
-    for project in [false, true] {
+    for (project, lost_before) in [(false, true), (false, false), (true, true), (true, false)] {
         let homes = Homes::new();
         let dure = homes.home.join(".dure");
         std::fs::create_dir_all(homes.home.join(".codex")).unwrap();
@@ -737,10 +737,18 @@ fn an_answer_taken_back_leaves_no_copy_whose_origin_is_unknown() {
         for name in names {
             assert_eq!(prepare(name), Ok(true), "{name}");
         }
-        for name in ["lost", "answered", "fresh"] {
-            std::fs::remove_file(account(name).join(".dure-written-settings-v2")).unwrap();
+        let lose_records = || {
+            for name in ["lost", "answered", "fresh"] {
+                std::fs::remove_file(account(name).join(".dure-written-settings-v2")).unwrap();
+            }
+        };
+        if lost_before {
+            lose_records();
         }
         take_back_folder_trust(&dure, &homes.home, &answer(None)).unwrap();
+        if !lost_before {
+            lose_records();
+        }
         assert_eq!(prepare("work"), Ok(false));
         assert_eq!(prepare("lost"), Ok(false));
         assert_eq!(prepare("answered"), Ok(true));
@@ -750,44 +758,4 @@ fn an_answer_taken_back_leaves_no_copy_whose_origin_is_unknown() {
             assert_eq!(prepare(name), Ok(true), "{name} after a new answer");
         }
     }
-}
-
-/// A launch that read the person's settings before the answer went, and then
-/// broke off, still puts its copy in place.
-#[cfg(unix)]
-#[test]
-fn taking_an_answer_back_waits_for_a_launch_under_way() {
-    let homes = Homes::new();
-    let dure = homes.home.join(".dure");
-    let own = homes.home.join(".codex/config.toml");
-    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
-    std::fs::write(&own, "# mine\n").unwrap();
-    let account = dure.join("accounts/codex-work");
-    std::fs::create_dir_all(&account).unwrap();
-    let grant = FolderTrustGrant {
-        provider: "codex".into(),
-        account: None,
-        folder: homes.project.to_str().unwrap().into(),
-        answered_on: TrustAnsweredOn::Window,
-        phone: None,
-        at_ms: 7,
-    };
-    grant_folder_trust(&dure, &homes.home, &grant, || Ok(())).unwrap();
-    let trusted = std::fs::read(&own).unwrap();
-    let settings = account.join("config.toml");
-    std::fs::write(&settings, "# its own\n").unwrap();
-    let launch = crate::lock_profile(&dure.join("accounts"), "codex-work").unwrap();
-    std::thread::scope(|scope| {
-        let taken = scope.spawn(|| take_back_folder_trust(&dure, &homes.home, &grant));
-        while std::fs::read(&own).unwrap() == trusted {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        std::fs::write(&settings, &trusted).unwrap();
-        drop(launch);
-        assert_eq!(taken.join().unwrap(), Ok(()));
-    });
-    assert_eq!(
-        workspace_trusted("codex", &account, &homes.project).unwrap(),
-        Ok(false)
-    );
 }

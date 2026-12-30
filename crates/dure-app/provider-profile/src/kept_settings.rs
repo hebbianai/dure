@@ -16,6 +16,7 @@ use super::{
     atomic_replace_regular_file, is_managed_notify,
     own_settings::{self, Document, Merged, Rules, Text, as_text, digests},
     read_settings_file,
+    trust_ledger::TrustLedger,
 };
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use dure_private_files::Entry;
@@ -152,21 +153,45 @@ impl SettingsFile {
     }
 
     /// What the account's file gets from the home's and its own, if any.
-    fn merge(&self, home: &[u8], account: Option<&[u8]>, last: Option<&Value>) -> Merged {
+    fn merge(
+        &self,
+        home: &[u8],
+        account: Option<&[u8]>,
+        last: Option<&Value>,
+        answered: &[String],
+    ) -> Merged {
         match self.format() {
-            Format::Toml => self.rules.merge_content::<toml::Value>(home, account, last),
-            Format::Json => self.rules.merge_content::<Value>(home, account, last),
-            Format::Text => self.rules.merge_content::<Text>(home, account, last),
+            Format::Toml => self
+                .rules
+                .merge_content::<toml::Value>(home, account, last, answered),
+            Format::Json => self
+                .rules
+                .merge_content::<Value>(home, account, last, answered),
+            Format::Text => self
+                .rules
+                .merge_content::<Text>(home, account, last, answered),
         }
     }
 
     /// Whether the account's content allows nothing beyond what
     /// [`Self::merge`] would give it.
-    fn has_every_limit(&self, home: &[u8], account: &[u8], last: Option<&Value>) -> bool {
+    fn has_every_limit(
+        &self,
+        home: &[u8],
+        account: &[u8],
+        last: Option<&Value>,
+        answered: &[String],
+    ) -> bool {
         match self.format() {
-            Format::Toml => (self.rules).has_every_limit::<toml::Value>(home, account, last),
-            Format::Json => self.rules.has_every_limit::<Value>(home, account, last),
-            Format::Text => self.rules.has_every_limit::<Text>(home, account, last),
+            Format::Toml => {
+                (self.rules).has_every_limit::<toml::Value>(home, account, last, answered)
+            }
+            Format::Json => self
+                .rules
+                .has_every_limit::<Value>(home, account, last, answered),
+            Format::Text => self
+                .rules
+                .has_every_limit::<Text>(home, account, last, answered),
         }
     }
 
@@ -262,6 +287,8 @@ pub(super) struct SettingsKeeper<'a> {
     /// Without a readable record nobody knows what the home had, so more is
     /// kept.
     recorded: Record,
+    /// The folders the person trusted in Dure for this account alone.
+    answered: Vec<String>,
     /// What each file was merged from at this launch, as [`digests`].
     merged_from: BTreeMap<String, Value>,
     /// The files this launch kept, with the name each copy got.
@@ -281,6 +308,7 @@ impl<'a> SettingsKeeper<'a> {
             directory,
             canonical,
             recorded: read_record(&directory.join(RECORD_FILE)),
+            answered: TrustLedger::peek_answered(directory),
             merged_from: BTreeMap::new(),
             kept: Vec::new(),
             disk,
@@ -300,7 +328,7 @@ impl<'a> SettingsKeeper<'a> {
             return Ok(home.to_vec());
         };
         let last = self.recorded.settings.get(name);
-        let (content, from) = match file.merge(home, account, last) {
+        let (content, from) = match file.merge(home, account, last, &self.answered) {
             Merged::From(content, from) => (content, from),
             Merged::Unreadable if file.has_limits => {
                 return Err(super::typed_error(
@@ -347,7 +375,7 @@ impl<'a> SettingsKeeper<'a> {
                 (Ok(None), _) => true,
                 (Ok(Some((home, _))), Ok(Some((account, _)))) => {
                     let last = self.recorded.settings.get(file.name);
-                    file.has_every_limit(&home, &account, last)
+                    file.has_every_limit(&home, &account, last, &self.answered)
                 }
                 _ => false,
             }
@@ -450,14 +478,6 @@ impl<'a> SettingsKeeper<'a> {
             let _ = std::fs::remove_file(&path);
         }
     }
-}
-
-/// Whether the account in `directory` knows what its last launch took from the
-/// home's file `name`. A launch that broke off or a full disk leaves none.
-pub(super) fn knows_the_homes(directory: &Path, name: &str) -> bool {
-    read_record(&directory.join(RECORD_FILE))
-        .settings
-        .contains_key(name)
 }
 
 /// The record at `path`, empty when there is none that can be read.
