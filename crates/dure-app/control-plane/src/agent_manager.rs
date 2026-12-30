@@ -446,6 +446,9 @@ pub(crate) async fn choose(
         .filter(|(_, changed)| **changed)
     {
         state.agent_manager_changes.announce(agent_id);
+        if body.profile_id.is_none() {
+            state.compactions.queue_changed(agent_id);
+        }
     }
     Ok(json!({
         "schemaVersion": 1,
