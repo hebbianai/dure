@@ -163,6 +163,7 @@ export async function readAccountUsageByAgent({
 		});
 		if (!parsed) {
 			throw new DureBackendRequestError(
+				// Not a refusal: account_usage_by_agent_response_invalid
 				"account_usage_by_agent_response_invalid",
 				t("ipc.dureRun.invalidResponse"),
 				{ kind: "contract" },
@@ -185,6 +186,7 @@ export async function readAccountUsageByAgent({
 
 	if (!best) {
 		throw new DureBackendRequestError(
+			// Not a refusal: account_usage_by_agent_aborted
 			"account_usage_by_agent_aborted",
 			t("ipc.dureRun.requestFailed"),
 			{ kind: "transport" },
