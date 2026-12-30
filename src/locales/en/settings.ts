@@ -554,7 +554,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.forget.text": "This computer forgets how to reach it, the key pinned for it, and which agents there may message yours.",
 	"settings.backends.forget.confirm": "Forget it",
 	"settings.backends.forget.failed": "This computer couldn't forget it, and nothing was changed.",
-	"environments.description": "Isolated environments made from a project’s recipe. Create one in a terminal with dure environment create; open, suspend or destroy it here.",
+	"environments.description": "Isolated environments made from a project’s recipe. Create one in a terminal with dure environment create. You can open, suspend, resume or destroy it here.",
 	"environments.open": "Open workspace",
 	"environments.suspend": "Suspend",
 	"environments.resume": "Resume",

@@ -548,7 +548,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.forget.text": "Cet ordinateur oublie comment le joindre, la clé épinglée pour lui et quels agents de là-bas peuvent envoyer des messages aux vôtres.",
 	"settings.backends.forget.confirm": "L'oublier",
 	"settings.backends.forget.failed": "Cet ordinateur n'a pas pu l'oublier, et rien n'a été modifié.",
-	"environments.description": "Environnements isolés créés à partir d’une recette du projet. Créez-en un dans un terminal avec dure environment create ; ouvrez-le, suspendez-le ou détruisez-le ici.",
+	"environments.description": "Environnements isolés créés à partir d’une recette du projet. Créez-en un dans un terminal avec dure environment create. Vous pouvez ici l’ouvrir, le suspendre, le reprendre ou le détruire.",
 	"environments.open": "Ouvrir l’espace de travail",
 	"environments.suspend": "Suspendre",
 	"environments.resume": "Reprendre",

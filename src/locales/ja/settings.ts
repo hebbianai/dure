@@ -548,7 +548,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.forget.text": "このコンピューターは、接続方法、固定した鍵、そこのどのエージェントが手元のエージェントにメッセージを送れるかを忘れます。",
 	"settings.backends.forget.confirm": "忘れる",
 	"settings.backends.forget.failed": "このコンピューターの記録を消せませんでした。何も変わっていません。",
-	"environments.description": "プロジェクトのレシピから作成した独立した環境です。ターミナルで dure environment create を使って作成し、ここで開く、一時停止する、削除することができます。",
+	"environments.description": "プロジェクトのレシピから作成した独立した環境です。ターミナルで dure environment create を使って作成し、ここで環境を開いたり、一時停止、再開、削除したりできます。",
 	"environments.open": "ワークスペースを開く",
 	"environments.suspend": "一時停止",
 	"environments.resume": "再開",

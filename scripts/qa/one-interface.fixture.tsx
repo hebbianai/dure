@@ -41,6 +41,8 @@ const noop = () => {};
 const agent = managedAgentFixture({ id: chatSession.draftIdentity.agentId, name: "Cedar", provider: "codex" });
 const project = { id: agent.projectId, kind: "local" as const, name: "Cedar", path: "/work/cedar", isRepo: true };
 const work = view === "work-goal-menu";
+// Two border pixels leave 350 px for the chat container.
+const narrow = view === "menu" || view === "narrow";
 const menuId = work ? "work:" + agent.id : "cedar-pane";
 const launch: AgentRuntimeLaunchSelectionView = {
   ownerKey: "cedar", model: "gpt-5.6-sol", effort: "high", permissionMode: "default", loaded: true,
@@ -95,7 +97,7 @@ function Conversation() {
   const trigger = <button type="button" className="ml-auto p-1"><EllipsisVertical size={16} /></button>;
   return (
     <section className="mx-auto flex h-full max-w-full flex-col border border-glass-hairline bg-surface-pane"
-      style={{ width: view === "menu" ? 352 : 780 }}>
+      style={{ width: narrow ? 352 : 780 }}>
       <header className="flex items-center border-b border-glass-hairline px-3 py-1 text-sm">
         {work ? <WorkConversationTitle name={agent.name} row={{
           key: "local\n" + agent.id, waits: false,
@@ -103,16 +105,23 @@ function Conversation() {
         }} /> : <>
           {agent.name}
           <PaneActionDropdown open={open} onOpenChange={setOpen} sections={sections}
-            foldedHeader={new Set(view === "menu" ? ["split", "narrow"] : [])} trigger={trigger} />
+            foldedHeader={new Set(narrow ? ["split", "narrow"] : [])} trigger={trigger} />
         </>}
       </header>
       {!work && <AgentProjectMove menuId={menuId} port={{ prepare: async () => { throw new Error("Read only"); } }} />}
-      {view === "toolbar" && <AgentPanelToolbarFrame agent={agent} hmux presentFork={noop}>
-        {pills && <AgentLaunchSelectionSurfaceControls surface={pills} busy={false} presentation={presentation} />}
-      </AgentPanelToolbarFrame>}
-      <div className="flex-1" />
-      <AgentGoalBar session={chatSession} menuId={menuId} />
-      <ChatComposer session={chatSession} disabled={false} launchSelection={launchSelection} />
+      {view === "toolbar" ? (
+        <>
+          <AgentPanelToolbarFrame agent={agent} hmux presentFork={noop}>
+            {pills && <AgentLaunchSelectionSurfaceControls surface={pills} busy={false} presentation={presentation} />}
+          </AgentPanelToolbarFrame>
+          <div className="flex-1 bg-surface-terminal" />
+        </>
+      ) : (
+        <div className="@container/chat flex min-h-0 flex-1 flex-col justify-end">
+          <AgentGoalBar session={chatSession} menuId={menuId} />
+          <ChatComposer session={chatSession} disabled={false} launchSelection={launchSelection} />
+        </div>
+      )}
     </section>
   );
 }
@@ -163,7 +172,16 @@ async function show() {
       <main className="h-screen bg-background text-foreground">
         {page ? <SettingsDialog initialPage={page} onClose={noop} />
           : view === "more" ? <div className="flex h-full"><ActivityRail onOpenSettings={noop} /></div>
-          : view === "title" ? <div className="flex border-b border-glass-hairline bg-sidebar"><SidebarTitleBar /><div className="grow"><WorkspaceTitleBar /></div></div> : <Conversation />}
+          : view === "title" ? (
+            <div className="flex border-b border-glass-hairline bg-sidebar">
+              <SidebarTitleBar />
+              {/* The capture server runs in development. Omit its developer-only Pinpoint button. */}
+              {import.meta.env.DEV && <style>{'button:has(.lucide-crosshair) { display: none; }'}</style>}
+              <div className="grow">
+                <WorkspaceTitleBar />
+              </div>
+            </div>
+          ) : <Conversation />}
       </main>
     </TooltipProvider>,
   );

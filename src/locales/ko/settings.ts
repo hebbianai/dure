@@ -551,7 +551,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.forget.text": "이 컴퓨터는 연결 방법, 고정한 키, 그곳의 어떤 에이전트가 내 에이전트에게 메시지를 보낼 수 있는지를 잊습니다.",
 	"settings.backends.forget.confirm": "잊기",
 	"settings.backends.forget.failed": "이 컴퓨터에서 잊지 못했습니다. 바뀐 것은 없습니다.",
-	"environments.description": "프로젝트 레시피로 만든 독립 환경입니다. 터미널에서 dure environment create로 만들고, 여기서 열거나 일시 중지하거나 삭제합니다.",
+	"environments.description": "프로젝트 레시피로 만든 독립 환경입니다. 터미널에서 dure environment create로 만들고, 여기서 환경을 열거나 일시 중지, 재개, 삭제할 수 있습니다.",
 	"environments.open": "워크스페이스 열기",
 	"environments.suspend": "일시 중지",
 	"environments.resume": "재개",

@@ -131,9 +131,9 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "one-interface": {
     page: "scripts/qa/one-interface.fixture.html",
     viewport: { width: 1480, height: 940 },
-    viewportForScene: (scene) => scene.startsWith("menu-") ? { width: 900, height: 600 } : undefined,
+    viewportForScene: (scene) => /^(menu|narrow)-/.test(scene) ? { width: 900, height: 600 } : undefined,
     scenes: ["en", "ko"].flatMap((lang) => [
-      "toolbar", "menu", "new", "other", "windows", "title", "more", "schedule",
+      "toolbar", "narrow", "menu", "new", "other", "windows", "title", "more", "schedule",
       "environment", "terminal", "appearance", "general", "goal", "empty-goal", "goal-menu", "work-goal-menu",
     ].map((scene) => scene + "-" + lang)),
     about: "Agent and Work actions, launches, automations and settings",

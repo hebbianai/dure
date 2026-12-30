@@ -24,8 +24,15 @@ describe("ui:capture arguments", () => {
   });
 
   it("captures the single interface in both languages and themes", () => {
-    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["one-interface"]);
-    for (const scene of ["toolbar","menu","new","other","windows","title","more","schedule","environment","terminal","appearance","general","goal","empty-goal","goal-menu","work-goal-menu"]) {
+    const fixture = UI_CAPTURE_FIXTURES["one-interface"];
+    const views = uiCaptureViews(fixture);
+    for (const lang of ["en", "ko"]) {
+      expect(fixture.viewportForScene(`narrow-${lang}`)).toEqual(fixture.viewportForScene(`menu-${lang}`));
+    }
+    for (const scene of [
+      "toolbar", "narrow", "menu", "new", "other", "windows", "title", "more", "schedule",
+      "environment", "terminal", "appearance", "general", "goal", "empty-goal", "goal-menu", "work-goal-menu",
+    ]) {
       for (const lang of ["en", "ko"]) {
         for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene: `${scene}-${lang}`, theme });
       }

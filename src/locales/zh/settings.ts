@@ -548,7 +548,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.forget.text": "这台计算机会忘记如何连接它、为它固定的密钥，以及那里的哪些智能体可以给你的智能体发消息。",
 	"settings.backends.forget.confirm": "忘记",
 	"settings.backends.forget.failed": "无法在这台电脑上忘记它，也没有做任何更改。",
-	"environments.description": "由项目配方创建的独立环境。在终端中用 dure environment create 创建，并在此打开、暂停或销毁。",
+	"environments.description": "由项目配方创建的独立环境。在终端中用 dure environment create 创建，并在此打开、暂停、恢复或销毁。",
 	"environments.open": "打开工作区",
 	"environments.suspend": "暂停",
 	"environments.resume": "恢复",
