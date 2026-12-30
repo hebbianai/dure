@@ -151,15 +151,20 @@ impl SqliteDomainStore {
 }
 
 /// A stopped agent keeps its own queue. Only moved workers can have
-/// their unread results handed on before this conversation resumes.
+/// their unread results handed on before this conversation resumes. What
+/// cannot be read proves nothing, and never keeps an agent from stopping.
 pub(crate) async fn stopped_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
 ) -> Result<(), DomainStoreErrorV1> {
-    let unread = crate::agent_queued_steer::stopped_unread_on(connection, binding).await?;
-    if !unread.is_empty() {
-        unhear_on(connection, &binding.interaction_session_id, &unread).await?;
+    let session = &binding.interaction_session_id;
+    let Ok(unread) = crate::agent_queued_steer::stopped_unread_on(connection, binding).await else {
+        return Ok(());
+    };
+    if unread.is_empty() || conversation_on(connection, session).await.is_err() {
+        return Ok(());
     }
+    unhear_on(connection, session, &unread).await?;
     Ok(())
 }
 

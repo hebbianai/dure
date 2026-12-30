@@ -375,7 +375,29 @@ async fn an_exit_recorded_after_agent_stop_also_releases_the_steer() {
     stop_agent(Stop::LateExit).await;
 }
 
+#[tokio::test]
+async fn an_unreadable_turn_does_not_keep_the_agent_from_stopping() {
+    stop_agent(Stop::Unreadable(
+        "agent_timeline_rows",
+        "body_json",
+        "json_extract(body_json,'$.role')='user'",
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn an_unreadable_notice_does_not_keep_the_agent_from_stopping() {
+    stop_agent(Stop::Unreadable(
+        "child_result_notices",
+        "record_json",
+        "1=1",
+    ))
+    .await;
+}
+
 enum Stop {
+    /// A table, its JSON column and the row a newer version wrote there.
+    Unreadable(&'static str, &'static str, &'static str),
     LateExit,
     Keep,
     Remove,
@@ -442,7 +464,32 @@ async fn stop_agent(stop: Stop) {
         )
         .await;
     }
+    let set = async |table: &str, column: &str, row: &str, value: &str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET {column}=?1 WHERE {row}"
+        )))
+        .bind(value)
+        .execute(&sql(&state).await)
+        .await
+        .unwrap()
+        .rows_affected()
+    };
+    let mut readable = None;
+    if let Stop::Unreadable(table, column, row) = stop {
+        let (id, value): (i64, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT rowid,{column} FROM {table} WHERE {row}"
+        )))
+        .fetch_one(&sql(&state).await)
+        .await
+        .unwrap();
+        let row = format!("rowid={id}");
+        assert_eq!(set(table, column, &row, r#"{"newer":true}"#).await, 1);
+        readable = Some((table, column, row, value));
+    }
     let close = lead.stop(&state).await;
+    if let Some((table, column, row, value)) = readable {
+        assert_eq!(set(table, column, &row, &value).await, 1);
+    }
     match stop {
         Stop::LateExit => {
             lead.write_unannounced(
@@ -474,7 +521,10 @@ async fn stop_agent(stop: Stop) {
     tick(&state, &mut ChildResultDeliveries::new(&state))
         .await
         .unwrap();
-    let expected = usize::from(!matches!(stop, Stop::NoExit | Stop::Activity));
+    let expected = usize::from(!matches!(
+        stop,
+        Stop::NoExit | Stop::Activity | Stop::Unreadable(..)
+    ));
     assert_eq!(wakes.requests().len(), expected);
     assert_eq!(
         messages(&state, &context, "agent-stop").await.len(),
