@@ -104,7 +104,7 @@ export function useWorkNewQueueAction(
 			...(state.isRepo ? {} : { checkouts: undefined }),
 		};
 		const fingerprint = JSON.stringify({
-			choices: normalizedChoices,
+			choices: normalizedChoices.autoProvider ? { ...normalizedChoices, provider: "auto" } : normalizedChoices,
 			body: current.body,
 			files: current.files,
 		});

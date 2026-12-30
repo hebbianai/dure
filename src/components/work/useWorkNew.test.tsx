@@ -5,6 +5,9 @@ import { WorktreeAgentDialog } from "@/components/agents/WorktreeAgentDialog";
 import { requestQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
+import * as hostBackend from "@/components/agents/addAgent/useHostBackend";
+import * as suggestions from "./useProviderSuggestion";
 import { useWorkNew } from "@/components/work/useWorkNew";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
@@ -42,12 +45,12 @@ vi.mock("@/lib/agents/backendLoginRegistry", () => ({
 	}),
 }));
 vi.mock("@/components/agents/useProviderCatalog", () => ({
-	useProviderCatalog: () => ({
+	useProviderCatalog: vi.fn(() => ({
 		catalog: undefined,
 		loading: false,
 		error: undefined,
 		onOpenChange: vi.fn(),
-	}),
+	})),
 }));
 vi.mock("./useWorkConversations", () => ({
 	useWorkConversations: () => ({ rows: [], selected: undefined }),
@@ -86,7 +89,10 @@ beforeEach(() => {
 		},
 	});
 });
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	vi.restoreAllMocks();
+});
 
 it("opens the same Work draft from a Space request and a repository's provider options", () => {
 	useWindowSidebarStore.getState().setTab("spaces");
@@ -107,6 +113,83 @@ it("opens the same Work draft from a Space request and a repository's provider o
 });
 
 describe("useWorkNew Auto provider selection (N4)", () => {
+	it("withholds the old server profile during setup and asks only on the new route", () => {
+		const host = { id: "studio", name: "Studio", host: "studio.test", user: "dev", port: 22, auth: "auto" } as const;
+		const route = { known: true, runs: true, profileId: "previous", retry: vi.fn() };
+		const backend = vi.spyOn(hostBackend, "useHostBackend").mockReturnValue({
+			...route, row: { kind: "host", host, setup: { kind: "offer", profileId: "new" } },
+		});
+		const suggest = vi.spyOn(suggestions, "useProviderSuggestion").mockReturnValue({
+			afterSetup: vi.fn(), supported: false, enabled: false, pending: false, missing: true, error: undefined, pick: undefined,
+		});
+		const { result, rerender } = renderHook(() => useWorkNew());
+		act(() => result.current.show());
+		act(() => result.current.change({ hostId: host.id, autoProvider: true }));
+		expect(result.current.backendSetup?.host).toEqual(host);
+		expect(suggest.mock.lastCall?.[1]).toBeUndefined();
+		expect(useProviderCatalog).toHaveBeenLastCalledWith(undefined);
+		backend.mockReturnValue({ ...route, profileId: "new" });
+		rerender();
+		expect(result.current.backendSetup).toBeUndefined();
+		expect(suggest.mock.lastCall).toEqual([true, "new", expect.objectContaining({ hostId: host.id }), true, false, undefined]);
+	});
+	it("uses the same Terminal requirement for the suggestion and the start", () => {
+		useStore.setState({ uiPrefs: { ...useStore.getState().uiPrefs, defaultAgentPane: "terminal" } });
+		const suggest = vi.spyOn(suggestions, "useProviderSuggestion").mockReturnValue({
+			afterSetup: vi.fn(), supported: true, enabled: true, pending: false, missing: false, error: undefined, pick: undefined,
+		});
+		const { result } = renderHook(() => useWorkNew());
+		act(() => result.current.show());
+		expect(suggest.mock.lastCall?.[2].interactionPreference).toBe("native_cli");
+		expect(result.current.choices.interactionPreference).toBe("native_cli");
+		act(() => useStore.setState({ uiPrefs: { ...useStore.getState().uiPrefs, defaultAgentPane: "chat" } }));
+		expect(suggest.mock.lastCall?.[2].interactionPreference).toBeUndefined();
+		expect(result.current.choices.interactionPreference).toBeUndefined();
+	});
+	it("asks for models only after a pick and uses the login a manual model would start on", () => {
+		const account = { provider: "codex" as const, id: "selected", name: "Example", dir: "/fixture/selected" };
+		useStore.setState({ accounts: [account], activeAccounts: { codex: account.id } });
+		const waiting = { afterSetup: vi.fn(), supported: true, enabled: true, pending: false, missing: false, error: new Error(), pick: undefined };
+		const suggest = vi.spyOn(suggestions, "useProviderSuggestion").mockReturnValue(waiting);
+		const { result, rerender } = renderHook(() => useWorkNew());
+		act(() => result.current.show());
+		expect(useProviderCatalog).toHaveBeenLastCalledWith(undefined);
+		suggest.mockReturnValue({
+			...waiting, error: undefined, pick: {
+				provider: "codex", notice: { reason: "only_login" }, profile: { kind: "provider_default" },
+			},
+		});
+		rerender();
+		expect(useProviderCatalog).toHaveBeenLastCalledWith(expect.objectContaining({
+			key: expect.stringContaining('"accountId":"selected"'),
+		}));
+		act(() => result.current.change({ model: "typed-model" }));
+		expect(useWorkNewStore.getState().choices).toMatchObject({
+			autoProvider: false, provider: "codex", model: "typed-model", accountId: "selected",
+		});
+	});
+
+	it.each([{ cloudIfPossible: true as const }, { cloud: { kind: "cloud" as const } }])(
+		"keeps the service named by a cloud choice and leaves Auto (%j)", (cloud) => {
+			vi.spyOn(suggestions, "useProviderSuggestion").mockImplementation((_open, _profile, choice) => ({
+				afterSetup: vi.fn(),
+				supported: !choice.cloud && !choice.cloudIfPossible,
+				enabled: !choice.cloud && !choice.cloudIfPossible,
+				pending: false, missing: false, error: undefined,
+				pick: choice.cloud || choice.cloudIfPossible ? undefined : {
+					provider: "codex", notice: { reason: "only_login" }, profile: { kind: "provider_default" },
+				},
+			}));
+			const { result } = renderHook(() => useWorkNew());
+			act(() => result.current.show());
+			act(() => result.current.change({ ...cloud, hostId: null }));
+			expect(result.current.choices).toMatchObject({
+				...cloud, provider: "codex", autoProvider: false, permission: "inherit",
+			});
+			expect(result.current.auto.enabled).toBe(false);
+		},
+	);
+
 	it("prefers the first installed provider in Auto mode", () => {
 		useStore.getState().setInstalledAgents(["codex"]);
 		const { result } = renderHook(() => useWorkNew(false));
@@ -124,6 +207,16 @@ describe("useWorkNew Auto provider selection (N4)", () => {
 		expect(result.current.choices.provider).toBe("codex");
 	});
 
+	it("leaves a manual model and approval choice intact when detection arrives late", () => {
+		const { result } = renderHook(() => useWorkNew(false));
+		act(() => result.current.show());
+		act(() => result.current.change({ model: "specific", permission: "require_approvals" }));
+		act(() => useStore.getState().setInstalledAgents(["codex"]));
+		expect(result.current.choices).toMatchObject({
+			provider: "claude", autoProvider: false, model: "specific", permission: "require_approvals",
+		});
+	});
+
 	it("preserves an explicit user provider choice when detection resolves later", () => {
 		const { result } = renderHook(() => useWorkNew(false));
 		act(() => result.current.show());
@@ -136,6 +229,16 @@ describe("useWorkNew Auto provider selection (N4)", () => {
 });
 
 describe("useWorkNew first local Claude Chat download notice (N1)", () => {
+	it("does not promise a particular download before Auto resolves the start", () => {
+		vi.spyOn(suggestions, "useProviderSuggestion").mockReturnValue({
+			afterSetup: vi.fn(), supported: true, enabled: true, pending: false, missing: false, error: undefined,
+			pick: { provider: "claude", notice: { reason: "only_login" }, profile: { kind: "provider_default" } },
+		});
+		const { result } = renderHook(() => useWorkNew());
+		act(() => result.current.show());
+		expect(result.current.choices.provider).toBe("claude");
+		expect(result.current.firstLocalChatNoticeKey).toBeUndefined();
+	});
 	it("sets firstLocalChatNoticeKey for the first local Claude Chat start and clears it once a local Claude chat agent exists", () => {
 		useStore.setState({
 			uiPrefs: {
@@ -184,6 +287,58 @@ describe("useWorkNew with a repository that uses the cloud when possible", () =>
 		await act(async () => view.result.current.change({ projectId }));
 		return view.result;
 	}
+
+	function suggestClaude() {
+		return vi.spyOn(suggestions, "useProviderSuggestion").mockImplementation((open, _profile, choice, wantsAuto) => {
+			const supported = open && !choice.cloud && !choice.cloudIfPossible;
+			const enabled = supported && wantsAuto;
+			return {
+				afterSetup: vi.fn(), supported, enabled, pending: false, missing: false, error: undefined,
+				pick: enabled ? {
+					provider: "claude", notice: { reason: "only_login" }, profile: { kind: "provider_default" },
+				} : undefined,
+			};
+		});
+	}
+
+	it("shows the saved service on an untouched draft and follows only the opened repository", async () => {
+		const suggestion = suggestClaude();
+		const result = await openOn("cedar");
+		expect(result.current.choices).toMatchObject({
+			provider: "codex", cloudIfPossible: true, cloudSetFor: "owner/cedar", autoProvider: false,
+		});
+		expect(suggestion.mock.lastCall?.[3]).toBe(false);
+		await act(async () => result.current.change({ projectId: "grove" }));
+		expect(result.current.choices).toMatchObject({ provider: "claude", autoProvider: true });
+		expect(result.current.choices.cloudIfPossible).toBeUndefined();
+		await act(async () => result.current.change({ projectId: "cedar" }));
+		expect(result.current.choices).toMatchObject({ provider: "codex", cloudIfPossible: true, autoProvider: false });
+	});
+
+	it("keeps an explicit Auto pick on this computer, then pins its service for a manual cloud pick", async () => {
+		suggestClaude();
+		const result = await openOn("grove");
+		await act(async () => result.current.change({ autoProvider: true }));
+		await act(async () => result.current.change({ projectId: "cedar" }));
+		expect(result.current.choices).toMatchObject({ provider: "claude", autoProvider: true, hostId: null });
+		expect(result.current.choices.cloudIfPossible).toBeUndefined();
+		expect(result.current.choices.cloudSetFor).toBeUndefined();
+		await act(async () => result.current.change({ cloudIfPossible: true, hostId: null, placeChosen: true }));
+		expect(result.current.choices).toMatchObject({ provider: "claude", autoProvider: false, cloudIfPossible: true });
+		expect(result.current.choices.cloudSetFor).toBeUndefined();
+	});
+
+	it("does not suggest a service or send while an untouched repository choice is pending", async () => {
+		const suggestion = suggestClaude();
+		const result = await openOn("grove");
+		let finish!: (choice: unknown) => void;
+		place.choice.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+		await act(async () => result.current.change({ projectId: "cedar" }));
+		expect(result.current.auto.pending).toBe(true);
+		expect(suggestion.mock.lastCall?.[3]).toBe(false);
+		await act(async () => finish({ repository: "owner/cedar", clouds: ["codex"] }));
+		expect(result.current.choices).toMatchObject({ provider: "codex", cloudIfPossible: true, autoProvider: false });
+	});
 
 	it("opens on it, and follows the project and the provider", async () => {
 		const result = await openOn("cedar");

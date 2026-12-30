@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import type { PickDuringCheck } from "./useWorkProviderCheck";
 import { NewAgentNotStarted, type StartNewAgent } from "@/lib/work/startNewAgent";
 import { keepNewAgentAttempt } from "@/lib/work/newAgentAttempt";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -15,6 +17,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChooseAnotherFolder } from "@/lib/spaces/registerBackendProject";
 import { WorkNewComposer } from "./WorkNewComposer";
+import * as files from "@/lib/files/externalFileDrop";
 import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
 import {
 	ensureRecentSessionHistory,
@@ -70,6 +73,7 @@ vi.mock("./useWorkNew", async () => {
 				checkout: checkout.chosenCheckout(choices),
 				hosts: fixture.hosts,
 				providers: fixture.providers,
+				selectedAccount: () => "selected",
 				installed: fixture.installed,
 				installedDetected: fixture.installedDetected,
 				firstLocalChatNoticeKey: fixture.firstLocalChatNoticeKey,
@@ -115,10 +119,17 @@ vi.mock("./WorkNewRunLine", () => ({
 	WorkNewRunLine: ({
 		error,
 		checking,
+		pickDuringCheck,
+		menu,
 	}: {
 		error?: string;
 		checking?: boolean;
-	}) => <span>{checking ? t("common.checking") : error}</span>,
+		pickDuringCheck?: PickDuringCheck;
+		menu?: { open: boolean };
+	}) => pickDuringCheck ? <>
+		<button type="button" onClick={() => pickDuringCheck("claude")}>Pick provider</button>
+		<button type="button" onClick={() => pickDuringCheck("codex", "chosen")}>Pick login</button>
+	</> : <span>{menu?.open ? "Menu open" : checking ? t("common.checking") : error}</span>,
 }));
 vi.mock("./WorkNewRecovery", () => ({
 	WorkNewRecovery: ({ cause, failure, onInstalled }: { cause: unknown; failure?: { text: string; details: string }; onInstalled(): void }) => (
@@ -578,6 +589,62 @@ it("shows the greeting for each empty draft and leaves the composer focused", ()
 	expect(screen.queryByText(t("work.new.greeting"))).toBeNull();
 });
 
+it.each(["now", "attachment", "changed host", "terminal", "permission"])("keeps a refused draft and its explicit login while submitting (%s)", async (scenario) => {
+	useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, autoProvider: true } }));
+	const profile = { kind: "credential_reference", reference_id: "one", credential_generation: "g1" };
+	const cause = new DureAgentRunError("agent_spawn_no_provider_room", "opaque", {
+		logins: [
+			{ providerId: "codex", accountName: "Full", executionProfile: { kind: "provider_default" }, reason: "limit",
+				limit: { window: "weekly", resetsAtMs: Date.now() + 3_600_000 } },
+			{ providerId: "claude", accountName: "One", executionProfile: profile, reason: "unknown" },
+			{ providerId: "codex", accountName: "Two", executionProfile: { kind: "provider_default" }, reason: "paid" },
+		],
+	});
+	const refusal = Object.assign(new NewAgentNotStarted(cause), { cause });
+	const launch = vi.fn().mockRejectedValueOnce(refusal).mockResolvedValueOnce(result);
+	const { container } = render(<WorkNewComposer launch={launch} />);
+	write("Review the draft");
+	await act(async () => { fireEvent.submit(box().closest("form")!); });
+	await screen.findByText(t("work.new.providerNoRoom"));
+	expect((box() as HTMLTextAreaElement).value).toBe("Review the draft");
+	const action = (account: string) => t("work.new.providerStart", { account });
+	expect(screen.queryByRole("button", { name: action("Full") })).toBeNull();
+	expect(screen.getByRole("button", { name: action("Two") })).toBeTruthy();
+	if (scenario === "terminal" || scenario === "permission") {
+		act(() => useWorkNewStore.getState().change(scenario === "terminal"
+			? { interactionPreference: "native_cli" } : { permission: "auto_edit" }));
+		expect(screen.queryByRole("button", { name: action("One") })).toBeNull();
+		expect((box() as HTMLTextAreaElement).value).toBe("Review the draft");
+		expect(launch).toHaveBeenCalledTimes(1);
+		return;
+	}
+	let resolve!: (payloads: files.DroppedFilePayload[]) => void;
+	const pending = new Promise<files.DroppedFilePayload[]>((done) => { resolve = done; });
+	if (scenario !== "now") {
+		vi.spyOn(files, "prepareDroppedFilePayloads").mockReturnValueOnce(pending);
+		const file = new File(["a"], "test.txt", { type: "text/plain" });
+		fireEvent.change(container.querySelector("input[type=file]")!, { target: { files: [file] } });
+	}
+	await act(async () => { fireEvent.click(screen.getByRole("button", { name: action("One") })); });
+	if (scenario !== "now") {
+		expect(launch).toHaveBeenCalledTimes(1);
+		if (scenario === "changed host") act(() => useWorkNewStore.getState().change({ hostId: "other" }));
+		await act(async () => resolve([{ fileName: "test.txt", dataB64: "YQ==" }]));
+		vi.restoreAllMocks();
+		if (scenario === "changed host") {
+			expect(launch).toHaveBeenCalledTimes(1);
+			expect(screen.queryByText(t("work.new.providerNoRoom"))).toBeNull();
+			return;
+		}
+		expect(launch.mock.calls[1][0].files).toHaveLength(1);
+	}
+	expect(launch).toHaveBeenCalledTimes(2);
+	expect(launch.mock.calls[1][0]).toMatchObject({ provider: "claude", accountId: "one",
+		manualLogin: profile, autoProvider: false, permission: "require_approvals",
+		body: "Review the draft", accountChoice: "fixed" });
+	expect(launch.mock.calls[0][0].requestId).not.toBe(launch.mock.calls[1][0].requestId);
+});
+
 it("opens Work's past CLI session importer from the empty-list History shortcut (#4620)", () => {
 	render(<WorkNewComposer />);
 	expect(useWorkImportSessionStore.getState().open).toBe(false);
@@ -945,4 +1012,68 @@ describe("N10: direct local folder picker and smart empty-list History shortcut"
 			stub.restore();
 		}
 	});
+});
+
+it.each(["provider", "login"])("keeps one pending Send and accepts a manual %s during checking", async (what) => {
+	useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, autoProvider: true } }));
+	const launch = vi.fn<StartNewAgent>().mockImplementationOnce(async (_, check) => {
+		check!.checking(true);
+		return new Promise((_, reject) => check!.signal.addEventListener("abort", () => {
+			check!.checking(false);
+			reject(Object.assign(new NewAgentNotStarted(check!.signal.reason), { cause: check!.signal.reason }));
+		}));
+	}).mockResolvedValueOnce(result);
+	render(<WorkNewComposer launch={launch} />);
+	write("Review the draft");
+	await act(async () => { fireEvent.submit(box().closest("form")!); });
+	expect(box()).toHaveProperty("value", "Review the draft");
+	await act(async () => { fireEvent.submit(box().closest("form")!); });
+	expect(launch).toHaveBeenCalledOnce();
+	await act(async () => { fireEvent.click(screen.getByText(`Pick ${what}`)); });
+	expect(launch).toHaveBeenCalledTimes(2);
+	expect(launch.mock.calls[1][0]).toMatchObject({
+		provider: what === "provider" ? "claude" : "codex", autoProvider: false,
+		accountId: what === "provider" ? "selected" : "chosen",
+		accountChoice: what === "provider" ? "app_selected" : "fixed",
+		body: "Review the draft", permission: "require_approvals",
+	});
+});
+
+it("drops a pending manual pick if New closes before preparation releases the draft", async () => {
+	useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, autoProvider: true } }));
+	let release!: () => void;
+	const launch = vi.fn<StartNewAgent>().mockImplementationOnce(async (_, check) => {
+		check!.checking(true);
+		await new Promise<void>((resolve) => { release = resolve; });
+		check!.checking(false);
+		throw Object.assign(new NewAgentNotStarted(check!.signal.reason), { cause: check!.signal.reason });
+	}).mockResolvedValueOnce(result);
+	const view = render(<WorkNewComposer launch={launch} />);
+	write("Review the draft");
+	await act(async () => { fireEvent.submit(box().closest("form")!); });
+	fireEvent.click(screen.getByText("Pick login"));
+	expect(launch.mock.calls[0][1]?.signal.aborted).toBe(true);
+	view.unmount();
+	await act(async () => { release(); });
+	expect(launch).toHaveBeenCalledOnce();
+	expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).body).toBe("Review the draft");
+});
+
+it("retains the draft after two checking replies and waits for a deliberate retry", async () => {
+	useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, autoProvider: true } }));
+	const cause = new DureBackendRequestError("agent_spawn_provider_checking", "checking",
+		{ kind: "operation", disposition: "retry_same" });
+	const launch = vi.fn().mockRejectedValueOnce(Object.assign(new NewAgentNotStarted(cause), { cause }))
+		.mockResolvedValueOnce(result);
+	render(<WorkNewComposer launch={launch} />);
+	write("Review the draft");
+	await act(async () => { fireEvent.submit(box().closest("form")!); });
+	expect(screen.getByText(t("work.new.checksIncomplete"))).toBeTruthy();
+	expect(screen.queryByTestId("failure")).toBeNull();
+	expect(box()).toHaveProperty("value", "Review the draft");
+	fireEvent.click(screen.getByText(t("work.new.runSettings")));
+	expect(screen.getByText("Menu open")).toBeTruthy();
+	expect(launch).toHaveBeenCalledOnce();
+	await act(async () => { fireEvent.click(screen.getByText(t("common.retry"))); });
+	expect(launch).toHaveBeenCalledTimes(2);
 });

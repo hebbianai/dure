@@ -1,3 +1,8 @@
+import { useWorkProviderCheck } from "./useWorkProviderCheck";
+import { useWorkNewAttachments, type ManualLogin } from "./useWorkNewAttachments";
+import { WorkProviderRefusal } from "./WorkProviderRefusal";
+import { useWorkProviderRefusal } from "./useWorkProviderRefusal";
+import { startOnLogin } from "@/lib/work/providerRefusal";
 import {
 	AddRemoteProjectDialog,
 	AddSshHostDialog,
@@ -23,7 +28,6 @@ import {
 	ChatComposerSendButton,
 } from "@/components/agents/chat/ChatComposerShell";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
-import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import {
 	FileDropArea,
 	useAreaFileDrops,
@@ -33,7 +37,7 @@ import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { DureLoader } from "@/components/ui/dure-loader";
+import { WorkNewStarting, WorkNewCheckWarning } from "./WorkNewStartStatus";
 import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
 import { Titled } from "@/components/ui/tooltip";
@@ -55,7 +59,7 @@ import {
 	draftPlace,
 	useComposerDrafts,
 } from "@/lib/team/composerDrafts";
-import { conversationKey, type TeamDraftFile } from "@/lib/team/teamModel";
+import { conversationKey } from "@/lib/team/teamModel";
 import { NEW_AGENT_DRAFT, appendNewAgentDraft } from "@/lib/work/newAgentDraft";
 import { useWorkNewTerminal } from "./useWorkNewTerminal";
 import { usesIsolatedWorktree } from "@/lib/work/newAgentCheckout";
@@ -123,7 +127,9 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => patch);
 	const [failed, setCause] = useState<unknown>();
 	const [failure, setError] = useState<string>();
-	const [failedFor, setFailedFor] = useState<Pick<typeof state.choices, "provider" | "hostId">>();
+	const [failedFor, setFailedFor] = useState<Pick<typeof state.choices,
+		"provider" | "hostId" | "projectId" | "permission" | "interactionPreference"
+	>>();
 	// Whose installer finished after a start that missed it, until the next send.
 	const [installed, setInstalled] = useState<Pick<typeof state.choices, "provider" | "hostId">>();
 	const hostName =
@@ -137,7 +143,12 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 	// A missing CLI says nothing about another provider or machine chosen since.
 	const elsewhere = installOffered &&
 		(failedFor.provider !== state.choices.provider || failedFor.hostId !== state.choices.hostId);
-	const cause = elsewhere ? undefined : failed;
+	const providerCheck = useWorkProviderCheck(state, launch);
+	const [menuOpen, setMenuOpen] = useState(false);
+	const { refusal, refusedStart, localSetup, unfinished } = useWorkProviderRefusal(
+		state, failed, failedFor, setCause, setError,
+	);
+	const cause = elsewhere || refusal || refusedStart || unfinished ? undefined : failed;
 	// A saved start that couldn't be checked because this computer's backend
 	// wasn't up is checked again once it is (#4418), which starts nothing.
 	const backendStarting = useReadAtBackendStart(
@@ -147,22 +158,19 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 			if (state.attempt) void sendAttempt(state.attempt, true);
 		},
 	);
-	const error = elsewhere || backendStarting ? undefined : failure;
+	const error = elsewhere || backendStarting || refusal || refusedStart || unfinished ? undefined : failure;
 	const failureDetails = startFailureDetails(cause);
 	const [checking, setChecking] = useState(false);
 	const checked = useRef<string | undefined>(undefined);
 	const shown = state.attempt ?? draft;
 	const cloud = state.choices.cloud && cloudProvider(state.choices.provider);
-	const starting = draft.sending && !checking;
+	const starting = draft.sending && !checking && !providerCheck.pick;
 	const activeTarget = state.attempt ?? state.choices;
 	const activeHostName =
 		state.hosts.find((host) => host.id === activeTarget.hostId)?.name ?? null;
 	const startingLabel = activeHostName
 		? t("agents.quickDispatch.progress.startingOn", { host: activeHostName })
 		: t("agents.quickDispatch.progress.starting");
-	const firstLocalChatNoticeKey = starting
-		? state.firstLocalChatNoticeKey
-		: undefined;
 	const runProviderInstall = useWorkProviderInstall(state.activeSpaceId);
 	const installedProviders = state.installed ?? [];
 	const installedJustFinished =
@@ -170,6 +178,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		installed.hostId === state.choices.hostId;
 	const showMissingLocalProviderBanner =
 		Boolean(state.installedDetected) &&
+		!state.auto?.enabled && !state.auto?.pending && !state.auto?.missing &&
 		!state.choices.hostId &&
 		!cloud &&
 		!draft.sending &&
@@ -285,24 +294,15 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		state.choices.name,
 	);
 	const leadName = useRowName(state.lead);
-	const attachments = usePromptAttachments<TeamDraftFile>({
-		attachments: [...draft.files],
-		setAttachments: (next) =>
-			useComposerDrafts.getState().change(NEW_AGENT_DRAFT, ({ files }) => ({
-				files: typeof next === "function" ? next([...files]) : next,
-			})),
-		scope: NEW_AGENT_DRAFT,
+	const attachments = useWorkNewAttachments({
+		files: draft.files,
 		submitTarget: state.attempt?.requestId ?? JSON.stringify(state.choices),
+		refusedBy: failed ?? state.auto?.error,
+		submit: (manual) => void submit(manual),
 		onError: (message) => {
 			setCause(undefined);
 			setError(message);
 		},
-		onReadyToSubmit: () => void submit(),
-		keep: (payload, file) => ({
-			...payload,
-			mediaType: file.type,
-			bytes: file.size,
-		}),
 	});
 	const pictureOf = useDraftAttachmentPictures(shown.files);
 	// Keep the meter’s warning even on a backend without account previews.
@@ -313,17 +313,20 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		setError(message);
 		setInstalled(undefined);
 	});
+	const unavailable = Boolean(state.backendSetup) || state.checkingBackend ||
+		Boolean(problem) || blocked || state.environments?.loading;
 	const cannotStart = terminal.waiting
 		? terminal.disabled
-		: Boolean(state.backendSetup) ||
-			(!state.attempt && (state.checkingBackend || Boolean(problem) || blocked || state.environments?.loading));
+		: state.attempt
+			? Boolean(state.backendSetup)
+			: (!unfinished && state.auto?.missing) || Boolean(refusal) || unavailable || (state.auto?.pending && !state.auto.enabled);
 	const queueAction = useWorkNewQueueAction(state, {
 		hostName, queue, queueSupported, onQueued, pickingFolderRef, mountedRef, inputRef: input,
 		hide: Boolean(cloud || terminal.waiting),
-		disabled: Boolean(problem || attachments.pending || folderOpen || pickingFolder),
+		disabled: Boolean(state.auto?.missing || (state.auto?.pending && !state.auto.enabled) || problem || attachments.pending || folderOpen || pickingFolder),
 		hasDraftContent: Boolean(shown.body.trim() || shown.files.length),
 		sending: draft.sending,
-		onFailure: (cause, failedFor, message) => { setCause(cause); setFailedFor(failedFor); setError(message); if (cause === undefined) setInstalled(undefined); },
+		onFailure: (cause, failedFor, message) => { setCause(cause); setFailedFor(failedFor && { ...state.choices, ...failedFor }); setError(message); if (cause === undefined) setInstalled(undefined); },
 	});
 	const composerLocked = draft.sending || queueAction.queueing || Boolean(state.attempt);
 	useAreaFileDrops((files) => {
@@ -331,21 +334,21 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		input.current?.focus();
 		attachments.take(files);
 	});
-	const submit = async () => {
+	const submit = async (manual?: ManualLogin) => {
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 		if (
-			cannotStart ||
+			(manual ? !refusal || state.attempt || unavailable : cannotStart) ||
 			current.sending ||
 			queueAction.isQueueing() ||
 			folderOpen ||
 			pickingFolderRef.current ||
-			(!shown.body.trim() && !shown.files.length) ||
-			(!state.attempt && attachments.deferSubmit())
+			(!shown.body.trim() && !shown.files.length)
 		)
 			return;
 		if (terminal.waiting) return terminal.start();
+		if (!state.attempt && attachments.deferSubmit(manual)) return;
 		const attempt = state.attempt ?? {
-			...state.choices,
+			...(manual ? startOnLogin(state.choices, manual) : state.choices),
 			// What the menu doesn't offer here isn't sent either.
 			...(state.isRepo ? {} : { checkouts: undefined }),
 			// `made_by_new` (agent_start.rs) knows a person's start by this form.
@@ -370,7 +373,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		setCause(undefined);
 		setInstalled(undefined);
 		try {
-			const result = await launch(
+			const result = await providerCheck.send(
 				checkOnly ? { ...attempt, checkOnly: true } : attempt,
 			);
 			state.setStarted(result);
@@ -585,6 +588,14 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 								<WholeWords text={t("work.new.folderWaits")} />
 							</p>
 						)}
+						{unfinished && <WorkNewCheckWarning disabled={cannotStart || composerLocked}
+							retry={() => void submit()} settings={() => setMenuOpen(true)} />}
+						{refusal && (
+							<WorkProviderRefusal refusal={refusal}
+								localSetup={draft.sending ? undefined : localSetup}
+								disabled={!!unavailable || draft.sending || (!shown.body.trim() && !shown.files.length)}
+								start={(pick) => void submit(pick)} />
+						)}
 						<WorkNewRecovery
 							terminal={terminal}
 							state={state}
@@ -769,6 +780,9 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 							}}
 						/>
 						<WorkNewRunLine
+							refused={Boolean(refusal || unfinished)}
+							pickDuringCheck={providerCheck.pick}
+							menu={{ open: menuOpen, change: setMenuOpen }}
 							state={state}
 							checking={checking}
 							disabled={composerLocked}
@@ -792,24 +806,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 				}
 				below={
 					starting && !state.folderWaits ? (
-						<div
-							role="status"
-							data-slot="work-new-starting"
-							className="mt-2 flex items-start gap-2 px-1 text-meta text-muted-foreground"
-						>
-							<DureLoader
-								decorative
-								className="mt-0.5 shrink-0 text-muted-foreground"
-							/>
-							<span className="min-w-0">
-								<WholeWords text={startingLabel} />
-								{firstLocalChatNoticeKey && (
-									<span className="block">
-										<WholeWords text={t(firstLocalChatNoticeKey)} />
-									</span>
-								)}
-							</span>
-						</div>
+						<WorkNewStarting startingLabel={startingLabel} firstLocalChatNoticeKey={state.firstLocalChatNoticeKey} />
 					) : (
 						installedJustFinished && (
 							<p
