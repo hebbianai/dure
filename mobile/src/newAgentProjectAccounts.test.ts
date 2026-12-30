@@ -229,6 +229,10 @@ it("names the keep that leaves no start account", () => {
 			"Client Portal",
 		),
 	).toBe("Work is kept for notes.");
+	offer.projectAccounts["proj-a"].keptAccounts[0].accountId = "default";
+	expect(
+		projectAccountsStartBlock(draft(), offer, "claude", "Studio", "Client Portal"),
+	).toBe("Default account is kept for notes.");
 });
 
 it("excludes kept accounts from a start with no known project, using project names", () => {

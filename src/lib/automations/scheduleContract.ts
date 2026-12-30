@@ -1,3 +1,4 @@
+import { accountKeptText } from "@/lib/agents/accountKeep";
 import { ACTIVE_PROVIDER_IDS, PROVIDERS, scheduledShutdownProvider } from "@/lib/agents/providerCatalog";
 import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import {
@@ -424,10 +425,10 @@ export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 	if (occurrence.run?.completed) return t("automations.reportReceived");
 	if (occurrence.run?.blockedBy) return t("automations.awaitingDecision");
 	if (occurrence.accountKeep)
-		return t("settings.accountKeep.refusal", {
-			account: occurrence.accountKeep.account,
-			projects: occurrence.accountKeep.keptFor.join(", "),
-		});
+		return accountKeptText(
+			occurrence.accountKeep.account,
+			occurrence.accountKeep.keptFor,
+		);
 	const { launchState, errorCode, blockedReason } = occurrence;
 	const ended = providerShutdownMessage(scheduledShutdownProvider(errorCode));
 	if (ended) return ended;

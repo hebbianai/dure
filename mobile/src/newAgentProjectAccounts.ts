@@ -190,7 +190,9 @@ function keepNote(draft: NewDraft, offer: NewOffer | undefined) {
 			offer?.projects.find((p) => p.projectId === projectId)?.name ?? projectId,
 	);
 	return t("account.keptFor", {
-		account: account?.label ?? entry.accountId,
+		account:
+			account?.label ??
+			(entry.accountId === "default" ? t("account.default") : entry.accountId),
 		projects: names.join(", "),
 	});
 }

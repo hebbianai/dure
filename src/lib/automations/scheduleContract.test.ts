@@ -719,4 +719,12 @@ it("names the keep that blocked a schedule", () => {
 	expect(occurrenceStatus(run)).toBe(
 		t("settings.accountKeep.refusal", { account: "Work", projects: "notes" }),
 	);
+	expect(
+		occurrenceStatus({ ...run, accountKeep: { account: "default", keptFor: ["notes"] } }),
+	).toBe(
+		t("settings.accountKeep.refusal", {
+			account: t("agents.account.defaultCli"),
+			projects: "notes",
+		}),
+	);
 });
