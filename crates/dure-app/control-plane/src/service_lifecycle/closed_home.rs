@@ -13,11 +13,12 @@ const LARGE: [&str; 2] = ["accounts", "browser"];
 
 /// Folders that Node or a person may otherwise make first, with whatever list
 /// Dure's folder hands down. Made here, they hand down their own.
-const MADE_BY_OTHERS: [&str; 6] = [
+const MADE_BY_OTHERS: [&str; 7] = [
     "accounts",
     "backend-ssh",
     "browser",
     "cache",
+    "message-receipts",
     "runtimes",
     "state",
 ];

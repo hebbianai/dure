@@ -721,7 +721,7 @@ export function suiteOwnsPath(suite, path) {
   return !isEmptyScopePath(path) && SUITE_OWNS[suite](path);
 }
 
-const CORE_CODE = "crates/dure-app/(?:control-plane/)?(?:src|tests)/";
+const CORE_CODE = "crates/dure-app/(?:(?:control-plane|provider-runtime)/)?(?:src|tests)/";
 const TEAM_CODE = "crates/dure-app/team/src/";
 const CLI_CODE = "cli/lib/";
 const HMUX_CLI_CODE = "hmux/crates/hmux-cli/src/";

@@ -11,7 +11,7 @@ import type { ServerEntry, ServerLabelEdit } from "./servers";
 import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
 import type { EndedSessionOffers } from "./sessionResume";
-import type { SessionAccountOutcome } from "./sessionAccountWire";
+import type { OutsideProjectConfirm, SessionAccountOutcome } from "./sessionAccountWire";
 import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
@@ -754,15 +754,10 @@ export const ipc = {
    * same value, so the computer reaches the switch already running instead of
    * restarting the session again. `accountId` null is the default account.
    */
-  hubSwitchSessionAccount: (
-    hubId: string,
-    sessionId: string,
-    actionId: string,
-    accountId: string | null,
-  ) =>
+  hubSwitchSessionAccount: (hubId: string, sessionId: string, actionId: string, accountId: string | null, confirmOutsideProject?: OutsideProjectConfirm) =>
     invoke<SessionAccountOutcome>("hub_switch_session_account", {
       id: hubId,
-      input: { sessionId, actionId, accountId, confirmRestart: true },
+      input: { sessionId, actionId, accountId, confirmRestart: true, ...(confirmOutsideProject ? { confirmOutsideProject } : {}) },
     }),
 
   /**

@@ -131,6 +131,8 @@ pub(super) struct ServedHub<'a> {
     /// The side that holds this box's waits after passing faults. None: no row
     /// offers the phone a choice.
     pub fault_choices: Option<&'a dyn super::fault_choice::FaultChoices>,
+    /// The side that holds this box's unfinished-agent notices and dismissals (#4859).
+    pub agent_unfinished: Option<&'a dyn super::agent_unfinished::AgentUnfinishedNotices>,
     /// The side that stops and removes this box's own agents on the backend.
     pub agent_removals: Option<&'a dyn super::agent_remove::AgentRemovals>,
     /// The screen that closes the row and panes of an agent it removed.
@@ -251,6 +253,7 @@ pub struct HubServices {
     pub(crate) agent_mutes: Option<Arc<dyn super::agent_mute::AgentMutes>>,
     pub(crate) agent_follow_prs: Option<Arc<dyn super::agent_follow_pr::PullRequestFollows>>,
     pub(crate) fault_choices: Option<Arc<dyn super::fault_choice::FaultChoices>>,
+    pub(crate) agent_unfinished: Option<Arc<dyn super::agent_unfinished::AgentUnfinishedNotices>>,
     pub(crate) agent_removals: Option<Arc<dyn super::agent_remove::AgentRemovals>>,
     pub(crate) agent_remove_sink: Option<Arc<super::agent_remove::AgentRemoveSink>>,
     /// The side that reads an agent's conversation and types a prompt into it.
@@ -319,6 +322,7 @@ impl HubServices {
             agent_mutes: None,
             agent_follow_prs: None,
             fault_choices: None,
+            agent_unfinished: None,
             agent_removals: None,
             agent_remove_sink: None,
             conversations: None,
@@ -375,6 +379,7 @@ impl HubServices {
             agent_mutes: self.agent_mutes.as_deref(),
             agent_follow_prs: self.agent_follow_prs.as_deref(),
             fault_choices: self.fault_choices.as_deref(),
+            agent_unfinished: self.agent_unfinished.as_deref(),
             agent_removals: self.agent_removals.as_deref(),
             agent_remove_sink: self.agent_remove_sink.as_deref(),
             conversations: self.conversations.as_deref(),
@@ -544,6 +549,17 @@ impl HubServices {
     #[must_use]
     pub fn settling_faults(mut self, choices: Arc<dyn super::fault_choice::FaultChoices>) -> Self {
         self.fault_choices = Some(choices);
+        self
+    }
+
+    /// Serve this box's unfinished-agent notices and accept per-episode
+    /// dismissals ("It's fine") from paired phones (#4859).
+    #[must_use]
+    pub fn serving_unfinished(
+        mut self,
+        notices: Arc<dyn super::agent_unfinished::AgentUnfinishedNotices>,
+    ) -> Self {
+        self.agent_unfinished = Some(notices);
         self
     }
 

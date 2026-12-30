@@ -65,6 +65,7 @@ import {
 	waitsOnApproval,
 } from "./workWaits";
 import { startPlace, startWords } from "./workFailedStart";
+import { unfinishedRowParts } from "./unfinishedNotice";
 import "./workList.css";
 
 export interface WorkRowsModel {
@@ -198,6 +199,7 @@ const awayWords = (away: RowAgentAway): string =>
 
 type Said =
 	| { readonly working: HTMLElement; readonly namesState: true }
+	| { readonly unfinished: readonly (string | Node)[]; readonly namesState: true }
 	| {
 			readonly text: string;
 			readonly message?: boolean;
@@ -229,7 +231,13 @@ function limitSaid(item: WorkItem, now: number): boolean {
 function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said | undefined {
 	if (item.failedStart) return { text: startWords(item.failedStart), namesState: true };
 	if (deliveryUnconfirmed(item)) return { text: t("work.conversations.deliveryUnconfirmed") };
-	if (away?.inPlace) return { text: awayWords(away), namesState: true };
+	const unfinishedReplacesNotRunning =
+		item.unfinished !== undefined &&
+		!item.waits &&
+		!item.card &&
+		away?.kind === "notRunning" &&
+		!away.messageWaits;
+	if (away?.inPlace && !unfinishedReplacesNotRunning) return { text: awayWords(away), namesState: true };
 	const stop = workItemStop(item, now);
 	if ((stop === "limit" || stop === "stopped") && !limitSaid(item, now))
 		return {
@@ -248,6 +256,9 @@ function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said
 		)
 			return { working: workingWords(item.view, "list"), namesState: true };
 		if (item.talk) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
+	}
+	if (item.unfinished && !item.waits && !item.card) {
+		return { unfinished: drawParts(unfinishedRowParts(item.unfinished)), namesState: true };
 	}
 	if (item.stopped) return { text: t("work.row.stopped"), namesState: true };
 	const newest = workItemWords(item);
@@ -275,6 +286,8 @@ function words(what: Said | undefined, state: readonly HTMLElement[]): HTMLEleme
 	else if (what && "working" in what) {
 		node.classList.add("work-row__words--working");
 		node.append(what.working);
+	} else if (what && "unfinished" in what) {
+		node.append(...what.unfinished);
 	} else if (what && "text" in what) {
 		node.append(what.text);
 		if (what.message) withMessageLang(node, what.text);
@@ -363,18 +376,20 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 		if (item.failedStart.stage === "folder_not_trusted") item$.classList.add("work-row--folder-declined");
 		body.append(element("span", "work-row__facts", startPlace(item.failedStart)));
 	}
-	const state = view ? rowStateWords(view, model.now, current, away?.messageWaits || item.stopped) : { fields: [], namesState: false };
+	const what = said(item, away, model.now);
+	const showsUnfinished = what !== undefined && !Array.isArray(what) && "unfinished" in what;
+	if (showsUnfinished) item$.classList.add("work-row--unfinished");
+	const state = view ? rowStateWords(view, model.now, current, away?.messageWaits || item.stopped || showsUnfinished) : { fields: [], namesState: false };
 	// Two rows of one name on two computers each say which, unless the time
 	// already names the server.
 	const where = model.shared?.has(name(item)) && !server(item) ? workItemComputer(item) : undefined;
-	const what = said(item, away, model.now);
 	const fields = [
 		...(where ? [element("span", "session-row__field", t("agents.row.runsOn", { location: where }))] : []),
 		...state.fields,
 	];
 	// Keep the login outside the clamped preview. A long name may need
 	// another line, even on a row that has a message or an unread mark.
-	const status = label && view && !(what && "working" in what) && !away && !item.card && !fields.length && !view.computerSilent
+	const status = label && view && !(what && "working" in what) && !showsUnfinished && !away && !item.card && !fields.length && !view.computerSilent
 		? stateWords(workRowState(view), view)
 		: undefined;
 	if (status) fields.push(element("span", "session-row__field", status));

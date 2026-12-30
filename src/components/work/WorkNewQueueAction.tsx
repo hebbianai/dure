@@ -1,5 +1,6 @@
 import { Clock } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect } from "react";
+import { create } from "zustand";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { t } from "@/lib/i18n";
@@ -48,6 +49,10 @@ export interface UseWorkNewQueueActionContext extends WorkNewQueueProps {
 	) => void;
 }
 
+// The window has one New draft. Its queue request outlives the composer
+// when the person opens a conversation and comes back to New.
+const useQueueing = create<boolean>(() => false);
+
 export function useWorkNewQueueAction(
 	state: ReturnType<typeof useWorkNew>,
 	context: UseWorkNewQueueActionContext,
@@ -66,8 +71,7 @@ export function useWorkNewQueueAction(
 		onQueued,
 		onFailure,
 	} = context;
-	const [queueing, setQueueing] = useState(false);
-	const queueingRef = useRef(false);
+	const queueing = useQueueing();
 	const queueByProfile = useWorkStartQueueStore((store) => store.byProfile);
 
 	useEffect(() => {
@@ -88,14 +92,12 @@ export function useWorkNewQueueAction(
 		if (
 			cannotQueue ||
 			current.sending ||
-			queueingRef.current ||
+			useQueueing.getState() ||
 			pickingFolderRef.current ||
 			!hasDraftContent
 		) {
 			return;
 		}
-		queueingRef.current = true;
-		setQueueing(true);
 		onFailure(undefined, undefined, undefined);
 		const normalizedChoices = {
 			...state.choices,
@@ -118,6 +120,7 @@ export function useWorkNewQueueAction(
 			body: current.body,
 			files: current.files,
 		};
+		useQueueing.setState(true);
 		try {
 			const result = await queue(request);
 			useWorkStartQueueStore.getState().setPendingDraftQueueKey(null);
@@ -145,8 +148,7 @@ export function useWorkNewQueueAction(
 		} catch (cause) {
 			onFailure(cause, request, workNewLaunchErrorText(cause, hostName));
 		} finally {
-			queueingRef.current = false;
-			if (mountedRef.current) setQueueing(false);
+			useQueueing.setState(false);
 		}
 	};
 
@@ -176,7 +178,7 @@ export function useWorkNewQueueAction(
 
 	return {
 		queueing,
-		isQueueing: () => queueingRef.current,
+		isQueueing: useQueueing.getState,
 		button,
 	};
 }

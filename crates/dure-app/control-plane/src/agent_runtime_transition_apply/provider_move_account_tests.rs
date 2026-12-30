@@ -10,6 +10,7 @@ use dure_app::{
 use serde_json::json;
 
 use crate::BackendFailureDispositionV1;
+use crate::agent_conversation::test_support::start_queued_turn;
 use crate::agent_conversation::{
     AgentProviderCommandErrorV1, AgentProviderCommandFuture, AgentProviderCommands,
 };
@@ -505,7 +506,7 @@ async fn an_agent_moved_at_rest_starts_nothing_until_its_next_message() {
     let conversations =
         crate::agent_conversation::AgentConversationService::new(state.store.clone());
 
-    let drained = conversations.start_queued_turn(&given, &binding).await;
+    let drained = start_queued_turn(&conversations, &given, &binding).await;
     assert!(drained.unwrap().is_none());
     assert!(given.inputs.lock().unwrap().is_empty());
     assert!(!state.store.has_queued_agent_turns(session).await.unwrap());
@@ -582,7 +583,7 @@ async fn a_resting_handover_waits_for_a_message_claude_reads() {
     let settle = async || {
         let binding = state.store.agent_interaction_for_agent(&agent()).await;
         let binding = binding.unwrap().unwrap();
-        let drained = conversations.start_queued_turn(&given, &binding).await;
+        let drained = start_queued_turn(&conversations, &given, &binding).await;
         assert!(drained.unwrap().is_none());
         binding
     };
