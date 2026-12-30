@@ -11,6 +11,59 @@ pub(crate) async fn input_cursor(state: &ServiceState, id: &AgentIdV1) -> i64 {
         .cursor
 }
 
+pub(crate) async fn switch_message_sources(state: &ServiceState, id: &AgentIdV1) {
+    let (observed, _) = crate::agent_runtime_projection::read_unwaited(state, id)
+        .await
+        .unwrap();
+    let chat = agent_turn_model::current(state, observed).await.unwrap();
+    let terminal = || agent_turn_model::CurrentConversation {
+        selection: chat.selection.clone(),
+        id: chat.id.clone(),
+        chat: None,
+        runs: true,
+    };
+    let now = now_ms().unwrap();
+    let mut track = Track::default();
+    let back = terminal();
+    assert!(track.bind(state, id, terminal(), false).await);
+    track.update(state, id, now, true).await;
+    assert_eq!(track.messages.count(), 46);
+    assert!(track.episode.needs_notice(now));
+    track.episode.record(true, 1, Advice::Accepted);
+    let key = track.episode.key.clone();
+    for (current, count) in [(chat, 0), (back, 46)] {
+        assert!(track.bind(state, id, current, false).await);
+        track.update(state, id, now, true).await;
+        assert_eq!(track.messages.count(), count);
+        assert_eq!(track.episode.key, key);
+        assert!(track.episode.told_agent);
+        assert!(!track.episode.needs_notice(now));
+    }
+}
+
+pub(crate) async fn draft_refusal(state: &ServiceState, id: &AgentIdV1) {
+    let slot = state.compactions.existing(id).unwrap();
+    let now = now_ms().unwrap() - 300_001;
+    assert!(!report_current(state, id, &slot, now, false).await);
+    assert!(slot.lock().await.episode.retry_after(now).is_some());
+}
+
+pub(crate) async fn running_again(state: &ServiceState, id: &AgentIdV1) {
+    let mut reading = host_reading(state).await;
+    reading.reported["turn_completed_count"] = json!("2");
+    state.compactions.terminal(&reading);
+    let change = state
+        .compactions
+        .pending
+        .agents
+        .lock()
+        .unwrap()
+        .remove(id)
+        .unwrap();
+    assert!(matches!(change, Change::Retry | Change::State));
+    worker::process(state, id.clone(), change, &tokio::sync::Semaphore::new(1)).await;
+}
+
 pub(crate) async fn check_cold_permit(state: &ServiceState, id: AgentIdV1) {
     let permits = tokio::sync::Semaphore::new(8);
     let mut job = std::pin::pin!(worker::process(state, id.clone(), Change::Bind, &permits));

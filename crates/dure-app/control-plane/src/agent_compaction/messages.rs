@@ -1,5 +1,5 @@
-//! One event per accepted Dure input, never per result or provider echo.
-use super::{AgentIdV1, ServiceState, WINDOW};
+//! One event per accepted Chat input or main terminal prompt.
+use super::{AgentIdV1, Reader, ServiceState, WINDOW};
 use dure_app::{AgentInteractionBindingV1, AgentNoticeKindV1};
 use dure_app_sqlite::DeliveredInput;
 use serde::Serialize;
@@ -35,6 +35,28 @@ pub(super) struct Sender {
 }
 
 impl Messages {
+    /// The incremental reader owns the file cursor. Replace the window
+    /// from its facts so a rebind, truncation or replacement never adds a
+    /// second copy. Only a cold replay needs times outside the window.
+    pub fn terminal(&mut self, reader: &Reader, now: i64, since: i64) -> Vec<i64> {
+        let mut earlier = Vec::new();
+        self.arrivals.clear();
+        for (at, name) in reader.inputs() {
+            if at > now {
+                continue;
+            }
+            if at > now - WINDOW {
+                let source = name.map_or(Source::Others, |name| Source::Named(name.to_owned()));
+                self.arrivals.push((0, at, source));
+            } else if at >= since {
+                earlier.push(at);
+            }
+        }
+        self.arrivals.sort_unstable_by_key(|(_, at, _)| *at);
+        earlier.sort_unstable();
+        earlier
+    }
+
     /// A cold read can need earlier timestamps to reconstruct an episode.
     /// Keep only the current window's senders and the ordinary tail cursor.
     pub async fn read(
@@ -185,6 +207,27 @@ fn source(input: &DeliveredInput) -> Option<Source> {
             .map_or(Source::Others, |name| Source::Named(name.to_owned()))
     })
 }
+
+/// A header can be pasted by anyone. It is only a display name, never
+/// evidence of who wrote the input or whether it counts.
+pub(super) fn terminal_sender(text: &str) -> Option<String> {
+    let name = dure_app::queued_message_sender_from_input(text).or_else(|| {
+        // A typed result starts with the title, then the child Run header.
+        let body = text.strip_prefix("Your child Run **").or_else(|| {
+            let (title, body) = text.split_once("\n\n")?;
+            (!title.contains('\n'))
+                .then_some(body)?
+                .strip_prefix("Your child Run **")
+        })?;
+        Some(body.split_once("**")?.0)
+    })?;
+    (!name.is_empty()
+        && name != "unregistered"
+        && name.len() <= 320
+        && !name.contains(char::is_control))
+    .then(|| name.to_owned())
+}
+
 pub(super) fn description(senders: &[Sender], count: usize) -> String {
     let (top, rest) = senders.split_at(senders.len().min(2));
     let mut parts: Vec<_> = top

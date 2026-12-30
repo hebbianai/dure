@@ -1,4 +1,4 @@
-//! One follow per running Claude conversation. Coalesce file writes and
+//! One follow per running Claude or Codex conversation. Coalesce file writes and
 //! accepted inputs by agent, including conversations without an open view.
 pub(crate) mod hand_off;
 pub(crate) mod handover;
@@ -34,6 +34,7 @@ pub(super) use worker::run_loop;
 
 pub(super) const OPERATION: &str = "agent_runtime.load.v1";
 const HISTORY: i64 = 26 * 3_600_000;
+const MESSAGE_LIMIT: usize = 45;
 const PAGE: &str = follow::COMPACTION_PAGE;
 const COMMAND: &str = "/compact Summarize briefly: the goal, decisions made, open tasks and files changed. Leave out the history, tool output and finished steps. Don't carry an earlier summary forward in full.";
 
@@ -67,7 +68,7 @@ struct Episode {
 /// IDs stable when a later receipt or a seventh boundary arrived meanwhile.
 /// At most six boundaries need testing: then frequency itself holds.
 fn first_crossing(stops: &[Stop], arrivals: &[i64], now: i64) -> i64 {
-    let mut first = arrivals.get(45).copied().unwrap_or(now);
+    let mut first = arrivals.get(MESSAGE_LIMIT).copied().unwrap_or(now);
     let mut recent: Vec<_> = stops
         .iter()
         .copied()
@@ -104,9 +105,9 @@ impl Episode {
     /// Three full hours below all three limits separate two episodes.
     fn restore(&mut self, prior: notice::Prior, stops: &[Stop], arrivals: &[i64], now: i64) {
         let mut intervals = Vec::new();
-        for group in arrivals.windows(46) {
-            if group[45] < group[0] + WINDOW {
-                intervals.push((group[45], group[0] + WINDOW));
+        for group in arrivals.windows(MESSAGE_LIMIT + 1) {
+            if group[MESSAGE_LIMIT] < group[0] + WINDOW {
+                intervals.push((group[MESSAGE_LIMIT], group[0] + WINDOW));
             }
         }
         let mut recent: Vec<_> = stops
@@ -165,7 +166,11 @@ impl Episode {
         let reading = measure(stops, end, end);
         let often = reading.often_until.unwrap_or_default();
         let long = reading.long_until.unwrap_or_default();
-        let messages = arrivals.iter().rev().nth(45).map_or(0, |at| at + WINDOW);
+        let messages = arrivals
+            .iter()
+            .rev()
+            .nth(MESSAGE_LIMIT)
+            .map_or(0, |at| at + WINDOW);
         let until = often.max(long).max(messages);
         let latest = end.max(arrivals.last().copied().unwrap_or_default());
         if until > now {
@@ -559,6 +564,11 @@ impl Track {
         {
             *self = Self::default();
             self.conversation = conversation.clone();
+            self.reader = Arc::new(Mutex::new(Reader::with_sender(messages::terminal_sender)));
+        }
+        if chat.is_some() != self.chat.is_some() {
+            // Switch the source of inputs without losing the episode.
+            self.messages = messages::Messages::default();
         }
         if chat.is_some() && self.chat.is_none() {
             state
@@ -570,7 +580,8 @@ impl Track {
         }
         self.live = live;
         self.chat = chat;
-        if self.follow.is_some() || selection.provider_id.as_str() != "claude" {
+        let provider = selection.provider_id.as_str();
+        if self.follow.is_some() || !matches!(provider, "claude" | "codex") {
             return true;
         }
         let Ok(roots) =
@@ -579,9 +590,10 @@ impl Track {
             return self.chat.is_some();
         };
         let sink = Sink(id.clone(), state.compactions.pending.clone());
+        let provider = provider.to_owned();
         let found = tokio::task::spawn_blocking(move || {
             let file = FollowedConversation {
-                provider: "claude".into(),
+                provider,
                 conversation_id: conversation,
             };
             let path = follow::transcript_path(&file, |provider, conversation| {
@@ -647,14 +659,19 @@ impl Track {
                 let read = reader.read(&path, start)?;
                 // A Chat conversation may have run in a terminal when it
                 // heard the advice, before its inbox existed.
-                if cold && !reader.stops.is_empty() {
+                if cold {
                     let mut edge = start;
                     while (!chat || edge > now - HISTORY)
                         && reader.advice_at.is_none_or(|at| at - WINDOW < edge)
-                        && reader.stops.iter().any(|s| s.end <= edge + 2 * WINDOW)
+                        && (reader.stops.iter().any(|s| s.end <= edge + 2 * WINDOW)
+                            || reader
+                                .inputs()
+                                .filter(|(at, _)| *at <= edge + 2 * WINDOW)
+                                .nth(MESSAGE_LIMIT)
+                                .is_some())
                     {
                         // Even when the first block contained the whole
-                        // episode, the reader set older stops aside. Bring
+                        // episode, the reader set older records aside. Bring
                         // them back to the receipt's window in one read.
                         edge = reader.advice_at.map_or(edge - WINDOW, |at| at - WINDOW);
                         if chat {
@@ -690,18 +707,22 @@ impl Track {
             }
         }
         let mut earlier = Vec::new();
-        if (changed || refresh || cold)
-            && let Some(binding) = &self.chat
-        {
-            let Some((news, times)) = self.messages.read(state, binding, now, replay_from).await
-            else {
-                return false;
-            };
-            earlier = times;
-            changed |= news;
-        }
         if changed || refresh || cold {
+            if let Some(binding) = &self.chat {
+                let Some((news, times)) =
+                    self.messages.read(state, binding, now, replay_from).await
+                else {
+                    return false;
+                };
+                earlier = times;
+                changed |= news;
+            }
             let reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.chat.is_none() {
+                let before = self.messages.count();
+                earlier = self.messages.terminal(&reader, now, replay_from);
+                changed |= before != self.messages.count();
+            }
             let times = self.messages.times();
             self.episode
                 .update(&self.conversation, &reader.stops, &times, now);
@@ -927,7 +948,7 @@ async fn read_load(
             value["compactionCount"] = json!(reading.count);
             value["long"] = json!(reading.long_until.is_some());
         }
-        if track.chat.is_some() {
+        if track.chat.is_some() || count > 0 {
             value["messageCount"] = json!(count);
             value["senders"] = json!(track.messages.breakdown());
         }

@@ -92,6 +92,18 @@ pub(super) async fn previous(
     chat: Option<&dure_app::AgentInteractionBindingV1>,
 ) -> Result<Vec<Prior>, ()> {
     let prefix = notice_prefix(id, conversation);
+    // A terminal may have received the advice in its former Chat.
+    let former = if chat.is_none() {
+        state
+            .agent_conversations
+            .service()
+            .binding_for_agent(id)
+            .await
+            .map_err(|_| ())?
+    } else {
+        None
+    };
+    let chat = chat.or(former.as_ref());
     let managing = if let Some(manager) = manager(state, id).await.map_err(|_| ())? {
         state
             .agent_conversations

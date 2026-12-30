@@ -61,18 +61,133 @@ fn all_main_boundaries_count_but_only_foreground_time_is_lost() {
     let mut record = boundary();
     record["compactMetadata"]["durationMs"] = json!(null);
     assert_eq!(stop("claude", &record), Some(stopped(0)));
-    for (provider, record) in [
+    let codex = json!({"type":"compacted","timestamp":boundary()["timestamp"],"payload":{"message":"summary","replacement_history":[]}});
+    assert_eq!(stop("codex", &codex), Some(stopped(0)));
+    let pi = json!({"type":"compaction","timestamp":boundary()["timestamp"],"summary":"summary","tokensBefore":1234});
+    assert_eq!(stop("pi", &pi), None);
+}
+
+#[test]
+fn a_terminal_input_is_news_only_after_the_last_newline() {
+    for record in [
+        json!({"type":"user","timestamp":boundary()["timestamp"],"message":{"content":"Go"}}),
+        json!({"type":"event_msg","timestamp":boundary()["timestamp"],"payload":{"type":"user_message","message":"Go"}}),
+    ] {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let mut reader = Reader::default();
+        write!(file, "{record}").unwrap();
+        assert!(!reader.read(file.path(), END - WINDOW).unwrap().changed);
+        writeln!(file).unwrap();
+        assert!(reader.read(file.path(), END - WINDOW).unwrap().changed);
+        assert!(!reader.read(file.path(), END - WINDOW).unwrap().changed);
+    }
+}
+
+#[test]
+fn only_main_turn_inputs_survive_replays_and_file_changes() {
+    let at = &boundary()["timestamp"];
+    let claude = json!({"type":"user","uuid":"one","timestamp":at,"message":{"content":"Check"}});
+    let queued = json!({"type":"attachment","uuid":"two","timestamp":at,
+        "attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":"Check"}});
+    let codex = json!({"type":"event_msg","timestamp":at,"payload":{"type":"user_message","message":"Check"}});
+    let item = json!({"type":"response_item","timestamp":"2027-01-15T08:00:00.001Z",
+        "payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Check"}]}});
+    for (first, next, ignored) in [
         (
-            "codex",
-            json!({"type":"compacted","timestamp":boundary()["timestamp"],"payload":{"message":"summary","replacement_history":[]}}),
+            claude.clone(),
+            queued,
+            vec![
+                json!({"type":"user","isMeta":true,"message":{"content":"hook"}}),
+                json!({"type":"user","isCompactSummary":true,"message":{"content":"summary"}}),
+                json!({"type":"user","message":{"content":"[Request interrupted by user]"}}),
+                json!({"type":"user","message":{"content":[{"type":"tool_result","content":"result"}]}}),
+                json!({"type":"user","message":{"content":"<system-reminder>hook"}}),
+                json!({"type":"user","isSidechain":true,"message":{"content":"subagent"}}),
+                json!({"type":"user","message":{"content":format!("Dure · helper\n\n{ADVICE_OPENING}...")}}),
+            ],
         ),
         (
-            "pi",
-            json!({"type":"compaction","timestamp":boundary()["timestamp"],"summary":"summary","tokensBefore":1234}),
+            codex.clone(),
+            json!({"type":"response_item","timestamp":at,"payload":{"type":"message","role":"user","content":"Other"}}),
+            vec![
+                item,
+                json!({"type":"event_msg","payload":{"type":"user_message","message":"<environment_context>hook"}}),
+                json!({"type":"response_item","payload":{"type":"function_call_output","output":"result"}}),
+                json!({"type":"response_item","payload":{"type":"message","role":"developer","content":"hook"}}),
+                json!({"type":"event_msg","payload":{"type":"user_message","message":format!("{ADVICE_OPENING}...")}}),
+            ],
         ),
     ] {
-        assert_eq!(stop(provider, &record), None);
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let mut reader = Reader::default();
+        writeln!(file, "{first}").unwrap();
+        for mut record in ignored {
+            if record.get("timestamp").is_none() {
+                record["timestamp"] = at.clone();
+            }
+            writeln!(file, "{record}").unwrap();
+        }
+        reader.read(file.path(), END - WINDOW).unwrap();
+        assert_eq!(reader.advice_at, Some(END));
+        assert_eq!(reader.inputs().count(), 1);
+        writeln!(file, "{first}\n{next}").unwrap();
+        reader.read(file.path(), END - WINDOW).unwrap();
+        assert_eq!(reader.inputs().count(), 2);
+        let path = file.into_temp_path();
+        std::fs::write(&path, format!("{first}\n")).unwrap();
+        reader.read(&path, END - WINDOW).unwrap();
+        assert_eq!(reader.inputs().count(), 1);
+        let mut replacement = tempfile::NamedTempFile::new().unwrap();
+        writeln!(replacement, "{first}\n{next}").unwrap();
+        replacement.persist(&path).unwrap();
+        reader.read(&path, END - WINDOW).unwrap();
+        assert_eq!(reader.inputs().count(), 2);
     }
+}
+
+#[test]
+fn a_codex_item_and_its_event_are_one_input_even_if_either_is_replayed() {
+    let item = json!({"type":"response_item","timestamp":boundary()["timestamp"],
+        "payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Go"}]}});
+    let event = json!({"type":"event_msg","timestamp":"2027-01-15T08:00:00.001Z",
+        "payload":{"type":"user_message","message":"Go"}});
+    for (first, echo) in [(&item, &event), (&event, &item)] {
+        let mut reader = Reader::default();
+        for line in [first, echo, echo, first] {
+            reader.append(format!("{line}\n").as_bytes());
+            assert_eq!(reader.inputs().count(), 1);
+        }
+        let mut again = first.clone();
+        again["timestamp"] = json!("2027-01-15T08:01:00Z");
+        reader.append(format!("{again}\n").as_bytes());
+        assert_eq!(reader.inputs().count(), 2);
+    }
+}
+
+#[test]
+fn a_codex_subagent_rollout_has_no_main_inputs_or_compactions() {
+    let mut reader = Reader::default();
+    for record in [
+        json!({"type":"session_meta","payload":{"thread_source":"subagent","parent_thread_id":"parent"}}),
+        json!({"type":"event_msg","timestamp":boundary()["timestamp"],"payload":{"type":"user_message","message":"Subtask"}}),
+        json!({"type":"compacted","timestamp":boundary()["timestamp"],"payload":{"message":"summary"}}),
+    ] {
+        reader.append(format!("{record}\n").as_bytes());
+    }
+    assert_eq!(reader.inputs().count(), 0);
+    assert!(reader.stops.is_empty());
+}
+
+#[test]
+fn an_older_prompt_in_a_block_already_read_can_reconstruct_the_episode() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let input =
+        json!({"type":"user","timestamp":boundary()["timestamp"],"message":{"content":"Go"}});
+    writeln!(file, "{input}").unwrap();
+    let mut reader = Reader::default();
+    reader.read(file.path(), END + 1).unwrap();
+    assert_eq!(reader.read(file.path(), END - WINDOW).unwrap().bytes, 0);
+    assert_eq!(reader.inputs().collect::<Vec<_>>(), [(END, None)]);
 }
 
 #[test]
@@ -196,6 +311,11 @@ fn only_a_main_user_notice_at_the_start_of_a_prompt_is_a_receipt() {
 
 #[test]
 fn a_queued_human_prompt_or_paste_can_carry_the_typed_advice() {
+    let typed_advice = |record: &Value| {
+        let mut reader = Reader::default();
+        reader.record(record);
+        reader.advice_at
+    };
     let notice = format!("Dure · helper\n\n{ADVICE_OPENING}you compacted 6 times.");
     let paste =
         format!("\n\n<pasted_content id=\"49de\">\n{notice}\n</pasted_content id=\"49de\">\n");
