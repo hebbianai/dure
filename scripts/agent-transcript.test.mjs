@@ -567,6 +567,17 @@ describe("agent transcript policy", () => {
     expect(formatAgentTranscript(failed)).toContain("## Error · cloud_turn_failed\n\nThe cloud task failed.");
   });
 
+  it("quotes a refused start once in the transcript and preserves the stored detail", async () => {
+    const failed = await collectAgentTranscript({
+      agentId: "agent-1", providerId: "codex", interactionSessionId: "interaction-1", entryLimit: null,
+      readPage: async () => page([
+        turnRow(1, "turn-1", "prompt-1", { type: "error", code: "cloud_start_refused", message: "Not today" }),
+      ]),
+    });
+    expect(failed.entries).toMatchObject([{ kind: "error", code: "cloud_start_refused", text: "Not today" }]);
+    expect(formatAgentTranscript(failed)).toContain("Codex Cloud didn't start this task. Codex said: “Not today”");
+  });
+
   it("reflects recovered, missed, and non-resumable cloud disconnects across pages", async () => {
     const cause = "Dure restarted while the turn was running.";
     const reason =

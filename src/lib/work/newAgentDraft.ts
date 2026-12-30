@@ -145,6 +145,8 @@ export interface StartNewAgentRequest extends NewAgentChoices {
 	requestId: string;
 	/** Reopening an unsettled request only reads its receipt. */
 	checkOnly?: boolean;
+	/** A press on the alternative offered for a kept cloud start. */
+	startOn?: string;
 	body: string;
 	files: readonly TeamDraftFile[];
 }

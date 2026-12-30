@@ -9,7 +9,22 @@ import { cloudStep, taskLimit } from "./cloud-steps.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { chosenPlace, hereKey, refusedStart } from "./contracts/start-place.mjs";
 import { requestChildResultPolicy } from "./run-child-results.mjs";
-import { CLOUDS, here, refusal } from "./run-place.mjs";
+import { askPlace, CLOUDS, here, refusal } from "./run-place.mjs";
+
+/** A person chose the cloud. Only the original start's proof can suggest
+ * another login, and the person runs the next command. */
+export async function adviseCloudStart(options, report) {
+  const { operationId, plan } = report.receipt;
+  const { idempotencyKey, providerId, executionProfile, projectId } = plan.request;
+  const answer = await askPlace(options, { idempotencyKey, providerId, executionProfile, accountFixed: true,
+    place: { kind: "project", projectId } });
+  const refused = refusedStart(chosenPlace(answer));
+  if (refused?.code === "cloud_start_refused" && refused.operationId === operationId &&
+      refused.agentId === plan.agentId) {
+    const alternative = refused.alternative !== executionProfile?.reference_id ? refused.alternative : undefined;
+    report.cloudRefusal = { alternative, suppliedKey: !options.generatedKey };
+  }
+}
 
 /** Failures of a first message that say nothing about where it is. The others
  * name a step or a reason, and their own words follow. */
@@ -92,8 +107,8 @@ async function startHere(options, choice, removeAgent, first) {
           placeChoice: { ...choice, destination: other, executionProfile: login } } };
       }
     }
-    why = { reason: "refused", code: refused.code, executionProfile: refused.executionProfile };
-  } else if (first?.report.receipt?.recovery?.error_code === "cloud_task_limit") {
+    why = { reason: "refused", code: refused.code, detail: refused.detail ?? first?.report.receipt?.recovery?.error_detail, executionProfile: refused.executionProfile };
+  } else if (["cloud_task_limit", "cloud_start_refused"].includes(first?.report.receipt?.recovery?.error_code)) {
     return {};
   } else if (destination?.kind === "here" && destination.why.reason !== "planned") {
     // Nothing was planned yet, and by now Dure finds that the cloud can't run it.

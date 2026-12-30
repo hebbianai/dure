@@ -1,5 +1,6 @@
 // A spawn receipt as text: whole for `dure spawn`, whose next step takes its
 // operation ID and plan token, and with short IDs for `dure run`.
+import { cloudStartRefused } from "./cloud-steps.mjs";
 import { normalizedLaunch } from "./agent-spawn-query.mjs";
 import { previewTimeoutText } from "./agent-spawn-preview.mjs";
 import { shortIds } from "./short-id.mjs";
@@ -28,14 +29,18 @@ function receiptRequestLines(request, permission, show) {
 
 /** A Run that stopped short says why: the gate the provider is stopped at
  * and the failure the stage recorded, so nobody has to read the JSON. */
-function receiptOutcomeLines(receipt) {
+function receiptOutcomeLines(receipt, run) {
+  // Run gives the refusal with its next steps, after the receipt.
+  const detail = receipt.recovery.error_code === "cloud_start_refused"
+    ? run ? undefined : cloudStartRefused(receipt.recovery.error_detail)
+    : receipt.recovery.error_detail;
   const startupGate = receipt.completed.find((stage) => stage.stage === "runtime_launch")
     ?.evidence.startup_gate;
   return [
     ...(startupGate ? [`startup_gate\t${startupGate.kind}`] : []),
     ...(receipt.recovery.stage ? [`stage\t${receipt.recovery.stage}`] : []),
     ...(receipt.recovery.error_code ? [`error\t${receipt.recovery.error_code}`] : []),
-    ...(receipt.recovery.error_detail ? [`detail\t${receipt.recovery.error_detail}`] : []),
+    ...(detail ? [`detail\t${detail}`] : []),
     ...(receipt.terminalCode ? [`terminal\t${receipt.terminalCode}`] : []),
   ];
 }
@@ -43,7 +48,7 @@ function receiptOutcomeLines(receipt) {
 /** A receipt as `dure spawn` prints it, whole IDs and plan token included,
  * which its next step takes, or each Session and Agent ID as `show` gives it.
  * The operation stays whole, as --operation-id takes it. */
-export function formatAgentSpawnQuery(report, show = (id) => id) {
+export function formatAgentSpawnQuery(report, show = (id) => id, run = false) {
   if (report.kind === "dure.agent_spawn.error") {
     return previewTimeoutText(report.error) ?? spawnUnavailableText(report.error);
   }
@@ -57,7 +62,7 @@ export function formatAgentSpawnQuery(report, show = (id) => id) {
     `agent\t${receipt.plan.request.agentName}`,
     ...receiptRequestLines(receipt.plan.request, reportReceiptPermission(report), show),
     launch?.interactionProfile === "native_cli" ? `session\t${show(launch.sessionId)}` : "interaction\tstructured_protocol",
-    ...receiptOutcomeLines(receipt),
+    ...receiptOutcomeLines(receipt, run),
     ...startWaitLines(report.startWait, report.source?.profileId),
   ].join("\n");
 }
@@ -69,5 +74,5 @@ export function formatRunReceipt(report) {
   const { plan } = report.receipt;
   const launch = normalizedLaunch(plan);
   return formatAgentSpawnQuery(report, shortIds([launch?.sessionId, plan.request.parent?.sessionId,
-    plan.request.parentAgent?.agentId].filter((id) => id !== undefined)));
+    plan.request.parentAgent?.agentId].filter((id) => id !== undefined)), true);
 }

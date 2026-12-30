@@ -4,7 +4,7 @@
 // start that follows is an ordinary one with --cloud or without it (#4429).
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { startPlace } from "./agent-start-query.mjs";
-import { cloudStep, taskLimit } from "./cloud-steps.mjs";
+import { cloudStartRefused, cloudStep, taskLimit } from "./cloud-steps.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { hostName } from "./run-host-check.mjs";
 import { CHOOSE_PLACE, CLOUD_CHOICE, chosenPlace } from "./contracts/start-place.mjs";
@@ -79,7 +79,8 @@ function whyHere(why, { providerId, executionProfile, backend }) {
 
 const account = (executionProfile) => executionProfile?.reference_id === undefined ? "its account" : `account “${executionProfile.reference_id}”`;
 
-export function refusal({ code, executionProfile, alternative }, cloud, backend) {
+export function refusal({ code, executionProfile, alternative, detail }, cloud, backend) {
+  if (code === "cloud_start_refused") return cloudStartRefused(detail);
   if (code === "cloud_task_limit") return taskLimit(alternative);
   if (code === "cloud_usage_limit") return `${cloud} refused the task, because ${account(executionProfile)} reached its limit.`;
   if (code === "cloud_rate_limit") return `${cloud} refused the task, because it is limiting ${account(executionProfile)} for now.`;
@@ -139,6 +140,18 @@ export async function placeForRun(opts, context) {
   return ["not_chosen", "unchecked", "backend"].includes(choice?.destination.why?.reason) ? undefined : choice;
 }
 
+export function askPlace({ backend, requestBackend = performBackendProfileRequest, deadlineMs, onlyIfChosen, parentClaim },
+  { idempotencyKey, providerId, executionProfile, accountFixed, place }) {
+  return requestBackend(backend.profile, {
+    operation: "agent_spawn.choose_place", requiredCapabilities: [CHOOSE_PLACE, ...(onlyIfChosen ? [CLOUD_CHOICE] : [])],
+    body: { schemaVersion: 1, idempotencyKey, providerId, executionProfile, accountFixed,
+      // A caller on another computer is no parent this backend can look up.
+      ...(validSpawnParentClaim(parentClaim) ? { parentClaim } : {}),
+      ...(onlyIfChosen ? { onlyIfChosen } : {}),
+      place },
+  }, { ...backend.transportOptions, ...(deadlineMs === undefined ? {} : { deadlineMs }) }).then(({ result }) => result, () => undefined);
+}
+
 /** Asks once, before anything starts, and turns `opts` into the start with
  * --cloud where the cloud can run it. */
 export async function chooseRunPlace(opts, { requestBackend = performBackendProfileRequest, ...context }) {
@@ -155,14 +168,8 @@ export async function chooseRunPlace(opts, { requestBackend = performBackendProf
   const place = startPlace({ projectId: project.projectId, projectPath, implicitProject: !opts.projectSpecified && !opts.pathSpecified });
   const accountFixed = opts.account !== undefined || opts.noRecovery === true;
   // A check that fails is no reason not to start: the task runs here.
-  ask = (key = idempotencyKey) => requestBackend(backend.profile, {
-    operation: "agent_spawn.choose_place", requiredCapabilities: [CHOOSE_PLACE, ...(onlyIfChosen ? [CLOUD_CHOICE] : [])],
-    body: { schemaVersion: 1, idempotencyKey: key, providerId, executionProfile, accountFixed,
-      // A caller on another computer is no parent this backend can look up.
-      ...(validSpawnParentClaim(parentClaim) ? { parentClaim } : {}),
-      ...(onlyIfChosen ? { onlyIfChosen } : {}),
-      place },
-  }, { ...backend.transportOptions, ...(deadlineMs === undefined ? {} : { deadlineMs }) }).then(({ result }) => result, () => undefined);
+  ask = (key = idempotencyKey) => askPlace({ backend, requestBackend, deadlineMs, onlyIfChosen, parentClaim },
+    { idempotencyKey: key, providerId, executionProfile, accountFixed, place });
   const result = await ask();
   if (result === undefined) return choice(here({ reason: "unchecked" }));
   const destination = chosenPlace(result);
