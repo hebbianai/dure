@@ -3,6 +3,7 @@ import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { Clock3 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { WorkAccount } from "@/components/work/WorkAccount";
+import { WorkKeptProviderMove } from "@/components/work/WorkKeptProviderMove";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
 import {
 	CustomModelDialog,
@@ -307,6 +308,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					<Fact label={t("work.side.about.account")}>
 						<WorkAccount agent={agent} model={launch.currentModel} />
 					</Fact>
+					<WorkKeptProviderMove agent={agent} />
 					{launch.kept && (
 						<KeptChange
 							failure={launch.kept.error}

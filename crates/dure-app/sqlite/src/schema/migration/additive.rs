@@ -420,6 +420,7 @@ mod tests {
             (125, 126),
             (126, 127),
             (127, 128),
+            (128, 129),
         ] {
             assert!(
                 !backup_steps.contains(&expected_additive),

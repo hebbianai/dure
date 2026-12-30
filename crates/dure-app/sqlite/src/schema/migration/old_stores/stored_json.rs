@@ -19,12 +19,12 @@ use agent_orchestration::ports::state::{DeliveryEntry, IdempotencyEntry};
 use dure_app::{
     AgentExecutionProfileV1, AgentGoalRecordV1, AgentManagerChoiceRecordV1,
     AgentPendingAnswerIntentV1, AgentPendingRequestV1, AgentQueuedTurnRecordV1,
-    AgentRecoveryAttemptV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseRecordV1,
-    AgentRuntimeRemovalV1, AgentRuntimeRequestOutcomeV1, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionRecordV1, AgentSpawnJournalEventBodyV1, AgentSpawnJournalReceiptV1,
-    AgentStartTurnIntentV1, AgentTimelineCommitReceiptV1, AgentTimelineItemBodyV1,
-    BrowserProfileSpecV1, ChildResultNoticeV1, ChildResultPolicyV1, ClientLinkConsentV1,
-    ClientLinkDestinationV1, ClientLinkRelayConsentV1, ClientOutboxEntryV1,
+    AgentRecoveryAttemptV1, AgentRuntimeAtRestMoveV1, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeCloseRecordV1, AgentRuntimeRemovalV1, AgentRuntimeRequestOutcomeV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionRecordV1, AgentSpawnJournalEventBodyV1,
+    AgentSpawnJournalReceiptV1, AgentStartTurnIntentV1, AgentTimelineCommitReceiptV1,
+    AgentTimelineItemBodyV1, BrowserProfileSpecV1, ChildResultNoticeV1, ChildResultPolicyV1,
+    ClientLinkConsentV1, ClientLinkDestinationV1, ClientLinkRelayConsentV1, ClientOutboxEntryV1,
     ClientViewPresentationV1, GitCheckoutRemovalReceiptV1, OperationEventBodyV1,
     PluginApplyJournalEventBodyV2, PluginApplyJournalReceiptV2,
     PluginNativeOwnershipLedgerEventBodyV2, PluginNativeOwnershipReceiptV2, ProviderIdV1,
@@ -142,6 +142,10 @@ const READS: &[(&str, Read)] = &[
     (
         "agent_recoveries.record_json",
         read::<AgentRecoveryAttemptV1>,
+    ),
+    (
+        "agent_runtime_at_rest_changes.move_to_json",
+        read::<AgentRuntimeAtRestMoveV1>,
     ),
     (
         "agent_runtime_closes.record_json",

@@ -22,6 +22,18 @@ describe("the change an agent keeps for its rest, as its backend shows it (#3902
     expect(parseAgentRuntimeAtRest({ ...waiting, cause: "deadline_passed" })?.cause).toBe("deadline_passed");
   });
 
+  it("reads a move to another provider only where it stands alone (#2857)", () => {
+    const moveTo = { providerId: "codex", account: { id: "codex-work" } };
+    const move = { ...waiting, choice: { moveTo } };
+    expect(parseAgentRuntimeAtRest(move)).toEqual(move);
+    for (const choice of [
+      { ...waiting.choice, moveTo },
+      { moveTo: { providerId: "codex" } },
+      { moveTo: { account: { id: null } } },
+      { moveTo: true },
+    ]) expect(parseAgentRuntimeAtRest({ ...waiting, choice })).toBeUndefined();
+  });
+
   it("reads the stop its agent goes on from, and passes over one it can't read (#4621)", () => {
     const goesOnFrom = "epoch-1:stop-1";
     expect(parseAgentRuntimeAtRest({ ...waiting, goesOnFrom })?.goesOnFrom).toBe(goesOnFrom);

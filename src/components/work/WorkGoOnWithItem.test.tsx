@@ -29,6 +29,7 @@ const calls = vi.hoisted(() => ({
 	registry: vi.fn<() => unknown>(),
 	move: vi.fn(),
 	moves: vi.fn(async (_profile: string, _target: string, _terminal: boolean, _atRest?: boolean): Promise<boolean | undefined> => true),
+	keeps: vi.fn(async (_profile: string | undefined): Promise<boolean> => false),
 	launch: vi.fn<() => unknown>(),
 	toast: vi.fn(),
 	error: vi.fn(),
@@ -47,6 +48,10 @@ vi.mock("@/lib/agents/agentCredentialPort", () => ({ agentCredentialPort: () => 
 vi.mock("@/lib/agents/providerMove", async (original) => ({
 	...(await original<typeof import("@/lib/agents/providerMove")>()),
 	backendMovesAgent: calls.moves,
+}));
+vi.mock("@/lib/agents/agentRuntimeAtRest", async (original) => ({
+	...(await original<typeof import("@/lib/agents/agentRuntimeAtRest")>()),
+	backendKeepsProviderMove: calls.keeps,
 }));
 vi.mock("@/lib/toast", async (original) => ({
 	...(await original<typeof import("@/lib/toast")>()),
@@ -202,7 +207,7 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		titleMenu();
 		await choose("Codex work");
 		const dialog = await screen.findByRole("dialog");
-		expect(within(dialog).getByText(t("agents.move.stopAndGoOn", { provider: "Codex" }))).toBeTruthy();
+		expect(within(dialog).getByText(t("agents.move.ask", { provider: "Codex" }))).toBeTruthy();
 		fireEvent.click(within(dialog).getByRole("button", { name: t("common.cancel") }));
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 		expect(calls.move).toHaveBeenCalledOnce();
@@ -213,7 +218,7 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		calls.move.mockRejectedValueOnce(busyAt(7));
 		titleMenu();
 		await choose("Codex work");
-		fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: t("agents.move.stopAndGoOnAction", { provider: "Codex" }) }));
+		fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: t("agents.move.stopNow") }));
 		await waitFor(() => expect(calls.move).toHaveBeenCalledTimes(2));
 		expect(calls.move).toHaveBeenLastCalledWith("codex-work", { targetProviderId: "codex", stopAtRevision: 7 });
 		expect(screen.queryByRole("dialog")).toBeNull();
@@ -222,6 +227,41 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 	const notAllowed = () =>
 		new DureBackendRequestError("project_accounts_not_allowed", "not one of them", { kind: "operation", disposition: "terminal" });
 	const goOnThere = t("agents.projectAccounts.goOnWithButton", { provider: "Codex", account: "Codex work" });
+
+	it("waits for the turn's end where the backend keeps the move", async () => {
+		calls.keeps.mockResolvedValueOnce(true);
+		calls.move.mockRejectedValueOnce(busyAt(7)).mockResolvedValueOnce({ kind: "scheduled", conversationId: null });
+		titleMenu();
+		await choose("Codex work");
+		fireEvent.click(await screen.findByRole("button", { name: t("agents.move.whenIdle") }));
+		await waitFor(() => expect(calls.toast).toHaveBeenCalledWith(t("agents.move.waits", { provider: "Codex" })));
+		// It names no stop: nothing ends the agent's work.
+		expect(calls.move).toHaveBeenLastCalledWith("codex-work", { targetProviderId: "codex", whenIdle: true });
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("offers no second wait for one that couldn't be kept, and stops the work only when asked", async () => {
+		calls.keeps.mockResolvedValueOnce(true);
+		calls.move.mockRejectedValueOnce(busyAt(7)).mockRejectedValueOnce(busyAt(8));
+		titleMenu();
+		await choose("Codex work");
+		fireEvent.click(await screen.findByRole("button", { name: t("agents.move.whenIdle") }));
+		await waitFor(() => expect(calls.move).toHaveBeenCalledTimes(2));
+		const stop = await screen.findByRole("button", { name: t("agents.move.stopNow") });
+		expect(screen.queryByRole("button", { name: t("agents.move.whenIdle") })).toBeNull();
+		fireEvent.click(stop);
+		await waitFor(() =>
+			expect(calls.move).toHaveBeenLastCalledWith("codex-work", { targetProviderId: "codex", stopAtRevision: 8 }),
+		);
+	});
+
+	it("offers no wait where the backend keeps none", async () => {
+		calls.move.mockRejectedValueOnce(busyAt(7));
+		titleMenu();
+		await choose("Codex work");
+		await screen.findByRole("dialog");
+		expect(screen.queryByRole("button", { name: t("agents.move.whenIdle") })).toBeNull();
+	});
 
 	it("asks before it leaves the project's accounts, and again before it stops work", async () => {
 		useStore.setState({ projects: [{ id: chat.projectId, name: "Docs site", path: "/docs" }] as never });
@@ -235,7 +275,7 @@ describe("Go on with another provider, in a Work menu (#2857)", () => {
 		expect(calls.move).toHaveBeenCalledOnce();
 		expect(calls.authorize).not.toHaveBeenCalled();
 		fireEvent.click(within(question).getByRole("button", { name: goOnThere }));
-		const stop = await screen.findByRole("button", { name: t("agents.move.stopAndGoOnAction", { provider: "Codex" }) });
+		const stop = await screen.findByRole("button", { name: t("agents.move.stopNow") });
 		expect(calls.authorize).toHaveBeenLastCalledWith("project_accounts_allow_manual_move", {
 			agentId: "chatty",
 			target: { kind: "account", providerId: "codex", accountId: "codex-work" },

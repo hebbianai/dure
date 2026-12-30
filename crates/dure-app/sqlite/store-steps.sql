@@ -2669,6 +2669,9 @@ CREATE TABLE IF NOT EXISTS agent_wake_policies (
 ALTER TABLE schedules ADD COLUMN removal_pause_revision INTEGER;
 
 -- step 127 -> 128 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN move_to_json TEXT;
+
+-- step 128 -> 129 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS agent_notice_parents (
     agent_id TEXT NOT NULL,
     parent_id TEXT NOT NULL CHECK (parent_id <> agent_id),

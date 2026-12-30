@@ -800,24 +800,24 @@ async fn every_column_stored_json_lists_is_one_the_store_has() {
 }
 
 #[tokio::test]
-async fn main_v127_gains_notice_routes_and_keeps_the_schedule_pause() {
+async fn main_v128_gains_notice_routes_and_keeps_the_schedule_pause() {
     let rows = Rows::read();
     let directory = tempfile::tempdir().unwrap();
     let steps = steps::record().await;
     let main = newest(
         directory.path(),
         &rows,
-        &steps[..steps.partition_point(|s| s.to <= 127)],
+        &steps[..steps.partition_point(|s| s.to <= 128)],
     )
     .await
     .unwrap();
-    assert_eq!(main.version, 127);
+    assert_eq!(main.version, 128);
     main.connection.close().await.unwrap();
     let store = SqliteDomainStore::open(directory.path().join("built.sqlite"))
         .await
         .unwrap();
     assert!(store.notice_parents().await.unwrap().is_empty());
-    assert_eq!(store.schema_info().schema_version, 128);
+    assert_eq!(store.schema_info().schema_version, 129);
     assert!(store.waiting_child_results().await.unwrap().is_empty());
     let pause: i64 = sqlx::query_scalar(
         "SELECT removal_pause_revision FROM schedules WHERE schedule_id='paused-by-removal'",

@@ -11,6 +11,7 @@ import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import {
 	type AgentWaitingChangeEdit,
 	agentWaitingChange,
+	backendKeepsProviderMove,
 	backendWaitsForRest,
 	waitingChangeAsks,
 	waitingChangeRequest,
@@ -215,7 +216,7 @@ async function transitionOnce(
 		targetLaunchSelection,
 		targetLaunchSelectionUpdate: askedLaunchSelectionUpdate,
 		credentialAction: askedCredentialAction,
-		targetProviderId,
+		targetProviderId: askedProviderId,
 		shareConversations,
 		projectAccountsOverride,
 		keepCurrentLogin,
@@ -315,11 +316,13 @@ async function transitionOnce(
 	const targetLaunchSelectionUpdate = asked
 		? asked.targetLaunchSelectionUpdate
 		: askedLaunchSelectionUpdate;
+	const targetProviderId = asked ? asked.moveTo?.provider : askedProviderId;
+	const chosenAccount = asked?.moveTo?.account ?? asked?.account;
 	// A Chat starts on the login its agent runs on, unless another waits.
 	const credentialAction: AgentRuntimeCredentialAction | undefined = !asked
 		? askedCredentialAction
-		: asked.account
-			? { targetCredentialId: asked.account.id }
+		: chosenAccount
+			? { targetCredentialId: chosenAccount.id }
 			: asked.targetInteractionProfile === "structured_protocol"
 				? {
 						targetCredentialId:
@@ -552,7 +555,7 @@ async function transitionOnce(
 		atRest !== undefined &&
 		!atRest.now &&
 		sourceStopPolicy === "preserve" &&
-		(await backendWaitsForRest(observation.backendProfileId));
+		(await (asked?.moveTo ? backendKeepsProviderMove : backendWaitsForRest)(observation.backendProfileId));
 	if (assertSelectedAuthority) await assertSelectedAuthority();
 	beforeTransition?.();
 	const change = {

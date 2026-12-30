@@ -25,7 +25,6 @@ function header(attentionCount?: number, programStatusCount?: number) {
 			isDropTarget={false}
 			canClose
 			onActivate={vi.fn()}
-			onAddAgent={vi.fn()}
 			onAddTerminal={vi.fn()}
 			attentionCount={attentionCount}
 			programStatusCount={programStatusCount}
@@ -80,7 +79,6 @@ describe("SpacesGroupHeader add menu", () => {
 				isDropTarget={false}
 				canClose
 				onActivate={vi.fn()}
-				onAddAgent={vi.fn()}
 				onAddTerminal={vi.fn()}
 			/>
 		);

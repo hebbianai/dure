@@ -423,7 +423,7 @@ export function queuedChange(
 		return null;
 	}
 	return waiting(
-		change.account || change.model || change.effort
+		change.account || change.model || change.effort || change.moveTo
 			? "account_switch_pending"
 			: "chat_move_pending",
 	);

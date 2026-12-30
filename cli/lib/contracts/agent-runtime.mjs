@@ -127,6 +127,13 @@ export function parseAgentRuntimeAtRest(value) {
     picked[part] = { id: pick.id };
   }
   if (choice.interactionProfile !== undefined) picked.interactionProfile = choice.interactionProfile;
+  // A move to another provider, on one of its logins (#2857), stands alone.
+  if (choice.moveTo !== undefined) {
+    const { providerId, account } = record(choice.moveTo) ? choice.moveTo : {};
+    if (Object.keys(picked).length > 0 || !text(providerId) || !record(account) ||
+        !(account.id === null || text(account.id))) return undefined;
+    picked.moveTo = { providerId, account: { id: account.id } };
+  }
   if (Object.keys(picked).length === 0) return undefined;
   return {
     changeId: value.changeId,
@@ -607,6 +614,10 @@ export const AGENT_RUNTIME_AT_REST_CAPABILITY = "agent_runtime.transition.at_res
 /** What a backend lists when a change it keeps can tell its agent to go on
  * from its limit once the change applied (#4621). */
 export const AGENT_RUNTIME_AT_REST_GOES_ON_CAPABILITY = "agent_runtime.transition.at_rest.goes_on.v1";
+
+/** What a backend lists when it keeps a move to another provider for its
+ * Agent's rest (#2857). */
+export const AGENT_RUNTIME_MOVE_WHEN_IDLE_CAPABILITY = "agent_runtime.transition.provider_move.when_idle.v1";
 
 /** What `source` launches with, a waiting change's model and effort laid over
  * it: the launch selection of a request that carries that choice on. */
