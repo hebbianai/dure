@@ -9,12 +9,14 @@ fn input(provider: &str, at: i64, text: &str) -> Value {
     let timestamp = chrono::DateTime::from_timestamp_millis(at)
         .unwrap()
         .to_rfc3339();
+    let id = format!("{at}-{text}");
     if provider == "claude" {
-        json!({"type":"user","uuid":format!("prompt-{at}"),"timestamp":timestamp,
+        json!({"type":"user","uuid":id,"timestamp":timestamp,
             "message":{"role":"user","content":text}})
     } else {
-        json!({"type":"event_msg","timestamp":timestamp,
-            "payload":{"type":"user_message","message":text}})
+        json!({"type":"response_item","timestamp":timestamp,
+            "payload":{"type":"message","id":id,"role":"user",
+                "content":[{"type":"input_text","text":text}]}})
     }
 }
 
@@ -355,11 +357,7 @@ async fn terminal_load_counts_the_terminal_between_two_chat_periods() {
         let start = crate::now_ms().unwrap();
         move_to_terminal(&state, &binding, start).await;
         let prompts: Vec<_> = (0..44)
-            .map(|n| {
-                let mut prompt = input(provider, start, &format!("task {n}"));
-                prompt["uuid"] = json!(format!("work-{n}"));
-                prompt
-            })
+            .map(|n| input(provider, start, &format!("task {n}")))
             .collect();
         append(&root, provider, &prompts);
         let back = start + 1;
@@ -405,11 +403,7 @@ async fn terminal_load_counts_a_chat_once_after_its_terminal_was_started_again()
         deliver_to_chat(&state, &id, 20).await;
         let start = crate::now_ms().unwrap() + 1;
         let echoes: Vec<_> = (0..20)
-            .map(|n| {
-                let mut echo = input(provider, start - 1, &format!("Chat echo {n}"));
-                echo["uuid"] = json!(format!("echo-{n}"));
-                echo
-            })
+            .map(|n| input(provider, start - 1, &format!("Chat echo {n}")))
             .collect();
         append(&root, provider, &echoes);
         move_to_terminal(&state, &binding, start).await;
