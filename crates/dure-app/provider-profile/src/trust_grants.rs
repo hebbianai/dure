@@ -13,7 +13,7 @@ use crate::trust_ledger::TrustLedger;
 use crate::trust_made::MadeFolder;
 use crate::{
     WORKSPACE_TRUST_RECORDS, WorkspaceTrustRecord, account_folders, claude_shared_state,
-    prepare_provider_default_profile_state, prune_worktree_trust, shared_accounts,
+    kept_settings, prepare_provider_default_profile_state, prune_worktree_trust, shared_accounts,
     takes_folder_trust,
 };
 
@@ -260,6 +260,7 @@ pub fn take_back_folder_trust(
     let grant = grant.normalized();
     let grant = grant.as_ref();
     let (record, settings) = grant.target(dure_home, platform_home)?;
+    let unsettled;
     {
         let Some(ledger) = TrustLedger::existing(dure_home)? else {
             return Err("this answer is not recorded".into());
@@ -271,11 +272,61 @@ pub fn take_back_folder_trust(
         if (record.lists)(&settings, &grant.folder)? {
             (record.untrust)(&settings, &grant.folder)?;
         }
+        unsettled = take_back_unknown_copies(dure_home, record, grant, &ledger);
         ledger.remove_grant(grant)?;
     }
     // What can't be taken back now is tried again at every later prune.
     let _ = prune_worktree_trust(dure_home, platform_home);
-    Ok(())
+    unsettled
+}
+
+/// A Codex account's next launch drops what it took from the person's own
+/// settings, by its record of the last one. Without that record nobody knows
+/// whose its trust is, so it goes now: at worst Dure asks once more. An answer
+/// for that account alone stays.
+fn take_back_unknown_copies(
+    dure_home: &Path,
+    record: &WorkspaceTrustRecord,
+    grant: &FolderTrustGrant,
+    ledger: &TrustLedger,
+) -> Result<(), String> {
+    if record.provider != "codex" || grant.account.is_some() {
+        return Ok(());
+    }
+    let own = ledger.grants()?;
+    let mut refused = Vec::new();
+    for directory in account_folders(&dure_home.join("accounts"))? {
+        let Some(name) = directory.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let answered = own.iter().any(|other| {
+            other.provider == grant.provider
+                && other.account.as_deref() == Some(name)
+                && other.folder == grant.folder
+        });
+        let settings = record.at(&directory);
+        if !name.starts_with("codex-")
+            || answered
+            || kept_settings::knows_the_homes(&directory, record.account_path)
+            || !settings.exists()
+        {
+            continue;
+        }
+        let taken = (record.lists)(&settings, &grant.folder).and_then(|listed| {
+            if listed {
+                (record.untrust)(&settings, &grant.folder)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = taken {
+            refused.push(format!("{name}: {error}"));
+        }
+    }
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused.join("; "))
+    }
 }
 
 impl FolderTrustGrant {

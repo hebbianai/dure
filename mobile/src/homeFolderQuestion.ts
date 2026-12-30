@@ -131,6 +131,11 @@ const OWN_LOGIN_EFFECTS: Readonly<Record<string, string>> = {
 	codex: "home.folderAsk.effectCodexOwnLogin",
 };
 
+/** The person's own login, with the accounts that take their trust from it. */
+const OWN_LOGINS: Readonly<Record<string, string>> = {
+	codex: "home.folderAsk.codexOwnLogin",
+};
+
 function trustEffect(
 	{ provider_id, account }: HubFolderQuestion,
 	provider: string,
@@ -199,14 +204,15 @@ export function renderFolderCard(
 		askHead(question.schedule ?? agent, card.hubLabel),
 		line("needs-you__ask", (server) => title(question, provider, server)),
 	);
-	const account = question.account_name ?? question.account;
-	// An answer for every account names none: what it covers is said below.
-	if (!gone && (account || !OWN_LOGIN_EFFECTS[question.provider_id])) {
+	if (!gone) {
+		const account = question.account_name ?? question.account;
 		item.append(
 			element(
 				"p",
 				"folder-ask__line",
-				account ? t("home.folderAsk.account", { account }) : t("home.folderAsk.ownLogin"),
+				account
+					? t("home.folderAsk.account", { account })
+					: t(OWN_LOGINS[question.provider_id] ?? "home.folderAsk.ownLogin"),
 			),
 		);
 	}

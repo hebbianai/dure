@@ -452,6 +452,14 @@ impl<'a> SettingsKeeper<'a> {
     }
 }
 
+/// Whether the account in `directory` knows what its last launch took from the
+/// home's file `name`. A launch that broke off or a full disk leaves none.
+pub(super) fn knows_the_homes(directory: &Path, name: &str) -> bool {
+    read_record(&directory.join(RECORD_FILE))
+        .settings
+        .contains_key(name)
+}
+
 /// The record at `path`, empty when there is none that can be read.
 fn read_record(path: &Path) -> Record {
     read_settings_file(path)

@@ -685,3 +685,63 @@ fn dures_own_entry_counts_only_while_the_repository_is_trusted() {
     assert_eq!(homes.on_spare("antigravity", &worktree), Ok(false));
     assert_eq!(trusted(&spare), json!([]));
 }
+
+/// A launch that broke off, or a full disk, leaves no record of what an account
+/// took from the person's own settings.
+#[cfg(unix)]
+#[test]
+fn an_answer_taken_back_leaves_no_copy_whose_origin_is_unknown() {
+    for project in [false, true] {
+        let homes = Homes::new();
+        let dure = homes.home.join(".dure");
+        std::fs::create_dir_all(homes.home.join(".codex")).unwrap();
+        std::fs::write(homes.home.join(".codex/config.toml"), "# mine\n").unwrap();
+        let folder = homes.project.to_str().unwrap();
+        let account = |name| dure.join("accounts").join(format!("codex-{name}"));
+        let prepare = |name| {
+            let root = account(name);
+            std::fs::create_dir_all(&root).unwrap();
+            prepare_provider_profile_launch("codex", &dure, &homes.home, &root, None).unwrap();
+            workspace_trusted("codex", &root, &homes.project).unwrap()
+        };
+        let answer = |account: Option<&str>| FolderTrustGrant {
+            provider: "codex".into(),
+            account: account.map(str::to_owned),
+            folder: folder.into(),
+            answered_on: TrustAnsweredOn::Window,
+            phone: None,
+            at_ms: 7,
+        };
+        let names = ["work", "lost", "answered"];
+        for name in names {
+            assert_eq!(prepare(name), Ok(false));
+        }
+        let alone = answer(Some("codex-answered"));
+        assert_eq!(
+            grant_folder_trust(&dure, &homes.home, &alone, || Ok(())),
+            Ok(true)
+        );
+        let share = || {
+            if project {
+                grant_project_trust(&dure, &homes.home, folder, 7, || Ok(())).unwrap();
+            } else {
+                grant_folder_trust(&dure, &homes.home, &answer(None), || Ok(())).unwrap();
+            }
+        };
+        share();
+        for name in names {
+            assert_eq!(prepare(name), Ok(true), "{name}");
+        }
+        for name in ["lost", "answered"] {
+            std::fs::remove_file(account(name).join(".dure-written-settings-v2")).unwrap();
+        }
+        take_back_folder_trust(&dure, &homes.home, &answer(None)).unwrap();
+        assert_eq!(prepare("work"), Ok(false));
+        assert_eq!(prepare("lost"), Ok(false));
+        assert_eq!(prepare("answered"), Ok(true));
+        share();
+        for name in names {
+            assert_eq!(prepare(name), Ok(true), "{name} after a new answer");
+        }
+    }
+}
