@@ -5739,3 +5739,168 @@ async fn a_recovery_gives_no_message_its_sender_deleted_while_it_waited() {
         "Your previous turn stopped at a usage limit. Continue where you left off."
     );
 }
+
+#[tokio::test]
+async fn agents_with_recovery_skips_closed_parked_hibernated_and_native_chats() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("recovery-candidates.sqlite")).await;
+    let agent_id = interaction_binding().agent_id;
+
+    // Open structured chat with active recovery policy is included.
+    assert!(
+        store
+            .agents_with_recovery()
+            .await
+            .unwrap()
+            .contains(&agent_id)
+    );
+
+    // Hibernated (`source_stopped`) chat with no unfinished attempt is excluded.
+    let plan = {
+        let source = store
+            .agent_runtime_selection(&agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let (operation_id, idempotency_key) =
+            agent_runtime_transition_identity("hibernate-chat").unwrap();
+        AgentRuntimeTransitionIntentV1 {
+            schema_version: 1,
+            operation_id,
+            idempotency_key,
+            source,
+            source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                binding: interaction_binding(),
+            },
+            source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+            provider_conversation_ref: AgentProviderConversationPlanV1::from_option(
+                interaction_binding().provider_conversation_ref,
+            )
+            .unwrap(),
+            target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            target_execution_profile: interaction_binding().execution_profile,
+            target_launch_selection: None,
+            workspace_move: None,
+            requested_at_ms: 200,
+            pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
+        }
+    };
+    store
+        .admit_deferred_agent_runtime_transition(&plan)
+        .await
+        .unwrap();
+    store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: plan.operation_id.clone(),
+            expected_journal_revision: 1,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: 210,
+        })
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .agents_with_recovery()
+            .await
+            .unwrap()
+            .contains(&agent_id),
+        "a hibernated chat with no unfinished recovery attempt must not be scanned"
+    );
+
+    // Parked (`repair_required`) chat with no unfinished attempt is excluded.
+    sqlx::query(
+        "UPDATE agent_runtime_transitions SET state = 'repair_required' WHERE operation_id = ?1",
+    )
+    .bind(plan.operation_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert!(
+        !store
+            .agents_with_recovery()
+            .await
+            .unwrap()
+            .contains(&agent_id),
+        "a parked repair_required chat with no unfinished attempt must not be scanned"
+    );
+
+    // An unfinished recovery attempt still keeps the agent included even while
+    // a transition is active.
+    sqlx::query(
+        "INSERT INTO agent_recoveries (attempt_id, agent_id, record_json) \
+         VALUES ('unfinished-attempt', ?1, '{\"stopped\":null}')",
+    )
+    .bind(agent_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert!(
+        store
+            .agents_with_recovery()
+            .await
+            .unwrap()
+            .contains(&agent_id),
+        "an unfinished recovery attempt must always remain in agents_with_recovery"
+    );
+    sqlx::query("DELETE FROM agent_recoveries WHERE attempt_id = 'unfinished-attempt'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    // Clear active transition and mark the chat effectively closed.
+    sqlx::query("DELETE FROM agent_runtime_transitions WHERE operation_id = ?1")
+        .bind(plan.operation_id.as_str())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .agents_with_recovery()
+            .await
+            .unwrap()
+            .contains(&agent_id)
+    );
+    sqlx::query(
+        "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, \
+         journal_revision, record_json, created_at_ms, updated_at_ms) \
+         VALUES ('close-chat-1', 'close-chat-key-1', ?1, 'stopped', 2, \
+                 '{\"intent\":{\"source\":{\"revision\":1}}}', 300, 310)",
+    )
+    .bind(agent_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert!(
+        !store
+            .agents_with_recovery()
+            .await
+            .unwrap()
+            .contains(&agent_id),
+        "an effectively closed chat must not be scanned by agents_with_recovery"
+    );
+
+    // Removing the close and switching the agent's selection to native_cli also
+    // excludes its old structured session from the conversation recovery scan.
+    sqlx::query("DELETE FROM agent_runtime_closes WHERE operation_id = 'close-chat-1'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE agent_runtime_selections SET interaction_profile = 'native_cli' WHERE agent_id = ?1",
+    )
+    .bind(agent_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert!(
+        !store
+            .agents_with_recovery()
+            .await
+            .unwrap()
+            .contains(&agent_id),
+        "a native_cli agent's historical chat session must not be scanned for conversation recovery"
+    );
+}

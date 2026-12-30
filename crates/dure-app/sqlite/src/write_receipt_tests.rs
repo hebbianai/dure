@@ -330,3 +330,115 @@ async fn an_effectively_stopped_agent_trims_all_current_runtime_receipts() {
         "a settled stopped agent must not keep source receipts indefinitely"
     );
 }
+
+#[tokio::test]
+async fn a_trim_clears_duplicate_and_aged_source_retained_transitions_without_touching_others() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("retained-trim.sqlite")).await;
+    let now = 20 * DAY_MS;
+    let hour = 60 * 60 * 1000;
+
+    let insert = |op: &str, state: &str, updated_at_ms: i64| {
+        let pool = store.pool.clone();
+        let op = op.to_owned();
+        let state = state.to_owned();
+        async move {
+            sqlx::query(
+                "INSERT INTO agent_runtime_transitions (operation_id, idempotency_key, agent_id, \
+                 state, journal_revision, record_json, created_at_ms, updated_at_ms) \
+                 VALUES (?1, ?1, 'agent-1', ?2, 2, '{}', ?3, ?3)",
+            )
+            .bind(op)
+            .bind(state)
+            .bind(updated_at_ms)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+
+    // Older duplicates past 1 hour: removed.
+    insert("retained-old-1", "source_retained", now - 3 * DAY_MS).await;
+    insert("retained-old-2", "source_retained", now - 2 * hour).await;
+    // Older duplicate referenced by a transition request receipt: preserved.
+    insert("retained-requested", "source_retained", now - 10 * DAY_MS).await;
+    sqlx::query(
+        "INSERT INTO agent_runtime_transition_requests \
+         (idempotency_key, agent_id, fingerprint, outcome_json) \
+         VALUES ('req-1', 'agent-1', 'fp-1', \
+                 '{\"kind\":\"transition\",\"operationId\":\"retained-requested\"}')",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    // Recent duplicate within 1 hour: kept briefly for replay.
+    insert(
+        "retained-recent-dup",
+        "source_retained",
+        now - 30 * 60 * 1000,
+    )
+    .await;
+    // Newest retained row for agent-1 (newer than recent-dup, within 7 days): kept.
+    insert("retained-newest", "source_retained", now - 10 * 60 * 1000).await;
+    // Non-retained states must never be deleted by upkeep.
+    insert("committed-old", "committed", now - 15 * DAY_MS).await;
+    insert("stopped-old", "source_stopped", now - 15 * DAY_MS).await;
+
+    // While agent-1 has an unfinished recovery attempt, upkeep keeps all of
+    // its source_retained rows intact (recovery derives operation IDs via hash).
+    sqlx::query(
+        "INSERT INTO agent_recoveries (attempt_id, agent_id, record_json) \
+         VALUES ('rec-1', 'agent-1', '{\"stopped\":null}')",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    trim_at(&store, now).await;
+
+    async fn remaining(pool: &sqlx::SqlitePool) -> Vec<String> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT operation_id FROM agent_runtime_transitions ORDER BY rowid",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+    assert_eq!(
+        remaining(&store.pool).await,
+        vec![
+            "retained-old-1",
+            "retained-old-2",
+            "retained-requested",
+            "retained-recent-dup",
+            "retained-newest",
+            "committed-old",
+            "stopped-old",
+        ]
+    );
+
+    // Once the recovery finishes, older duplicates past 1 hour are removed
+    // while referenced, recent-duplicate, newest, and non-retained rows stay.
+    sqlx::query("DELETE FROM agent_recoveries WHERE attempt_id = 'rec-1'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    trim_at(&store, now).await;
+    assert_eq!(
+        remaining(&store.pool).await,
+        vec![
+            "retained-requested",
+            "retained-recent-dup",
+            "retained-newest",
+            "committed-old",
+            "stopped-old",
+        ]
+    );
+
+    // After 8 more days, unreferenced source_retained rows age out while
+    // referenced, committed, and source_stopped rows remain untouched.
+    trim_at(&store, now + 8 * DAY_MS).await;
+    assert_eq!(
+        remaining(&store.pool).await,
+        vec!["retained-requested", "committed-old", "stopped-old"]
+    );
+}

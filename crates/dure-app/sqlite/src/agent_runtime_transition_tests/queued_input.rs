@@ -627,3 +627,59 @@ async fn a_switch_does_not_queue_the_message_of_the_turn_it_cut_again() {
         None
     );
 }
+
+#[tokio::test]
+async fn agents_with_queued_turns_skips_effectively_closed_chats_and_native_agents() {
+    let root = TempDir::new().unwrap();
+    let store = agent_with_conversation(&root, &chat_selection()).await;
+    let agent_id = chat_selection().agent_id;
+    store
+        .enqueue_agent_turn(&input("queued-1", 120), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.agents_with_queued_turns().await.unwrap(),
+        std::slice::from_ref(&agent_id)
+    );
+
+    // Effectively closed chat must not be scanned for queued turns.
+    sqlx::query(
+        "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, \
+         journal_revision, record_json, created_at_ms, updated_at_ms) \
+         VALUES ('close-queued-1', 'close-queued-key-1', ?1, 'stopped', 2, \
+                 '{\"intent\":{\"source\":{\"revision\":1}}}', 130, 140)",
+    )
+    .bind(agent_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert!(
+        store.agents_with_queued_turns().await.unwrap().is_empty(),
+        "an effectively closed chat must not wake queued-turn recovery"
+    );
+
+    // A reopened chat (higher selection revision) becomes eligible again.
+    sqlx::query(
+        "UPDATE agent_runtime_selections \
+         SET revision = 2, selected_by_operation_id = 'reopen-1' \
+         WHERE agent_id = ?1",
+    )
+    .bind(agent_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        store.agents_with_queued_turns().await.unwrap(),
+        std::slice::from_ref(&agent_id)
+    );
+
+    // A native_cli selection with leftover chat queue rows is also skipped.
+    sqlx::query(
+        "UPDATE agent_runtime_selections SET interaction_profile = 'native_cli' WHERE agent_id = ?1",
+    )
+    .bind(agent_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert!(store.agents_with_queued_turns().await.unwrap().is_empty());
+}

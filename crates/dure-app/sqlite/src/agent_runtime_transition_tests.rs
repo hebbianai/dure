@@ -1613,3 +1613,130 @@ async fn native_usage_reads_the_binding_and_current_name_without_an_agent_probe(
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].name, "Reviewer");
 }
+
+#[tokio::test]
+async fn discard_admitted_transition_removes_only_unreferenced_admitted_rows() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    let source = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+
+    // Admitted row with matching revision is discarded.
+    let (plan, admitted) = admit_login_switch(&store, &source).await;
+    assert!(
+        !store
+            .discard_admitted_agent_runtime_transition(
+                &plan.operation_id,
+                admitted.journal_revision + 1,
+            )
+            .await
+            .unwrap(),
+        "mismatched journal_revision must not delete the row"
+    );
+    assert!(
+        store
+            .discard_admitted_agent_runtime_transition(
+                &plan.operation_id,
+                admitted.journal_revision,
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .agent_runtime_transition(&plan.operation_id)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // An admitted row referenced by a request receipt or while an unfinished
+    // recovery owns the agent must not be discarded.
+    let (plan_req, admitted_req) = admit_login_switch(&store, &source).await;
+    sqlx::query(
+        "INSERT INTO agent_runtime_transition_requests \
+         (idempotency_key, agent_id, fingerprint, outcome_json) \
+         VALUES ('req-discard', 'agent-1', 'fp', ?1)",
+    )
+    .bind(format!(
+        "{{\"kind\":\"transition\",\"operationId\":\"{}\"}}",
+        plan_req.operation_id.as_str()
+    ))
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert!(
+        !store
+            .discard_admitted_agent_runtime_transition(
+                &plan_req.operation_id,
+                admitted_req.journal_revision,
+            )
+            .await
+            .unwrap()
+    );
+    sqlx::query(
+        "DELETE FROM agent_runtime_transition_requests WHERE idempotency_key = 'req-discard'",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_recoveries (attempt_id, agent_id, record_json) \
+         VALUES ('rec-discard', 'agent-1', '{\"stopped\":null}')",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert!(
+        !store
+            .discard_admitted_agent_runtime_transition(
+                &plan_req.operation_id,
+                admitted_req.journal_revision,
+            )
+            .await
+            .unwrap()
+    );
+    sqlx::query("DELETE FROM agent_recoveries WHERE attempt_id = 'rec-discard'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .discard_admitted_agent_runtime_transition(
+                &plan_req.operation_id,
+                admitted_req.journal_revision,
+            )
+            .await
+            .unwrap()
+    );
+
+    // An advanced (source_stopped) row must never be discarded.
+    let (plan2, _) = admit_login_switch(&store, &source).await;
+    let stopped = store
+        .advance_agent_runtime_transition(&advance(
+            &plan2.operation_id,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            120,
+        ))
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .discard_admitted_agent_runtime_transition(
+                &plan2.operation_id,
+                stopped.journal_revision,
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .agent_runtime_transition(&plan2.operation_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}

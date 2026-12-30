@@ -2775,7 +2775,15 @@ impl AgentRecoveryStore for SqliteDomainStore {
         Box::pin(async move {
             let rows = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!("SELECT DISTINCT sessions.agent_id FROM agent_interaction_sessions AS sessions \
                 JOIN provider_recovery_policies AS policies ON sessions.provider_id = policies.provider_id \
-                WHERE {RECOVERS} OR json_array_length(policies.record_json, '$.goOnWith') > 0 \
+                WHERE ({RECOVERS} OR json_array_length(policies.record_json, '$.goOnWith') > 0) \
+                  AND NOT EXISTS (SELECT 1 FROM agent_runtime_selections AS selections \
+                      WHERE selections.agent_id = sessions.agent_id \
+                        AND selections.interaction_profile != 'structured_protocol') \
+                  AND NOT EXISTS (SELECT 1 FROM agent_runtime_selections AS selections \
+                      JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE} \
+                      WHERE selections.agent_id = sessions.agent_id AND closes.state = 'stopped') \
+                  AND NOT EXISTS (SELECT 1 FROM agent_runtime_transitions AS transitions \
+                      WHERE transitions.agent_id = sessions.agent_id AND transitions.{ACTIVE_TRANSITION}) \
                 UNION SELECT agent_id FROM agent_recoveries WHERE {UNFINISHED}")))
                 .fetch_all(&self.pool).await.map_err(|error| map_sqlx("agents_with_recovery", error))?;
             rows.into_iter()
