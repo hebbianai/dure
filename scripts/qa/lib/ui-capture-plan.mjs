@@ -128,6 +128,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "pane-restart": {
+    page: "scripts/qa/one-interface.fixture.html",
+    viewport: { width: 920, height: 800 },
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["rest", "working", "ssh", "turn", "background", "older", "terminal"].map((state) => "restart-" + state + "-" + lang)),
+    about: "Restart choices in an agent or terminal pane",
+  },
   "one-interface": {
     page: "scripts/qa/one-interface.fixture.html",
     viewport: { width: 1480, height: 940 },
@@ -239,7 +246,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
-    scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "waits", "waits-narrow",
+    scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "cloud-refused", "cloud-refused-long-ko", "waits", "waits-narrow",
       "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko",
       "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko",
       "always-off", "always-off-ko", "always-off-narrow", "always-off-narrow-ko", "always-on", "always-on-narrow-ko"],

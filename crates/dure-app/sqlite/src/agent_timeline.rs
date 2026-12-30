@@ -4949,11 +4949,21 @@ async fn write_turn_outcome_on(
     } else {
         None
     };
-    let lost_start = !from_recovery
-        && prepared_background
-        && unconfirmed
+    let background_start = !from_recovery
+        && (prepared_background || reserved)
         && receipt.state == AgentTurnEffectStateV1::Failed
         && has_turn_started_on(connection, binding, &receipt.intent).await?;
+    if background_start && !unanswered {
+        // Dispatch heard the notice in the claim transaction. Undo it with
+        // the refusal, even if the caller stopped waiting for the reply.
+        crate::child_result_notices::refused_on(
+            connection,
+            session,
+            &receipt.intent.client_message_id,
+        )
+        .await?;
+    }
+    let lost_start = background_start && unconfirmed;
     let retry_own = !reserved
         && retry_unanswered
         && unanswered

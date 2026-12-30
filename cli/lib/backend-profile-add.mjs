@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -37,13 +37,16 @@ import {
 } from "./backend-profiles.mjs";
 import {
   pinBackendSshMaterial,
+  removeFolder,
   selectBackendSshMaterial,
+  selectKnownHosts,
 } from "./backend-ssh-material.mjs";
 import { pinnedCopy, profileKnownHostsName } from "./backend-ssh-options.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import {
   describeSshDestination,
   describeSshFailure,
+  isExplained,
   exchangeOverSshProfile,
 } from "./backend-ssh-dial.mjs";
 import { BackendTransportError } from "./backend-transport-error.mjs";
@@ -217,7 +220,7 @@ function profileAuth(profileId, host, homeDirectory) {
   }
   return {
     auth: { kind: "identity_file", reference: `credential-profile:${profileId}` },
-    keyPath: host.keyPath.startsWith("~/")
+    keyPath: host.keyPath.startsWith("~/") || (process.platform === "win32" && host.keyPath.startsWith("~\\"))
       ? join(homeDirectory, host.keyPath.slice(2))
       : host.keyPath,
   };
@@ -243,8 +246,8 @@ function sshProfile(profileId, host, auth, endpoint, expected) {
   };
 }
 
-function selectProbeMaterial(knownHostsFile, keyPath, alias) {
-  const selected = { knownHostsFile: selectBackendSshMaterial(knownHostsFile) };
+function selectProbeMaterial(knownHostsFile, keyPath, alias, environment) {
+  const selected = { knownHostsFile: selectKnownHosts(knownHostsFile, environment) };
   if (keyPath !== undefined) {
     try {
       if (!isAbsolute(keyPath)) throw new Error("relative key path");
@@ -254,7 +257,7 @@ function selectProbeMaterial(knownHostsFile, keyPath, alias) {
     }
   }
   return Object.freeze({
-    pin: () => pinBackendSshMaterial(selected),
+    pin: () => pinBackendSshMaterial(selected, environment),
     ...(alias === undefined ? {} : { route: Object.freeze({ sshConfigAlias: alias }) }),
   });
 }
@@ -326,7 +329,7 @@ async function readRemoteDescriptor(run) {
   );
   if (exchange?.kind !== "success") {
     fail("backend_profiles_add_ssh_failed", {
-      detail: describeSshFailure(exchange), loginDenied: exchange?.loginDenied,
+      detail: describeSshFailure(exchange), explained: isExplained(exchange),
     });
   }
   return parseRemoteDescriptor(exchange.stdout);
@@ -465,7 +468,7 @@ export async function withRegisteredSshHost(
   try {
     const candidateKnownHosts = join(probeDirectory, "known_hosts");
     writeFileSync(candidateKnownHosts, knownHosts, { mode: 0o600, flag: "wx" });
-    const material = selectProbeMaterial(candidateKnownHosts, keyPath, alias);
+    const material = selectProbeMaterial(candidateKnownHosts, keyPath, alias, environment);
     const dials = hostDials(draft, material, sshExchange, stillTrusted);
     const hostName = typeof host.name === "string" && host.name.trim() ? host.name.trim() : undefined;
     let pinnedProfile;
@@ -502,7 +505,7 @@ export async function withRegisteredSshHost(
       },
     });
   } finally {
-    rmSync(probeDirectory, { recursive: true, force: true });
+    removeFolder(probeDirectory);
   }
 }
 

@@ -173,6 +173,7 @@ function whyHere(why: StartPlaceWhy, { provider, elsewhere }: StartPlaceNotice, 
 		case "unused":
 			return t("work.place.why.unused", { cloud });
 		case "refused":
+			if (why.code === "cloud_start_refused") return cloudProvider(provider)?.failure(why.code, why.detail);
 			if (why.code === "cloud_task_limit") return t("work.cloud.taskLimit");
 			if (why.code === "cloud_usage_limit")
 				return elsewhere === undefined

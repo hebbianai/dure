@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
 import { Profiler, useRef } from "react";
 import {
   act,
@@ -94,6 +95,7 @@ vi.mock("@/lib/sessions/managed/managedExactConversationResume", () => refreshMo
 vi.mock("@/lib/agents/agentUpdateBackend", () => ({
   agentUpdateBackend: {
     update: updateMocks.update,
+    restartAnswered: vi.fn(),
     check: vi.fn(),
     startAgain: vi.fn(),
     host: () => updateMocks.host,
@@ -305,7 +307,7 @@ function olderLocalAgent(
   return agent;
 }
 
-const UPDATE_ITEM = "0.2.151 버전으로 업데이트";
+const UPDATE_ITEM = "Dure 0.2.151 버전으로 업데이트";
 
 /** Remote SSH managed Agent shared by the rehost workflow tests. */
 function remoteRehostAgent(
@@ -405,9 +407,9 @@ async function findUpdateMenuItem() {
   return await screen.findByRole("menuitem", { name: UPDATE_ITEM });
 }
 
-async function findRehostMenuItem() {
+async function findRehostMenuItem(terminal = false) {
   openPaneMenu();
-  return await screen.findByRole("menuitem", { name: "현재 빌드로 다시 시작" });
+  return await screen.findByRole("menuitem", { name: terminal ? /^터미널 다시 시작\s*실행 중인 프로그램을 중단합니다\.$/ : /^지금 다시 시작/ });
 }
 
 beforeEach(() => {
@@ -1790,6 +1792,101 @@ describe("PaneChrome", () => {
     });
   }
 
+  function currentAgent(activity: "waiting" | "working") {
+    const agent = localRehostAgent(hmuxManagedBinding("restart", "ws-local"));
+    useBackendCompatibilityStore.setState({
+      localBackend: { profileId: "local", remote: null, kind: "current", version: "0.2.151" },
+    });
+    useStore.setState({
+      agents: [agent], projects: [localProject(agent.projectId, "Project", "/repo")],
+      agentActivity: { [agent.id]: activity },
+      sessionAgentRuntimeState: { [agent.sessionId]: terminalRuntime(activity) },
+    });
+    return agent;
+  }
+
+  it.each(["dropdown", "context"])("groups the two restart choices once in the %s", async (surface) => {
+    const agent = currentAgent("working");
+    const { container } = renderAgentPane(agent);
+    if (surface === "context") fireEvent.contextMenu(container.querySelector(".pane-chrome")!);
+    else openPaneMenu();
+    const menu = await screen.findByRole("menu");
+    const items = within(menu).getAllByRole("menuitem");
+    const entries = items.filter(item => /다시 시작|새로고침/.test(item.textContent!));
+    expect(items[0].textContent).toContain(t("workspace.quickCommands.menu"));
+    expect(items.slice(1, 3)).toEqual(entries);
+    expect(entries.map(item => item.textContent?.trim())).toEqual([
+      "이번 턴이 끝나면 다시 시작", "지금 다시 시작현재 턴을 중단합니다.",
+    ]);
+    expect(entries[0].nextElementSibling).toBe(entries[1]);
+    fireEvent.click(entries[0]);
+    await waitFor(() => expect(updateMocks.update).toHaveBeenCalledWith(expect.objectContaining({ restart: true })));
+    expect(refreshMocks.resumeExactManagedAgentPane).not.toHaveBeenCalled();
+  });
+
+  it("lets a row restart now only through its own mounted pane", async () => {
+    const agent = currentAgent("working");
+    render(
+      <AgentContextMenu agent={agent} presentFork={vi.fn()}>
+        <button type="button">Work row</button>
+      </AgentContextMenu>,
+    );
+    fireEvent.contextMenu(screen.getByText("Work row"));
+    const after = await screen.findByRole("menuitem", { name: "이번 턴이 끝나면 다시 시작" });
+    const now = () => screen.queryByRole("menuitem", { name: /^지금 다시 시작/ });
+    expect(now()).toBeNull();
+    const pane = renderAgentPane(agent);
+    await waitFor(() => expect(now()).toBeTruthy());
+    expect(after.nextElementSibling).toBe(now());
+    pane.unmount();
+    expect(now()).toBeNull();
+    renderAgentPane(agent);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^지금 다시 시작/ }));
+    await waitFor(() => expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledWith(
+      agent.id, `agent:${agent.id}`, "conversation-1", undefined,
+    ));
+    expect(updateMocks.update).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the turn before a deferred Restart even without a reachable run", async () => {
+    const agent = currentAgent("waiting");
+    useBackendCompatibilityStore.setState({ localBackend: null });
+    renderAgentPane(agent);
+    openPaneMenu();
+    const restart = await screen.findByRole("menuitem", { name: "다시 시작" });
+    fireEvent.click(restart);
+    act(() => useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: terminalRuntime("working") } }));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(refreshMocks.resumeExactManagedAgentPane).not.toHaveBeenCalled();
+  });
+
+  it.each(["agent_working", "controller_input_pending"] as const)(
+    "lets the backend protect %s that appeared after Restart was drawn", async (reason) => {
+      const agent = currentAgent("waiting");
+      updateMocks.host.resting = { kind: "ready", scheduled: false };
+      updateMocks.update.mockResolvedValueOnce({ kind: "waiting", reason, message: "" });
+      renderAgentPane(agent);
+      openPaneMenu();
+      const menu = await screen.findByRole("menu");
+      const restart = within(menu).getByRole("menuitem", { name: "다시 시작" });
+      expect(within(menu).queryByRole("menuitem", { name: /새로고침/ })).toBeNull();
+      act(() => {
+        if (reason === "agent_working") {
+          useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: terminalRuntime("working") } });
+        }
+        fireEvent.click(restart);
+      });
+      await waitFor(() => expect(getAgentUpdateRun().rows[0]?.state).toMatchObject({ reason }));
+      expect(refreshMocks.resumeExactManagedAgentPane).not.toHaveBeenCalled();
+      openPaneMenu();
+      const cancel = await screen.findByRole("menuitem", { name: "다시 시작 취소" });
+      expect(cancel.nextElementSibling?.textContent).toBe("지금 다시 시작" +
+        (reason === "agent_working" ? "현재 턴을 중단합니다." : "보내지 않은 글은 사라집니다."));
+      fireEvent.click(cancel);
+      await waitFor(() => expect(getAgentUpdateRun().rows).toHaveLength(0));
+    },
+  );
+
   it("offers no rehost for a local Agent on the installed build: Refresh is enough", async () => {
     const binding = hmuxManagedBinding("local-current", "ws-local");
     const localAgent = localRehostAgent(binding, { projectId: "project-local" });
@@ -1804,9 +1901,9 @@ describe("PaneChrome", () => {
     renderAgentPane(localAgent, { binding, sessionId: binding.sessionId });
     openPaneMenu();
 
-    expect(await screen.findByRole("menuitem", { name: /^새로고침/ })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: /^지금 다시 시작/ })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "현재 빌드로 다시 시작" })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: /버전으로 업데이트/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /Dure .*업데이트/ })).toBeNull();
   });
 
   it.each(["context", "dropdown"] as const)(
@@ -1820,7 +1917,7 @@ describe("PaneChrome", () => {
       } else {
         openPaneMenu();
       }
-      fireEvent.click(await screen.findByRole("menuitem", { name: /^새로고침/ }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^지금 다시 시작/ }));
 
       await waitFor(() => expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledWith(
         agent.id, `agent:${agent.id}`, "conversation-1", undefined,
@@ -1836,12 +1933,13 @@ describe("PaneChrome", () => {
     useStore.setState({ agents: [agent] });
     renderAgentPane(agent);
     openPaneMenu();
-    const refresh = await screen.findByRole("menuitem", { name: /^새로고침/ });
+    const refresh = await screen.findByRole("menuitem", { name: /^지금 다시 시작/ });
     expect(refresh.getAttribute("aria-disabled")).toBe("true");
+    expect(refresh.textContent).toContain(t("workspace.refresh.identityUnavailable"));
     fireEvent.click(refresh);
     expect(refreshMocks.resumeExactManagedAgentPane).not.toHaveBeenCalled();
     act(() => useStore.setState({ agents: [{ ...agent, conversationId: "observed-conversation" }] }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /^새로고침/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^지금 다시 시작/ }));
     await waitFor(() => expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledWith(
       agent.id, `agent:${agent.id}`, "observed-conversation", undefined,
     ));
@@ -1863,7 +1961,7 @@ describe("PaneChrome", () => {
     useStore.setState({ agents: [agent] });
     renderAgentPane(agent);
     openPaneMenu();
-    fireEvent.click(await screen.findByRole("menuitem", { name: /^새로고침/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^지금 다시 시작/ }));
     await waitFor(() => expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledWith(
       agent.id, `agent:${agent.id}`, "host-conversation", undefined,
     ));
@@ -1882,12 +1980,12 @@ describe("PaneChrome", () => {
       const { container } = renderAgentPane(agent);
       const retainedPane = screen.getByTestId("retained-pane");
       openPaneMenu();
-      fireEvent.click(await screen.findByRole("menuitem", { name: /^새로고침/ }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^지금 다시 시작/ }));
       await waitFor(() => expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledOnce());
       expect(retainedPane.parentElement?.hasAttribute("inert")).toBe(true);
       expect(screen.getByRole("status").textContent).toContain("다시 시작하는 중…");
       fireEvent.contextMenu(container.querySelector(".pane-chrome") as HTMLElement);
-      for (const name of [/^새로고침/, UPDATE_ITEM]) {
+      for (const name of [/^지금 다시 시작/, UPDATE_ITEM]) {
         const item = await screen.findByRole("menuitem", { name });
         expect(item.getAttribute("aria-disabled")).toBe("true");
         fireEvent.click(item);
@@ -1898,7 +1996,7 @@ describe("PaneChrome", () => {
       await act(async () => settle());
       expect(screen.getByTestId("retained-pane")).toBe(retainedPane);
       expect(retainedPane.parentElement?.hasAttribute("inert")).toBe(false);
-      expect(screen.getByRole("menuitem", { name: /^새로고침/ }).getAttribute("aria-disabled")).not.toBe("true");
+      expect(screen.getByRole("menuitem", { name: /^지금 다시 시작/ }).getAttribute("aria-disabled")).not.toBe("true");
     },
   );
 
@@ -1907,13 +2005,13 @@ describe("PaneChrome", () => {
     useStore.setState({ agents: [agent] });
     renderAgentPane(agent);
     openPaneMenu();
-    await screen.findByRole("menuitem", { name: "현재 빌드로 다시 시작" });
+    await screen.findByRole("menuitem", { name: /^지금 다시 시작\s*현재 턴을 중단합니다\.$/ });
     expect(screen.queryByRole("menuitem", { name: /^새로고침/ })).toBeNull();
   });
 
-  it("offers Update to on a server's agent whose Host runs an older Dure than its server's, and hands it to Update agents", async () => {
+  function olderRemoteAgent(sessionId: string) {
     const binding = remoteHmuxManagedBinding(
-      "remote-update", "ws-remote", "host-1", "bridge-1",
+      sessionId, "ws-remote", "host-1", "bridge-1",
       undefined, undefined, undefined, undefined, "build",
     );
     const agent = remoteRehostAgent(binding);
@@ -1929,6 +2027,23 @@ describe("PaneChrome", () => {
       }],
     });
     seedAgentHostBuild(agent, "0.2.142", "build");
+    return agent;
+  }
+
+  it("restarts a working SSH agent directly beside its guarded update", async () => {
+    const agent = olderRemoteAgent("remote-now");
+    useStore.setState({ agentActivity: { [agent.id]: "working" } });
+    renderAgentPane(agent);
+    const update = await findUpdateMenuItem();
+    const now = screen.getByRole("menuitem", { name: /^지금 다시 시작\s*현재 턴을 중단합니다\. Dure 0\.2\.151 버전으로 시작합니다\.$/ });
+    expect(update.nextElementSibling).toBe(now);
+    fireEvent.click(now);
+    await waitFor(() => expect(buildRehostMocks.rehostManagedBuild).toHaveBeenCalledOnce());
+    expect(updateMocks.update).not.toHaveBeenCalled();
+  });
+
+  it("offers Update to on a server's agent whose Host runs an older Dure than its server's, and hands it to Update agents", async () => {
+    const agent = olderRemoteAgent("remote-update");
     updateMocks.update.mockResolvedValueOnce({ kind: "updated" });
     renderAgentPane(agent);
 
@@ -1948,23 +2063,7 @@ describe("PaneChrome", () => {
   });
 
   it("gives a server's agent the run refused its build rehost back, since it has no Refresh", async () => {
-    const binding = remoteHmuxManagedBinding(
-      "remote-refused", "ws-remote", "host-1", "bridge-1",
-      undefined, undefined, undefined, undefined, "build",
-    );
-    const agent = remoteRehostAgent(binding);
-    useBackendCompatibilityStore.setState({
-      backends: [{ profileId: "build", remote: null, kind: "current", version: "0.2.151" }],
-      profiles: [testDureBackendProfile("build", "ssh")],
-    });
-    useStore.setState({
-      agents: [agent],
-      projects: [{
-        id: "project-remote", name: "Remote", path: "/srv/repo",
-        kind: "ssh", sshHostId: "host-1", isRepo: true,
-      }],
-    });
-    seedAgentHostBuild(agent, "0.2.142", "build");
+    const agent = olderRemoteAgent("remote-refused");
     updateMocks.update.mockResolvedValueOnce({ kind: "refused", message: "no" });
     renderAgentPane(agent);
 
@@ -2006,7 +2105,7 @@ describe("PaneChrome", () => {
 
       if (source === "local") {
         openPaneMenu();
-        fireEvent.click(await screen.findByRole("menuitem", { name: /^새로고침/ }));
+        fireEvent.click(await screen.findByRole("menuitem", { name: /^지금 다시 시작/ }));
         await waitFor(() =>
           expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledOnce(),
         );
@@ -2045,7 +2144,7 @@ describe("PaneChrome", () => {
     useStore.setState({ agents: [agent] });
     renderAgentPane(agent);
     openPaneMenu();
-    fireEvent.click(await screen.findByRole("menuitem", { name: /^새로고침/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^지금 다시 시작/ }));
     await waitFor(() =>
       expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledOnce(),
     );
@@ -2076,7 +2175,7 @@ describe("PaneChrome", () => {
       </>,
     );
     openPaneMenu();
-    fireEvent.click(await screen.findByRole("menuitem", { name: /^새로고침/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^지금 다시 시작/ }));
     await waitFor(() =>
       expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledOnce(),
     );
@@ -2089,13 +2188,13 @@ describe("PaneChrome", () => {
       // The bar yields to the pending rehost: neither exact resume nor the
       // reconnecting notice shows while the Host is being replaced.
       expect(screen.queryByRole("button", { name: /정확한 대화 재개/ })).toBeNull();
-      expect(screen.queryByRole("button", { name: "새로고침" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "다시 시작" })).toBeNull();
     } finally {
       await act(async () => { finishRehost(); });
     }
     // A failed census with no claim about the Host process is a reconnecting
     // state once the rehost settles: Refresh, never exact resume (#326).
-    expect(screen.getByRole("button", { name: "새로고침" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "다시 시작" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /정확한 대화 재개/ })).toBeNull();
   });
 
@@ -2378,7 +2477,7 @@ describe("PaneChrome", () => {
     expect(paneSignalMocks.requestManagedRecovery).not.toHaveBeenCalled();
     // The run has it in hand: the pane offers no second request.
     openPaneMenu();
-    expect(await screen.findByRole("menuitem", { name: /^새로고침/ })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: /^지금 다시 시작/ })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: UPDATE_ITEM })).toBeNull();
 
     // The agent rests, its Host reports it, and the run asks again.
@@ -2420,7 +2519,7 @@ describe("PaneChrome", () => {
         expect(paneActionSnapshot(paneId)?.actions).not.toContain("refresh"),
       );
       openPaneMenu();
-      const refresh = await screen.findByRole("menuitem", { name: /^새로고침/ });
+      const refresh = await screen.findByRole("menuitem", { name: /^지금 다시 시작/ });
       expect(refresh.getAttribute("aria-disabled")).toBe("true");
       await act(async () => finish({ kind: "updated" }));
       expect(refreshMocks.resumeExactManagedAgentPane).not.toHaveBeenCalled();
@@ -2459,7 +2558,7 @@ describe("PaneChrome", () => {
       sessionId: binding.sessionId,
     });
 
-    expect(await findRehostMenuItem()).toBeTruthy();
+    expect(await findRehostMenuItem(true)).toBeTruthy();
   });
 
   it("routes an old SSH managed pane through the remote journaled rehost", async () => {
@@ -2537,7 +2636,7 @@ describe("PaneChrome", () => {
       renderAgentPane(remoteAgent, { binding, sessionId: binding.sessionId });
 
       expect(
-        screen.queryByRole("button", { name: "현재 빌드로 다시 시작" }),
+        screen.queryByRole("button", { name: /지금 다시 시작/ }),
       ).toBeNull();
       const action = await findRehostMenuItem();
       expect(buildRehostMocks.rehostManagedBuild).not.toHaveBeenCalled();
@@ -2562,7 +2661,7 @@ describe("PaneChrome", () => {
     });
 
     expect(buildRehostMocks.rehostManagedBuild).not.toHaveBeenCalled();
-    const action = await findRehostMenuItem();
+    const action = await findRehostMenuItem(true);
     expect(buildRehostMocks.rehostManagedBuild).not.toHaveBeenCalled();
 
     fireEvent.click(action);
@@ -2587,7 +2686,7 @@ describe("PaneChrome", () => {
       sessionId: binding.sessionId,
     });
 
-    fireEvent.click(await findRehostMenuItem());
+    fireEvent.click(await findRehostMenuItem(true));
 
     await waitFor(() =>
       expect(buildRehostMocks.rehostManagedBuild).toHaveBeenCalledWith(
@@ -2641,7 +2740,7 @@ describe("PaneChrome", () => {
     renderAgentPane(localAgent, { binding, sessionId: binding.sessionId });
     openPaneMenu();
 
-    expect(await screen.findByRole("menuitem", { name: /^새로고침/ })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: /^지금 다시 시작/ })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: UPDATE_ITEM })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "현재 빌드로 다시 시작" })).toBeNull();
   });
@@ -2668,9 +2767,9 @@ describe("PaneChrome", () => {
     });
 
     expect(
-      screen.queryByRole("button", { name: "현재 빌드로 다시 시작" }),
+      screen.queryByRole("button", { name: /터미널 다시 시작/ }),
     ).toBeNull();
-    expect(await findRehostMenuItem()).toBeTruthy();
+    expect(await findRehostMenuItem(true)).toBeTruthy();
   });
 
   it("hides the hmux badge for a managed pane (인라인 TUI가 곧 managed 표시)", () => {

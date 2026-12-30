@@ -208,7 +208,7 @@ impl Wakes {
     }
 }
 
-fn retry_delay_ms(failures: u32) -> i64 {
+pub(crate) fn retry_delay_ms(failures: u32) -> i64 {
     RETRY_MIN_MS
         .saturating_mul(1 << failures.saturating_sub(1).min(5))
         .min(RETRY_MAX_MS)
@@ -341,11 +341,15 @@ pub(crate) async fn advance(
     // Before what waits: that was sent behind the lost turn. A question that
     // could not be asked never ends a goal.
     let now = clock().map_err(Stalled::owed)?;
-    let wake_at_ms = match cut_turn::ask_for_lost_answer(state, &binding, now).await {
+    let mut wake_at_ms = match cut_turn::ask_for_lost_answer(state, &binding, now).await {
         Ok(until) => wake_at_ms.into_iter().chain(until).min(),
         Err(stalled) if goal.is_none() => return Err(stalled),
         Err(_) => wake_at_ms,
     };
+    if matches!(recovery, Ok(AgentRecoveryHoldV1::Released)) {
+        let retry = crate::child_result_notices::retry(state, &binding, now).await;
+        wake_at_ms = wake_at_ms.into_iter().chain(retry).min();
+    }
     if state
         .store
         .has_queued_agent_turns(&binding.interaction_session_id)
@@ -442,7 +446,7 @@ pub(crate) async fn advance(
             .await
             .map(|()| None)
             .map_err(Stalled::settled),
-        None => Ok(None),
+        None => Ok(wake_at_ms),
     }
 }
 

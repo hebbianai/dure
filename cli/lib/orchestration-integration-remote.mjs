@@ -31,13 +31,13 @@ const MAX_DELIVERY_RESPONSE_BYTES = 256 * 1024;
 // delivery. Dure installed on the worker checks none, so an older worker
 // accepts a newer bound. The script carries the compressed archive in base64,
 // about 1.4 times its size, so the script's bound stays the outer one: the
-// compressed archive's 352 KiB fills the script to about 95%. The two archives
-// were raised from 320 KiB and 1 MiB when #4519 took the payload past 80% of
-// both.
+// compressed archive's 384 KiB fills the script to about 91%. The payload grows
+// with the CLI: #4519 took it past 80% of both archives' bounds, and connecting
+// to servers from Windows (#1954) past 80% of the compressed one's.
 const DELIVERY_BUDGETS = Object.freeze({
   decodedArchive: 1280 * 1024,
-  compressedArchive: 352 * 1024,
-  script: 512 * 1024,
+  compressedArchive: 384 * 1024,
+  script: 576 * 1024,
 });
 const DELIVERY_KIND = "dure.orchestration.integration_delivery";
 const DELIVERY_ERROR_KIND = "dure.orchestration.integration_delivery_error";
@@ -345,7 +345,7 @@ export async function runRemoteOrchestrationIntegration(
     requestBackend = performBackendProfileRequest,
     resolveSshReferences = resolveBackendSshReferencesFromEnvironment,
     signal,
-    sshCommand = "ssh",
+    sshCommand,
   } = {},
 ) {
   if (

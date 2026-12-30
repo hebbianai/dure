@@ -1,11 +1,11 @@
 import { localEndpointSupported, sshProfileReferences } from "./backend-profiles.mjs";
 import {
-  describeSshFailure,
+  sshFailureDetails,
   exchangeOverSshProfile,
   isSshDestination,
   savedSshDestination,
 } from "./backend-ssh-dial.mjs";
-import { PROFILE_SSH_OPTIONS } from "./backend-ssh-options.mjs";
+import { PROFILE_SSH_OPTIONS, sshOptionPath } from "./backend-ssh-options.mjs";
 import { controlPlaneProgram } from "./program-launch.mjs";
 import { exchangeCommandStdio } from "./backend-ssh-stdio.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
@@ -14,6 +14,7 @@ import {
   environmentRecipeRefusalDetails,
   integrationRefusalDetails,
   remoteRefusalDetails,
+  saysWhatToDo,
   validTransportToken as validToken,
 } from "./backend-transport-error.mjs";
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
@@ -519,6 +520,8 @@ function buildSshTransportArgv(
   if (!boundedPath(knownHostsFile)) {
     fail("backend_transport_reference_unavailable");
   }
+  const hostKeys = sshOptionPath(knownHostsFile);
+  if (hostKeys === null) fail("backend_transport_reference_unavailable");
   const connectTimeout =
     Math.max(1, Math.ceil(profile.transport.connectTimeoutMs / 1_000)) +
     (proxyCommand === undefined ? 0 : ROUTE_REPORT_SECONDS);
@@ -531,18 +534,20 @@ function buildSshTransportArgv(
     "-o",
     `ConnectTimeout=${connectTimeout}`,
     "-o",
-    `UserKnownHostsFile=${knownHostsFile}`,
+    `UserKnownHostsFile=${hostKeys}`,
   ];
   if (proxyCommand !== undefined) argv.push("-o", `ProxyCommand=${proxyCommand}`);
   if (profile.auth.kind === "identity_file") {
     if (!boundedPath(resolvedReferences.identityFile)) {
       fail("backend_transport_reference_unavailable");
     }
+    const identityFile = sshOptionPath(resolvedReferences.identityFile);
+    if (identityFile === null) fail("backend_transport_reference_unavailable");
     argv.push(
       "-o",
       "IdentitiesOnly=yes",
       "-o",
-      `IdentityFile=${resolvedReferences.identityFile}`,
+      `IdentityFile=${identityFile}`,
     );
   } else if (profile.auth.kind === "ssh_agent") {
     // With -F /dev/null, omitting IdentityFile lets ssh try its defaults after the agent.
@@ -697,9 +702,7 @@ function mapExchangeFailure(result, transportKind) {
   }
   if (transportKind === "ssh") {
     if (result.kind === "unavailable") fail("backend_transport_ssh_unavailable");
-    fail("backend_transport_ssh_failed", {
-      details: { context: describeSshFailure(result), ...(result.loginDenied && { login: "denied" }) },
-    });
+    fail("backend_transport_ssh_failed", { details: sshFailureDetails(result) });
   }
   if (result.code === GATEWAY_OTHER_RIGHTS_STATUS) fail("backend_transport_other_rights");
   fail("backend_transport_unavailable");
@@ -725,7 +728,7 @@ export async function performBackendProfileRequest(
     now = Date.now,
     resolveSshReferences,
     signal,
-    sshCommand = "ssh",
+    sshCommand,
     sshExchange = exchangeSshBackendRequest,
     hmuxCommand,
   } = {},
@@ -782,7 +785,7 @@ export async function performBackendProfileRequest(
     } catch (error) {
       // A profile that pins no host key says so, with the way to pin one
       // again (#2232); any other failure to read its material stays opaque.
-      if (error?.code === "backend_transport_host_key_not_pinned") throw error;
+      if (error?.code === "backend_transport_host_key_not_pinned" || saysWhatToDo(error)) throw error;
       fail("backend_transport_reference_unavailable");
     }
     exchange = await exchangeOverSshProfile(

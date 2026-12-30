@@ -69,6 +69,8 @@ describe("the line about where Dure started an agent", () => {
 	it("says why the cloud refused a task that goes on here", () => {
 		const refused = (code: string, elsewhere?: string) =>
 			startNote({ placeNotice: { place: { kind: "here", why: { reason: "refused", code } }, provider: "codex", elsewhere } }, false, false)?.text;
+		expect(why({ reason: "refused", code: "cloud_start_refused", detail: "Not today" }))
+			.toContain(t("work.cloud.startRefusedWithMessage", { message: "Not today" }));
 		expect(refused("cloud_task_limit", "Work")).toBe(here("work.cloud.taskLimit"));
 		expect(refused("cloud_usage_limit", "Work")).toBe(here("work.place.why.refusedLimit", { cloud, account: "Work" }));
 		expect(refused("cloud_usage_limit")).toBe(here("work.place.why.refusedLimitOwn", { cloud }));

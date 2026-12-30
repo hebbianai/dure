@@ -778,7 +778,7 @@ describe("ManagedAgentRecoveryBar", () => {
 			);
 			expect(
 				screen.getAllByRole("button").map((button) => button.textContent?.trim()),
-			).toEqual([t("common.refresh")]);
+			).toEqual([t("agents.restart.action")]);
 			expect(screen.getByRole("button").className).toContain(
 				"whitespace-normal",
 			);
@@ -788,7 +788,7 @@ describe("ManagedAgentRecoveryBar", () => {
 
 			// Refresh is the pane header's own action (one authority), not a
 			// recovery launch planned by this bar.
-			fireEvent.click(screen.getByRole("button", { name: t("common.refresh") }));
+			fireEvent.click(screen.getByRole("button", { name: t("agents.restart.action") }));
 			await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
 			await waitFor(() =>
 				expect(onTransitioningChange).toHaveBeenLastCalledWith(false),
@@ -836,9 +836,9 @@ describe("ManagedAgentRecoveryBar", () => {
 				onAvailabilityChange={vi.fn()}
 			/>,
 		);
-		fireEvent.click(screen.getByRole("button", { name: t("common.refresh") }));
+		fireEvent.click(screen.getByRole("button", { name: t("agents.restart.action") }));
 		expect(await screen.findByText(/is not mounted/)).toBeTruthy();
-		expect(screen.getByRole("button", { name: t("common.refresh") })).toBeTruthy();
+		expect(screen.getByRole("button", { name: t("agents.restart.action") })).toBeTruthy();
 		expect(mocks.recoverExitedManagedConversationPane).not.toHaveBeenCalled();
 		expect(mocks.startFreshManagedAgentPane).not.toHaveBeenCalled();
 	});
@@ -880,7 +880,7 @@ describe("ManagedAgentRecoveryBar", () => {
 					onAvailabilityChange={vi.fn()}
 				/>,
 			);
-			fireEvent.click(screen.getByRole("button", { name: t("common.refresh") }));
+			fireEvent.click(screen.getByRole("button", { name: t("agents.restart.action") }));
 			const notice = await screen.findByText(
 				(_text, node) =>
 					node?.tagName === "P" &&
@@ -909,12 +909,12 @@ describe("ManagedAgentRecoveryBar", () => {
 		render(<RecoverySurfaceHarness />);
 		expect(
 			screen.getAllByRole("button").map((button) => button.textContent?.trim()),
-		).toEqual([t("common.refresh")]);
+		).toEqual([t("agents.restart.action")]);
 		act(() => requestManagedRecovery("agent:agent-1"));
 		expect(
 			await screen.findByRole("button", { name: t("common.newConversation") }),
 		).toBeTruthy();
-		expect(screen.queryByRole("button", { name: t("common.refresh") })).toBeNull();
+		expect(screen.queryByRole("button", { name: t("agents.restart.action") })).toBeNull();
 		expect(mocks.recoverExitedManagedConversationPane).not.toHaveBeenCalled();
 	});
 
@@ -1023,7 +1023,7 @@ describe("ManagedAgentRecoveryBar", () => {
 			// wait with Refresh at hand, never offer replacement or a shell escape.
 			expect(
 				screen.getAllByRole("button").map((button) => button.textContent?.trim()),
-			).toEqual([t("common.refresh")]);
+			).toEqual([t("agents.restart.action")]);
 			expect(onAvailabilityChange).toHaveBeenLastCalledWith(true, false);
 			act(() => {
 				publishHmuxPaneHealthObservation(paneHealthId, {

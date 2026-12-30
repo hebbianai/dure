@@ -32,8 +32,8 @@ use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 mod entry;
 mod junction;
 pub use entry::{
-    EntryAccess, EntryFacts, close_entry, entry_facts, final_path, open_entry, open_entry_to_close,
-    open_entry_to_own, own_entry,
+    EntryAccess, EntryFacts, close_entry, closing_command, entry_facts, final_path, open_entry,
+    open_entry_to_close, open_entry_to_own, own_entry,
 };
 pub use junction::{create_junction, junction_leads_to};
 

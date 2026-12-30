@@ -38,7 +38,7 @@ import {
   withRegisteredSshHost,
 } from "./backend-profile-add.mjs";
 import { BACKEND_REPLACEMENT_EFFECT, backendReplacementLimits } from "./backend-release-record.mjs";
-import { describeSshFailure } from "./backend-ssh-dial.mjs";
+import { describeSshFailure, isExplained } from "./backend-ssh-dial.mjs";
 import { removalPausedSchedules } from "./backend-stops.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
 import { releaseCleanupLines } from "./backend-releases-command.mjs";
@@ -165,7 +165,7 @@ function fail(code, options) {
 
 function failSsh(exchange) {
   const detail = describeSshFailure(exchange);
-  fail("backend_install_ssh_failed", exchange?.loginDenied ? { message: detail } : { detail });
+  fail("backend_install_ssh_failed", isExplained(exchange) ? { message: detail } : { detail });
 }
 
 function runScript(run, script, deadlineMs, maxResponseBytes = MAX_OUTPUT_BYTES) {
@@ -452,6 +452,21 @@ async function installOutcome(run, exchange, token, named) {
   return build;
 }
 
+/** How often `keepAnswersComing` writes. */
+const EMPTY_LINE_MS = 2_000;
+
+/**
+ * Windows' own ssh sometimes holds back what a command printed, and that it
+ * ended, while its input is open and the command never read it: seen in 2 of
+ * 100 with 9.5p2. The next byte releases both, so there `input` gets an empty
+ * line now and then, which the host's script passes over. Returns what stops it.
+ */
+export function keepAnswersComing(input, { platform = process.platform, everyMs = EMPTY_LINE_MS } = {}) {
+  if (platform !== "win32") return () => {};
+  const timer = setInterval(() => input.write("\n"), everyMs);
+  return () => clearInterval(timer);
+}
+
 /**
  * Have the host download `asset` itself and check what it reports of the file
  * against the release, before it unpacks any of it (#3290). Resolves
@@ -492,7 +507,12 @@ async function downloadOnHost(run, { format, asset, token, freeKiB, allowDowngra
       },
     );
   });
-  await Promise.race([reported, exchange]);
+  const stopLines = keepAnswersComing(answer);
+  try {
+    await Promise.race([reported, exchange]);
+  } finally {
+    stopLines();
+  }
   if (report === null) {
     const ended = await exchange;
     const hostSaid = hostCannotDownload(ended);
