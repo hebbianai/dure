@@ -186,7 +186,7 @@ async fn select(
             account.as_ref(),
             now,
             deadline,
-            request.is_none(),
+            request.map(|r| r.idempotency_key.as_str()),
         )
     });
     let results = together(checks, deadline).await;
@@ -194,6 +194,7 @@ async fn select(
     let mut choices = Vec::new();
     let mut logins = Vec::new();
     let mut left_out = Vec::new();
+    let mut checking = false;
     for (index, result) in results.into_iter().enumerate() {
         let (candidate, account) = &candidates[index];
         let mut detail = match result {
@@ -201,6 +202,7 @@ async fn select(
                 let reason = match notice["reason"].as_str() {
                     Some("paid") => "paid",
                     Some("unconfirmed") => "unconfirmed",
+                    Some("checking") => "checking",
                     _ => "unknown",
                 };
                 rooms.push(room);
@@ -209,6 +211,10 @@ async fn select(
             }
             Err(reason) => reason,
         };
+        if detail["reason"] == "checking" {
+            checking = true;
+            detail["reason"] = json!("unconfirmed");
+        }
         detail["providerId"] = json!(candidate.provider_id);
         detail["executionProfile"] = json!(candidate.execution_profile);
         if let Some(account) = account {
@@ -225,12 +231,7 @@ async fn select(
         .await
         .map_err(crate::agent_spawn_support::store_error)?;
     let Some((index, fresh)) = best.filter(|(_, fresh)| *fresh || sole_login(&logins)) else {
-        if !logins.iter().any(|v| v["reason"] == "limit")
-            && let Some(error) = skipped
-        {
-            return Err(error);
-        }
-        return Err(no_room(logins, now));
+        return Err(refusal(logins, checking, skipped, now));
     };
     let (index, mut notice) = choices.swap_remove(index);
     let chosen = candidates.swap_remove(index).0;
@@ -247,6 +248,33 @@ async fn select(
     }
 }
 
+// Keep a missing account or broken launch links distinct from a read
+// that may still answer. Both use the existing "unconfirmed" wire reason.
+fn pending_check() -> Value {
+    json!({"reason":"checking"})
+}
+
+fn refusal(
+    logins: Vec<Value>,
+    checking: bool,
+    skipped: Option<BackendDispatchError>,
+    now: i64,
+) -> BackendDispatchError {
+    if checking {
+        return BackendDispatchError::retry_same(
+            dure_app::PROVIDER_CHECKING_CODE,
+            "Dure is still checking accounts.",
+        )
+        .with_details(json!({"logins":logins}));
+    }
+    if !logins.iter().any(|v| v["reason"] == "limit")
+        && let Some(error) = skipped
+    {
+        return error;
+    }
+    no_room(logins, now)
+}
+
 async fn together<T>(
     checks: impl Iterator<Item = impl Future<Output = Result<T, Value>>>,
     deadline: Instant,
@@ -254,7 +282,7 @@ async fn together<T>(
     futures_util::future::join_all(checks.map(|check| async move {
         timeout_at(deadline, check)
             .await
-            .unwrap_or_else(|_| Err(json!({"reason":"unconfirmed"})))
+            .unwrap_or_else(|_| Err(pending_check()))
     }))
     .await
 }
@@ -305,7 +333,7 @@ async fn check(
     account: Option<&ProviderRecoveryAccountV1>,
     now: i64,
     deadline: Instant,
-    suggestion: bool,
+    start_key: Option<&str>,
 ) -> Result<(ProviderLaunchRoomV1, Value), Value> {
     let provider = &candidate.provider_id;
     let profile = &candidate.execution_profile;
@@ -351,78 +379,60 @@ async fn check(
         .await
         .map_err(|_| unconfirmed())?;
     if Instant::now() >= deadline {
-        return apply_check_result(room, true, automatic_group);
+        return apply_check_result(room, Some(pending_check()), automatic_group);
     }
     let needs_catalog = model.is_some() || candidate.settings.effort.is_some();
-    let mut inconclusive = false;
+    let mut inconclusive = None;
     let mut refreshing = false;
     let source = lookup::Source::new(state, provider, profile);
     room.0.superseded_sign_out_at_ms = source.check_report(&login, now).await?;
-    let listing = if suggestion {
+    let listing = if let Some(key) = start_key {
+        let answer = source
+            .prepare(
+                &state.provider_suggestions.late,
+                &login,
+                key,
+                needs_catalog,
+                now,
+                deadline,
+            )
+            .await?;
+        room.0.login_expires_at_ms = answer.expiry;
+        if answer.timed_out {
+            inconclusive = Some(pending_check());
+        } else if !answer.confirmed || (needs_catalog && answer.models.is_none()) {
+            inconclusive = Some(unconfirmed());
+        }
+        answer.models
+    } else {
         // A managed profile's old list can only hint at an unnamed model.
         // Explicit choices and the actual launch require their own checks.
         let allow_hint = automatic_group && candidate.settings.effort.is_none();
         let models = source
-            .suggest(&login, now, needs_catalog, allow_hint, &mut room.0)
-            .await?;
-        inconclusive = needs_catalog && models.is_none();
+            .suggest(
+                &login,
+                now,
+                needs_catalog,
+                allow_hint,
+                &mut room.0,
+                deadline,
+            )
+            .await;
         match models {
-            Some(ModelList::Current(list)) => Some(list),
-            Some(ModelList::Refreshing(list)) => {
+            Ok(Some(ModelList::Current(list))) => Some(list),
+            Ok(Some(ModelList::Refreshing(list))) => {
                 refreshing = true;
                 Some(list)
             }
-            None => None,
-        }
-    } else if needs_catalog && provider.as_str() == "codex" {
-        let runtime = state
-            .structured_runtimes
-            .resolve(provider)
-            .ok_or_else(unconfirmed)?;
-        match timeout_at(deadline, runtime.login_catalog(provider, profile)).await {
-            Ok(Ok(Some(models))) => Some(provider_model_catalog::catalog_response(
-                models,
-                state.structured_runtimes.runtime_version(provider),
-            )),
-            Ok(Err(error)) => {
-                state
-                    .credential_profiles
-                    .runtime_error(provider, profile, &error);
-                return Err(if error.code == "codex_app_server_credential_unavailable" {
-                    signed_out()
-                } else {
-                    unconfirmed()
-                });
-            }
-            Ok(Ok(None)) | Err(_) => {
-                inconclusive = true;
+            Ok(None) => {
+                inconclusive = needs_catalog.then(unconfirmed);
                 None
             }
-        }
-    } else {
-        let sign_in = source.prepare(now);
-        let listing = async {
-            if needs_catalog {
-                source.catalog().await
-            } else {
-                Ok(None)
-            }
-        };
-        let (sign_in, listing) =
-            tokio::join!(timeout_at(deadline, sign_in), timeout_at(deadline, listing));
-        let (confirmed, login_expires_at_ms) = sign_in.unwrap_or(Ok((false, None)))?;
-        inconclusive = !confirmed;
-        room.0.login_expires_at_ms = login_expires_at_ms;
-        match listing {
-            Ok(result) => {
-                let models = result?;
-                inconclusive |= needs_catalog && models.is_none();
-                models
-            }
-            Err(_) => {
-                inconclusive = true;
+            Err(reason) if reason["reason"] == "checking" => {
+                inconclusive = Some(reason);
                 None
             }
+            Err(reason) => return Err(reason),
         }
     };
     if let Some(catalog) = listing {
@@ -445,7 +455,7 @@ async fn check(
             if !refreshing {
                 return Err(unsupported());
             }
-            inconclusive = true;
+            inconclusive = Some(unconfirmed());
         }
     }
     apply_check_result(room, inconclusive, automatic_group)
@@ -453,17 +463,17 @@ async fn check(
 
 fn apply_check_result(
     mut room: (ProviderLaunchRoomV1, Value),
-    inconclusive: bool,
+    inconclusive: Option<Value>,
     automatic_group: bool,
 ) -> Result<(ProviderLaunchRoomV1, Value), Value> {
-    if inconclusive {
+    if let Some(mut reason) = inconclusive {
         // No answer is never evidence of sign-in or spare room. The ordinary
         // start can still validate this exact login if no other is possible.
         if automatic_group {
-            return Err(json!({"reason":"unconfirmed"}));
+            return Err(reason);
         }
         room.0.reading = None;
-        room.1["reason"] = json!("unconfirmed");
+        room.1["reason"] = reason["reason"].take();
     }
     Ok(room)
 }
@@ -956,9 +966,16 @@ mod tests {
         };
         let reason = async |settings: Value| {
             let mut candidate = default_login("antigravity", settings);
-            check(&state, &mut candidate, None, 200, Instant::now(), false)
-                .await
-                .unwrap_err()
+            check(
+                &state,
+                &mut candidate,
+                None,
+                200,
+                Instant::now(),
+                Some("start"),
+            )
+            .await
+            .unwrap_err()
         };
         let terminal = || json!({"schemaVersion":1, "interactionPreference":"native_cli"});
         answered(false);
@@ -970,7 +987,7 @@ mod tests {
         let expected = if cfg!(windows) {
             "unsupported"
         } else {
-            "unconfirmed"
+            "checking"
         };
         assert_eq!(reason(json!({"schemaVersion":1})).await["reason"], expected);
         answered(true);
@@ -984,11 +1001,18 @@ mod tests {
             "codex",
             json!({"schemaVersion":1, "interactionPreference":"native_cli"}),
         );
-        let (room, notice) = check(&state, &mut candidate, None, 200, Instant::now(), false)
-            .await
-            .unwrap();
+        let (room, notice) = check(
+            &state,
+            &mut candidate,
+            None,
+            200,
+            Instant::now(),
+            Some("start"),
+        )
+        .await
+        .unwrap();
         assert!(room.reading.is_none());
-        assert_eq!(notice["reason"], "unconfirmed");
+        assert_eq!(notice["reason"], "checking");
         assert!(sole_login(&[notice]));
     }
 
@@ -1155,7 +1179,12 @@ mod tests {
                 } else {
                     let (room, notice) = result.unwrap();
                     assert!(
-                        apply_check_result((room.clone(), notice.clone()), true, true).is_err()
+                        apply_check_result(
+                            (room.clone(), notice.clone()),
+                            Some(pending_check()),
+                            true
+                        )
+                        .is_err()
                     );
                     assert_eq!(room.reading, Some((10.0, 100)));
                     assert_eq!(notice["window"], "5h");
@@ -1209,8 +1238,26 @@ mod tests {
         )
         .await;
         assert_eq!(results[1], Ok(42));
-        assert_eq!(results[0], Err(json!({"reason":"unconfirmed"})));
+        assert_eq!(results[0], Err(pending_check()));
         assert_eq!(results[2], results[0]);
+    }
+
+    #[test]
+    fn provider_choice_unfinished_check_precedes_kept_account_refusal() {
+        let kept = || {
+            Some(BackendDispatchError::terminal(
+                "project_accounts_not_allowed",
+            ))
+        };
+        let logins = vec![json!({"reason":"unconfirmed"})];
+        assert_eq!(
+            refusal(logins.clone(), true, kept(), 100).code,
+            "agent_spawn_provider_checking"
+        );
+        assert_eq!(
+            refusal(logins, false, kept(), 100).code,
+            "project_accounts_not_allowed"
+        );
     }
 
     #[test]
