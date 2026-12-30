@@ -1,4 +1,4 @@
-include!("../../src/claude_timeline_bridge/fixtures/transport.rs");
+include!("../../../provider-runtime/src/claude_timeline_bridge/fixtures/transport.rs");
 
 impl FakeTransport {
     fn calls(&self) -> Vec<(String, Value)> {

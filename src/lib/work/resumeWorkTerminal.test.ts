@@ -162,6 +162,14 @@ it("retries an unanswered resume with the same create key and conversation, then
 	expect(ssh.input).toHaveBeenCalledOnce();
 });
 
+it("says why the server's tools could not be downloaded, and keeps the draft", async () => {
+	ssh.create.mockRejectedValue("host_tools_unreachable: Dure couldn't download this Host's tools from GitHub: timed out");
+	expect(await send()).toEqual({ taken: false, kept: false });
+	expect(ssh.input).not.toHaveBeenCalled();
+	expect(draft()).toMatchObject({ ...note, sending: false });
+	expect(noticeText(draft().notice!)).toBe(`${t("ssh.hostTools.unreachable")} ${t("ssh.hostTools.unreachableStep")}`);
+});
+
 it("keeps the files and words together if upload fails", async () => {
 	ssh.upload.mockRejectedValue(new Error("offline"));
 	expect(await send()).toEqual({ taken: false, kept: false, resumed: true });

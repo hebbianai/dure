@@ -20,9 +20,10 @@ use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::trouble::{HubTrouble, report};
 use super::{
-    agent_chat, agent_follow_pr, agent_mute, agent_read, agent_remove, agent_setting, attach,
-    catalog, conversation, conversation_watch, fault_choice, file_diff, folder_browser, git_status,
-    personal, prompt_images, push, session_account, session_file, start_agent,
+    agent_chat, agent_follow_pr, agent_mute, agent_read, agent_remove, agent_setting,
+    agent_unfinished, attach, catalog, conversation, conversation_watch, fault_choice, file_diff,
+    folder_browser, git_status, personal, prompt_images, push, session_account, session_file,
+    start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
@@ -106,6 +107,9 @@ pub(super) fn serve(
             if let Some(questions) = hub.folder_questions {
                 questions.serve(&mut catalog);
             }
+            agent_unfinished::present(&mut catalog, hub.agent_unfinished, |box_id| {
+                hub.box_route(box_id) == conversation::BoxRoute::Local
+            });
             super::session_resume::offer(&mut catalog, hub.resumes, |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
@@ -410,6 +414,7 @@ pub(super) fn serve(
             action_id,
             account_id,
             confirm_restart,
+            confirm_outside_project,
         } => write_frame(
             &mut tls,
             dure_hub_protocol::session_account::encode(&session_account::answer_switch(
@@ -418,6 +423,7 @@ pub(super) fn serve(
                 action_id,
                 account_id,
                 confirm_restart,
+                confirm_outside_project,
                 &hub.permission,
             )),
             "account_answer",
@@ -485,6 +491,16 @@ pub(super) fn serve(
                 &hub.permission,
             )),
             "fault_choice_answer",
+        ),
+        HubRequest::DismissUnfinishedV1 { agent_id, episode } => write_frame(
+            &mut tls,
+            dure_hub_protocol::agent_unfinished::encode(&agent_unfinished::answer(
+                hub.agent_unfinished,
+                &agent_id,
+                &episode,
+                &hub.permission,
+            )),
+            "unfinished_dismiss_answer",
         ),
         HubRequest::RemoveAgentV1 {
             agent_id,

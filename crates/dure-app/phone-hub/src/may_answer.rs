@@ -17,6 +17,7 @@ use dure_hub_protocol::folder_question::{self, FolderAnswerOutcome, HubFolderAns
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::PersonalCommand;
+use dure_hub_protocol::session_account::{self, HubSessionAccountResult};
 use dure_hub_protocol::ssh_key_ask::{self, HubSshKeyAnswerResult, SshKeyAnswerOutcome};
 
 /// For the hub's log, and for a phone that shows the hub's sentence with a
@@ -58,6 +59,18 @@ pub(crate) fn refusal(request: &HubRequest) -> Option<(Result<Vec<u8>, FrameErro
                 FolderAnswerOutcome::PhoneNotAllowed,
             )),
             "folder_answer",
+        )),
+        // Confirming an account switch outside a project's allowed accounts
+        // answers for the person, so only an allowed phone may do it (#4643).
+        HubRequest::SwitchSessionAccountV1 {
+            confirm_outside_project: Some(_),
+            ..
+        } => Some((
+            session_account::encode(&HubSessionAccountResult::refused(
+                ALLOW_IT_FIRST,
+                "phone_not_allowed",
+            )),
+            "account_answer",
         )),
         _ => None,
     }

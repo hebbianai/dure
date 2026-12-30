@@ -3,7 +3,7 @@ import { sidebarSectionLabelTone } from "@/components/sidebar/SidebarItems";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useWorkMessageSearch } from "@/components/work/useWorkMessageSearch";
 import { rowTime } from "@/components/work/WorkConversationRow";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { momentLabel } from "@/lib/ui/moment";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
@@ -59,19 +59,25 @@ export function WorkMessageMatches({
 		return row ? [{ key, message, row, name: nameOf(row), place: placeOf(row) }] : [];
 	});
 	// Also where the words were found with only one of those that read alike.
+	const nowMs = Date.now();
 	const details = alikeAgentDetails(
-		[...rows.values()].map((row) => ({
-			key: row.key,
+		[...rows].map(([key, row]) => ({
+			key,
 			reads: `${nameOf(row)}\n${placeOf(row)}`,
 			branch: row.agent?.app.branch,
 			worktreePath: row.agent?.app.worktreePath,
 			startedAt: row.agent?.startedAt,
+			lastMessageAt: row.agent ? undefined : row.direct?.newest.atMs,
 		})),
+		currentLang(),
+		nowMs,
 	);
-	const detailOf = (row: WorkRow) => {
-		const detail = details.get(row.key);
+	const detailOf = (key: string) => {
+		const detail = details.get(key);
 		if (!detail) return undefined;
-		return "where" in detail ? detail.where : t("work.search.started", { when: momentLabel(detail.startedAt, Date.now()) });
+		if ("where" in detail) return detail.where;
+		if ("lastMessage" in detail) return t("work.search.lastMessage", { when: detail.lastMessage });
+		return t("work.search.started", { when: momentLabel(detail.startedAt, nowMs) });
 	};
 	const notes = [
 		...(hits.length > 0 && found.more ? [t("work.search.more")] : []),
@@ -91,7 +97,7 @@ export function WorkMessageMatches({
 							const picked = selected === row.key && opened?.conversation === key && opened.seq === message.seq;
 							const [before = "", after = ""] =
 								message.shownAs === "local" ? t("work.conversations.yours", { text: "\n" }).split("\n") : [];
-							const where = [place, detailOf(row)].filter(Boolean).join(" · ");
+							const where = [place, detailOf(key)].filter(Boolean).join(" · ");
 							return (
 								<li key={`${key} ${message.seq}`} className="[content-visibility:auto] [contain-intrinsic-size:auto_62px]">
 									<button
@@ -111,7 +117,7 @@ export function WorkMessageMatches({
 													{name}
 												</span>
 												<time className="shrink-0 text-meta text-muted-foreground tabular-nums">
-													{rowTime(message.createdAtMs, Date.now())}
+													{rowTime(message.createdAtMs, nowMs)}
 												</time>
 											</span>
 											<span className="line-clamp-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">

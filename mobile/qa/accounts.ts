@@ -9,7 +9,7 @@
  * takes the switch back, and what it says once that is done.
  */
 import "../src/styles.css";
-import { accountPress } from "../src/accountSwitch";
+import { accountPress, refusalText } from "../src/accountSwitch";
 import { renderAccountSheet } from "../src/accountSwitchView";
 import type { SessionAccountChoice, SessionAccountOutcome } from "../src/sessionAccountWire";
 import { watchTextSize } from "../src/textSize";
@@ -26,7 +26,28 @@ const todayAt = (hour: number, minute: number) =>
 	new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0).getTime();
 const inDays = (days: number) => now.getTime() + days * 24 * 60 * 60 * 1000;
 const home: SessionAccountChoice = { account_id: "acct-home", label: "home", current: false, pending: waits, agent_ran: true };
-const accounts: SessionAccountChoice[] = state === "outsideProject"
+const outsideProjectLong = "enterprise-billing-and-customer-portal-v2";
+const outsidePersonalConfirmable: SessionAccountChoice = {
+	account_id: "acct-personal",
+	label: "personal",
+	current: false,
+	pending: false,
+	outside_project: outsideProjectLong,
+	outside_project_confirm: {
+		agent_id: "agent-review",
+		project_id: "proj-billing",
+		project_name: outsideProjectLong,
+		set_tag: "v1:fixture",
+	},
+	usage: { used_percent: 100, window: "five_hour", resets_in: "2h 10m" },
+	login_expires_at_ms: inDays(3),
+	agent_ran: false,
+};
+const accounts: SessionAccountChoice[] =
+	state === "outsideProject" ||
+	state === "outsideProjectList" ||
+	state === "outsideProjectConfirm" ||
+	state === "outsideProjectNotAllowed"
 	? [
 			{
 				account_id: "acct-work",
@@ -41,7 +62,7 @@ const accounts: SessionAccountChoice[] = state === "outsideProject"
 				label: "backup",
 				current: false,
 				pending: true,
-				outside_project: "enterprise-billing-and-customer-portal-v2",
+				outside_project: outsideProjectLong,
 				usage: { used_percent: 15, window: "weekly", resets_in: "4d 3h" },
 				agent_ran: true,
 			},
@@ -53,15 +74,17 @@ const accounts: SessionAccountChoice[] = state === "outsideProject"
 				usage: { used_percent: 28, window: "five_hour", resets_in: "3h 10m" },
 				agent_ran: true,
 			},
-			{
-				account_id: "acct-personal",
-				label: "personal",
-				current: false,
-				pending: false,
-				outside_project: "enterprise-billing-and-customer-portal-v2",
-				usage: { used_percent: 8, window: "five_hour", resets_in: "4h 50m" },
-				agent_ran: true,
-			},
+			state === "outsideProject"
+				? {
+						account_id: "acct-personal",
+						label: "personal",
+						current: false,
+						pending: false,
+						outside_project: outsideProjectLong,
+						usage: { used_percent: 8, window: "five_hour", resets_in: "4h 50m" },
+						agent_ran: true,
+					}
+				: outsidePersonalConfirmable,
 		]
 	: state === "expiring"
 	? [
@@ -156,7 +179,13 @@ const said = (outcome: SessionAccountOutcome["outcome"], waiting: boolean) => {
 };
 
 const nothing = () => {};
-const isClaude = state === "signedOut" || state === "expiring" || state === "outsideProject";
+const isClaude =
+	state === "signedOut" ||
+	state === "expiring" ||
+	state === "outsideProject" ||
+	state === "outsideProjectList" ||
+	state === "outsideProjectConfirm" ||
+	state === "outsideProjectNotAllowed";
 document.querySelector("#root")?.replaceChildren(
 	renderAccountSheet(
 		{
@@ -169,6 +198,13 @@ document.querySelector("#root")?.replaceChildren(
 				...(state === "waits" && { notice: said("scheduled", false) }),
 				...(state === "cancelling" && { switching: home }),
 				...(state === "stayed" && { notice: said("switched", true) }),
+				...(state === "outsideProjectConfirm" && { confirm: outsidePersonalConfirmable }),
+				...(state === "outsideProjectNotAllowed" && {
+					notice: {
+						tone: "error",
+						text: refusalText("phone_not_allowed", null, { computer: "MacBook Pro" }),
+					},
+				}),
 			},
 		},
 		{ dismiss: nothing, reload: nothing, choose: nothing, cancelSwitch: nothing, confirm: nothing, cancelConfirm: nothing },

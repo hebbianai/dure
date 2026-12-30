@@ -1,6 +1,7 @@
 import type { TurnFailureRecord } from "@/lib/agents/chat/turnFailureRecord";
 import type { AgentNow } from "@/lib/work/agentNow";
 import type { HeavyTurnWait } from "@/lib/work/heavyTurnWait";
+import type { SessionUnfinished } from "@/lib/work/unfinishedCopy";
 import type { RecoveryFault, RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentResultRead } from "@/lib/agents/agentReadMarks";
@@ -203,6 +204,10 @@ export interface SessionPresentation
 	/** Whether this computer accepts `RemoveAgentV1` for this row's agent.
 	 * Absent from older computers; an older phone ignores it. */
 	readonly removable?: boolean;
+	/** Quiet summary of an agent that stopped, ended, or rested without
+	 * finishing its work (#4859). Populated only by this box's hub backend,
+	 * never by screen layout. */
+	readonly unfinished?: SessionUnfinished;
 }
 
 /** The Agent a row shows and who manages it, as the relation owner says. */

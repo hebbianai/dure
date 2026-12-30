@@ -185,6 +185,9 @@ export async function executeRemoteManagedRehostBroker(
 				...(request.expectedTargetBuildId
 					? { expectedTargetBuildId: request.expectedTargetBuildId }
 					: {}),
+				...(request.binding.backendProfileId
+					? { backendProfileId: request.binding.backendProfileId }
+					: {}),
 				...(request.targetCredentialId &&
 				request.targetCredentialProfileDirectory
 					? {

@@ -8,6 +8,7 @@ import { pathBasename } from "@/lib/files/paths";
 import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
 import { readerMessageUnconfirmed, recentAgent, waitsForPerson } from "@/lib/team/recentConversations";
 import type { TeamParty, TeamRecentConversation } from "@/lib/team/teamModel";
+import { daysBefore, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
 import type { WorkOpening } from "@/lib/work/workConversationStore";
 import { type Agent, type Provider, PROVIDERS } from "@/types";
 
@@ -411,23 +412,43 @@ export interface AlikeAgent {
 	branch?: string;
 	worktreePath?: string;
 	startedAt?: number;
+	/** The conversation's newest message, supplied only for an unlisted agent. */
+	lastMessageAt?: number;
 }
 
-/** What tells agents that read alike apart, by row key: their branch or
+type AgentDetail = { where: string } | { startedAt: number } | { lastMessage: string };
+
+/** What tells agents that read alike apart, by conversation key: their branch or
  * folder where every one has its own, else when each started, or its branch
- * or folder where that is not known. */
+ * or folder where that is not known. An unlisted agent's last message
+ * dates the conversation without claiming anything about its session. */
 export function alikeAgentDetails(
 	agents: readonly AlikeAgent[],
-): ReadonlyMap<string, { where: string } | { startedAt: number }> {
-	const details = new Map<string, { where: string } | { startedAt: number }>();
+	language = "en",
+	nowMs = Date.now(),
+): ReadonlyMap<string, AgentDetail> {
+	const details = new Map<string, AgentDetail>();
 	for (const group of groupsOf(agents, (agent) => agent.reads)) {
 		const branch = (agent: AlikeAgent) => agent.branch ?? "";
 		const folder = (agent: AlikeAgent) => pathBasename(agent.worktreePath ?? "", "");
 		const apart = [branch, folder].find((of) => new Set(group.map(of)).size === group.length);
+		const messages: { key: string; atMs: number; when: string }[] = [];
 		for (const agent of group) {
 			const where = apart ? apart(agent) : branch(agent) || folder(agent);
 			if (!apart && agent.startedAt !== undefined) details.set(agent.key, { startedAt: agent.startedAt });
 			else if (where) details.set(agent.key, { where });
+			else if (agent.lastMessageAt !== undefined) {
+				const atMs = agent.lastMessageAt;
+				// Keep the usual clock and weekday labels. Shorten older dates until two read alike.
+				const when = Math.abs(daysBefore(atMs, nowMs)) < 7
+					? momentLabelIn(language, atMs, nowMs)
+					: formatMomentIn(language, "date", { month: "short", day: "numeric" }, atMs);
+				details.set(agent.key, { lastMessage: when });
+				messages.push({ key: agent.key, atMs, when });
+			}
+		}
+		for (const same of groupsOf(messages, (each) => each.when)) {
+			for (const { key, atMs } of same) details.set(key, { lastMessage: momentLabelIn(language, atMs, nowMs) });
 		}
 	}
 	return details;
