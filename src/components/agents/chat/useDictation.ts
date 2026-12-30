@@ -365,8 +365,8 @@ export function useDictation({
 	return {
 		available, canToggle, phase: held !== undefined ? "reading" : phase,
 		open, cancellable, slow, status, toggle: () => toggle(), download, cancel,
-		// Another composer in this window may have opened the microphone
-		// since our last render.
+		// Read mayPrompt at press time. A successful start in another
+		// composer can clear it without re-rendering this one.
 		get startOnPress() {
 			return canToggle && !open && !provider.mayPrompt ? toggle : undefined;
 		},
