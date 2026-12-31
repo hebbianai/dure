@@ -95,7 +95,21 @@ it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }
 	expect(screen.queryByText(t("team.message.receipt.saved"))).toBeNull();
 });
 
-it.each([undefined, "sent", "read", "answered"] as const)("shows only the step wait while the page reports %s", (receipt) => {
+it.each([
+	[undefined, "saved"],
+	["true", "saved"],
+	[true, "inSession"],
+] as const)("shows session delivery only with explicit evidence (%s)", (inSession, shown) => {
+	const result = readHostAnswer({ answer: "messages", with: {
+		messages: [message({ author: "mina", body: "My question" })],
+		receipts: [{ seq: 1, status: "sent", inSession }],
+	} }, () => "local");
+	if (!("answer" in result) || result.answer !== "messages") throw new Error("Expected a message page");
+	show(result.messages[0]);
+	expect(screen.getByText(t(`team.message.receipt.${shown}`))).toBeTruthy();
+});
+
+it.each([undefined, "sent", "inSession", "read", "answered"] as const)("shows only the step wait while the page reports %s", (receipt) => {
 	show(message({
 		author: "mina", body: "Next task", receipt,
 		notDelivered: [{ agent: "theo", reason: "agent.step" }],

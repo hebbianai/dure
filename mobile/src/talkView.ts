@@ -72,6 +72,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	const agent = talkAgent(row);
 	const agentName = agent?.name ?? t("talk.agent");
 	const others = new Set(row.with.map((party) => party.principal));
+	const viewer = (messages: readonly TeamMessage[]) => messages.find((message) => !others.has(message.author))?.author ?? "";
 	const authorName = (principal: PrincipalId) =>
 		others.has(principal)
 			? (row.with.find((party) => party.principal === principal)?.name ?? agentName)
@@ -163,7 +164,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		now,
 	});
 	const paintStatus = () =>
-		talkStatus.paint({ messages: pages?.messages, match: timeline.match, stale, works, readAtMs, visible, disposed });
+		talkStatus.paint({
+			messages: pages?.messages, viewer: viewer(pages?.messages ?? []), progress: pages?.progress,
+			match: timeline.match, stale, works, readAtMs, visible, disposed,
+		});
 	const files = createTalkFiles({
 		conversation: row.conversation,
 		computer,
@@ -445,12 +449,11 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	function paintRows(): void {
 		const messages = pages?.messages ?? [];
-		const person = messages.find((message) => !others.has(message.author))?.author ?? "";
 		const rows = timelineRows(messages, [], {
 			kind: "conversation",
 			// Only a known position can put a New line among these messages.
 			lastReadSeq: row.lastReadSeq ?? Number.POSITIVE_INFINITY,
-			viewer: person,
+			viewer: viewer(messages),
 		});
 		frame.keepPlace(() => {
 			older.hidden = pages?.older !== true;

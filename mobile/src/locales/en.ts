@@ -1393,6 +1393,7 @@ export const en: Record<string, string> = {
   "talk.place.why.unused": "{cloud} isn't set up for this project and account yet, as far as Dure knows. Once a task that you send there in Dure on the computer works, later ones can go by themselves.",
   "talk.place.why.setup": "{cloud} isn't set up for this project yet.",
   "talk.receipt.saved": "Saved in Dure",
+  "talk.receipt.inSession": "Delivered",
   "talk.receipt.read": "Read",
   "talk.receipt.answered": "Answered",
   "talk.delivery.unconfirmed": "{agent} may not have received this. You can send it again.",

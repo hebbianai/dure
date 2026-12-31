@@ -140,7 +140,7 @@ export function withPage(
 	range: TeamRange,
 	answered: TeamMessagePage,
 ): MessageWindow {
-	const page = { ...answered, messages: heldRemovals(window, answered.messages) };
+	const page = { ...answered, messages: pageMessages(window, answered.messages) };
 	if (range === "latest" || !window) {
 		return withMissing(
 			{
@@ -184,15 +184,20 @@ function withMissing(window: MessageWindow, seq: number | undefined): MessageWin
 	return seq === undefined ? window : { ...window, missing: Math.max(seq, window.missing ?? 0) };
 }
 
-/** A page's messages, with one the host says was removed kept only where
+/** A missing receipt can mean a failed lookup. Keep the last observation
+ * for the same message so polling can continue. A removal is kept only where
  * the window holds the copy it replaces: the host's word, unverified, takes
  * the place of a message the view showed and adds none. */
-function heldRemovals(window: MessageWindow | undefined, messages: readonly TeamMessage[]): TeamMessage[] {
+function pageMessages(window: MessageWindow | undefined, messages: readonly TeamMessage[]): TeamMessage[] {
 	const held = new Map(window?.messages.map((message) => [message.seq, message]));
 	return messages.flatMap((message) => {
-		if (message.shownAs !== "removed") return [message];
 		const copy = held.get(message.seq);
-		return copy ? (removedOver(copy, message) ?? []) : [];
+		if (message.shownAs === "removed") return copy ? (removedOver(copy, message) ?? []) : [];
+		if (message.receipt === undefined && message.deletedAtMs === undefined && copy?.receipt &&
+			copy.id === message.id && copy.author === message.author && copy.conversation === message.conversation) {
+			return [{ ...message, receipt: editedReceipt(copy, message.body) }];
+		}
+		return [message];
 	});
 }
 
