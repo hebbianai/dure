@@ -829,6 +829,7 @@ pub(crate) async fn list(
     {
         return Err(request_invalid());
     }
+    let _reading = state.store.reading_agent_list();
     let unfinished = list_for_agents(state, &agent_ids, LIST_WORKTREE_BUDGET).await?;
     Ok(json!({ "schemaVersion": 1, "unfinished": unfinished }))
 }

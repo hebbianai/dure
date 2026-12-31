@@ -151,7 +151,7 @@ describe("resolveAboutLaunchFacts", () => {
 			"Sonnet 4.6",
 		]);
 		expect(facts.effort).toMatchObject({
-			display: "High",
+			display: t("work.launch.effort.high"),
 			editable: true,
 			checkedValue: "high",
 		});

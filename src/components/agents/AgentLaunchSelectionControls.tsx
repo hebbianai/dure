@@ -1,30 +1,9 @@
-import {
-	Clock3,
-	Cpu,
-	Gauge,
-	Shield,
-	TriangleAlert,
-	X,
-} from "lucide-react";
-import {
-	type ReactElement,
-	type ReactNode,
-	useEffect,
-	useRef,
-	useState,
-} from "react";
-import {
-	CustomModelDialog,
-	CustomModelMenuFooter,
-	ENTER_MODEL_VALUE,
-	SIGN_IN_VALUE,
-	SignInMenuFooter,
-} from "@/components/agents/CustomModelDialog";
-import {
-	CHECK_FOR_UPDATES_VALUE,
-	ModelRuntimeFooter,
-} from "@/components/agents/ModelRuntimeFooter";
+import { Clock3, X } from "lucide-react";
+import type { ReactElement, ReactNode } from "react";
+import { AgentLaunchMenu, type AgentLaunchMenuProps } from "@/components/agents/AgentLaunchMenu";
+import { LaunchEffortOptions, LaunchModelList, LaunchPermissionOptions } from "@/components/agents/LaunchMenuOptions";
 import type { AgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
+import { splitQuotaGroups } from "@/lib/agents/launchMenu";
 import { useModelQuotaNote } from "@/components/agents/useModelQuotaNote";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
@@ -36,20 +15,9 @@ import {
 	DropdownMenuItem,
 	DropdownMenuLabel,
 	DropdownMenuTrigger,
-	DropdownMenuSub,
-	DropdownMenuSubTrigger,
-	DropdownMenuSubContent,
-	DropdownMenuRadioGroup,
-	DropdownMenuRadioItem,
 } from "@/components/ui/dropdown-menu";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
-import { SelectField, SelectOption } from "@/components/ui/select-field";
-import {
-	DETAIL_FOLDED,
-	DETAIL_REVEAL,
-	type ToolbarControlReveal,
-} from "@/components/ui/toolbar-control";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import {
 	type AgentLaunchSelectionSurface,
@@ -83,181 +51,19 @@ import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { cn } from "@/lib/utils";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
-export function AgentLaunchSelectionPicker({
-	submenu = false,
-	label,
-	display,
-	icon,
-	tone,
-	reveal,
-	checkedValue,
-	options,
-	disabled,
-	onSelect,
-	open,
-	onOpenChange,
-	status,
-	effect,
-	footer,
-	warning,
-	waiting,
-}: {
-	submenu?: boolean;
-	label: string;
-	display: string;
-	icon: ReactElement;
-	tone?: "danger";
-	reveal: ToolbarControlReveal;
-	checkedValue: string | null;
-	options: readonly {
-		value: string | null;
-		label: string;
-		tone?: "danger";
-		unavailableReason?: string;
-		/** In a menu whose `effect` is taken without a restart, this pick
-		 * restarts the agent. */
-		restarts?: true;
-		/** Why, where a person can't see it, said in the option's tooltip. */
-		restartsBecause?: string;
-	}[];
-	disabled: boolean;
-	onSelect: (next: string | null) => void;
-	open?: boolean;
-	onOpenChange?: (open: boolean) => void;
-	status?: string;
-	/** What a pick does to the running agent, said before it is made. */
+function PickNotes({ effect, status, warning, waiting }: {
 	effect?: string;
-	/** Rendered after the options, inside the menu. */
-	footer?: ReactNode;
-	/** Why the selection may not run now: the pill marks it, and the menu
-	 * says why as its first row, above any long list of options. */
+	status?: string;
 	warning?: string;
-	/** When the selection starts to run: the pill marks it waiting. */
 	waiting?: string;
 }) {
-	const title = display === label ? label : `${label}: ${display}`;
-	const note = warning ?? waiting;
-	const content = (
-		<>
-			{warning && (
-				<p role="note" className="px-2 py-1 text-xs text-status-warn">
-					{warning}
-				</p>
-			)}
-			{waiting && (
-				<p role="status" className="px-2 py-1 text-xs text-muted-foreground">
-					{waiting}
-				</p>
-			)}
-			{status && (
-				<p role="status" className="px-2 py-1 text-xs text-muted-foreground">
-					{status}
-				</p>
-			)}
-			{effect && (
-				// As wide as the options, never wider, and never so narrow that
-				// it wraps word by word.
-				<p className="min-w-64 px-2 py-1 text-xs text-muted-foreground [contain:inline-size]">
-					{effect}
-				</p>
-			)}
-			{options.map((option) =>
-				submenu ? (
-					<DropdownMenuRadioItem
-						key={option.value ?? ""}
-						value={option.value ?? ""}
-						disabled={option.unavailableReason !== undefined}
-						title={option.unavailableReason ?? option.restartsBecause}
-						className={
-							option.tone === "danger" ? "text-destructive" : undefined
-						}
-					>
-						<span className="flex flex-col">
-							<span>{option.label}</span>
-							{option.unavailableReason && (
-								<span className="text-meta text-muted-foreground">
-									{option.unavailableReason}
-								</span>
-							)}
-						</span>
-					</DropdownMenuRadioItem>
-				) : (
-					<SelectOption
-						key={
-							option.value === null
-								? "selection:null"
-								: `selection:${option.value}`
-						}
-						value={option.value ?? ""}
-						className={
-							option.tone === "danger" ? "text-destructive" : undefined
-						}
-						disabled={option.unavailableReason !== undefined}
-						description={option.unavailableReason}
-						title={
-							option.restarts && option.unavailableReason === undefined
-								? option.restartsBecause
-								: undefined
-						}
-						trailing={
-							option.restarts && option.unavailableReason === undefined
-								? t("agents.runtime.optionRestarts")
-								: undefined
-						}
-					>
-						{option.label}
-					</SelectOption>
-				),
-			)}
-		</>
-	);
-	if (submenu)
-		return (
-			<DropdownMenuSub open={open} onOpenChange={onOpenChange}>
-				<DropdownMenuSubTrigger disabled={disabled}>
-					<span className="flex-1">{label}</span>
-					<span className="ml-3 max-w-40 truncate text-muted-foreground">
-						{display}
-					</span>
-				</DropdownMenuSubTrigger>
-				<DropdownMenuSubContent className="w-max min-w-44 max-w-80">
-					<DropdownMenuRadioGroup
-						value={checkedValue ?? ""}
-						onValueChange={(next) => onSelect(next || null)}
-					>
-						{content}
-					</DropdownMenuRadioGroup>
-					{footer}
-				</DropdownMenuSubContent>
-			</DropdownMenuSub>
-		);
 	return (
-		<SelectField
-			aria-label={note ? `${label}: ${note}` : label}
-			title={note ? `${title} · ${note}` : title}
-			value={checkedValue ?? ""}
-			onValueChange={(next) => onSelect(next || null)}
-			open={open}
-			onOpenChange={onOpenChange}
-			disabled={disabled}
-			leadingIcon={
-				warning ? (
-					<TriangleAlert
-						aria-hidden="true"
-						className="size-3.5 shrink-0 text-status-warn"
-					/>
-				) : waiting ? (
-					<Clock3 aria-hidden="true" className="size-3.5 shrink-0" />
-				) : (
-					icon
-				)
-			}
-			display={display}
-			toolbar={{ label, reveal, tone }}
-		>
-			{content}
-			{footer}
-		</SelectField>
+		<div className="space-y-1 px-2 py-1 text-xs text-muted-foreground">
+			{warning && <p role="note" className="text-status-warn">{warning}</p>}
+			{waiting && <p role="status">{waiting}</p>}
+			{status && <p role="status">{status}</p>}
+			{effect && <p>{effect}</p>}
+		</div>
 	);
 }
 
@@ -308,7 +114,7 @@ export function useAgentLaunchSelectionOwner({
 	// Nor before what a pick would change is read (#4418).
 	const busy = ownerBusy || launch?.unread === true;
 	const discovered = useProviderCatalog(catalogSource);
-	const modelQuotaNote = useModelQuotaNote(
+	const { note: modelQuotaNote, readings: modelQuotas } = useModelQuotaNote(
 		provider,
 		account,
 		// A pending selection counts whole: one back to Auto reads no group.
@@ -369,6 +175,7 @@ export function useAgentLaunchSelectionOwner({
 			settings,
 			observedModel,
 			modelQuotaNote,
+			modelQuotas,
 			nextTurn,
 			// A turn holds every pick of a runtime that can't take one from
 			// its next turn, here and where the pills are followed.
@@ -437,31 +244,7 @@ export function AgentLaunchSelectionSurfaceControls({
 	presentation?: AgentLaunchControlsPresentation;
 	modelPickerRequest?: number;
 }): ReactElement {
-	const [modelMenuOpen, setModelMenuOpen] = useState(false);
-	const [effortMenuOpen, setEffortMenuOpen] = useState(false);
-	const [permissionMenuOpen, setPermissionMenuOpen] = useState(false);
-	const [customModelOpen, setCustomModelOpen] = useState(false);
 	const signInDialog = useSignInDialog();
-	const handledModelPickerRequest = useRef(modelPickerRequest);
-	const runRef = useRef(run);
-	runRef.current = run;
-	useEffect(() => {
-		if (modelPickerRequest === handledModelPickerRequest.current) return;
-		handledModelPickerRequest.current = modelPickerRequest;
-		setModelMenuOpen(true);
-		void runRef.current({ kind: "load_catalog" });
-	}, [modelPickerRequest]);
-	// A menu left open would offer picks the owner now refuses.
-	useEffect(() => {
-		if (!busy) return;
-		setModelMenuOpen(false);
-		setEffortMenuOpen(false);
-		setPermissionMenuOpen(false);
-		setCustomModelOpen(false);
-	}, [busy]);
-	const loadCatalogOnOpen = (open: boolean) => {
-		if (open) void run({ kind: "load_catalog" });
-	};
 	// What the waiting change says of itself: that it applies after the
 	// response, or why it ended without applying.
 	const pendingWords = launch.pending
@@ -493,15 +276,6 @@ export function AgentLaunchSelectionSurfaceControls({
 			),
 		);
 	};
-	const pill = (
-		id: "launch-model" | "launch-effort" | "launch-permissions",
-		node: ReactElement,
-	) =>
-		presentation === undefined
-			? node
-			: presentation.hidden.has(id)
-				? null
-				: presentation.slot(id, node);
 	const {
 		modelOptions,
 		modelRuntimeNote,
@@ -517,9 +291,7 @@ export function AgentLaunchSelectionSurfaceControls({
 		: launch;
 	// On a runtime that takes a named model and effort from its next turn,
 	// Auto restarts it, from a named value: during a turn it waits.
-	const auto = (label: string, current: string | null) => ({
-		value: null,
-		label,
+	const auto = (current: string | null) => ({
 		...(restartsAfterTurn !== undefined
 			? { unavailableReason: restartsAfterTurn }
 			: nextTurn && selection.loaded && current !== null
@@ -533,9 +305,7 @@ export function AgentLaunchSelectionSurfaceControls({
 	// A named model restarts a runtime that takes the others from its next
 	// turn only when it has no option for the effort it runs at, which then
 	// goes back to Auto (`inPlace`).
-	const selectableModelOptions = [
-		auto(t("agents.quickDispatch.autoModel"), selection.model),
-		...modelOptions.map((option) =>
+	const selectableModelOptions = modelOptions.map((option) =>
 			option.restarts && selectedEffortLabel !== null
 				? {
 						...option,
@@ -544,12 +314,7 @@ export function AgentLaunchSelectionSurfaceControls({
 						}),
 					}
 				: option,
-		),
-	];
-	const selectableEffortOptions = [
-		auto(t("agents.quickDispatch.autoEffort"), selection.effort),
-		...effortOptions,
-	];
+	);
 	// What a pick does, said in its menu before it is made (#2718): the
 	// conversation continues only where the pane records the one it resumes.
 	const restarts = launch.keepsConversation
@@ -604,6 +369,84 @@ export function AgentLaunchSelectionSurfaceControls({
 		: t("agents.chat.effortLabel");
 	const pickUnconfirmed =
 		nextTurn !== undefined && (nextTurn.modelWaiting || nextTurn.effortWaiting);
+	function select(field: "model" | "effort" | "permissionMode", value: string | null) {
+		if (selection.loaded && selection[field] === value) return;
+		void run({ kind: "select", field, value });
+	}
+	const rows: AgentLaunchMenuProps["rows"] = {};
+	const providerId = catalogProvider ?? "";
+	const catalogIssue = launch.catalog.allowCustomModel
+		? { failure: "version_unsupported" as const, allowCustomModel: true }
+		: launch.catalog.allowSignIn && catalogProvider
+			? { failure: "not_signed_in" as const, onSignIn: openCatalogSignIn }
+			: undefined;
+	const slot = (id: Parameters<AgentLaunchControlsPresentation["slot"]>[0]) =>
+		presentation && ((node: ReactElement) => presentation.slot(id, node));
+	if (!presentation?.hidden.has("launch-model") &&
+		(modelOptions.length || launch.catalog.offered || selection.model !== null || observedModel !== null)) {
+		const group = { providerId, label: catalogProviderLabel, models: selectableModelOptions, catalogIssue };
+		const groups = launch.modelQuotas && !catalogIssue ? splitQuotaGroups(group, launch.modelQuotas) : [group];
+		const warning = modelQuotaNote ?? pickRefused(nextTurn?.modelWaiting);
+		const waiting = pickWaiting(nextTurn?.modelWaiting);
+		rows.model = {
+			value: modelDisplay, warning: !!warning, note: warning ?? waiting,
+			slot: slot("launch-model"),
+			content: (
+				<>
+					<PickNotes effect={effectBeside(nextTurn?.modelWaiting)} warning={warning} waiting={waiting}
+						status={pendingWords ?? (catalogIssue ? undefined : catalogStatus)} />
+					<LaunchModelList
+						groups={groups}
+						selected={selection.loaded && selection.model ? { providerId, model: selection.model } : null}
+						auto={{ ...auto(selection.model), hint: "", onSelect: () => select("model", null) }}
+						canUseTypedModel={() => !restartsAfterTurn}
+						onSelect={(_, value) => select("model", value)}
+					/>
+					{modelRuntimeNote && (
+						<>
+							<DropdownMenuLabel>{modelRuntimeNote}</DropdownMenuLabel>
+							<DropdownMenuItem onSelect={() => void run({ kind: "check_for_updates" })}>
+								{t("settings.general.appUpdates.check")}
+							</DropdownMenuItem>
+						</>
+					)}
+				</>
+			),
+		};
+	}
+	if (!presentation?.hidden.has("launch-effort") &&
+		(effortOptions.length || selection.effort !== null || launch.catalog.offered)) {
+		const warning = pickRefused(nextTurn?.effortWaiting);
+		const waiting = pickWaiting(nextTurn?.effortWaiting);
+		rows.effort = {
+			value: effortDisplay, warning: !!warning, note: warning ?? waiting,
+			slot: slot("launch-effort"),
+			content: (
+				<>
+					<PickNotes effect={effectBeside(nextTurn?.effortWaiting)} warning={warning} waiting={waiting}
+						status={pendingWords ?? catalogStatus} />
+					<LaunchEffortOptions options={effortOptions} value={selection.loaded ? selection.effort : null}
+						auto={auto(selection.effort)} onSelect={(value) => select("effort", value)} />
+				</>
+			),
+		};
+	}
+	if (!presentation?.hidden.has("launch-permissions")) {
+		const value = selection.loaded ? permissionModeLabel(selection.permissionMode) : t("agents.chat.permissionLabel");
+		rows.permissions = {
+			value, danger: selection.loaded && selection.permissionMode === "skip_permissions",
+			beside: selection.loaded && selection.permissionMode === "skip_permissions" ? value : undefined,
+			slot: slot("launch-permissions"),
+			disabled: restartsAfterTurn !== undefined || permissionOptions.length === 0,
+			content: (
+				<>
+					<PickNotes status={pendingWords} effect={restarts} />
+					<LaunchPermissionOptions options={permissionOptions} value={selection.loaded ? selection.permissionMode : null}
+						onSelect={(value) => select("permissionMode", value)} />
+				</>
+			),
+		};
+	}
 	return (
 		<>
 			{launch.hydrationError && (
@@ -692,187 +535,25 @@ export function AgentLaunchSelectionSurfaceControls({
 						</DropdownMenuContent>
 					</DropdownMenu>
 				)}
-				{(modelOptions.length > 0 ||
-					launch.catalog.offered ||
-					selection.model !== null ||
-					observedModel !== null) &&
-					pill(
-						"launch-model",
-						<AgentLaunchSelectionPicker
-							icon={<Cpu aria-hidden="true" className="size-3.5 shrink-0" />}
-							reveal={0}
-							label={t("agents.chat.modelLabel")}
-							display={modelDisplay}
-							checkedValue={selection.loaded ? selection.model : null}
-							options={selectableModelOptions}
-							open={modelMenuOpen}
-							onOpenChange={(open) => {
-								setModelMenuOpen(open);
-								loadCatalogOnOpen(open);
-							}}
-							status={pendingWords ?? catalogStatus}
-							effect={effectBeside(nextTurn?.modelWaiting)}
-							warning={modelQuotaNote ?? pickRefused(nextTurn?.modelWaiting)}
-							waiting={pickWaiting(nextTurn?.modelWaiting)}
-							footer={
-								(modelRuntimeNote !== undefined ||
-									launch.catalog.allowCustomModel ||
-									(launch.catalog.allowSignIn &&
-										catalogProvider !== undefined)) && (
-									<>
-										{modelRuntimeNote !== undefined && (
-											<ModelRuntimeFooter note={modelRuntimeNote} />
-										)}
-										{launch.catalog.allowCustomModel && (
-											<CustomModelMenuFooter
-												disabledReason={restartsAfterTurn}
-											/>
-										)}
-										{launch.catalog.allowSignIn &&
-											catalogProvider !== undefined && (
-												<SignInMenuFooter
-													providerLabel={catalogProviderLabel}
-												/>
-											)}
-									</>
-								)
-							}
-							disabled={busy}
-							onSelect={(value) => {
-								if (value === ENTER_MODEL_VALUE) {
-									setCustomModelOpen(true);
-									return;
-								}
-								if (value === SIGN_IN_VALUE) {
-									openCatalogSignIn();
-									return;
-								}
-								void run(
-									value === CHECK_FOR_UPDATES_VALUE
-										? { kind: "check_for_updates" }
-										: { kind: "select", field: "model", value },
-								);
-							}}
-						/>,
-					)}
-				{(effortOptions.length > 0 ||
-					selection.effort !== null ||
-					launch.catalog.offered) &&
-					pill(
-						"launch-effort",
-						<AgentLaunchSelectionPicker
-							icon={<Gauge aria-hidden="true" className="size-3.5 shrink-0" />}
-							reveal={1}
-							label={t("agents.chat.effortLabel")}
-							display={effortDisplay}
-							checkedValue={selection.loaded ? selection.effort : null}
-							options={selectableEffortOptions}
-							warning={pickRefused(nextTurn?.effortWaiting)}
-							waiting={pickWaiting(nextTurn?.effortWaiting)}
-							open={effortMenuOpen}
-							onOpenChange={(open) => {
-								setEffortMenuOpen(open);
-								loadCatalogOnOpen(open);
-							}}
-							status={pendingWords ?? catalogStatus}
-							effect={effectBeside(nextTurn?.effortWaiting)}
-							disabled={busy}
-							onSelect={(value) => {
-								void run({ kind: "select", field: "effort", value });
-							}}
-						/>,
-					)}
-				{pill(
-					"launch-permissions",
-					<AgentLaunchSelectionPicker
-						icon={<Shield aria-hidden="true" className="size-3.5 shrink-0" />}
-						reveal={2}
-						label={t("agents.chat.permissionLabel")}
-						display={
-							!selection.loaded
-								? t("agents.chat.permissionLabel")
-								: permissionModeLabel(selection.permissionMode)
-						}
-						tone={
-							selection.loaded && selection.permissionMode === "skip_permissions"
-								? "danger"
-								: undefined
-						}
-						checkedValue={selection.loaded ? selection.permissionMode : null}
-						options={permissionOptions}
-						open={permissionMenuOpen}
-						onOpenChange={setPermissionMenuOpen}
-						status={pendingWords}
-						effect={restarts}
-						disabled={
-							busy ||
-							restartsAfterTurn !== undefined ||
-							permissionOptions.length === 0
-						}
-						onSelect={(value) => {
-							void run({ kind: "select", field: "permissionMode", value });
+				{Object.keys(rows).length > 0 && (
+					<AgentLaunchMenu
+						surface="running"
+						model={rows.model?.value ?? rows.effort?.value ?? rows.permissions?.value ?? ""}
+						effort={selection.loaded && rows.model && rows.effort && selection.effort ? effortDisplay : undefined}
+						rows={rows}
+						disabled={busy}
+						modelPickerRequest={modelPickerRequest}
+						onFieldOpen={(field) => {
+							if (field === "model" || field === "effort") void run({ kind: "load_catalog" });
 						}}
-					/>,
+					/>
 				)}
 				{pickUnconfirmed && (
-					<span
-						role="status"
-						className={cn(
-							"shrink-0 whitespace-nowrap pl-1 text-[0.85em]",
-							pickNotTaken ? "text-status-warn" : "text-muted-foreground",
-						)}
-					>
-						{midTurnWaiting ? (
-							nextTurn.modelWaiting && nextTurn.effortWaiting ? (
-								<>
-									<span className={DETAIL_REVEAL[1]}>{pickNote}</span>
-									<span
-										className={cn(DETAIL_FOLDED[1], DETAIL_REVEAL[0])}
-									>
-										{t("agents.runtime.namedFromNextStep", {
-											pick: effortDisplay,
-										})}
-									</span>
-									<span className={DETAIL_FOLDED[0]}>
-										{t("agents.runtime.namedFromNextStep", {
-											pick: `${modelDisplay} · ${effortDisplay}`,
-										})}
-									</span>
-								</>
-							) : nextTurn.modelWaiting ? (
-								<>
-									<span className={DETAIL_REVEAL[0]}>{pickNote}</span>
-									<span className={DETAIL_FOLDED[0]}>
-										{t("agents.runtime.namedFromNextStep", {
-											pick: modelDisplay,
-										})}
-									</span>
-								</>
-							) : (
-								<>
-									<span className={DETAIL_REVEAL[1]}>{pickNote}</span>
-									<span className={DETAIL_FOLDED[1]}>
-										{t("agents.runtime.namedFromNextStep", {
-											pick: effortDisplay,
-										})}
-									</span>
-								</>
-							)
-						) : (
-							pickNote
-						)}
+					<span role="status" className={cn("pl-1 text-[0.85em]", pickNotTaken ? "text-status-warn" : "text-muted-foreground")}>
+						{pickNote}
 					</span>
 				)}
 			</div>
-			<CustomModelDialog
-				open={customModelOpen}
-				providerLabel={catalogProviderLabel}
-				value={selection.loaded ? (selection.model ?? "") : ""}
-				onOpenChange={setCustomModelOpen}
-				onSave={(value) => {
-					void run({ kind: "select", field: "model", value });
-				}}
-			/>
 			{signInDialog.dialog}
 		</>
 	);

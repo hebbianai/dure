@@ -52,12 +52,6 @@ updates:
         update-types:
           - version-update:semver-minor
           - version-update:semver-major
-      # The app ships serve-sim's native module and calls it from
-      # src-tauri/src/mobile_simulator/live.cjs, which no required check runs.
-      # 0.1.50 adds a required second argument to SimHID. Update by hand with
-      # live.cjs, the version in serve-sim-LICENSE and a run with a real
-      # simulator (#5500).
-      - dependency-name: serve-sim
       # 3.15 renders no Chat timeline rows in the tests, and a reader in the
       # middle of the history loses their place in WebKit while an answer
       # streams (#5508).

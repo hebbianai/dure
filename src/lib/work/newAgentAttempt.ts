@@ -142,7 +142,8 @@ export function readNewAgentAttempt(
 			(request.autoProvider !== undefined && request.autoProvider !== true && request.autoProvider !== false) ||
 			(request.autoProvider
 				? request.cloudIfPossible || prepared?.accountNotice !== undefined || !validSavedAuto(request, body, prepared?.providerNotice)
-				: body.providerId !== request.provider || prepared?.providerNotice !== undefined) ||
+				: request.workLevel !== undefined || body.workLevel !== undefined ||
+					body.providerId !== request.provider || prepared?.providerNotice !== undefined) ||
 			(request.cloudIfPossible !== undefined && request.cloudIfPossible !== true) ||
 			(request.cloudSetFor !== undefined && typeof request.cloudSetFor !== "string") ||
 			(prepared?.chosenPlace !== undefined &&

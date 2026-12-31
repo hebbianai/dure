@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadCursor } from "../cli/lib/orchestration-client.mjs";
+import { checkpointCursor, loadCursor } from "../cli/lib/orchestration-client.mjs";
 import { runOrchestrationInvokeFromCli } from "../cli/lib/orchestration-command.mjs";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
 import {
@@ -105,6 +105,31 @@ describe("dure orchestration tool", () => {
     expect(JSON.parse(output.join(""))).toEqual(value);
     expect(loadCursor(session.checkpointPath)).toBe(7);
     expect(request.mock.calls.map(([, operation]) => operation.method)).toEqual(["dispatch.context.get", "events.read"]);
+  });
+
+  it("refuses acknowledging a cursor behind the local checkpoint as terminal before reading", async () => {
+    const session = sessionFixture();
+    installReceipt(session.home, "claude");
+    checkpointCursor(session.checkpointPath, 9, "delivery-9");
+    const request = vi.fn(async (_endpoint, operation) => {
+      expect(operation.method).toBe("dispatch.context.get");
+      return { receipt: session.context };
+    });
+    const handle = vi.fn((message, environment, dependencies) =>
+      handleMcpRequest(message, environment, { ...dependencies, request }));
+
+    await expect(runOrchestrationToolFromCli({
+      arguments_: ["orchestration_events_read", JSON.stringify({ acknowledgement: { through: 4, idempotencyKey: "ack-4" } })],
+      environment: session.environment, homeDirectory: session.home, workspaceRoot: session.workspace,
+      json: true, output: () => {}, handle,
+    })).rejects.toMatchObject({
+      code: "orchestration_request_invalid",
+      field: "acknowledgement.through",
+      disposition: "terminal",
+      message: expect.stringMatching(/acknowledgement\.through \(4\) is behind the acknowledged checkpoint \(9\)/),
+    });
+    expect(loadCursor(session.checkpointPath)).toBe(9);
+    expect(request.mock.calls.map(([, operation]) => operation.method)).toEqual(["dispatch.context.get"]);
   });
 
   it("passes the MCP tool's arguments unchanged and prints its notices separately", async () => {

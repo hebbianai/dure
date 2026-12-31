@@ -14,9 +14,38 @@ export function refusedProviderChoice(cause: unknown) {
 	return providerRefusal(cause.details);
 }
 
-export function refusalSummary(refusal: ReturnType<typeof providerRefusal>, now: number) {
-	const reset = allFullUntil(refusal, now);
+/** A provider without a login can explain an omission, never supply a start. */
+export type ProviderRefusalView = ReturnType<typeof providerRefusal>;
+
+function kindReset(refusal: ProviderRefusalView, now: number) {
+	return refusal.services?.length ? undefined : allFullUntil(refusal, now);
+}
+
+/** A single account's limit says nothing about the other candidates. */
+export function kindRefusalLabels(refusal: ProviderRefusalView, now: number) {
+	const reset = kindReset(refusal, now);
+	const pill = reset ? t("work.launch.noRoom") : t("work.launch.cannotStart");
+	return {
+		pill,
+		preview: reset ? t("work.launch.noRoomUntil", { time: momentLabel(reset, now) }) : pill,
+	};
+}
+
+export function refusalSummary(refusal: ProviderRefusalView, now: number, byKind = false) {
+	const reset = byKind ? kindReset(refusal, now) : allFullUntil(refusal, now);
+	if (byKind && refusal.services && [...(refusal.logins ?? []), ...refusal.services]
+		.every(({ reason }) => reason === "not_listed" || reason === "unsupported"))
+		return t("work.new.kindNoModel");
+	if (byKind) return reset ? t("work.new.kindAllFull", { time: momentLabel(reset, now) }) : t("work.new.kindNoRoom");
 	return reset ? t("work.new.providerAllFull", { time: momentLabel(reset, now) }) : t("work.new.providerNoRoom");
+}
+
+export function providerReason(reason: string) {
+	switch (reason) {
+		case "not_listed": return t("work.new.providerNotListed");
+		case "unconfirmed": return t("work.new.providerUnconfirmed");
+		default: return t("work.new.providerUnavailable");
+	}
 }
 
 /** Direct choices first, then the next usable reset times. */
@@ -59,6 +88,7 @@ export function startOnLogin(
 ): Omit<StartNewAgentRequest, "requestId" | "body" | "files"> {
 	return {
 		...choices, autoProvider: false, provider: pick.provider,
+		workLevel: undefined, workLevelRoute: undefined, effort: null,
 		accountChoice: "fixed", accountId: pick.profile.kind === "credential_reference" ? pick.profile.reference_id : null,
 		manualLogin: pick.profile, permission: autoPermission(choices.permission),
 	};

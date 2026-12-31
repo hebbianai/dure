@@ -269,6 +269,7 @@ export function formatQueueWaitReason(
 		case "permission_removed":
 			return t("work.queue.reason.permissionRemoved");
 		case "model_unavailable":
+			if (reason.providerId === "auto" && !reason.model) return t("work.queue.reason.kindNoModel");
 			return reason.model
 				? t("work.queue.reason.modelUnavailableNamed", {
 						model: reason.model,
@@ -325,6 +326,7 @@ export function patchQueuedStartRestore(
 			break;
 		case "model":
 			if (patch.model) {
+				delete nextStart.workLevel;
 				nextStart.model = patch.model;
 			} else {
 				delete nextStart.model;

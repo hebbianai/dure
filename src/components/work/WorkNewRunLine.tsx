@@ -1,5 +1,6 @@
 import type { PickDuringCheck } from "./useWorkProviderCheck";
 import { useLaunchPermissions } from "@/components/settings/useProviderLaunchDefaultsProjection";
+import { providerRoomLabel } from "@/lib/work/launchProviderNotice";
 import { autoPermission } from "@/lib/work/newAgentProvider";
 import { CloudAlwaysSwitch } from "./CloudAlwaysSwitch";
 import { CloudEnvironmentPicker } from "./CloudEnvironmentPicker";
@@ -7,16 +8,16 @@ import { cloudWriter } from "@/lib/work/cloudPlace";
 import { type ReactNode, useEffect, useState } from "react";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
-import {
-	CustomModelDialog,
-	CustomModelMenuFooter,
-	SignInMenuFooter,
-} from "@/components/agents/CustomModelDialog";
+import { AgentLaunchMenu } from "@/components/agents/AgentLaunchMenu";
+import { LaunchEffortOptions, LaunchModelList, LaunchOption, LaunchPermissionOptions, LaunchWorkOptions } from "@/components/agents/LaunchMenuOptions";
+import { catalogUsageGroups, launchCatalogGroups } from "@/lib/agents/launchCatalogs";
+import { type LaunchModelGroup, selectedGroupUsage, workLabel } from "@/lib/agents/launchMenu";
+import { catalogEffortOptions, effortLabel } from "@/lib/agents/providerModels";
+import type { ProviderRefusalView } from "@/lib/work/providerRefusal";
+import { useWorkLaunchMenu, useWorkLevelPreviews } from "./useWorkLaunchMenu";
+import { useLaunchCatalogSignIn } from "@/components/agents/useLaunchCatalogSignIn";
 import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
-import { AgentLaunchSelectionPicker } from "@/components/agents/AgentLaunchSelectionControls";
-import { Cpu, Gauge } from "lucide-react";
-import { ProjectRepositoryNotice } from "@/components/agents/ProjectRepositoryNotice";
 import {
 	catalogAllowsCustomModel,
 	catalogAllowsSignIn,
@@ -25,17 +26,12 @@ import {
 import { providerCatalogSignIn } from "@/lib/agents/providerSignIn";
 import { keepsToSystemLogin } from "@/lib/agents/windowsLimits";
 import { launchPermissionDescription } from "@/lib/agents/providerPermissions";
-import { ChevronDown } from "lucide-react";
 import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuTrigger,
 	DropdownMenuSub,
 	DropdownMenuSubTrigger,
 	DropdownMenuSubContent,
 	DropdownMenuRadioGroup,
 	DropdownMenuRadioItem,
-	DropdownMenuSeparator,
 	DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -50,17 +46,21 @@ import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
 import { canLaunchProvider, launchPlatform } from "@/lib/agents/providerCatalog";
-import { agentsWorkingIn, withCheckout } from "@/lib/work/newAgentCheckout";
 import {
-	buildWorkNewRunSummary,
 	remotePermissionSummary,
 } from "@/lib/work/workNewRunSummary";
-import { readWorkRowName } from "@/lib/work/workRows";
 import type { useWorkNew } from "./useWorkNew";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
 
 type NewState = ReturnType<typeof useWorkNew>;
+
+function WorkLevelOptions({ commands, state }: { commands: ReturnType<typeof useWorkLaunchMenu>; state: NewState }) {
+	const { choices, change } = state;
+	const previews = useWorkLevelPreviews(commands, choices);
+	return <LaunchWorkOptions level={choices.workLevel?.kind ?? null} previews={previews}
+		onSelect={(level) => level ? change({ workLevel: { kind: level } })
+			: change({ autoProvider: false, provider: choices.provider, model: null, effort: null })} />;
+}
 
 /** The existing launch catalog and login choices, arranged in one menu. */
 export function WorkNewRunLine({
@@ -71,7 +71,7 @@ export function WorkNewRunLine({
 	pickDuringCheck,
 	menu,
 	error,
-	onFolder,
+	workRefusal,
 }: {
 	state: NewState;
 	disabled: boolean;
@@ -80,11 +80,11 @@ export function WorkNewRunLine({
 	pickDuringCheck?: PickDuringCheck;
 	menu?: { open: boolean; change(open: boolean): void };
 	error?: string;
-	onFolder(): void;
+	workRefusal?: ProviderRefusalView;
 }) {
 	const [accountsOpen, setAccountsOpen] = useState(false);
 	const [manageOpen, setManageOpen] = useState(false);
-	const [customModelOpen, setCustomModelOpen] = useState(false);
+	const commands = useWorkLaunchMenu(state);
 	const localSignIn = useSignInDialog();
 	const { choices, change, hosts, accountChoices, models, efforts, providers } =
 		state;
@@ -113,19 +113,13 @@ export function WorkNewRunLine({
 		choices.provider,
 		state.catalog.failure,
 	);
-	useEffect(() => {
-		if (disabled) setCustomModelOpen(false);
-	}, [disabled]);
-	useEffect(() => {
-		void choices.provider;
-		void choices.hostId;
-		void choices.cloud;
-		setCustomModelOpen(false);
-	}, [choices.provider, choices.hostId, choices.cloud]);
-	const account = accountChoices.find(
-		(account) => account.id === choices.accountId,
-	);
 	const auto = state.auto;
+	const kind = auto?.levels ? choices.workLevel?.kind : undefined;
+	const pinned = kind ? choices.workLevel?.executionProfile : undefined;
+	const pickedProfile = pinned ?? auto?.levelPick?.profile;
+	const pickedId = pickedProfile?.kind === "credential_reference" ? pickedProfile.reference_id : choices.accountId;
+	const account = accountChoices.find((a) => a.id === pickedId);
+	useEffect(() => { setAccountsOpen(false); }, [choices.hostId, choices.provider]);
 	const automatic = auto?.enabled || auto?.checkingProfile;
 	const cloud = auto?.pending || auto?.missing || (auto?.enabled && !auto.pick)
 		? undefined : cloudWriter(choices.provider);
@@ -135,6 +129,7 @@ export function WorkNewRunLine({
 	const host =
 		hosts.find((host) => host.id === choices.hostId)?.name ??
 		t("common.backend.thisComputer");
+	const other = useLaunchCatalogSignIn(commands.entries, host, () => state.auto.refreshPreview());
 	const signIn = useBackendSignIn({
 		provider: choices.provider,
 		backend:
@@ -182,16 +177,12 @@ export function WorkNewRunLine({
 			),
 		);
 	};
-	const modelOption = models.options.find(
-		(option) => option.value === choices.model,
-	)?.label;
+	const activeModel = auto?.levelPick?.model ?? choices.model;
+	const modelOption = models.options.find((option) => option.value === activeModel)?.label;
 	const model =
-		modelOption ?? choices.model ?? t("agents.quickDispatch.autoModel");
-	const effortOption = efforts.find(
-		(option) => option.value === choices.effort,
-	)?.label;
-	const effort =
-		effortOption ?? choices.effort ?? t("agents.quickDispatch.autoEffort");
+		modelOption ?? activeModel ?? providerLabel;
+	const effortValue = choices.effort ?? auto?.levelPick?.effort;
+	const effort = effortValue ? effortLabel(effortValue) : t("agents.quickDispatch.autoEffort");
 	const hasRemoteBackend = Boolean(
 		choices.hostId && !choices.cloud && state.profile && state.profile !== "local",
 	);
@@ -206,6 +197,7 @@ export function WorkNewRunLine({
 		if (!remotePermission) {
 			return {
 				value: "inherit",
+				tone: inheritsBypassHere ? "danger" : undefined,
 				label: inheritsBypassHere
 					? `${launchPermissionLabel("inherit")} · ${launchPermissionLabel("bypass_approvals")}`
 					: launchPermissionLabel("inherit"),
@@ -235,382 +227,279 @@ export function WorkNewRunLine({
 			...(inherited?.tone ? { tone: inherited.tone } : {}),
 		};
 	})();
-	const parts = buildWorkNewRunSummary({
-		suggestion: auto?.pick,
-		provider: choices.provider,
-		hostId: choices.hostId,
-		hostName: host,
-		hasRemoteHosts: hosts.length > 0,
-		cloud: choices.cloud,
-		cloudIfPossible: choices.cloudIfPossible,
-		environmentName: environment?.name,
-		isRepo: state.isRepo,
-		checkout: state.checkout,
-		accountId: choices.accountId,
-		accountChoices,
-		weeklyPercent: weekly,
-		model: choices.model,
-		modelLabel: modelOption,
-		effort: choices.effort,
-		effortLabel: effortOption,
-		permission: inheritsBypassHere && permission === "inherit" ? "bypass_approvals" : permission,
-		remotePermission: auto?.enabled ? undefined : remotePermission,
+	const entries = commands.entries;
+	const activeCatalog = entries.find(({ provider, read }) =>
+		provider === choices.provider && read.login.referenceId === (pickedId ?? null) &&
+		(pickedProfile?.kind !== "credential_reference" || read.login.credentialGeneration === pickedProfile.credential_generation));
+	const groups: LaunchModelGroup[] = pickDuringCheck ? [] : providerOptions.flatMap<LaunchModelGroup>(({ value, disabled }) => {
+		if (disabled) return [];
+		const target = value === choices.provider && !auto?.enabled ? pickedId : state.selectedAccount?.(value, choices.hostId);
+		const entry = entries.find((e) => e.provider === value && e.read.login.referenceId === (target ?? null));
+		if (entry?.catalog || entry?.failure === "version_unsupported" || entry?.failure === "not_signed_in") {
+			return launchCatalogGroups(entry, undefined, Date.now(), !!choices.interactionPreference,
+				value === choices.provider && allowSignIn ? openCatalogSignIn : other.action(entry));
+		}
+		if (value !== choices.provider || (!models.options.length && !allowCustomModel && !allowSignIn)) return [];
+		return [{ providerId: value, label: providerLabel, models: models.options,
+			catalogIssue: allowCustomModel ? { failure: "version_unsupported", allowCustomModel } :
+				allowSignIn ? { failure: "not_signed_in", onSignIn: openCatalogSignIn } : undefined }];
 	});
+	const selected = activeModel ? { providerId: choices.provider, model: activeModel } : undefined;
+	const reading = account?.reading?.usage;
+	const currentAccountGroups = selected && reading && catalogUsageGroups({
+		providerId: selected.providerId, label: providerLabel, models: [{ value: selected.model, label: model }],
+	}, reading, accountName, Date.now());
+	const usage = selected && (currentAccountGroups
+		? selectedGroupUsage(currentAccountGroups, selected)
+		: !kind || activeCatalog ? selectedGroupUsage(groups, selected) : undefined);
+	const levelEfforts = activeCatalog?.catalog || kind ? catalogEffortOptions(choices.provider,
+		activeCatalog?.catalog?.models ?? state.catalog.catalog?.models ?? [], activeModel) : efforts;
+	const name = activeCatalog?.catalog?.models.find((m) => m.value === activeModel)?.displayName ?? model;
+	const login = auto?.pick?.notice?.accountName || accountName;
+	const accountValue = usage?.accountName ?? login;
+	const currentModel = workRefusal && !activeModel ? "" :
+		auto?.checkingProfile ? t("work.new.checkingAccounts") : checking || auto?.pending ? t("common.checking") :
+		automatic && !kind ? (auto?.pick ? providerLabel : "") : choices.autoProvider && !kind ? "" : name;
+	const permissionLabel = permission === "inherit" ? inheritOption.triggerLabel ?? inheritOption.label : launchPermissionLabel(permission);
+	const approval = !automatic && remotePermission ? remotePermissionSummary(permission, remotePermission, host) : undefined;
+	const danger = permission === "bypass_approvals" || (permission === "inherit" && inheritOption.tone === "danger");
+	const permitted = [
+		...(automatic ? [] : [inheritOption]),
+		...providerLaunchPermissionOverrides(choices.provider).map((value) => ({
+			value, label: launchPermissionLabel(value), description: launchPermissionDescription(value, choices.provider, supported),
+		})),
+	];
+	const reports = state.conversations.rows.flatMap(({ agent }) =>
+		agent?.profile === state.profile && agent?.session === "live" && agent.app.projectId === choices.projectId
+			? [{ value: agent.id, label: agent.app.displayName || agent.app.name }] : []);
+	const parent = reports.find((item) => item.value === choices.reportsTo);
+	const computer = cloud && choices.cloud ? environment?.name ?? t("work.cloud.on", { name: cloud.name })
+		: cloud && choices.cloudIfPossible ? t("work.place.ifPossible", { name: cloud.name }) : host;
+	// A kind may pin only a registered login on this computer, with its current generation.
+	const loginFor = (accountId: string) => state.logins.registry?.profiles.find((profile) =>
+		profile.providerId === choices.provider && profile.referenceId === accountId && profile.credentialGeneration);
+	function chooseAccount(accountId: string | null) {
+		if (pickDuringCheck) return pickDuringCheck(choices.provider, accountId);
+		if (!kind) return change({ accountId, model: null, effort: null });
+		if (accountId === null) return change({ workLevel: { kind, providerId: choices.provider,
+			executionProfile: { kind: "provider_default" } }, effort: choices.effort });
+		const profile = loginFor(accountId);
+		if (!profile?.credentialGeneration) return;
+		change({ workLevel: { kind, providerId: choices.provider, executionProfile: {
+			kind: "credential_reference", reference_id: accountId, credential_generation: profile.credentialGeneration,
+		} }, effort: choices.effort });
+	}
+	const accountContent = <>
+		{kind && <LaunchOption label={t("settings.general.defaultProvider.auto")} checked={!pinned}
+			onSelect={() => change({ workLevel: { kind }, effort: choices.effort })} />}
+		<CredentialAccountMenu
+			embedded
+			open={accountsOpen}
+			onOpenChange={(open) => {
+				setAccountsOpen(open);
+				if (open) state.logins.retry();
+			}}
+			onManageAccounts={addAccount}
+			signInAgain={signIn.actions?.again}
+			loadFailure={
+				state.logins.failed
+					? {
+							message: t("agents.account.hostLoginsFailed", { host }),
+							retry: state.logins.retry,
+						}
+					: undefined
+			}
+			provider={choices.provider}
+			accounts={accountChoices}
+			model={activeModel}
+			currentAccountId={kind && !pinned ? undefined : pickedId}
+			disabled={disabled && !pickDuringCheck}
+			hostName={choices.hostId ? host : undefined}
+			loading={state.logins.loading}
+			checking={state.logins.observing}
+			onSwitch={chooseAccount}
+			switchUnavailable={kind ? (id) => loginFor(id) ? undefined : t("work.new.providerUnavailable") : undefined}
+		/>
+	</>;
+	const computerContent = <>
+		<RunOptions
+			value={
+				choices.cloud
+					? "place:cloud"
+					: choices.cloudIfPossible
+						? "place:if_possible"
+						: choices.hostId
+			}
+			options={[
+				{ value: "", label: t("common.backend.thisComputer") },
+				...hosts.map((host) => ({ value: host.id, label: host.name })),
+				...(cloud
+					? [
+							{
+								value: "place:cloud",
+								label: t("work.cloud.on", { name: cloud.name }),
+							},
+						]
+					: []),
+				...(cloud?.decidable
+					? [
+							{
+								value: "place:if_possible",
+								label: t("work.place.ifPossible", { name: cloud.name }),
+								description: t("work.place.otherwise"),
+							},
+						]
+					: []),
+			]}
+			onChange={(hostId) =>
+				hostId === "place:if_possible"
+					? change({ cloudIfPossible: true, hostId: null, placeChosen: true })
+					: hostId === "place:cloud"
+					? change({
+							cloud: { kind: "cloud" },
+							placeChosen: true,
+							hostId: null,
+							model: null,
+							effort: null,
+							permission: "inherit",
+						})
+					: !hostId && choices.hostId === null
+						? change({ cloud: undefined, cloudIfPossible: undefined, placeChosen: true })
+						: change({
+							cloud: undefined,
+							cloudIfPossible: undefined,
+							placeChosen: true,
+							hostId: hostId || null,
+							projectId: null,
+							folderPath: undefined,
+							accountId: null,
+							model: null,
+							effort: null,
+						})
+			}
+			footer={
+				choices.cloudIfPossible && (
+					<CloudAlwaysSwitch
+						choice={state.cloudChoice.choice}
+						provider={choices.provider}
+						onChanged={async () => {
+							const now = await state.cloudChoice.refresh();
+							// The repository's own choice takes over from the pick, so it
+							// doesn't go along to another project.
+							if (now?.clouds.includes(choices.provider) && useWorkNewStore.getState().choices?.cloudIfPossible)
+								change({ cloudIfPossible: undefined, placeChosen: undefined });
+						}}
+					/>
+				)
+			}
+		/>
+		{choices.cloud && cloud && (
+			<CloudEnvironmentPicker
+				place={choices.cloud}
+				project={state.project?.name}
+				provider={choices.provider}
+				key={state.environments.scope}
+				loading={state.environments.loading}
+				choices={state.environments.choices}
+				onChange={(cloud) => change({ cloud })}
+			/>
+		)}
+	</>;
+	const providerChoices = (query: string) => {
+		const options = providerOptions.filter((option) =>
+			!groups.some((group) => group.providerId === option.value && (group.models.length || group.catalogIssue)) &&
+			option.label.toLocaleLowerCase().includes(query));
+		return options.length ? <RunOptions
+			value={auto?.checkingProfile ? "auto" : pickDuringCheck || auto?.missing ? null : automatic ? "auto" : choices.provider}
+			options={options}
+			onChange={(selection) =>
+				pickDuringCheck ? pickDuringCheck(selection as Provider) : change({
+					provider: selection as Provider,
+					accountId: null,
+					model: null,
+					effort: null,
+					permission: automatic || auto?.missing ? autoPermission(choices.permission) : "inherit",
+				})
+			}
+		/> : null;
+	};
+	const modelContent = <>
+		{!pickDuringCheck && <LaunchModelList groups={groups} fallback={providerChoices} selected={automatic && !kind ? null : selected}
+			auto={auto?.checkingProfile || auto?.supported && !auto.missing ? {
+				onSelect: () => change({ autoProvider: true }),
+				disabled: auto.checkingProfile,
+				hint: auto.checkingProfile ? t("common.checking") : !kind && auto.pick ? providerRoomLabel(auto.pick) : undefined,
+			} : undefined}
+			onSelect={(id, value) => {
+				const provider = providers.find((p) => p === id);
+				if (provider) change({ provider, model: value, effort: null, autoProvider: false });
+			}} />}
+		{!pickDuringCheck && catalogStatus && !allowCustomModel && !allowSignIn &&
+			<p role="status" className="px-2 py-1 text-meta text-muted-foreground">{catalogStatus}</p>}
+		{pickDuringCheck && providerChoices("")}
+	</>;
+	const beside = auto?.pick?.notice;
+	const status = !refused && auto?.missing && !kind ? t("work.new.providerUnknown") : pickDuringCheck ? t("work.new.waitingForAccounts") : error && !refused ?
+		[error, t(state.offline ? "work.new.reconnect" : "work.new.reviewOptions")].join(" · ") : undefined;
 	return (
 		<>
-			<DropdownMenu
-				open={menu?.open}
+			{status && <span role="status" className="text-meta text-status-warn wrap-anywhere">{status}</span>}
+			<AgentLaunchMenu
+				surface="new" open={menu?.open}
+				disabled={disabled && !pickDuringCheck}
+				choice={pickDuringCheck ? null : kind ?? (automatic || choices.autoProvider ? "auto" : null)}
+				model={currentModel}
+				effort={effortValue ? effort : undefined}
+				workRefusal={workRefusal}
+				selectedUsage={usage ?? (beside ? { accountName: login, leftPercent: beside.leftPercent } :
+					weekly != null ? { accountName: accountValue, leftPercent: 100 - weekly } : undefined)}
 				onOpenChange={(open) => {
 					menu?.change(open);
 					state.catalog.onOpenChange(open);
-					if (open && hasRemoteBackend) {
-						state.backendPermission?.retry();
-					}
+					if (open && hasRemoteBackend) state.backendPermission?.retry();
+					if (!open) { commands.close(); setAccountsOpen(false); }
 				}}
-			>
-				<DropdownMenuTrigger asChild>
-					<button
-						type="button"
-						disabled={disabled && !pickDuringCheck}
-						className="ml-auto flex min-w-0 items-end gap-x-1 rounded-md px-1 py-1 text-meta text-muted-foreground hover:bg-glass-tint-hover"
-						aria-label={t("work.new.runSettings")}
-					>
-						{pickDuringCheck ? (
-							<span role="status" className="text-end">{t("work.new.waitingForAccounts")}</span>
-						) : refused ? (
-							<span>{t("settings.general.defaultProvider.auto")}</span>
-						) : auto?.pending && automatic ? (
-							<span role="status" className="text-end">{t("work.new.checkingAccounts")}</span>
-						) : checking || auto?.pending ? (
-							<span role="status">{t("common.checking")}</span>
-						) : auto?.missing ? (
-							<span role="status" className="text-status-warn">{t("work.new.providerUnknown")}</span>
-						) : error ? (
-							<span role="status" className="text-status-warn">
-								{error} ·{" "}
-								{t(
-									state.offline
-										? "work.new.reconnect"
-										: "work.new.reviewOptions",
-								)}
-							</span>
-						) : (automatic || choices.autoProvider) && !auto?.pick ? (
-							<span>{t("settings.general.defaultProvider.auto")}</span>
-						) : (
-							<span className="flex min-w-0 flex-wrap justify-end gap-x-1">
-								{parts.map((part, index) => (
-									<span
-										key={part.key}
-										className="max-w-full text-right [overflow-wrap:anywhere]"
-									>
-										<span
-											className={cn(
-												part.tone === "danger" && "text-destructive",
-											)}
-										>
-											{part.text}
-										</span>
-										{index < parts.length - 1 && <span aria-hidden="true"> ·</span>}
-									</span>
-								))}
-							</span>
-						)}
-						<ChevronDown aria-hidden="true" className="mb-0.5 size-3 shrink-0" />
-					</button>
-				</DropdownMenuTrigger>
-				<DropdownMenuContent
-					align="end"
-					className="w-max min-w-80 max-w-[min(28rem,calc(100vw-2rem))]"
-				>
-					{!pickDuringCheck && <>
-					{state.offline && (
-						<DropdownMenuItem onSelect={() => state.backend.retry()}>
-							{t("work.new.reconnect")}
-						</DropdownMenuItem>
-					)}
-					<RunChoice
-						label={t("work.new.computer")}
-						value={
-							choices.cloud
-								? "place:cloud"
-								: choices.cloudIfPossible
-									? "place:if_possible"
-									: choices.hostId
-						}
-						options={[
-							{ value: "", label: t("common.backend.thisComputer") },
-							...hosts.map((host) => ({ value: host.id, label: host.name })),
-							...(cloud
-								? [
-										{
-											value: "place:cloud",
-											label: t("work.cloud.on", { name: cloud.name }),
-										},
-									]
-								: []),
-							...(cloud?.decidable
-								? [
-										{
-											value: "place:if_possible",
-											label: t("work.place.ifPossible", { name: cloud.name }),
-											description: t("work.place.otherwise"),
-										},
-									]
-								: []),
-						]}
-						onChange={(hostId) =>
-							hostId === "place:if_possible"
-								? change({ cloudIfPossible: true, hostId: null, placeChosen: true })
-								: hostId === "place:cloud"
-								? change({
-										cloud: { kind: "cloud" },
-										placeChosen: true,
-										hostId: null,
-										model: null,
-										effort: null,
-										permission: "inherit",
-									})
-								: !hostId && choices.hostId === null
-									? change({ cloud: undefined, cloudIfPossible: undefined, placeChosen: true })
-									: change({
-										cloud: undefined,
-										cloudIfPossible: undefined,
-										placeChosen: true,
-										hostId: hostId || null,
-										projectId: null,
-										folderPath: undefined,
-										accountId: null,
-										model: null,
-										effort: null,
-									})
-						}
-						footer={
-							choices.cloudIfPossible && (
-								<CloudAlwaysSwitch
-									choice={state.cloudChoice.choice}
-									provider={choices.provider}
-									onChanged={async () => {
-										const now = await state.cloudChoice.refresh();
-										// The repository's own choice takes over from the pick, so it
-										// doesn't go along to another project.
-										if (now?.clouds.includes(choices.provider) && useWorkNewStore.getState().choices?.cloudIfPossible)
-											change({ cloudIfPossible: undefined, placeChosen: undefined });
-									}}
-								/>
-							)
-						}
-					/>
-					{choices.cloud && cloud && (
-						<CloudEnvironmentPicker
-							place={choices.cloud}
-							project={state.project?.name}
-							provider={choices.provider}
-							key={state.environments.scope}
-							loading={state.environments.loading}
-							choices={state.environments.choices}
-							onChange={(cloud) => change({ cloud })}
-						/>
-					)}
-					</>}
-					<RunChoice
-						label={t("common.provider")}
-						value={auto?.checkingProfile ? "auto" : pickDuringCheck || auto?.missing ? null : automatic ? "auto" : choices.provider}
-						options={[
-							...(auto?.checkingProfile
-								? [{ value: "auto", label: t("settings.general.defaultProvider.auto"), description: t("common.checking"), disabled: true }]
-								: !pickDuringCheck && auto?.supported && !auto.missing
-								? [{ value: "auto", label: t("settings.general.defaultProvider.auto") }] : []),
-							...providerOptions,
-						]}
-						onChange={(selection) =>
-							pickDuringCheck ? pickDuringCheck(selection as Provider) : selection === "auto" ? change({ autoProvider: true }) : change({
-								provider: selection as Provider,
-								accountId: null,
-								model: null,
-								effort: null,
-								permission: automatic || auto?.missing ? autoPermission(choices.permission) : "inherit",
-							})
-						}
-					/>
-					{(pickDuringCheck || (!automatic && !auto?.missing)) && <CredentialAccountMenu
-						submenu
-						open={accountsOpen}
-						onOpenChange={(open) => {
-							setAccountsOpen(open);
-							if (open) state.logins.retry();
-						}}
-						onManageAccounts={addAccount}
-						signInAgain={signIn.actions?.again}
-						loadFailure={
-							state.logins.failed
-								? {
-										message: t("agents.account.hostLoginsFailed", { host }),
-										retry: state.logins.retry,
-									}
-								: undefined
-						}
-						provider={choices.provider}
-						accounts={accountChoices}
-						currentAccountId={choices.accountId}
-						disabled={disabled && !pickDuringCheck}
-						hostName={choices.hostId ? host : undefined}
-						loading={state.logins.loading}
-						checking={state.logins.observing}
-						onSwitch={(accountId) =>
-							pickDuringCheck ? pickDuringCheck(choices.provider, accountId) : change({ accountId, model: null, effort: null })
-						}
-						trigger={
-							<span className="flex w-full items-center gap-2 px-2 py-1.5 text-xs">
-								<span className="flex-1 text-left">
-									{pickDuringCheck && `${providerLabel} · `}{t("work.new.account")}
-								</span>
-								<span className="text-muted-foreground">{accountName}</span>
-							</span>
-						}
-					/>}
-					{!pickDuringCheck && <>
-					{!choices.cloud && !auto?.missing && (!automatic || auto?.pick) && (
-						<>
-							<AgentLaunchSelectionPicker
-								submenu
-								label={t("agents.chat.modelLabel")}
-								display={model}
-								status={catalogStatus}
-								footer={
-									(allowCustomModel || allowSignIn) && (
-										<>
-											{allowCustomModel && (
-												<CustomModelMenuFooter
-													submenu
-													onSelect={() => setCustomModelOpen(true)}
-												/>
-											)}
-											{allowSignIn && (
-												<SignInMenuFooter
-													submenu
-													providerLabel={providerLabel}
-													onSelect={openCatalogSignIn}
-												/>
-											)}
-										</>
-									)
-								}
-								onOpenChange={state.catalog.onOpenChange}
-								icon={<Cpu />}
-								reveal={0}
-								checkedValue={choices.model}
-								options={[
-									{ value: null, label: t("agents.quickDispatch.autoModel") },
-									...models.options,
-								]}
-								disabled={disabled}
-								onSelect={(model) => change({ model, effort: null })}
-							/>
-							{!automatic && <AgentLaunchSelectionPicker
-								submenu
-								label={t("agents.chat.effortLabel")}
-								display={effort}
-								status={catalogStatus}
-								onOpenChange={state.catalog.onOpenChange}
-								icon={<Gauge />}
-								reveal={0}
-								checkedValue={choices.effort}
-								options={[
-									{ value: null, label: t("agents.quickDispatch.autoEffort") },
-									...efforts,
-								]}
-								disabled={disabled}
-								onSelect={(effort) => change({ effort })}
-							/>}
-							<RunChoice
-								label={t("agents.chat.permissionLabel")}
-								value={permission}
-								options={[
-									...(automatic ? [] : [inheritOption]),
-									...providerLaunchPermissionOverrides(choices.provider).map(
-										(value) => ({
-											value,
-											label: launchPermissionLabel(value),
-											description: launchPermissionDescription(
-												value,
-												choices.provider,
-												supported,
-											),
-											...(value === "bypass_approvals"
-												? { tone: "danger" as const }
-												: {}),
-										}),
-									),
-								]}
-								onChange={(permission) =>
-									change({
-										permission: permission as LaunchPermissionSelection,
-									})
-								}
-							/>
-							{automatic && permission === "require_approvals" && looserDefault && (
-								<p className="px-2 pb-1.5 text-xs text-muted-foreground">
-									{t("work.new.autoApprovals")}
-								</p>
-							)}
-							<DropdownMenuSeparator />
-							<DropdownMenuItem onSelect={onFolder}>
-								{t("work.new.folder")}
-							</DropdownMenuItem>
-							{state.folder && (
-								<div className="px-2 empty:hidden">
-									<ProjectRepositoryNotice {...state.repository} />
-								</div>
-							)}
-							{state.folder && state.isRepo && (
-								<WorkNewPlaceMenu
-									folder={state.folder}
-									hosts={hosts}
-									checkout={state.checkout}
-									agentsIn={(path) =>
-										agentsWorkingIn(path, state.conversations.rows, state.profile).map(
-											readWorkRowName,
-										)
-									}
-									onChange={(checkout) => change(withCheckout(choices, checkout))}
-								/>
-							)}
-						</>
-					)}
-					<DropdownMenuSeparator />
-					<RunChoice
-						label={t("work.new.reportsTo")}
-						value={choices.reportsTo}
-						options={[
-							{ value: "", label: t("work.new.nobody") },
-							...state.conversations.rows.flatMap((row) =>
-								row.agent &&
-								row.agent.profile === state.profile &&
-								row.agent.session === "live"
-									? [
-											{
-												value: row.agent.id,
-												label: row.agent.app.displayName || row.agent.app.name,
-											},
-										]
-									: [],
-							),
-						]}
-						onChange={(reportsTo) => change({ reportsTo: reportsTo || null })}
-					/>
-					</>}
-				</DropdownMenuContent>
-			</DropdownMenu>
+				onFieldOpen={(field) => {
+					commands.onFieldOpen(field);
+					setAccountsOpen(field === "account");
+					if (field === "account") state.logins.retry?.();
+				}}
+				rows={{
+					work: auto?.levels && !pickDuringCheck ? {
+						value: workLabel(kind ?? null),
+						content: <WorkLevelOptions commands={commands} state={state} />,
+					} : undefined,
+					model: { value: automatic && !kind ? t("settings.general.defaultProvider.auto") : currentModel, content: modelContent },
+					effort: !pickDuringCheck && !choices.cloud && (kind || levelEfforts.length > 0 || choices.effort) ? {
+						value: kind && !choices.effort && effortValue ? `${t("settings.general.defaultProvider.auto")} · ${effort}` : effort, beside: kind && choices.effort ? effort : undefined,
+						content: <LaunchEffortOptions value={choices.effort ?? null} options={levelEfforts}
+							auto={{ current: auto?.levelPick?.effort }} onSelect={(effort) => change({ effort })} />,
+					} : undefined,
+					account: { value: accountValue, beside: pinned || choices.accountChoice === "fixed" ? accountValue : undefined, content: accountContent },
+					computer: pickDuringCheck ? undefined : {
+						value: computer, beside: choices.hostId || choices.cloud || choices.cloudIfPossible ? computer : undefined, content: computerContent,
+					},
+					permissions: !pickDuringCheck && !choices.cloud ? {
+						value: approval?.text ?? permissionLabel, danger, beside: approval?.text ?? (danger ? permissionLabel : undefined),
+						content: <>
+							<LaunchPermissionOptions value={permission} options={permitted}
+								onSelect={(permission) => change({ permission: permission as LaunchPermissionSelection })} />
+							{automatic && permission === "require_approvals" && looserDefault &&
+								<p className="px-2 pb-1.5 text-xs text-muted-foreground">{t("work.new.autoApprovals")}</p>}
+						</>,
+					} : undefined,
+					reportsTo: !pickDuringCheck && reports.length ? {
+						value: parent?.label ?? t("work.new.nobody"), beside: parent?.label,
+						content: <RunOptions value={choices.reportsTo} options={[{ value: "", label: t("work.new.nobody") }, ...reports]}
+							onChange={(reportsTo) => change({ reportsTo: reportsTo || null })} />,
+					} : undefined,
+				}}
+				footer={state.offline && <DropdownMenuItem onSelect={() => state.backend.retry()}>{t("work.new.reconnect")}</DropdownMenuItem>}
+			/>
 			{manageOpen && <AccountsDialog onClose={() => setManageOpen(false)} />}
 			{signIn.dialog}
 			{localSignIn.dialog}
-			<CustomModelDialog
-				open={customModelOpen}
-				providerLabel={providerLabel}
-				value={choices.model ?? ""}
-				onOpenChange={setCustomModelOpen}
-				onSave={(model) => change({ model, effort: null })}
-			/>
+			{other.dialog}
 		</>
 	);
 }
@@ -625,45 +514,21 @@ interface RunChoiceOption {
 	tone?: "danger";
 }
 
-function RunChoice({
-	label,
+function RunOptions({
 	value,
 	options,
 	onChange,
 	footer,
 }: {
-	label: string;
 	value: string | null;
 	options: readonly RunChoiceOption[];
 	onChange(value: string): void;
 	/** Below the options, for the picked one. */
 	footer?: ReactNode;
 }) {
-	const selected = options.find((option) => option.value === (value ?? ""));
 	const others = options.filter(option => option.other);
-	const hasDescriptions = options.some((option) => option.description);
 	return (
-		<DropdownMenuSub>
-			<DropdownMenuSubTrigger>
-				<span className="shrink-0">{label}</span>
-				<span
-					className={cn(
-						"ml-3 min-w-0 flex-1 truncate text-right",
-						selected?.tone === "danger"
-							? "text-destructive"
-							: "text-muted-foreground",
-					)}
-				>
-					{selected?.triggerLabel ?? selected?.label}
-				</span>
-			</DropdownMenuSubTrigger>
-			<DropdownMenuSubContent
-				collisionPadding={8}
-				className={cn(
-					"max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto",
-					hasDescriptions && "w-max min-w-44 max-w-[min(22rem,calc(100vw-2rem))]",
-				)}
-			>
+		<>
 				<DropdownMenuRadioGroup value={value ?? ""} onValueChange={onChange}>
 					{options.filter(option => !option.other).map((option) => (
 						<DropdownMenuRadioItem
@@ -703,7 +568,6 @@ function RunChoice({
 					)}
 				</DropdownMenuRadioGroup>
 				{footer}
-			</DropdownMenuSubContent>
-		</DropdownMenuSub>
+		</>
 	);
 }
