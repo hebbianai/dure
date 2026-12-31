@@ -301,6 +301,7 @@ impl Scope {
 
 struct Conversation {
     scope: Scope,
+    watch: Option<Remote>,
     denied: BTreeSet<[u8; 32]>,
 }
 
@@ -394,8 +395,11 @@ impl Requests {
             project: proposal.project.clone(),
             connection: proposal.connection.clone(),
         };
-        let conversation = self.conversations.iter().find(|c| c.scope == scope);
-        if conversation.is_some_and(|c| c.denied.contains(&proposal.denial_key())) {
+        let conversation = self.conversations.iter_mut().find(|c| c.scope == scope);
+        if conversation
+            .as_ref()
+            .is_some_and(|c| c.denied.contains(&proposal.denial_key()))
+        {
             return Ok((Answer::Declined, None));
         }
 
@@ -447,6 +451,7 @@ impl Requests {
         let rule_id = rule
             .filter(|r| proposal.remote.is_none() && !repeat && proposal.matches(r))
             .map(|r| r.id.clone());
+        let remote = proposal.remote.clone();
         let ticket = nonce()?;
         self.cards.push(Card {
             presented: true,
@@ -473,13 +478,23 @@ impl Requests {
             collected: false,
             notify: None,
         });
-        let watch = conversation.is_none().then(|| {
-            self.conversations.push(Conversation {
-                scope: scope.clone(),
-                denied: BTreeSet::new(),
-            });
-            scope
-        });
+        // A session can outlive its SSH stream. Keep its denials, but check
+        // liveness through the newest request, even if its ID was reused.
+        let watch = match conversation {
+            None => {
+                self.conversations.push(Conversation {
+                    scope: scope.clone(),
+                    watch: remote,
+                    denied: BTreeSet::new(),
+                });
+                Some(scope)
+            }
+            Some(c) if remote.is_some() => {
+                c.watch = remote;
+                Some(scope)
+            }
+            Some(_) => None,
+        };
         Ok((Answer::Pending(ticket), watch))
     }
 
@@ -490,7 +505,14 @@ impl Requests {
             .iter()
             .position(|c| c.ticket == ticket && !c.presented)
         {
-            if delivered && self.cards[i].status == Status::Waiting {
+            if delivered
+                && self.cards[i].status == Status::Waiting
+                && self.cards[i]
+                    .proposal
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| !r.closed())
+            {
                 self.cards[i].presented = true;
             } else if let Some(remote) = &self.cards.remove(i).proposal.remote {
                 remote.finished();
@@ -618,6 +640,17 @@ impl Requests {
             _ => {}
         }
         answer
+    }
+
+    fn watching(&self, scope: &Scope, request: Option<&Remote>) -> bool {
+        request.is_none_or(|r| {
+            self.conversations.iter().any(|c| {
+                c.scope == *scope
+                    && c.watch
+                        .as_ref()
+                        .is_some_and(|latest| latest.same_request(r))
+            })
+        })
     }
 
     fn watch_updates(&mut self, scope: &Scope) -> Option<bool> {
@@ -867,8 +900,7 @@ pub(super) fn ask(
         let ticket = ticket.clone();
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            let ready =
-                delivered.await.is_ok() && origin.check(relay::Check::Current).await == Some(true);
+            let ready = delivered.await.is_ok() && origin.may_show().await;
             let _ = update_at(&app, Some(&origin.server), |q| {
                 q.received(&ticket, ready);
                 Ok(())
@@ -924,9 +956,12 @@ async fn watch(app: AppHandle, scope: Scope, remote: Option<Remote>) {
     let server = remote.as_ref().map(|r| &r.server);
     loop {
         tokio::time::sleep(CHECK_INTERVAL).await;
-        let Ok(Some(updates)) =
-            update_at(&app, server, |requests| Ok(requests.watch_updates(&scope)))
-        else {
+        let Ok(Some(updates)) = update_at(&app, server, |requests| {
+            if !requests.watching(&scope, remote.as_ref()) {
+                return Ok(None);
+            }
+            Ok(requests.watch_updates(&scope))
+        }) else {
             return;
         };
         let ended = match &remote {
@@ -939,7 +974,9 @@ async fn watch(app: AppHandle, scope: Scope, remote: Option<Remote>) {
         };
         if ended {
             let _ = update_at(&app, server, |requests| {
-                requests.retire(&scope);
+                if requests.watching(&scope, remote.as_ref()) {
+                    requests.retire(&scope);
+                }
                 Ok(())
             });
             changed(&app);
@@ -1169,8 +1206,7 @@ impl Proposal {
 
     fn while_offline(&self, app: &AppHandle) -> Option<Answer> {
         if let Some(remote) = &self.remote {
-            return tauri::async_runtime::block_on(remote.check(relay::Check::Waiting))
-                .map(|_| Answer::Changed);
+            return remote.unsent();
         }
         // Only a failure before handoff may return the card to Waiting.
         if update(app, |requests| Ok(requests.online())) == Ok(false)
@@ -1346,6 +1382,35 @@ mod tests {
             panic!("expected a new request");
         };
         ticket
+    }
+
+    #[test]
+    fn a_known_session_is_watched_on_the_new_stream_and_retires_when_it_ends() {
+        let mut q = Requests::default();
+        let _first = q.register(true);
+        let old = super::super::server::fixture("Cedar");
+        let new = super::super::server::fixture("Cedar");
+        let mut p = proposal();
+        p.remote = Some(old.clone());
+        let (_, Some(scope)) = q.insert(p).unwrap() else {
+            panic!("first watch")
+        };
+        assert!(q.watching(&scope, Some(&old)));
+        q.disconnect();
+        let _second = q.register(true);
+        let mut p = proposal();
+        p.remote = Some(new.clone());
+        let (_, Some(next)) = q.insert(p).unwrap() else {
+            panic!("new watch")
+        };
+        assert!(next == scope);
+        assert!(!q.watching(&scope, Some(&old)));
+        assert!(q.watching(&next, Some(&new)));
+        assert_eq!(q.watch_updates(&next), Some(true));
+        q.retire(&next);
+        assert!(q.cards[1].status == Status::Changed);
+        assert!(q.cards[1].collected);
+        assert!(!q.watching(&next, Some(&new)));
     }
 
     #[test]

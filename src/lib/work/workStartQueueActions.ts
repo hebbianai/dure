@@ -194,6 +194,7 @@ async function attemptPendingRestore(
 			} else {
 				await syncProfileSnapshot(pending.profileId);
 				const nextKey = queueItemKey(pending.profileId, outcome.item.queueId);
+				useWorkConversationStore.getState().leaveAppRequests();
 				useWorkStartQueueStore.getState().select(nextKey);
 			}
 			showToast(

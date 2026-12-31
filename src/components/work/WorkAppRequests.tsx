@@ -27,10 +27,9 @@ export function WorkAppRequests() {
 	const selected = opened.length > 0;
 	if (!waiting.length) return null;
 	const select = () => {
-		if (selected) return;
 		useWorkNewStore.getState().close();
 		useWorkStartQueueStore.getState().clearSelection();
-		useWorkConversationStore.getState().showAppRequests(waiting.map(request => request.id));
+		if (!selected) useWorkConversationStore.getState().showAppRequests(waiting.map(request => request.id));
 	};
 	return (
 		<Button type="button" variant="ghost" size="sm" aria-current={selected || undefined}
@@ -51,7 +50,9 @@ export function WorkAppRequestColumn() {
 		if (!opened.length) return;
 		const waiting = requests.filter(request => request.status === "waiting");
 		const selection = useWorkConversationStore.getState();
-		if (!waiting.length) selection.leaveAppRequests();
+		// The desktop keeps the sending card and its outcome for the same
+		// interval as the conversation. Only the list count ends on press.
+		if (!waiting.length && !requests.some(request => opened.includes(request.id))) selection.leaveAppRequests();
 		else if (waiting.some(request => !opened.includes(request.id))) {
 			selection.showAppRequests(requests.filter(request => request.status === "waiting" || opened.includes(request.id)).map(request => request.id));
 		}

@@ -110,7 +110,7 @@ impl Grant {
         ));
     }
     pub fn key(&self) -> String {
-        let key = serde_json::to_vec(&(&self.server, &self.project, &self.profile)).expect("grant");
+        let key = serde_json::to_vec(&(&self.server, &self.project)).expect("grant");
         format!("{:x}", Sha256::digest(key))
     }
     pub fn view(&self) -> Value {
@@ -256,21 +256,44 @@ pub(super) fn changed() {
 }
 
 type Versions = Vec<(ConnectionIdV1, u64)>;
-fn wanted(book: &Accounts<impl Vault>) -> BTreeMap<Server, (String, Versions)> {
-    let mut hosts = BTreeMap::new();
+fn wanted(book: &Accounts<impl Vault>) -> BTreeMap<Server, (BTreeSet<String>, Versions)> {
+    let mut hosts = BTreeMap::<Server, (BTreeSet<String>, Versions)>::new();
     for row in book.rows().iter().filter(|row| row.active()) {
         for g in &row.servers {
-            let (_, ids) = hosts
-                .entry(g.server.clone())
-                .or_insert_with(|| (g.profile.clone(), vec![]));
+            let (profiles, ids) = hosts.entry(g.server.clone()).or_default();
+            profiles.insert(g.profile.clone());
             ids.push((row.id.clone(), row.revision));
         }
     }
     hosts
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Route<'a> {
+    Proved(&'a str),
+    Missing,
+    Replaced,
+}
+
+// A profile is a way to reach a server, not part of the grant. A change
+// to one route cannot retire a server still proved through another route.
+fn route<'a>(
+    server: &Server,
+    saved: &BTreeSet<String>,
+    proved: &'a BTreeMap<String, Server>,
+) -> Route<'a> {
+    if let Some((profile, _)) = proved.iter().find(|(_, key)| *key == server) {
+        Route::Proved(profile)
+    } else if saved.iter().any(|name| proved.contains_key(name)) {
+        Route::Replaced
+    } else {
+        Route::Missing
+    }
+}
+
 struct Worker {
     versions: Versions,
+    proof: ProvenServer,
     // Dropping this sender interrupts backoff. A registered worker sends
     // Removed on the next heartbeat instead of abruptly dropping SSH.
     _stop: tokio::sync::watch::Sender<()>,
@@ -290,19 +313,35 @@ pub(super) fn start(app: AppHandle) {
             if let Ok(Ok(next)) = next {
                 workers.retain(|key, worker| {
                     next.get(key).is_some_and(|(_, v)| *v == worker.versions)
+                        && current(&app, &worker.proof)
                         && !worker.task.is_finished()
                 });
-                for (server, (profile, versions)) in next {
-                    let Some(proof) = proof_for(&app, &profile) else {
-                        continue;
-                    };
-                    if Server::of(&proof).as_ref() != Some(&server) {
-                        remove_stale(&app, &server, &profile, &[]);
-                        continue;
-                    }
+                let profiles: Vec<_> = proofs.borrow().keys().cloned().collect();
+                let proved = profiles
+                    .into_iter()
+                    .filter_map(|profile| {
+                        let identity = Server::of(&proof_for(&app, &profile)?)?;
+                        Some((profile, identity))
+                    })
+                    .collect();
+                for (server, (saved, versions)) in next {
                     if workers.contains_key(&server) {
                         continue;
                     }
+                    let profile = match route(&server, &saved, &proved) {
+                        Route::Proved(profile) => profile,
+                        Route::Missing => continue,
+                        Route::Replaced => {
+                            remove_stale(&app, &server, &[]);
+                            continue;
+                        }
+                    };
+                    let Some(proof) = proof_for(&app, profile)
+                        .filter(|p| Server::of(p).as_ref() == Some(&server))
+                    else {
+                        continue;
+                    };
+                    let worker_proof = proof.clone();
                     let owner = app.clone();
                     let key = server.clone();
                     let (stop, mut stopped) = tokio::sync::watch::channel(());
@@ -326,6 +365,7 @@ pub(super) fn start(app: AppHandle) {
                         server,
                         Worker {
                             versions,
+                            proof: worker_proof,
                             _stop: stop,
                             task,
                         },
@@ -348,13 +388,9 @@ pub(super) fn start(app: AppHandle) {
 
 // A confirmed replacement retires a grant. Failure to reach the server
 // is not evidence of replacement.
-fn remove_stale(app: &AppHandle, server: &Server, profile: &str, rows: &[Grant]) {
+fn remove_stale(app: &AppHandle, server: &Server, rows: &[Grant]) {
     let _ = access(app, relay::changed, |book| {
-        let stale = |g: &Grant| {
-            &g.server == server
-                && g.profile == profile
-                && !rows.iter().any(|r| r.project == g.project)
-        };
+        let stale = |g: &Grant| &g.server == server && !rows.iter().any(|r| r.project == g.project);
         let ids = book
             .rows()
             .iter()
@@ -376,7 +412,7 @@ async fn connect(
     stopped: &tokio::sync::watch::Receiver<()>,
 ) -> Option<()> {
     let rows = catalog(app, proof).await?;
-    remove_stale(app, key, &proof.selected.profile.id, &rows);
+    remove_stale(app, key, &rows);
     let (grants, versions): (Vec<_>, Versions) = access(
         app,
         || {},
@@ -483,6 +519,18 @@ pub(super) struct Request {
 }
 
 impl Request {
+    pub fn same_request(&self, other: &Self) -> bool {
+        self.id == other.id && self.checks.same_channel(&other.checks)
+    }
+
+    pub async fn may_show(&self) -> bool {
+        self.check(relay::Check::Current).await != Some(false) && !self.closed()
+    }
+
+    pub fn unsent(&self) -> Option<Answer> {
+        (!self.closed()).then_some(Answer::Changed)
+    }
+
     pub fn finished(&self) {
         let _ = self.finished.send(self.id);
     }
@@ -849,6 +897,72 @@ mod tests {
             scope_id: "scope".into(),
             repository_id: "repo".into(),
         }
+    }
+
+    #[test]
+    fn a_replacement_profile_reaches_the_same_grant_and_remove_ends_it() {
+        let project = project();
+        let (mut book, id) = custom_book("https://library.example/mcp", project.clone());
+        let first = test_grant("Cedar", project.clone());
+        let mut second = first.clone();
+        second.profile = "another".into();
+        let key = second.key();
+        assert_eq!(key, first.key());
+        edit(&mut book, &id, &first.key(), Some(first.clone())).unwrap();
+        assert!(edit(&mut book, &id, &key, Some(second.clone())).is_err());
+
+        let saved = wanted(&book).remove(&first.server).unwrap().0;
+        let mut proved = BTreeMap::new();
+        assert_eq!(route(&first.server, &saved, &proved), Route::Missing);
+        proved.insert(second.profile.clone(), second.server.clone());
+        assert_eq!(
+            route(&first.server, &saved, &proved),
+            Route::Proved(&second.profile)
+        );
+        proved.insert(first.profile.clone(), fixture("Fir").server);
+        assert_eq!(
+            route(&first.server, &saved, &proved),
+            Route::Proved(&second.profile)
+        );
+        // Also cover a pair of entries already saved by an earlier build.
+        book.edit(&id, |row| row.servers.push(second.clone()))
+            .unwrap();
+        edit(&mut book, &id, &key, None).unwrap();
+        assert!(!book
+            .find(&id)
+            .unwrap()
+            .allows(Service::Custom, &project, Some(&first.server)));
+        assert!(!wanted(&book).contains_key(&first.server));
+        proved.remove(&second.profile);
+        assert_eq!(route(&first.server, &saved, &proved), Route::Replaced);
+    }
+
+    #[tokio::test]
+    async fn a_timeout_can_show_a_delivered_ticket_but_never_send_or_claim_a_disconnect() {
+        let mut request = fixture("Cedar");
+        let (tx, mut rx) = mpsc::channel(2);
+        request.checks = tx;
+        // The server answers a session inspection timeout with unknown.
+        let timeouts = async {
+            for _ in 0..2 {
+                let (_, _, reply) = rx.recv().await.unwrap();
+                reply.send(None).unwrap();
+            }
+        };
+        let press = async {
+            assert!(request.may_show().await);
+            assert_ne!(request.check(relay::Check::Current).await, Some(true));
+            assert!(matches!(request.unsent(), Some(Answer::Changed)));
+        };
+        tokio::join!(timeouts, press);
+        let ended = async {
+            let (_, _, reply) = rx.recv().await.unwrap();
+            reply.send(Some(false)).unwrap();
+        };
+        assert!(!tokio::join!(ended, request.may_show()).1);
+        drop(rx);
+        assert!(!request.may_show().await);
+        assert!(request.unsent().is_none());
     }
 
     #[test]

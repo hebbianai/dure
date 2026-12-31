@@ -277,8 +277,14 @@ it("keeps every waiting request reachable without a conversation and follows a d
 	expect(screen.getByRole("status").textContent).toContain(t("work.appWrite.denied"));
 	expect(allow()).toBeTruthy();
 	expect(answer).not.toHaveBeenCalled();
-	update({ status: "denied", answeredMs: 333 });
+	act(() => useAgentAttention.setState({ appWrites: [{ ...other, status: "sending" }] }));
 	expect(row.isConnected).toBe(false);
+	expect(useWorkConversationStore.getState().appRequests).toContain(other.id);
+	act(() => useAgentAttention.setState({ appWrites: [{ ...other, status: "uncertain", answeredMs: 333 }] }));
+	expect(screen.getByRole("status").textContent).toContain(t("work.appWrite.uncertain"));
+	expect(useWorkConversationStore.getState().appRequests).toContain(other.id);
+	// The next desktop snapshot after the outcome's 12 seconds.
+	act(() => useAgentAttention.setState({ appWrites: [] }));
 	expect(useWorkConversationStore.getState().appRequests).toEqual([]);
 });
 

@@ -147,6 +147,7 @@ export function navigateWindowHistory(direction: HistoryDirection): boolean {
 	}
 	restoring = target;
 	if (target.kind === "new" || target.kind === "work") {
+		if (target.kind === "new") useWorkConversationStore.getState().leaveAppRequests();
 		useWorkNewStore.setState({ open: target.kind === "new" });
 		if (target.kind === "work")
 			useWorkConversationStore.getState().select(target.key);

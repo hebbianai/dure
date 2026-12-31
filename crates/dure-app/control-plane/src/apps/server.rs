@@ -515,12 +515,14 @@ async fn serve(
                 }
                 let agent = crate::agent_name::called_now(&state.store, &owner.agent)
                     .await
-                    .ok()?
+                    .ok()
+                    .flatten()
                     .or(state
                         .store
                         .agent(&owner.agent)
                         .await
-                        .ok()?
+                        .ok()
+                        .flatten()
                         .map(|a| a.display_name))
                     .filter(|name| label(name) && name.len() <= 256)
                     .unwrap_or_else(|| owner.agent.to_string());
