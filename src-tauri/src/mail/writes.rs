@@ -10,6 +10,8 @@ use dure_app::app_sign_in::relay::{
 };
 use serde::Serialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, Webview};
@@ -231,8 +233,53 @@ impl Card {
     }
 }
 
+// One liveness check covers all tickets and denials for this requester.
+#[derive(Clone, PartialEq, Eq)]
+struct Scope {
+    caller: Caller,
+    project: Project,
+    connection: ConnectionIdV1,
+}
+
+impl Scope {
+    async fn ended(&self, updates: bool) -> bool {
+        // The local Host may be gone before the backend can read its exit.
+        let root = hmux_client::ProcessDescriptor {
+            process_id: self.caller.pid,
+            start_marker: self.caller.start_marker.clone(),
+        };
+        if matches!(
+            hmux_client::probe_local_process_generation(&root),
+            Ok(hmux_client::LocalProcessGenerationStatus::Absent)
+        ) {
+            return true;
+        }
+        updates
+            && matches!(
+                relay::check_write(
+                    &self.caller,
+                    &self.project,
+                    &self.connection,
+                    relay::Check::Waiting,
+                )
+                .await,
+                Some(false)
+            )
+    }
+
+    fn owns(&self, card: &Card) -> bool {
+        card.belongs_to(&self.caller, &self.project, &self.connection)
+    }
+}
+
+struct Conversation {
+    scope: Scope,
+    denied: BTreeSet<[u8; 32]>,
+}
+
 #[derive(Default)]
 pub(super) struct Requests {
+    conversations: Vec<Conversation>,
     cards: Vec<Card>,
     relay: Weak<Relay>,
 }
@@ -264,10 +311,29 @@ impl Requests {
         if !online {
             return Ok(Press::Offline);
         }
-        Ok(card.press(approve)?.map_or(Press::Denied, Press::Send))
+        if let Some(proposal) = card.press(approve)? {
+            return Ok(Press::Send(proposal));
+        }
+        let conversation = self
+            .conversations
+            .iter_mut()
+            .find(|c| c.scope.owns(card))
+            .ok_or("unavailable")?;
+        conversation.denied.insert(card.proposal.denial_key());
+        Ok(Press::Denied)
     }
 
-    fn insert(&mut self, proposal: Proposal) -> Result<String> {
+    fn insert(&mut self, proposal: Proposal) -> Result<(Answer, Option<Scope>)> {
+        let scope = Scope {
+            caller: proposal.caller.clone(),
+            project: proposal.project.clone(),
+            connection: proposal.connection.clone(),
+        };
+        let conversation = self.conversations.iter().find(|c| c.scope == scope);
+        if conversation.is_some_and(|c| c.denied.contains(&proposal.denial_key())) {
+            return Ok((Answer::Declined, None));
+        }
+
         let same_agent = |c: &&Card| c.proposal.caller.agent == proposal.caller.agent;
         if self.cards.iter().filter(|c| c.ended.is_none()).count() >= MAX_REQUESTS
             || self
@@ -283,14 +349,17 @@ impl Requests {
                 && c.proposal.connection == proposal.connection
                 && c.proposal.tool.name == proposal.tool.name
         });
-        // Answers have a separate budget. A busy agent cannot take the
-        // last slot for a new request. Discard collected replies first.
+        // Release collected replies first, then the requester's own oldest
+        // answer. A newcomer can still enter a full queue.
         if self.cards.len() >= 2 * MAX_REQUESTS {
             let index = self
                 .cards
                 .iter()
                 .enumerate()
-                .filter_map(|(i, c)| c.ended.map(|(at, _)| ((!c.collected, at), i)))
+                .filter_map(|(i, c)| {
+                    let (at, _) = c.ended?;
+                    Some(((!c.collected, !same_agent(&c), at), i))
+                })
                 .min()
                 .ok_or("unavailable")?
                 .1;
@@ -309,7 +378,37 @@ impl Requests {
             collected: false,
             notify: None,
         });
-        Ok(ticket)
+        let watch = conversation.is_none().then(|| {
+            self.conversations.push(Conversation {
+                scope: scope.clone(),
+                denied: BTreeSet::new(),
+            });
+            scope
+        });
+        Ok((Answer::Pending(ticket), watch))
+    }
+
+    fn watch_updates(&mut self, scope: &Scope) -> Option<bool> {
+        let index = self.conversations.iter().position(|c| c.scope == *scope)?;
+        if self.conversations[index].denied.is_empty()
+            && !self.cards.iter().any(|c| !c.collected && scope.owns(c))
+        {
+            self.conversations.swap_remove(index);
+            return None;
+        }
+        Some(self.relay.upgrade().is_some_and(|r| r.updates))
+    }
+
+    fn retire(&mut self, scope: &Scope) {
+        self.conversations.retain(|c| c.scope != *scope);
+        for card in self
+            .cards
+            .iter_mut()
+            .filter(|c| !c.collected && scope.owns(c))
+        {
+            card.withdraw();
+            card.collected = true;
+        }
     }
 
     fn tick(&mut self, previous: Instant, now: Instant) -> bool {
@@ -372,7 +471,7 @@ pub(super) fn ask(
         .into_iter()
         .find(|t| t.name == tool)
         .ok_or("unavailable")?;
-    let (ticket, start) = access(
+    let (answer, watch_scope, start) = access(
         app,
         || {},
         |book| {
@@ -385,7 +484,7 @@ pub(super) fn ask(
                     return Err("unavailable");
                 }
                 let start = requests.cards.is_empty();
-                let ticket = requests.insert(Proposal {
+                let (answer, watch_scope) = requests.insert(Proposal {
                     caller,
                     project: query.project,
                     connection: query.connection_id,
@@ -398,12 +497,17 @@ pub(super) fn ask(
                     marks: marks.ok_or("unavailable")?,
                     arguments,
                 })?;
-                Ok((ticket, start))
+                Ok((answer, watch_scope, start))
             })
         },
     )?;
+    if let Some(scope) = watch_scope {
+        tauri::async_runtime::spawn(watch(app.clone(), scope));
+    }
+    if !matches!(answer, Answer::Pending(_)) {
+        return Ok(answer);
+    }
     changed(app);
-    tauri::async_runtime::spawn(watch(app.clone(), ticket.clone()));
     if start {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -434,34 +538,20 @@ pub(super) fn ask(
             }
         });
     }
-    Ok(Answer::Pending(ticket))
+    Ok(answer)
 }
 
 // Never hold either lock across an inspection. Only an affirmative end
 // for the original session can retire a still-waiting card.
-async fn watch(app: AppHandle, ticket: String) {
+async fn watch(app: AppHandle, scope: Scope) {
     loop {
         tokio::time::sleep(CHECK_INTERVAL).await;
-        let Ok(proposal) = update(&app, |requests| {
-            requests
-                .cards
-                .iter()
-                .find(|c| c.ticket == ticket && !c.collected)
-                .map(|c| Arc::clone(&c.proposal))
-                .ok_or("unavailable")
-        }) else {
+        let Ok(Some(updates)) = update(&app, |requests| Ok(requests.watch_updates(&scope))) else {
             return;
         };
-        if proposal.ended().await {
+        if scope.ended(updates).await {
             let _ = update(&app, |requests| {
-                if let Some(card) = requests
-                    .cards
-                    .iter_mut()
-                    .find(|c| c.ticket == ticket && !c.collected)
-                {
-                    card.withdraw();
-                    card.collected = true;
-                }
+                requests.retire(&scope);
                 Ok(())
             });
             changed(&app);
@@ -530,16 +620,13 @@ impl Proposal {
         relay::check_write(&self.caller, &self.project, &self.connection, check).await
     }
 
-    async fn ended(&self) -> bool {
-        // The local Host may be gone before the backend can read its exit.
-        let root = hmux_client::ProcessDescriptor {
-            process_id: self.caller.pid,
-            start_marker: self.caller.start_marker.clone(),
-        };
-        matches!(
-            hmux_client::probe_local_process_generation(&root),
-            Ok(hmux_client::LocalProcessGenerationStatus::Absent)
-        ) || (self.updates && self.check(relay::Check::Waiting).await == Some(false))
+    // Keep only a fingerprint after ticket expiry. Object order is immaterial,
+    // including for objects nested in arrays.
+    fn denial_key(&self) -> [u8; 32] {
+        let mut args = self.arguments.clone();
+        args.sort_all_objects();
+        let bytes = serde_json::to_vec(&(&self.tool.name, args)).expect("JSON value");
+        Sha256::digest(bytes).into()
     }
 
     fn caller_current(&self) -> bool {
@@ -732,6 +819,13 @@ mod tests {
     use super::*;
     use dure_app::{AgentIdV1, AgentSpawnParentV1, ProjectIdV1};
 
+    fn ticket(requests: &mut Requests) -> String {
+        let (Answer::Pending(ticket), _) = requests.insert(proposal()).unwrap() else {
+            panic!("expected a new request");
+        };
+        ticket
+    }
+
     fn proposal() -> Proposal {
         Proposal {
             updates: true,
@@ -804,7 +898,7 @@ mod tests {
     #[test]
     fn ticket_only_reads_the_result_and_two_windows_cannot_both_send() {
         let mut queue = Requests::default();
-        let ticket = queue.insert(proposal()).unwrap();
+        let ticket = ticket(&mut queue);
         assert!(queue.insert(proposal()).is_err());
         let mut card = queue.cards.pop().unwrap();
         let p = proposal();
@@ -928,7 +1022,7 @@ mod tests {
     fn only_the_requester_can_retire_a_waiting_card_and_recover_the_receipt() {
         let state = Mail::default();
         let p = proposal();
-        let ticket = state.requests.lock().unwrap().insert(proposal()).unwrap();
+        let ticket = ticket(&mut state.requests.lock().unwrap());
         let mut query = withdrawal(&p, &ticket);
         let mut replacement = proposal();
         replacement.caller.start_marker = "new".into();
@@ -968,7 +1062,7 @@ mod tests {
             let state = Mail::default();
             let p = proposal();
             let mut requests = state.requests.lock().unwrap();
-            let ticket = requests.insert(proposal()).unwrap();
+            let ticket = ticket(&mut requests);
             let query = withdrawal(&p, &ticket);
             requests.cards[0].press(approve).unwrap();
             drop(requests);
@@ -997,7 +1091,7 @@ mod tests {
         let p = proposal();
         let ticket = {
             let mut requests = state.requests.lock().unwrap();
-            let ticket = requests.insert(proposal()).unwrap();
+            let ticket = ticket(&mut requests);
             requests.cards[0].finish(Answer::ToolResult(CustomToolResultV1 {
                 text: "saved".into(),
             }));
@@ -1024,11 +1118,124 @@ mod tests {
     }
 
     #[test]
-    fn a_full_answer_history_still_admits_another_agent() {
+    fn a_collected_denial_outlives_the_ticket_in_the_same_conversation() {
         let mut requests = Requests::default();
+        let relay = requests.register(true);
+        let (_, watch) = requests.insert(proposal()).unwrap();
+        let scope = watch.unwrap();
+        let id = requests.cards[0].id.clone();
+        assert!(matches!(requests.press(&id, false), Ok(Press::Denied)));
+        let p = proposal();
+        assert!(matches!(
+            requests.cards[0].collect(&p.caller, &p.project, &p.connection),
+            Answer::Declined
+        ));
+        let now = Instant::now();
+        requests.tick(now, now + KEEP);
+        assert!(requests.cards.is_empty());
+        assert_eq!(requests.watch_updates(&scope), Some(true));
+        drop(relay);
+        assert_eq!(requests.watch_updates(&scope), Some(false));
+        let _legacy = requests.register(false);
+        assert_eq!(requests.watch_updates(&scope), Some(false));
+        let _new = requests.register(true);
+        assert_eq!(requests.watch_updates(&scope), Some(true));
+        assert!(matches!(requests.insert(p), Ok((Answer::Declined, None))));
+        assert!(requests.cards.is_empty());
+        requests.retire(&scope);
+        assert!(requests.conversations.is_empty());
+    }
+
+    #[test]
+    fn only_an_identical_request_in_the_same_conversation_is_declined() {
+        let mut requests = Requests::default();
+        let _relay = requests.register(true);
+        let mut first = proposal();
+        first.arguments = json!({"items":[{"a":1,"b":2},3]});
+        let (_, watch) = requests.insert(first).unwrap();
+        let scope = watch.unwrap();
+        let id = requests.cards[0].id.clone();
+        assert!(matches!(requests.press(&id, false), Ok(Press::Denied)));
+        let mut reordered = proposal();
+        reordered.arguments = json!({"items":[{"b":2,"a":1},3]});
+        assert!(matches!(
+            requests.insert(reordered),
+            Ok((Answer::Declined, None))
+        ));
+        assert_eq!(requests.cards.len(), 1);
+
+        for change in 0..7 {
+            let mut next = proposal();
+            next.arguments = json!({"items":[{"a":1,"b":2},3]});
+            match change {
+                0 => next.arguments = json!({"items":[3,{"a":1,"b":2}]}),
+                1 => next.tool.name = "another".into(),
+                2 => next.caller.agent = AgentIdV1::new("other").unwrap(),
+                3 => next.caller.session.session_id = "next".into(),
+                4 => next.caller.start_marker = "new".into(),
+                5 => next.project.root_id = "other".into(),
+                _ => next.connection = ConnectionIdV1::parse(&"ab".repeat(16)).unwrap(),
+            }
+            let (answer, watch) = requests.insert(next).unwrap();
+            assert!(matches!(answer, Answer::Pending(_)));
+            assert_eq!(watch.is_some(), change >= 2);
+            requests.cards.last_mut().unwrap().finish(Answer::Changed);
+        }
+        requests.retire(&scope);
+        for card in &requests.cards {
+            assert_eq!(card.collected, scope.owns(card));
+        }
+    }
+
+    #[test]
+    fn a_busy_agent_cannot_evict_another_agents_unread_answer() {
+        let mut requests = Requests::default();
+        let mut first = proposal();
+        first.caller.agent = AgentIdV1::new("agent-b").unwrap();
+        let (_, watch) = requests.insert(first).unwrap();
+        requests.cards[0].finish(Answer::ToolResult(CustomToolResultV1 {
+            text: "saved".into(),
+        }));
         for _ in 0..2 * MAX_REQUESTS {
             requests.insert(proposal()).unwrap();
-            requests.cards.last_mut().unwrap().press(false).unwrap();
+            requests.cards.last_mut().unwrap().finish(Answer::Changed);
+        }
+        let mut p = proposal();
+        p.caller.agent = AgentIdV1::new("agent-b").unwrap();
+        assert!(
+            matches!(requests.cards[0].collect(&p.caller, &p.project, &p.connection),
+                Answer::ToolResult(result) if result.text == "saved")
+        );
+        assert_eq!(requests.watch_updates(&watch.unwrap()), None);
+    }
+
+    #[test]
+    fn a_collected_reply_makes_room_before_any_unread_answer() {
+        let mut requests = Requests::default();
+        let saved = ticket(&mut requests);
+        requests.cards[0].finish(Answer::ToolResult(CustomToolResultV1 {
+            text: "saved".into(),
+        }));
+        for _ in 1..2 * MAX_REQUESTS {
+            let mut p = proposal();
+            p.caller.agent = AgentIdV1::new("agent-b").unwrap();
+            requests.insert(p).unwrap();
+            let card = requests.cards.last_mut().unwrap();
+            card.finish(Answer::Changed);
+            card.collected = true;
+        }
+        requests.insert(proposal()).unwrap();
+        assert_eq!(requests.cards[0].ticket, saved);
+    }
+
+    #[test]
+    fn a_full_answer_history_still_admits_another_agent() {
+        let mut requests = Requests::default();
+        for n in 0..2 * MAX_REQUESTS {
+            let mut p = proposal();
+            p.caller.agent = AgentIdV1::new(format!("agent-{n}")).unwrap();
+            requests.insert(p).unwrap();
+            requests.cards.last_mut().unwrap().finish(Answer::Changed);
         }
         let mut next = proposal();
         next.caller.agent = AgentIdV1::new("agent-b").unwrap();
@@ -1039,9 +1246,14 @@ mod tests {
     #[test]
     fn a_renewed_relay_preserves_unsent_answers_only_for_the_original_caller() {
         let mut requests = Requests::default();
+        let _relay = requests.register(true);
         requests.insert(proposal()).unwrap();
-        requests.cards[0].press(false).unwrap();
-        requests.insert(proposal()).unwrap();
+        let id = requests.cards[0].id.clone();
+        assert!(matches!(requests.press(&id, false), Ok(Press::Denied)));
+        let _renewed = requests.register(true);
+        let mut another = proposal();
+        another.arguments = json!({"body": "new"});
+        requests.insert(another).unwrap();
         requests.cards[1].withdraw();
         assert!(matches!(
             requests.cards[1].notify,
