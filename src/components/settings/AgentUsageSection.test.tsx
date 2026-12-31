@@ -651,9 +651,9 @@ describe("AgentUsageSection", () => {
 		if (!sonnetRow) throw new Error("Expected sonnet compaction row");
 		expect(within(sonnetRow).getByText("4")).toBeTruthy();
 		expect(within(sonnetRow).getByText("245k → 88k")).toBeTruthy();
-		expect(within(sonnetRow).getByText("3/4 paired")).toBeTruthy();
+		expect(within(sonnetRow).getByText("from 3 of 4")).toBeTruthy();
 		expect(within(sonnetRow).getByText("45 min")).toBeTruthy();
-		expect(within(sonnetRow).getByText("3 intervals")).toBeTruthy();
+		expect(within(sonnetRow).queryByText(/interval/i)).toBeNull();
 		// Never displays a compression ratio or percentage reduction.
 		expect(sonnetRow.textContent).not.toMatch(/%|\d\s*[×x]\b/i);
 
@@ -663,9 +663,10 @@ describe("AgentUsageSection", () => {
 		expect(sonnetPrevRow).not.toBeNull();
 		if (!sonnetPrevRow) throw new Error("Expected previous sonnet row");
 		expect(within(sonnetPrevRow).getByText("2")).toBeTruthy();
-		expect(within(sonnetPrevRow).getByText("0/2 paired")).toBeTruthy();
+		expect(within(sonnetPrevRow).getByText("—")).toBeTruthy();
+		expect(within(sonnetPrevRow).queryByText(/paired|from/i)).toBeNull();
 		expect(within(sonnetPrevRow).getByText("1 hr 30 min")).toBeTruthy();
-		expect(within(sonnetPrevRow).getByText("1 interval")).toBeTruthy();
+		expect(within(sonnetPrevRow).queryByText(/interval/i)).toBeNull();
 
 		// Models with no compaction in either period are hidden from the compaction table.
 		expect(
@@ -680,7 +681,7 @@ describe("AgentUsageSection", () => {
 		).toBeNull();
 	});
 
-	it("keeps missing compaction detail as em-dash even in a complete window and renders Korean compaction copy", async () => {
+	it("leaves time between empty for one compaction in a complete period, keeps missing detail as em-dash, and renders Korean compaction copy", async () => {
 		setLang("ko");
 		const claude: AccountUsageByAgentProvider = "claude";
 		const sonnetCurrent = {
@@ -706,6 +707,29 @@ describe("AgentUsageSection", () => {
 				medianIntervalMs: null,
 			},
 		};
+		const partialCurrent = {
+			providerId: claude,
+			model: "model-partial",
+			modelTokens: 80,
+			calls: 6,
+			input: 60,
+			cached: 8,
+			cacheWrite: 6,
+			output: 6,
+			breakdown: {
+				itself: { calls: 6, input: 60, cached: 8, cacheWrite: 6, output: 6 },
+				forks: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
+				unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
+			},
+			compaction: {
+				count: 2,
+				paired: 1,
+				medianBeforeTokens: 160_000,
+				medianAfterTokens: 80_000,
+				intervals: 1,
+				medianIntervalMs: 2_700_000,
+			},
+		};
 		readUsageMock.mockResolvedValueOnce({
 			kind: "ready",
 			snapshot: makeSnapshot({
@@ -715,7 +739,7 @@ describe("AgentUsageSection", () => {
 						agentName: "Finch",
 						loginCount: 1,
 						uncertain: false,
-						models: [sonnetCurrent],
+						models: [sonnetCurrent, partialCurrent],
 					},
 				],
 				previous: {
@@ -748,7 +772,7 @@ describe("AgentUsageSection", () => {
 		expect(within(compactionBlock).getByText("압축")).toBeTruthy();
 		expect(within(compactionBlock).getByText("압축 횟수")).toBeTruthy();
 		expect(within(compactionBlock).getByText("압축 전후 입력 토큰")).toBeTruthy();
-		expect(within(compactionBlock).getByText("다음 압축까지")).toBeTruthy();
+		expect(within(compactionBlock).getByText("압축 간격")).toBeTruthy();
 		expect(
 			within(compactionBlock).getByText(
 				"입력 토큰 수와 압축 간격은 중앙값입니다. 압축 후 첫 요청에는 새 작업이, 간격에는 대기 시간이 포함될 수 있습니다.",
@@ -761,8 +785,19 @@ describe("AgentUsageSection", () => {
 		expect(currentRow).not.toBeNull();
 		if (!currentRow) throw new Error("Expected current row");
 		expect(within(currentRow).getByText("180k → 64k")).toBeTruthy();
-		expect(within(currentRow).getByText("1/1쌍")).toBeTruthy();
-		expect(within(currentRow).getByText("간격 0회")).toBeTruthy();
+		// All compactions paired -> no coverage qualifier; 1 compaction in a complete period -> empty time between cell.
+		expect(within(currentRow).queryByText(/기준|쌍|간격/)).toBeNull();
+		const cells = currentRow.querySelectorAll("td");
+		expect(cells[3]?.textContent).toBe("");
+
+		const partialRow = compactionBlock.querySelector<HTMLElement>(
+			'[data-usage-row="compaction:claude:model-partial"]',
+		);
+		expect(partialRow).not.toBeNull();
+		if (!partialRow) throw new Error("Expected partial row");
+		expect(within(partialRow).getByText("160k → 80k")).toBeTruthy();
+		expect(within(partialRow).getByText("2회 중 1회 기준")).toBeTruthy();
+		expect(within(partialRow).getByText("45분")).toBeTruthy();
 
 		// Missing compaction detail stays — (never inferred zero), even when previous is complete.
 		const prevRow = compactionBlock.querySelector<HTMLElement>(
