@@ -98,7 +98,9 @@ export function WorkFirstBox({ agent: { app, profile, id }, work, write }: {
 	const key = workRowKeyOf(app);
 	// Restore a Work draft on row entry. Once chosen, keep its destination
 	// even if the session switches from Chat to Terminal while typing.
-	const [writing, setWriting] = useState(() => useComposerDrafts.getState().drafts.has(writeFirstPlace(profile, id)));
+	const [writing, setWriting] = useState<boolean>(() =>
+		useComposerDrafts.getState().drafts.get(writeFirstPlace(profile, id))?.directOnly ?? false,
+	);
 	const requested = useWorkConversationStore((state) => state.compose === key);
 	const focus = useCallback((field: HTMLTextAreaElement) => {
 		const store = useWorkConversationStore.getState();

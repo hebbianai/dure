@@ -44,7 +44,7 @@ export function WorkFirstDraftOnWake({ agent, profile, name }: {
 		checked.current = here;
 		const { drafts, change } = useComposerDrafts.getState();
 		const first = drafts.get(here);
-		if (!first || first.sending || first.notice || !chatDraftIsEmpty(live.draft)) return;
+		if (!first || first.directOnly || first.sending || first.notice || !chatDraftIsEmpty(live.draft)) return;
 		const attachments = first.files.flatMap(({ fileName, dataB64 }) =>
 			dataB64 === undefined ? [] : [{ fileName, dataB64 }],
 		);
@@ -150,6 +150,7 @@ export function WorkWriteFirst({
 				fileContext={fileContext}
 				controls={{ write: true, upload: true, mentionPeople: false, mentionAgents: false }}
 				send={send}
+				directOnly={placement === "standalone" && !writeInTerminal}
 				focusOnSubmit={writeInTerminal}
 			/>
 		</FileDropArea>

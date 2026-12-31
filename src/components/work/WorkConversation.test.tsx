@@ -390,6 +390,21 @@ describe("WorkConversation", () => {
 			expect(screen.getByRole("button", { name: t("terminal.recovery.resume") })).toBeTruthy();
 		});
 
+		it("keeps a resting terminal's transcript and draft on row reentry until wake", async () => {
+			useStore.setState({ sessionAgentRuntimeState: {} });
+			useAgentAttention.setState({ displayStates: { "native-claude": "exited" }, restingSince: { "native-claude": 5 } });
+			const column = <TooltipProvider><WorkDirectConversation row={{
+				key: "local\nnative-claude", waits: false,
+				agent: { id: nativeClaude.id, app: nativeClaude, profile: "local", managed: false, leads: false, needsPerson: false, session: "live" },
+			}} /></TooltipProvider>;
+			const view = render(column);
+			fireEvent.change(await screen.findByPlaceholderText(placeholder), { target: { value: "Continue later" } });
+			view.unmount();
+			render(column);
+			expect(await screen.findByText("Running auth tests now.")).toBeTruthy();
+			expect(await wake()).toHaveProperty("value", "Continue later");
+		});
+
 		it("moves unfinished words and files once into the live composer on wake", async () => {
 			show();
 			const first = await screen.findByPlaceholderText(placeholder);
