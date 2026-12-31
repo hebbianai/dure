@@ -319,31 +319,6 @@ pub fn agent_commits(worktree: &str, base_ref: Option<&str>) -> Result<Vec<Commi
     Ok(parse_log(&out).commits)
 }
 
-/// full unified diff (파일별 표시는 프론트의 splitUnifiedDiff가 담당한다 —
-/// 한 스냅샷에서 나온 diff를 쪼개야 파일 목록과 내용이 항상 일치한다).
-pub fn agent_diff(worktree: &str, base_ref: Option<&str>) -> Result<String, String> {
-    let (git, _) = rooted(worktree)?;
-    let (_, merge_base) = resolve_base(&git, base_ref)?;
-    let idx = DiffIndex::create(&git)?;
-    full_diff(&idx, &git, &merge_base)
-}
-
-/// 패널 새로고침용: 같은 DiffIndex에서 stat과 full diff를 함께 얻는다.
-/// (두 git 호출이 연달아 도는 ms 단위 창에서 워킹트리가 바뀔 수는 있지만,
-/// 별도 커맨드 두 번 대비 index 사본·base 해석·untracked 스캔이 한 번이고
-/// 스냅샷 창이 훨씬 좁다.)
-pub fn agent_diff_review(
-    worktree: &str,
-    base_ref: Option<&str>,
-) -> Result<AgentDiffReview, String> {
-    let (git, worktree_path) = rooted(worktree)?;
-    let (base_ref, merge_base) = resolve_base(&git, base_ref)?;
-    let idx = DiffIndex::create(&git)?;
-    let files = stat_files(&idx, &git, &merge_base)?;
-    let diff = full_diff(&idx, &git, &merge_base)?;
-    Ok(AgentDiffReview { worktree_path, base_ref, merge_base, files, diff })
-}
-
 /// 커밋 하나가 무엇을 했는지. 커밋 목록의 한 줄을 눌렀을 때 오는 질문의 답.
 ///
 /// 목록의 값(제목·사람·시각)을 여기서 다시 싣지 않는다 — 화면이 이미 그것을
@@ -409,11 +384,9 @@ pub fn agent_commit_detail(worktree: &str, commit: &str) -> Result<AgentCommitDe
     })
 }
 
-/// 파일 하나의 패치. 폰이 목록에서 한 줄을 눌렀을 때 오는 질문의 답.
-///
-/// 전체 diff(`agent_diff`)를 보내고 프론트에서 쪼개지 않는 이유는 그 길이
-/// 화면 하나에 수 MB 를 태우기 때문이다 — 데스크탑 패널은 한 번 열 때 그
-/// 비용을 치르지만, 폰은 줄마다 한 번씩 누른다.
+/// The patch for one file selected on the phone. Reading just that file
+/// avoids transferring the full review from [`agent_diff_review_at_target`]
+/// every time the user opens a file.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentFileDiff {
@@ -848,10 +821,21 @@ mod tests {
         assert!(!stat.files.iter().any(|f| f.path == "upstream.txt"));
     }
 
+    fn review_at(path: &str) -> AgentDiffReview {
+        let target = capture_review_target(path).expect("capture review target");
+        agent_diff_review_at_target(
+            &target.worktree_path,
+            &target.worktree_git_dir,
+            &target.base_ref,
+            &target.base_commit_sha,
+        )
+        .expect("read captured review")
+    }
+
     #[test]
     fn full_diff_covers_worktree_and_untracked() {
         let repo = test_repo();
-        let diff = agent_diff(wt(&repo), None).expect("diff");
+        let diff = review_at(wt(&repo)).diff;
         assert!(diff.contains("+three"), "committed change missing:\n{diff}");
         assert!(diff.contains("+four"), "uncommitted change missing:\n{diff}");
         assert!(diff.contains("+hello new file"), "untracked content missing:\n{diff}");
@@ -865,7 +849,7 @@ mod tests {
         fs::write(repo.path().join("한글파일.md"), "안녕\n").unwrap();
         let stat = agent_diff_stat(wt(&repo), None).expect("stat");
         assert!(stat.files.iter().any(|f| f.path == "한글파일.md"), "{:?}", stat.files);
-        let diff = agent_diff(wt(&repo), None).expect("diff");
+        let diff = review_at(wt(&repo)).diff;
         assert!(diff.contains("b/한글파일.md"), "escaped path in header:\n{diff}");
         assert!(!diff.contains("\\355"), "octal-escaped path leaked:\n{diff}");
     }
@@ -880,7 +864,7 @@ mod tests {
         assert!(status_before.contains("? new.txt"), "precondition: new.txt untracked");
 
         agent_diff_stat(wt(&repo), None).expect("stat");
-        agent_diff(wt(&repo), None).expect("diff");
+        review_at(wt(&repo));
 
         let index_after = fs::read(&index_path).expect("index after");
         let status_after = git(p, &["status", "--porcelain=v2"]);
@@ -899,7 +883,7 @@ mod tests {
     #[test]
     fn review_returns_stat_and_diff_from_one_snapshot() {
         let repo = test_repo();
-        let review = agent_diff_review(wt(&repo), None).expect("review");
+        let review = review_at(wt(&repo));
         assert_eq!(
             Path::new(&review.worktree_path),
             dunce::canonicalize(repo.path()).unwrap()
@@ -921,8 +905,7 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         fs::write(nested.join("inside.txt"), "inside\n").unwrap();
 
-        let review =
-            agent_diff_review(nested.to_str().unwrap(), None).expect("review from nested cwd");
+        let review = review_at(nested.to_str().unwrap());
 
         assert_eq!(
             Path::new(&review.worktree_path),
@@ -957,7 +940,7 @@ mod tests {
         git(p, &["rebase", "main"]);
         git(p, &["stash", "pop"]);
 
-        let current = agent_diff_review(wt(&repo), None).expect("moving review");
+        let current = agent_diff_stat(wt(&repo), None).expect("current merge base");
         assert_ne!(current.merge_base, captured.base_commit_sha);
         let fixed = agent_diff_review_at_target(
             &captured.worktree_path,
@@ -1021,7 +1004,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let plain = dir.path().to_str().unwrap();
         assert_eq!(
-            agent_diff_review(plain, None).unwrap_err(),
+            capture_review_target(plain).unwrap_err(),
             "git_read:not_versioned"
         );
         assert_eq!(
@@ -1030,10 +1013,10 @@ mod tests {
         );
         let gone = dir.path().join("gone");
         assert_eq!(
-            agent_diff_review(gone.to_str().unwrap(), None).unwrap_err(),
+            capture_review_target(gone.to_str().unwrap()).unwrap_err(),
             "git_read:directory_missing"
         );
-        assert!(agent_diff_review("  ", None).is_err());
+        assert!(capture_review_target("  ").is_err());
     }
 
     /// A repository can name a program in its own config and have a mere read
@@ -1061,7 +1044,7 @@ mod tests {
         fs::remove_file(&sentinel).unwrap();
 
         agent_diff_stat(wt(&repo), None).expect("stat");
-        agent_diff_review(wt(&repo), None).expect("review");
+        review_at(wt(&repo));
         agent_file_diff(wt(&repo), None, "a.txt", None).expect("file diff");
 
         assert!(
