@@ -332,40 +332,6 @@ export interface ExistingWorktreeRef {
 	head: string;
 }
 
-export type ExistingWorktreeOwnershipState =
-	| "unowned"
-	| "live_owned"
-	| "stale_owned"
-	| "reserved"
-	| "ambiguous";
-
-export interface ExistingWorktreeOwner {
-	agentId: string;
-	provider: string;
-	channel: string;
-	runtimeLiveness: "live" | "dead" | "unknown";
-	paneLiveness: "live" | "dead" | "unknown";
-}
-
-export interface ExistingWorktreeOwnership {
-	state: ExistingWorktreeOwnershipState;
-	owners?: ExistingWorktreeOwner[];
-	claimReceiptId?: string;
-}
-
-export interface ExistingWorktreeCandidate {
-	reference: ExistingWorktreeRef;
-	isMain: boolean;
-	ownership: ExistingWorktreeOwnership;
-}
-
-export interface ExistingWorktreeList {
-	repository: { canonicalPath: string; gitCommonDir: string };
-	worktrees: ExistingWorktreeCandidate[];
-	limit: number;
-	truncated: boolean;
-}
-
 export interface ResolvedExistingWorktreeHandle {
 	reference: ExistingWorktreeRef;
 	disposition: "reused";
@@ -382,21 +348,6 @@ export type ExistingWorktreeResolution =
 			recovery: string;
 	  };
 
-export const listExistingWorktrees = (repo: string, preferredPath?: string) =>
-	invoke<ExistingWorktreeList>("list_existing_worktrees", {
-		repo,
-		preferredPath: preferredPath ?? null,
-	});
-
-export const inspectExistingWorktree = (
-	repo: string,
-	reference: ExistingWorktreeRef,
-) =>
-	invoke<ExistingWorktreeCandidate>("inspect_existing_worktree", {
-		repo,
-		reference,
-	});
-
 export const resolveExistingWorktree = (
 	repo: string,
 	reference: ExistingWorktreeRef,
@@ -406,34 +357,6 @@ export const resolveExistingWorktree = (
 		repo,
 		reference,
 		receiptId,
-	});
-
-export type ExistingWorktreeRecovery =
-	| {
-			state: "recovered";
-			claimId?: string;
-			receiptId?: string;
-			outcome: "released" | "owners_released" | "already_recovered";
-	  }
-	| {
-			state: "refused";
-			code: string;
-			message: string;
-			recovery: string;
-	  };
-
-/** Explicit stale-ownership recovery. The backend either releases a terminal
- * claim or removes one dead-channel registry owner after proving its runtime
- * and pane dead. It never changes the checkout or terminates a live resource. */
-export const recoverExistingWorktreeOwnership = (
-	repo: string,
-	reference: ExistingWorktreeRef,
-	expectedReceiptId?: string,
-) =>
-	invoke<ExistingWorktreeRecovery>("recover_existing_worktree_ownership", {
-		repo,
-		reference,
-		expectedReceiptId: expectedReceiptId ?? null,
 	});
 
 export const copyClaudeSession = (

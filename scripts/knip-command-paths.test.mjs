@@ -38,7 +38,7 @@ describe("Knip command path classification", () => {
       spawnSync("/opt/dure-knip-fixture-external", ["--version"]);
       execFileSync("/usr/bin/dure-knip-fixture-external", ["--version"]);
     `);
-    expect(result).toEqual({ status: 0, report: { issues: [] } });
+    expect(result).toEqual({ status: 0, report: { issues: [], suppressed: [] } });
   });
 
   it("still reports missing source imports and relative executable entries", () => {
