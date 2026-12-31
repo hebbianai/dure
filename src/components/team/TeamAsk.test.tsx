@@ -6,7 +6,7 @@ import { untilTime } from "@/components/team/SecretLifetime";
 import { SecretCard, TeamAsk } from "@/components/team/TeamAsk";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamDecidedCount, TeamDecisionsProvider } from "@/components/team/TeamDecisions";
-import type { ServerOnce } from "@/lib/team/direct/serverSecret";
+import type { ServerOnce } from "@/lib/team/teamModel";
 import { t } from "@/lib/i18n";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { createProjectDecisions, type ProjectDecisions, type TeamDecision } from "@/lib/team/projectDecisions";
@@ -509,6 +509,14 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		full = false;
 		fireEvent.click(button(t("common.retry")));
 		expect(await screen.findByLabelText("npm token")).toBeTruthy();
+	});
+
+	it("keeps Take it back while a server Once offer is live on the server clock", async () => {
+		showsSecret(message(3, viewer), [], () => [], undefined, "once", {
+			sent: async () => ({ label: "publish", held: held("held", Date.now() - 10_000), offset: -45_000 }),
+		});
+		await screen.findByText("publish");
+		expect(button(t("team.secret.takeBack"))).toHaveProperty("disabled", false);
 	});
 
 	it("keeps the take-back action when the follow-up status is unavailable", async () => {

@@ -109,11 +109,31 @@ describe("keeping a value for a checked server project", () => {
 		expect((await serverOnce("stage", () => "/tmp")(card, { inspect: {} })).server).toBeUndefined();
 		mocks.invoke.mockResolvedValue({ ...preview, kept: { ...preview.kept, values: [entry, { id: 2 }] } });
 		expect((await serverOnce("stage", () => project)(card, { inspect: {} })).server?.kept).toBeUndefined();
+		mocks.invoke.mockResolvedValue({ ...preview, kept: { ...preview.kept, values: [{ ...entry, computer: "elsewhere" }] } });
+		expect((await serverOnce("stage", () => project)(card, { inspect: {} })).server?.kept).toBeUndefined();
 		const before = mocks.invoke.mock.calls.length;
 		await expect(serverOnce("stage", () => "/tmp")(card, { give: {
 			value: { project, entry: ENTRY }, latestStartMs: 10, submissionId: "once",
 		} }, "bound")).rejects.toMatchObject({ because: "kept_moved" });
 		expect(mocks.invoke.mock.calls).toHaveLength(before);
+	});
+
+	it("finds a delayed server offer by submission across openings without sending the value again", async () => {
+		const open = () => serverOffers("delayed", () => project).offer!(key, "writer");
+		mocks.invoke.mockResolvedValueOnce(preview).mockRejectedValueOnce({ code: "team_unreachable" })
+			.mockResolvedValueOnce({ seq: null, nowMs: 2_000 });
+		const ready = await open();
+		if (!ready.taken) throw new Error("expected preview");
+		expect(await ready.give("Publish", MARKER, 90_000)).toMatchObject({
+			taken: false, notice: { reason: "secret.unknown", untilMs: 90_000 },
+		});
+		const { submissionId } = mocks.invoke.mock.calls[1][1].body;
+		const read = { schemaVersion: 1, checkOffer: { target, submissionId }, project, binding: "bound" };
+		expect(mocks.invoke.mock.lastCall?.[1].body).toEqual(read);
+		mocks.invoke.mockResolvedValueOnce({ seq: 8, nowMs: 3_000 });
+		expect(await open()).toMatchObject({ taken: false, notice: { card: { conversation: key, seq: 8 } } });
+		expect(mocks.invoke.mock.lastCall?.[1].body).toEqual(read);
+		expect(mocks.invoke).toHaveBeenCalledTimes(4);
 	});
 
 	it("binds a timed offer and its take-back to separate checked previews", async () => {
