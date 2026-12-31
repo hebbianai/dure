@@ -6,7 +6,7 @@ import { useClockValue } from "@/components/spaces/useNowTick";
 import { offerStands, startNote, startNoteReset } from "@/lib/work/startPlaceNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
-import { PanelRight, ScrollText, SquareChevronRight, SquareTerminal, X } from "lucide-react";
+import { MessageSquarePlus, PanelRight, ScrollText, SquareChevronRight, SquareTerminal, X } from "lucide-react";
 import {
 	createContext,
 	type ReactNode,
@@ -120,8 +120,9 @@ export function WorkDirectConversation({
 	);
 	if (!row.direct && agent) return (
 		<WorkFirstBox
+			key={row.key}
 			agent={agent}
-			work={<AgentWork row={row} agent={agent.app} name={name} />}
+			work={(startMessage) => <AgentWork row={row} agent={agent.app} name={name} startMessage={startMessage} />}
 			write={(terminal) => <ConversationArea row={row} name={name} writeInTerminal={terminal} />}
 		/>
 	);
@@ -370,10 +371,11 @@ const runsInTerminal = (agent: Agent) => agentSessionWindowTarget(agent)?.kind =
  * when asked (About or Team). Its terminal shows in the session's place, not
  * beside it: the column may show it already, and one terminal is never drawn
  * twice here. */
-function AgentWork({ row, agent, name }: {
+function AgentWork({ row, agent, name, startMessage }: {
 	row: WorkRow;
 	agent: Agent;
 	name: string;
+	startMessage?: () => void;
 }) {
 	const side = useWorkSideStore((state) => state.byRow.get(row.key));
 	const review = useWorkReview(row, undefined, !!side?.open && side.tab === "review");
@@ -441,6 +443,7 @@ function AgentWork({ row, agent, name }: {
 					onOpenTeam={() => openSideTab(row.key, "team")}
 					onOpenTerminal={showTerminal}
 					onShowConversation={showConversation}
+					onStartMessage={startMessage}
 					onOpenShell={shell.open}
 				/>
 				<WorkBackgroundWork agent={agent} />
@@ -493,6 +496,7 @@ function WorkConversationHead({
 	onShowConversation,
 	onOpenShell,
 	onShowWork,
+	onStartMessage,
 }: {
 	row: WorkRow;
 	name: string;
@@ -514,6 +518,7 @@ function WorkConversationHead({
 	/** Opens the person's own shell in the agent's folder. */
 	onOpenShell?: () => void;
 	onShowWork?: () => void;
+	onStartMessage?: () => void;
 }) {
 	const agent = row.agent?.app;
 	const project = useAgentProjectName(agent);
@@ -542,6 +547,7 @@ function WorkConversationHead({
 					Icon: SquareChevronRight,
 					run: onOpenShell,
 				};
+	const hasActions = working > 0 || terminal || onShowWork || onStartMessage;
 	const header = (
 		<header
 			ref={headRef}
@@ -557,7 +563,7 @@ function WorkConversationHead({
 			/>
 			{project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>}
 			{decided && <TeamDecidedCount project={decided} />}
-			{(working > 0 || terminal || onShowWork) && (
+			{hasActions && (
 				<div className="ml-auto flex shrink-0 items-center gap-2">
 					{working > 0 && onOpenTeam && (
 						<button
@@ -581,6 +587,16 @@ function WorkConversationHead({
 							{terminal.label}
 						</ToolbarControl>
 					)}
+					{onStartMessage && (
+						<ToolbarControl
+							label={t("team.sidebar.startDirectMessage")}
+							icon={<MessageSquarePlus aria-hidden="true" className="size-3.5" />}
+							className="text-meta"
+							onClick={onStartMessage}
+						>
+							{t("team.sidebar.startDirectMessage")}
+						</ToolbarControl>
+					)}
 					{onShowWork && (
 						<ToolbarControl
 							data-slot="work-show-work"
@@ -596,7 +612,7 @@ function WorkConversationHead({
 			{close && (
 				<IconButton
 					title={t("common.close")}
-					className={working > 0 || terminal || onShowWork ? "-ml-1.5 shrink-0" : "ml-auto shrink-0"}
+					className={hasActions ? "-ml-1.5 shrink-0" : "ml-auto shrink-0"}
 					onClick={close}
 				>
 					<X />

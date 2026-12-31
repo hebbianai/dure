@@ -72,8 +72,7 @@ export function WorkFirstDraftLeftover({ profile, agentId, name, fileContext }: 
 	) : null;
 }
 
-/** The box for an agent that has not written to the person and shows no
- * box of its provider's (#3111). The first send opens their conversation
+/** The first send opens the person's conversation with the agent (#3111)
  * unless the app writes to the terminal itself (#5113). */
 export function WorkWriteFirst({
 	profile,
