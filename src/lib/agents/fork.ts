@@ -1,5 +1,9 @@
 import { nanoid } from "nanoid";
 import { runCanonicalAddAgentPresenting } from "@/lib/agents/addAgentCanonicalRun";
+import {
+	repoClaimedAgentNames,
+	uniqueAgentName,
+} from "@/lib/agents/quickDispatch/quickDispatchNaming";
 import { loadRepoBranchState } from "@/lib/agents/repoBranchLoad";
 import {
 	backendProfileDeclares,
@@ -144,13 +148,9 @@ export async function forkAgent(
 
 	// 이름 중복 회피: claude-1-fork, claude-1-fork-2, …
 	const base = `${src.name}-fork`;
-	let name = base;
-	for (
-		let n = 2;
-		st.agents.some((a) => a.projectId === project.id && a.name === name);
-		n++
-	)
-		name = `${base}-${n}`;
+	const takenNames = st.agents
+		.filter((a) => a.projectId === project.id)
+		.map((a) => a.name);
 
 	const baseRef =
 		src.branch && src.branch !== "(detached)" ? src.branch : undefined;
@@ -166,20 +166,26 @@ export async function forkAgent(
 				CONVERSATION_FORK_CAPABILITY,
 			))
 	) {
+		// A removed fork leaves its branch behind, and the Run needs a new one.
+		const repo = await loadRepoBranchState(project, st.sshHosts);
+		const agentName = uniqueAgentName(base, [
+			...takenNames,
+			...repoClaimedAgentNames(repo, project.path),
+		]);
 		const worktreePlan = planWorktree({
 			repoPath: project.path,
-			agentName: name,
-			branch: defaultBranchName(name),
+			agentName,
+			branch: defaultBranchName(agentName),
 			mode: "new-branch",
 			baseRef,
-			...(await loadRepoBranchState(project, st.sshHosts)),
+			...repo,
 		});
 		const refusal = worktreePlanRefusal(worktreePlan);
 		if (refusal) throw new Error(refusal);
 		const result = await runCanonicalAddAgentPresenting(
 			{
 				project,
-				agentName: name,
+				agentName,
 				provider,
 				accountId: inheritedCredentialId ?? null,
 				account:
@@ -217,6 +223,8 @@ export async function forkAgent(
 	) {
 		throw new Error("secure_random_uuid_unavailable");
 	}
+
+	const name = uniqueAgentName(base, takenNames);
 
 	// 1) 소스 브랜치에서 새 워크트리 생성 (미커밋 변경은 넘어가지 않는다)
 	const { path: wtPath, branch } = await provisionAgentWorktree({

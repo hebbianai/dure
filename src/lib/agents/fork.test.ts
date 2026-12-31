@@ -318,7 +318,7 @@ describe("local fork Run", () => {
 	it("skips the name of a removed fork whose branch is still there", async () => {
 		localBackend(true);
 		mocks.listBranches.mockResolvedValue([
-			{ name: "agent/codex-source-fork", isRemote: false, isCurrent: false },
+			{ name: "agent/codex-source-fork" },
 		]);
 		await forkAgent(source.id, "codex");
 		expect(mocks.run.mock.calls[0][0]).toMatchObject({
