@@ -235,7 +235,7 @@ function preflight() {
     const released = followedTag(published ?? versionsAt(workflowSha)[0], workflowSha);
     sourceSha = newestBetaSource(firstParents(workflowSha, BETA_SOURCE_DEPTH), {
       since: (sha) => followedTag(published ?? versionsAt(sha)[0], workflowSha),
-      released: (sha) => (tagHas(released, sha) ? released : undefined),
+      released: (sha) => (released && tagHas(released, sha) ? released : undefined),
       log: (line) => console.error(line),
     });
   } else {

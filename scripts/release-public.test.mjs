@@ -1248,6 +1248,12 @@ describe("a Beta builds main's newest commit its checks reached, not one with a 
     // The walk ends at v0.2.28's own source, which nothing above it on main passed.
     expect(result.stderr).toContain(`release_beta_source_required: v0.2.28 already has ${value.sourceSha}`);
     expect(result.stderr).toContain(`release_beta_ci_required: ${head} (no successful run of main within reach)`);
+    // Without a release in main's history the walk reaches its end.
+    value.git("tag", "-d", "v0.2.28");
+    const unreleased = value.run(script, "preflight");
+    expect(unreleased.status).toBe(1);
+    expect(unreleased.stderr).toContain("release_beta_source_required: none of main's newest");
+    expect(unreleased.stderr).not.toContain("already has");
     value.change({ routes: { ...checks(), [listed("merge_group")]: 502 } });
     expect(value.run(script, "preflight").status).toBe(1);
     expect(writes(value)).toEqual([]);
