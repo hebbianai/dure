@@ -699,12 +699,13 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		await screen.findByText("Writer");
 		fireEvent.change(document.querySelector('input[type="password"]')!, { target: { value: "example-marker" } });
 		fireEvent.click(button(t("team.secret.give")));
-		await screen.findByText(t("team.secret.serverCheck", { server: "Staging" }));
+		await screen.findByRole("button", { name: t("common.recheck") });
+		expect(screen.queryByText(t("team.secret.serverCheck", { server: "Staging" }))).toBeNull();
 		const sent = once.mock.calls[1][1];
 		if (!("give" in sent)) throw new Error("missing give");
-		expect(document.body.textContent).toContain(t("team.secret.serverMayUse", { time: untilTime(sent.give.latestStartMs + 3_600_000) }));
+		expect(document.body.textContent).toContain(t("team.secret.serverMayUse", { server: "Staging", time: untilTime(sent.give.latestStartMs + 3_600_000) }));
 		expect(document.querySelector('input[type="password"]')).toBeNull();
-		await act(async () => { fireEvent.click(button(t("common.retry"))); });
+		await act(async () => { fireEvent.click(button(t("common.recheck"))); });
 		expect(once.mock.calls[3].slice(1)).toEqual([{ inspect: {} }, "one"]);
 		expect(document.querySelector('input[type="password"]')).toBeNull();
 		fireEvent.click(button(t("team.secret.takeBack")));
@@ -742,7 +743,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		cleanup();
 		showsSecret(asked(), [], undefined, server);
 		await screen.findByText(t("team.secret.serverUnavailable", { server: "Staging" }));
-		fireEvent.click(button(t("common.retry")));
+		fireEvent.click(button(t("common.recheck")));
 		await screen.findByText(t("team.secret.noRoom"));
 		expect(document.querySelector('input[type="password"]')).toBeNull();
 	});

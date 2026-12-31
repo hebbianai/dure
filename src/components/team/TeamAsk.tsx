@@ -429,9 +429,15 @@ export function SecretCard({
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
 					<p className="m-0 text-muted-foreground">{stale ? t("team.secret.statusUnknown") : <SecretTime
 						words={remote.problem === "serverTakeBack" ? "team.secret.serverTakeBack" : view.view === "uncertain" ? "team.secret.serverMayUse" : sent?.history ? "team.secret.waitingUntil" : sent ? "team.secret.waitingOnce" : "team.secret.held"}
+						server={computer}
 						atMs={view.untilMs}
 						text={remote.preview || (held && held !== "none" && held.timed) ? undefined : clockTime(view.untilMs)}
 					/>}</p>
+					{view.view === "uncertain" && (
+						<Button type="button" size="xs" wrap variant="outline"
+							className="text-[length:inherit] leading-[inherit] font-normal" disabled={remote.busy}
+							onClick={() => void remote.retry()}>{t("common.recheck")}</Button>
+					)}
 					<Button
 						type="button"
 						size="xs"
@@ -471,14 +477,14 @@ export function SecretCard({
 			)}
 			{/* Why it can't be given here comes first, then what can be done. */}
 			{view.view === "elsewhere" && (remote.pending ? t("common.loading") : <GiveItOn computer={computer} />)}
-			{computer && remote.problem && remote.problem !== "serverTakeBack" && (
+			{computer && remote.uncertainUntil === undefined && remote.problem && remote.problem !== "serverTakeBack" && (
 				<p role="status" className="m-0 break-words text-muted-foreground">{t(`team.secret.${remote.problem}`, { server: computer })}</p>
 			)}
 			{remote.canRefresh && <Button type="button" size="xs" variant="outline" className="self-start"
 				onClick={() => void remote.retry()}>{t("common.refresh")}</Button>}
-			{(view.view === "uncertain" || (!remote.preview && remote.problem && remote.problem !== "serverUpdate")) && (
+			{!remote.preview && remote.problem && remote.problem !== "serverUpdate" && (
 				<Button type="button" size="xs" variant="outline" className="self-start" disabled={remote.busy}
-					onClick={() => void remote.retry()}>{t("common.retry")}</Button>
+					onClick={() => void remote.retry()}>{t("common.recheck")}</Button>
 			)}
 			{view.view === "elsewhere" && decline?.allowed && (
 				<Button
