@@ -637,7 +637,7 @@ pub(in crate::mail) fn custom_book(
 
 fn rule(name: &str) -> Rule {
     Rule {
-        id: format!("rule-{name}"),
+        id: if name == "studio" { "a" } else { "b" }.repeat(32),
         project: project(name),
         tool: "send".into(),
         digest: [42; 32],
@@ -732,17 +732,25 @@ pub(in crate::mail) fn renew_other(book: &mut Accounts<impl Vault>) {
 }
 
 #[test]
-fn an_unknown_rule_condition_drops_only_that_rule_on_open() {
+fn an_unknown_condition_or_invalid_id_or_tool_drops_only_that_rule_on_open() {
     let (mut book, id) = custom_book("https://notes.example/mcp", project("studio"));
     book.save_rule(&id, rule("studio")).unwrap();
     let slot = book.current.generation % 2 == 1;
     let mut data = serde_json::to_value(&book.current).unwrap();
     let row = data["accounts"].as_array_mut().unwrap().last_mut().unwrap();
     let mut future = row["rules"][0].clone();
-    future["id"] = "future".into();
+    future["id"] = "c".repeat(32).into();
     future["tool"] = "delete".into();
+    let mut bad_id = future.clone();
+    bad_id["id"] = "future".into();
+    let mut bad_tool = future.clone();
+    bad_tool["id"] = "d".repeat(32).into();
+    bad_tool["tool"] = "not/a/tool".into();
     future["onlyWhen"] = "new condition".into();
-    row["rules"].as_array_mut().unwrap().push(future);
+    row["rules"]
+        .as_array_mut()
+        .unwrap()
+        .extend([future, bad_id, bad_tool]);
     book.store.slots[slot as usize].replace(Some(serde_json::to_vec(&data).unwrap()));
     let reopened = Accounts::open(book.store).unwrap();
     assert_eq!(reopened.rows().len(), 3);

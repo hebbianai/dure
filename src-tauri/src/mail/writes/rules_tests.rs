@@ -315,3 +315,25 @@ fn a_lost_or_downgraded_reply_pauses_the_next_call_even_after_collection() {
         }
     }
 }
+
+#[test]
+fn a_second_waiting_card_cannot_promise_another_prompt_if_the_rule_already_exists() {
+    let (mut book, p) = setup();
+    let mut q = Requests::default();
+    let _live = q.register(true);
+    let a = submit(&mut q, &book, &p, "a");
+    let b = submit(&mut q, &book, &p, "b");
+    q.press(&a, Choice::Always).unwrap();
+    let saved = p.save_after(&mut book, &success(), true);
+    q.complete(&a, success(), Some(saved), &book).unwrap();
+    q.press(&b, Choice::Always).unwrap();
+    let refused = Some(Answer::Refused(CustomToolResultV1 {
+        text: "invalid".into(),
+    }));
+    let saved = p.save_after(&mut book, &refused, true);
+    q.complete(&b, refused, Some(saved), &book).unwrap();
+    assert_eq!(q.cards[1].view()["status"], "refused");
+    assert!(q.cards[1].view()["saved"].is_null());
+    submit(&mut q, &book, &p, "b");
+    assert!(q.cards[2].rule_id.is_some());
+}

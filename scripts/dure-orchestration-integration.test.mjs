@@ -589,6 +589,24 @@ describe("connected apps over the MCP bridge", () => {
     });
   });
 
+  it("recovers a lost result lookup by checking only the same single-use ticket", async () => {
+    const { profile, env } = setup([...capabilities, "apps.custom.v1", "apps.write.v1"]);
+    const { connectionId } = account;
+    const ticket = "ed".repeat(16);
+    const respond = vi.fn()
+      .mockReturnValueOnce(backendReply(profile.expected, { code: "backend_operation_failed", message: "private" }))
+      .mockReturnValueOnce({ ...backendReply(profile.expected), result: { schemaVersion: 1, ...account, status: "uncertain" } });
+    await withLocalBackend(profile, respond, async () => {
+      const reply = await handleMcpRequest({
+        jsonrpc: "2.0", method: "tools/call", params: { name: "apps_write", arguments: { action: "result", connectionId, ticket } },
+      }, env);
+      expect(reply.structuredContent).toMatchObject({ status: "uncertain", guidance: expect.stringContaining("Do not retry") });
+      expect(respond.mock.calls.map(([request]) => [request.operation, request.body])).toEqual(
+        Array(2).fill(["apps.finish_write", { schemaVersion: 1, session, connectionId, ticket }]),
+      );
+    });
+  });
+
   it("distinguishes a busy request from a lost reply without recommending another write", async () => {
     const { profile, env } = setup([...capabilities, "apps.custom.v1", "apps.write.v1"]);
     const { connectionId } = account;
