@@ -147,13 +147,15 @@ export function projectAgentRuntimeAtRest(
 		const current = resolved.agent;
 		const shown = state.agentRuntimeLaunchPresentation[agentId];
 		const launch =
-			(atRest || runsWith?.pendingNativeRehost || shown?.pendingNativeRehost) && runsWith
+			(atRest || runsWith?.pendingNativeRehost || shown?.pendingNativeRehost ||
+				runsWith?.resumeFromPreference || shown?.resumeFromPreference) && runsWith
 				? projectAgentRuntimeLaunchPresentation(shown, {
 						ownerKey: agentRuntimePresentationOwnerKey(current),
 						routeAuthority: runsWith.routeAuthority,
 						selectionRevision: runsWith.selectionRevision,
 						launchSelection: runsWith.launchSelection,
 						pendingNativeRehost: runsWith.pendingNativeRehost,
+						resumeFromPreference: runsWith.resumeFromPreference,
 					})
 				: shown;
 		const same = sameAgentRuntimeAtRest(current.atRest, atRest);

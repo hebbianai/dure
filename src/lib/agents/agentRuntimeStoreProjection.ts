@@ -52,6 +52,7 @@ export function agentRuntimeTransitionStatePatch(
 		routeAuthority: transition.routeAuthority,
 		selectionRevision: transition.selectionRevision,
 		launchSelection: transition.launchSelection,
+		resumeFromPreference: transition.interactionProfile === "native_cli" ? transition.resumeFromPreference : undefined,
 		pendingNativeRehost: "state" in transition ? transition.pendingNativeRehost : undefined,
 	};
 	const launchPresentation = projectAgentRuntimeLaunchPresentation(

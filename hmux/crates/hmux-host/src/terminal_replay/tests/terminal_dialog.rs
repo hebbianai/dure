@@ -99,11 +99,14 @@ fn resume_choice_is_named_only_while_the_dialog_is_open() {
     assert!(replay.input_reserved_for_person());
     let id = raised.attention_id.as_deref().unwrap();
     assert!(!admits(&replay, "stale", "Enter"));
-    for other in ["1", "2", "3", "Escape", "ArrowDown"] {
+    for other in ["1", "3", "Escape", "ArrowDown"] {
         assert!(!admits(&replay, id, other));
     }
+    assert!(!admits(&replay, "stale", "2"));
     assert!(admits(&replay, id, "Enter"));
+    assert!(admits(&replay, id, "2"));
     replay.record_controller_key_input();
+    assert!(!admits(&replay, id, "2"));
     assert!(!admits(&replay, id, "Enter"));
     let closed = reported(replay.ingest_output(b"\x1b]7501;state=idle\x07").unwrap());
     assert_eq!(closed.input_reason, None);
@@ -123,20 +126,22 @@ fn resume_choice_with_the_pointer_elsewhere_waits_for_the_person_in_the_terminal
             raised.input_reason.map(AgentInputReason::as_str),
             Some("resume_choice")
         );
-        assert!(!admits(
-            &replay,
-            raised.attention_id.as_deref().unwrap(),
-            "Enter"
-        ));
+        for key in ["Enter", "2"] {
+            assert!(!admits(
+                &replay,
+                raised.attention_id.as_deref().unwrap(),
+                key
+            ));
+        }
     }
 }
 
 #[test]
-fn a_silent_start_at_the_resume_choice_takes_one_enter_only_on_the_summary() {
+fn a_silent_start_at_the_resume_choice_takes_one_answer_only_on_the_default() {
     use super::super::start_hold::{StartEnd, StartObstacle, UNNAMED_OBSTACLE_GRACE};
     use super::start_hold::start_behind;
 
-    for (screen, summary) in [
+    for (screen, allowed) in [
         (RESUME_MENU.to_owned(), true),
         (RESUME_MENU.replace(" (instant, recommended)", ""), true),
         (
@@ -162,10 +167,13 @@ fn a_silent_start_at_the_resume_choice_takes_one_enter_only_on_the_summary() {
         assert_eq!(raised.attention, AgentRuntimeAttention::InputRequired);
         assert!(replay.input_reserved_for_person());
         let id = raised.attention_id.as_deref().unwrap();
-        assert_eq!(admits(&replay, id, "Enter"), summary, "{screen}");
+        for key in ["Enter", "2"] {
+            assert_eq!(admits(&replay, id, key), allowed, "{screen}");
+        }
         if screen == RESUME_MENU {
             replay.ingest_output(b"\r\n  Another question?").unwrap();
             assert!(!admits(&replay, id, "Enter"), "recheck the live screen");
+            assert!(!admits(&replay, id, "2"));
             replay.expire_agent_runtime_state(Instant::now()).unwrap();
             assert_eq!(
                 replay.agent_runtime_state().unwrap().input_reason,
@@ -174,6 +182,7 @@ fn a_silent_start_at_the_resume_choice_takes_one_enter_only_on_the_summary() {
         }
         replay.record_controller_key_input();
         assert!(!admits(&replay, id, "Enter"));
+        assert!(!admits(&replay, id, "2"));
     }
 }
 
@@ -237,6 +246,7 @@ fn a_resume_choice_repaint_does_not_forget_a_key() {
         assert_eq!(current.input_reason, Some(AgentInputReason::ResumeChoice));
         assert_eq!(current.attention_id, raised.attention_id);
         assert!(!admits(&replay, id, "Enter"));
+        assert!(!admits(&replay, id, "2"));
     }
     // Without synchronized output, the poll can see a blank screen between
     // clear and repaint. The old id expires, but the same dialog holds keys.

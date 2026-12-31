@@ -215,6 +215,9 @@ pub(crate) async fn inspect_projection(
     } = &mut projection
         && let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &receipt.authority
     {
+        receipt.resume_from_preference = state
+            .resume_choices
+            .notice(&receipt.agent_id, &authority.terminal_epoch);
         *superseded_by = crate::host_pass::superseded(state, &receipt.provider_id, Some(authority))
             .await
             .remove(receipt.agent_id.as_str());

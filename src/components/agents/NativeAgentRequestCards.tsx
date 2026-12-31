@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
@@ -38,7 +38,8 @@ import {
 	answerableQuestion,
 	type PendingQuestion,
 } from "@/lib/agents/questionRequest";
-import { RESUME_SUMMARY_ANSWER } from "@/lib/agents/inputReason";
+import { useResumeOptions } from "@/lib/agents/chat/useResumeOptions";
+import { RESUME_QUESTION, type ResumeChoice, resumeOption } from "@/lib/agents/inputReason";
 import { t } from "@/lib/i18n";
 import {
 	answerNativeAgentApproval,
@@ -46,6 +47,7 @@ import {
 	answerNativeAgentQuestions,
 } from "@/lib/ipc/dureAgentNativeInput";
 import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
+import { cn } from "@/lib/utils";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { type Agent, PROVIDERS } from "@/types";
@@ -62,7 +64,8 @@ export interface NativeAgentRequestAnswerState {
 export interface NativeAgentRequestsView extends NativeAgentRequests {
 	readonly agentId: string;
 	readonly agentTitle?: string;
-	resumeFromSummary(onChanged?: () => void): void;
+	readonly resumeOptions: ReturnType<typeof useResumeOptions>;
+	resume(choice: ResumeChoice, always: boolean, onChanged?: () => void): void;
 	readonly terminalEpoch?: string;
 	/** This window's answers to the whole ask, where the Host takes them. */
 	readonly answering?: NativeAgentQuestionAnswering;
@@ -93,6 +96,7 @@ export function useNativeAgentRequests(
 	const terminalEpoch = runtime?.terminalEpoch;
 	const agentTitle = useAgentTitle(requests.resumeChoice ? agent : undefined);
 	const backendProfileId = managedBackendProfileId(agent);
+	const resumeOptions = useResumeOptions(requests.resumeChoice && backendProfileId);
 	// The attention the agent waits on when a refusal comes back.
 	const waitsOn = useRef<string>(undefined);
 	useEffect(() => {
@@ -204,13 +208,17 @@ export function useNativeAgentRequests(
 		...requests,
 		agentId: agent.id,
 		agentTitle,
-		resumeFromSummary: (onChanged) => {
+		resumeOptions,
+		resume: (choice, always, onChanged) => {
 			if (!requests.resumeChoice) return;
 			const { attentionId } = requests.resumeChoice;
-			const { question, option } = RESUME_SUMMARY_ANSWER;
+			const option = resumeOption(choice, always);
 			void sendAnswer(
 				attentionId,
-				(target) => answerNativeAgentQuestion(target, attentionId, question, option),
+				(target) => answerNativeAgentQuestion(
+					target, attentionId, RESUME_QUESTION, option,
+					...(always ? [{ rememberResume: true }] : []),
+				),
 				onChanged,
 			);
 		},
@@ -258,14 +266,17 @@ function ResumeChoiceCard({
 	onContinueInTerminal,
 	className,
 }: RequestCardProps) {
-	const { held, answers, pressHandlers } = useHeldAnswers(undefined, requests.answersHere);
+	const { resumeOptions, answersHere } = requests;
+	const { held, answers, pressHandlers } = useHeldAnswers(undefined, answersHere);
+	const [always, setAlways] = useState(false);
+	const sending = requests.answer?.state === "sending";
 	// A late refusal belongs only to the card that sent the answer.
 	const actions = useRef<HTMLDivElement>(null);
 	const openIfHere = () => {
 		if (actions.current) onContinueInTerminal?.();
 	};
 	return (
-		<ChatAlert {...pressHandlers} tone="neutral" role="status" className={className} data-slot="resume-choice">
+		<ChatAlert {...pressHandlers} tone="neutral" role="status" className={cn("text-xs", className)} data-slot="resume-choice">
 			{t("agents.resumeChoice.message", {
 				agent: requests.agentTitle ?? requests.agentId,
 				provider: PROVIDERS.claude.label,
@@ -275,20 +286,32 @@ function ResumeChoiceCard({
 					<ActionErrorText presentation={presentNativeAgentAnswerError(requests.answer.failure)} />
 				</div>
 			)}
+			{answersHere && resumeOptions === "remember" && (
+				<label className="mt-2 flex items-baseline gap-2 text-muted-foreground">
+					<input
+						type="checkbox"
+						checked={always}
+						disabled={sending || held}
+						onChange={(event) => setAlways(event.target.checked)}
+					/>
+					{t("agents.resumeChoice.always", { provider: PROVIDERS.claude.label })}
+				</label>
+			)}
 			<div ref={actions} className="mt-2 flex flex-wrap gap-2">
-				{requests.answersHere && (
-					<Button
+				{answersHere && (["summary", "full"] as const).map((choice) =>
+					choice === "full" && resumeOptions === "summary" ? null : <Button
+						key={choice}
 						type="button"
 						size="sm"
 						variant="outline"
 						aria-disabled={held || undefined}
-						disabled={requests.answer?.state === "sending"}
+						disabled={sending}
 						onClick={(event) => {
-							if (answers(event)) requests.resumeFromSummary(openIfHere);
+							if (answers(event)) requests.resume(choice, always, openIfHere);
 						}}
 					>
-						{t("agents.resumeChoice.summary")}
-					</Button>
+						{t(choice === "full" ? "agents.resumeChoice.full" : "agents.resumeChoice.summary")}
+					</Button>,
 				)}
 				{onContinueInTerminal && (
 					<Button type="button" size="sm" variant="outline" onClick={onContinueInTerminal}>
@@ -314,7 +337,7 @@ export function NativeAgentRequestCards({
 	if (requests.resumeChoice) {
 		return (
 			<ResumeChoiceCard
-				key={JSON.stringify([requests.agentId, terminalEpoch, requests.resumeChoice.attentionId])}
+				key={JSON.stringify([requests.agentId, terminalEpoch, requests.resumeChoice.attentionId, requests.resumeOptions])}
 				requests={requests}
 				onContinueInTerminal={onContinueInTerminal}
 				className={className}

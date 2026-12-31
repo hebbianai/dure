@@ -908,10 +908,16 @@ impl AgentRuntimeState {
     /// which the Host waits on though no hook asked: it knows dialogs only as
     /// such, so only another fact says what one is about.
     pub(crate) fn terminal_dialog(&self) -> Option<&str> {
+        self.input_wait(hmux_session_protocol::AgentInputReason::TerminalDialog)
+    }
+
+    pub(crate) fn input_wait(
+        &self,
+        reason: hmux_session_protocol::AgentInputReason,
+    ) -> Option<&str> {
         (self.lifecycle == AgentRuntimeLifecycle::Running
             && self.attention == AgentRuntimeAttention::InputRequired
-            && self.input_reason.as_deref()
-                == Some(hmux_session_protocol::AgentInputReason::TerminalDialog.as_str()))
+            && self.input_reason.as_deref() == Some(reason.as_str()))
         .then_some(self.attention_id.as_deref())
         .flatten()
     }

@@ -59,6 +59,39 @@ fn prepare_host_admission_capacity(discovery_root: &std::path::Path) {
 }
 
 #[cfg(test)]
+fn assert_implied_capabilities(class: SessionClass, listed: &[String]) {
+    use hmux_host::local_protocol::{IMPLIED_CAPABILITIES_V1, ImpliedBy, lists_capability};
+
+    let names = |name: &str| listed.iter().any(|entry| entry == name);
+    for (parent, implied) in IMPLIED_CAPABILITIES_V1 {
+        let applies = match parent {
+            ImpliedBy::Capability(parent) => {
+                assert!(names(parent), "a {class:?} Host must list {parent}");
+                true
+            }
+            ImpliedBy::SessionClass(required) => *required == class,
+        };
+        for &name in *implied {
+            let needed_by_older_clients = matches!(
+                name,
+                hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY
+                    | AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY
+                    | FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY
+                    | PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY
+                    | PROVIDER_STATE_ENVIRONMENT_CAPABILITY
+                    | PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY
+            );
+            assert_eq!(
+                names(name),
+                applies && needed_by_older_clients,
+                "unexpected advertisement of {name} on {class:?}",
+            );
+            assert_eq!(lists_capability(class, listed, name), applies, "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod runtime_argument_tests {
     use super::runtime_arguments;
 

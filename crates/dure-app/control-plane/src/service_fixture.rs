@@ -728,6 +728,7 @@ fn open_service(
         agent_start_names: tokio::sync::Mutex::new(()),
         provider_suggestions: Default::default(),
         start_queue: Default::default(),
+        resume_choices: Default::default(),
         schedule_review: Default::default(),
         agent_directory_root: context.agent_directory_root,
         run_links: Default::default(),

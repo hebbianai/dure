@@ -1,6 +1,7 @@
 import { DefaultProvider } from "@/components/settings/AgentLaunchPreferences";
 import { DictationModelSection } from "@/components/settings/DictationModelSection";
 import { HeavyTurnLimitSetting } from "@/components/settings/HeavyTurnLimitSetting";
+import { ResumeChoiceSetting } from "@/components/settings/ResumeChoiceSetting";
 import { WorkingAgentsLimitSetting } from "@/components/settings/WorkingAgentsLimitSetting";
 import { WorkLevelEditor } from "./WorkLevelEditor";
 import { LanguageSelectOptions } from "@/components/settings/LanguageSelectOptions";
@@ -126,6 +127,7 @@ export function AgentSettings() {
   return (
     <>
       <NewAgentSettings />
+      <ResumeChoiceSetting />
       <WorkLevelEditor />
     </>
   );

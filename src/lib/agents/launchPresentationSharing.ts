@@ -56,6 +56,8 @@ export function readLaunchPresentation(
 		presentation: {
 			ownerKey: presentation.ownerKey,
 			pendingNativeRehost: parsePendingNativeRehost(presentation.pendingNativeRehost),
+			...(presentation.resumeFromPreference === "summary" || presentation.resumeFromPreference === "full"
+				? { resumeFromPreference: presentation.resumeFromPreference } : {}),
 			routeAuthority,
 			selectionRevision: presentation.selectionRevision as number,
 			launchSelection: {

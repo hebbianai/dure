@@ -224,6 +224,12 @@ impl<'a> SupportedOperation<'a> {
         if let Some(removal_pause) = schedule_removal_pause(self.name, declared) {
             required.push(removal_pause);
         }
+        use dure_backend_client::RESUME_CHOICE_CAPABILITY as RESUME;
+        if self.name == "agent_runtime.projection.inspect"
+            && declared.iter().any(|name| name == RESUME)
+        {
+            required.push(RESUME);
+        }
         if let Some(notice) = turn_notice(self.name, declared) {
             required.push(notice);
         }

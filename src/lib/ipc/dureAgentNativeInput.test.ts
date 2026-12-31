@@ -2,6 +2,7 @@ import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { describe, expect, it, vi } from "vitest";
 import {
 	answerNativeAgentApproval,
+	answerNativeAgentQuestion,
 	answerNativeAgentQuestions,
 	sendNativeAgentPrompt,
 } from "@/lib/ipc/dureAgentNativeInput";
@@ -423,4 +424,36 @@ it("sends without the handover field to a backend that has no handovers", async 
 		sendNativeAgentPrompt(target, "Ship it", { invokeCommand: failing }),
 	).rejects.toBeInstanceOf(DureBackendRequestError);
 	expect(failing).toHaveBeenCalledTimes(2);
+});
+
+it("saves only by the separate local answer, never by a matching option on a normal question", async () => {
+	const option = "Always resume full session as-is";
+	for (const rememberResume of [false, true]) {
+		const invokeCommand = vi.fn().mockResolvedValueOnce(projection()).mockResolvedValueOnce(
+			inputResponse({ terminalEpoch: "terminal-1", attentionId: "menu", state: "written_to_pty" }),
+		);
+		await answerNativeAgentQuestion(target, "menu", "Resume this long conversation?", option, { invokeCommand, rememberResume });
+		expect(invokeCommand.mock.calls[1][1]).toMatchObject({
+			route: { kind: "exact", authority: envelope().routeAuthority },
+			operation: rememberResume ? "agent_runtime.resume_choice.answer" : "agent_runtime.native.answer_question",
+			body: { option, attentionId: "menu", expectedSelectionRevision: 4, expectedTerminalEpoch: "terminal-1" },
+		});
+	}
+	const invokeCommand = vi.fn();
+	await expect(answerNativeAgentQuestion({ ...target, backendProfileId: "server" }, "menu",
+		"Resume this long conversation?", option, { invokeCommand, rememberResume: true }))
+		.rejects.toMatchObject({ code: "agent_runtime_native_request_invalid" });
+	expect(invokeCommand).not.toHaveBeenCalled();
+});
+
+it("accepts only known automatic choices from the native inspection", async () => {
+	const { createDureAgentRuntimeClient } = await import("./dureAgentRuntime");
+	for (const resumeFromPreference of ["summary", "full", "ask", undefined]) {
+		const receipt = nativeRuntimeReceipt({ kind: "provider_default" }, 4, "native-launch-1");
+		const invokeCommand = vi.fn().mockResolvedValue(projection({ ...receipt, resumeFromPreference }));
+		const result = await createDureAgentRuntimeClient({ invokeCommand }).inspect(target.agentId);
+		expect("resumeFromPreference" in result ? result.resumeFromPreference : undefined).toBe(
+			resumeFromPreference === "ask" ? undefined : resumeFromPreference,
+		);
+	}
 });

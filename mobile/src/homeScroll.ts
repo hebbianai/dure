@@ -78,9 +78,8 @@ export function showRequest(root: HTMLElement, request: string): boolean {
 	return true;
 }
 
-/** What keeps the focus across a render: the buttons, and the line an opened
- * file change reads on from (`agentChatFiles.ts`). */
-const TAKES_FOCUS = "button, .diff__row[tabindex]";
+/** The controls and opened file changes that keep focus across a render. */
+const TAKES_FOCUS = "button, .diff__row[tabindex], .needs-you__remember input";
 
 /** What a press on `button` is about, which its look does not say: the request
  * of its card, and the chat, the open session or the list it stands in. */

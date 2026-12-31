@@ -368,6 +368,24 @@ describe("listDureBackendProfiles", () => {
 		await expect(listDureBackendProfiles()).resolves.toEqual([entry]);
 	});
 
+	it("offers both resume choices on compatible hosts and saves only on this computer", async () => {
+		const support = { offersResumeChoice: true, remembersResumeChoice: true } as const;
+		vi.mocked(invoke).mockResolvedValueOnce({
+			schemaVersion: 1,
+			profiles: [
+				testDureBackendProfile("local", "local", support),
+				{ ...entry, ...support },
+				{ ...entry, ...support, id: "older", protocolSupported: false },
+			],
+		});
+		const [local, remote, older] = await listDureBackendProfiles();
+		expect(local).toMatchObject(support);
+		expect(remote.offersResumeChoice).toBe(true);
+		expect(remote.remembersResumeChoice).toBeUndefined();
+		expect(older.offersResumeChoice).toBeUndefined();
+		expect(older.remembersResumeChoice).toBeUndefined();
+	});
+
 	it("requires the start capability in addition to a compatible Auto host", async () => {
 		vi.mocked(invoke).mockResolvedValueOnce({
 			schemaVersion: 1,
