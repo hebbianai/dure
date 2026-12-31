@@ -579,7 +579,7 @@ export async function maybeQueueAgentRun(opts, context) {
 }
 
 /** Runs `dure run --when-room`, writing the output and setting `process.exitCode`. */
-export async function runQueuedAgent(opts, {
+async function runQueuedAgent(opts, {
   projectPath, providerId, workLevel, worktree, executionProfile, runInterface,
   runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, backend, deadlineMs,
 }) {

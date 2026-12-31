@@ -43,17 +43,6 @@ export interface DurePluginCatalogEntry {
   workflow_contributions?: DureWorkflowCatalogContribution[];
 }
 
-export interface DurePluginLegacyCatalogEntry {
-  manifest: PluginManifestV2;
-  compatibility: PluginCompatibilityOutcomeV2;
-  distribution: "bundled" | "installed";
-  installed: boolean;
-  removable: boolean;
-  settings_schema: PluginSettingsSchemaV1;
-  issue_tracker_contributions: DureIssueTrackerCatalogContribution[];
-  view_contributions: DureViewsCatalogContribution[];
-}
-
 interface DurePluginCatalogCandidateIdentityV2 {
   source_id: string;
   candidate_id: string;

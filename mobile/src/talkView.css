@@ -407,3 +407,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.talk__status--finding {
+  flex-wrap: wrap;
+}
+
+.talk__status--finding .talk__report {
+  flex-basis: 100%;
+  margin-left: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

@@ -3,9 +3,7 @@
 // ipc.ts 도메인 분할 1단계(2026-08-01): 내용은 구 src/lib/ipc.ts에서 그대로
 // 옮겨졌고, 소비자는 barrel(src/lib/ipc.ts)을 통해 기존 경로를 유지한다.
 // invoke 래퍼는 이 디렉토리에만 둔다(architecture fitness 게이트가 강제).
-// transports가 raw 채널을 쓸 때 tauri api 직접 import 대신 이 재수출을
-// 쓴다 — invoke-outside-ipc 경계 유지(IPC 표면은 ipc 모듈 소유).
-export { Channel, convertFileSrc, isTauri } from "@tauri-apps/api/core";
+export { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 export type TauriCoreModule = typeof import("@tauri-apps/api/core");
 import { invoke } from "@tauri-apps/api/core";
 import { frontendRuntimeObservation } from "@/lib/platform/frontendRuntimeObservation";
@@ -51,7 +49,7 @@ export type NativeSecondaryWindowRole =
 	| { kind: "sourceControl" }
 	| { kind: "presentation" };
 
-export interface NativeSecondaryWindowFrame {
+interface NativeSecondaryWindowFrame {
 	width?: number;
 	height?: number;
 	x?: number;

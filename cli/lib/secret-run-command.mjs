@@ -26,7 +26,7 @@ export const ASKED_EXIT = 75;
 const BACKEND_DEADLINE_MS = 10_000;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
-export const SECRET_HELP = `dure secret run NAME=LABEL [--] <command> [arguments...]
+const SECRET_HELP = `dure secret run NAME=LABEL [--] <command> [arguments...]
 
 Runs a command with a password, key or code the person gives it, in the
 environment variable NAME. Only the command gets it.
