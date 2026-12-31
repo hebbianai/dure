@@ -36,6 +36,10 @@ impl Preview<'_> {
     }
 }
 
+fn changed() -> BackendDispatchError {
+    refused("preview_changed")
+}
+
 pub(super) async fn dispatch(
     state: &ServiceState,
     body: &Value,
@@ -65,7 +69,6 @@ pub(super) async fn dispatch(
             _ => None,
         },
     };
-    let changed = || refused("preview_changed");
     if schema_version != 1 || shown.current != shown.generation {
         return Err(changed());
     }
@@ -281,7 +284,7 @@ async fn offer_or_revoke(
 ) -> Result<Value, BackendDispatchError> {
     let request = OfferOrRevoke::deserialize(body).map_err(|_| invalid("request"))?;
     if request.schema_version != 1 || state.descriptor.generation != request.generation {
-        return Err(refused("preview_changed"));
+        return Err(changed());
     }
     let actions = [
         request.preview.is_some(),
@@ -320,14 +323,42 @@ async fn offer_or_revoke(
         return Ok(reply);
     }
     if let Some(read) = request.offer {
-        return offer::read(state, read).await;
+        let mut reply = offer::read(state, read).await?;
+        // Reserve half the fixed frame for the backend descriptor and
+        // envelope. Only omit whole commands, oldest first.
+        let offer = &mut reply["offer"];
+        if let Some(uses) = offer["uses"].as_array_mut() {
+            let mut left = dure_backend_client::SERVER_FRAME / 2;
+            let mut omitted = uses.len();
+            for item in uses.iter().rev() {
+                let length = serde_json::to_vec(item)
+                    .map_err(|_| invalid("offer"))?
+                    .len()
+                    + 1;
+                if length > left {
+                    break;
+                }
+                left -= length;
+                omitted -= 1;
+            }
+            uses.drain(..omitted);
+            offer["earlier"] = json!(
+                offer["earlier"]
+                    .as_u64()
+                    .unwrap_or_default()
+                    .saturating_add(omitted as u64)
+            );
+        }
+        return Ok(reply);
     }
     let card = request.take_back.ok_or_else(|| invalid("request"))?;
     let receipt = {
         let (mut kept, now) = secrets(state).0.kept();
         kept.iter_mut()
             .find(|it| {
-                it.is(&card.conversation, card.seq) && matches!(it.purpose, Purpose::Offered)
+                it.is(&card.conversation, card.seq)
+                    && matches!(it.purpose, Purpose::Offered)
+                    && (it.active() || matches!(it.state, Holding::Ended(Ended::TakenBack, _)))
             })
             .ok_or_else(|| refused("not_a_card"))?
             .end(Ended::TakenBack, now)

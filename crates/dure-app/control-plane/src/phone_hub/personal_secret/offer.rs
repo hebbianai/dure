@@ -177,14 +177,11 @@ pub(super) async fn give(
         Post {
             agent,
             conversation: conversation.clone(),
-            id: submission_id(
-                if latest_start_ms.is_some() {
-                    "server-offer"
-                } else {
-                    "offer"
-                },
-                request_id,
-            )?,
+            id: if latest_start_ms.is_some() {
+                submission_id("offer", &format!("server:{request_id}"))?
+            } else {
+                submission_id("offer", request_id)?
+            },
             label: label.clone(),
             source: protocol::Source::Computer {},
             deadline_ms,

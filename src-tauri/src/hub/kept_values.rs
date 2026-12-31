@@ -29,10 +29,12 @@ const SERVERS: &str = "kept-server-values.json";
 const SECRET: PersonalOperation = PersonalOperation::Secret;
 
 mod server;
+pub use server::Login;
+use server::Revoke;
 pub(crate) use server::{choices, give, Server};
 
-/// One at a time, the backend's answer included: once a value is forgotten,
-/// no give that began before it is still under way.
+/// Local grants only. Server grants reserve their deadline on disk and
+/// never hold this lock across a login.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -56,6 +58,9 @@ struct Entry {
     until_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     deleted: bool,
+    /// Only a confirmed server answer can make a pending save available.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pending: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -171,7 +176,7 @@ impl KeptValues {
         index: &str,
         change: impl FnOnce(&mut Vec<Entry>) -> T,
     ) -> Result<T, Trouble> {
-        let _lock = self.lock().map_err(|_| Trouble::Store)?;
+        let _lock = self.lock(LIST)?;
         let mut entries = self.read(index)?;
         let changed = change(&mut entries);
         let partial = self.root.join(format!("{index}.partial"));
@@ -190,14 +195,15 @@ impl KeptValues {
     }
 
     /// Let go when the file is closed.
-    fn lock(&self) -> std::io::Result<std::fs::File> {
+    fn lock(&self, name: &str) -> Result<std::fs::File, Trouble> {
         let file = std::fs::OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
             .truncate(false)
-            .open(self.root.join(format!("{LIST}.lock")))?;
-        fs2::FileExt::lock_exclusive(&file)?;
+            .open(self.root.join(format!("{name}.lock")))
+            .map_err(|_| Trouble::Store)?;
+        fs2::FileExt::lock_exclusive(&file).map_err(|_| Trouble::Store)?;
         Ok(file)
     }
 
@@ -217,7 +223,9 @@ impl KeptValues {
             return Err(Trouble::Taken);
         }
         let id = self.store(project, label, value)?;
-        self.offer(&id, None)?;
+        if self.server.is_none() {
+            self.offer(&id, None)?;
+        }
         Ok(id)
     }
 
@@ -238,12 +246,22 @@ impl KeptValues {
     /// that there are never two of them nor none. What another app changed
     /// since is looked at in that write.
     fn offer(&self, new: &str, old: Option<&str>) -> Result<(), Trouble> {
-        let offered = self.change(|entries| {
+        let offered = self.promote(new, old);
+        if offered.is_err() {
+            let _ = self.drop_value(new);
+        }
+        offered
+    }
+
+    fn promote(&self, new: &str, old: Option<&str>) -> Result<(), Trouble> {
+        self.change(|entries| {
             let is_old = |it: &Entry| Some(it.id.as_str()) == old && !it.removing;
             if old.is_some() && !entries.iter().any(is_old) {
                 return Err(Trouble::Gone);
             }
-            let added = entries.iter().find(|it| it.id == new);
+            let added = entries.iter().find(|it| {
+                it.id == new && it.server == self.server && (it.server.is_none() || it.pending)
+            });
             let added = added.ok_or(Trouble::Gone)?;
             let same = |it: &Entry| {
                 it.project == added.project && it.server == added.server && it.label == added.label
@@ -257,17 +275,13 @@ impl KeptValues {
             for entry in entries.iter_mut() {
                 if entry.id == new {
                     entry.removing = false;
+                    entry.pending = false;
                 } else if Some(entry.id.as_str()) == old {
                     entry.removing = true;
                 }
             }
             Ok(())
-        });
-        let offered = offered.and_then(|offered| offered);
-        if offered.is_err() {
-            let _ = self.drop_value(new);
-        }
-        offered
+        })?
     }
 
     /// Stores `value`, not offered yet.
@@ -285,8 +299,16 @@ impl KeptValues {
             server: self.server.clone(),
             until_ms: None,
             deleted: false,
+            pending: self.server.is_some(),
         };
         let key = entry.store_key();
+        // A concurrent Forget can retire the row at once, but cannot drop
+        // it as already deleted while the keystore is still adding it.
+        let _item = self
+            .server
+            .as_ref()
+            .map(|_| self.lock(SERVERS))
+            .transpose()?;
         self.change(|entries| entries.push(entry))?;
         if let Err(error) = self.keystore.add(Item::Kept(&key), value.as_bytes()) {
             let _ = self.drop_value(&id);
@@ -312,13 +334,20 @@ impl KeptValues {
 
     /// Ends the entry's use at once, before anything that may fail.
     fn retire(&self, ended: impl Fn(&Entry) -> bool) -> Result<Vec<String>, Trouble> {
-        self.change(|entries| {
-            let ended = entries
-                .iter_mut()
-                .filter(|it| it.server == self.server && ended(it));
+        self.retire_at(self.index(), |it| it.server == self.server && ended(it))
+    }
+
+    fn retire_at(
+        &self,
+        index: &str,
+        ended: impl Fn(&Entry) -> bool,
+    ) -> Result<Vec<String>, Trouble> {
+        self.change_at(index, |entries| {
+            let ended = entries.iter_mut().filter(|it| ended(it));
             ended
                 .map(|entry| {
                     entry.removing = true;
+                    entry.pending = false;
                     entry.id.clone()
                 })
                 .collect()
@@ -360,10 +389,8 @@ fn now_ms() -> u64 {
 }
 
 /// Where values are kept, and the backend they are given through.
-trait Desk: Clone + Send + 'static {
+trait Desk: Revoke + Clone + Send + 'static {
     fn store(&self) -> Result<KeptValues, Trouble>;
-    fn server(&self, profile: &str) -> Result<Server, TeamError>;
-    async fn end_server(&self, server: &Server, id: &str) -> bool;
     /// Asks this computer's backend, as the windows' own requests do.
     async fn ask(&self, body: Wiped) -> Result<Value, TeamError>;
 }
@@ -371,17 +398,6 @@ trait Desk: Clone + Send + 'static {
 impl Desk for AppHandle {
     fn store(&self) -> Result<KeptValues, Trouble> {
         KeptValues::open()
-    }
-
-    fn server(&self, profile: &str) -> Result<Server, TeamError> {
-        self.state::<DureBackendTransportState>()
-            .kept_server(profile)
-    }
-
-    async fn end_server(&self, server: &Server, id: &str) -> bool {
-        self.state::<DureBackendTransportState>()
-            .end_server_kept(server, id)
-            .await
     }
 
     async fn ask(&self, mut body: Wiped) -> Result<Value, TeamError> {
@@ -492,7 +508,10 @@ pub enum KeptRequest {
     ForgetProject {
         folder: String,
         others: Vec<String>,
-        profile: Option<String>,
+        server: Option<Login>,
+    },
+    ForgetServer {
+        server: Login,
     },
 }
 
@@ -522,88 +541,72 @@ async fn manage(desk: &impl Desk, request: KeptRequest) -> Result<Value, TeamErr
         };
         return Ok(on_disk(desk, move |kept| kept.listed(project)).await?);
     }
-    let _turn = TURN.lock().await;
-    let (server, removed, mut left) = match request {
-        KeptRequest::List { .. } => unreachable!(),
-        KeptRequest::Add {
-            folder,
-            label,
-            value,
-        } => {
-            let value = Zeroizing::new(value);
-            on_disk(desk, move |kept| {
-                kept.keep(&project_of(&folder), &label, &value)
-            })
-            .await?;
-            (None, Vec::new(), 0)
+    let server = match &request {
+        KeptRequest::Replace { id, .. } | KeptRequest::Forget { id } => {
+            let id = id.clone();
+            on_disk(desk, move |kept| kept.server_of(&id)).await?
         }
-        KeptRequest::Replace { id, value } => {
-            let value = Zeroizing::new(value);
-            on_disk(desk, move |kept| {
-                let server = kept.server_of(&id)?;
-                let removed = kept.at(server.clone()).replace(&id, &value)?;
-                Ok((server, removed, 0))
-            })
-            .await?
-        }
-        KeptRequest::Forget { id } => {
-            on_disk(desk, move |kept| {
-                let server = kept.server_of(&id)?;
-                let removed = kept.at(server.clone()).retire(|it| it.id == id)?;
-                Ok((server, removed, 0))
-            })
-            .await?
-        }
-        KeptRequest::ForgetProject {
-            profile: Some(profile),
-            folder,
-            others,
-        } => {
-            if others.contains(&folder) {
-                return Ok(json!({"removed":0,"left":0}));
-            }
-            // A reused profile can name a different server today. Report
-            // unproved entries for manual removal in Settings.
-            let server = desk.server(&profile).ok();
-            on_disk(desk, move |kept| {
-                let mut left = 0;
-                let mut ids = Vec::new();
-                for it in kept.read(SERVERS)? {
-                    if it.project == folder
-                        && it.server.as_ref().is_some_and(|s| s.profile == profile)
-                    {
-                        if it.server == server {
-                            ids.push(it.id);
-                        } else {
-                            left += 1;
-                        }
-                    }
-                }
-                if !ids.is_empty() {
-                    ids = kept.at(server.clone()).retire(|it| ids.contains(&it.id))?;
-                }
-                Ok((server, ids, left))
-            })
-            .await?
-        }
-        KeptRequest::ForgetProject {
-            profile: None,
-            folder,
-            others,
-        } => {
-            on_disk(desk, move |kept| {
-                let mut ids = kept.of_project(&folder, &others)?;
-                if !ids.is_empty() {
-                    ids = kept.retire(|it| ids.contains(&it.id))?;
-                }
-                Ok((None, ids, 0))
-            })
-            .await?
-        }
+        _ => None,
     };
-    let count = removed.len() + left;
-    if let Some(server) = server.filter(|_| !removed.is_empty()) {
-        left += server.remove(desk, removed).await?;
+    let remote = server.is_some()
+        || matches!(
+            &request,
+            KeptRequest::ForgetProject {
+                server: Some(_),
+                ..
+            } | KeptRequest::ForgetServer { .. }
+        );
+    let _turn = if remote {
+        None
+    } else {
+        Some(TURN.lock().await)
+    };
+    let removed = on_disk(desk, move |kept| {
+        let kept = kept.at(server);
+        match request {
+            KeptRequest::List { .. } => unreachable!(),
+            KeptRequest::Add {
+                folder,
+                label,
+                value,
+            } => {
+                kept.keep(&project_of(&folder), &label, &Zeroizing::new(value))?;
+                Ok(Vec::new())
+            }
+            KeptRequest::Replace { id, value } => kept.replace(&id, &Zeroizing::new(value)),
+            KeptRequest::Forget { id } => kept.retire(|it| it.id == id),
+            KeptRequest::ForgetProject {
+                server: Some(server),
+                folder,
+                others,
+            } => {
+                if others.contains(&folder) {
+                    return Ok(Vec::new());
+                }
+                kept.retire_at(SERVERS, |it| server.matches(it) && it.project == folder)
+            }
+            KeptRequest::ForgetServer { server } => {
+                kept.retire_at(SERVERS, |it| server.matches(it))
+            }
+            KeptRequest::ForgetProject {
+                server: None,
+                folder,
+                others,
+            } => {
+                let ids = kept.of_project(&folder, &others)?;
+                if ids.is_empty() {
+                    return Ok(ids);
+                }
+                kept.retire(|it| ids.contains(&it.id))
+            }
+        }
+    })
+    .await?;
+    let count = removed.len();
+    let mut left = 0;
+    if remote {
+        let kept = on_disk(desk, |kept| Ok(kept.clone())).await?;
+        left = kept.remove_servers(desk, removed).await?;
     } else {
         for id in removed {
             left += usize::from(!remove(desk, id).await);

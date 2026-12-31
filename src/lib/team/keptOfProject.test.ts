@@ -5,7 +5,6 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { forgetKeptOfRemovedProject, serverProjectFor } from "@/lib/team/keptOfProject";
-import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
 import type { Project } from "@/types";
 
@@ -49,21 +48,19 @@ describe("what is kept for a removed project (#4625)", () => {
 	});
 
 	it("never falls back to the same path here when the server is unknown", async () => {
-		invoke.mockResolvedValue({ schemaVersion: 1, profiles: [] });
 		await expect(forgetKeptOfRemovedProject(remote)).resolves.toBe(true);
 		expect(invoke).not.toHaveBeenCalledWith("kept_values", expect.anything());
 	});
 
-	it("names only the chosen server profile and its other folders", async () => {
+	it("names only the confirmed login and its other folders even while offline", async () => {
 		useStore.setState({
 			projects: [site, { ...remote, id: "other", path: "/work/shop" }, { ...remote, id: "third", sshHostId: "elsewhere" }],
 			sshHosts: [{ id: "host", name: "Server", host: "backend.example.test", port: 22, user: "dure", auth: "auto" }],
 		});
-		invoke.mockResolvedValueOnce({ schemaVersion: 1, profiles: [testDureBackendProfile("stage", "ssh")] })
-			.mockResolvedValueOnce({ removed: 1, left: 0 });
-		await expect(forgetKeptOfRemovedProject(remote)).resolves.toBe(false);
+		invoke.mockResolvedValueOnce({ removed: 1, left: 0 });
+		await expect(forgetKeptOfRemovedProject(remote, useStore.getState().sshHosts[0])).resolves.toBe(false);
 		expect(invoke).toHaveBeenLastCalledWith("kept_values", {
-			request: { do: "forgetProject", profile: "stage", folder: "/work/site", others: ["/work/shop"] },
+			request: { do: "forgetProject", server: { host: "backend.example.test", port: 22, login: "dure" }, folder: "/work/site", others: ["/work/shop"] },
 		});
 	});
 });

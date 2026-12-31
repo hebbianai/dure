@@ -1,17 +1,23 @@
 // The passwords and keys kept on this computer for a project (#4625), through
 // `src-tauri/src/hub/kept_values.rs`. No answer holds a value.
 import { invoke } from "@tauri-apps/api/core";
+import type { SshAddress } from "@/lib/ssh/sshAddress";
 import { readTeamError } from "@/lib/team/client/contract";
 import { count, each, moment, record, text } from "@/lib/team/client/wireReaders";
 import type { KeptGive } from "@/lib/team/client/secretActions";
 import type { KeptChoices, KeptValue, TeamOutcome } from "@/lib/team/teamModel";
+
+// A removal can run offline. Send the confirmed login alone, never a
+// registered host's credentials or a profile that can point elsewhere.
+const loginOf = ({ host, port, user }: SshAddress) => ({ host, port, login: user });
 
 type KeptRequest =
 	| { do: "list"; target?: Record<string, unknown> }
 	| { do: "add"; folder: string; label: string; value: string }
 	| { do: "replace"; id: string; value: string }
 	| { do: "forget"; id: string }
-	| { do: "forgetProject"; folder: string; others: readonly string[]; profile?: string };
+	| { do: "forgetProject"; folder: string; others: readonly string[]; server?: ReturnType<typeof loginOf> }
+	| { do: "forgetServer"; server: ReturnType<typeof loginOf> };
 
 const ask = async (request: KeptRequest) => record(await invoke<unknown>("kept_values", { request }));
 
@@ -68,8 +74,9 @@ const removal = (request: KeptRequest) =>
 	outcome(async () => { const left = (await ask(request))?.left; return { left: count(left) ? left : 1 }; });
 export const replaceKept = (id: string, value: string) => removal({ do: "replace", id, value });
 export const forgetKept = (id: string) => removal({ do: "forget", id });
-export const forgetKeptOfProject = (folder: string, others: readonly string[], profile?: string) =>
-	removal({ do: "forgetProject", folder, others, ...(profile && { profile }) });
+export const forgetKeptOfProject = (folder: string, others: readonly string[], host?: SshAddress) =>
+	removal({ do: "forgetProject", folder, others, ...(host && { server: loginOf(host) }) });
+export const forgetKeptOfServer = (host: SshAddress) => removal({ do: "forgetServer", server: loginOf(host) });
 
 /** Gives a kept value, or the typed one in `body` while keeping it. */
 export const giveKept = (body: Record<string, unknown>, how: KeptGive) =>

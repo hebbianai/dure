@@ -3,6 +3,7 @@
 // removed; `forgotten` is after Forget. `-ko` shows a scene in Korean.
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
+import { KeptValuesSection } from "@/components/settings/KeptValuesSection";
 import { PrivacyPage } from "@/components/settings/PrivacyPage";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
@@ -49,7 +50,7 @@ function KeptValuesFixture() {
 	}, []);
 	return (
 		<TooltipProvider>
-			<div className="h-screen overflow-y-auto bg-background p-6"><div className="max-w-2xl"><PrivacyPage /></div></div>
+			<div className="h-screen overflow-y-auto bg-background p-6"><div className="max-w-2xl">{scene === "server-pending" ? <KeptValuesSection /> : <PrivacyPage />}</div></div>
 		</TooltipProvider>
 	);
 }

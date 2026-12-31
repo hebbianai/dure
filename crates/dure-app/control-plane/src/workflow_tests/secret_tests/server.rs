@@ -341,10 +341,29 @@ async fn a_server_offer_checks_admission_and_allows_only_one_use_for_once() {
     assert!(remote(&state, late).await.unwrap()["refused"].is_object());
     let first = remote(&state, post.clone()).await.unwrap();
     assert!(first["accepted"]["seq"].is_u64());
+    let messages = timeline(&state, &target["conversation"]).await;
+    let offer = messages
+        .iter()
+        .find(|message| message["seq"] == first["accepted"]["seq"])
+        .unwrap();
+    let id = offer["clientId"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("offer-")
+        .unwrap();
+    assert!(
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    );
+    let take =
+        json!({"takeBack":{"conversation":target["conversation"], "seq":first["accepted"]["seq"]}});
     assert_eq!(remote(&state, post).await.unwrap(), first);
     assert_eq!(
         timed_offers::attempt(&state, "first").await.unwrap()["value"],
         MARKER
     );
+    assert!(remote(&state, take).await.is_err());
     assert!(timed_offers::attempt(&state, "second").await.unwrap()["value"].is_null());
 }

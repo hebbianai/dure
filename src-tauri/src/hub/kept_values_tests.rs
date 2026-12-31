@@ -257,19 +257,7 @@ impl Backend {
     }
 }
 
-impl Desk for Backend {
-    fn store(&self) -> Result<KeptValues, Trouble> {
-        Ok(self.kept.clone())
-    }
-
-    fn server(&self, _: &str) -> Result<Server, TeamError> {
-        if self.away {
-            Err(TeamError::unreachable())
-        } else {
-            Ok(server())
-        }
-    }
-
+impl Revoke for Backend {
     async fn end_server(&self, server: &Server, id: &str) -> bool {
         let key = self
             .kept
@@ -285,11 +273,13 @@ impl Desk for Backend {
             Some(KeystoreError::Missing)
         );
         self.seen.lock().unwrap().push(("server", id.to_owned()));
-        !self.away
-            && self.ends
-            && self
-                .server(&server.profile)
-                .is_ok_and(|proved| &proved == server)
+        !self.away && self.ends && &self::server() == server
+    }
+}
+
+impl Desk for Backend {
+    fn store(&self) -> Result<KeptValues, Trouble> {
+        Ok(self.kept.clone())
     }
 
     async fn ask(&self, body: Wiped) -> Result<Value, TeamError> {
@@ -504,7 +494,7 @@ async fn a_removed_project_tells_what_is_left() {
         KeptRequest::ForgetProject {
             folder,
             others,
-            profile: None,
+            server: None,
         }
     };
     let mut desk = Backend::new(&kept);
@@ -582,7 +572,9 @@ fn server() -> Server {
     Server {
         profile: "build".into(),
         identity: "proved-login".into(),
-        computer: "deploy@build".into(),
+        login: "deploy".into(),
+        host: "build".into(),
+        port: 22,
     }
 }
 
@@ -596,6 +588,7 @@ fn save_on_server(kept: &KeptValues, until: u64) -> String {
     assert_eq!(problem, None);
     assert!(body.0["action"]["give"]["value"] == VALUE);
     assert_eq!(body.0["kept"], json!({"project":SITE,"entry":&id}));
+    kept.promote(&id, None).unwrap();
     id
 }
 
@@ -605,7 +598,7 @@ fn only_the_proved_login_and_recorded_folder_can_reuse_a_server_entry() {
     let there = local.at(Some(server()));
     let until = now_ms() + 10_000;
     let id = save_on_server(&there, until);
-    // Before a reply arrives, close the app and open it again.
+    // Close the app and open it again.
     let reopened = kept_in(&local.root, local.keystore.clone());
     assert!(!reopened.root.join(LIST).exists());
     assert!(!std::fs::read_to_string(reopened.root.join(SERVERS))
@@ -614,7 +607,7 @@ fn only_the_proved_login_and_recorded_folder_can_reuse_a_server_entry() {
     let listed = reopened.listed(None).unwrap();
     assert!(!listed.to_string().contains(VALUE));
     assert!(!listed.to_string().contains("proved-login"));
-    assert_eq!(listed["values"][0]["computer"], "deploy@build");
+    assert_eq!(listed["values"][0]["computer"], "deploy@build:22");
     let profiles = [
         None,
         Some(Server {
@@ -635,10 +628,7 @@ fn only_the_proved_login_and_recorded_folder_can_reuse_a_server_entry() {
         assert_eq!(other.value(&id, SITE).err(), Some(Trouble::Gone));
         other.keep(SITE, "token", "different-value").unwrap();
     }
-    let same_login = reopened.at(Some(Server {
-        computer: "new display".into(),
-        ..server()
-    }));
+    let same_login = reopened.at(Some(server()));
     let offer = || Wiped::new(json!({"sendFirst":{"label":"Build"}}));
     let saved = || choice(SITE, Some(&id), None);
     assert_eq!(
@@ -717,31 +707,173 @@ async fn offline_forget_and_replace_delete_here_and_retry_only_the_old_id_after_
 }
 
 #[tokio::test]
-async fn removing_a_server_project_needs_its_proof_and_keeps_other_logins_separate() {
+async fn offline_project_and_server_removal_forget_past_keys_for_only_that_login() {
+    for whole in [false, true] {
+        let (_root, local) = kept();
+        let there = local.at(Some(server()));
+        let id = save_on_server(&there, now_ms() + 60_000);
+        let other = local.at(Some(Server {
+            identity: "old-key".into(),
+            ..server()
+        }));
+        let earlier = save_on_server(&other, now_ms() + 60_000);
+        let unrelated = local.at(Some(Server {
+            login: "other".into(),
+            identity: "other".into(),
+            ..server()
+        }));
+        let safe = save_on_server(&unrelated, now_ms() + 60_000);
+        let shop = there.keep(SHOP, "key", VALUE).unwrap();
+        there.promote(&shop, None).unwrap();
+        let server = Login {
+            login: "deploy".into(),
+            host: "build".into(),
+            port: 22,
+        };
+        let request = if whole {
+            KeptRequest::ForgetServer { server }
+        } else {
+            KeptRequest::ForgetProject {
+                folder: SITE.into(),
+                server: Some(server),
+                others: vec![],
+            }
+        };
+        let mut desk = Backend::new(&local);
+        desk.away = true;
+        assert_eq!(manage(&desk, request).await.unwrap()["left"], 2);
+        assert_eq!(desk.seen("server"), 2);
+        let restart = kept_in(&local.root, local.keystore.clone());
+        let listed = restart.listed(None).unwrap();
+        assert_eq!(listed["values"][0]["removing"], true);
+        assert_eq!(listed["values"][1]["removing"], true);
+        assert!(there.value(&id, SITE).is_err());
+        assert!(other.value(&earlier, SITE).is_err());
+        assert!(unrelated.value(&safe, SITE).is_ok());
+        assert_eq!(there.value(&shop, SHOP).is_ok(), !whole);
+        there.edit(&id, |entry| entry.until_ms = Some(1)).unwrap();
+        let remaining = restart.listed(None).unwrap();
+        assert_eq!(
+            remaining["values"].as_array().unwrap().len(),
+            2 + usize::from(!whole)
+        );
+    }
+}
+
+fn typed() -> Wiped {
+    Wiped::new(json!({"action":{"give":{"value":VALUE}}}))
+}
+
+fn target() -> (String, String) {
+    (SITE.into(), "agent".into())
+}
+
+#[tokio::test]
+async fn forget_and_local_give_finish_while_a_server_give_is_waiting() {
     let (_root, local) = kept();
     let there = local.at(Some(server()));
-    let id = save_on_server(&there, now_ms() + 60_000);
-    let other = local.at(Some(Server {
-        identity: "old-login".into(),
-        ..server()
-    }));
-    let earlier = save_on_server(&other, now_ms() + 60_000);
-    let remove = || KeptRequest::ForgetProject {
-        folder: SITE.into(),
-        profile: Some("build".into()),
-        others: vec![],
+    let desk = Backend::new(&local);
+    let gate = Barrier::new(2);
+    let give = there.clone().deliver(
+        &desk,
+        target(),
+        choice(SITE, None, Some("token")),
+        typed(),
+        now_ms() + 60_000,
+        |_| async {
+            gate.wait().await;
+            gate.wait().await;
+            Ok(json!({"cards":[{"state":"held"}]}))
+        },
+    );
+    let forget = async {
+        gate.wait().await;
+        let id = there.list().unwrap()[0].id.clone();
+        assert!(there.value(&id, SITE).is_err());
+        let removed = manage(&desk, KeptRequest::Forget { id }).await.unwrap();
+        assert_eq!(removed["left"], 0);
+        assert_eq!(desk.seen("server"), 1);
+        assert!(there.list().unwrap().is_empty());
+        let given = press(&desk, Some(VALUE), choice(SITE, None, Some("token")))
+            .await
+            .unwrap();
+        assert_eq!(given["given"]["state"], "held");
+        gate.wait().await;
     };
-    let mut desk = Backend::new(&local);
-    desk.away = true;
-    assert_eq!(manage(&desk, remove()).await.ok().unwrap()["left"], 2);
-    assert!(there.value(&id, SITE).is_ok());
-    desk.away = false;
-    desk.ends = false;
-    assert_eq!(manage(&desk, remove()).await.ok().unwrap()["left"], 2);
-    assert_eq!(*desk.seen.lock().unwrap(), [("server", id.clone())]);
-    assert!(other.value(&earlier, SITE).is_ok());
-    there.edit(&id, |entry| entry.until_ms = Some(1)).unwrap();
-    let remaining = local.listed(None).unwrap();
-    assert_eq!(remaining["values"].as_array().unwrap().len(), 1);
+    let (reply, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(give, forget)
+    })
+    .await
+    .unwrap();
+    assert_eq!(reply.unwrap()["notKept"], "kept_gone");
     assert!(there.list().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn refused_and_lost_server_saves_revoke_and_free_the_name_for_retry() {
+    let (_root, local) = kept();
+    let there = local.at(Some(server()));
+    let mut desk = Backend::new(&local);
+    let until = now_ms() + 60_000;
+    for lost in [false, true] {
+        desk.away = lost;
+        let sent = there
+            .clone()
+            .deliver(
+                &desk,
+                target(),
+                choice(SITE, None, Some("token")),
+                typed(),
+                until,
+                |_| async {
+                    if lost {
+                        Err(TeamError::unreachable())
+                    } else {
+                        Ok(json!({"refused":{}}))
+                    }
+                },
+            )
+            .await;
+        assert_eq!(sent.is_err(), lost);
+        let entries = there.list().unwrap();
+        assert_eq!(entries.len(), usize::from(lost));
+        if lost {
+            assert!(entries[0].removing && entries[0].deleted);
+        }
+    }
+    assert_eq!(desk.seen("server"), 2);
+    let sent = there
+        .clone()
+        .deliver(
+            &desk,
+            target(),
+            choice(SITE, None, Some("token")),
+            typed(),
+            until,
+            |_| async { Ok(json!({"accepted":{"seq":3}})) },
+        )
+        .await
+        .unwrap();
+    assert!(sent.get("notKept").is_none());
+    let kept = there.listed(Some(SITE.into())).unwrap();
+    assert_eq!(kept["values"][0]["lastGiven"]["agent"], "agent");
+}
+
+#[test]
+fn crash_before_send_leaves_a_removable_reservation_and_the_label_is_still_free() {
+    let (_root, local) = kept();
+    let there = local.at(Some(server()));
+    let until = now_ms() + 60_000;
+    let (_, id, _) = there
+        .prepare(SITE, choice(SITE, None, Some("token")), typed(), until)
+        .unwrap();
+    let restarted = kept_in(&local.root, local.keystore.clone());
+    assert_eq!(
+        restarted.listed(None).unwrap()["values"][0]["pendingUntilMs"],
+        until
+    );
+    assert!(there.value(&id.clone().unwrap(), SITE).is_err());
+    let saved = save_on_server(&there, until);
+    assert_eq!(there.promote(&id.unwrap(), None), Err(Trouble::Taken));
+    assert!(there.value(&saved, SITE).is_ok());
 }

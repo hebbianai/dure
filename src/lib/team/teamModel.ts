@@ -8,6 +8,7 @@ import type {
 	DecisionAnswerProjection,
 	DecisionResponseProjection,
 } from "@/lib/interactions/interactionProjection";
+import type { ServerOnce, ServerProject } from "@/lib/team/direct/serverSecret";
 import type { Provider } from "@/types";
 
 /** Ids are opaque tokens the core issues; nothing here parses them. */
@@ -355,13 +356,6 @@ export type SecretTarget = { seq: number } | { agentId: string };
 
 /** The kept values of an agent's project; `undefined` where none can be. */
 export type KeptChoices = TeamOutcome<{ project: string; values: readonly KeptValue[] }> | undefined;
-
-/** The login and project checked when opening a server form. */
-export interface ServerProject {
-	computer: string;
-	project: string;
-	kept?: KeptChoices;
-}
 
 export interface SecretOffer {
 	server?: ServerProject;
@@ -711,31 +705,6 @@ interface TeamChannelDraft {
 
 /** What the view asks of whoever holds the organization: the fixture now,
  * the backend's team contract once it is wired. */
-export interface ServerCard {
-	conversation: string;
-	message: string;
-	seq: number;
-	agent: string;
-	label: string;
-	name: string;
-	command: string;
-	folder: string;
-}
-
-export type ServerAction = { inspect: Record<string, never> } | { takeBack: Record<string, never> }
-	| { give: { value: GivenSecret; submissionId: string; latestStartMs: number } };
-
-export interface ServerPreview {
-	server?: ServerProject;
-	notice?: TeamNotice;
-	nowMs: number;
-	binding: string;
-	ready: boolean;
-	held?: TeamHeldSecret;
-}
-
-export type ServerOnce = (card: ServerCard, action: ServerAction, binding?: string) => Promise<ServerPreview>;
-
 export interface TeamChannelsActions {
 	/** The view shows this conversation, or one thread of it: a source that
 	 * reads from a host reads it now and keeps it current until the returned

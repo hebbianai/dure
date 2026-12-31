@@ -103,11 +103,6 @@ impl DureBackendTransportState {
         })
     }
 
-    pub(crate) fn kept_server(&self, profile: &str) -> Result<Server, TeamError> {
-        let root = app_root().map_err(|_| changed())?;
-        identity(&self.proved_for_work(&root, profile)?)
-    }
-
     pub(crate) async fn end_server_kept(&self, saved: &Server, id: &str) -> bool {
         let Ok(root) = app_root() else { return false };
         let Ok(server) = self.proved_for_work(&root, &saved.profile) else {
@@ -144,7 +139,9 @@ fn identity(server: &ProvenServer) -> Result<Server, TeamError> {
     Ok(Server {
         profile: profile.id.clone(),
         identity: format!("{:x}", Sha256::digest(input)),
-        computer: format!("{user}@{host}:{port}"),
+        host: host.clone(),
+        login: user.clone(),
+        port: *port,
     })
 }
 
@@ -232,7 +229,7 @@ impl Endpoint<'_> {
         let Ok(server) = identity(&self.server) else {
             return;
         };
-        view["computer"] = json!(server.computer);
+        view["computer"] = json!(server.computer());
         view["project"] = json!(project);
         if let Ok(choices) = kept_values::choices(server, project.to_owned()).await {
             view["kept"] = choices;
@@ -265,9 +262,9 @@ impl Endpoint<'_> {
                 let project = choice.shown.clone();
                 let until = possible_expiry(latest_start_ms, None)?;
                 return kept_values::give(
+                    self.state,
                     identity(&self.server)?,
-                    project,
-                    agent,
+                    (project, agent),
                     choice,
                     Wiped::new(body.take()),
                     until,

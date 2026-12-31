@@ -1,11 +1,12 @@
 // The person's part in a value an agent's command asks for (#2843), through
 // this computer's backend, which holds the value in memory: give it,
 // take it back, and read where each card's value stands.
+import type { ServerProject } from "@/lib/team/direct/serverSecret";
 import { readHeldSecrets } from "@/lib/team/client/askContract";
 import { readTeamError } from "@/lib/team/client/contract";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
 import { count, type Document, each, moment, record, text } from "@/lib/team/client/wireReaders";
-import { conversationOf, type GivenSecret, type KeptChoices, type ServerProject, supportsSecretUntil, type TeamOutcome, type TeamSecretActions, type SecretSupport } from "@/lib/team/teamModel";
+import { conversationOf, type GivenSecret, type KeptChoices, supportsSecretUntil, type TeamOutcome, type TeamSecretActions, type SecretSupport } from "@/lib/team/teamModel";
 
 /** The requests of `team.personal_secret` the person makes, each by the
  * conversation's id on this computer's backend. */

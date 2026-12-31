@@ -116,9 +116,9 @@ impl Endpoint<'_> {
         let mut sent = Wiped::new(body.take());
         if let Some(choice) = form.choice {
             kept_values::give(
+                self.state,
                 identity(&self.server)?,
-                project.to_owned(),
-                agent,
+                (project.to_owned(), agent),
                 choice,
                 sent,
                 until,

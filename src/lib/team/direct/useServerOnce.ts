@@ -2,7 +2,8 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalSt
 import { createValueStore } from "@/lib/state/broadcast";
 import { readTeamError } from "@/lib/team/client/contract";
 import { record } from "@/lib/team/client/wireReaders";
-import type { GivenSecret, TeamOutcome, ServerAction, ServerCard, ServerPreview, TeamChannelsActions, TeamMessage } from "@/lib/team/teamModel";
+import type { ServerAction, ServerCard, ServerPreview } from "@/lib/team/direct/serverSecret";
+import type { GivenSecret, TeamOutcome, TeamChannelsActions, TeamMessage } from "@/lib/team/teamModel";
 
 const HOUR = 3_600_000;
 // The transport accepts up to one minute of clock difference. Until a

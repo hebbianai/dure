@@ -141,8 +141,21 @@ fi
     );
     let receipt = send(&post).await.unwrap();
     assert!(receipt["accepted"]["seq"].is_u64());
-    assert!(timed_offers::release(&state, "first").await);
-    assert!(timed_offers::release(&state, "second").await);
+    // Full history would overflow one frame. The newest complete
+    // commands and the actual use count remain readable over the gateway.
+    let command = |index| format!("task-{index} {}", "\\".repeat(1400));
+    for index in 1..=13 {
+        assert!(timed_offers::release(&state, &command(index)).await);
+    }
+    let read = envelope(
+        json!({"offer":{"conversation":target["conversation"], "seq":receipt["accepted"]["seq"], "until":true}}),
+    );
+    let reply = send(&read).await.unwrap();
+    let history = &reply["offer"];
+    let uses = history["uses"].as_array().unwrap();
+    assert!(uses.len() < 13);
+    assert_eq!(uses.last().unwrap()["command"], command(13));
+    assert_eq!(uses.len() as u64 + history["earlier"].as_u64().unwrap(), 13);
     let end = envelope(json!({"endKept":ENTRY}));
     fs::write(lab.join("lose"), []).unwrap();
     assert!(send(&end).await.is_err());

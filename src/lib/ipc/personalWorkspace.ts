@@ -9,7 +9,7 @@ import { readTeamError } from "@/lib/team/client/contract";
 import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/personalTeamClient";
 import { readHeldSecrets } from "@/lib/team/client/askContract";
 import { serverChoices } from "@/lib/ipc/keptValues";
-import type { ServerOnce, ServerProject } from "@/lib/team/teamModel";
+import type { ServerOnce, ServerProject } from "@/lib/team/direct/serverSecret";
 import { offerActions, type SecretCalls, secretParts } from "@/lib/team/client/secretActions";
 import { type Document, moment, record, text } from "@/lib/team/client/wireReaders";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";

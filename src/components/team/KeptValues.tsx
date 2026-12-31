@@ -1,8 +1,9 @@
+import type { ServerProject } from "@/lib/team/direct/serverSecret";
 import { useEffect, useReducer, useState } from "react";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { t } from "@/lib/i18n";
 import { projectName } from "@/lib/team/projectDecisions";
-import type { ConversationKey, KeptChoices, KeptValue, SecretTarget, ServerProject, TeamOutcome, TeamSecretActions } from "@/lib/team/teamModel";
+import type { ConversationKey, KeptChoices, KeptValue, SecretTarget, TeamOutcome, TeamSecretActions } from "@/lib/team/teamModel";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 
 /** What is kept for the project of the agent asked about, and a way to read it

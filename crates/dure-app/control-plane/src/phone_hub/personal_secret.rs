@@ -309,7 +309,7 @@ struct Held {
     earlier: tokio::sync::Notify,
     /// Entries forgotten or replaced. Written under `kept`'s lock, and read there
     /// when a value goes in; the check before a release needs only its own.
-    ended_entries: Mutex<std::collections::VecDeque<EntryId>>,
+    ended_entries: Mutex<std::collections::VecDeque<(EntryId, i64)>>,
     #[cfg(test)]
     test: Mutex<TestComputer>,
     #[cfg(test)]
@@ -467,13 +467,15 @@ impl Secrets {
         if kept.iter().any(|it| it.is(&given.conversation, given.seq)) {
             return Err(SecretRefusal::SettledCard);
         }
-        if given
-            .origin
-            .entry
-            .as_ref()
-            .is_some_and(|entry| self.entry_ended(entry))
-        {
-            return Err(SecretRefusal::SettledCard);
+        if let Some(entry) = &given.origin.entry {
+            // One minute to connect, with the allowed clock difference
+            // in both the desktop and the server's view of the start.
+            let earliest = given.origin.latest_start_ms.map(|limit| {
+                limit.saturating_sub(60_000 + 2 * dure_backend_client::MAX_CLOCK_SKEW_MS)
+            });
+            if self.entry_ended(entry, earliest) {
+                return Err(SecretRefusal::SettledCard);
+            }
         }
         if !Self::room(&kept, &given.agent) {
             return Err(SecretRefusal::NoRoom);
@@ -706,8 +708,15 @@ impl Secrets {
         }
     }
 
-    fn entry_ended(&self, entry: &EntryId) -> bool {
-        lock(&self.0.ended_entries).contains(entry)
+    fn entry_ended(&self, entry: &EntryId, since_ms: Option<i64>) -> bool {
+        let ended = lock(&self.0.ended_entries);
+        // A delayed submission or release can overlap more removals than
+        // fit here. Absence then cannot prove the entry is still usable.
+        ended.iter().any(|(id, _)| id == entry)
+            || (ended.len() == MOST_ENDED_ENTRIES
+                && ended
+                    .front()
+                    .is_some_and(|(_, at)| since_ms.is_some_and(|since| since <= *at)))
     }
 
     /// Ends every value given from `entry`, one still being given included, and
@@ -720,11 +729,11 @@ impl Secrets {
             .map(|it| it.end(Ended::TakenBack, now_ms))
             .collect();
         let mut entries = lock(&self.0.ended_entries);
-        if !entries.contains(&entry) {
+        if !entries.iter().any(|(id, _)| *id == entry) {
             if entries.len() >= MOST_ENDED_ENTRIES {
                 entries.pop_front();
             }
-            entries.push_back(entry);
+            entries.push_back((entry, now_ms));
         }
         ended
     }
@@ -1219,7 +1228,7 @@ async fn run_command(
             if release
                 .origin
                 .entry
-                .is_some_and(|entry| secrets(state).entry_ended(&entry))
+                .is_some_and(|entry| secrets(state).entry_ended(&entry, Some(release.at_ms)))
             {
                 return Err(refused("settled"));
             }
@@ -1503,6 +1512,24 @@ mod tests {
         let reusable = given(100);
         assert!(holder.take_back(&reusable.conversation, 1).is_some());
         assert!(holder.reserve(reusable).is_ok());
+    }
+
+    #[test]
+    fn revocation_history_overflow_cannot_reopen_an_older_server_submission() {
+        let holder = Secrets::default();
+        holder.test().now_ms = Some(1000);
+        for i in 0..=MOST_ENDED_ENTRIES {
+            holder.end_entry(EntryId(format!("{i:032x}")));
+        }
+        let attempt = |limit| {
+            let mut item = given(7);
+            item.origin.entry = Some(EntryId(format!("{:032x}", 0)));
+            item.origin.latest_start_ms = Some(limit);
+            holder.reserve(item)
+        };
+        assert_eq!(attempt(61_000).err(), Some(SecretRefusal::SettledCard));
+        holder.test().now_ms = Some(200_000);
+        assert!(attempt(260_000).is_ok());
     }
 
     fn hold(secrets: &Secrets, seq: u64) {

@@ -6,6 +6,7 @@ import { untilTime } from "@/components/team/SecretLifetime";
 import { SecretCard, TeamAsk } from "@/components/team/TeamAsk";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamDecidedCount, TeamDecisionsProvider } from "@/components/team/TeamDecisions";
+import type { ServerOnce } from "@/lib/team/direct/serverSecret";
 import { t } from "@/lib/i18n";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { createProjectDecisions, type ProjectDecisions, type TeamDecision } from "@/lib/team/projectDecisions";
@@ -13,7 +14,6 @@ import { momentLabel } from "@/lib/ui/moment";
 import { useStore } from "@/store";
 import { letItStand } from "@/test/letItStand";
 import {
-	type ServerOnce,
 	type TeamAsk as Ask,
 	type TeamChannelsActions,
 	type TeamHeldSecret,

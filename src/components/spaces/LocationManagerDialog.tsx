@@ -163,7 +163,7 @@ export function LocationManagerDialog({
 		try {
 			const { keptLeft } = await removeProjectAndKept(plan);
 			if (keptLeft) {
-				showErrorToast(t("spaces.locations.removeKeptLeft"), { action: {
+				showErrorToast(t(plan.project?.kind === "ssh" ? "spaces.locations.serverKeptLeft" : "spaces.locations.removeKeptLeft"), { action: {
 					label: t("common.openSettings"),
 					run: () => {
 						onOpenChange(false);

@@ -4,19 +4,56 @@ use super::*;
 use sha2::{Digest as _, Sha256};
 use std::future::Future;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 pub(crate) struct Server {
     pub profile: String,
     pub identity: String,
-    pub computer: String,
+    pub login: String,
+    pub host: String,
+    pub port: u16,
 }
 
-impl PartialEq for Server {
-    fn eq(&self, other: &Self) -> bool {
-        self.profile == other.profile && self.identity == other.identity
+impl Server {
+    pub(crate) fn computer(&self) -> String {
+        format!("{}@{}:{}", self.login, self.host, self.port)
     }
 }
-impl Eq for Server {}
+
+/// Forget entries for this login even if the server is offline or its key
+/// has changed. A take-back still requires the original proved identity.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Login {
+    pub(super) login: String,
+    pub(super) host: String,
+    pub(super) port: u16,
+}
+
+impl Login {
+    pub(super) fn matches(&self, entry: &Entry) -> bool {
+        entry.server.as_ref().is_some_and(|server| {
+            self.login == server.login && self.host == server.host && self.port == server.port
+        })
+    }
+}
+
+pub(super) trait Revoke {
+    async fn end_server(&self, server: &Server, id: &str) -> bool;
+}
+
+impl Revoke for AppHandle {
+    async fn end_server(&self, server: &Server, id: &str) -> bool {
+        self.state::<DureBackendTransportState>()
+            .end_server_kept(server, id)
+            .await
+    }
+}
+
+impl Revoke for DureBackendTransportState {
+    async fn end_server(&self, server: &Server, id: &str) -> bool {
+        self.end_server_kept(server, id).await
+    }
+}
 
 impl Entry {
     /// Changing the scope in the list cannot redirect a keystore read.
@@ -73,9 +110,10 @@ impl KeptValues {
                 let server = entry.server.take();
                 let until = entry.until_ms.take();
                 entry.deleted = false;
+                entry.pending = false;
                 let mut row = json!(entry);
                 if let Some(server) = server {
-                    row["computer"] = json!(server.computer);
+                    row["computer"] = json!(server.computer());
                     if let Some(until) = until.filter(|until| entry.removing && *until > now_ms()) {
                         row["pendingUntilMs"] = json!(until);
                     }
@@ -85,7 +123,7 @@ impl KeptValues {
             .collect();
         let mut shown = json!({"project":project, "values":values});
         if let Some(server) = &self.server {
-            shown["computer"] = json!(server.computer);
+            shown["computer"] = json!(server.computer());
         }
         Ok(shown)
     }
@@ -105,6 +143,7 @@ impl KeptValues {
         } else {
             "give"
         };
+        let saving = choice.keep.is_some();
         let prepared = fill(Ok(self.clone()), body, action, project, choice)?;
         if let Some(id) = &prepared.1 {
             self.change(|entries| {
@@ -114,7 +153,7 @@ impl KeptValues {
                         it.id == *id
                             && it.server == self.server
                             && it.project == project
-                            && !it.removing
+                            && (if saving { it.pending } else { !it.removing })
                     })
                     .ok_or(Trouble::Gone)?;
                 entry.until_ms = Some(entry.until_ms.unwrap_or_default().max(until_ms));
@@ -125,49 +164,60 @@ impl KeptValues {
     }
 }
 
-impl Server {
-    /// First delete every value here, including when the server is away.
-    /// Keep enough to retry the remote step after restarting the app.
-    pub(super) async fn remove(self, desk: &impl Desk, ids: Vec<String>) -> Result<usize, Trouble> {
-        let pending = on_disk(desk, {
-            let server = self.clone();
-            move |kept| {
-                let kept = kept.at(Some(server));
-                let mut pending = Vec::new();
-                for entry in kept
-                    .list()?
-                    .into_iter()
-                    .filter(|it| it.removing && ids.contains(&it.id))
-                {
-                    let deleted = entry.deleted
-                        || kept.keystore.remove(Item::Kept(&entry.store_key())).is_ok();
-                    let may_hold = entry.until_ms.is_some_and(|until| until > now_ms());
-                    if deleted && !may_hold {
-                        kept.drop_entry(&entry.id)?;
-                    } else {
-                        if deleted {
-                            kept.edit(&entry.id, |it| it.deleted = true)?;
-                        }
-                        pending.push((entry.id, deleted, may_hold));
+impl KeptValues {
+    /// Delete every local value before the first network call. Only an
+    /// outstanding remote release or a store failure leaves a row to retry.
+    pub(super) async fn remove_servers(
+        &self,
+        desk: &impl Revoke,
+        ids: Vec<String>,
+    ) -> Result<usize, Trouble> {
+        let store = self.clone();
+        let pending = tauri::async_runtime::spawn_blocking(move || {
+            let _item = store.lock(SERVERS)?;
+            let mut pending = Vec::new();
+            for entry in store
+                .read(SERVERS)?
+                .into_iter()
+                .filter(|it| it.removing && ids.contains(&it.id))
+            {
+                let deleted = entry.deleted
+                    || store
+                        .keystore
+                        .remove(Item::Kept(&entry.store_key()))
+                        .is_ok();
+                let server = entry.server.ok_or(Trouble::Store)?;
+                let kept = store.at(Some(server.clone()));
+                let may_hold = entry.until_ms.is_some_and(|until| until > now_ms());
+                if deleted && !may_hold {
+                    kept.drop_entry(&entry.id)?;
+                } else {
+                    if deleted {
+                        kept.edit(&entry.id, |it| {
+                            it.pending = false;
+                            it.deleted = true;
+                        })?;
                     }
+                    pending.push((server, entry.id, deleted, may_hold));
                 }
-                Ok(pending)
             }
+            Ok::<_, Trouble>(pending)
         })
-        .await?;
+        .await
+        .map_err(|_| Trouble::Store)??;
         let mut left = 0;
-        for (id, deleted, may_hold) in pending {
-            if may_hold && desk.end_server(&self, &id).await {
-                let server = self.clone();
-                on_disk(desk, move |kept| {
-                    let kept = kept.at(Some(server));
+        for (server, id, deleted, may_hold) in pending {
+            if may_hold && desk.end_server(&server, &id).await {
+                let kept = self.at(Some(server));
+                tauri::async_runtime::spawn_blocking(move || {
                     if deleted {
                         kept.drop_entry(&id)
                     } else {
                         kept.edit(&id, |it| it.until_ms = None)
                     }
                 })
-                .await?;
+                .await
+                .map_err(|_| Trouble::Store)??;
                 if deleted {
                     continue;
                 }
@@ -188,9 +238,9 @@ pub(crate) async fn choices(server: Server, project: String) -> Result<Value, Te
 }
 
 pub(crate) async fn give<F>(
+    transport: &DureBackendTransportState,
     server: Server,
-    project: String,
-    agent: String,
+    target: (String, String),
     choice: Choice,
     body: Wiped,
     until_ms: u64,
@@ -199,30 +249,76 @@ pub(crate) async fn give<F>(
 where
     F: Future<Output = Result<Value, TeamError>> + Send,
 {
-    if choice.entry.is_some() == choice.keep.is_some() || until_ms <= now_ms() {
-        return Err(TeamError::not_allowed());
-    }
-    let _turn = TURN.lock().await;
-    let (store, (body, id, not_kept)) = tauri::async_runtime::spawn_blocking(move || {
-        let kept = KeptValues::open()?.at(Some(server));
-        let prepared = kept.prepare(&project, choice, body, until_ms)?;
-        Ok::<_, Trouble>((kept, prepared))
+    let kept = tauri::async_runtime::spawn_blocking(move || {
+        KeptValues::open().map(|k| k.at(Some(server)))
     })
     .await
     .map_err(|_| Trouble::Store)??;
-    let mut answer = send(body).await?;
-    if let Some(reason) = not_kept {
-        answer["notKept"] = json!(reason);
-    }
-    if let Some(id) = id.filter(|_| {
-        answer["accepted"]["seq"].is_u64()
-            || matches!(answer["cards"][0]["state"].as_str(), Some("held" | "used"))
-    }) {
-        let at_ms = now_ms();
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            store.edit(&id, |it| it.last_given = Some(Given { at_ms, agent }))
+    kept.deliver(transport, target, choice, body, until_ms, send)
+        .await
+}
+
+impl KeptValues {
+    pub(super) async fn deliver<F>(
+        self,
+        desk: &impl Revoke,
+        (project, agent): (String, String),
+        choice: Choice,
+        body: Wiped,
+        until_ms: u64,
+        send: impl FnOnce(Wiped) -> F,
+    ) -> Result<Value, TeamError>
+    where
+        F: Future<Output = Result<Value, TeamError>> + Send,
+    {
+        if choice.entry.is_some() == choice.keep.is_some() || until_ms <= now_ms() {
+            return Err(TeamError::not_allowed());
+        }
+        let saving = choice.keep.is_some();
+        let store = self.clone();
+        let (body, id, mut not_kept) = tauri::async_runtime::spawn_blocking(move || {
+            store.prepare(&project, choice, body, until_ms)
         })
-        .await;
+        .await
+        .map_err(|_| Trouble::Store)??;
+        let result = send(body).await;
+        let confirmed = result.as_ref().is_ok_and(|answer| {
+            answer["accepted"]["seq"].is_u64()
+                || matches!(answer["cards"][0]["state"].as_str(), Some("held" | "used"))
+        });
+        if let Some(id) = id {
+            let store = self.clone();
+            let key = id.clone();
+            let saved = tauri::async_runtime::spawn_blocking(move || {
+                if !confirmed {
+                    return Err(Trouble::Gone);
+                }
+                if saving {
+                    store.promote(&key, None)?;
+                }
+                let _ = store.edit(&key, |it| {
+                    it.last_given = Some(Given {
+                        at_ms: now_ms(),
+                        agent,
+                    })
+                });
+                Ok(())
+            })
+            .await
+            .unwrap_or(Err(Trouble::Store));
+            if let Err(reason) = saved {
+                if saving {
+                    if confirmed {
+                        not_kept = Some(reason.reason());
+                    }
+                    let _ = self.remove_servers(desk, vec![id]).await;
+                }
+            }
+        }
+        let mut answer = result?;
+        if let Some(reason) = not_kept {
+            answer["notKept"] = json!(reason);
+        }
+        Ok(answer)
     }
-    Ok(answer)
 }

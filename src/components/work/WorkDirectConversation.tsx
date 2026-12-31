@@ -72,8 +72,7 @@ import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { giveKept, keptFor } from "@/lib/ipc/keptValues";
 import { serverPhoneCheck } from "@/lib/ipc/hostPhones";
-import { serverProjectFor } from "@/lib/team/keptOfProject";
-import { useStore } from "@/store";
+import { serverProjectFor, useServerProject } from "@/lib/team/keptOfProject";
 import { secretCalls, serverOffers, serverOnce } from "@/lib/ipc/personalWorkspace";
 import { channelsSnapshot } from "@/lib/team/client/channelsSource";
 import { createSecretActions } from "@/lib/team/client/secretActions";
@@ -639,7 +638,7 @@ function DirectTimeline({
 	const recipient = row.direct && partyAgentId(row.direct);
 	const liveRecipient = row.direct && liveDirectAgentId(row.direct);
 	const serverOffer = actions.serverOnce?.offers?.offer;
-	const project = useStore((state) => serverOffer && recipient ? serverProjectFor(profile, recipient, state) : undefined);
+	const project = useServerProject(profile, serverOffer && recipient || undefined);
 	const offer = project ? serverOffer : actions.secrets?.offer;
 	const compose = useWorkConversationStore((state) => state.compose);
 	const place = conversationOf(key);

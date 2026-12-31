@@ -1,5 +1,5 @@
 import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
-import { hostBackend, listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
+import { sameSshAddress, type SshAddress } from "@/lib/ssh/sshAddress";
 import { executeProjectRemoval, type ProjectRemovalPlan } from "@/lib/agents/resourceLifecycle";
 import { forgetKeptOfProject } from "@/lib/ipc/keptValues";
 import { useStore } from "@/store";
@@ -13,22 +13,23 @@ export function serverProjectFor(profile: string, agentId: string, { projects, a
 	return projects.find((project) => project.id === target.agent.projectId && project.kind === "ssh")?.path;
 }
 
+export function useServerProject(profile: string, agentId?: string) {
+	return useStore((state) => agentId ? serverProjectFor(profile, agentId, state) : undefined);
+}
+
 /** Forgets the passwords and keys kept for `removed` (#4625), unless another
  * project on the same computer shares them, and says whether any may be left. The project is
  * gone from Dure by then, so that is no failed removal: Settings lists them. */
-export async function forgetKeptOfRemovedProject(removed: Project): Promise<boolean> {
+export async function forgetKeptOfRemovedProject(removed: Project, server?: SshAddress): Promise<boolean> {
 	const { projects, sshHosts } = useStore.getState();
-	let profile: string | undefined;
-	if (removed.kind === "ssh") {
-		const profiles = await listDureBackendProfilesIfAny().catch(() => undefined);
-		if (!profiles || !removed.sshHostId) return true;
-		const backend = hostBackend(removed.sshHostId, profiles, sshHosts);
-		if (backend.kind !== "one") return true;
-		profile = backend.profileId;
-	}
-	const stay = projects.filter(({ id, kind, sshHostId }) =>
-		id !== removed.id && kind === removed.kind && sshHostId === removed.sshHostId);
-	const forgotten = await forgetKeptOfProject(removed.path, stay.map(({ path }) => path), profile);
+	if (removed.kind === "ssh" && !server) return true;
+	const stay = projects.filter(({ id, kind, sshHostId }) => {
+		if (id === removed.id || kind !== removed.kind) return false;
+		if (!server) return true;
+		const host = sshHosts.find((item) => item.id === sshHostId);
+		return host && sameSshAddress(host, server);
+	});
+	const forgotten = await forgetKeptOfProject(removed.path, stay.map(({ path }) => path), server);
 	return !forgotten.taken || forgotten.left > 0;
 }
 
@@ -36,5 +37,7 @@ export async function forgetKeptOfRemovedProject(removed: Project): Promise<bool
  * any of that may be left. It throws only when the project stays. */
 export async function removeProjectAndKept(plan: ProjectRemovalPlan): Promise<{ keptLeft: boolean }> {
 	await executeProjectRemoval(plan);
-	return { keptLeft: plan.project !== undefined && (await forgetKeptOfRemovedProject(plan.project)) };
+	const project = plan.project;
+	const server = project?.kind === "ssh" ? plan.sshHostScope.find((item) => item.hostId === project.sshHostId)?.host : undefined;
+	return { keptLeft: project !== undefined && (await forgetKeptOfRemovedProject(project, server)) };
 }

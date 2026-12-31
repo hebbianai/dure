@@ -163,6 +163,7 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.removeHost.confirmWithKey": "Remove '{name}' and stop trusting its key?",
 	"ssh.removeHost.failedTitle": "Failed to remove SSH host",
 	"ssh.removeHost.keepsRemoteData": "Remote folders and worktrees are not deleted.",
+	"ssh.removeHost.forgetKept": "Dure will try to forget passwords and keys kept here for this server account.",
 	"ssh.removeHost.keepsBackend": "Its backend stays there, and the logins made there stay signed in.",
 	"ssh.removeHost.backendFirst": "Remove its backend first…",
 	"ssh.removeHost.messagesStop": "Messages from its agents to yours stop.",

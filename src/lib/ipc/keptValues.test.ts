@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
-import { forgetKept, giveKept, keptFor, keptValues } from "@/lib/ipc/keptValues";
+import { forgetKept, forgetKeptOfServer, giveKept, keptFor, keptValues } from "@/lib/ipc/keptValues";
 import { secretCalls, serverOffers, serverOnce } from "@/lib/ipc/personalWorkspace";
 import { createSecretActions } from "@/lib/team/client/secretActions";
 import { conversationKey } from "@/lib/team/teamModel";
@@ -54,6 +54,15 @@ describe("kept passwords and keys (#4625)", () => {
 			taken: true, notice: { reason: "not_kept.kept_long" },
 		});
 		expect(mocks.invoke.mock.lastCall?.[1]).toMatchObject({ shown: "p", keep: "Release token", body: { give: { value: MARKER } } });
+	});
+
+	it("forgets by login alone, without passing host credentials or requiring a live profile", async () => {
+		const host = { host: "build.example", port: 2222, user: "release", password: MARKER };
+		mocks.invoke.mockResolvedValue({ removed: 2, left: 1 });
+		expect(await forgetKeptOfServer(host)).toMatchObject({ taken: true, left: 1 });
+		expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("kept_values", {
+			request: { do: "forgetServer", server: { host: host.host, port: host.port, login: host.user } },
+		});
 	});
 
 	it("counts a removal it can't read as one that is left", async () => {
