@@ -353,7 +353,10 @@ async fn a_partial_history_index_resumes_and_includes_a_gap_appended_during_the_
         );
     };
     known_gap(&store).await;
-    assert!(extend(&store.pool, sid, epoch, 1200).await.unwrap());
+    assert_eq!(
+        extend(&store.pool, sid, epoch, 1200).await.unwrap(),
+        Some(512)
+    );
     let through = async |store: &SqliteDomainStore| {
         sqlx::query_scalar::<_, i64>("SELECT MAX(sequence) FROM agent_history_index")
             .fetch_one(&store.pool)
@@ -423,16 +426,16 @@ async fn latest_turn_compares_time_then_rowid_across_batches_epochs_and_the_unin
     insert(epoch, 3, "later-row", "turn_started", 10).await;
     insert(epoch, 4, "exit", "session_exited", 100).await;
     latest("tie").await;
-    assert!(extend(&store.pool, sid, epoch, 4).await.unwrap());
+    assert_eq!(extend(&store.pool, sid, epoch, 4).await.unwrap(), Some(4));
     latest("tie").await;
     insert("other", 1, "other-turn", "turn_canceled", 60).await;
     latest("other-turn").await;
-    assert!(extend(&store.pool, sid, "other", 1).await.unwrap());
+    assert_eq!(extend(&store.pool, sid, "other", 1).await.unwrap(), Some(1));
     insert(epoch, 5, "older", "turn_completed", 55).await;
     latest("other-turn").await;
     insert(epoch, 6, "new-tie", "turn_started", 60).await;
     latest("new-tie").await;
-    assert!(extend(&store.pool, sid, epoch, 6).await.unwrap());
+    assert_eq!(extend(&store.pool, sid, epoch, 6).await.unwrap(), Some(6));
     latest("new-tie").await;
 }
 
@@ -448,6 +451,72 @@ pub(super) async fn seed_large_history(store: &SqliteDomainStore) {
             .collect();
         commit(store, event, messages).await;
     }
+}
+
+#[tokio::test]
+async fn background_batches_yield_to_the_last_list_reader_before_taking_a_permit() {
+    use crate::agent_history_index::prepare;
+    use std::time::Duration;
+
+    let root = TempDir::new().unwrap();
+    let store = moved_into_chat(&root).await;
+    seed_large_history(&store).await;
+    let binding = interaction_binding();
+    let id = &binding.interaction_session_id;
+    let cursor = AgentTimelineCursorV1 {
+        epoch: binding.timeline_epoch,
+        sequence: 576,
+    };
+    let first = store.reading_agent_list();
+    let second = store.reading_agent_list();
+    let check = prepare(&store, id, &cursor, true);
+    tokio::pin!(check);
+    // Poll through the first await. The check must leave both permits for
+    // synchronous attachments, even after one of the readers leaves.
+    for reader in [first, second] {
+        tokio::select! {
+            biased;
+            result = &mut check => panic!("indexed during a list: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        assert!(store.history_batches.try_acquire_many(2).is_ok());
+        drop(reader);
+    }
+    tokio::time::timeout(Duration::from_secs(3), check)
+        .await
+        .unwrap()
+        .unwrap();
+    let high: i64 = sqlx::query_scalar("SELECT MAX(sequence) FROM agent_history_index")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(high, cursor.sequence);
+}
+
+#[tokio::test]
+async fn continuous_list_readers_cannot_strand_a_history_check() {
+    use std::time::Duration;
+
+    let root = TempDir::new().unwrap();
+    let store = moved_into_chat(&root).await;
+    seed_large_history(&store).await;
+    let _reader = store.reading_agent_list();
+    let (done, notified) = tokio::sync::oneshot::channel();
+    let receipt = store
+        .apply_agent_provider_event_observed(
+            &provider_event(10, vec![settle()]),
+            Some(Box::new(move |cursor| done.send(cursor).unwrap())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(8), notified)
+            .await
+            .unwrap()
+            .unwrap(),
+        receipt.timeline_cursor
+    );
+    assert!(tail(&store).await.binding.history_complete);
 }
 
 #[tokio::test]
@@ -572,7 +641,7 @@ async fn cold_history_reads_leave_the_writer_free_for_input() {
 
     // Another recovery publishes the same first batch. The paused reader
     // must still cover its original tail, leaving a new gap for settlement.
-    assert!(
+    assert_eq!(
         crate::agent_history_index::extend(
             &writer.pool,
             &binding.interaction_session_id,
@@ -580,7 +649,8 @@ async fn cold_history_reads_leave_the_writer_free_for_input() {
             576,
         )
         .await
-        .unwrap()
+        .unwrap(),
+        Some(512)
     );
     commit(
         &writer,
