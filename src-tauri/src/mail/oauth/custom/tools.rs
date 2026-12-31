@@ -26,10 +26,19 @@ pub(super) fn session(
     current: impl Fn() -> bool,
 ) -> Result<(Answer, Option<String>), Error> {
     let url = endpoint(&saved.resource)?;
-    let mut session = Session::open(Some(deadline), || {
+    exchange(operation, deadline, current, || {
         let http = pinned_until(&url, deadline)?;
         Ok(http.post(url.clone()).bearer_auth(&saved.access_token.0))
-    })?;
+    })
+}
+
+pub(super) fn exchange(
+    operation: Operation<'_>,
+    deadline: Instant,
+    current: impl Fn() -> bool,
+    request: impl Fn() -> Result<reqwest::blocking::RequestBuilder, Error>,
+) -> Result<(Answer, Option<String>), Error> {
+    let mut session = Session::open(Some(deadline), request)?;
     let name = ["title", "name"].iter().find_map(|key| {
         session.info[*key]
             .as_str()

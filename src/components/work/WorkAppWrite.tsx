@@ -4,21 +4,23 @@ import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
+import { useWorkAgentProject } from "@/components/work/useWorkConversations";
 import { currentLang, t, tAround } from "@/lib/i18n";
 import { answerAppWrite, type AppWriteRequest } from "@/lib/ipc/appWrites";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { cn } from "@/lib/utils";
-import { useStore } from "@/store";
+import type { Agent } from "@/types";
 
-export function WorkAppWrite({ request, projectId, agent, stack }: {
+export function WorkAppWrite({ request, requester, agentName: agent, stack }: {
 	request: AppWriteRequest;
-	projectId: string;
-	agent: string;
+	requester: Agent;
+	agentName: string;
 	stack: readonly string[];
 }) {
 	const { id, name, address, tool, description, status, answeredMs } = request;
-	const project = useStore((s) => s.projects.find((p) => p.id === projectId && p.kind === "local")?.name) || request.projectId;
+	const checkout = useWorkAgentProject(requester);
+	const project = (checkout?.kind === "local" && checkout.name) || request.projectId;
 	const heading = useId();
 	const today = useLocalDayTick();
 	const [busy, setBusy] = useState(false);

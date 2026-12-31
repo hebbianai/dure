@@ -130,7 +130,7 @@ export function WorkReviewAsks({ agent, title }: { agent: Agent; title?: string 
 		<AsksPlace>
 			<div className="flex max-h-[65vh] flex-col gap-2 overflow-y-auto">
 				{actions.map((request) => (
-					<WorkAppWrite key={request.id} request={request} projectId={agent.projectId} agent={title || agent.displayName || agent.name} stack={stack} />
+					<WorkAppWrite key={request.id} request={request} requester={agent} agentName={title || agent.displayName || agent.name} stack={stack} />
 				))}
 				{questions.map((question) => (
 					<WorkWaitingReview
