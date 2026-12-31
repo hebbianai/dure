@@ -20,6 +20,19 @@ export function useNativeRehostApplying(target: Agent | string | undefined) {
 	});
 }
 
+/** An automatic answer belongs only to this terminal generation. */
+export function useResumeFromPreference(agent: Agent | undefined) {
+	return useStore(({ agentRuntimeLaunchPresentation, sessionAgentRuntimeState }) => {
+		const shown = agent && agentRuntimeLaunchPresentation[agent.id];
+		if (!agent || !shown?.resumeFromPreference || shown.ownerKey !== agentRuntimePresentationOwnerKey(agent))
+			return undefined;
+		// The Host's live state can reach Work before the updated projection.
+		const now = sessionAgentRuntimeState[agent.sessionId];
+		if (now?.activity === "working" || now?.inputReason === "resume_choice") return undefined;
+		return shown.resumeFromPreference;
+	});
+}
+
 /** Reads of a runtime that is still changing before this one gives up. */
 const READ_LIMIT = 8;
 

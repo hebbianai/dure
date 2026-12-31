@@ -152,7 +152,8 @@ export async function listDureBackendProfiles(): Promise<
 			...(entry.offersProviderChoice === true && { offersProviderChoice: true as const }),
 			...(entry.protocolSupported && entry.offersResumeChoice === true && {
 				offersResumeChoice: true as const,
-				...(entry.id === "local" && entry.remembersResumeChoice === true && { remembersResumeChoice: true as const }),
+				...(target.source === "local" && entry.id === "local" &&
+					entry.remembersResumeChoice === true && { remembersResumeChoice: true as const }),
 			}),
 		};
 	});

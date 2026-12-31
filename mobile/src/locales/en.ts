@@ -990,7 +990,7 @@ export const en: Record<string, string> = {
   "home.resumeChoice.effect": "A summary uses less of your usage limit and can leave out details. Messages to the agent wait until you answer.",
   "home.resumeChoice.summary": "From a summary",
   "home.resumeChoice.full": "In full",
-  "home.resumeChoice.remember": "Every time for all {provider} agents on this computer",
+  "home.resumeChoice.remember": "Every time for all {provider} agents on {computer}. You can change it there in Settings → Agents.",
   "home.resumeChoice.terminal": "Answer in its terminal",
   "home.needsYou.heldPrompts.one": "Unsent text is holding 1 message",
   "home.needsYou.heldPrompts.other": "Unsent text is holding {n} messages",

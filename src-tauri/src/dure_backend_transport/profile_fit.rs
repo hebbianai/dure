@@ -65,8 +65,8 @@ pub(super) fn profile_fit(expected: &ExpectedBackend) -> ProfileFit {
             .filter(|capability| !declares(capability))
             .collect(),
         takes_folder_answers: declares(FOLDER_ANSWERS),
-        offers_resume_choice: declares("agent_runtime.resume_choice.v1"),
-        remembers_resume_choice: declares("agent_runtime.resume_choice.v1")
+        offers_resume_choice: declares(dure_backend_client::RESUME_CHOICE_CAPABILITY),
+        remembers_resume_choice: declares(dure_backend_client::RESUME_CHOICE_CAPABILITY)
             && declares(dure_backend_client::APP_ANSWERS_CAPABILITY),
         stores_work_levels: declares(WORK_LEVELS),
         offers_provider_choice,
@@ -130,6 +130,18 @@ mod tests {
                 offers_queued_work_level_choice: true,
             }
         );
+    }
+
+    #[test]
+    fn resume_answers_are_optional_and_saving_also_needs_app_answers() {
+        let mut capabilities = this_release();
+        capabilities.push(dure_backend_client::APP_ANSWERS_CAPABILITY.into());
+        let fit = profile_fit(&expected(capabilities.clone(), (1, 0), (1, 0)));
+        assert!(fit.offers_resume_choice && fit.remembers_resume_choice);
+        capabilities.retain(|name| name != dure_backend_client::RESUME_CHOICE_CAPABILITY);
+        let older = profile_fit(&expected(capabilities, (1, 0), (1, 0)));
+        assert!(!older.offers_resume_choice && !older.remembers_resume_choice);
+        assert!(older.missing_capabilities.is_empty());
     }
 
     #[test]

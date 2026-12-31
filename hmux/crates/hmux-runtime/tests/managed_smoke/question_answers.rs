@@ -91,7 +91,7 @@ fn resume_choice(label: &str, choice: hmux_client::ResumeChoice, expected: &[u8]
         || true,
     );
     assert_eq!(
-        ordinary.unwrap_err().code(),
+        ordinary.map(drop).unwrap_err().code(),
         "hmux_attention_response_changed"
     );
     assert_eq!(

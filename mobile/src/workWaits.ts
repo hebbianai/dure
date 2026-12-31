@@ -34,7 +34,7 @@ import {
 } from "./agentChatPending";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import { allowRefusals } from "./allowRefusals";
-import type { UnifiedRow, UnifiedSource } from "./allSessions";
+import { sessionOrigin, type UnifiedRow, type UnifiedSource } from "./allSessions";
 import { continuesAfterResetText, failureRowText, limitResetsText, needsPersonParts } from "./agentRowText";
 import { approvalUnshownLine } from "./approvalUnshown";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
@@ -99,6 +99,8 @@ export interface ComputerAsks {
  * home, so they outlive its elements. */
 const presses = createRequestPresses();
 const diffs = openedDiffs();
+/** Unsent checks shared by Work and Talk, only for the lifetime of each menu. */
+const checkedResumes = new Set<string>();
 
 /** The request or wait a row stands for. A Host counts its attention ids from
  * the start of each terminal, so one alone names no request. */
@@ -127,6 +129,7 @@ export function needsYouKey(card: NeedsYouCard): string {
 /** What a press on the card is for: another offer of a model is another press,
  * also where the card stays (#4621). */
 export function pressKey(card: NeedsYouCard): string {
+	if (card.resumeChoice) return JSON.stringify([needsYouKey(card), card.resumeChoice.choices, card.resumeChoice.remember]);
 	const offer = card.view.goOnWithModel;
 	return offer ? JSON.stringify([needsYouKey(card), offer.stop, offer.model]) : needsYouKey(card);
 }
@@ -174,7 +177,11 @@ export function placeWaits(
 	{ keys, folders }: ComputerAsks,
 	leadsCards: readonly NeedsYouCard[] = [],
 ): void {
-	diffs.keep([...cards.map(needsYouKey), ...leadsCards.map(needsYouKey)]);
+	const waitingCards = [...cards, ...leadsCards];
+	diffs.keep(waitingCards.map(needsYouKey));
+	for (const key of checkedResumes) {
+		if (!waitingCards.some((card) => card.resumeChoice?.remember && needsYouKey(card) === key)) checkedResumes.delete(key);
+	}
 	presses.place([
 		...waiting(keys, keyAskKey).map(keyAskKey),
 		...waiting(folders, folderCardKey).map(folderCardKey),
@@ -598,22 +605,34 @@ function renderResumeChoice(
 		item.append(problem);
 	}
 	const buttons = element("div", "needs-you__actions");
-	item.append(buttons);
 	const pick = actions.answerQuestion;
 	const menu = card.resumeChoice;
-	if (menu && pick) {
+	if (menu && pick && answer?.problem !== "chat.approval.unconfirmed") {
+		const sending = () => answer?.state === "sending";
 		const check = menu.remember ? element("input") : undefined;
 		if (check) {
 			const remember = element("label", "needs-you__remember");
 			check.type = "checkbox";
-			check.disabled = answer?.state === "sending";
-			remember.append(check, t("home.resumeChoice.remember", { provider: PROVIDERS.claude.label }));
+			check.checked = checkedResumes.has(key);
+			check.addEventListener("change", () => {
+				if (check.checked) checkedResumes.add(key);
+				else checkedResumes.delete(key);
+				// In a wide window, the same menu can be on both sides.
+				for (const peer of document.querySelectorAll<HTMLInputElement>(".needs-you__remember input")) {
+					if (peer.closest<HTMLElement>("[data-request]")?.dataset.request === key) peer.checked = check.checked;
+				}
+			});
+			presses.wire(check, key, sending);
+			remember.append(check, t("home.resumeChoice.remember", {
+				provider: PROVIDERS.claude.label,
+				computer: sessionOrigin(row.source).label,
+			}));
 			item.append(remember);
 		}
 		for (const choice of menu.choices) {
 			const button = element("button", "needs-you__action", t(`home.resumeChoice.${choice}`));
 			button.type = "button";
-			presses.wire(button, `${key}:${choice}`, () => answer?.state === "sending", () =>
+			presses.wire(button, `${key}:${choice}`, sending, () =>
 				pick(card, resumeOption(choice, check?.checked === true)));
 			buttons.append(button);
 		}
@@ -622,6 +641,7 @@ function renderResumeChoice(
 	terminal.type = "button";
 	terminal.addEventListener("click", open);
 	buttons.append(terminal);
+	item.append(buttons);
 	return item;
 }
 

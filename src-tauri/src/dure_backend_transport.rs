@@ -52,14 +52,10 @@ use tokio::time::{timeout_at, Instant};
 pub(crate) fn remove_left_ssh_folders_in_background() {
     let spawned = std::thread::Builder::new()
         .name("ssh-folders".into())
-        .spawn(
-            || match remove_left_ssh_folders() + remove_left_route_folders() {
-                0 => {}
-                count => {
-                    eprintln!("[backend] removed {count} temporary SSH folders earlier runs left")
-                }
-            },
-        );
+        .spawn(|| match remove_left_ssh_folders() + remove_left_route_folders() {
+            0 => {}
+            count => eprintln!("[backend] removed {count} temporary SSH folders earlier runs left"),
+        });
     if let Err(error) = spawned {
         eprintln!("[backend] could not look for temporary SSH folders: {error}");
     }
@@ -130,7 +126,10 @@ impl Default for DureBackendTransportState {
     }
 }
 
-fn local_liveness_failure(selected: &SelectedProfile, error: &DureBackendTransportError) -> bool {
+fn local_liveness_failure(
+    selected: &SelectedProfile,
+    error: &DureBackendTransportError,
+) -> bool {
     matches!(&selected.profile.transport, ProfileTransport::Local { .. })
         && matches!(
             error.code.as_str(),
@@ -225,7 +224,7 @@ impl<'a> SupportedOperation<'a> {
         if let Some(removal_pause) = schedule_removal_pause(self.name, declared) {
             required.push(removal_pause);
         }
-        const RESUME: &str = "agent_runtime.resume_choice.v1";
+        use dure_backend_client::RESUME_CHOICE_CAPABILITY as RESUME;
         if self.name == "agent_runtime.projection.inspect"
             && declared.iter().any(|name| name == RESUME)
         {
@@ -753,7 +752,12 @@ impl DureBackendTransportState {
                     break;
                 }
             };
-            let parsed = parse_response(&response, &request_id, selected, &required_capabilities);
+            let parsed = parse_response(
+                &response,
+                &request_id,
+                selected,
+                &required_capabilities,
+            );
             let handshake_failed = parsed.as_ref().is_err_and(|error| {
                 matches!(
                     error.code.as_str(),
@@ -828,11 +832,15 @@ impl DureBackendTransportState {
 
     #[cfg(all(test, unix))]
     async fn has_cached_connection(&self, profile_id: &str) -> bool {
-        let connection = self.connections.lock().ok().and_then(|connections| {
-            connections
-                .get(&(profile_id.to_owned(), Line::Requests))
-                .cloned()
-        });
+        let connection = self
+            .connections
+            .lock()
+            .ok()
+            .and_then(|connections| {
+                connections
+                    .get(&(profile_id.to_owned(), Line::Requests))
+                    .cloned()
+            });
         match connection {
             Some(connection) => connection.lock().await.is_some(),
             None => false,
@@ -1113,11 +1121,7 @@ mod tests {
                 profile_id: Some("local".into()),
             };
             let refused = sent_by_windows(operation, &local, true).unwrap_err();
-            assert_eq!(
-                refused.code(),
-                "backend_transport_operation_not_listed",
-                "{operation}"
-            );
+            assert_eq!(refused.code(), "backend_transport_operation_not_listed", "{operation}");
         }
     }
 
@@ -1179,8 +1183,7 @@ mod tests {
             );
         }
         // Main, led to another site, is no full window's page either.
-        main.navigate("https://example.com/".parse().unwrap())
-            .unwrap();
+        main.navigate("https://example.com/".parse().unwrap()).unwrap();
         let refused = request(&main, "local", "client_link.consent.ask");
         assert!(
             refused.contains("backend_transport_operation_full_window_only"),
@@ -1230,10 +1233,7 @@ mod tests {
             generation: None,
             automatic_repin: None,
         };
-        let links = [
-            link("remote-other", "ssh-other"),
-            link("remote-build", "ssh-build"),
-        ];
+        let links = [link("remote-other", "ssh-other"), link("remote-build", "ssh-build")];
         let summary = serde_json::to_value(ProfileSummary::of(&selected.profile, &links)).unwrap();
         assert_eq!(summary["target"]["appHostId"], "ssh-build");
         assert_eq!(summary["target"]["hostId"], "remote-build");
@@ -1261,20 +1261,16 @@ mod tests {
                 at_ms: 1_765_000_000_000,
             }),
         };
-        let summary = serde_json::to_value(ProfileSummary::of(
-            &selected.profile,
-            &[followed("remote-v1")],
-        ))
-        .unwrap();
+        let summary =
+            serde_json::to_value(ProfileSummary::of(&selected.profile, &[followed("remote-v1")]))
+                .unwrap();
         assert_eq!(
             summary["lastAutomaticRepin"],
             json!({ "toRelease": "0.2.141", "atMs": 1_765_000_000_000_u64 })
         );
-        let stale = serde_json::to_value(ProfileSummary::of(
-            &selected.profile,
-            &[followed("remote-v0")],
-        ))
-        .unwrap();
+        let stale =
+            serde_json::to_value(ProfileSummary::of(&selected.profile, &[followed("remote-v0")]))
+                .unwrap();
         assert!(stale.get("lastAutomaticRepin").is_none());
         assert_eq!(stale["target"]["appHostId"], "ssh-build");
     }
@@ -1295,19 +1291,13 @@ mod tests {
 
         write_catalog_profiles(
             root,
-            vec![
-                local_profile(&root.join("backend.sock")),
-                remote_profile("remote-a", false),
-            ],
+            vec![local_profile(&root.join("backend.sock")), remote_profile("remote-a", false)],
         );
         let unread = || {
             let list = listed_profiles(root).unwrap();
             assert_eq!(list["schemaVersion"], 1);
             let profiles = list["profiles"].as_array().unwrap();
-            profiles
-                .iter()
-                .map(|one| one.get("hostLinkUnread").cloned())
-                .collect::<Vec<_>>()
+            profiles.iter().map(|one| one.get("hostLinkUnread").cloned()).collect::<Vec<_>>()
         };
         assert_eq!(unread(), [None, None]);
         let links = root.join(host_links::HOST_LINKS_FILE);
@@ -1449,11 +1439,7 @@ mod tests {
         assert_eq!(error.code, "backend_transport_capability_missing");
         assert_eq!(error.details, Some(json!({ "capability": capability })));
 
-        selected
-            .profile
-            .expected
-            .capabilities
-            .push(capability.into());
+        selected.profile.expected.capabilities.push(capability.into());
         assert_eq!(
             required_capabilities(&selected, capability).unwrap(),
             vec![capability, PERSISTENT_CAPABILITY]
@@ -1494,10 +1480,7 @@ mod tests {
             operation_capability("provider_launch_defaults.put"),
             Some("provider_launch_defaults.put")
         );
-        assert_eq!(
-            operation_capability("provider_launch_defaults.delete"),
-            None
-        );
+        assert_eq!(operation_capability("provider_launch_defaults.delete"), None);
     }
 
     #[test]
@@ -1778,13 +1761,9 @@ mod tests {
             .unwrap();
         assert!(state.has_cached_connection("local").await);
 
-        state
-            .end_links_of_withdrawn_profiles(&["remote-a".into()])
-            .await;
+        state.end_links_of_withdrawn_profiles(&["remote-a".into()]).await;
         assert!(state.has_cached_connection("local").await);
-        state
-            .end_links_of_withdrawn_profiles(&["local".into()])
-            .await;
+        state.end_links_of_withdrawn_profiles(&["local".into()]).await;
 
         assert!(!state.has_cached_connection("local").await);
         assert_eq!(
@@ -1814,8 +1793,7 @@ mod tests {
         replace_catalog(root, local_profile(&replacement_socket));
         let listener = tokio::net::UnixListener::bind(&replacement_socket).unwrap();
         let replacement_observer = tokio::spawn(async move {
-            let accepted =
-                tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+            let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
             let Ok(Ok((stream, _))) = accepted else {
                 return false;
             };
@@ -1957,10 +1935,7 @@ mod tests {
         assert_eq!(route["schemaVersion"], 1);
         assert_eq!(route["profileId"], "local");
         assert_eq!(route["backend"]["id"], "dure-local");
-        assert_eq!(
-            route["target"],
-            json!({ "source": "local", "hostId": "local" })
-        );
+        assert_eq!(route["target"], json!({ "source": "local", "hostId": "local" }));
         assert!(route["revision"]
             .as_str()
             .is_some_and(|revision| revision.starts_with("sha256:") && revision.len() == 71));
@@ -2300,11 +2275,7 @@ exit 255
             "kind": "dure.backend_ssh_routes",
             "routes": [{ "profileId": "remote-a", "sshConfigAlias": "build-box" }],
         });
-        write_owner_file(
-            &root.join("backend-ssh-routes.json"),
-            routes.to_string().as_bytes(),
-            false,
-        );
+        write_owner_file(&root.join("backend-ssh-routes.json"), routes.to_string().as_bytes(), false);
         let jump_host = json!({ "name": "bastion-2", "failure": "timedOut" });
         let report = json!({
             "schemaVersion": 1,
@@ -2353,10 +2324,7 @@ exit 255
             )
             .await
             .unwrap_err();
-        assert_eq!(
-            failed.code, "backend_transport_ssh_route_failed",
-            "{failed:?}"
-        );
+        assert_eq!(failed.code, "backend_transport_ssh_route_failed", "{failed:?}");
         assert_eq!(failed.details.unwrap()["jumpHost"], jump_host);
         assert_eq!(std::fs::read_to_string(&dials).unwrap().lines().count(), 1);
         state.close().await;
@@ -2678,8 +2646,9 @@ done
             .trim()
             .parse::<i32>()
             .unwrap();
-        let pinned_known_hosts =
-            PathBuf::from(std::fs::read_to_string(&material_log).unwrap().trim());
+        let pinned_known_hosts = PathBuf::from(
+            std::fs::read_to_string(&material_log).unwrap().trim(),
+        );
         let material_owner = pinned_known_hosts.parent().unwrap();
         assert!(
             !material_owner.exists(),

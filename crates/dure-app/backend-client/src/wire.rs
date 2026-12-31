@@ -36,6 +36,7 @@ pub fn served_alone(operation: &str) -> bool {
 /// has answered on the connection its request came over
 /// ([`exchange_answering`](crate::exchange_answering)).
 pub const APP_ANSWERS_CAPABILITY: &str = "backend.app_answers.v1";
+pub const RESUME_CHOICE_CAPABILITY: &str = "agent_runtime.resume_choice.v1";
 
 /// What a backend serves to the person's own app alone, by the capability the
 /// request needs. The backend and the app both ask here, so an operation added
@@ -44,7 +45,7 @@ pub fn kept_for_the_person(operation: &str) -> Option<&'static str> {
     match operation {
         "storage.conversations.remove" => Some("storage.conversations.remove.v1"),
         "agent_runtime.resume_choice.set" | "agent_runtime.resume_choice.answer" => {
-            Some("agent_runtime.resume_choice.v1")
+            Some(RESUME_CHOICE_CAPABILITY)
         }
         "agent_runtime.pr_review.person_answer.v1" => {
             Some("agent_runtime.pr_review.person_answer.v1")

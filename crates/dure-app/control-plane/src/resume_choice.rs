@@ -20,13 +20,13 @@ use crate::{
     BackendDispatchError, BackendRequest, ControlPlaneError, ServiceState, private_record,
 };
 
-pub(super) const CAPABILITY: &str = "agent_runtime.resume_choice.v1";
+pub(super) use dure_backend_client::RESUME_CHOICE_CAPABILITY as CAPABILITY;
 pub(super) const GET: &str = "agent_runtime.resume_choice.get";
 pub(super) const SET: &str = "agent_runtime.resume_choice.set";
 pub(super) const ANSWER: &str = "agent_runtime.resume_choice.answer";
 const FILE: &str = "resume-choice-v1.json";
-const INVALID: &str = "resume_choice_request_invalid";
-const UNAVAILABLE: &str = "resume_choice_unavailable";
+const INVALID: &str = "agent_runtime_native_request_invalid";
+const UNAVAILABLE: &str = "backend_operation_unavailable";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +47,13 @@ fn read(root: &Path) -> Result<Preference, ControlPlaneError> {
 }
 
 fn root(state: &ServiceState) -> Result<&Path, BackendDispatchError> {
+    // Only apply or offer a preference where the app can also clear it.
+    if !crate::control_plane_capabilities()
+        .iter()
+        .any(|name| name == dure_backend_client::APP_ANSWERS_CAPABILITY)
+    {
+        return Err(UNAVAILABLE.into());
+    }
     state
         .canonical_descriptor_path
         .parent()
@@ -74,7 +81,7 @@ fn save(
     .map_err(|_| UNAVAILABLE)?;
     changed
         .then_some(())
-        .ok_or_else(|| "resume_choice_changed".into())
+        .ok_or_else(|| "agent_runtime_native_changed".into())
 }
 
 /// Only after a confirmed answer on the person's own route.
@@ -122,7 +129,15 @@ pub(super) struct Menus(Mutex<BTreeMap<AgentIdV1, Menu>>);
 struct Menu {
     epoch: String,
     attention: String,
+    turns: u64,
+    dismissed: bool,
     written: Option<ResumeChoice>,
+}
+
+impl Menu {
+    fn notice(&self) -> Option<ResumeChoice> {
+        self.written.filter(|_| self.dismissed)
+    }
 }
 
 impl Menus {
@@ -136,10 +151,33 @@ impl Menus {
         self.lock()
             .get(id)
             .filter(|menu| menu.epoch == epoch)?
-            .written
+            .notice()
     }
 
-    fn first(&self, id: &AgentIdV1, epoch: &str, attention: &str) -> bool {
+    // No resume menu left. Show the receipt only until the next prompt
+    // or turn, even if that entire turn fell between two Host readings.
+    fn after_menu(&self, id: &AgentIdV1, epoch: &str, idle_at: Option<u64>) -> bool {
+        let mut menus = self.lock();
+        let Some(menu) = menus.get_mut(id).filter(|menu| menu.epoch == epoch) else {
+            return false;
+        };
+        let before = menu.notice();
+        if idle_at == Some(menu.turns) {
+            menu.dismissed = true;
+            before != menu.notice()
+        } else {
+            menus.remove(id);
+            before.is_some()
+        }
+    }
+
+    pub(super) fn sent(&self, state: &ServiceState, id: &AgentIdV1, epoch: &str) {
+        if self.after_menu(id, epoch, None) {
+            state.agent_runtime_changes.announce(id);
+        }
+    }
+
+    fn first(&self, id: &AgentIdV1, epoch: &str, attention: &str, turns: u64) -> bool {
         let mut menus = self.lock();
         if menus
             .get(id)
@@ -152,6 +190,8 @@ impl Menus {
             Menu {
                 epoch: epoch.into(),
                 attention: attention.into(),
+                turns,
+                dismissed: false,
                 written: None,
             },
         );
@@ -178,12 +218,13 @@ impl HostReader for Reader {
         &mut self,
         _: &ServiceState,
         agent: &NativeTerminalAgentV1,
-        _: Option<&AgentCheckpointBindingAuthorityV1>,
+        authority: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
-        agent.provider_id.as_str() == "claude" && {
-            self.listed.insert(agent.agent_id.clone());
-            true
+        if agent.provider_id.as_str() != "claude" {
+            return false;
         }
+        self.listed.insert(agent.agent_id.clone());
+        authority.is_some()
     }
 
     fn reads_host_changes(&self) -> bool {
@@ -191,21 +232,35 @@ impl HostReader for Reader {
     }
 
     fn read(&mut self, state: &ServiceState, reading: &HostReading) {
+        let id = &reading.agent_id;
+        let turns = reading.runtime.turn_completed_count();
         let Some(attention) = reading.runtime.input_wait(AgentInputReason::ResumeChoice) else {
+            let idle = !reading.runtime.is_turn_running()
+                && reading.runtime.lifecycle
+                    == crate::hmux_session_inspection::AgentRuntimeLifecycle::Running;
+            if state
+                .resume_choices
+                .after_menu(id, reading.terminal_epoch(), idle.then_some(turns))
+            {
+                state.agent_runtime_changes.announce(id);
+            }
             return;
         };
-        if !state
-            .resume_choices
-            .first(&reading.agent_id, reading.terminal_epoch(), attention)
-        {
+        if state.resume_choices.lock().get(id).is_some_and(|menu| {
+            menu.epoch == reading.terminal_epoch() && menu.attention == attention
+        }) {
             return;
         }
+        let Some(Preference::Answer(choice)) = root(state).ok().and_then(|path| read(path).ok())
+        else {
+            return;
+        };
         let Some(backend) = self.backend.upgrade() else {
             return;
         };
         let authority = reading.authority.clone();
         let attention = attention.to_owned();
-        tokio::spawn(async move { resume(backend, authority, attention).await });
+        tokio::spawn(async move { resume(backend, authority, attention, turns, choice).await });
     }
 
     fn finish(&mut self, complete: bool) {
@@ -223,13 +278,9 @@ async fn resume(
     state: Arc<ServiceState>,
     authority: AgentCheckpointBindingAuthorityV1,
     attention: String,
+    turns: u64,
+    choice: ResumeChoice,
 ) {
-    let Ok(path) = root(&state) else {
-        return;
-    };
-    let Ok(Preference::Answer(choice)) = read(path) else {
-        return;
-    };
     let id = &authority.binding.agent_id;
     let _guard = state.agent_operations.acquire(id).await;
     let Ok(AgentRuntimeObservedV1::Stable {
@@ -248,6 +299,7 @@ async fn resume(
         return;
     };
     let worker = Arc::clone(&state);
+    let agent = id.clone();
     let target = attention.clone();
     let written = tokio::task::spawn_blocking(move || {
         let catalog = LocalSessionCatalog::new(&worker.hmux_identity.discovery_root);
@@ -261,6 +313,9 @@ async fn resume(
                 worker.is_mutation_authority()
                     && root(&worker).ok().and_then(|root| read(root).ok())
                         == Some(Preference::Answer(choice))
+                    && worker
+                        .resume_choices
+                        .first(&agent, &fence.terminal_epoch, &target, turns)
             },
         )
         .is_ok()
@@ -272,7 +327,9 @@ async fn resume(
         && menu.attention == attention
     {
         menu.written = Some(choice);
-        state.agent_runtime_changes.announce(id);
+        if menu.dismissed {
+            state.agent_runtime_changes.announce(id);
+        }
     }
 }
 
@@ -315,7 +372,7 @@ mod tests {
                 json!({"schemaVersion":1,"choice":"summary","expectedChoice":"ask"})
             )
             .await["error"]["code"],
-            "resume_choice_changed"
+            "agent_runtime_native_changed"
         );
         for choice in [json!("never"), json!(null), json!(3)] {
             assert_eq!(
@@ -339,13 +396,24 @@ mod tests {
     fn the_same_menu_is_not_retried_and_the_notice_stays_with_its_generation() {
         let menus = Menus::default();
         let id = AgentIdV1::new("test-agent").unwrap();
-        assert!(menus.first(&id, "epoch", "menu"));
-        assert!(!menus.first(&id, "epoch", "menu"));
-        assert_eq!(menus.notice(&id, "epoch"), None);
+        assert!(menus.first(&id, "epoch", "menu", 1));
+        assert!(!menus.first(&id, "epoch", "menu", 1));
+        assert!(!menus.after_menu(&id, "epoch", Some(1)));
+        assert_eq!(menus.notice(&id, "epoch"), None, "unconfirmed answer");
+        assert!(menus.first(&id, "epoch", "other", 1));
         menus.lock().get_mut(&id).unwrap().written = Some(ResumeChoice::Full);
+        assert_eq!(menus.notice(&id, "epoch"), None, "menu still open");
+        assert!(menus.after_menu(&id, "epoch", Some(1)));
         assert_eq!(menus.notice(&id, "epoch"), Some(ResumeChoice::Full));
         assert_eq!(menus.notice(&id, "next"), None);
-        assert!(menus.first(&id, "next", "menu"));
+        assert!(!menus.after_menu(&id, "next", None));
+        assert!(!menus.after_menu(&id, "epoch", Some(1)));
+        assert!(menus.after_menu(&id, "epoch", Some(2)));
+        assert_eq!(menus.notice(&id, "epoch"), None);
+        assert!(menus.first(&id, "next", "menu", 0));
+        menus.lock().get_mut(&id).unwrap().written = Some(ResumeChoice::Summary);
+        assert!(menus.after_menu(&id, "next", Some(0)));
+        assert!(menus.after_menu(&id, "next", None));
         assert_eq!(menus.notice(&id, "next"), None);
     }
 }

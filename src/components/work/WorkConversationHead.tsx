@@ -9,8 +9,7 @@ import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import { TeamDecidedCount } from "@/components/team/TeamDecisions";
 import { useAgentProjectName, type WorkRow } from "@/components/work/useWorkConversations";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
-import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
-import { useStore } from "@/store";
+import { useResumeFromPreference } from "@/lib/agents/terminalLaunchPresentation";
 import { t } from "@/lib/i18n";
 
 /** One line: who, in which project, how many of its team work, and the way
@@ -55,11 +54,7 @@ export function WorkConversationHead({
 }) {
 	const agent = row.agent?.app;
 	const project = useAgentProjectName(agent);
-	const resumed = useStore(({ agentRuntimeLaunchPresentation }) => {
-		const shown = agent && agentRuntimeLaunchPresentation[agent.id];
-		return agent && shown?.resumeFromPreference && shown.ownerKey === agentRuntimePresentationOwnerKey(agent)
-			? shown.resumeFromPreference : undefined;
-	});
+	const resumed = useResumeFromPreference(agent);
 	const close = useWorkColumnClose();
 	const working = useAgentManagedSummary(agent?.id ?? "")?.working ?? 0;
 	// One button for the terminal; the shell takes its place only for an agent

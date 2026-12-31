@@ -79,8 +79,7 @@ export function showRequest(root: HTMLElement, request: string): boolean {
 }
 
 /** The controls and opened file changes that keep focus across a render. */
-const REMEMBER = ".needs-you__remember input";
-const TAKES_FOCUS = `button, .diff__row[tabindex], ${REMEMBER}`;
+const TAKES_FOCUS = "button, .diff__row[tabindex], .needs-you__remember input";
 
 /** What a press on `button` is about, which its look does not say: the request
  * of its card, and the chat, the open session or the list it stands in. */
@@ -136,9 +135,6 @@ export function preserveHomeScroll(
 			: undefined;
 	const refocus =
 		focused?.matches(TAKES_FOCUS) ? sameControl(focused) : undefined;
-	// The draft check lives on the card. A refresh can replace that card,
-	// but only its exact request on the same computer keeps the check.
-	const checks = [...(previous?.querySelectorAll<HTMLInputElement>(`${REMEMBER}:checked`) ?? [])].map(sameControl);
 	render();
 	// The list as it was, or Search as it was: the same rows to come back to.
 	const same =
@@ -147,10 +143,6 @@ export function preserveHomeScroll(
 	if (same) refocus?.(root)?.focus({ preventScroll: true });
 	const body = root.querySelector<HTMLElement>(".home__body");
 	if (!body || !same) return;
-	for (const find of checks) {
-		const check = find(body);
-		if (check instanceof HTMLInputElement) check.checked = true;
-	}
 	// Search has no card anchor, and the drawer keeps its geometry even when hidden.
 	if (searching) body.scrollTop = top;
 	else restoreReading(body, top, read);

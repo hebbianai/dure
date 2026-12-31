@@ -700,7 +700,7 @@ export const ko: Record<string, string> = {
   "home.resumeChoice.effect": "요약본은 사용량을 덜 쓰지만 세부 내용이 빠질 수 있습니다. 이 에이전트에게 보낸 메시지는 답한 뒤에 전달됩니다.",
   "home.resumeChoice.summary": "요약본으로",
   "home.resumeChoice.full": "전체 내용으로",
-  "home.resumeChoice.remember": "이 컴퓨터의 모든 {provider} 에이전트에 항상 이 선택 적용",
+  "home.resumeChoice.remember": "{computer}의 모든 {provider} 에이전트에 항상 적용합니다. 그 컴퓨터의 설정 → 에이전트에서 바꿀 수 있습니다.",
   "home.resumeChoice.terminal": "터미널에서 답하기",
   "home.needsYou.heldPrompts.one": "보내지 않은 텍스트가 메시지 1개를 보류 중",
   "home.needsYou.heldPrompts.other": "보내지 않은 텍스트가 메시지 {n}개를 보류 중",

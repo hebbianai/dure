@@ -530,7 +530,7 @@ pub(crate) async fn send(
         );
     let root = state.hmux_identity.discovery_root.clone();
     let text = text.to_owned();
-    tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         let catalog = LocalSessionCatalog::new(root);
         let mut surface = TerminalSurfaceAttachment::connect_local_agent_prompt(&catalog, &fence)
             .map_err(|error| BackendDispatchError::from(error.code()))?;
@@ -563,7 +563,13 @@ pub(crate) async fn send(
         result.map_err(|error| input_refusal(&catalog, &fence, &expected, &error))
     })
     .await
-    .map_err(|_| "agent_runtime_native_input_unconfirmed")?
+    .map_err(|_| "agent_runtime_native_input_unconfirmed")??;
+    state.resume_choices.sent(
+        state,
+        &authority.binding.agent_id,
+        &authority.terminal_epoch,
+    );
+    Ok(result)
 }
 
 /// Why a send did not go through, as Chat says it. A write whose outcome is

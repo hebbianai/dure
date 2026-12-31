@@ -10,6 +10,7 @@ import {
 } from "@/lib/agents/questionRequest";
 import type { NativeAgentQuestionAnswer } from "@/lib/ipc/dureAgentNativeInput";
 import { backendProfileDeclares } from "@/lib/ipc/dureBackendProfiles";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { Agent } from "@/types";
@@ -236,6 +237,15 @@ export function questionBackendOf(
 		!backendProfileDeclares(profileId, profiles, ANSWER_QUESTIONS_CAPABILITY)
 		? "older"
 		: "current";
+}
+
+/** Settings and Work offer saving only where the local app can write it. */
+export function useResumeOptions(profileId: string | undefined) {
+	return useBackendCompatibilityStore(({ profiles }) => {
+		const profile = profileId ? profiles.find(({ id }) => id === profileId) : undefined;
+		if (!profile?.offersResumeChoice) return "summary";
+		return profileId === LOCAL_BACKEND_PROFILE && profile.remembersResumeChoice ? "remember" : "both";
+	});
 }
 
 export const useNativeAgentQuestionAnswering =

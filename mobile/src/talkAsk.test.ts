@@ -8,6 +8,7 @@ import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { type AgentChatLastFailure, lastTurnFailure } from "./agentChat";
 import type { HubSessions } from "./allSessions";
 import type { CensusModel } from "./censusView";
+import type { ApprovalAnswer } from "./chat";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
 import type { ModelOfferPress } from "./modelOfferPresses";
@@ -15,6 +16,7 @@ import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type { FaultChoices, FaultChoiceState } from "./faultChoices";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import { askingTalk, renderTalkAsk, talkAsk, talkAskCard } from "./talkAsk";
+import { createTalkAskArea } from "./talkAskArea";
 import { projectWork, type WorkList, workItems } from "./workList";
 import { needsYouKey, placeWaits, renderApprovalRow, type WaitActions } from "./workWaits";
 
@@ -412,6 +414,44 @@ describe("the card above the box (#3113)", () => {
 		node?.querySelector<HTMLElement>(".needs-you__ask")?.click();
 		expect(act.openTerminal).toHaveBeenCalledTimes(1);
 		expect(act.openTerminal).toHaveBeenCalledWith(card.view.row.source);
+	});
+
+	it("keeps the saved choice through sending and a refusal, including on retry", () => {
+		const attentionId = "resume-7";
+		const list = listOf([agent("resume", "input", {
+			question_answer: true,
+			presentation: { terminalDialog: true, resumeChoice: attentionId, rememberResume: true },
+		})], ["resume"]);
+		const card = talkAsk(list, talkKey("resume"))!;
+		const act = { ...actions(), answerQuestion: vi.fn<NonNullable<WaitActions["answerQuestion"]>>() };
+		place(card);
+		const answers: Record<string, ApprovalAnswer> = {};
+		const area = createTalkAskArea({
+			card: () => renderTalkAsk(card, answers, act),
+			aboutChanged: vi.fn(),
+			resized: vi.fn(),
+		});
+		const check = () => area.root.querySelector("input")!;
+		const full = () => area.root.querySelectorAll("button")[1];
+		area.paint();
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(check().checked).toBe(false);
+		check().click();
+		full().click();
+		expect(act.answerQuestion).toHaveBeenCalledWith(card, "Always resume full session as-is");
+
+		answers[needsYouKey(card)] = { attentionId, state: "sending" };
+		area.paint();
+		expect(check().disabled).toBe(true);
+		expect(check().checked).toBe(true);
+		expect(full().disabled).toBe(true);
+
+		answers[needsYouKey(card)] = { attentionId, state: "failed", problem: "answer.phoneNotAllowed" };
+		area.paint();
+		expect(check().disabled).toBe(false);
+		expect(check().checked).toBe(true);
+		full().click();
+		expect(act.answerQuestion).toHaveBeenNthCalledWith(2, card, "Always resume full session as-is");
 	});
 
 	it("answers a terminal agent's one-choice question above the box, and leads to its terminal (#2011)", () => {

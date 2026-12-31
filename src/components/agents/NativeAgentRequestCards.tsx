@@ -26,6 +26,7 @@ import {
 	type NativeAgentQuestionDraft,
 	nativeAgentQuestionAnswers,
 	useNativeAgentQuestionAnswering as useAnswerings,
+	useResumeOptions,
 	withOption,
 	withOwnWords,
 } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
@@ -46,8 +47,7 @@ import {
 	answerNativeAgentQuestions,
 } from "@/lib/ipc/dureAgentNativeInput";
 import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
-import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
-import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { cn } from "@/lib/utils";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { type Agent, PROVIDERS } from "@/types";
@@ -64,7 +64,7 @@ export interface NativeAgentRequestAnswerState {
 export interface NativeAgentRequestsView extends NativeAgentRequests {
 	readonly agentId: string;
 	readonly agentTitle?: string;
-	readonly resumeOptions: "summary" | "both" | "remember";
+	readonly resumeOptions: ReturnType<typeof useResumeOptions>;
 	resume(choice: ResumeChoice, always: boolean, onChanged?: () => void): void;
 	readonly terminalEpoch?: string;
 	/** This window's answers to the whole ask, where the Host takes them. */
@@ -96,11 +96,7 @@ export function useNativeAgentRequests(
 	const terminalEpoch = runtime?.terminalEpoch;
 	const agentTitle = useAgentTitle(requests.resumeChoice ? agent : undefined);
 	const backendProfileId = managedBackendProfileId(agent);
-	const resumeOptions = useBackendCompatibilityStore(({ profiles }) => {
-		const profile = requests.resumeChoice && profiles.find(({ id }) => id === backendProfileId);
-		if (!profile?.offersResumeChoice) return "summary";
-		return backendProfileId === LOCAL_BACKEND_PROFILE && profile.remembersResumeChoice ? "remember" : "both";
-	});
+	const resumeOptions = useResumeOptions(requests.resumeChoice && backendProfileId);
 	// The attention the agent waits on when a refusal comes back.
 	const waitsOn = useRef<string>(undefined);
 	useEffect(() => {
@@ -271,7 +267,7 @@ function ResumeChoiceCard({
 	className,
 }: RequestCardProps) {
 	const { resumeOptions, answersHere } = requests;
-	const { held, answers, pressHandlers } = useHeldAnswers(undefined, [answersHere, resumeOptions]);
+	const { held, answers, pressHandlers } = useHeldAnswers(undefined, answersHere);
 	const [always, setAlways] = useState(false);
 	const sending = requests.answer?.state === "sending";
 	// A late refusal belongs only to the card that sent the answer.
@@ -280,7 +276,7 @@ function ResumeChoiceCard({
 		if (actions.current) onContinueInTerminal?.();
 	};
 	return (
-		<ChatAlert {...pressHandlers} tone="neutral" role="status" className={className} data-slot="resume-choice">
+		<ChatAlert {...pressHandlers} tone="neutral" role="status" className={cn("text-xs", className)} data-slot="resume-choice">
 			{t("agents.resumeChoice.message", {
 				agent: requests.agentTitle ?? requests.agentId,
 				provider: PROVIDERS.claude.label,
@@ -289,6 +285,17 @@ function ResumeChoiceCard({
 				<div role="alert" className="mt-2">
 					<ActionErrorText presentation={presentNativeAgentAnswerError(requests.answer.failure)} />
 				</div>
+			)}
+			{answersHere && resumeOptions === "remember" && (
+				<label className="mt-2 flex items-baseline gap-2 text-muted-foreground">
+					<input
+						type="checkbox"
+						checked={always}
+						disabled={sending || held}
+						onChange={(event) => setAlways(event.target.checked)}
+					/>
+					{t("agents.resumeChoice.always", { provider: PROVIDERS.claude.label })}
+				</label>
 			)}
 			<div ref={actions} className="mt-2 flex flex-wrap gap-2">
 				{answersHere && (["summary", "full"] as const).map((choice) =>
@@ -312,17 +319,6 @@ function ResumeChoiceCard({
 					</Button>
 				)}
 			</div>
-			{answersHere && resumeOptions === "remember" && (
-				<label className="mt-2 flex items-baseline gap-2 text-xs text-muted-foreground">
-					<input
-						type="checkbox"
-						checked={always}
-						disabled={sending || held}
-						onChange={(event) => setAlways(event.target.checked)}
-					/>
-					{t("agents.resumeChoice.always", { provider: PROVIDERS.claude.label })}
-				</label>
-			)}
 		</ChatAlert>
 	);
 }

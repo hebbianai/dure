@@ -63,12 +63,12 @@ describe("the change an agent's backend keeps for its rest, written alone (#3902
 		);
 	});
 
-	it("projects a saved answer on the same selection and drops it on the next one", () => {
+	it("projects a saved answer and removes it when the same terminal moves on", () => {
 		const run = runsWith(4, "opus");
 		projectAgentRuntimeAtRest(agent().id, kept, "local", run);
 		projectAgentRuntimeAtRest(agent().id, undefined, "local", { ...run, resumeFromPreference: "full" });
 		expect(shown()?.resumeFromPreference).toBe("full");
-		projectAgentRuntimeAtRest(agent().id, undefined, "local", runsWith(5, "opus"));
+		projectAgentRuntimeAtRest(agent().id, undefined, "local", run);
 		expect(shown()?.resumeFromPreference).toBeUndefined();
 	});
 

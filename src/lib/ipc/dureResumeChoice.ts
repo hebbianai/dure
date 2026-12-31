@@ -1,5 +1,5 @@
 import type { ResumeChoice } from "@/lib/agents/inputReason";
-import { createDureBackendRequester, type DureBackendInvoke } from "./dureBackend";
+import { createDureBackendRequester, type DureBackendInvoke, DureBackendRequestError } from "./dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
 
 export type ResumePreference = ResumeChoice | "ask";
@@ -18,7 +18,7 @@ export async function resumePreference(
 	const request = createDureBackendRequester({
 		profileId: "local",
 		invokeCommand,
-		invalidResponseCode: "resume_choice_invalid",
+		invalidResponseCode: "agent_runtime_transition_response_invalid",
 		invalidResponseMessage: "ipc.dureRun.invalidResponse",
 		backendChangedCode: "resume_choice_backend_changed",
 		backendChangedMessage: "ipc.dureBackend.generationChanged",
@@ -37,11 +37,12 @@ export async function resumePreference(
 				{ kind: "complete_selected_snapshot" },
 			);
 	const { choice } = result;
-	if (result.schemaVersion !== 1 || (choice !== "ask" && choice !== "summary" && choice !== "full") ||
-		(change && change.choice !== choice)) throw new Error("resume_choice_invalid");
+	if (routeAuthority.profileId !== "local" || (choice !== "ask" && choice !== "summary" && choice !== "full") ||
+		(change && change.choice !== choice)) {
+		throw new DureBackendRequestError("agent_runtime_transition_response_invalid", "ipc.dureRun.invalidResponse", { kind: "contract" });
+	}
 	return { choice, routeAuthority };
 }
-
 
 /** Only the local app can save a choice together with the one answer. */
 export function rememberResumeAnswer(

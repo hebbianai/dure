@@ -985,19 +985,29 @@ describe("what waits on the Work list", () => {
 	});
 
 	it("keeps the check only on the same agent, terminal and resume menu across refreshes", () => {
+		vi.useFakeTimers();
 		const asks = (id: string, resumeChoice: string, epoch = "epoch") => session(id, "input", {
 			question_answer: true,
+			box_label: id === "one" ? "Office" : " ",
 			terminal_epoch: epoch,
 			presentation: { terminalDialog: true, resumeChoice, rememberResume: true },
 		});
 		const check = (id: string) =>
 			document.querySelector<HTMLInputElement>(`[data-needs-you="${id}"] input[type="checkbox"]`)!;
 		const { answerQuestion, openTerminal } = draw([asks("one", "7"), asks("two", "7")]);
+		expect(document.querySelector('[data-needs-you="one"] :is(input, button)')).toBe(check("one"));
+		for (const [id, computer] of [["one", "Office"], ["two", "QA Mac"]]) {
+			expect(check(id).labels![0].textContent).toBe(t("home.resumeChoice.remember", {
+				provider: PROVIDERS.claude.label, computer,
+			}));
+		}
+		expect(check("one").disabled).toBe(true);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 		check("one").focus();
 		check("one").click();
 		expect(openTerminal).not.toHaveBeenCalled();
 		expect(answerQuestion).not.toHaveBeenCalled();
-		preserveHomeScroll(document.body, () => draw([asks("two", "7"), asks("one", "7")]));
+		preserveHomeScroll(document.body, () => draw([asks("one", "7"), asks("two", "7")]));
 		expect(check("one").checked).toBe(true);
 		expect(document.activeElement).toBe(check("one"));
 		expect(check("two").checked).toBe(false);
@@ -1462,6 +1472,7 @@ describe("answering from home", () => {
 				t("home.resumeChoice.summary"), t("home.resumeChoice.full"), t("home.resumeChoice.terminal"),
 			]);
 			expect(remember().checked).toBe(false);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 			if (always) remember().labels![0].click();
 			expect(remember().checked).toBe(always);
 			expect(biometric.authenticate).not.toHaveBeenCalled();
@@ -1482,12 +1493,27 @@ describe("answering from home", () => {
 			biometric.authenticate.mockRejectedValue("userCancel");
 			dispose = startApp(root);
 			await settle();
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 			remember().click();
 			press(t("home.resumeChoice.full"));
 			await settle();
 			expect(biometric.authenticate).toHaveBeenCalledOnce();
 			expect(native.hubAgentQuestionAnswer).not.toHaveBeenCalled();
 			expect(native.attachHubSession).not.toHaveBeenCalled();
+		});
+
+		it("leaves only the terminal when an answer was not confirmed", async () => {
+			native.hubAgentQuestionAnswer.mockResolvedValue({ state: "unknown" });
+			dispose = startApp(root);
+			await settle();
+			press(t("home.resumeChoice.full"));
+			await settle();
+			expect(card()?.querySelector(".needs-you__problem")?.textContent).toBe(t("chat.approval.unconfirmed"));
+			expect(remember()).toBeNull();
+			expect([...card()!.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+				t("home.resumeChoice.terminal"),
+			]);
+			expect(native.hubAgentQuestionAnswer).toHaveBeenCalledOnce();
 		});
 
 		it("keeps a refused phone on the card and says how to allow answers", async () => {

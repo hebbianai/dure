@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingsSection";
 import { ErrorText } from "@/components/ui/error-text";
 import { Segmented } from "@/components/ui/segmented";
+import { useResumeOptions } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
 import { t } from "@/lib/i18n";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	resumePreference,
 	type ResumePreference,
@@ -12,6 +14,10 @@ import { PROVIDERS } from "@/types";
 
 /** The local backend keeps this preference across updates and accounts. */
 export function ResumeChoiceSetting() {
+	return useResumeOptions(LOCAL_BACKEND_PROFILE) === "remember" ? <LocalPreference /> : null;
+}
+
+function LocalPreference() {
 	const [snapshot, setSnapshot] = useState<ResumePreferenceSnapshot>();
 	const [saving, setSaving] = useState(false);
 	const [failed, setFailed] = useState(false);
@@ -30,7 +36,7 @@ export function ResumeChoiceSetting() {
 		<SettingsSection className="gap-2">
 			<SettingRow title={title} shownTitle={<span data-part="resumeChoice">{title}</span>} desc={t("agents.resumeChoice.effect", { provider: PROVIDERS.claude.label })} />
 			<Segmented<ResumePreference>
-				variant="chips"
+				variant="pills"
 				aria-label={title}
 				value={snapshot.choice}
 				disabled={saving}

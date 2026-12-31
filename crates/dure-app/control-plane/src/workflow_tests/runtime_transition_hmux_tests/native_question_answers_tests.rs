@@ -212,3 +212,131 @@ async fn native_question_answers_without_a_waiting_hook_leave_the_key_as_before(
     assert_eq!(asking.typed(), b"2");
     asking.hmux.stop(&asking.source);
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires isolated real Hmux; run scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn native_question_answers_resume_choice() {
+    use crate::resume_choice::{ANSWER, CAPABILITY, GET, Reader, remember};
+    use hmux_client::ResumeChoice::{Full, Summary};
+
+    for saved in [None, Some(Full), Some(Summary)] {
+        let (root, mut state, _, _) = fixture(Vec::new()).await;
+        let typed = root.path().join("resume-answer");
+        write_fixture_executable(
+            root.path().join("claude-fixture"),
+            format!(
+                r#"#!/bin/sh
+stty raw -echo
+typed='{}'
+while [ ! -e "$typed.open" ]; do sleep 0.02; done
+printf '\033[2J\033[H  ❯ 1. Resume from summary (instant, recommended)\r\n'
+printf "    2. Resume full session as-is\r\n    3. Don't ask again\r\n\r\n"
+printf '  enter to confirm · esc to cancel\033]7501;state=blocked:app=claude-code\007'
+dd bs=1 count=1 2>/dev/null > "$typed"
+while [ ! -e "$typed.done" ]; do sleep 0.02; done
+printf '\033[2J\033[H\033]7501;state=idle:app=claude-code\007RESUMED'
+exec cat >> "$typed"
+"#,
+                typed.display()
+            ),
+        );
+        let hmux = RealHmux::install(root, &mut state);
+        make_fixture_mutation_authority(&mut state);
+        let state = Arc::new(state);
+        if saved == Some(Full) {
+            remember(&state, Full).unwrap();
+        }
+        let source = launch_provider(&state, &hmux, "resuming", "claude", Some(CONVERSATION)).await;
+        let id = AgentIdV1::new("agent-resuming").unwrap();
+        bind_source(&state, &id, &source).await;
+        state_reporter::report_conversation(
+            &hmux,
+            &source,
+            hmux_client::AgentRuntimeActivity::Waiting,
+            hmux_client::AgentRuntimeAttention::None,
+            false,
+            Some(CONVERSATION),
+        );
+        fs::write(typed.with_extension("open"), "").unwrap();
+        state_reporter::await_agent_state(&hmux, &source, |state| {
+            state.input_reason == Some(hmux_session_protocol::AgentInputReason::ResumeChoice)
+        });
+
+        let mut pass = crate::host_pass::HostPass::default();
+        let mut reader = Reader::new(&state);
+        let mut read = async || {
+            pass.read(
+                &state,
+                &mut [&mut crate::host_pass::ProviderConversations, &mut reader],
+            )
+            .await
+            .unwrap();
+        };
+        read().await;
+        if saved == Some(Summary) {
+            // A choice saved on another card while this menu is open.
+            assert!(fs::read(&typed).unwrap_or_default().is_empty());
+            remember(&state, Summary).unwrap();
+        }
+        read().await;
+        if saved.is_none() {
+            assert!(fs::read(&typed).unwrap_or_default().is_empty());
+            state.storage_inspection.set_test_allow_desktop_caller(true);
+            state
+                .storage_inspection
+                .set_test_signed_desktop_caller(true);
+            let send = async |op: &str, body| {
+                request_over_test_connection(state.clone(), op, CAPABILITY, body).await
+            };
+            let choice =
+                async || send(GET, json!({"schemaVersion":1})).await["result"]["choice"].clone();
+            let mut answer = json!({
+                "schemaVersion": 1, "agentId": id, "expectedSelectionRevision": 1,
+                "expectedTerminalEpoch": source.terminal_epoch, "attentionId": "stale",
+                "question": "Resume this long conversation?", "option": "Always resume full session as-is"
+            });
+            assert!(send(ANSWER, answer.clone()).await["error"].is_object());
+            assert_eq!(choice().await, "ask");
+            answer["attentionId"] = json!(runtime(&hmux, &source).attention_id.unwrap());
+            let result = send(ANSWER, answer).await;
+            assert_eq!(
+                result["result"]["receipt"]["state"], "written_to_pty",
+                "{result}"
+            );
+            assert_eq!(choice().await, "full");
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let notice = || state.resume_choices.notice(&id, &source.terminal_epoch);
+        while fs::read(&typed).unwrap_or_default().is_empty() {
+            assert!(Instant::now() < deadline, "missing answer for {saved:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(notice(), None, "the answer has not closed the menu yet");
+        fs::write(typed.with_extension("done"), "").unwrap();
+        if saved.is_some() {
+            while notice() != saved {
+                assert!(Instant::now() < deadline, "missing receipt for {saved:?}");
+                read().await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            state_reporter::report(
+                &hmux,
+                &source,
+                hmux_client::AgentRuntimeActivity::Working,
+                hmux_client::AgentRuntimeAttention::None,
+                false,
+            );
+            while notice().is_some() {
+                assert!(Instant::now() < deadline, "receipt survived a new turn");
+                read().await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        assert_eq!(
+            fs::read(&typed).unwrap(),
+            if saved == Some(Summary) { b"\r" } else { b"2" }
+        );
+        hmux.stop(&source);
+    }
+}
