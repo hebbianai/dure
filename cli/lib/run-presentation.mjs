@@ -156,7 +156,9 @@ function presentableRunPlan(report) {
         "Could not verify the exact runtime identity of the Run.",
       );
     }
-    // Only the child's own identity belongs in the app's binding.
+    // A Run started on an existing conversation (runs resume --conversation)
+    // names it, so the app records which conversation the Agent runs. A fork
+    // names only its own, never its source.
     const providerConversationRef = request.providerConversationFork?.conversationRef ?? request.providerConversationRef;
     return {
       interactionProfile: "native_cli",

@@ -6,13 +6,13 @@ export const CONVERSATION_FORK_CAPABILITY = "agent_spawn.conversation_fork.v1";
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
-/** A preview names the source alone. The plan also fixes the child ID
- * for providers that take one. Neither is a request to resume the source. */
-export function validConversationFork(request, interaction, planned = true) {
+/** A planned fork names its source, and the child's own ID for a provider that
+ * takes one at launch. It is never a request to resume the source. */
+export function validConversationFork(request, interaction) {
   const fork = request.providerConversationFork;
   if (fork === undefined) return true;
   const strategy = PROVIDERS[request.providerId]?.conversationFork;
-  const named = planned && strategy === "native_fork";
+  const named = strategy === "native_fork";
   return strategy !== undefined && interaction === "native_cli" &&
     request.interactionPreference === "native_cli" && request.worktree?.kind === "dedicated" &&
     request.providerConversationRef == null &&

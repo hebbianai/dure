@@ -1,4 +1,4 @@
-import { CONVERSATION_FORK_CAPABILITY, sameConversationFork, validConversationFork } from "./contracts/agent-spawn-fork.mjs";
+import { sameConversationFork, validConversationFork } from "./contracts/agent-spawn-fork.mjs";
 import { WAKE_POLICY } from "./inbox-wake-policy.mjs";
 import { requestPreview, previewRequest, AGENT_SPAWN_QUERY_SCHEMA_VERSION, createPreviewWait, DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, MAX_AGENT_SPAWN_DEADLINE_MS } from "./agent-spawn-preview.mjs";
 import { spawnFailureDetail } from "./agent-spawn-refusals.mjs";
@@ -302,7 +302,6 @@ function validPreviewRequest(value, newAgent) {
   const conversationKeys = value.providerConversationRef === undefined ? [] : ["providerConversationRef"];
   return (
     hasProjectId !== hasProjectPath &&
-    validConversationFork(value, value.interactionPreference, false) &&
     exactKeys(value, [
       "schemaVersion",
       "idempotencyKey",
@@ -314,7 +313,6 @@ function validPreviewRequest(value, newAgent) {
       ...extraKeys,
       ...interactionKeys,
       ...conversationKeys,
-      ...(value.providerConversationFork === undefined ? [] : ["providerConversationFork"]),
       "promptDigest",
       ...setupKeys,
       ...["model", "effort", "workLevel", "executionProfile", "parent", "parentAgent", "parentClient", "parentClaim", "sendDelivery",
@@ -1064,10 +1062,6 @@ function previewRequestMatches(plan, expectedRequest) {
       ? PERMISSION_OVERRIDE_MODES[expectedOverride] : actual.permissionMode,
   };
   delete expected.permissionOverride;
-  if (expected.providerConversationFork) {
-    if (expected.providerConversationFork.sourceConversationRef !== actual.providerConversationFork?.sourceConversationRef) return false;
-    expected.providerConversationFork = actual.providerConversationFork;
-  }
   // The backend records a claimed parent from its own binding authority.
   if (expected.parentClaim !== undefined) {
     if (!recordsParentClaim(actual, expected.parentClaim)) return false;
@@ -1186,7 +1180,6 @@ export async function collectAgentSpawnQuery({
   includeStartFolder,
   interactionPreference,
   providerConversationRef,
-  providerConversationFork,
   parent,
   sendDelivery,
   setupCommand,
@@ -1227,7 +1220,6 @@ export async function collectAgentSpawnQuery({
           executionProfile,
           interactionPreference,
           providerConversationRef,
-          providerConversationFork,
           parentFields: spawnParentRequestFields(parent, backendRecordsParentClaims(backend)),
           sendDelivery,
           ...extraRequestFields,
@@ -1250,8 +1242,6 @@ export async function collectAgentSpawnQuery({
   const promptRefusal = action === "status" ? undefined : runPromptRefusal(prompt);
   const invalid =
     promptRefusal !== undefined ||
-    (providerConversationFork !== undefined && (newAgent || action !== "preview" ||
-      !backend?.profile?.expected?.capabilities?.includes(CONVERSATION_FORK_CAPABILITY))) ||
     !["preview", "apply", "status"].includes(action) ||
     !Number.isSafeInteger(effectiveDeadlineMs) ||
     effectiveDeadlineMs < 1 ||
@@ -1292,7 +1282,6 @@ export async function collectAgentSpawnQuery({
       ? [
           ...required,
           ...previewExtraCapabilities(request),
-          ...(request.providerConversationFork ? [CONVERSATION_FORK_CAPABILITY] : []),
           ...(request.parent ? [AGENT_SPAWN_PARENT_LINK_CAPABILITY] : []),
           ...(request.parentAgent ? [AGENT_SPAWN_PARENT_AGENT_CAPABILITY] : []),
           ...(request.parentClaim ? [AGENT_SPAWN_PARENT_CLAIM_CAPABILITY] : []),

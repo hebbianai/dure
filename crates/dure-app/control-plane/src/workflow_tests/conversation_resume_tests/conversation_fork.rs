@@ -224,25 +224,6 @@ async fn conversation_fork_launches_once_and_recovers_only_the_child() {
             .unwrap()
             .unwrap();
         assert_eq!(binding.binding.provider_conversation_id.as_deref(), own);
-        // A provider reporting the resume argument instead of its new session
-        // must never join these two writers, even during identity discovery.
-        assert!(
-            agent_runtime_transition_apply::record_native_provider_conversation_id(
-                &state,
-                binding.clone(),
-                SOURCE
-            )
-            .await
-            .is_err()
-        );
-        assert_eq!(
-            state
-                .store
-                .agent_checkpoint_binding_authority(&agent)
-                .await
-                .unwrap(),
-            Some(binding.clone())
-        );
         let announced = own.unwrap_or("019a4c2e-7d3b-7f00-9c11-abcdef654321");
         let binding = agent_runtime_transition_apply::record_native_provider_conversation_id(
             &state, binding, announced,

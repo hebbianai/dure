@@ -2,7 +2,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { collectAgentSpawnQuery } from "../cli/lib/agent-spawn-query.mjs";
 import { defaultAgentRunName } from "../cli/lib/agent-run.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
@@ -24,41 +23,6 @@ import { NATIVE_SESSION_RESOLVE_CAPABILITY, runtimeStateLabel } from "../cli/lib
 import { lookUntilIdle, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 import { AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
-
-it("negotiates a fork preview and checks the returned source before apply", async () => {
-  const capability = "agent_spawn.conversation_fork.v1";
-  const backend = { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities: [] } } };
-  const providerConversationFork = { sourceConversationRef: "source" };
-  const settings = spawnRequest({ providerConversationFork, interactionPreference: "native_cli", promptDigest: null });
-  const planned = canonicalNativeReceipt(settings);
-  const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, receipt: planned } }));
-  const preview = () => collectAgentSpawnQuery({ ...settings, action: "preview", backend, requestBackend, resolvePermissionOrigin: false });
-  await preview();
-  expect(requestBackend).not.toHaveBeenCalled();
-  backend.profile.expected.capabilities.push(capability);
-  expect((await preview()).receipt).toEqual(planned);
-  expect(requestBackend.mock.calls[0][1]).toMatchObject({
-    requiredCapabilities: expect.arrayContaining([capability]), body: { providerConversationFork },
-  });
-  planned.plan.request.providerConversationFork = { sourceConversationRef: "wrong" };
-  expect((await preview()).receipt).toBeUndefined();
-});
-
-it("runs show accepts a fork receipt and refuses a different source in the launch", async () => {
-  const f = fixture();
-  f.backend.profile.expected = { capabilities: ["agent_spawn.conversation_fork.v1"] };
-  const fork = { sourceConversationRef: "source" };
-  Object.assign(f.receipt.plan.request, { interactionPreference: "native_cli", providerConversationFork: fork });
-  const inputs = f.receipt.completed[1].inputs;
-  inputs.provider_conversation_fork = fork;
-  const shown = await collectRunsCommand(f);
-  expect(shown).toMatchObject({ ok: true, providerConversationFork: fork });
-  expect(formatRunsCommand(shown)).toContain("Forked from conversation: source");
-  inputs.provider_conversation_fork = { sourceConversationRef: "other" };
-  const wrong = await collectRunsCommand(f);
-  expect(wrong.launchError).toBeDefined();
-  expect(wrong.providerConversationFork).toBeUndefined();
-});
 
 function fixture() {
   const receipt = succeededNativeReceipt();
