@@ -143,6 +143,7 @@ export function mailError(failure: unknown): string {
 	switch (failure) {
 		case "custom_invalid_address": return "settings.custom.invalid";
 		case "custom_no_self_registration": return "settings.custom.registration";
+		case "custom_no_tools":
 		case "custom_no_read_only_tools": return "settings.custom.noTools";
 		case "invalid_client": return "settings.mail.invalid";
 		case "wrong_account": return "settings.mail.wrong";

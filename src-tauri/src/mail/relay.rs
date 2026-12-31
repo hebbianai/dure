@@ -7,7 +7,7 @@ pub(super) use dure_app::app_sign_in::relay::{
 };
 use dure_app::app_sign_in::relay::{
     QueryV1 as Query, ServiceV1 as Service, SnapshotV1 as Snapshot, CAPABILITY, CUSTOM_CAPABILITY,
-    ISSUES_CAPABILITY, MAX_QUERY_BYTES, REGISTER,
+    ISSUES_CAPABILITY, MAX_QUERY_BYTES, REGISTER, WRITE_CAPABILITY,
 };
 use dure_backend_client::{
     exchange_alone, local_stream::LocalStream, parse_response, read_bounded_line, request_id,
@@ -224,6 +224,16 @@ async fn register(
             required.push(capability);
         }
     }
+    if required.contains(&CUSTOM_CAPABILITY)
+        && selected
+            .profile
+            .expected
+            .capabilities
+            .iter()
+            .any(|c| c == WRITE_CAPABILITY)
+    {
+        required.push(WRITE_CAPABILITY);
+    }
     let scope_id = &rows.first()?.0.scope_id;
     let program = backend_program()?;
     let id = request_id().ok()?;
@@ -250,6 +260,23 @@ async fn register(
     Some((selected, reader, snapshot))
 }
 
+pub(super) async fn current_write(
+    caller: &dure_app::app_sign_in::relay::WriteCallerV1,
+    project: &Project,
+    id: &dure_app::app_sign_in::ConnectionIdV1,
+) -> Option<()> {
+    let profile = local()?;
+    let result = read(
+        &profile,
+        dure_app::app_sign_in::relay::CHECK_WRITE,
+        WRITE_CAPABILITY,
+        Some(&project.scope_id),
+        json!({"schemaVersion":1, "caller": caller, "project":project, "connectionId":id}),
+    )
+    .await?;
+    (result["current"] == true && profile.same_connection_identity(&local()?)).then_some(())
+}
+
 async fn serve(
     app: &AppHandle,
     profile: SelectedProfile,
@@ -260,6 +287,8 @@ async fn serve(
     let program = backend_program()?;
     let peer = program.prove(stream.get_ref(), path)?;
     let owner = app.clone();
+    let registration = super::writes::Registration::new(app);
+    let live = Arc::downgrade(&registration.live);
     serve_with(
         &mut stream,
         &snapshot,
@@ -268,7 +297,7 @@ async fn serve(
             local().is_some_and(|current| profile.same_connection_identity(&current))
                 && program.prove(inner, path).as_ref() == Some(&peer)
         },
-        move |query, deadline| super::read(&owner, query, deadline),
+        move |query, deadline| super::read(&owner, query, deadline, &live),
     )
     .await
 }
@@ -495,7 +524,11 @@ mod tests {
                 Duration::from_millis(250),
                 |_| true,
                 move |query, _| match query.action {
-                    Action::ListTools | Action::CallTool { .. } => {
+                    Action::ListTools
+                    | Action::CallTool { .. }
+                    | Action::ListWrites
+                    | Action::RequestWrite { .. }
+                    | Action::FinishWrite { .. } => {
                         custom_calls_reader.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let _ = gate.lock().unwrap().recv();
                         Answer::Tools(Vec::new())

@@ -712,6 +712,7 @@ function DirectTimeline({
 					unlisted={!row.agent?.app && liveRecipient ? { profile, agentId: liveRecipient } : undefined}
 					line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} profile={profile} departed={!liveRecipient} />} />}
 				/>
+				{!asking && row.agent && <WorkReviewAsks agent={row.agent.app} title={name} />}
 				{startedHere && (
 					<WorkStartedBanner
 						started={started}

@@ -2,7 +2,7 @@
 //! The desktop never supplies a credential or accepts a service method here.
 
 use super::ConnectionIdV1;
-use crate::ProjectIdV1;
+use crate::{AgentIdV1, AgentSpawnParentV1, ProjectIdV1};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -10,6 +10,8 @@ pub const REGISTER: &str = "apps.relay";
 pub const CAPABILITY: &str = "apps.relay.v1";
 pub const ISSUES_CAPABILITY: &str = "apps.issues.v1";
 pub const CUSTOM_CAPABILITY: &str = "apps.custom.v1";
+pub const CHECK_WRITE: &str = "apps.check_write";
+pub const WRITE_CAPABILITY: &str = "apps.write.v1";
 pub const MAX_CUSTOM_ACCOUNTS: usize = 16;
 pub const MAX_CUSTOM_TOOLS: usize = 64;
 pub const MAX_QUERY_BYTES: usize = 8192;
@@ -68,6 +70,17 @@ pub struct QueryV1 {
     pub action: ActionV1,
 }
 
+/// Filled by the backend after checking the local peer, session and agent.
+/// A pending request belongs to this exact process generation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WriteCallerV1 {
+    pub agent: AgentIdV1,
+    pub session: AgentSpawnParentV1,
+    pub pid: u32,
+    pub start_marker: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum ActionV1 {
@@ -80,12 +93,26 @@ pub enum ActionV1 {
         tool: String,
         arguments: serde_json::Value,
     },
+    ListWrites,
+    RequestWrite {
+        caller: WriteCallerV1,
+        tool: String,
+        arguments: serde_json::Value,
+    },
+    FinishWrite {
+        caller: WriteCallerV1,
+        ticket: String,
+    },
 }
 
 impl ActionV1 {
     pub fn service(&self) -> ServiceV1 {
         match self {
-            Self::ListTools | Self::CallTool { .. } => ServiceV1::Custom,
+            Self::ListTools
+            | Self::CallTool { .. }
+            | Self::ListWrites
+            | Self::RequestWrite { .. }
+            | Self::FinishWrite { .. } => ServiceV1::Custom,
             Self::Read(_) | Self::Search(_) => ServiceV1::Mail,
             Self::GetIssue(_) | Self::SearchIssues(_) => ServiceV1::Issues,
         }
@@ -179,9 +206,14 @@ pub enum AnswerV1 {
     Issues(Vec<IssueV1>),
     Tools(Vec<CustomToolV1>),
     ToolResult(CustomToolResultV1),
+    Pending(String),
+    Declined,
+    Uncertain,
+    NoAccess,
+    Changed,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CustomToolV1 {
     pub name: String,

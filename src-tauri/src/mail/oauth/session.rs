@@ -38,6 +38,9 @@ fn send(request: RequestBuilder, deadline: Option<Instant>) -> Result<Response, 
     if reply.status() == 401 {
         return Err(Error::Reconnect);
     }
+    if reply.status() == 403 {
+        return Err(Error::Forbidden);
+    }
     if !reply.status().is_success() {
         return Err(Error::Unavailable);
     }
@@ -71,27 +74,42 @@ impl<F: Fn() -> Result<RequestBuilder, Error>> Session<F> {
             id: 1,
             info: hello["serverInfo"].take(),
         };
-        let ready = client.post(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+        let ready = send(
+            client.prepare(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?,
+            deadline,
+        )?;
         if ready.status() != 202 {
             return Err(Error::Unavailable);
         }
         Ok(client)
     }
 
-    fn post(&self, body: Value) -> Result<Response, Error> {
+    fn prepare(&self, body: Value) -> Result<RequestBuilder, Error> {
         let mut builder = (self.request)()?
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", &self.version);
         if let Some(id) = &self.session {
             builder = builder.header(SESSION, id);
         }
-        send(builder.json(&body), self.deadline)
+        Ok(builder.json(&body))
     }
 
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, Error> {
+        self.checked_request(method, params, || true)
+    }
+
+    pub fn checked_request(
+        &mut self,
+        method: &str,
+        params: Value,
+        current: impl FnOnce() -> bool,
+    ) -> Result<Value, Error> {
         self.id += 1;
-        let reply =
-            self.post(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}))?;
-        rpc_result(reply, self.id, self.deadline)
+        let builder =
+            self.prepare(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}))?;
+        if !current() || self.deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(Error::Unavailable);
+        }
+        rpc_result(send(builder, self.deadline)?, self.id, self.deadline)
     }
 }

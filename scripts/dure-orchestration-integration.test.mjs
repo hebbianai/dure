@@ -385,7 +385,13 @@ describe("connected apps over the MCP bridge", () => {
     const bin = path.dirname(cli);
     const catalogue = JSON.parse(fs.readFileSync(path.join(bin, "orchestration-mcp-catalogue.json"), "utf8"));
     const tools = catalogue.tools.tools.filter(({ name }) => name.startsWith("apps"));
-    expect(tools).toHaveLength(1);
+    expect(tools).toHaveLength(2);
+    expect(tools[1]).toMatchObject({
+      name: "apps_write",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      inputSchema: { additionalProperties: false, required: ["action", "connectionId"],
+        properties: { action: { enum: ["list", "request", "result"] } } },
+    });
     expect(tools[0]).toMatchObject({
       name: "apps", inputSchema: {
         additionalProperties: false, required: ["action"],
@@ -465,6 +471,84 @@ describe("connected apps over the MCP bridge", () => {
       await expect(handleMcpRequest(call("list"), env)).rejects.toThrow("unavailable");
     });
     await expect(handleMcpRequest(call("call_tool", args), setup().env)).rejects.toThrow("unavailable");
+  });
+
+  it("asks once, returns immediately and reads the outcome without accepting any decision or replacement arguments", async () => {
+    const capability = "apps.write.v1";
+    const custom = "apps.custom.v1";
+    const { profile, env } = setup([...capabilities, custom, capability]);
+    const { connectionId } = account;
+    const ticket = "12".repeat(16);
+    const args = { connectionId, tool: "add_comment", arguments: { text: "Ready" } };
+    const write = (action, input = {}) => ({
+      jsonrpc: "2.0", method: "tools/call", params: { name: "apps_write", arguments: { action, connectionId, ...input } },
+    });
+    const execute = async (action, input) => (await handleMcpRequest(write(action, input), env)).structuredContent;
+    const connection = { ...account, service: "custom", writeRequests: true };
+    const tools = [{ name: args.tool, description: text, inputSchema: { type: "object" } }];
+    let reply = { connections: [connection] };
+    const respond = vi.fn(() => ({
+      ...backendReply(profile.expected), result: { schemaVersion: 1, ...account, ...reply },
+    }));
+    await withLocalBackend(profile, respond, async () => {
+      for (const extra of [{ approve: true }, { ticket }, { caller: session }, { arguments: [] }, { tool: "x/y" }]) {
+        await expect(execute("request", { ...args, ...extra })).rejects.toThrow();
+      }
+      await expect(execute("result", { ticket, ...args })).rejects.toThrow();
+      await expect(execute("result", { ticket, approve: true })).rejects.toThrow();
+      await expect(execute("approve", { ticket })).rejects.toThrow();
+      await expect(handleMcpRequest(call("request_write", args), env)).rejects.toThrow();
+      expect(respond).not.toHaveBeenCalled();
+      expect((await handleMcpRequest(call("list"), env)).structuredContent).toEqual(reply);
+      reply = { tools };
+      expect(await execute("list")).toEqual({ ...account, untrustedData: { tools } });
+      reply = { pending: ticket };
+      expect(await execute("request", args)).toEqual({ ...account, status: "asked", ticket });
+      expect(await execute("result", { ticket })).toEqual({ ...account, status: "pending", ticket });
+      expect(respond.mock.calls.map(([r]) => [r.operation, r.expected.requiredCapabilities, r.body])).toEqual([
+        ["apps.list", [custom, "apps.list.v1", capability], { schemaVersion: 1, session }],
+        ["apps.list_writes", [capability], { schemaVersion: 1, session, connectionId }],
+        ["apps.request_write", [capability], { schemaVersion: 1, session, ...args }],
+        ["apps.finish_write", [capability], { schemaVersion: 1, session, connectionId, ticket }],
+      ]);
+      for (const status of ["declined", "changed", "noAccess", "uncertain"]) {
+        reply = { status };
+        const result = await execute("result", { ticket });
+        expect(result.status).toBe(status);
+        if (status === "uncertain") expect(result.guidance).toContain("Do not retry");
+      }
+      reply = { toolResult: { text, token: "private" } };
+      expect(await execute("result", { ticket })).toEqual({ ...account, untrustedData: { text } });
+      reply = { pending: "ab".repeat(16) };
+      await expect(execute("result", { ticket })).rejects.toThrow("Do not retry");
+      expect(respond.mock.calls.filter(([r]) => r.operation === "apps.request_write")).toHaveLength(1);
+    });
+    const older = setup([...capabilities, custom]);
+    await withLocalBackend(older.profile, () => ({
+      ...backendReply(older.profile.expected), result: { schemaVersion: 1, connections: [connection] },
+    }), async () => {
+      expect((await handleMcpRequest(call("list"), older.env)).structuredContent)
+        .toEqual({ connections: [{ ...account, service: "custom" }] });
+      await expect(handleMcpRequest(write("request", args), older.env)).rejects.toThrow("unavailable");
+    });
+  });
+
+  it("distinguishes a busy request from a lost reply without recommending another write", async () => {
+    const { profile, env } = setup([...capabilities, "apps.custom.v1", "apps.write.v1"]);
+    const { connectionId } = account;
+    const check = (action, input) => handleMcpRequest({
+      jsonrpc: "2.0", method: "tools/call", params: { name: "apps_write", arguments: { action, connectionId, ...input } },
+    }, env);
+    let code = "backend_busy";
+    const respond = vi.fn(() => backendReply(profile.expected, { code, message: "private" }));
+    await withLocalBackend(profile, respond, async () => {
+      const args = { tool: "add_comment", arguments: {} };
+      await expect(check("request", args)).rejects.toThrow(/^Dure is busy\..*Do not resubmit it\.$/u);
+      code = "backend_operation_failed";
+      await expect(check("request", args)).rejects.toThrow(/^Dure could not confirm the request\..*Do not resubmit it\.$/u);
+      await expect(check("result", { ticket: "ab".repeat(16) })).rejects.toThrow(/^It may have been done\. Do not retry/u);
+      expect(respond).toHaveBeenCalledTimes(3);
+    });
   });
 
   it("lists three connections on demand and keeps only attributed issue data", async () => {
@@ -2969,6 +3053,7 @@ setTimeout(() => {
         { name: "app_pane_close" },
         { name: "jev_evaluate" },
         { name: "apps" },
+        { name: "apps_write" },
       ],
     });
     const eventRead = result.tools.find(

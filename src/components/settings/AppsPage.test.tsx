@@ -379,13 +379,13 @@ describe("Apps › Add by address", () => {
 		fireEvent.click(connect);
 		const row = within(await section.findByRole("region", { name: custom.name }));
 		expect(row.getByText("docs.example")).toBeTruthy();
-		expect(row.getByText(t("settings.custom.readOnly"))).toBeTruthy();
+		expect(row.getByText(t("settings.custom.ask"))).toBeTruthy();
 		expect(row.getByText(t("settings.apps.none"))).toBeTruthy();
 		expect(action).toHaveBeenCalledWith("custom_connect", { address: custom.address });
 		fireEvent.keyDown(row.getByRole("button", { name: t("settings.mail.add") }), { key: "Enter" });
 		fireEvent.click(await screen.findByRole("menuitem", { name: "Garden" }));
 		const confirm = await row.findByRole("alertdialog");
-		expect(confirm.textContent).toContain("docs.example");
+		expect(confirm.textContent).toContain(t("settings.custom.grant", { project: "Garden", address: "docs.example" }));
 		expect(action).toHaveBeenCalledTimes(1);
 		action.mockResolvedValueOnce({ connections: [mail, { ...custom, projects: [garden] }] });
 		fireEvent.click(within(confirm).getByRole("button", { name: t("settings.mail.add") }));
@@ -398,7 +398,7 @@ describe("Apps › Add by address", () => {
 		show();
 		const row = within(await screen.findByRole("region", { name: "docs.example" }));
 		expect(row.getAllByText("docs.example")).toHaveLength(1);
-		expect(row.getByText(t("settings.custom.readOnly"))).toBeTruthy();
+		expect(row.getByText(t("settings.custom.ask"))).toBeTruthy();
 	});
 
 	it("asks before opening the browser when a custom service signs in on another host", async () => {
@@ -428,7 +428,7 @@ describe("Apps › Add by address", () => {
 		expect(screen.queryByRole("region", { name: custom.name })).toBeNull();
 	});
 
-	it.each([["custom_no_self_registration", "settings.custom.registration"], ["custom_no_read_only_tools", "settings.custom.noTools"]])(
+	it.each([["custom_no_self_registration", "settings.custom.registration"], ["custom_no_tools", "settings.custom.noTools"]])(
 		"shows one refusal and no pending connection for %s", async (code, key) => {
 			show();
 			const section = within(await screen.findByRole("region", { name: t("settings.custom.title") }));
