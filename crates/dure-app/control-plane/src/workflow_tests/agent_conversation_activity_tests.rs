@@ -1051,6 +1051,11 @@ async fn a_dormant_hibernated_chat_agent_reads_as_exited_not_connecting() {
     .unwrap()
     .unwrap();
     assert_eq!(observed.lifecycle, ActivityLifecycle::Exited);
+    let (_, snapshot) = ActivityFeed::open(&state).await.unwrap();
+    assert_eq!(
+        snapshot.iter().find(|row| row.agent_id == agent_id),
+        Some(&observed)
+    );
     assert!(matches!(
         crate::agent_conversation_outcome::chat_runtime(&state.store, &agent_id)
             .await

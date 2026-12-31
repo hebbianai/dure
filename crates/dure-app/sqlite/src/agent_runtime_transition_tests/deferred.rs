@@ -167,6 +167,12 @@ async fn a_rest_keeps_the_failure_of_the_last_turn_until_the_wake() {
             .unwrap()
             .unwrap();
         assert_eq!(read.resting_failure(), failure);
+        let rests = reopened
+            .resting_agent_transitions(|_| panic!("unreadable rest"))
+            .await
+            .unwrap();
+        let agent = reopened.agent(&plan.source.agent_id).await.unwrap().unwrap();
+        assert_eq!(rests, vec![(read, Some(agent.display_name))]);
         reopened
             .authorize_agent_runtime_transition_wake(&wake(&plan))
             .await
@@ -177,7 +183,47 @@ async fn a_rest_keeps_the_failure_of_the_last_turn_until_the_wake() {
             .unwrap()
             .unwrap();
         assert_eq!(woken.resting_failure(), None, "it wakes");
+        assert!(
+            reopened
+                .resting_agent_transitions(|_| panic!("unreadable wake"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
+}
+
+#[tokio::test]
+async fn a_close_ends_the_listed_rest_even_when_the_stop_is_still_in_the_journal() {
+    use dure_app::{
+        AgentRuntimeCloseIntentV1, AgentRuntimeCloseStoppedTransitionV1, AgentRuntimeCloseStore,
+    };
+
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    let stopped = stopped_deferred(&store).await;
+    store
+        .admit_agent_runtime_close(&AgentRuntimeCloseIntentV1 {
+            schema_version: 1,
+            operation_id: OperationIdV1::new("close-rest").unwrap(),
+            idempotency_key: "close-rest".into(),
+            source: stopped.intent.source,
+            source_authority: stopped.intent.source_authority,
+            stopped_transition: Some(AgentRuntimeCloseStoppedTransitionV1 {
+                operation_id: stopped.intent.operation_id,
+                journal_revision: stopped.journal_revision,
+            }),
+            requested_at_ms: 140,
+        })
+        .await
+        .unwrap();
+    assert!(
+        store
+            .resting_agent_transitions(|_| panic!("unreadable close"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// The rests of a store from the step before say nothing of a failure and

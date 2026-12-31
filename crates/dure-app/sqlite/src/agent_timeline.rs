@@ -2887,6 +2887,20 @@ async fn record_provider_gap_on(
     Ok(receipt)
 }
 
+// Reattachment holds the writer here. Walk lifecycle events in reverse, so
+// the cost of finding the last session does not include the conversation text.
+pub(crate) const SESSION_BOUNDARY_SQL: &str = r#"
+    SELECT lifecycle_state
+    FROM agent_timeline_rows INDEXED BY agent_timeline_rows_lifecycle_sequence
+    WHERE interaction_session_id = ?1 AND timeline_epoch = ?2
+      AND body_type = 'lifecycle'
+      AND (lifecycle_state IN ('session_ready', 'session_failed', 'session_exited')
+           OR (lifecycle_state = 'turn_failed'
+               AND json_extract(body_json, '$.detail') = 'runtime_replaced'))
+    ORDER BY sequence DESC
+    LIMIT 1
+"#;
+
 /// Appends a session start unless the current timeline already reads as
 /// running: its newest session lifecycle row is `session_ready`, and no
 /// runtime replacement closed a turn after it. Such a replacement ended the
@@ -2901,32 +2915,12 @@ async fn start_session_on(
     binding: &AgentInteractionBindingV1,
     item: &AgentTimelineItemDraftV1,
 ) -> Result<bool, DomainStoreErrorV1> {
-    let newest: Option<String> = sqlx::query_scalar(
-        r#"
-        SELECT json_extract(body_json, '$.state')
-        FROM agent_timeline_rows
-        WHERE interaction_session_id = ?1
-          AND timeline_epoch = ?2
-          AND json_valid(body_json) = 1
-          AND json_extract(body_json, '$.type') = 'lifecycle'
-          AND (
-              json_extract(body_json, '$.state') IN (
-                  'session_ready', 'session_failed', 'session_exited'
-              )
-              OR (
-                  json_extract(body_json, '$.state') = 'turn_failed'
-                  AND json_extract(body_json, '$.detail') = 'runtime_replaced'
-              )
-          )
-        ORDER BY sequence DESC
-        LIMIT 1
-        "#,
-    )
-    .bind(binding.interaction_session_id.as_str())
-    .bind(binding.timeline_epoch.as_str())
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("read_agent_session_lifecycle", error))?;
+    let newest: Option<String> = sqlx::query_scalar(SESSION_BOUNDARY_SQL)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_agent_session_lifecycle", error))?;
     if newest.as_deref() == Some("session_ready")
         || has_timeline_item(connection, binding, &item.item_id).await?
     {

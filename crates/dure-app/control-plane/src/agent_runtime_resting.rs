@@ -3,8 +3,7 @@
 //! Session's Host shows only that its provider exited, so a listing asks here
 //! which of those exits is a rest. Reading never wakes one.
 use dure_app::{
-    AgentIdV1, AgentRestAfterFailureV1, AgentRuntimeBindingAuthorityV1, DomainStore as _,
-    DomainStoreErrorV1,
+    AgentIdV1, AgentRestAfterFailureV1, AgentRuntimeBindingAuthorityV1, DomainStoreErrorV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_phone_hub::seats::SessionKey;
@@ -14,7 +13,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 use crate::ServiceState;
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::structured_provider_runtime::StructuredProviderRuntimeRegistry;
 
 pub(crate) const OPERATION: &str = "agent_runtime.resting.list";
 
@@ -48,40 +47,33 @@ struct RestedSessionV1 {
     workspace_id: Option<String>,
 }
 
-/// One Agent that rests, as the store shows it.
-struct Resting {
-    agent_id: AgentIdV1,
-    since_ms: i64,
-    started_by_schedule: bool,
-    observed: AgentRuntimeObservedV1,
-}
-
-async fn resting(store: &SqliteDomainStore) -> Result<Vec<Resting>, DomainStoreErrorV1> {
-    let mut resting = Vec::new();
-    for agent_id in store.deferred_agent_runtime_agents().await? {
-        // One that can't be read costs only its own entry, not everyone's.
-        let Ok(observed) = read_from(store, &agent_id).await else {
+async fn resting(
+    store: &SqliteDomainStore,
+    runtimes: Option<&StructuredProviderRuntimeRegistry>,
+) -> Result<Vec<RestingAgentV1>, DomainStoreErrorV1> {
+    let _reading = store.reading_agent_list();
+    let rests = store
+        .resting_agent_transitions(|agent_id| {
             crate::backend_log::record(crate::backend_log::event::resting_agent_skipped(
-                crate::backend_log::event::AgentId::of(&agent_id),
+                crate::backend_log::event::AgentId::of(agent_id),
             ));
-            continue;
-        };
-        if let Some(since_ms) = observed.resting_since_ms() {
-            resting.push(Resting {
-                agent_id,
-                since_ms,
-                started_by_schedule: false,
-                observed,
-            });
-        }
+        })
+        .await?;
+    if rests.is_empty() {
+        return Ok(Vec::new());
     }
-    if !resting.is_empty() {
-        let scheduled = store.scheduled_agents().await?;
-        for agent in &mut resting {
-            agent.started_by_schedule = scheduled.contains(&agent.agent_id);
-        }
-    }
-    Ok(resting)
+    let scheduled = store.scheduled_agents().await?;
+    Ok(rests
+        .into_iter()
+        .map(|(transition, name)| RestingAgentV1 {
+            name,
+            resting_since_ms: transition.updated_at_ms,
+            last_turn_failed: transition.resting_failure(),
+            started_by_schedule: scheduled.contains(&transition.intent.source.agent_id),
+            session: rested_session(runtimes, transition.intent.source_authority),
+            agent_id: transition.intent.source.agent_id,
+        })
+        .collect())
 }
 
 /// The terminal Sessions whose Agent rests, for rows that name only the
@@ -89,30 +81,23 @@ async fn resting(store: &SqliteDomainStore) -> Result<Vec<Resting>, DomainStoreE
 pub(crate) async fn listed_sessions(
     store: &SqliteDomainStore,
 ) -> Result<HashMap<SessionKey, Rest>, DomainStoreErrorV1> {
-    let resting = resting(store).await?;
+    let resting = resting(store, None).await?;
     Ok(resting
         .into_iter()
         .filter(|agent| !agent.started_by_schedule)
         .filter_map(|agent| {
-            let failure = agent.observed.resting_failure();
+            let failure = agent.last_turn_failed;
             let rest = Rest {
-                since_ms: u64::try_from(agent.since_ms).ok()?,
+                since_ms: u64::try_from(agent.resting_since_ms).ok()?,
                 after_failure: failure.is_some(),
                 at_limit: failure
                     .and_then(|failure| failure.reason)
                     .is_some_and(crate::limit_stop::is_limit),
             };
-            let AgentRuntimeObservedV1::Transitioning { transition, .. } = agent.observed else {
-                return None;
-            };
-            let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
-                transition.intent.source_authority
-            else {
-                return None;
-            };
+            let source = agent.session?;
             let session = SessionKey {
-                session_id: authority.binding.session_id,
-                workspace_id: authority.runtime_workspace_id,
+                session_id: source.session_id,
+                workspace_id: source.workspace_id?,
             };
             Some((session, rest))
         })
@@ -130,7 +115,7 @@ pub(crate) async fn direct_reports(
     if limit == 0 {
         return Vec::new();
     }
-    let Ok(all_resting) = resting(&state.store).await else {
+    let Ok(all_resting) = resting(&state.store, None).await else {
         return Vec::new();
     };
     let mut matches = Vec::new();
@@ -147,22 +132,16 @@ pub(crate) async fn direct_reports(
         {
             continue;
         }
-        let failed = agent.observed.resting_failure().is_some();
-        matches.push((failed, agent.since_ms, agent.agent_id));
+        let failed = agent.last_turn_failed.is_some();
+        matches.push((failed, agent.resting_since_ms, agent.agent_id, agent.name));
     }
     matches.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     matches.truncate(limit);
     let mut reports = Vec::with_capacity(matches.len());
-    for (_, _, agent_id) in matches {
+    for (_, _, agent_id, name) in matches {
         let name = match crate::agent_name::called_now(&state.store, &agent_id).await {
             Ok(Some(called)) if !called.is_empty() => called,
-            _ => state
-                .store
-                .agent(&agent_id)
-                .await
-                .ok()
-                .flatten()
-                .map(|agent| agent.display_name)
+            _ => name
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| agent_id.to_string()),
         };
@@ -175,38 +154,23 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
     if *body != json!({"schemaVersion": 1}) {
         return Err("agent_runtime_inspect_request_invalid".into());
     }
-    let resting = resting(&state.store)
+    let agents = resting(&state.store, Some(&state.structured_runtimes))
         .await
         .map_err(|_| "agent_runtime_observation_store_failed")?;
-    let mut agents = Vec::new();
-    for resting in resting {
-        let name = state.store.agent(&resting.agent_id).await.ok().flatten();
-        agents.push(RestingAgentV1 {
-            name: name.map(|agent| agent.display_name),
-            resting_since_ms: resting.since_ms,
-            last_turn_failed: resting.observed.resting_failure(),
-            started_by_schedule: resting.started_by_schedule,
-            session: rested_session(state, &resting.observed),
-            agent_id: resting.agent_id,
-        });
-    }
     Ok(json!({ "schemaVersion": 1, "agents": agents }))
 }
 
 fn rested_session(
-    state: &ServiceState,
-    observed: &AgentRuntimeObservedV1,
+    runtimes: Option<&StructuredProviderRuntimeRegistry>,
+    source: AgentRuntimeBindingAuthorityV1,
 ) -> Option<RestedSessionV1> {
-    let AgentRuntimeObservedV1::Transitioning { transition, .. } = observed else {
-        return None;
-    };
-    match &transition.intent.source_authority {
+    match source {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => Some(RestedSessionV1 {
-            session_id: authority.binding.session_id.clone(),
-            workspace_id: Some(authority.runtime_workspace_id.clone()),
+            session_id: authority.binding.session_id,
+            workspace_id: Some(authority.runtime_workspace_id),
         }),
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-            let session_id = state.structured_runtimes.recorded_relay(binding)?;
+            let session_id = runtimes?.recorded_relay(&binding)?;
             Some(RestedSessionV1 {
                 session_id,
                 workspace_id: None,
