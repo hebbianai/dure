@@ -1389,6 +1389,10 @@ test("compaction figures stay with the model and period, including an unobserved
   assert.ok(f.output[1].split("\n").every((line) => line.length <= 80));
   for (const bad of [{ paired: 3 }, { intervals: 2 }, { medianIntervalMs: -1 }, { medianAfterTokens: null }]) {
     current.agents[0].models[0].compaction = { ...observed, ...bad };
-    assert.equal(await runAccountsCommand(["usage", "--compare", "--json"], f.options), false);
+    assert.equal(await runAccountsCommand(["usage", "--compare", "--json"], f.options), true);
+    const usable = JSON.parse(f.output.at(-1));
+    assert.equal(usable.agents[0].models[0].compaction, undefined);
+    assert.equal(usable.agents[0].models[0].calls, current.agents[0].models[0].calls);
+    assert.deepEqual(usable.previous.agents[0].models[0].compaction, missing);
   }
 });

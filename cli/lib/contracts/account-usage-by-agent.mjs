@@ -195,10 +195,10 @@ function parseUsageAgents(raw, providerId) {
         output,
         breakdown,
       };
-      if (entry.compaction !== undefined) {
+      // A host with a different summary format still has usable totals.
+      if (agentId && model && entry.compaction !== undefined) {
         const compaction = parseCompaction(entry.compaction);
-        if (!compaction || !agentId || !model) return null;
-        row.compaction = compaction;
+        if (compaction) row.compaction = compaction;
       }
       if (model !== null) {
         const sum = totals.get(key) ?? { reported: modelTokens, measured: 0 };
