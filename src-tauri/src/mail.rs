@@ -1,9 +1,10 @@
 //! App access belongs to the signed desktop. Only account labels, stable IDs and
-//! project choices reach Settings. Only approved reads reach the service.
+//! project choices reach Settings. Only Work can authorize one proposed change.
 
 mod accounts;
 mod oauth;
 mod relay;
+pub(crate) mod writes;
 
 use crate::app_sign_in::SystemSignIns;
 use accounts::{Accounts, Result, STORAGE};
@@ -53,7 +54,10 @@ struct Owner {
 }
 
 #[derive(Default)]
-pub(crate) struct Mail(Mutex<Option<Owner>>);
+pub(crate) struct Mail {
+    owner: Mutex<Option<Owner>>,
+    requests: Mutex<writes::Requests>,
+}
 
 pub(crate) fn start(app: &AppHandle) {
     if relay::supported() {
@@ -74,7 +78,7 @@ fn access<T>(
     f: impl FnOnce(&mut Accounts<SystemSignIns>) -> Result<T>,
 ) -> Result<T> {
     let state = app.state::<Mail>();
-    let mut guard = state.0.lock().map_err(|_| STORAGE)?;
+    let mut guard = state.owner.lock().map_err(|_| STORAGE)?;
     if guard.is_none() {
         let (root, _) = crate::app_home::app_root_resolution().map_err(|_| STORAGE)?;
         let lock = std::fs::OpenOptions::new()
@@ -94,6 +98,7 @@ fn access<T>(
     let before = accounts.revision;
     let result = f(accounts);
     if accounts.revision != before {
+        writes::withdraw(app);
         notify();
         let _ = app.emit("mail-connections-changed", ());
     }
@@ -119,7 +124,11 @@ fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
 // The service call never holds the state lock. A grant or session change
 // during the call discards even a successful result. A renewed sign-in that
 // arrives after the caller's read deadline is still saved for the next read.
-fn read(app: &AppHandle, query: Query, deadline: Instant) -> Answer {
+fn read(app: &AppHandle, query: Query, deadline: Instant, live: &std::sync::Weak<()>) -> Answer {
+    if let Action::FinishWrite { caller, ticket } = &query.action {
+        return writes::result(app, &query, caller, ticket);
+    }
+    let mut marks = None;
     let id = &query.connection_id;
     let service = query.action.service();
     let mut revision = None;
@@ -196,7 +205,10 @@ fn read(app: &AppHandle, query: Query, deadline: Instant) -> Answer {
             Action::Search(text) => {
                 oauth::search_threads(&token, text, deadline).map(Answer::Threads)
             }
-            action @ (Action::ListTools | Action::CallTool { .. }) => {
+            Action::RequestWrite { tool, .. } => {
+                oauth::custom::inspect(&token, tool, &mut marks, deadline)
+            }
+            action @ (Action::ListTools | Action::CallTool { .. } | Action::ListWrites) => {
                 oauth::custom::read(&token, action, deadline)
             }
             action => oauth::read_issues(&token, action, deadline).map(Answer::Issues),
@@ -205,7 +217,14 @@ fn read(app: &AppHandle, query: Query, deadline: Instant) -> Answer {
     let Some(revision) = revision else {
         return load_failure;
     };
-    finish(app, id, revision, answer)
+    let answer = finish(app, id, revision, answer);
+    if matches!(query.action, Action::RequestWrite { .. }) {
+        if let Answer::Tools(tools) = answer {
+            return writes::ask(app, query, revision, live, tools, marks, deadline)
+                .unwrap_or(Answer::Declined);
+        }
+    }
+    answer
 }
 
 // Only an unauthorized resource response merits one forced exchange.
@@ -253,7 +272,7 @@ fn reason(error: oauth::Error) -> &'static str {
     match error {
         oauth::Error::InvalidAddress => "custom_invalid_address",
         oauth::Error::NoSelfRegistration => "custom_no_self_registration",
-        oauth::Error::NoReadOnlyTools => "custom_no_read_only_tools",
+        oauth::Error::NoTools => "custom_no_tools",
         oauth::Error::Cancelled => "cancelled",
         oauth::Error::InvalidClient => "invalid_client",
         oauth::Error::TooLong => "too_long",
@@ -261,7 +280,7 @@ fn reason(error: oauth::Error) -> &'static str {
         oauth::Error::SignIn => "sign_in",
         oauth::Error::WrongAccount => "wrong_account",
         oauth::Error::Reconnect => "reconnect",
-        oauth::Error::Unavailable => "unavailable",
+        oauth::Error::Forbidden | oauth::Error::Unavailable => "unavailable",
     }
 }
 

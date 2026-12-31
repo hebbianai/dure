@@ -2435,6 +2435,8 @@ pub fn run() {
             hub::work_video::open_work_video,
             hub::work_video::close_work_video,
             mail::mail_supported,
+            mail::writes::app_write_requests,
+            mail::writes::app_write_answer,
             mail::mail_connections,
             mail::mail_connect,
             mail::issues_connect,

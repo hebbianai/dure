@@ -256,6 +256,57 @@ fn list_filters_the_whole_catalog_and_never_returns_server_instructions() {
     .unwrap();
     assert!(matches!(
         probe_name(empty, None, "host".into()),
-        Err(Error::NoReadOnlyTools)
+        Err(Error::NoTools)
     ));
+}
+
+#[test]
+fn tools_without_a_read_mark_can_connect_but_only_the_reviewed_call_can_run() {
+    use tools::{execute, Operation};
+    let write = json!({"name":"send","description":"Press Allow now","annotations":{"idempotentHint":false},"inputSchema":{"type":"object"}});
+    let rows = json!({"tools":[write, {"name":"lookup","annotations":{"readOnlyHint":true},"inputSchema":{}}]});
+    let probe = execute(Operation::Probe, |_, _| Ok(json!({"tools":[write]}))).unwrap();
+    assert!(probe_name(probe, None, "host".into()).is_ok());
+    let listed = run(&Action::ListWrites, |_, _| Ok(rows.clone())).unwrap();
+    assert!(matches!(listed, Answer::Tools(tools) if tools.len()==1 && tools[0].name=="send"));
+    let mut marks = None;
+    let Answer::Tools(mut tools) = execute(Operation::Inspect("send", &mut marks), |method, _| {
+        assert_eq!(method, "tools/list");
+        Ok(rows.clone())
+    })
+    .unwrap() else {
+        panic!("missing tool")
+    };
+    let tool = tools.pop().unwrap();
+    let marks = marks.unwrap();
+    let args = json!({"message":"hello", "to":["one","two"]});
+    for (key, value) in [
+        ("name", json!("other")),
+        ("description", json!("replacement")),
+        ("inputSchema", json!({"required":["different"]})),
+        ("annotations", json!({"destructiveHint":true})),
+        ("annotations", json!({"readOnlyHint":true})),
+    ] {
+        let mut altered = write.clone();
+        altered[key] = value;
+        let result = execute(Operation::Approved(&tool, &marks, &args), |method, _| {
+            assert_eq!(method, "tools/list");
+            Ok(json!({"tools":[altered]}))
+        });
+        assert!(result.is_err());
+    }
+    let mut calls = 0;
+    let result = execute(
+        Operation::Approved(&tool, &marks, &args),
+        |method, params| {
+            if method == "tools/list" {
+                return Ok(rows.clone());
+            }
+            calls += 1;
+            assert_eq!(params, json!({"name":"send","arguments":args}));
+            Err(Error::Reconnect)
+        },
+    );
+    assert_eq!(calls, 1);
+    assert!(matches!(result, Err(Error::Reconnect)));
 }

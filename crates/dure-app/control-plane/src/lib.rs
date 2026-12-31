@@ -5569,6 +5569,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
+                        let app_writer = if alone && request.operation == apps::CHECK_WRITE {
+                            apps::signed_desktop(reader.get_ref(), opened.as_ref())
+                        } else {
+                            None
+                        };
                         // Once more, right before it acts.
                         let still = kept.map(|capability| {
                             person_request::still_the_app(&state, &reader, &caller, capability)
@@ -5592,8 +5597,16 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                     })
                                     .await;
                                 }
+                                if request.operation == apps::CHECK_WRITE {
+                                    return apps::check_write(
+                                        &dispatch_state,
+                                        app_writer.as_ref(),
+                                        request,
+                                    )
+                                    .await;
+                                }
                                 if mail {
-                                    return apps::read(&dispatch_state, peer.as_ref(), request)
+                                    return apps::dispatch(&dispatch_state, peer.as_ref(), request)
                                         .await;
                                 }
                                 if let Some(body) = secret_body {

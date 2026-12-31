@@ -111,6 +111,7 @@
       "apps.list.v1",
       "apps.read.v1",
       "apps.search.v1",
+      "apps.write.v1",
       "agent_spawn.account_choice.v1",
       "agent_spawn.account_choice.v2",
       "agent_spawn.account_choice.v3",

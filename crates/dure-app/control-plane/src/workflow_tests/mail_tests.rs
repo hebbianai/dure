@@ -136,6 +136,7 @@ async fn connected() -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
         account: "Work".into(),
         projects: BTreeSet::new(),
         desktop,
+        writer: None,
     };
     state.mail.write().unwrap().insert(id, Arc::new(connection));
     (root, state, calls)
@@ -177,7 +178,7 @@ async fn request(
 ) -> Result<Value, BackendDispatchError> {
     let request = test_request(state, operation, &[capability], body);
     let peer = Peer(exact_local_process_generation(std::process::id()).unwrap());
-    apps::read(state, Some(&peer), serde_json::from_value(request).unwrap()).await
+    apps::dispatch(state, Some(&peer), serde_json::from_value(request).unwrap()).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -321,7 +322,7 @@ async fn issues_require_their_own_grant_and_a_bridge_that_knows_the_service() {
         list.clone(),
     );
     let peer = Peer(exact_local_process_generation(std::process::id()).unwrap());
-    let new = apps::read(
+    let new = apps::dispatch(
         &state,
         Some(&peer),
         serde_json::from_value(request_list).unwrap(),
@@ -621,7 +622,7 @@ async fn custom_reads_require_the_capability_project_and_same_live_grant() {
     assert_eq!(old["connections"], json!([]));
     let req = test_request(&state, "apps.list", &["apps.list.v1", CAP], list);
     let peer = Peer(exact_local_process_generation(std::process::id()).unwrap());
-    let new = apps::read(&state, Some(&peer), serde_json::from_value(req).unwrap())
+    let new = apps::dispatch(&state, Some(&peer), serde_json::from_value(req).unwrap())
         .await
         .unwrap();
     assert_eq!(
@@ -673,6 +674,7 @@ async fn custom_reads_require_the_capability_project_and_same_live_grant() {
                     account: entry.account.clone(),
                     projects: entry.projects.clone(),
                     desktop: entry.desktop.clone(),
+                    writer: entry.writer.clone(),
                 });
             }
             assert!(
@@ -688,4 +690,171 @@ async fn custom_reads_require_the_capability_project_and_same_live_grant() {
             assert_eq!(result.unwrap()["toolResult"]["text"], MAIL);
         }
     }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_decision() {
+    use dure_app::app_sign_in::relay::{
+        CUSTOM_CAPABILITY, CustomToolResultV1, WRITE_CAPABILITY as CAP,
+    };
+    let (_root, state, _) = connected().await;
+    let mut desktop = replace_desktop(&state);
+    let (desktop_stream, _app) = dure_backend_client::local_stream::LocalStream::pair().unwrap();
+    let signed = dure_backend_client::peer::exact_peer(&desktop_stream).unwrap();
+    let configure = |writes: bool| {
+        let mut mail = state.mail.write().unwrap();
+        let connection = Arc::get_mut(mail.values_mut().next().unwrap()).unwrap();
+        connection.service = Service::Custom;
+        connection.writer = writes.then(|| signed.clone());
+    };
+    let list = json!({"schemaVersion":1,"session":body()["session"],"connectionId":ID});
+    let mut call = list.clone();
+    call["tool"] = json!("add_comment");
+    call["arguments"] = json!({"text":"hello"});
+    let mut finish = list.clone();
+    let ticket = "ef".repeat(16);
+    finish["ticket"] = json!(ticket);
+    let start = |input| request(&state, "apps.request_write", CAP, input);
+    let poll = |input| request(&state, "apps.finish_write", CAP, input);
+
+    configure(true);
+    assert!(start(call.clone()).await.is_err());
+    allow(&state);
+    configure(false);
+    assert!(start(call.clone()).await.is_err());
+    configure(true);
+    assert!(
+        request(
+            &state,
+            "apps.request_write",
+            CUSTOM_CAPABILITY,
+            call.clone()
+        )
+        .await
+        .is_err()
+    );
+    for (field, value) in [
+        ("approve", json!(true)),
+        ("caller", json!({"agent":"reader"})),
+        ("project", json!("other")),
+        (
+            "session",
+            json!({"workspaceId":"work","sessionId":"another"}),
+        ),
+    ] {
+        let mut input = call.clone();
+        input[field] = value.clone();
+        assert!(start(input).await.is_err());
+        let mut input = finish.clone();
+        input[field] = value;
+        assert!(poll(input).await.is_err());
+    }
+    let mut changed = finish.clone();
+    changed["arguments"] = json!({});
+    assert!(poll(changed).await.is_err());
+    assert!(poll(call.clone()).await.is_err());
+    assert!(start(finish.clone()).await.is_err());
+    assert!(desktop.is_empty());
+
+    let serve = async {
+        let (query, reply) = desktop.recv().await.unwrap();
+        assert!(matches!(query.action, Action::ListWrites));
+        assert!(reply.send(Answer::Tools(vec![])).is_ok());
+    };
+    let (listed, ()) = tokio::join!(request(&state, "apps.list_writes", CAP, list), serve);
+    assert_eq!(listed.unwrap()["tools"], json!([]));
+    let serve = async {
+        let (query, reply) = desktop.recv().await.unwrap();
+        let Action::RequestWrite {
+            caller,
+            tool,
+            arguments,
+        } = query.action
+        else {
+            panic!("expected a request")
+        };
+        let root = exact_local_process_generation(std::process::id()).unwrap();
+        assert_eq!(caller.agent.as_str(), "reader");
+        assert_eq!(caller.pid, root.process_id);
+        assert_eq!(caller.start_marker, root.start_marker);
+        assert_eq!(json!(caller.session), call["session"]);
+        assert_eq!(tool, "add_comment");
+        assert_eq!(arguments, call["arguments"]);
+        assert!(reply.send(Answer::Pending(ticket.clone())).is_ok());
+        (caller, query.project)
+    };
+    let (asked, (owner, project)) = tokio::join!(start(call.clone()), serve);
+    assert_eq!(asked.unwrap()["pending"], ticket);
+    let checked = json!({"schemaVersion":1,"caller":owner,"project":project,"connectionId":ID});
+    let check = |input| {
+        let mut req = test_request(&state, apps::CHECK_WRITE, &[CAP], input);
+        req["expected"]["scopeId"] = json!(state.scope_id);
+        serde_json::from_value(req).unwrap()
+    };
+    assert!(
+        apps::check_write(&state, None, check(checked.clone()))
+            .await
+            .is_err()
+    );
+    assert!(
+        request(&state, apps::CHECK_WRITE, CAP, checked.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        apps::check_write(&state, Some(&signed), check(checked.clone()))
+            .await
+            .unwrap()["current"],
+        true
+    );
+    for field in ["agent", "startMarker"] {
+        let mut other = checked.clone();
+        other["caller"][field] = json!("someone-else");
+        assert!(
+            apps::check_write(&state, Some(&signed), check(other))
+                .await
+                .is_err()
+        );
+    }
+
+    for (answer, field, expected) in [
+        (Answer::Pending(ticket.clone()), "pending", json!(ticket)),
+        (Answer::Declined, "status", json!("declined")),
+        (Answer::NoAccess, "status", json!("noAccess")),
+        (Answer::Changed, "status", json!("changed")),
+        (Answer::Uncertain, "status", json!("uncertain")),
+        (
+            Answer::ToolResult(CustomToolResultV1 {
+                text: "done".into(),
+            }),
+            "toolResult",
+            json!({"text":"done"}),
+        ),
+    ] {
+        let serve = async {
+            let (query, reply) = desktop.recv().await.unwrap();
+            let Action::FinishWrite {
+                caller,
+                ticket: received,
+            } = query.action
+            else {
+                panic!("expected a poll")
+            };
+            assert_eq!(caller, owner);
+            assert_eq!(query.project, project);
+            assert_eq!(received, ticket);
+            assert!(reply.send(answer).is_ok());
+        };
+        let (result, ()) = tokio::join!(poll(finish.clone()), serve);
+        assert_eq!(result.unwrap()[field], expected);
+    }
+    state.mail.write().unwrap().clear();
+    assert!(
+        apps::check_write(&state, Some(&signed), check(checked))
+            .await
+            .is_err()
+    );
+    assert!(poll(finish).await.is_err());
+    assert!(desktop.is_empty());
 }

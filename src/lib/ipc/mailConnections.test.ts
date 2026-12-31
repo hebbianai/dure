@@ -17,6 +17,7 @@ describe("custom MCP addresses", () => {
 	it("translates only known refusal codes", () => {
 		expect(mailError("custom_invalid_address")).toBe("settings.custom.invalid");
 		expect(mailError("custom_no_self_registration")).toBe("settings.custom.registration");
+		expect(mailError("custom_no_tools")).toBe("settings.custom.noTools");
 		expect(mailError("custom_no_read_only_tools")).toBe("settings.custom.noTools");
 		expect(mailError("custom_no_read_only_tools: secret")).toBe("settings.apps.unavailable");
 	});

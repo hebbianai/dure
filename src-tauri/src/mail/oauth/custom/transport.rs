@@ -131,6 +131,7 @@ pub(super) fn pinned_until(url: &Url, deadline: Instant) -> Result<Client, Error
     let host = url.domain().ok_or(Error::SignIn)?;
     let addrs = resolve_until(url, deadline)?;
     private_builder_until(deadline)?
+        .retry(reqwest::retry::never())
         .resolve_to_addrs(host, &addrs)
         .build()
         .map_err(|_| Error::Unavailable)

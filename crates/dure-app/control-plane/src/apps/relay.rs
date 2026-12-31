@@ -9,7 +9,7 @@ use crate::{BackendRequest, ServiceState, backend_request_response};
 use dure_app::app_sign_in::relay::{
     AnswerV1 as Answer, CAPABILITY, CUSTOM_CAPABILITY, ISSUES_CAPABILITY, MAX_CUSTOM_ACCOUNTS,
     MAX_ISSUE_ACCOUNTS, MAX_MAIL_ACCOUNTS, MAX_QUERY_BYTES, ServiceV1 as Service,
-    SnapshotV1 as Snapshot,
+    SnapshotV1 as Snapshot, WRITE_CAPABILITY,
 };
 use dure_backend_client::{WipedBytes, local_stream::LocalStream, peer, read_bounded_line};
 use serde_json::json;
@@ -36,6 +36,7 @@ fn install<'a>(
     desktop: mpsc::Sender<Job>,
     scope_id: &str,
     catalog: &ProjectCatalog,
+    writer: Option<&peer::Exact>,
 ) -> Option<Registered<'a>> {
     let count = |service| {
         snapshot
@@ -70,6 +71,7 @@ fn install<'a>(
             account: grant.account,
             projects: grant.projects,
             desktop: desktop.clone(),
+            writer: writer.cloned(),
         };
         if next.insert(grant.connection_id, Arc::new(entry)).is_some() {
             return None;
@@ -81,6 +83,13 @@ fn install<'a>(
     }
     *current = next;
     Some(Registered(mail))
+}
+
+pub(crate) fn signed_desktop(
+    stream: &LocalStream,
+    opened: Option<&peer::Program>,
+) -> Option<peer::Exact> {
+    peer::desktop(stream).filter(|signed| opened.is_some_and(|opened| opened.runs_as(signed)))
 }
 
 pub(crate) async fn register(
@@ -100,8 +109,7 @@ pub(crate) async fn register(
         return None;
     }
     // The app opened this connection itself.
-    let signed = peer::desktop(desktop.get_ref())
-        .filter(|signed| opened.is_some_and(|opened| opened.runs_as(signed)))?;
+    let signed = signed_desktop(desktop.get_ref(), opened)?;
     let snapshot: Snapshot = serde_json::from_value(request.body).ok()?;
     for grant in &snapshot.grants {
         let capability = match grant.service {
@@ -120,7 +128,19 @@ pub(crate) async fn register(
     }
     let (send, mut jobs) = super::queue();
     let catalog = crate::projects_catalog_before_effects(state).await.ok()?;
-    let _registered = install(&state.mail, snapshot, send, &state.scope_id, &catalog)?;
+    let writes = request
+        .expected
+        .required_capabilities
+        .iter()
+        .any(|cap| cap == WRITE_CAPABILITY);
+    let _registered = install(
+        &state.mail,
+        snapshot,
+        send,
+        &state.scope_id,
+        &catalog,
+        writes.then_some(&signed),
+    )?;
     let hello = backend_request_response(
         &state.descriptor,
         &request.request_id,
@@ -246,6 +266,7 @@ mod tests {
                 tx.clone(),
                 scope_id,
                 catalog,
+                None,
             )
         };
         let custom = |count| {

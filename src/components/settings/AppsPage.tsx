@@ -76,8 +76,8 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 		<section aria-label={name} className="flex min-w-0 flex-col gap-3 border-t pt-5 text-xs [overflow-wrap:anywhere]">
 			<SettingRow title={name} desc={custom
 				? name !== host && host
-					? <><bdi>{host}</bdi> · <span>{t("settings.custom.readOnly")}</span></>
-					: <span>{t("settings.custom.readOnly")}</span>
+					? <><bdi>{host}</bdi> · <span>{t("settings.custom.ask")}</span></>
+					: <span>{t("settings.custom.ask")}</span>
 				: issues ? issuesHost : name !== address && address}>
 				{!recovering && !confirm && (
 					<Button size="xs" variant="ghost" className="text-muted-foreground" disabled={disabled} onClick={() => ask({ id })}>

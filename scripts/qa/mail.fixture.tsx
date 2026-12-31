@@ -1,4 +1,8 @@
 import { createRoot } from "react-dom/client";
+import { WorkReviewAsks } from "@/components/work/WorkAgentAsks";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { managedAgentFixture } from "@/test/agentFixtures";
+import { useStore } from "@/store";
 import { AppsPage } from "@/components/settings/AppsPage";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
@@ -39,10 +43,27 @@ bridge.invoke = async (command, args = {}) => {
 	return invoke(command, args);
 };
 
+const editor = managedAgentFixture({ name: "Editor", projectId: garden.id });
+const write = scene.startsWith("write-");
+if (write) {
+	const status = scene === "write-allowed" ? "allowed" : scene === "write-denied" ? "denied"
+		: scene === "write-expired" ? "expired" : scene === "write-uncertain" ? "uncertain" : "waiting";
+	useStore.setState({ agents: [editor], projects: [{ id: garden.id, name: "Garden", path: "/garden", kind: "local", isRepo: true }] });
+	useAgentAttention.setState({ appWrites: [{
+		id: "f".repeat(32), agentId: editor.id, projectId: garden.id, name: custom.name, address: custom.address,
+		host: "docs.example.org:8443", tool: "add_comment", description: "Adds a comment to a page.",
+		arguments: JSON.stringify({ page: "Spring plans", text: "Ready for review." }, null, 2),
+		status, askedMs: Date.now(), repeat: scene === "write-repeat",
+		answeredMs: status === "waiting" ? null : new Date().setHours(14, 5, 0, 0),
+	}] });
+}
+
 const root = document.getElementById("root");
 if (root) createRoot(root).render(
 	<TooltipProvider>
-		<div className="h-screen overflow-y-auto bg-background text-foreground" style={{ padding: 32 }}><AppsPage /></div>
+		{write
+			? <div className="@container/chat h-screen bg-background py-4 text-foreground"><WorkReviewAsks agent={editor} /></div>
+			: <div className="h-screen overflow-y-auto bg-background text-foreground" style={{ padding: 32 }}><AppsPage /></div>}
 	</TooltipProvider>,
 );
 if (scene === "disconnect" || scene === "grant" || scene === "recovery") {

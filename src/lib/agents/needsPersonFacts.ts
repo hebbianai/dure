@@ -5,6 +5,8 @@
 // lead to them read it as `readWorkNeedsPerson` narrows it.
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { appWriteFor } from "@/lib/agents/appWrites";
+import type { AppWriteRequest } from "@/lib/ipc/appWrites";
 import type { WaitingReview } from "@/lib/ipc/dureProjects";
 import type {
 	AgentDisplayState,
@@ -75,6 +77,7 @@ let mapCache: {
 	waitingSince?: Readonly<Record<string, number>>;
 	failures?: AgentExitFailures;
 	waitingReviews?: readonly WaitingReview[];
+	appWrites?: readonly AppWriteRequest[];
 	recoveryWaits?: Readonly<Record<string, number>>;
 	waitsForLead?: Readonly<Record<string, true>>;
 	restingAfterFailure?: Readonly<Record<string, RestingAfterFailure>>;
@@ -89,6 +92,7 @@ function needsPersonFor(
 	waitingSince: Readonly<Record<string, number>>,
 	failures: AgentExitFailures,
 	waitingReviews: readonly WaitingReview[],
+	appWrites: readonly AppWriteRequest[],
 	recoveryWaits: Readonly<Record<string, number>>,
 	waitsForLead: Readonly<Record<string, true>>,
 	restingAfterFailure: Readonly<Record<string, RestingAfterFailure>>,
@@ -99,6 +103,7 @@ function needsPersonFor(
 		mapCache.waitingSince === waitingSince &&
 		mapCache.failures === failures &&
 		mapCache.waitingReviews === waitingReviews &&
+		mapCache.appWrites === appWrites &&
 		mapCache.recoveryWaits === recoveryWaits &&
 		mapCache.waitsForLead === waitsForLead &&
 		mapCache.restingAfterFailure === restingAfterFailure
@@ -112,7 +117,15 @@ function needsPersonFor(
 			if (local.has(authorId)) reviewAskedMs.set(authorId, Math.min(askedMs, reviewAskedMs.get(authorId) ?? Infinity));
 		}
 	}
+	const appAskedMs = new Map<string, number>();
+	for (const request of appWrites) {
+		if (request.status === "waiting" && agents.some((agent) => appWriteFor(agent, request))) {
+			const { agentId, askedMs } = request;
+			appAskedMs.set(agentId, Math.min(askedMs, appAskedMs.get(agentId) ?? Infinity));
+		}
+	}
 	const next = deriveNeedsPerson(agents, {
+		appAskedMs,
 		reviewAskedMs,
 		displayStates,
 		waitingSince,
@@ -122,7 +135,7 @@ function needsPersonFor(
 		restingAfterFailure,
 	});
 	const value = sameNeedsPersonMap(mapCache.value, next) ? mapCache.value : next;
-	mapCache = { agents, displayStates, waitingSince, waitingReviews, failures, recoveryWaits, waitsForLead, restingAfterFailure, value };
+	mapCache = { agents, displayStates, waitingSince, waitingReviews, appWrites, failures, recoveryWaits, waitsForLead, restingAfterFailure, value };
 	return value;
 }
 
@@ -136,6 +149,7 @@ export function readNeedsPerson(): NeedsPersonMap {
 		attention.waitingSince,
 		selectAgentExitFailures(state),
 		attention.waitingReviews,
+		attention.appWrites,
 		attention.recoveryWaits,
 		attention.waitsForLead,
 		attention.restingAfterFailure,
