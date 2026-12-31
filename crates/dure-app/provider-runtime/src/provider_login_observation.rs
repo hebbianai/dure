@@ -15,6 +15,7 @@ use dure_app::{
     ProviderAccountWeekV1, ProviderOrganizationKindV1, ProviderOrganizationV1,
     ProviderRecoverySignedOutV1,
 };
+pub use dure_provider_profile::claude_login::{ClaudeAuthStatus, claude_auth_status_detail};
 use dure_provider_profile::login_usage::{
     ANTIGRAVITY_USAGE_CHECK, CODEX_LOGIN_EXPIRED, CODEX_NOT_SIGNED_IN, LoginUsageLocation,
     ResetWindowKindV1, UsageWindowV1, read_json, read_login_usage, shown_identifier,
@@ -839,69 +840,6 @@ pub(crate) fn observe(
             .unwrap_or_default(),
         _ => ProviderLoginObservationV1::default(),
     }
-}
-
-/// What Claude Code's `auth status --json` reported about the login.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ClaudeAuthStatus {
-    SignedIn { login_expires_at_ms: Option<i64> },
-    NotSignedIn,
-    Expired { expired_at_ms: i64 },
-}
-
-impl ClaudeAuthStatus {
-    pub fn is_signed_in(self) -> bool {
-        matches!(self, Self::SignedIn { .. })
-    }
-
-    pub fn login_expires_at_ms(self) -> Option<i64> {
-        match self {
-            Self::SignedIn {
-                login_expires_at_ms,
-            } => login_expires_at_ms,
-            Self::NotSignedIn | Self::Expired { .. } => None,
-        }
-    }
-
-    pub(crate) fn signed_out_detail(self) -> Option<LoginSignedOutV1> {
-        match self {
-            Self::SignedIn { .. } => None,
-            Self::NotSignedIn => Some(LoginSignedOutV1 {
-                since_ms: None,
-                last_seen: Some(SignedOutObservation::NotSignedIn),
-            }),
-            Self::Expired { expired_at_ms } => Some(LoginSignedOutV1 {
-                since_ms: Some(expired_at_ms),
-                last_seen: Some(SignedOutObservation::LoginExpired),
-            }),
-        }
-    }
-}
-
-/// Claude Code's own `auth status --json` answer: not logged in, or a login
-/// past `loginExpiresAt` (its refresh token's end), is signed out. A future
-/// `loginExpiresAt` is kept alongside `SignedIn`.
-pub(crate) fn claude_auth_status_detail(
-    output: &[u8],
-    observed_at_ms: i64,
-) -> Option<ClaudeAuthStatus> {
-    let status: Value = serde_json::from_slice(output).ok()?;
-    if !status.get("loggedIn")?.as_bool()? {
-        return Some(ClaudeAuthStatus::NotSignedIn);
-    }
-    let expires_at = status
-        .get("loginExpiresAt")
-        .and_then(Value::as_str)
-        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .map(|at| at.timestamp_millis());
-    Some(match expires_at {
-        Some(expired_at_ms) if expired_at_ms <= observed_at_ms => {
-            ClaudeAuthStatus::Expired { expired_at_ms }
-        }
-        login_expires_at_ms => ClaudeAuthStatus::SignedIn {
-            login_expires_at_ms,
-        },
-    })
 }
 
 /// When a credential file was last written.

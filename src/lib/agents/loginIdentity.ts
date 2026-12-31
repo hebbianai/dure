@@ -1,36 +1,71 @@
-/**
- * 로그인 credential 정체성(이메일·플랜) 조회 훅 — 팝오버가 열릴 때만 마운트되는
- * 위치에서 쓰고, 같은 대상은 60초 캐시로 IPC 왕복을 아낀다. 계정 전환/재로그인
- * 반영은 캐시 만료로 충분하다(표시용 정보).
- */
-import { useEffect, useMemo, useState } from "react";
+/** The latest local identity per login in this window, shared by every surface. */
+import { useLayoutEffect, useMemo } from "react";
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { accountLoginIdentity, type AccountLoginIdentity } from "@/lib/ipc";
 import type { Provider } from "@/types";
 
-// 짧게 둔다: 같은 dir에 재로그인하면(계정 전환이 아니라 로그인 교체) 키가
-// 그대로라 캐시가 이전 이메일을 보여줄 수 있다 — 표시용이므로 TTL로 자가
-// 치유하되 그 창을 20초로 제한한다.
 const TTL_MS = 20_000;
-const cache = new Map<string, { at: number; value: AccountLoginIdentity }>();
-/** Per login of this window: which read of it is due, so what shows it reads it
- * again, and when a sign-in to it last worked here. */
-const useLogins = create<Readonly<Record<string, { due: number; signedInAtMs?: number }>>>()(() => ({}));
+type Login = {
+  value?: AccountLoginIdentity | null;
+  at?: number;
+  pending?: Promise<AccountLoginIdentity>;
+  signedInAtMs?: number;
+};
+const useLogins = create<Readonly<Record<string, Login>>>()(() => ({}));
 
 export function loginIdentityKey(provider: Provider, dir: string | undefined): string {
   return `${provider}|${dir ?? ""}`;
 }
 
-function freshCachedIdentity(key: string): AccountLoginIdentity | undefined {
-  const hit = cache.get(key);
-  return hit && Date.now() - hit.at < TTL_MS ? hit.value : undefined;
+type LocalLogin = { provider: Provider; dir: string | undefined; key: string };
+const visible = new Map<string, { login: LocalLogin; readers: number }>();
+
+function read({ provider, dir, key }: LocalLogin): void {
+  const last = useLogins.getState()[key];
+  if (last?.pending) return;
+  // A sign-out can change outside this window. Hide it until confirmed again.
+  const previous = last?.value?.status === "unauthenticated" ? undefined : last?.value;
+  if (previous && last.at !== undefined && Date.now() - last.at < TTL_MS) return;
+
+  const pending = accountLoginIdentity(provider, dir);
+  useLogins.setState({ [key]: { ...last, value: previous, pending } });
+  const finish = (value: AccountLoginIdentity | null, at: number | undefined) => {
+    const current = useLogins.getState()[key];
+    // Invalidation retires the pending read even if it finishes last.
+    if (current?.pending !== pending) return;
+    useLogins.setState({ [key]: { ...current, value, at, pending: undefined } });
+  };
+  void pending.then(
+    (value) => finish(value, Date.now()),
+    () => finish(previous ?? null, last?.at),
+  );
+}
+
+function recheckSignedOut(): void {
+  for (const { login } of visible.values()) {
+    if (useLogins.getState()[login.key]?.value?.status === "unauthenticated") read(login);
+  }
+}
+
+function watch(login: LocalLogin): () => void {
+  if (!visible.size) window.addEventListener("focus", recheckSignedOut);
+  const entry = visible.get(login.key) ?? { login, readers: 0 };
+  entry.readers++;
+  visible.set(login.key, entry);
+  read(login);
+  return () => {
+    if (--entry.readers === 0) visible.delete(login.key);
+    if (!visible.size) window.removeEventListener("focus", recheckSignedOut);
+  };
 }
 
 /** Reads a login anew where it is shown: it may have changed outside Dure. */
 export function rereadLoginIdentity(provider: Provider, dir: string | undefined): void {
   const key = loginIdentityKey(provider, dir);
-  cache.delete(key);
-  useLogins.setState((logins) => ({ [key]: { ...logins[key], due: (logins[key]?.due ?? 0) + 1 } }));
+  useLogins.setState((logins) => ({ [key]: { signedInAtMs: logins[key]?.signedInAtMs } }));
+  const entry = visible.get(key);
+  if (entry) read(entry.login);
 }
 
 /** A login of this computer by its folder, or one a server keeps, by its
@@ -42,7 +77,7 @@ const loginKey = ({ provider, dir, server }: SignedInLogin) =>
 
 export function noteLoginSignedIn(login: SignedInLogin): void {
   const key = loginKey(login);
-  useLogins.setState((logins) => ({ [key]: { due: logins[key]?.due ?? 0, signedInAtMs: Date.now() } }));
+  useLogins.setState((logins) => ({ [key]: { ...logins[key], signedInAtMs: Date.now() } }));
 }
 
 /** When a sign-in to the login last worked in this window. */
@@ -65,44 +100,14 @@ export function useLoginIdentity(
   provider: Provider | undefined,
   dir: string | undefined,
 ): AccountLoginIdentity | null | undefined {
-  const shown = provider && loginIdentityKey(provider, dir);
-  const due = useLogins((logins) => (shown ? (logins[shown]?.due ?? 0) : 0));
-  const [read, setRead] = useState<{ key: string; due: number; value: AccountLoginIdentity | null }>();
-  useEffect(() => {
-    if (!provider || !shown) return;
-    const hit = freshCachedIdentity(shown);
-    if (hit) {
-      setRead({ key: shown, due, value: hit });
-      return;
-    }
-    let stale = false;
-    const startedDue = due;
-    accountLoginIdentity(provider, dir)
-      .then((value) => {
-        if (stale || (useLogins.getState()[shown]?.due ?? 0) !== startedDue) return;
-        cache.set(shown, { at: Date.now(), value });
-        setRead({ key: shown, due: startedDue, value });
-      })
-      .catch(() => {
-        // Keep a prior read from the same epoch; never preserve a pre-invalidation read.
-        if (stale || (useLogins.getState()[shown]?.due ?? 0) !== startedDue) return;
-        setRead((last) =>
-          last?.key === shown && last.due === startedDue
-            ? last
-            : { key: shown, due: startedDue, value: null },
-        );
-      });
-    return () => {
-      stale = true;
-    };
-  }, [provider, dir, shown, due]);
-  // One being read again stays as it was until then.
-  if (!shown) return null;
-  return read?.key === shown ? read.value : undefined;
+  const key = provider && loginIdentityKey(provider, dir);
+  useLayoutEffect(() => {
+    if (provider && key) return watch({ provider, dir, key });
+  }, [provider, dir, key]);
+  return useLogins((logins) => key ? logins[key]?.value : null);
 }
 
-/** Reads login identities for local directories when `enabled` is true, reusing
- * the shared TTL cache and sign-in timestamps without issuing calls while closed. */
+/** A closed menu still follows shared results, but requests no reads. */
 export function useLoginIdentities(
   provider: Provider,
   dirs: readonly (string | undefined)[],
@@ -111,71 +116,32 @@ export function useLoginIdentities(
   identities: ReadonlyMap<string, AccountLoginIdentity | null | undefined>;
   signedInAt: ReadonlyMap<string, number>;
 } {
-  const dirStamp = dirs.map((dir) => dir ?? "\0").join("\u0001");
+  const dirStamp = JSON.stringify(dirs);
   const entries = useMemo(() => {
-    const seen = new Set<string>();
-    return dirs.flatMap((dir) => {
+    const unique = new Map<string, LocalLogin>();
+    for (const dir of dirs) {
       const key = loginIdentityKey(provider, dir);
-      if (seen.has(key)) return [];
-      seen.add(key);
-      return [{ key, dir }];
-    });
-  }, [provider, dirStamp]);
-  const loginsStamp = useLogins((logins) =>
-    entries.map(({ key }) => `${logins[key]?.due ?? 0}:${logins[key]?.signedInAtMs ?? ""}`).join(","),
-  );
-  const [reads, setReads] = useState<
-    Readonly<Record<string, { due: number; value: AccountLoginIdentity | null }>>
-  >({});
-
-  useEffect(() => {
-    void loginsStamp;
-    if (!enabled) return;
-    let stale = false;
-    for (const { key, dir } of entries) {
-      const startedDue = useLogins.getState()[key]?.due ?? 0;
-      const hit = freshCachedIdentity(key);
-      if (hit) {
-        setReads((prev) =>
-          prev[key]?.due === startedDue && prev[key]?.value === hit
-            ? prev
-            : { ...prev, [key]: { due: startedDue, value: hit } },
-        );
-        continue;
-      }
-      accountLoginIdentity(provider, dir)
-        .then((value) => {
-          if (stale || (useLogins.getState()[key]?.due ?? 0) !== startedDue) return;
-          cache.set(key, { at: Date.now(), value });
-          setReads((prev) => ({ ...prev, [key]: { due: startedDue, value } }));
-        })
-        .catch(() => {
-          if (stale || (useLogins.getState()[key]?.due ?? 0) !== startedDue) return;
-          setReads((prev) =>
-            prev[key]?.due === startedDue
-              ? prev
-              : { ...prev, [key]: { due: startedDue, value: null } },
-          );
-        });
+      unique.set(key, { provider, dir, key });
     }
+    return [...unique.values()];
+  }, [provider, dirStamp]);
+  const logins = useLogins(useShallow((all) => entries.map(({ key }) => all[key])));
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    const stops = entries.map(watch);
     return () => {
-      stale = true;
+      for (const stop of stops) stop();
     };
-  }, [provider, entries, loginsStamp, enabled]);
+  }, [entries, enabled]);
 
   return useMemo(() => {
     const identities = new Map<string, AccountLoginIdentity | null | undefined>();
     const signedInAt = new Map<string, number>();
-    const logins = useLogins.getState();
-    for (const { key } of entries) {
-      const currentDue = logins[key]?.due ?? 0;
-      const retained = reads[key];
-      const retainedValue =
-        retained && retained.due === currentDue ? retained.value : undefined;
-      identities.set(key, freshCachedIdentity(key) ?? retainedValue);
-      const at = logins[key]?.signedInAtMs;
-      if (at !== undefined) signedInAt.set(key, at);
-    }
+    entries.forEach(({ key }, index) => {
+      const login = logins[index];
+      identities.set(key, login?.value);
+      if (login?.signedInAtMs !== undefined) signedInAt.set(key, login.signedInAtMs);
+    });
     return { identities, signedInAt };
-  }, [entries, reads, loginsStamp]);
+  }, [entries, logins]);
 }
