@@ -96,6 +96,22 @@ pub fn ssh_arguments(
     identity_file: Option<&Path>,
     proxy_command: Option<&str>,
 ) -> Result<Vec<String>, DureBackendTransportError> {
+    gateway_arguments(
+        selected,
+        known_hosts_file,
+        identity_file,
+        proxy_command,
+        "gateway",
+    )
+}
+
+pub(super) fn gateway_arguments(
+    selected: &SelectedProfile,
+    known_hosts_file: &Path,
+    identity_file: Option<&Path>,
+    proxy_command: Option<&str>,
+    command: &'static str,
+) -> Result<Vec<String>, DureBackendTransportError> {
     let ProfileTransport::Ssh { host, endpoint, .. } = &selected.profile.transport else {
         return Err(endpoint_unsupported());
     };
@@ -134,7 +150,7 @@ pub fn ssh_arguments(
                 "--".into(),
                 host.clone(),
                 DURE_CONTROL_PLANE_GATEWAY.into(),
-                "gateway".into(),
+                command.into(),
                 "--socket-hex".into(),
                 socket_hex,
                 "--expected-generation".into(),

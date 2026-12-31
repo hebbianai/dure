@@ -72,7 +72,7 @@ import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { giveKept, keptFor } from "@/lib/ipc/keptValues";
 import { serverPhoneCheck } from "@/lib/ipc/hostPhones";
-import { secretCalls } from "@/lib/ipc/personalWorkspace";
+import { secretCalls, serverOnce } from "@/lib/ipc/personalWorkspace";
 import { channelsSnapshot } from "@/lib/team/client/channelsSource";
 import { createSecretActions } from "@/lib/team/client/secretActions";
 import type { TeamClient } from "@/lib/team/client/teamClient";
@@ -567,8 +567,8 @@ function ClientSource({
 	const actions = useMemo(
 		() => ({
 			...directConversationActions(store, client, files),
-			...(server === undefined ? {} : { watchAnsweringPhone: serverPhoneCheck(profile) }),
-			...(secrets ? { secrets: createSecretActions(secretCalls, secrets, keepsSecrets && { list: keptFor, give: giveKept }) } : {}),
+			...(server === undefined ? {} : { watchAnsweringPhone: serverPhoneCheck(profile), serverOnce: serverOnce(profile) }),
+			...(server === undefined && secrets ? { secrets: createSecretActions(secretCalls, secrets, keepsSecrets && { list: keptFor, give: giveKept }) } : {}),
 		}),
 		[store, client, files, secrets, keepsSecrets, profile, server],
 	);

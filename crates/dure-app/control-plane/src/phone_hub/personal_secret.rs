@@ -21,8 +21,8 @@
 //! operation is served only on this computer's socket, never through the
 //! phone hub, and nothing logs its body. Its other requests are the
 //! person's, which any process of the person's may send over that socket
-//! as it may `team.personal_command`; the SSH gateway relays bytes to it
-//! too, so the app sends no give to a server's backend (#2843 PR 2b).
+//! as it may `team.personal_command`. A remote desktop uses a dedicated
+//! verified gateway for a typed answer to an exact card (#4625).
 //!
 //! Only a timed offer permits repeated releases. Every value goes on take-back,
 //! at its deadline, or when this backend stops. A value the app kept for the
@@ -37,6 +37,7 @@ use std::collections::HashMap;
 mod answer;
 mod offer;
 pub(super) mod phone;
+mod server;
 mod waiting;
 use dure_hub_protocol::secret::{self as protocol, Refusal as SecretRefusal};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -442,8 +443,19 @@ impl Secrets {
     }
 
     /// Reserve a slot before asking the host. No value enters it yet.
-    fn reserve(&self, mut given: Given) -> Result<Slot, SecretRefusal> {
+    fn reserve(&self, given: Given) -> Result<Slot, SecretRefusal> {
+        self.reserve_for(given, None)
+    }
+
+    fn reserve_for(
+        &self,
+        mut given: Given,
+        preview: Option<server::Preview<'_>>,
+    ) -> Result<Slot, SecretRefusal> {
         let (mut kept, now_ms) = self.0.kept();
+        if preview.is_some_and(|shown| !shown.allows(now_ms, &given)) {
+            return Err(SecretRefusal::TargetUnavailable);
+        }
         if kept.iter().any(|it| it.is(&given.conversation, given.seq)) {
             return Err(SecretRefusal::SettledCard);
         }
@@ -848,6 +860,12 @@ pub(crate) async fn dispatch(
     request_id: &str,
     required: &[String],
 ) -> Result<Value, BackendDispatchError> {
+    if required
+        .iter()
+        .any(|name| name == dure_backend_client::SERVER_ONCE)
+    {
+        return server::dispatch(state, body).await;
+    }
     let request = Request::deserialize(body).map_err(|_| invalid("request"))?;
     // The app names one capability a request. A backend with this one has the rest.
     let keeps = required.iter().any(|it| it == KEPT);
@@ -1043,6 +1061,15 @@ async fn card_states(
             .into_iter()
             .collect());
     }
+    with_releases(&opened, conversation, seq, cards).await
+}
+
+async fn with_releases(
+    opened: &crate::team::Opened,
+    conversation: ResourceId,
+    seq: Option<u64>,
+    mut cards: Vec<Value>,
+) -> Result<Vec<Value>, BackendDispatchError> {
     let used = opened
         .used_secrets(conversation, seq, MOST_KEPT)
         .await

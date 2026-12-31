@@ -104,6 +104,7 @@
       "agent_runtime.wake.message.v1",
       "agent_secret.kept.v1",
       "agent_secret.release_once.v1",
+      "agent_secret.server_once.v1",
       "agent_secret.send_first.v1",
       "agent_secret.until.v1",
       "agent_secret.send_first_until.v1",

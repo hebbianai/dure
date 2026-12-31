@@ -73,6 +73,7 @@ pub(super) async fn give_value(
 pub(super) enum From<'a> {
     Desktop(Option<i64>, Option<Kept>),
     Phone(&'a AgentRef, protocol::Source, Option<i64>),
+    Server(server::Preview<'a>),
 }
 
 pub(super) async fn stage(
@@ -83,7 +84,17 @@ pub(super) async fn stage(
     client_id: ClientId,
     from: From<'_>,
 ) -> Result<Answer, BackendDispatchError> {
+    let mut preview = None;
     let (expected, source, deadline_ms, kept) = match from {
+        From::Server(shown) => {
+            preview = Some(shown);
+            (
+                Some(&shown.card.agent),
+                protocol::Source::Computer {},
+                None,
+                None,
+            )
+        }
         From::Desktop(at, kept) => (None, protocol::Source::Computer {}, at, kept),
         From::Phone(agent, source, at) => (Some(agent), source, at, None),
     };
@@ -154,7 +165,7 @@ pub(super) async fn stage(
         entry,
         state: Holding::Pending(client_id.clone()),
     };
-    let slot = match secrets.reserve(given) {
+    let slot = match secrets.reserve_for(given, preview) {
         Ok(slot) => slot,
         Err(SecretRefusal::SettledCard) => {
             // A repeat can read the open question before the first answer commits.

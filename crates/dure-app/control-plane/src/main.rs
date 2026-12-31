@@ -246,7 +246,7 @@ fn parse_args() -> Command {
             })
         };
     }
-    if command == "gateway" {
+    if command == "gateway" || command == "server-once" {
         let mut socket_hex = None;
         let mut expected_generation = None;
         while let Some(argument) = arguments.next() {
@@ -257,6 +257,7 @@ fn parse_args() -> Command {
             }
         }
         return Command::Gateway(GatewayOptions {
+            server_once: command == "server-once",
             socket_path: decode_gateway_socket_hex(&socket_hex.unwrap_or_else(|| usage()))
                 .unwrap_or_else(|_| usage()),
             expected_generation: expected_generation.unwrap_or_else(|| usage()),

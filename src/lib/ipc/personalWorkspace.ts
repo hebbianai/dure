@@ -7,6 +7,8 @@ import { PRESENTED_MEDIA_SCHEME } from "@/lib/files/presentedMedia";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { readTeamError } from "@/lib/team/client/contract";
 import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/personalTeamClient";
+import { readHeldSecrets } from "@/lib/team/client/askContract";
+import type { ServerOnce } from "@/lib/team/teamModel";
 import type { SecretCalls } from "@/lib/team/client/secretActions";
 import { record } from "@/lib/team/client/wireReaders";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
@@ -77,6 +79,38 @@ export const workspaceCalls = (backend: WorkspaceBackend) =>
 	}) satisfies PersonalCalls & FileCalls;
 
 export const personalCalls = workspaceCalls(HERE);
+
+// Loading a conversation may reveal several recent answers. Only one
+// inspection per server may start a login at a time. Never queue a value.
+const inspecting = new Map<string, Promise<void>>();
+
+async function inspectInOrder<T>(profile: string, read: () => Promise<T>): Promise<T> {
+	const previous = inspecting.get(profile) ?? Promise.resolve();
+	const result = previous.then(read);
+	const done = result.then(() => {}, () => {});
+	inspecting.set(profile, done);
+	try {
+		return await result;
+	} finally {
+		if (inspecting.get(profile) === done) inspecting.delete(profile);
+	}
+}
+
+/** The native command opens a separate verified connection for each call. */
+export function serverOnce(profile: string): ServerOnce {
+	return async (card, action, binding) => {
+		if (!profile || profile === LOCAL_BACKEND_PROFILE) throw new Error("missing server");
+		const call = () => askWorkspace({ profile }, "secret", { card, action, binding });
+		const reply = record(await ("inspect" in action ? inspectInOrder(profile, call) : call()));
+		if (reply?.noRoom === true) throw { because: "no_room" };
+		const cards = readHeldSecrets(reply);
+		if (!reply || typeof reply.binding !== "string" || !reply.binding || (binding && reply.binding !== binding)
+			|| typeof reply.nowMs !== "number" || !Number.isSafeInteger(reply.nowMs)
+			|| typeof reply.ready !== "boolean" || !cards || cards.length > 1 || (cards[0] && cards[0].seq !== card.seq))
+			throw new Error("invalid preview");
+		return { binding: reply.binding, ready: reply.ready, held: cards[0], nowMs: reply.nowMs };
+	};
+}
 
 /** The person's part in a value an agent's command asks for (#2843):
  * this computer's backend alone takes it, and holds it in memory. */
