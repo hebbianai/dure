@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	profiles: vi.fn(),
+	listBranches: vi.fn(),
 	run: vi.fn(),
 	present: vi.fn(),
 	gitExecLocal: vi.fn(),
@@ -52,7 +53,7 @@ vi.mock("@/lib/sessions/launch/managedAgentFirstStart", () => ({
 }));
 
 vi.mock("@/lib/ipc", () => ({
-	listBranches: async () => [],
+	listBranches: mocks.listBranches,
 	scanWorktrees: async () => [],
 	gitExecLocal: mocks.gitExecLocal,
 	copyClaudeSession: mocks.copyClaudeSession,
@@ -118,6 +119,7 @@ function localBackend(supportsFork: boolean) {
 
 beforeEach(() => {
 	mocks.profiles.mockReset();
+	mocks.listBranches.mockReset().mockResolvedValue([]);
 	localBackend(false);
 	mocks.gitExecLocal
 		.mockReset()
@@ -311,6 +313,18 @@ describe("local fork Run", () => {
 			TERM: "yes",
 		});
 		expect(mocks.run).not.toHaveBeenCalled();
+	});
+
+	it("skips the name of a removed fork whose branch is still there", async () => {
+		localBackend(true);
+		mocks.listBranches.mockResolvedValue([
+			{ name: "agent/codex-source-fork", isRemote: false, isCurrent: false },
+		]);
+		await forkAgent(source.id, "codex");
+		expect(mocks.run.mock.calls[0][0]).toMatchObject({
+			agentName: "codex-source-fork-2",
+			worktree: { branch: "agent/codex-source-fork-2" },
+		});
 	});
 
 	it("surfaces a failed Run without starting a second fork", async () => {
