@@ -58,6 +58,24 @@ updates:
       # live.cjs, the version in serve-sim-LICENSE and a run with a real
       # simulator (#5500).
       - dependency-name: serve-sim
+      # 3.15 renders no Chat timeline rows in the tests, and a reader in the
+      # middle of the history loses their place in WebKit while an answer
+      # streams (#5508).
+      - dependency-name: "@tanstack/react-virtual"
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
+      # Each needs changes of ours first: biome 2.6 finds 51 errors in the
+      # code (#5501), knip 6.59 new unused exports and settings (#5509).
+      # Patch releases still come.
+      - dependency-name: "@biomejs/biome"
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
+      - dependency-name: knip
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
   # Every Cargo workspace with its own Cargo.lock. The workspaces path-depend
   # on one another (the desktop and mobile adapters link Hmux and app-core
   # crates, and Hmux's [workspace.dependencies] reach every lockfile holding an
