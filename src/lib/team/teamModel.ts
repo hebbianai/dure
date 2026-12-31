@@ -736,6 +736,8 @@ export interface TeamChannelsActions {
 	 * this computer's backend while it says it holds such values. Without
 	 * it, a secret card shows its words and where to give it. */
 	secrets?: TeamSecretActions;
+	/** Whether this server lists a directly paired phone allowed to answer. */
+	phoneCanAnswer?(): Promise<boolean>;
 	markRead(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	/** Takes someone else's message down, as an owner, once the person
 	 * confirmed it at the system's prompt. */

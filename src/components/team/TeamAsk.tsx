@@ -184,19 +184,34 @@ const SECRET_NOTE = {
 	gone: "team.secret.gone",
 } as const;
 
-/** Where a value can't be given from here: in Work on the computer the
- * agent's backend runs on, named whole as the person calls it where this
- * app knows the name. */
-function GiveItOn({ computer }: { computer: string | undefined }) {
-	if (computer === undefined) return <p className="m-0 text-muted-foreground">{t("team.secret.elsewhereUnnamed")}</p>;
-	const [before, after] = tAround("team.secret.elsewhere", "computer");
+/** Keep the person's server name whole in both kinds of request. */
+function ServerLine({ server, words }: { server: string; words: string }) {
+	const [before, after] = tAround(words, "server");
 	return (
 		<p className="m-0 text-muted-foreground">
 			{before}
-			<WholeWords text={computer} />
+			<WholeWords text={server} />
 			{after}
 		</p>
 	);
+}
+
+function GiveItOn({ computer }: { computer: string | undefined }) {
+	const { actions: { phoneCanAnswer } } = useTeamChannels();
+	const [confirmed, setConfirmed] = useState<typeof phoneCanAnswer>();
+	useEffect(() => {
+		if (!phoneCanAnswer || computer === undefined) return;
+		let current = true;
+		void phoneCanAnswer().then((allowed) => {
+			if (current && allowed) setConfirmed(() => phoneCanAnswer);
+		});
+		return () => { current = false; };
+	}, [computer, phoneCanAnswer]);
+	if (computer === undefined) return <p className="m-0 text-muted-foreground">{t("team.secret.elsewhereUnnamed")}</p>;
+	return <>
+		<ServerLine server={computer} words="team.secret.server" />
+		{confirmed && confirmed === phoneCanAnswer && <ServerLine server={computer} words="team.secret.serverPhone" />}
+	</>;
 }
 
 /** A line whose words hold `code` at `slot`, drawn as code and kept whole
@@ -470,19 +485,6 @@ export function SecretCard({
 	);
 }
 
-/** The line under a server agent's question that asks leave: the leave is
- * for that server, named as the person calls it, its words kept whole. */
-function AsksOn({ server }: { server: string }) {
-	const [before = "", ...after] = t("team.question.permissionOn", { server: "\u0000" }).split("\u0000");
-	return (
-		<p className="m-0 text-muted-foreground">
-			{before}
-			<WholeWords text={server} />
-			{after.join("")}
-		</p>
-	);
-}
-
 /** The card under an agent's question (#2651): its choices, one click for a
  * single one, or its fields, filled in and sent at once; once settled, what
  * was chosen or filled in. Only the person it asks answers it, and only
@@ -505,7 +507,7 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 	if (!ask?.response) {
 		return server === undefined ? null : (
 			<div data-slot="team-ask" className="flex flex-col gap-1.5 pt-0.5">
-				<AsksOn server={server} />
+				<ServerLine server={server} words="team.question.permissionOn" />
 			</div>
 		);
 	}
@@ -540,7 +542,7 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 					closed={closed}
 				/>
 			)}
-			{server !== undefined && <AsksOn server={server} />}
+			{server !== undefined && <ServerLine server={server} words="team.question.permissionOn" />}
 			{note && <p className="m-0 text-muted-foreground">{t(note)}</p>}
 			{later && (
 				<p className="m-0 max-w-[var(--prose-message-max-width,75ch)] text-muted-foreground">

@@ -419,7 +419,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		card: TeamMessage,
 		messages: TeamMessage[] = [],
 		holds?: () => TeamHeldSecret[],
-		server?: string,
+		server?: { name: string; phoneCanAnswer: () => Promise<boolean> },
 		release: TeamSecretActions["release"] = "once",
 		more?: Pick<TeamSecretActions, "check" | "sent" | "kept">,
 	) {
@@ -434,12 +434,12 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		const source = {
 			snapshot: {
 				viewer,
-				organizations: [{ id: "o", name: "Me", personal: true, granted: [], ...(server ? { server } : {}) }],
+				organizations: [{ id: "o", name: "Me", personal: true, granted: [], ...(server ? { server: server.name } : {}) }],
 				conversations: new Map([["o", [{ key, conversation: { id: "dm-1", kind: "dm", parties: [viewer, "partner"] } }]]]),
 				directory: new Map([["partner", { name: "Mint" }]]),
 				messages: new Map([[key, [card, ...messages]]]),
 			},
-			actions: { answer, ...(secrets ? { secrets } : {}) },
+			actions: { answer, phoneCanAnswer: server?.phoneCanAnswer, ...(secrets ? { secrets } : {}) },
 		} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
 		render(
 			<TeamChannelsProvider source={source}>
@@ -653,11 +653,22 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(document.querySelector('input[type="password"]')).toBeNull();
 		fireEvent.click(button(t("team.secret.decline")));
 		await waitFor(() => expect(elsewhere.answer).toHaveBeenCalledWith(key, 3, { kind: "secret", given: false }));
-		cleanup();
-		// On a server's backend, the card names that computer, whole.
-		showsSecret(asked(), [], undefined, "build mac");
-		const named = t("team.secret.elsewhere", { computer: "build mac" });
-		expect(screen.getByText((_, node) => node?.tagName === "P" && node.textContent === named)).toBeTruthy();
+	});
+
+	it.each([true, false])("points to a directly paired phone only when it may answer (%s)", async (allowed) => {
+		const server = "build box";
+		const phoneCanAnswer = vi.fn(async () => allowed);
+		const { answer } = showsSecret(asked(), [], undefined, { name: server, phoneCanAnswer });
+		const reason = t("team.secret.server", { server });
+		const step = t("team.secret.serverPhone", { server });
+		expect(document.body.textContent).not.toContain(step);
+		await act(async () => { await phoneCanAnswer.mock.results[0]?.value; });
+		expect(phoneCanAnswer).toHaveBeenCalledOnce();
+		expect(screen.getByText((_, node) => node?.tagName === "P" && node.textContent === reason)).toBeTruthy();
+		expect(document.body.textContent?.includes(step)).toBe(allowed);
+		expect(document.querySelector('input[type="password"]')).toBeNull();
+		fireEvent.click(button(t("team.secret.decline")));
+		await waitFor(() => expect(answer).toHaveBeenCalledWith(key, 3, { kind: "secret", given: false }));
 	});
 
 	it("leaves the value in no store, draft, storage or markup once given, and empties the box when it goes", async () => {

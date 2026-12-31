@@ -25,6 +25,17 @@ export type HostPhones =
 export const hubHostPhones = (profileId: string) =>
 	invoke<HostPhones>("hub_host_phones", { profileId });
 
+/** Open cards on the same server share a read, never a past permission. */
+export function serverPhoneCheck(profileId: string) {
+	let reading: Promise<boolean> | undefined;
+	return () => reading ??= hubHostPhones(profileId)
+		.then((phones) => phones.state === "on" && phones.devices.some(
+			(phone) => phone.connected === true && phone.answers_allowed === true,
+		))
+		.catch(() => false)
+		.finally(() => { reading = undefined; });
+}
+
 /** Draw a one-time code a phone pairs with the server by. `hostLabel` is the
  * person's name for the server, which the phone shows. The default relay is
  * asked for; a server that has phones keeps theirs. */
