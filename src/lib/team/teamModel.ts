@@ -703,7 +703,7 @@ export interface TeamChannelsActions {
 	/** The view shows this conversation, or one thread of it: a source that
 	 * reads from a host reads it now and keeps it current until the returned
 	 * cleanup runs. */
-	show(conversation: ConversationKey, threadRoot?: number): (() => void) | void;
+	show(conversation: ConversationKey, threadRoot?: number): (() => void) | undefined;
 	/** Reads the displayed page again while a delivery wait line is visible. */
 	refreshMessages?(conversation: ConversationKey, threadRoot?: number): Promise<unknown>;
 	/** Lists more of the conversation's members, while `moreMembers` says

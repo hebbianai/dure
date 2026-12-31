@@ -59,15 +59,16 @@ function calls(joins: unknown[] = []): TeamFlowsCalls {
 	};
 }
 
+function Probe({ seen }: { seen: (Source | null)[] }) {
+	seen.push(useOptionalTeamFlows());
+	return null;
+}
+
 function mount(held: TeamClientStore, made: TeamFlowsCalls) {
 	const seen: (Source | null)[] = [];
-	function Probe() {
-		seen.push(useOptionalTeamFlows());
-		return null;
-	}
 	const view = render(
 		<TeamFlowsSource store={held} calls={made}>
-			<Probe />
+			<Probe seen={seen} />
 		</TeamFlowsSource>,
 	);
 	return { seen, view };

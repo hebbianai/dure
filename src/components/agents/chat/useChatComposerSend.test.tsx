@@ -44,6 +44,12 @@ const PICTURE: DroppedFilePayload = { fileName: "image.png", dataB64: "QUJD" };
 /** Whose draft the fixture's session composes. */
 const IDENTITY = chatComposerSessionFixture("claude").draftIdentity;
 
+function Probe({ options, capture }: { options: Options; capture: (send: Send) => void }) {
+	const current = useChatComposerSend(options);
+	capture(current);
+	return <textarea {...current.attachmentInput} />;
+}
+
 /** The hook as a part that draws nothing but a field runs it: the field
  * only takes what is pasted on it. */
 function mount(options: Partial<Options> = {}) {
@@ -53,18 +59,15 @@ function mount(options: Partial<Options> = {}) {
 		...options,
 	};
 	let current!: Send;
-	function Probe(props: Options) {
-		current = useChatComposerSend(props);
-		return <textarea {...current.attachmentInput} />;
-	}
-	const view = render(<Probe {...initial} />);
+	const capture = (send: Send) => { current = send; };
+	const view = render(<Probe options={initial} capture={capture} />);
 	return {
 		session: initial.session,
 		get send() {
 			return current;
 		},
 		rerender: (next: Partial<Options>) =>
-			view.rerender(<Probe {...initial} {...next} />),
+			view.rerender(<Probe options={{ ...initial, ...next }} capture={capture} />),
 	};
 }
 

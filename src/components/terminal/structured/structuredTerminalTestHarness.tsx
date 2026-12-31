@@ -187,27 +187,27 @@ export function toastMockFactory() {
 	};
 }
 
+const TerminalViewChrome = ({
+	containerRef,
+	containerClassName,
+	children,
+}: {
+	containerRef: RefObject<HTMLDivElement | null>;
+	containerClassName?: string;
+	children: ReactNode;
+}) => (
+	<div
+		ref={containerRef}
+		data-testid="structured-host"
+		className={containerClassName}
+	>
+		{children}
+	</div>
+);
+
 /** Factory body for vi.mock("@/components/terminal/TerminalViewChrome"). */
 export function terminalViewChromeMockFactory() {
-	return {
-		TerminalViewChrome: ({
-			containerRef,
-			containerClassName,
-			children,
-		}: {
-			containerRef: RefObject<HTMLDivElement | null>;
-			containerClassName?: string;
-			children: ReactNode;
-		}) => (
-			<div
-				ref={containerRef}
-				data-testid="structured-host"
-				className={containerClassName}
-			>
-				{children}
-			</div>
-		),
-	};
+	return { TerminalViewChrome };
 }
 
 /** Factory body for vi.mock("./TerminalCanvasRenderer"). */

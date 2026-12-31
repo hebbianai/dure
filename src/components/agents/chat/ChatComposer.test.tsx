@@ -2119,6 +2119,22 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 	});
 });
 
+function Follower({ value }: { value: AgentChatSessionView }) {
+	const { launchSelection } = useChatLaunchSelectionOwner(value, {
+		agentId: value.draftIdentity.agentId,
+		launch: mocks.launch,
+		busy: false,
+	});
+	return (
+		<ChatComposer
+			session={value}
+			disabled={false}
+			launchSelection={launchSelection}
+			attachmentTarget={onDevbox}
+		/>
+	);
+}
+
 describe("ChatComposer launch-selection controls", () => {
 	afterEach(() => {
 		cleanup();
@@ -2202,22 +2218,7 @@ describe("ChatComposer launch-selection controls", () => {
 
 		// A composer that follows the pane, which doesn't see its send, holds
 		// every pick until it is sent.
-		function Follower() {
-			const { launchSelection } = useChatLaunchSelectionOwner(value, {
-				agentId: value.draftIdentity.agentId,
-				launch: mocks.launch,
-				busy: false,
-			});
-			return (
-				<ChatComposer
-					session={value}
-					disabled={false}
-					launchSelection={launchSelection}
-					attachmentTarget={onDevbox}
-				/>
-			);
-		}
-		render(<Follower />);
+		render(<Follower value={value} />);
 		sent = await sendWithFiles();
 		expect(locked("work.launch.effortLabel")).toBe(true);
 		await sent();

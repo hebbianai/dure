@@ -468,6 +468,12 @@ const terminalRuntime = (activity: "working" | "waiting") => ({
   source: "process_lifecycle" as const,
 });
 
+function Content({ api }: IDockviewPanelProps) {
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  usePaneInputFocus({ paneApi: api, inputRef, inputReady: true });
+  return <textarea ref={inputRef} aria-label={`${api.id} input`} />;
+}
+
 describe("PaneChrome", () => {
   it("updates file actions when Dockview replaces content in the same historical slot", async () => {
     workspaceRuntimeMocks.desktopId = "file-space";
@@ -553,11 +559,6 @@ describe("PaneChrome", () => {
     },
   );
   it("hands a header click to its input without stealing toolbar focus", async () => {
-    function Content({ api }: IDockviewPanelProps) {
-      const inputRef = useRef<HTMLTextAreaElement>(null);
-      usePaneInputFocus({ paneApi: api, inputRef, inputReady: true });
-      return <textarea ref={inputRef} aria-label={`${api.id} input`} />;
-    }
     let dock!: DockviewApi;
     render(
       <DockviewReact

@@ -12,6 +12,20 @@ function Bomb({ shouldThrow }: { shouldThrow: boolean }) {
   return <div>정상 콘텐츠</div>;
 }
 
+function Harness() {
+  const [armed, setArmed] = useState(true);
+  return (
+    <>
+      <button type="button" onClick={() => setArmed(false)}>
+        해제
+      </button>
+      <AppErrorBoundary>
+        <Bomb shouldThrow={armed} />
+      </AppErrorBoundary>
+    </>
+  );
+}
+
 describe("AppErrorBoundary", () => {
   beforeEach(() => {
     // React가 경계 잡힌 오류도 콘솔에 찍는다 — 테스트 출력 오염 방지.
@@ -71,19 +85,6 @@ describe("AppErrorBoundary", () => {
   });
 
   it("'다시 시도'는 경계를 리셋해 자식을 다시 렌더한다", () => {
-    function Harness() {
-      const [armed, setArmed] = useState(true);
-      return (
-        <>
-          <button type="button" onClick={() => setArmed(false)}>
-            해제
-          </button>
-          <AppErrorBoundary>
-            <Bomb shouldThrow={armed} />
-          </AppErrorBoundary>
-        </>
-      );
-    }
     render(<Harness />);
     // 오류 상태 — 원인 제거 후 재시도하면 정상 콘텐츠로 복귀해야 한다.
     expect(screen.getByRole("alert")).toBeTruthy();

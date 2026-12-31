@@ -103,8 +103,8 @@ describe("DesktopWatermark", () => {
 		const commands = screen
 			.getAllByRole("button")
 			.map((button) => button.textContent);
-		const kimiIndex = commands.findIndex((text) => text === "kimi");
-		const claudeIndex = commands.findIndex((text) => text === "claude");
+		const kimiIndex = commands.indexOf("kimi");
+		const claudeIndex = commands.indexOf("claude");
 		expect(kimiIndex).toBeGreaterThanOrEqual(0);
 		expect(claudeIndex).toBeGreaterThanOrEqual(0);
 		expect(kimiIndex).toBeLessThan(claudeIndex);
