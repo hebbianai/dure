@@ -544,10 +544,16 @@ describe("connected apps over the MCP bridge", () => {
     await withLocalBackend(profile, respond, async () => {
       const args = { tool: "add_comment", arguments: {} };
       await expect(check("request", args)).rejects.toThrow(/^Dure is busy\..*Do not resubmit it\.$/u);
+      const ticket = "ef".repeat(16);
+      const busy = await check("result", { ticket });
+      expect(busy.structuredContent).toMatchObject({ connectionId, ticket, status: "busy" });
+      expect(busy.structuredContent.guidance).toMatch(/result again.*Do not resubmit/u);
       code = "backend_operation_failed";
       await expect(check("request", args)).rejects.toThrow(/^Dure could not confirm the request\..*Do not resubmit it\.$/u);
-      await expect(check("result", { ticket: "ab".repeat(16) })).rejects.toThrow(/^It may have been done\. Do not retry/u);
-      expect(respond).toHaveBeenCalledTimes(3);
+      await expect(check("result", { ticket })).rejects.toThrow(/^It may have been done\. Do not retry/u);
+      expect(respond.mock.calls.map(([request]) => request.operation)).toEqual([
+        "apps.request_write", "apps.finish_write", "apps.request_write", "apps.finish_write",
+      ]);
     });
   });
 
