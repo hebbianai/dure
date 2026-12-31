@@ -21,6 +21,19 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+function Pane({ session }: { session: BrowserPaneSession }) {
+	const view = useSyncExternalStore(session.subscribe, session.read);
+	return (
+		<BrowserPageSurface
+			session={session}
+			view={view}
+			enabled={
+				view.control?.controller?.controller_id === session.controllerId
+			}
+		/>
+	);
+}
+
 async function fixture() {
 	const resource = {
 		resource_id: "browser:composition",
@@ -99,19 +112,7 @@ async function fixture() {
 		async () => "data:image/jpeg;base64,aW1hZ2U=",
 	);
 	await session.refresh();
-	function Pane() {
-		const view = useSyncExternalStore(session.subscribe, session.read);
-		return (
-			<BrowserPageSurface
-				session={session}
-				view={view}
-				enabled={
-					view.control?.controller?.controller_id === session.controllerId
-				}
-			/>
-		);
-	}
-	const mounted = render(<Pane />);
+	const mounted = render(<Pane session={session} />);
 	return {
 		actions,
 		input: () => mounted.getByRole("textbox") as HTMLTextAreaElement,

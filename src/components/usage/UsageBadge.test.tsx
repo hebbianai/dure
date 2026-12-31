@@ -2216,6 +2216,56 @@ describe("UsageBadge", () => {
 		expect(checkedSystem.getAttribute("aria-checked")).toBe("true");
 	});
 
+	it.each(["reopening the menu", "focusing the window"])(
+		"recognizes an external Claude sign-in after %s without closing the popover",
+		async (action) => {
+			rereadLoginIdentity("claude", undefined);
+			mockUsage({});
+			seedAccounts([{ id: "other", provider: "claude", name: "external-test" }]);
+			let signedIn = false;
+			accountLoginIdentityMock.mockImplementation(async (_provider: string, dir?: string) =>
+				dir || signedIn
+					? { status: "authenticated", email: dir ? null : "external@example.com", plan: null }
+					: { status: "unauthenticated", email: "before@example.com", plan: null },
+			);
+			render(<UsageBadge />);
+			fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
+			expect(await screen.findByText("before@example.com")).toBeTruthy();
+			await openAccountMenu("Claude");
+			const signIn = { name: `Claude Code 로그인 · ${t("agents.account.defaultCli")}` };
+			expect(await screen.findByRole("menuitem", signIn)).toBeTruthy();
+			signedIn = true;
+			if (action === "reopening the menu") {
+				fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+				await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+				await openAccountMenu("Claude");
+			} else {
+				act(() => void window.dispatchEvent(new Event("focus")));
+			}
+			const active = await screen.findByRole("menuitemradio", { name: "Claude Code external@example.com" });
+			expect(active.getAttribute("aria-checked")).toBe("true");
+			expect(screen.queryByRole("menuitem", signIn)).toBeNull();
+			expect(screen.queryByText("before@example.com")).toBeNull();
+			expect(useStore.getState().activeAccounts.claude).toBeUndefined();
+		},
+	);
+
+	it("keeps a confirmed Claude sign-out actionable when it is the only login", async () => {
+		rereadLoginIdentity("claude", undefined);
+		mockUsage({});
+		seedAccounts([]);
+		accountLoginIdentityMock.mockResolvedValue({ status: "unauthenticated", email: null, plan: null });
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
+		fireEvent.click(await screen.findByRole("button", {
+			name: `Claude Code 로그인 · ${t("agents.account.defaultCli")}`,
+		}));
+		expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command",
+			command: providerLoginCmd("claude", undefined),
+		});
+	});
+
 	it("offers the existing sign-in action when System login is the only login and confirmed signed out", async () => {
 		rereadLoginIdentity("codex", undefined);
 		mockUsage({});

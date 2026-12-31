@@ -898,11 +898,17 @@ describe("Dure backend profile transport", () => {
       Buffer.from(`banner\n${JSON.stringify(responseFor(profile, options.requestId))}`),
       Buffer.from([0xc3, 0x28]),
     ]) {
-      await expectErrorCode(
+      const error = await expectErrorCode(
         () => Promise.resolve(parseBackendTransportResponse(value, options)),
         "backend_transport_malformed_response",
       );
+      expect(error.details?.reasonCode).toBeUndefined();
     }
+    const empty = await expectErrorCode(
+      () => Promise.resolve(parseBackendTransportResponse(Buffer.alloc(0), options)),
+      "backend_transport_malformed_response",
+    );
+    expect(empty.details?.reasonCode).toBe("empty_response");
     await expectErrorCode(
       () =>
         Promise.resolve(

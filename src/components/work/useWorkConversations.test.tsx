@@ -100,6 +100,18 @@ describe("the Work list's order by activity (#3259)", () => {
 	});
 });
 
+function useList() {
+	const list = useWorkConversations();
+	return { ...useWorkListProjection(list), selected: list.selected };
+}
+
+function List({ counts, remove }: { counts: number[]; remove: () => Promise<void> }) {
+	const { projected, stillFinished, nameOf } = useList();
+	counts.push(projected.finished.length);
+	return projected.finished.length ? <WorkFinishedBand rows={projected.finished} stillFinished={stillFinished}
+		rowNameOf={nameOf} renderRow={() => null} removeAgent={remove} /> : null;
+}
+
 describe("Work conversations with an agent", () => {
 	function phone() {
 		const send = vi.fn<(layout: SidebarLayout) => void>();
@@ -125,11 +137,6 @@ describe("Work conversations with an agent", () => {
 		source: { profile: "local" },
 		notSent: false,
 	});
-
-	function useList() {
-		const list = useWorkConversations();
-		return { ...useWorkListProjection(list), selected: list.selected };
-	}
 
 	function chats(prefix: string, count = 1, ended = false) {
 		const agents = Array.from({ length: count }, (_, index) => {
@@ -650,13 +657,7 @@ describe("Work conversations with an agent", () => {
 			if (remove.mock.calls.length === 1) snapshot();
 		});
 		const counts: number[] = [];
-		function List() {
-			const { projected, stillFinished, nameOf } = useList();
-			counts.push(projected.finished.length);
-			return projected.finished.length ? <WorkFinishedBand rows={projected.finished} stillFinished={stillFinished}
-				rowNameOf={nameOf} renderRow={() => null} removeAgent={remove} /> : null;
-		}
-		render(<List />);
+		render(<List counts={counts} remove={remove} />);
 		await act(async () => {});
 		expect(counts[counts.length - 1]).toBe(300);
 		counts.length = 0;

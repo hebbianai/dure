@@ -59,13 +59,8 @@ updates:
         update-types:
           - version-update:semver-minor
           - version-update:semver-major
-      # Each needs changes of ours first: biome 2.6 finds 51 errors in the
-      # code (#5501), knip 6.59 new unused exports and settings (#5509).
+      # 6.59 finds new unused exports and settings to settle first (#5509).
       # Patch releases still come.
-      - dependency-name: "@biomejs/biome"
-        update-types:
-          - version-update:semver-minor
-          - version-update:semver-major
       - dependency-name: knip
         update-types:
           - version-update:semver-minor

@@ -80,7 +80,7 @@ describe("the line of a start that failed (#3532)", () => {
 		const child = { key: "row", child: { agentId: "agent-a", name: "review", profile: "local" }, waits: true } as WorkRow;
 		const asked = (agentId: string, at: number) =>
 			({
-				operationId: agentId, agentId, agentName: agentId, folder: "/work/" + agentId, provider: "codex",
+				operationId: agentId, agentId, agentName: agentId, folder: `/work/${agentId}`, provider: "codex",
 				account: null, askedBy: null, schedule: null, askedAtMs: at, accountGone: false,
 			}) satisfies FolderQuestion;
 		const waiting = [asked("agent-a", 1), asked("agent-b", 2)];
@@ -109,7 +109,7 @@ describe("the line of a start that failed (#3532)", () => {
 		const child = (id: string) => ({ key: id, child: { agentId: id, name: id, profile: "local" }, waits: true }) as WorkRow;
 		const asked = (agentId: string) =>
 			({
-				operationId: agentId, agentId, agentName: agentId, folder: "/work/" + agentId, provider: "codex",
+				operationId: agentId, agentId, agentName: agentId, folder: `/work/${agentId}`, provider: "codex",
 				account: null, askedBy: null, schedule: null, askedAtMs: 1, accountGone: false,
 			}) satisfies FolderQuestion;
 		const waiting = [asked("agent-a"), asked("agent-b")];

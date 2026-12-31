@@ -35,6 +35,30 @@ import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { ExecResult } from "@/lib/ipc";
 
+const Btn = ({
+  busy,
+  k,
+  onClick,
+  icon: Icon,
+  label,
+  disabled,
+}: {
+  busy: string | null;
+  k: string;
+  onClick: () => void;
+  icon: typeof GitBranch;
+  label: string;
+  disabled?: boolean;
+}) => (
+  <Button type="button" size="xs" variant="outline"
+    onClick={onClick}
+    disabled={!!busy || disabled}
+  >
+    {busy === k ? <DureLoader decorative /> : <Icon />}
+    {label}
+  </Button>
+);
+
 /** One checkout's Git panel, for the location its pane names. */
 export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
   const project = useMemo(() => {
@@ -131,28 +155,6 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
       }
     });
 
-  const Btn = ({
-    k,
-    onClick,
-    icon: Icon,
-    label,
-    disabled,
-  }: {
-    k: string;
-    onClick: () => void;
-    icon: typeof GitBranch;
-    label: string;
-    disabled?: boolean;
-  }) => (
-    <Button type="button" size="xs" variant="outline"
-      onClick={onClick}
-      disabled={!!busy || disabled}
-    >
-      {busy === k ? <DureLoader decorative /> : <Icon />}
-      {label}
-    </Button>
-  );
-
   // A checkout git cannot read has no branch to show and nothing to fetch or
   // commit. Refresh reads it again, for a folder that comes back or a host
   // that reconnects.
@@ -182,11 +184,11 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
       </div>
 
       <div className="flex flex-wrap gap-1.5 border-b px-3 py-2">
-        <Btn k="fetch" onClick={() => run("fetch")} icon={DownloadCloud} label="Fetch" />
-        <Btn k="pull" onClick={() => run("pull")} icon={ArrowDownToLine} label="Pull" />
-        <Btn k="push" onClick={() => run("push")} icon={ArrowUpFromLine} label="Push" />
-        <Btn k="github" onClick={() => openGitHub(false)} icon={ExternalLink} label="GitHub" />
-        <Btn k="pr" onClick={() => openGitHub(true)} icon={GitPullRequestArrow} label={t("panels.git.createPr")} />
+        <Btn busy={busy} k="fetch" onClick={() => run("fetch")} icon={DownloadCloud} label="Fetch" />
+        <Btn busy={busy} k="pull" onClick={() => run("pull")} icon={ArrowDownToLine} label="Pull" />
+        <Btn busy={busy} k="push" onClick={() => run("push")} icon={ArrowUpFromLine} label="Push" />
+        <Btn busy={busy} k="github" onClick={() => openGitHub(false)} icon={ExternalLink} label="GitHub" />
+        <Btn busy={busy} k="pr" onClick={() => openGitHub(true)} icon={GitPullRequestArrow} label={t("panels.git.createPr")} />
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto px-3 py-2">

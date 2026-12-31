@@ -99,7 +99,7 @@ export class StructuredTerminalRecoveryAdmission {
 							(waiter) => waiter.readRole() !== "background",
 						)
 					: foreground;
-			const [next] = this.queued.splice(visible < 0 ? 0 : visible, 1);
+			const [next] = this.queued.splice(Math.max(0, visible), 1);
 			if (next) this.start(next, true);
 		}
 	}

@@ -303,6 +303,11 @@ function decodeResponse(value, maximumBytes) {
   if (bytes.byteLength > maximumBytes) {
     fail("backend_transport_output_limit");
   }
+  if (bytes.byteLength === 0) {
+    fail("backend_transport_malformed_response", {
+      details: { reasonCode: "empty_response" },
+    });
+  }
   let source;
   try {
     source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
