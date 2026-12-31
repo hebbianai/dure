@@ -382,6 +382,26 @@ describe("listDureBackendProfiles", () => {
 		expect(profiles[0].storesWorkLevels).toBe(true);
 	});
 
+	it("offers a queued kind only on the compatible host that declared both choices", async () => {
+		const queued = { ...entry, offersQueuedWorkLevelChoice: true };
+		vi.mocked(invoke).mockResolvedValueOnce({
+			schemaVersion: 1,
+			profiles: [
+				queued,
+				{ ...entry, id: "direct" },
+				{ ...entry, id: "invalid", offersQueuedWorkLevelChoice: "true" },
+				{ ...queued, id: "older", offersWorkLevelChoice: false },
+				{ ...queued, id: "manual", offersProviderChoice: false },
+				{ ...queued, id: "different", protocolSupported: false },
+			],
+		});
+		const [capable, ...others] = await listDureBackendProfiles();
+		expect(capable).toEqual(queued);
+		expect(others[0].offersWorkLevelChoice).toBe(true);
+		for (const profile of others)
+			expect(profile.offersQueuedWorkLevelChoice).toBeUndefined();
+	});
+
 	it.each([undefined, false, "true"])("requires a compatible profile and explicit work level storage, received %s", async (flag) => {
 		vi.mocked(invoke).mockResolvedValueOnce({
 			schemaVersion: 1,
