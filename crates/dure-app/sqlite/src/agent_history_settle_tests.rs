@@ -455,13 +455,27 @@ pub(super) async fn seed_large_history(store: &SqliteDomainStore) {
 
 #[tokio::test]
 async fn queued_background_batches_yield_until_the_last_list_reader_leaves() {
-    use std::task::{Context, Waker};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::task::{Context, Wake, Waker};
+
+    #[derive(Default)]
+    struct Woken(AtomicBool);
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
 
     let root = TempDir::new().unwrap();
     let store = moved_into_chat(&root).await;
-    let mut context = Context::from_waker(Waker::noop());
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    let mut context = Context::from_waker(&waker);
     let busy = store.history_batches.acquire_many(2).await.unwrap();
-    let check = store.history_batch(true);
+    let check = store.background_history_slot(&store.history_batches);
     tokio::pin!(check);
     assert!(check.as_mut().poll(&mut context).is_pending());
 
@@ -473,12 +487,11 @@ async fn queued_background_batches_yield_until_the_last_list_reader_leaves() {
     for reader in [first, second] {
         assert!(check.as_mut().poll(&mut context).is_pending());
         assert!(store.history_batches.try_acquire_many(2).is_ok());
-        let attach = store.history_batch(false);
-        tokio::pin!(attach);
-        assert!(attach.as_mut().poll(&mut context).is_ready());
+        woken.0.store(false, Ordering::SeqCst);
         drop(reader);
     }
     // Ready on the very next poll, without waiting for the fallback timer.
+    assert!(woken.0.load(Ordering::SeqCst));
     assert!(check.poll(&mut context).is_ready());
 }
 
@@ -506,6 +519,17 @@ async fn continuous_list_readers_cannot_strand_a_history_check() {
         receipt.timeline_cursor
     );
     assert!(tail(&store).await.binding.history_complete);
+
+    // A small synchronous attachment can take its batch straight away.
+    commit(
+        &store,
+        11,
+        vec![message("new", AgentTimelineMessageRoleV1::Assistant)],
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(2), commit(&store, 12, vec![settle()]))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

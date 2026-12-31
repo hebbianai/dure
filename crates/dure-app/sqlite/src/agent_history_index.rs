@@ -184,25 +184,23 @@ impl crate::SqliteDomainStore {
         self.agent_lists.subscribe()
     }
 
-    pub(super) async fn history_batch(&self, background: bool) -> tokio::sync::SemaphorePermit<'_> {
+    /// Background work may be queued when a list arrives. Give its slot
+    /// back before waiting, and start the deadline only once it could run.
+    pub async fn background_history_slot<'a>(
+        &self,
+        slots: &'a tokio::sync::Semaphore,
+    ) -> tokio::sync::SemaphorePermit<'a> {
         use tokio::time::{Duration, Instant, timeout_at};
 
-        let deadline = Instant::now() + Duration::from_secs(1);
-        loop {
-            let batch = self
-                .history_batches
-                .acquire()
-                .await
-                .expect("the store never closes the history semaphore");
-            // A list may have started while we were queued. Give the permit
-            // back before waiting so small synchronous attachments can run.
-            if !background || self.agent_lists.receiver_count() == 0 || Instant::now() >= deadline {
-                return batch;
-            }
+        let acquire = || async { slots.acquire().await.expect("history slots stay open") };
+        let mut batch = acquire().await;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.agent_lists.receiver_count() != 0 && Instant::now() < deadline {
             drop(batch);
-            // Keep one deadline across overlapping lists so checks make progress.
             let _ = timeout_at(deadline, self.agent_lists.closed()).await;
+            batch = acquire().await;
         }
+        batch
     }
 }
 
@@ -215,7 +213,15 @@ pub(crate) async fn prepare(
     background: bool,
 ) -> Result<(), DomainStoreErrorV1> {
     while let Some(last) = crate::schema::retry_busy_start(store.busy_retry_delays, || async {
-        let _batch = store.history_batch(background).await;
+        let _batch = if background {
+            store.background_history_slot(&store.history_batches).await
+        } else {
+            store
+                .history_batches
+                .acquire()
+                .await
+                .expect("history slots stay open")
+        };
         extend(&store.pool, id, tail.epoch.as_str(), tail.sequence).await
     })
     .await?
