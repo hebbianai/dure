@@ -5569,11 +5569,15 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
-                        let app_writer = opened.as_ref().filter(|program| {
-                            alone
-                                && request.operation == apps::CHECK_WRITE
-                                && apps::signed_desktop(reader.get_ref(), Some(program)).is_some()
-                        });
+                        let app_writer = opened
+                            .as_ref()
+                            .filter(|program| {
+                                alone
+                                    && request.operation == apps::CHECK_WRITE
+                                    && apps::signed_desktop(reader.get_ref(), Some(program))
+                                        .is_some()
+                            })
+                            .cloned();
                         // Once more, right before it acts.
                         let still = kept.map(|capability| {
                             person_request::still_the_app(&state, &reader, &caller, capability)
@@ -5598,8 +5602,12 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                     .await;
                                 }
                                 if request.operation == apps::CHECK_WRITE {
-                                    return apps::check_write(&dispatch_state, app_writer, request)
-                                        .await;
+                                    return apps::check_write(
+                                        &dispatch_state,
+                                        app_writer.as_ref(),
+                                        request,
+                                    )
+                                    .await;
                                 }
                                 if mail {
                                     return apps::dispatch(&dispatch_state, peer.as_ref(), request)
