@@ -390,7 +390,7 @@ describe("connected apps over the MCP bridge", () => {
       name: "apps_write",
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: { additionalProperties: false, required: ["action", "connectionId"],
-        properties: { action: { enum: ["list", "request", "result"] } } },
+        properties: { action: { enum: ["list", "request", "result", "withdraw"] } } },
     });
     expect(tools[0]).toMatchObject({
       name: "apps", inputSchema: {
@@ -546,6 +546,46 @@ describe("connected apps over the MCP bridge", () => {
       expect((await handleMcpRequest(call("list"), older.env)).structuredContent)
         .toEqual({ connections: [{ ...account, service: "custom" }] });
       await expect(handleMcpRequest(write("request", args), older.env)).rejects.toThrow("unavailable");
+    });
+  });
+
+  it("withdraws only by ticket and never treats a lost reply or a late withdrawal as cancellation", async () => {
+    const capability = "apps.withdraw.v1";
+    const writes = [...capabilities, "apps.custom.v1", "apps.write.v1"];
+    const { profile, env } = setup([...writes, capability]);
+    const { connectionId } = account;
+    const ticket = "ab".repeat(16);
+    const withdraw = (extra = {}, environment = env) => handleMcpRequest({
+      jsonrpc: "2.0", method: "tools/call",
+      params: { name: "apps_write", arguments: { action: "withdraw", connectionId, ticket, ...extra } },
+    }, environment);
+    let reply = { result: { schemaVersion: 1, ...account, status: "withdrawn" } };
+    const respond = vi.fn(() => ({ ...backendReply(profile.expected), ...reply }));
+    await withLocalBackend(profile, respond, async () => {
+      for (const extra of [{ approve: false }, { tool: "send" }, { arguments: {} }, { caller: session }, { ticket: "bad" }]) {
+        await expect(withdraw(extra)).rejects.toThrow();
+      }
+      expect(respond).not.toHaveBeenCalled();
+      expect((await withdraw()).structuredContent).toEqual({ ...account, status: "withdrawn" });
+      expect(respond.mock.calls[0][0]).toMatchObject({
+        operation: "apps.withdraw_write", expected: { requiredCapabilities: [capability] },
+        body: { schemaVersion: 1, session, connectionId, ticket },
+      });
+      for (const code of ["backend_busy", "backend_operation_failed", "backend_operation_unavailable"]) {
+        reply = backendReply(profile.expected, { code, message: "private" });
+        expect((await withdraw()).structuredContent).toEqual({
+          connectionId, ticket, status: "unconfirmed", guidance: expect.stringMatching(/result.*Do not resubmit/u),
+        });
+      }
+      reply = { result: { schemaVersion: 1, ...account, toolResult: { text: "private" } } };
+      expect((await withdraw()).structuredContent.status).toBe("unconfirmed");
+      expect(respond.mock.calls.map(([r]) => r.operation)).toEqual(Array(5).fill("apps.withdraw_write"));
+    });
+    const older = setup(writes);
+    const unexpected = vi.fn();
+    await withLocalBackend(older.profile, unexpected, async () => {
+      expect((await withdraw({}, older.env)).structuredContent.status).toBe("unconfirmed");
+      expect(unexpected).not.toHaveBeenCalled();
     });
   });
 

@@ -2,12 +2,13 @@
 //! snapshot. A change drops that stream, including any answer still in flight.
 
 use crate::dure_backend_transport::{alone::backend_program, app_root};
+use dure_app::app_sign_in::relay::{
+    ActionV1 as Action, QueryV1 as Query, ServiceV1 as Service, SnapshotV1 as Snapshot, CAPABILITY,
+    CUSTOM_CAPABILITY, ISSUES_CAPABILITY, MAX_QUERY_BYTES, REGISTER, WITHDRAW_CAPABILITY,
+    WRITE_CAPABILITY,
+};
 pub(super) use dure_app::app_sign_in::relay::{
     AnswerV1 as Answer, GrantV1 as Grant, ProjectV1 as Project, WriteCheckV1 as Check,
-};
-use dure_app::app_sign_in::relay::{
-    QueryV1 as Query, ServiceV1 as Service, SnapshotV1 as Snapshot, CAPABILITY, CUSTOM_CAPABILITY,
-    ISSUES_CAPABILITY, MAX_QUERY_BYTES, REGISTER, WRITE_CAPABILITY,
 };
 use dure_backend_client::{
     exchange_alone, local_stream::LocalStream, parse_response, read_bounded_line, request_id,
@@ -193,29 +194,18 @@ async fn register(
 ) -> Option<(SelectedProfile, BufReader<LocalStream>, Snapshot, bool)> {
     let selected = local()?;
     let path = selected.profile.transport.local_address()?;
-    if !selected
-        .profile
-        .expected
-        .capabilities
-        .iter()
-        .any(|cap| cap == CAPABILITY)
-    {
+    let capabilities = &selected.profile.expected.capabilities;
+    let supports = |cap: &str| capabilities.iter().any(|c| c == cap);
+    if !supports(CAPABILITY) {
         return None;
     }
     let rows = catalog(&selected).await?;
-    let issues = selected
-        .profile
-        .expected
-        .capabilities
-        .iter()
-        .any(|cap| cap == ISSUES_CAPABILITY);
-    let custom = selected
-        .profile
-        .expected
-        .capabilities
-        .iter()
-        .any(|cap| cap == CUSTOM_CAPABILITY);
-    let snapshot = for_catalog(grants, &rows, issues, custom)?;
+    let snapshot = for_catalog(
+        grants,
+        &rows,
+        supports(ISSUES_CAPABILITY),
+        supports(CUSTOM_CAPABILITY),
+    )?;
     let mut required = vec![CAPABILITY];
     for (service, capability) in [
         (Service::Issues, ISSUES_CAPABILITY),
@@ -225,15 +215,11 @@ async fn register(
             required.push(capability);
         }
     }
-    if required.contains(&CUSTOM_CAPABILITY)
-        && selected
-            .profile
-            .expected
-            .capabilities
-            .iter()
-            .any(|c| c == WRITE_CAPABILITY)
-    {
+    if required.contains(&CUSTOM_CAPABILITY) && supports(WRITE_CAPABILITY) {
         required.push(WRITE_CAPABILITY);
+        if supports(WITHDRAW_CAPABILITY) {
+            required.push(WITHDRAW_CAPABILITY);
+        }
     }
     let scope_id = &rows.first()?.0.scope_id;
     let program = backend_program()?;
@@ -361,10 +347,7 @@ where
         }) {
             return None;
         }
-        let asking = matches!(
-            query.action,
-            dure_app::app_sign_in::relay::ActionV1::RequestWrite { .. }
-        );
+        let asking = matches!(query.action, Action::RequestWrite { .. });
         let deadline = Instant::now() + read_deadline;
         let slot = Arc::clone(
             in_flight
@@ -375,7 +358,7 @@ where
             Ok(_permit)
                 if matches!(
                     query.action,
-                    dure_app::app_sign_in::relay::ActionV1::FinishWrite { .. }
+                    Action::FinishWrite { .. } | Action::WithdrawWrite { .. }
                 ) =>
             {
                 reader(query, deadline.into_std())
@@ -554,9 +537,7 @@ mod tests {
     #[tokio::test]
     async fn a_hung_service_returns_retry_and_keeps_mail_and_tracker_answering_on_the_same_stream()
     {
-        use dure_app::app_sign_in::relay::{
-            ActionV1 as Action, IssueV1 as Issue, MessageV1 as Message,
-        };
+        use dure_app::app_sign_in::relay::{IssueV1 as Issue, MessageV1 as Message};
         let project = chosen();
         let mail_id = ConnectionIdV1::parse("0123456789abcdef0123456789abcdef").unwrap();
         let issues_id = ConnectionIdV1::parse("f123456789abcdef0123456789abcdef").unwrap();
@@ -602,6 +583,7 @@ mod tests {
                     | Action::CallTool { .. }
                     | Action::ListWrites
                     | Action::RequestWrite { .. }
+                    | Action::WithdrawWrite { .. }
                     | Action::FinishWrite { .. } => {
                         custom_calls_reader.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let _ = gate.lock().unwrap().recv();

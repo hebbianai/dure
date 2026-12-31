@@ -11,6 +11,7 @@ pub const CAPABILITY: &str = "apps.relay.v1";
 pub const ISSUES_CAPABILITY: &str = "apps.issues.v1";
 pub const CUSTOM_CAPABILITY: &str = "apps.custom.v1";
 pub const CHECK_WRITE: &str = "apps.check_write";
+pub const WITHDRAW_CAPABILITY: &str = "apps.withdraw.v1";
 pub const WRITE_CAPABILITY: &str = "apps.write.v1";
 pub const MAX_CUSTOM_ACCOUNTS: usize = 16;
 pub const MAX_CUSTOM_TOOLS: usize = 64;
@@ -111,6 +112,10 @@ pub enum ActionV1 {
         tool: String,
         arguments: serde_json::Value,
     },
+    WithdrawWrite {
+        caller: WriteCallerV1,
+        ticket: String,
+    },
     FinishWrite {
         caller: WriteCallerV1,
         ticket: String,
@@ -124,6 +129,7 @@ impl ActionV1 {
             | Self::CallTool { .. }
             | Self::ListWrites
             | Self::RequestWrite { .. }
+            | Self::WithdrawWrite { .. }
             | Self::FinishWrite { .. } => ServiceV1::Custom,
             Self::Read(_) | Self::Search(_) => ServiceV1::Mail,
             Self::GetIssue(_) | Self::SearchIssues(_) => ServiceV1::Issues,
@@ -219,6 +225,7 @@ pub enum AnswerV1 {
     Tools(Vec<CustomToolV1>),
     ToolResult(CustomToolResultV1),
     Pending(String),
+    Withdrawn,
     Declined,
     Uncertain,
     NoAccess,

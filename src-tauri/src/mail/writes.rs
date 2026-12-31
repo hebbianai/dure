@@ -1,5 +1,5 @@
-//! Work owns the press. The relay can propose a call or collect its result,
-//! never approve it. No approval survives the press or goes to storage.
+//! The relay can propose or withdraw a call and collect its result. Only Work
+//! can approve it. No approval survives the press or goes to storage.
 use super::{
     access, mail_supported, oauth, relay, Action, Answer, ConnectionIdV1, Mail, Query, Result,
     Service, STORAGE,
@@ -50,6 +50,7 @@ enum Status {
     Sending,
     Allowed,
     Denied,
+    Withdrawn,
     Reconnect,
     Refused,
     Changed,
@@ -135,7 +136,7 @@ impl Card {
     }
 
     fn end(&mut self, status: Status) {
-        if self.proposal.updates {
+        if self.proposal.updates && status != Status::Withdrawn {
             self.notify = nonce().ok().map(|id| {
                 // Only pre-handoff failures become Changed or Reconnect.
                 // A 401 from the call itself gets the ordinary notice.
@@ -193,14 +194,18 @@ impl Card {
             && (!matches!(self.status, Status::Allowed | Status::Refused) || self.result.is_some())
     }
 
+    fn belongs_to(&self, caller: &Caller, project: &Project, connection: &ConnectionIdV1) -> bool {
+        let p = &self.proposal;
+        &p.caller == caller && &p.project == project && &p.connection == connection
+    }
+
     fn collect(
         &mut self,
         caller: &Caller,
         project: &Project,
         connection: &ConnectionIdV1,
     ) -> Answer {
-        let p = &self.proposal;
-        if &p.caller != caller || &p.project != project || &p.connection != connection {
+        if !self.belongs_to(caller, project, connection) {
             return Answer::Uncertain;
         }
         self.collected = self.ended.is_some();
@@ -208,7 +213,8 @@ impl Card {
         // single-use and tied to the original grant.
         match self.status {
             Status::Denied => Answer::Declined,
-            Status::Changed => Answer::Changed,
+            // A result lookup may arrive via an older backend after a restart.
+            Status::Changed | Status::Withdrawn => Answer::Changed,
             Status::Reconnect => Answer::Reconnect,
             Status::NoAccess => Answer::NoAccess,
             Status::Waiting | Status::Sending => Answer::Pending(self.ticket.clone()),
@@ -326,7 +332,7 @@ fn update<T>(app: &AppHandle, f: impl FnOnce(&mut Requests) -> Result<T>) -> Res
     f(&mut requests)
 }
 
-fn changed(app: &AppHandle) {
+pub(super) fn changed(app: &AppHandle) {
     let _ = app.emit("app-write-requests-changed", ());
 }
 
@@ -461,6 +467,32 @@ async fn watch(app: AppHandle, ticket: String) {
             changed(&app);
             return;
         }
+    }
+}
+
+// Serialize with a Work press. Never consume a result or undo a decision.
+// Keep the ticket in the bounded history so a lost acknowledgement is recoverable.
+pub(super) fn cancel(state: &Mail, query: &Query) -> Answer {
+    let Action::WithdrawWrite { caller, ticket } = &query.action else {
+        return Answer::Uncertain;
+    };
+    let Ok(mut requests) = state.requests.try_lock() else {
+        return Answer::Retry;
+    };
+    let Some(card) = requests.cards.iter_mut().find(|c| &c.ticket == ticket) else {
+        return Answer::Uncertain;
+    };
+    if !card.belongs_to(caller, &query.project, &query.connection_id) {
+        return Answer::Uncertain;
+    }
+    match card.status {
+        Status::Waiting => {
+            card.end(Status::Withdrawn);
+            card.collected = true;
+            Answer::Withdrawn
+        }
+        Status::Withdrawn => Answer::Withdrawn,
+        _ => Answer::Uncertain,
     }
 }
 
@@ -624,7 +656,9 @@ pub(crate) fn app_write_requests(app: AppHandle, webview: Webview) -> Result<Vec
         Ok(requests
             .cards
             .iter()
-            .filter(|c| c.ended.is_none_or(|(at, _)| at.elapsed() < SHOW))
+            .filter(|c| {
+                c.status != Status::Withdrawn && c.ended.is_none_or(|(at, _)| at.elapsed() < SHOW)
+            })
             .map(Card::view)
             .collect())
     })
@@ -879,6 +913,82 @@ mod tests {
         );
         requests.tick(start, start + Duration::from_secs(3601));
         assert!(requests.cards.is_empty());
+    }
+
+    fn withdrawal(p: &Proposal, ticket: &str) -> Query {
+        Query {
+            connection_id: p.connection.clone(),
+            project: p.project.clone(),
+            action: Action::WithdrawWrite {
+                caller: p.caller.clone(),
+                ticket: ticket.into(),
+            },
+        }
+    }
+
+    #[test]
+    fn only_the_requester_can_retire_a_waiting_card_and_recover_the_receipt() {
+        let state = Mail::default();
+        let p = proposal();
+        let ticket = state.requests.lock().unwrap().insert(proposal()).unwrap();
+        let mut query = withdrawal(&p, &ticket);
+        let mut replacement = proposal();
+        replacement.caller.start_marker = "new".into();
+        assert!(matches!(
+            cancel(&state, &withdrawal(&replacement, &ticket)),
+            Answer::Uncertain
+        ));
+        assert!(matches!(
+            cancel(&state, &withdrawal(&p, "wrong")),
+            Answer::Uncertain
+        ));
+        query.project.root_id = "other".into();
+        assert!(matches!(cancel(&state, &query), Answer::Uncertain));
+        query.project = p.project.clone();
+        query.connection_id = ConnectionIdV1::parse(&"ab".repeat(16)).unwrap();
+        assert!(matches!(cancel(&state, &query), Answer::Uncertain));
+        query.connection_id = p.connection.clone();
+        let requests = state.requests.lock().unwrap();
+        assert!(requests.cards[0].status == Status::Waiting);
+        assert!(matches!(cancel(&state, &query), Answer::Retry));
+        drop(requests);
+        for _ in 0..2 {
+            assert!(matches!(cancel(&state, &query), Answer::Withdrawn));
+        }
+        let mut requests = state.requests.lock().unwrap();
+        let card = &mut requests.cards[0];
+        assert!(card.press(true).is_err());
+        assert!(card.collected && card.notify.is_none());
+        requests.insert(p).unwrap();
+    }
+
+    #[test]
+    fn withdrawal_after_a_press_cannot_take_the_answer() {
+        for approve in [true, false] {
+            let state = Mail::default();
+            let p = proposal();
+            let mut requests = state.requests.lock().unwrap();
+            let ticket = requests.insert(proposal()).unwrap();
+            let query = withdrawal(&p, &ticket);
+            requests.cards[0].press(approve).unwrap();
+            drop(requests);
+            assert!(matches!(cancel(&state, &query), Answer::Uncertain));
+            if approve {
+                state.requests.lock().unwrap().cards[0].finish(Answer::ToolResult(
+                    CustomToolResultV1 {
+                        text: "saved".into(),
+                    },
+                ));
+                assert!(matches!(cancel(&state, &query), Answer::Uncertain));
+            }
+            let mut requests = state.requests.lock().unwrap();
+            let answer = requests.cards[0].collect(&p.caller, &p.project, &p.connection);
+            if approve {
+                assert!(matches!(answer, Answer::ToolResult(value) if value.text == "saved"));
+            } else {
+                assert!(matches!(answer, Answer::Declined));
+            }
+        }
     }
 
     #[test]

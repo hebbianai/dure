@@ -10,8 +10,8 @@ use dure_app::app_sign_in::{
     relay::{
         ActionV1 as Action, AnswerV1 as Answer, CUSTOM_CAPABILITY, ISSUES_CAPABILITY,
         MAX_HEADER_BYTES, MAX_QUERY_BYTES, MAX_THREADS, ProjectV1 as Project, QueryV1 as Query,
-        ServiceV1 as Service, WRITE_CAPABILITY, WriteCallerV1, WriteCheckV1, issues_fit,
-        messages_fit, tool_result_fit, tools_fit, valid_issue_id, valid_search,
+        ServiceV1 as Service, WITHDRAW_CAPABILITY, WRITE_CAPABILITY, WriteCallerV1, WriteCheckV1,
+        issues_fit, messages_fit, tool_result_fit, tools_fit, valid_issue_id, valid_search,
         valid_tool_arguments, valid_tool_name,
     },
 };
@@ -40,6 +40,7 @@ const LIST_TOOLS: &str = "apps.list_tools";
 const CALL_TOOL: &str = "apps.call_tool";
 const LIST_WRITES: &str = "apps.list_writes";
 const REQUEST_WRITE: &str = "apps.request_write";
+const WITHDRAW_WRITE: &str = "apps.withdraw_write";
 const FINISH_WRITE: &str = "apps.finish_write";
 const GET_ISSUE: &str = "apps.get_issue";
 const SEARCH_ISSUES: &str = "apps.search_issues";
@@ -64,9 +65,10 @@ pub(super) struct Connection {
     pub projects: BTreeSet<Project>,
     pub desktop: mpsc::Sender<Job>,
     pub writer: Option<dure_backend_client::peer::Program>,
+    pub withdrawals: bool,
 }
 
-pub(super) const OPERATIONS: [&str; 11] = [
+pub(super) const OPERATIONS: [&str; 12] = [
     OPERATION,
     LIST,
     SEARCH,
@@ -77,6 +79,7 @@ pub(super) const OPERATIONS: [&str; 11] = [
     LIST_WRITES,
     REQUEST_WRITE,
     FINISH_WRITE,
+    WITHDRAW_WRITE,
     CHECK_WRITE,
 ];
 
@@ -404,6 +407,7 @@ pub(super) async fn dispatch(
         GET_ISSUE | SEARCH_ISSUES => ISSUES_CAPABILITY,
         LIST_TOOLS | CALL_TOOL => CUSTOM_CAPABILITY,
         LIST_WRITES | REQUEST_WRITE | FINISH_WRITE => WRITE_CAPABILITY,
+        WITHDRAW_WRITE => WITHDRAW_CAPABILITY,
         _ => return Err(retry()),
     };
     let requested = |capability: &str| {
@@ -427,7 +431,7 @@ pub(super) async fn dispatch(
     }
     if (!matches!(name, CALL_TOOL | REQUEST_WRITE)
         && (body.tool.is_some() || body.arguments.is_some()))
-        || (name == FINISH_WRITE) != body.ticket.is_some()
+        || matches!(name, FINISH_WRITE | WITHDRAW_WRITE) != body.ticket.is_some()
     {
         return Err(retry());
     }
@@ -478,15 +482,15 @@ pub(super) async fn dispatch(
         }
         (LIST_TOOLS, Some(id), None, None, None) => (id, Action::ListTools),
         (LIST_WRITES, Some(id), None, None, None) => (id, Action::ListWrites),
-        (FINISH_WRITE, Some(id), None, None, None) => {
+        (FINISH_WRITE | WITHDRAW_WRITE, Some(id), None, None, None) => {
             let ticket = body.ticket.filter(|s| valid_ticket(s)).ok_or_else(retry)?;
-            (
-                id,
-                Action::FinishWrite {
-                    caller: write_caller(),
-                    ticket,
-                },
-            )
+            let caller = write_caller();
+            let action = if name == WITHDRAW_WRITE {
+                Action::WithdrawWrite { caller, ticket }
+            } else {
+                Action::FinishWrite { caller, ticket }
+            };
+            (id, action)
         }
         (CALL_TOOL | REQUEST_WRITE, Some(id), None, None, None) => {
             let tool = body.tool.filter(|s| valid_tool_name(s)).ok_or_else(retry)?;
@@ -524,7 +528,9 @@ pub(super) async fn dispatch(
         .filter(|c| {
             c.service == action.service()
                 && c.projects.contains(&before.project)
-                && (capability != WRITE_CAPABILITY || c.writer.is_some())
+                && (!matches!(capability, WRITE_CAPABILITY | WITHDRAW_CAPABILITY)
+                    || c.writer.is_some())
+                && (name != WITHDRAW_WRITE || c.withdrawals)
         })
         .ok_or_else(unavailable)?;
     let job = Query {
@@ -542,7 +548,7 @@ pub(super) async fn dispatch(
     // A lost reply can leave a card in Work. Never tell a caller it can
     // safely repeat that request once it has reached the desktop.
     let lost = || {
-        if matches!(name, REQUEST_WRITE | FINISH_WRITE) {
+        if matches!(name, REQUEST_WRITE | FINISH_WRITE | WITHDRAW_WRITE) {
             BackendDispatchError::terminal("backend_operation_failed")
         } else {
             retry()
@@ -591,6 +597,7 @@ pub(super) async fn dispatch(
         ) => {
             result["status"] = json!(status);
         }
+        (WITHDRAW_WRITE, Answer::Withdrawn) => result["status"] = json!("withdrawn"),
         (FINISH_WRITE, Answer::Refused(reason)) if tool_result_fit(&reason) => {
             result["status"] = json!("refused");
             result["reason"] = json!(reason.text);
