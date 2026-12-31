@@ -1,0 +1,3 @@
+# A project of its own, not a part of the one at the root (../pnpm-workspace.yaml).
+packages:
+  - .
