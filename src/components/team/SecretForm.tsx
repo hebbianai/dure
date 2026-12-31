@@ -6,6 +6,7 @@ import { keptFailed, KeptPicker } from "@/components/team/KeptValues";
 import { t } from "@/lib/i18n";
 import { pastesLines, secretLabelProblem, secretValueProblem } from "@/lib/team/askCard";
 import type { GivenSecret, KeptChoices, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
+import { projectName } from "@/lib/team/projectDecisions";
 import { noticeText } from "@/lib/team/teamNotices";
 
 /** Why the typed value can't be given, by the words that say so. */
@@ -18,13 +19,14 @@ const VALUE_PROBLEM = {
 
 const sameName = (one: string, other: string) => one.trim().toLowerCase() === other.trim().toLowerCase();
 
-export function SecretForm({ label, off, ready = true, kept, keepAs, onChosen, give, giveText, cancel, cancelText }: {
+export function SecretForm({ label, off, ready = true, kept, server, keepAs, onChosen, give, giveText, cancel, cancelText }: {
 	label: string;
 	off: boolean;
 	ready?: boolean;
 	giveText?: ReactNode;
 	/** What is kept for the agent's project, where a value can be. */
 	kept?: KeptChoices;
+	server?: { name: string; login: string };
 	/** The label to keep a value under: suggested here for the person to
 	 * change, or read from a box the caller has. */
 	keepAs?: string | (() => string);
@@ -148,6 +150,11 @@ export function SecretForm({ label, off, ready = true, kept, keepAs, onChosen, g
 					<Input ref={keepLabel} defaultValue={keepAs} disabled={off} autoComplete="off" />
 				</FormField>
 			)}</>}
+			{server && usable && (!typing || keep) && (
+				<p className="m-0 text-muted-foreground [overflow-wrap:anywhere]">
+					{t("team.secret.keptForServer", { project: projectName(usable.project), login: server.login, server: server.name })}
+				</p>
+			)}
 			<div className="@container flex flex-wrap gap-1.5">
 				<Button
 					type="submit"

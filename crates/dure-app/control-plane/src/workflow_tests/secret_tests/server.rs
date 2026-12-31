@@ -240,7 +240,7 @@ async fn a_server_entry_covers_its_card_and_timed_offer_and_ends_both() {
     let other = offers::direct(&state, OTHER).await;
     let preview = remote(&state, json!({"preview":other})).await.unwrap();
     assert_eq!(preview["project"], PROJECT);
-    assert!(preview["agentName"].is_string());
+    assert!(preview["agent"].is_string());
     let result = remote(&state, ahead(&other, false)).await.unwrap();
     let seq = &result["accepted"]["seq"];
     assert!(seq.is_u64());
@@ -357,8 +357,12 @@ async fn a_server_offer_checks_admission_and_allows_only_one_use_for_once() {
                 .bytes()
                 .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
     );
-    let take =
-        json!({"takeBack":{"conversation":target["conversation"], "seq":first["accepted"]["seq"]}});
+    let reference = json!({"conversation":target["conversation"], "seq":first["accepted"]["seq"]});
+    let read = remote(&state, json!({"offer":reference})).await.unwrap();
+    assert_eq!(read["nowMs"], NOW_MS);
+    assert!(read["offer"].get("uses").is_none());
+    assert!(read["offer"].get("earlier").is_none());
+    let take = json!({"takeBack":reference});
     assert_eq!(remote(&state, post).await.unwrap(), first);
     assert_eq!(
         timed_offers::attempt(&state, "first").await.unwrap()["value"],
@@ -366,4 +370,34 @@ async fn a_server_offer_checks_admission_and_allows_only_one_use_for_once() {
     );
     assert!(remote(&state, take).await.is_err());
     assert!(timed_offers::attempt(&state, "second").await.unwrap()["value"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checking_a_lost_offer_only_finds_the_committed_submission_in_its_conversation() {
+    let (_root, state) = setup().await;
+    let target = offers::direct(&state, LEAD).await;
+    let check = json!({"checkOffer":{"target":target,"submissionId":"ahead"}});
+    assert_eq!(
+        remote(&state, check.clone()).await.unwrap(),
+        json!({"schemaVersion":1,"seq":null,"nowMs":NOW_MS})
+    );
+    let sent = remote(&state, ahead(&target, true)).await.unwrap();
+    let seq = &sent["accepted"]["seq"];
+    assert!(seq.is_u64());
+    assert_eq!(remote(&state, check.clone()).await.unwrap()["seq"], *seq);
+    for field in [
+        "/checkOffer/submissionId",
+        "/checkOffer/target/agentId",
+        "/checkOffer/target/conversation",
+    ] {
+        let mut wrong = check.clone();
+        *wrong.pointer_mut(field).unwrap() = json!(OTHER);
+        assert!(remote(&state, wrong).await.unwrap()["seq"].is_null());
+    }
+    assert_eq!(
+        timed_offers::attempt(&state, "one").await.unwrap()["value"],
+        MARKER
+    );
+    assert_eq!(remote(&state, check).await.unwrap()["seq"], *seq);
+    assert!(timed_offers::attempt(&state, "two").await.unwrap()["value"].is_null());
 }

@@ -81,7 +81,7 @@ describe("keeping a value for a checked server project", () => {
 	const target = { conversation: "dm", agentId: "writer" };
 	const card = { conversation: "dm", seq: 7, message: "m7", agent: "writer", name: "KEY", label: "Release", folder: "/tmp", command: "publish" };
 	const entry = { project, computer, id: ENTRY, label: "Release" };
-	const preview = { schemaVersion: 1, ready: true, nowMs: 1_000, agent: "Writer", binding: "bound", project, computer,
+	const preview = { login: "deploy", host: "stage", port: 22, schemaVersion: 1, ready: true, nowMs: 1_000, agent: "Writer", binding: "bound", project, computer,
 		kept: { project, computer, values: [entry] }, cards: [] };
 
 	it("answers a request using only the displayed reference, and never the command's folder", async () => {

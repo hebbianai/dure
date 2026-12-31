@@ -107,6 +107,8 @@ export const team: Record<string, string> = {
 	"team.secret.invalidLabel": "请使用不含隐藏字符或密钥的可见标签。",
 	"team.secret.settled": "此卡片已关闭。请查看对话。",
 	"team.secret.sendFirst": "提供密码、密钥或代码",
+	"team.secret.keptForServer": "为 {project} · {server} 上的 {login} 账户保存",
+	"team.secret.agentOnServer": "{server} 上的 {agent}",
 	"team.secret.onceFor": "{agent} 可以在接下来的一小时内自行选择任意命令使用一次。",
 	"team.secret.visibleLabel": "代理可见的标签",
 	"team.secret.value": "密码、密钥或代码",

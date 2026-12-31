@@ -118,7 +118,7 @@ export function useSshHostRemoval() {
 			if (plan.scope.host) {
 				const forgotten = await forgetKeptOfServer(plan.scope.host);
 				if (!forgotten.taken || forgotten.left) {
-					showErrorToast(t("spaces.locations.serverKeptLeft"), { action: {
+					showErrorToast(t("spaces.locations.serverKeptLeft", { server: plan.scope.host.name || plan.scope.host.host }), { action: {
 						label: t("common.openSettings"), run: () => openSettingsPage("privacy"),
 					} });
 				}

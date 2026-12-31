@@ -107,6 +107,8 @@ export const team: Record<string, string> = {
 	"team.secret.invalidLabel": "숨은 문자나 키가 없는 알아보기 쉬운 이름을 입력하세요.",
 	"team.secret.settled": "이 카드는 닫혔습니다. 대화를 확인하세요.",
 	"team.secret.sendFirst": "비밀번호, 키 또는 코드 주기",
+	"team.secret.keptForServer": "{project} · {server}의 {login} 계정에 보관",
+	"team.secret.agentOnServer": "{server}의 {agent}",
 	"team.secret.onceFor": "{agent} 에이전트가 한 시간 안에 원하는 명령을 골라 한 번 사용할 수 있습니다.",
 	"team.secret.visibleLabel": "에이전트에게 보이는 이름",
 	"team.secret.value": "비밀번호, 키 또는 코드",

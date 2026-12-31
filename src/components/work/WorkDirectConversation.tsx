@@ -638,7 +638,7 @@ function DirectTimeline({
 	const recipient = row.direct && partyAgentId(row.direct);
 	const liveRecipient = row.direct && liveDirectAgentId(row.direct);
 	const serverOffer = actions.serverOnce?.offers?.offer;
-	const project = useServerProject(profile, serverOffer && recipient || undefined);
+	const project = useServerProject(profile, serverOffer ? recipient : undefined);
 	const offer = project ? serverOffer : actions.secrets?.offer;
 	const compose = useWorkConversationStore((state) => state.compose);
 	const place = conversationOf(key);

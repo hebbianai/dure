@@ -2,9 +2,11 @@
 //! connection for the verified project. Revocation uses that same identity.
 use super::*;
 use sha2::{Digest as _, Sha256};
+use std::collections::HashSet;
 use std::future::Future;
+use tauri::Emitter as _;
 
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, Hash, PartialEq)]
 pub(crate) struct Server {
     pub profile: String,
     pub identity: String,
@@ -14,8 +16,13 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    pub(crate) fn computer(&self) -> String {
-        format!("{}@{}:{}", self.login, self.host, self.port)
+    // Only the desktop knows what the person calls a login. Supply the
+    // address it matches, never a display name from the remote workspace.
+    pub(crate) fn describe(&self, view: &mut Value) {
+        view["computer"] = json!(format!("{}@{}:{}", self.login, self.host, self.port));
+        view["login"] = json!(self.login);
+        view["host"] = json!(self.host);
+        view["port"] = json!(self.port);
     }
 }
 
@@ -38,10 +45,16 @@ impl Login {
 }
 
 pub(super) trait Revoke {
+    fn changed(&self) {}
+
     async fn end_server(&self, server: &Server, id: &str) -> bool;
 }
 
 impl Revoke for AppHandle {
+    fn changed(&self) {
+        let _ = self.emit("kept-values-changed", ());
+    }
+
     async fn end_server(&self, server: &Server, id: &str) -> bool {
         self.state::<DureBackendTransportState>()
             .end_server_kept(server, id)
@@ -109,11 +122,17 @@ impl KeptValues {
             .map(|mut entry| {
                 let server = entry.server.take();
                 let until = entry.until_ms.take();
-                entry.deleted = false;
+                let deleted = std::mem::take(&mut entry.deleted);
                 entry.pending = false;
                 let mut row = json!(entry);
                 if let Some(server) = server {
-                    row["computer"] = json!(server.computer());
+                    server.describe(&mut row);
+                    if project.is_none() {
+                        row["profile"] = json!(server.profile);
+                    }
+                    if entry.removing {
+                        row["localDeleted"] = json!(deleted);
+                    }
                     if let Some(until) = until.filter(|until| entry.removing && *until > now_ms()) {
                         row["pendingUntilMs"] = json!(until);
                     }
@@ -123,7 +142,7 @@ impl KeptValues {
             .collect();
         let mut shown = json!({"project":project, "values":values});
         if let Some(server) = &self.server {
-            shown["computer"] = json!(server.computer());
+            server.describe(&mut shown);
         }
         Ok(shown)
     }
@@ -172,6 +191,9 @@ impl KeptValues {
         desk: &impl Revoke,
         ids: Vec<String>,
     ) -> Result<usize, Trouble> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
         let store = self.clone();
         let pending = tauri::async_runtime::spawn_blocking(move || {
             let _item = store.lock(SERVERS)?;
@@ -205,9 +227,20 @@ impl KeptValues {
         })
         .await
         .map_err(|_| Trouble::Store)??;
+        // Settings can show local deletion before an offline server times out.
+        desk.changed();
         let mut left = 0;
+        let mut failed = HashSet::new();
+        let mut updated = false;
         for (server, id, deleted, may_hold) in pending {
-            if may_hold && desk.end_server(&server, &id).await {
+            if may_hold && !failed.contains(&server) {
+                if !desk.end_server(&server, &id).await {
+                    // Leave the other grants for this exact login for Retry.
+                    // A different key or profile may still be reachable.
+                    failed.insert(server);
+                    left += 1;
+                    continue;
+                }
                 let kept = self.at(Some(server));
                 tauri::async_runtime::spawn_blocking(move || {
                     if deleted {
@@ -218,11 +251,15 @@ impl KeptValues {
                 })
                 .await
                 .map_err(|_| Trouble::Store)??;
+                updated = true;
                 if deleted {
                     continue;
                 }
             }
             left += 1;
+        }
+        if updated {
+            desk.changed();
         }
         Ok(left)
     }
@@ -276,7 +313,7 @@ impl KeptValues {
         }
         let saving = choice.keep.is_some();
         let store = self.clone();
-        let (body, id, mut not_kept) = tauri::async_runtime::spawn_blocking(move || {
+        let (body, id, not_kept) = tauri::async_runtime::spawn_blocking(move || {
             store.prepare(&project, choice, body, until_ms)
         })
         .await
@@ -289,29 +326,40 @@ impl KeptValues {
         if let Some(id) = id {
             let store = self.clone();
             let key = id.clone();
-            let saved = tauri::async_runtime::spawn_blocking(move || {
-                if !confirmed {
-                    return Err(Trouble::Gone);
-                }
-                if saving {
-                    store.promote(&key, None)?;
-                }
-                let _ = store.edit(&key, |it| {
-                    it.last_given = Some(Given {
-                        at_ms: now_ms(),
-                        agent,
-                    })
-                });
-                Ok(())
-            })
-            .await
-            .unwrap_or(Err(Trouble::Store));
-            if let Err(reason) = saved {
-                if saving {
-                    if confirmed {
-                        not_kept = Some(reason.reason());
+            let current = confirmed
+                && tauri::async_runtime::spawn_blocking(move || {
+                    if saving {
+                        store.promote(&key, None)?;
                     }
+                    // Forget or Replace can retire an existing entry while the
+                    // server is answering. Check in the same write as last use.
+                    store.change(|entries| {
+                        let entry = entries
+                            .iter_mut()
+                            .find(|it| it.id == key && !it.removing)
+                            .ok_or(Trouble::Gone)?;
+                        entry.last_given = Some(Given {
+                            at_ms: now_ms(),
+                            agent,
+                        });
+                        Ok::<_, Trouble>(())
+                    })?
+                })
+                .await
+                .is_ok_and(|saved| saved.is_ok());
+            if !current {
+                if saving {
                     let _ = self.remove_servers(desk, vec![id]).await;
+                }
+                // The answer predates a possible take-back, including when
+                // another save won this label. Check the card before saying
+                // it is held. A request uses the usual lost-answer inspection.
+                if confirmed {
+                    let answer = result?;
+                    if let Some(offer) = answer.get("accepted") {
+                        return Ok(json!({"schemaVersion":1,"unconfirmed":offer}));
+                    }
+                    return Err(TeamError::unreachable());
                 }
             }
         }

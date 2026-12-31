@@ -1,12 +1,11 @@
 // The person's part in a value an agent's command asks for (#2843), through
 // this computer's backend, which holds the value in memory: give it,
 // take it back, and read where each card's value stands.
-import type { ServerProject } from "@/lib/team/direct/serverSecret";
 import { readHeldSecrets } from "@/lib/team/client/askContract";
 import { readTeamError } from "@/lib/team/client/contract";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
 import { count, type Document, each, moment, record, text } from "@/lib/team/client/wireReaders";
-import { conversationOf, type GivenSecret, type KeptChoices, supportsSecretUntil, type TeamOutcome, type TeamSecretActions, type SecretSupport } from "@/lib/team/teamModel";
+import { conversationOf, type ConversationKey, type GivenSecret, type KeptChoices, type ServerProject, supportsSecretUntil, type TeamOutcome, type TeamSecretActions, type SecretSupport } from "@/lib/team/teamModel";
 
 /** The requests of `team.personal_secret` the person makes, each by the
  * conversation's id on this computer's backend. */
@@ -91,6 +90,14 @@ interface OfferCalls {
 	takeBack?(conversation: string, seq: number, binding: string): Promise<unknown>;
 }
 
+function unconfirmed(doc: Document, key: ConversationKey) {
+	const prior = record(doc.unconfirmed);
+	if (!prior || prior.conversation !== conversationOf(key).conversation) return;
+	const reason = "secret.unknown";
+	if (count(prior.seq) && prior.seq > 0) return { reason, card: { conversation: key, seq: prior.seq } };
+	if (moment(prior.untilMs)) return { reason, untilMs: prior.untilMs };
+}
+
 export function offerActions(calls: OfferCalls, timed: boolean): Pick<TeamSecretActions, "offer" | "sent"> {
 	return {
 		offer: async (key, agentId) => {
@@ -98,6 +105,8 @@ export function offerActions(calls: OfferCalls, timed: boolean): Pick<TeamSecret
 			try {
 				const read = readHostDocument(await calls.preview(target), (doc) => ({ doc }));
 				if ("refused" in read) return { taken: false, notice: read.refused };
+				const notice = unconfirmed(read.doc, key);
+				if (notice) return { taken: false, notice };
 				const { ready, agent, nowMs } = read.doc;
 				const prepared = ready === true && calls.prepare(target, read.doc);
 				if (!prepared || !text(agent) || !agent.trim()) return { taken: false, notice: { reason: "unreadable" } };
@@ -108,9 +117,8 @@ export function offerActions(calls: OfferCalls, timed: boolean): Pick<TeamSecret
 					give: (label, secret, deadlineMs) => outcome(
 						() => prepared.send(label, secret, deadlineMs),
 						(doc) => {
-							const prior = record(doc.unconfirmed);
-							if (prior?.conversation === target.conversation && count(prior.seq) && prior.seq > 0)
-								return { taken: false, notice: { reason: "secret.unknown", card: { conversation: key, seq: prior.seq } } };
+							const unknown = unconfirmed(doc, key);
+							if (unknown) return { taken: false, notice: unknown };
 							const card = record(doc.accepted);
 							return orNotKept(card?.conversation === target.conversation && count(card.seq) && card.seq > 0 && text(card.submissionId), doc);
 						},
@@ -125,6 +133,7 @@ export function offerActions(calls: OfferCalls, timed: boolean): Pick<TeamSecret
 				const { conversation } = conversationOf(key);
 				const answer = await calls.offer(conversation, seq, timed);
 				const binding = record(answer)?.binding;
+				const nowMs = record(answer)?.nowMs;
 				const takeBack = calls.takeBack;
 				if (takeBack && (!text(binding) || !binding)) return undefined;
 				const offer = record(record(answer)?.offer);
@@ -142,6 +151,7 @@ export function offerActions(calls: OfferCalls, timed: boolean): Pick<TeamSecret
 				if (!!held?.timed !== !!history || (offer.uses !== undefined && !history)) return undefined;
 				return {
 					label: offer.label,
+					...(takeBack && moment(nowMs) ? { offset: nowMs - Date.now() } : {}),
 					...(takeBack && text(binding) ? { takeBack: () => outcome(
 						() => takeBack(conversation, seq, binding),
 						(doc) => doc.takenBack === true,

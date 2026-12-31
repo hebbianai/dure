@@ -43,6 +43,23 @@ impl Endpoint<'_> {
         if len != 2 || form.choice.is_some() {
             return Err(bad());
         }
+        if let Some(check) = body.get("checkOffer") {
+            if check.as_object().map(|fields| fields.len()) != Some(2) {
+                return Err(bad());
+            }
+            let target = Target::deserialize(&check["target"]).map_err(|_| bad())?;
+            ClientId::deserialize(&check["submissionId"]).map_err(|_| bad())?;
+            let stamp = binding(&self.server, &(&target, form.project.ok_or_else(changed)?))?;
+            if form.binding != Some(&stamp) {
+                return Err(changed());
+            }
+            let reply = self.ask(body).await?;
+            let seq = reply.get("seq").ok_or_else(TeamError::host_error)?;
+            if !seq.is_null() && !seq.as_u64().is_some_and(|n| n > 0) {
+                return Err(TeamError::host_error());
+            }
+            return Ok(json!({"schemaVersion":1,"nowMs":moment(&reply["nowMs"])?,"seq":seq}));
+        }
         if let Some(preview) = body.get("preview") {
             let target = Target::deserialize(preview).map_err(|_| bad())?;
             let project = form.project.ok_or_else(changed)?;
@@ -196,7 +213,9 @@ fn read_offer(reply: &Value, seq: u64, stamp: &str) -> Result<Value, TeamError> 
         }
         held.push(read);
     }
-    Ok(json!({"schemaVersion":1,"offer":safe,"cards":held,"binding":stamp}))
+    Ok(
+        json!({"schemaVersion":1,"nowMs":moment(&reply["nowMs"])?,"offer":safe,"cards":held,"binding":stamp}),
+    )
 }
 
 #[cfg(test)]
@@ -205,9 +224,10 @@ mod tests {
 
     #[test]
     fn a_server_offer_keeps_only_its_own_status_and_checked_history() {
-        let mut reply = json!({"offer":{"label":"Deploy","source":"computer","uses":[{"atMs":2,"command":"publish","extra":"marker"}],"earlier":0,"extra":"marker"},
+        let mut reply = json!({"nowMs":2,"offer":{"label":"Deploy","source":"computer","uses":[{"atMs":2,"command":"publish","extra":"marker"}],"earlier":0,"extra":"marker"},
             "cards":[{"seq":4,"givenAtMs":1,"untilMs":3,"timed":true,"state":"held","extra":"marker"}]});
         let view = read_offer(&reply, 4, "bound").unwrap();
+        assert_eq!(view["nowMs"], 2);
         assert_eq!(view["binding"], "bound");
         assert_eq!(view["offer"]["uses"][0]["command"], "publish");
         assert_eq!(view["cards"][0]["timed"], true);

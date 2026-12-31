@@ -21,6 +21,11 @@ type KeptRequest =
 
 const ask = async (request: KeptRequest) => record(await invoke<unknown>("kept_values", { request }));
 
+export function readServer({ host, port, login }: Record<string, unknown>): SshAddress | undefined {
+	return text(login) && login && text(host) && host && count(port) && port > 0 && port <= 65535
+		? { host, port, user: login } : undefined;
+}
+
 function readKept(value: unknown): KeptValue | undefined {
 	const entry = record(value);
 	if (!entry || !text(entry.id) || !text(entry.label) || !text(entry.project)) return undefined;
@@ -29,8 +34,8 @@ function readKept(value: unknown): KeptValue | undefined {
 		id: entry.id,
 		label: entry.label,
 		project: entry.project,
-		...(text(entry.computer) && entry.computer ? { computer: entry.computer } : {}),
-		...(entry.removing === true && moment(entry.pendingUntilMs) ? { pendingUntilMs: entry.pendingUntilMs } : {}),
+		...(text(entry.computer) && entry.computer ? { computer: entry.computer, server: readServer(entry) } : {}),
+		...(entry.removing === true && moment(entry.pendingUntilMs) ? { pendingUntilMs: entry.pendingUntilMs, localDeleted: entry.localDeleted === true } : {}),
 		...(given && moment(given.atMs) && text(given.agent) ? { lastGiven: { atMs: given.atMs, agent: given.agent } } : {}),
 		...(entry.removing === true ? { removing: true as const } : {}),
 	};
@@ -44,13 +49,14 @@ async function outcome<Taken extends object>(asked: () => Promise<Taken>): Promi
 	}
 }
 
-/** A server cannot name another project or supply a partial list to turn
- * several candidates into a single preselection. */
-export function serverChoices(value: unknown, project: string): KeptChoices {
+/** A partial list could turn several candidates into a single preselection.
+ * Require the whole list from the desktop for the verified project. */
+export function serverChoices(value: unknown, project: string, computer: string): KeptChoices {
 	const kept = record(value);
-	if (kept?.project !== project || !Array.isArray(kept.values)) return undefined;
+	if (kept?.project !== project || kept.computer !== computer || !Array.isArray(kept.values)) return undefined;
 	const values = each(kept.values, readKept);
-	if (values.length !== kept.values.length || values.some((item) => item.project !== project || item.removing)) return undefined;
+	if (values.length !== kept.values.length || values.some((item) =>
+		item.project !== project || item.computer !== computer || item.removing)) return undefined;
 	return { taken: true, project, values };
 }
 

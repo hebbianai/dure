@@ -21,7 +21,8 @@ const PROJECT = "/Users/dev/atlas/.git";
 let values = [
 	{ id: "a", label: "Registry, publish only", project: PROJECT, lastGiven: { atMs: Date.now() - 7_200_000, agent: "release-fix" } },
 	{ id: "b", label: "Staging database", project: PROJECT, ...(scene === "left" ? { removing: true } : {}),
-		...(scene === "server-pending" ? { project: "/srv/atlas", computer: "deploy@staging.example:22", removing: true, pendingUntilMs: Date.now() + 3_600_000 } : {}) },
+		...(scene === "server-pending" ? { project: "/srv/atlas", computer: "deploy@staging.example:22", login: "deploy", host: "staging.example", port: 22,
+			lastGiven: { atMs: Date.now() - 7_200_000, agent: "release-fix" }, removing: true, localDeleted: true, pendingUntilMs: Date.now() + 3_600_000 } : {}) },
 ];
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
 const original = bridge.invoke.bind(bridge);
@@ -33,7 +34,7 @@ bridge.invoke = async (command, args = {}) => {
 	values = values.filter(({ id }) => id !== request.id);
 	return { removed: 1, left: 0 };
 };
-useStore.setState({ projects: [{ id: "atlas", name: "atlas", kind: "local", path: "/Users/dev/atlas", isRepo: true }] });
+useStore.setState({ sshHosts: [{ id: "stage", name: "Staging", host: "staging.example", user: "deploy", port: 22, auth: "auto" }], projects: [{ id: "atlas", name: "atlas", kind: "local", path: "/Users/dev/atlas", isRepo: true }] });
 
 function KeptValuesFixture() {
 	useEffect(() => {

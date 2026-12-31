@@ -1,11 +1,27 @@
-import type { GivenSecret, KeptChoices, TeamHeldSecret, TeamNotice } from "@/lib/team/teamModel";
+import type { SshAddress } from "@/lib/ssh/sshAddress";
 
-/** The login and project checked when opening a server form. */
-export interface ServerProject {
-	computer: string;
+/** A password or key kept on this computer for a project (#4625): what is
+ * told of it, never the value. */
+export interface KeptValue {
+	id: string;
+	label: string;
 	project: string;
-	kept?: KeptChoices;
+	/** When it was last given and to whom. Whether a command then used it is
+	 * the card's to say. */
+	lastGiven?: { atMs: number; agent: string };
+	/** Forgotten, and its value could not be removed yet. */
+	removing?: true;
+	computer?: string;
+	server?: SshAddress;
+	localDeleted?: boolean;
+	/** Latest possible remote use while a removal awaits confirmation. */
+	pendingUntilMs?: number;
 }
+
+/** What the person gives: a typed value, one to keep too under the label
+ * `keep`, or the kept value `entry`; the last two for the agent only while it
+ * is in `project`, as the person was shown. */
+export type GivenSecret = string | ({ project: string } & ({ value: string; keep: string } | { entry: string }));
 
 export interface ServerCard {
 	conversation: string;
@@ -20,14 +36,3 @@ export interface ServerCard {
 
 export type ServerAction = { inspect: Record<string, never> } | { takeBack: Record<string, never> }
 	| { give: { value: GivenSecret; submissionId: string; latestStartMs: number } };
-
-export interface ServerPreview {
-	server?: ServerProject;
-	notice?: TeamNotice;
-	nowMs: number;
-	binding: string;
-	ready: boolean;
-	held?: TeamHeldSecret;
-}
-
-export type ServerOnce = (card: ServerCard, action: ServerAction, binding?: string) => Promise<ServerPreview>;

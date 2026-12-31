@@ -139,8 +139,13 @@ fi
             .await
             .is_err()
     );
-    let receipt = send(&post).await.unwrap();
-    assert!(receipt["accepted"]["seq"].is_u64());
+    fs::write(lab.join("lose"), []).unwrap();
+    assert!(send(&post).await.is_err());
+    fs::remove_file(lab.join("lose")).unwrap();
+    let check =
+        envelope(json!({"checkOffer":{"target":target,"submissionId":post["submissionId"]}}));
+    let receipt = send(&check).await.unwrap();
+    assert!(receipt["seq"].is_u64());
     // Full history would overflow one frame. The newest complete
     // commands and the actual use count remain readable over the gateway.
     let command = |index| format!("task-{index} {}", "\\".repeat(1400));
@@ -148,7 +153,7 @@ fi
         assert!(timed_offers::release(&state, &command(index)).await);
     }
     let read = envelope(
-        json!({"offer":{"conversation":target["conversation"], "seq":receipt["accepted"]["seq"], "until":true}}),
+        json!({"offer":{"conversation":target["conversation"], "seq":receipt["seq"], "until":true}}),
     );
     let reply = send(&read).await.unwrap();
     let history = &reply["offer"];

@@ -1,4 +1,3 @@
-import type { ServerProject } from "@/lib/team/direct/serverSecret";
 import { useEffect, useReducer, useState } from "react";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { t } from "@/lib/i18n";
@@ -31,12 +30,7 @@ export const keptFailed = (outcome: TeamOutcome) =>
 	!outcome.taken && outcome.notice.reason.startsWith("hosting.kept_");
 
 /** Who asks, for which project and on which computer. */
-export function KeptAsker({ agent, choices, server }: { agent: string; choices: KeptChoices; server?: ServerProject }) {
-	if (server) return (
-		<p className="m-0 [overflow-wrap:anywhere]">
-			<bdi>{agent}</bdi> · <bdi>{server.computer}</bdi> · <bdi>{server.project}</bdi>
-		</p>
-	);
+export function KeptAsker({ agent, choices }: { agent: string; choices: KeptChoices }) {
 	if (!choices?.taken) return null;
 	return (
 		<p className="m-0 [overflow-wrap:anywhere]">

@@ -15,6 +15,7 @@ import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { t } from "@/lib/i18n";
 import { keepsSecretsHere } from "@/lib/ipc/backendWorkspace";
 import { addKept, forgetKept, keptValues, replaceKept } from "@/lib/ipc/keptValues";
+import { useServerName } from "@/lib/team/keptOfProject";
 import { projectName } from "@/lib/team/projectDecisions";
 import type { GivenSecret, KeptValue, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
 
@@ -24,6 +25,7 @@ type Open = { on: "add" } | { on: "replace" | "forget"; id: string };
 const typed = (secret: GivenSecret) => (typeof secret === "string" ? secret : "");
 
 export function KeptValuesSection() {
+	const serverName = useServerName();
 	const [offered, setOffered] = useState(false);
 	const [values, setValues] = useState<readonly KeptValue[]>([]);
 	const [notice, setNotice] = useState<TeamNotice>();
@@ -62,7 +64,8 @@ export function KeptValuesSection() {
 	// What was kept can still be forgotten once the backend is an older one.
 	if (!offered && values.length === 0) return null;
 	const row = (value: KeptValue) => {
-		const { id, label, project, computer, pendingUntilMs, removing } = value;
+		const { id, label, project, server, pendingUntilMs, removing } = value;
+		const computer = server ? serverName(server) : value.computer;
 		if (open?.on === "forget" && open.id === id)
 			return (
 				<InlineConfirmRow
@@ -74,27 +77,37 @@ export function KeptValuesSection() {
 					onCancel={() => setOpen(undefined)}
 				/>
 			);
-		const status = removing ? t("settings.privacy.kept.notRemoved") : lastGiven(value);
-		const about = [computer ? project : projectName(project), computer ?? t("common.backend.thisComputer"), status];
-		if (pendingUntilMs) about.push(t("team.secret.serverPending", { time: untilTime(pendingUntilMs) }));
+		const place = server && computer ? t("settings.privacy.kept.loginOnServer", { login: server.user, server: computer })
+			: computer ?? t("common.backend.thisComputer");
+		const pending = pendingUntilMs && computer ? t("settings.privacy.kept.pending", {
+			server: computer, time: untilTime(pendingUntilMs),
+		}) : undefined;
+		const status = removing && !value.localDeleted ? t("settings.privacy.kept.notRemoved") : lastGiven(value);
+		const retry = (
+			<Button size="xs" variant="outline" disabled={busy} onClick={() => void change(() => forgetKept(id), true)}>
+				{t(pending && value.localDeleted ? "team.secret.takeBack" : "common.retry")}
+			</Button>
+		);
 		return (
 			<>
-				<FlatRow title={label} desc={about.join(" · ")}>
-					<div className="flex gap-1.5">
-						{removing ? (
-							<Button size="xs" variant="outline" disabled={busy} onClick={() => void change(() => forgetKept(id), true)}>
-								{t("common.retry")}
-							</Button>
-						) : <>
+				<FlatRow title={label} desc={[projectName(project), place, status].join(" · ")}>
+					{removing ? !pending && retry : (
+						<div className="flex gap-1.5">
 							{(offered || computer) && <Button size="xs" variant="outline" disabled={busy} onClick={() => setOpen({ on: "replace", id })}>
 								{t("settings.privacy.kept.replace")}
 							</Button>}
 							<Button size="xs" variant="outline" disabled={busy} onClick={() => setOpen({ on: "forget", id })}>
 								{t("settings.privacy.kept.forget")}
 							</Button>
-						</>}
-					</div>
+						</div>
+					)}
 				</FlatRow>
+				{pending && (
+					<div className="flex items-center justify-between gap-2">
+						<p className="m-0 text-status-warn" role="status">{pending}</p>
+						{retry}
+					</div>
+				)}
 				{open?.on === "replace" && open.id === id && (
 					<SecretForm
 						label={t("team.secret.value")}

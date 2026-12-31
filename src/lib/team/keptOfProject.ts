@@ -5,6 +5,12 @@ import { forgetKeptOfProject } from "@/lib/ipc/keptValues";
 import { useStore } from "@/store";
 import type { Project } from "@/types";
 
+/** Use the saved name for a login. It may be gone after server removal. */
+export function useServerName() {
+	const hosts = useStore((state) => state.sshHosts);
+	return (address: SshAddress) => hosts.find((host) => sameSshAddress(host, address))?.name || address.host;
+}
+
 /** The app's record of the agent, independent of what the command or
  * server claims. Read again on submit, including in a detached window. */
 export function serverProjectFor(profile: string, agentId: string, { projects, agents } = useStore.getState()) {

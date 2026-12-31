@@ -107,6 +107,8 @@ export const team: Record<string, string> = {
 	"team.secret.invalidLabel": "不可視文字やキーを含まない、読み取れるラベルを入力してください。",
 	"team.secret.settled": "このカードは閉じられました。会話を確認してください。",
 	"team.secret.sendFirst": "パスワード、キー、コードを渡す",
+	"team.secret.keptForServer": "{project} · {server} の {login} アカウント用に保存",
+	"team.secret.agentOnServer": "{server} の {agent}",
 	"team.secret.onceFor": "{agent} はこの先 1 時間以内に、任意のコマンドで 1 回だけ使用できます。",
 	"team.secret.visibleLabel": "エージェントに表示するラベル",
 	"team.secret.value": "パスワード、キー、コード",

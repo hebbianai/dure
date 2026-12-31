@@ -261,6 +261,17 @@ pub(super) async fn check_project(
     Ok(())
 }
 
+pub(super) fn offer_id(id: &str) -> Result<ClientId, BackendDispatchError> {
+    submission_id("offer", &format!("server:{id}"))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CheckOffer {
+    target: offer::Target,
+    submission_id: ClientId,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OfferOrRevoke {
@@ -271,12 +282,13 @@ struct OfferOrRevoke {
     submission_id: Option<ClientId>,
     latest_start_ms: Option<i64>,
     kept: Option<Kept>,
+    check_offer: Option<CheckOffer>,
     offer: Option<offer::Read>,
     take_back: Option<CardRef>,
     end_kept: Option<EntryId>,
 }
 
-/// Only the four operations on an offer and revocation by ID. An offer
+/// Only operations on an offer and revocation by ID. An offer
 /// reference alone must never be enough to take back an answered request.
 async fn offer_or_revoke(
     state: &ServiceState,
@@ -289,6 +301,7 @@ async fn offer_or_revoke(
     let actions = [
         request.preview.is_some(),
         request.send_first.is_some(),
+        request.check_offer.is_some(),
         request.offer.is_some(),
         request.take_back.is_some(),
         request.end_kept.is_some(),
@@ -318,16 +331,26 @@ async fn offer_or_revoke(
         let mut reply = offer::preview(state, offer::Preview::Offer(target), false).await?;
         if reply["ready"] == true {
             reply["project"] = json!(project(state, &agent).await);
-            reply["agentName"] = reply["agent"].clone();
         }
         return Ok(reply);
     }
+    if let Some(check) = request.check_offer {
+        let (opened, home) = opened(state, None).await?;
+        let agent = AgentRef::new(check.target.agent_id.as_str()).map_err(|_| invalid("agent"))?;
+        let client = offer_id(check.submission_id.as_str())?;
+        let seq = opened
+            .offered_seq(home, agent, check.target.conversation, client)
+            .await
+            .map_err(personal_error)?;
+        return Ok(json!({"schemaVersion":1, "seq":seq, "nowMs":secrets(state).0.now_ms()}));
+    }
     if let Some(read) = request.offer {
         let mut reply = offer::read(state, read).await?;
+        reply["nowMs"] = json!(secrets(state).0.now_ms());
         // Reserve half the fixed frame for the backend descriptor and
         // envelope. Only omit whole commands, oldest first.
         let offer = &mut reply["offer"];
-        if let Some(uses) = offer["uses"].as_array_mut() {
+        if let Some(uses) = offer.get_mut("uses").and_then(Value::as_array_mut) {
             let mut left = dure_backend_client::SERVER_FRAME / 2;
             let mut omitted = uses.len();
             for item in uses.iter().rev() {

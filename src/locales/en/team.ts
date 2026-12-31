@@ -100,6 +100,8 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.secret.invalidLabel": "Use a visible label without hidden characters or keys.",
 	"team.secret.settled": "This card is no longer open. Check the conversation.",
 	"team.secret.sendFirst": "Give a password, key or code",
+	"team.secret.keptForServer": "Kept for {project} · {login} on {server}",
+	"team.secret.agentOnServer": "{agent} on {server}",
 	"team.secret.onceFor": "{agent} can use it once in any command it chooses within the next hour.",
 	"team.secret.visibleLabel": "Label visible to the agent",
 	"team.secret.value": "Password, key or code",

@@ -59,7 +59,7 @@ const agent: Agent = {
 	worktreePath: "/Users/dev/atlas/.worktrees/release-publish",
 	branch: "agent/release-publish",
 };
-useStore.setState({ projects: [project], agents: [agent] });
+useStore.setState({ sshHosts: [{ id: "stage", name: "Staging", host: "staging.example", user: "deploy", port: 22, auth: "auto" }], projects: [project], agents: [agent] });
 useAgentAttention.setState({ displayStates: { [agent.id]: scene === "give" || scene === "short" ? "waiting" : "working" } });
 
 /** The scenes where the person gave the value, or declined it. */
@@ -172,7 +172,7 @@ const KEPT: KeptValue[] = [
 ];
 const folder = "/srv/atlas";
 const checked = {
-	computer: "deploy@staging.example:22", project: folder,
+	computer: "deploy@staging.example:22", user: "deploy", host: "staging.example", port: 22, project: folder,
 	kept: { taken: true as const, project: folder, values: scene === "server-keep" ? [] : [{ ...KEPT[0], project: folder }] },
 };
 const secrets: TeamSecretActions = {

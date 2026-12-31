@@ -8,7 +8,9 @@ import type {
 	DecisionAnswerProjection,
 	DecisionResponseProjection,
 } from "@/lib/interactions/interactionProjection";
-import type { ServerOnce, ServerProject } from "@/lib/team/direct/serverSecret";
+import type { GivenSecret, KeptValue, ServerAction, ServerCard } from "@/lib/team/direct/serverSecret";
+import type { SshAddress } from "@/lib/ssh/sshAddress";
+export type { GivenSecret, KeptValue } from "@/lib/team/direct/serverSecret";
 import type { Provider } from "@/types";
 
 /** Ids are opaque tokens the core issues; nothing here parses them. */
@@ -330,26 +332,23 @@ export interface TeamHeldSecret {
 	endedAtMs?: number;
 }
 
-/** A password or key kept on this computer for a project (#4625): what is
- * told of it, never the value. */
-export interface KeptValue {
-	id: string;
-	label: string;
+/** The login and project checked when opening a server form. */
+export interface ServerProject extends SshAddress {
+	computer: string;
 	project: string;
-	/** When it was last given and to whom. Whether a command then used it is
-	 * the card's to say. */
-	lastGiven?: { atMs: number; agent: string };
-	/** Forgotten, and its value could not be removed yet. */
-	removing?: true;
-	computer?: string;
-	/** Latest possible remote use while a removal awaits confirmation. */
-	pendingUntilMs?: number;
+	kept?: KeptChoices;
 }
 
-/** What the person gives: a typed value, one to keep too under the label
- * `keep`, or the kept value `entry`; the last two for the agent only while it
- * is in `project`, as the person was shown. */
-export type GivenSecret = string | ({ project: string } & ({ value: string; keep: string } | { entry: string }));
+export interface ServerPreview {
+	server?: ServerProject;
+	notice?: TeamNotice;
+	nowMs: number;
+	binding: string;
+	ready: boolean;
+	held?: TeamHeldSecret;
+}
+
+export type ServerOnce = (card: ServerCard, action: ServerAction, binding?: string) => Promise<ServerPreview>;
 
 /** A card of a conversation, or the agent it is with. */
 export type SecretTarget = { seq: number } | { agentId: string };
@@ -371,6 +370,8 @@ export function supportsSecretUntil(support?: SecretSupport) {
 }
 
 export interface SentSecret {
+	/** Server time minus desktop time, measured on the last read. */
+	offset?: number;
 	/** A server offer is taken back on the connection it was read from. */
 	takeBack?: () => Promise<TeamOutcome>;
 	phoneName?: string;

@@ -229,7 +229,7 @@ impl Endpoint<'_> {
         let Ok(server) = identity(&self.server) else {
             return;
         };
-        view["computer"] = json!(server.computer());
+        server.describe(view);
         view["project"] = json!(project);
         if let Ok(choices) = kept_values::choices(server, project.to_owned()).await {
             view["kept"] = choices;

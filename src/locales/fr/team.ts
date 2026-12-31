@@ -107,6 +107,8 @@ export const team: Record<string, string> = {
 	"team.secret.invalidLabel": "Utilisez un libellé visible sans caractères masqués ni clés.",
 	"team.secret.settled": "Cette carte est fermée. Vérifiez la conversation.",
 	"team.secret.sendFirst": "Donner un mot de passe, une clé ou un code",
+	"team.secret.keptForServer": "Conservé pour {project} · {login} sur {server}",
+	"team.secret.agentOnServer": "{agent} sur {server}",
 	"team.secret.onceFor": "{agent} peut utiliser cette valeur une fois dans la commande de son choix au cours de la prochaine heure.",
 	"team.secret.visibleLabel": "Libellé visible par l’agent",
 	"team.secret.value": "Mot de passe, clé ou code",

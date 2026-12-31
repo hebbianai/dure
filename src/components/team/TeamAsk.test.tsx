@@ -6,7 +6,6 @@ import { untilTime } from "@/components/team/SecretLifetime";
 import { SecretCard, TeamAsk } from "@/components/team/TeamAsk";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamDecidedCount, TeamDecisionsProvider } from "@/components/team/TeamDecisions";
-import type { ServerOnce } from "@/lib/team/teamModel";
 import { t } from "@/lib/i18n";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { createProjectDecisions, type ProjectDecisions, type TeamDecision } from "@/lib/team/projectDecisions";
@@ -15,6 +14,7 @@ import { useStore } from "@/store";
 import { letItStand } from "@/test/letItStand";
 import {
 	type TeamAsk as Ask,
+	type ServerOnce,
 	type TeamChannelsActions,
 	type TeamHeldSecret,
 	type TeamMessage,
@@ -668,14 +668,16 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 	it("shows the verified project and gives its kept value only on a press", async () => {
 		const project = "/srv/atlas";
 		const kept = { taken: true as const, project, values: [{ id: "saved", project, label: secret.label }] };
-		const server = { computer: "deploy@stage:22", project, kept };
+		const server = { computer: "deploy@stage:22", project, kept, user: "deploy", host: "stage", port: 22 };
 		const preview = { binding: "checked", nowMs: Date.now(), ready: true, server };
 		const once = vi.fn<ServerOnce>().mockResolvedValueOnce(preview)
 			.mockRejectedValueOnce({ code: "team_hosting_failed", because: "kept_store" })
 			.mockResolvedValue({ ...preview, ready: false, held: held("held") });
 		showsSecret(asked(), [], undefined, { name: "Staging", profile: "kept", watch: undefined, once });
 		await screen.findByRole("combobox");
-		expect(document.body.textContent).toContain("Writer · deploy@stage:22 · /srv/atlas");
+		expect(document.body.textContent).toContain("Writer");
+		expect(document.body.textContent).toContain(t("team.secret.keptForServer", { login: "deploy", server: "Staging", project: "atlas" }));
+		expect(document.body.textContent).not.toContain(server.computer);
 		expect(screen.getByText("/work/app")).toBeTruthy();
 		expect(document.querySelector('input[type="password"]')).toBeNull();
 		expect(once).toHaveBeenCalledTimes(1);
@@ -689,6 +691,24 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		fireEvent.click(button(t("team.secret.give")));
 		await screen.findByRole("button", { name: t("team.secret.takeBack") });
 		expect(once).toHaveBeenCalledTimes(3);
+	});
+
+	it("keeps the not-kept warning on a server answer through status refreshes", async () => {
+		const project = "/srv/atlas";
+		const server = { user: "deploy", host: "stage", port: 22, computer: "deploy@stage:22", project,
+			kept: { taken: true as const, project, values: [] } };
+		const reply = { binding: "checked", nowMs: Date.now(), ready: false, held: held("held") };
+		const once = vi.fn<ServerOnce>().mockResolvedValueOnce({ ...reply, server, ready: true, held: undefined })
+			.mockResolvedValueOnce({ ...reply, notice: { reason: "not_kept.kept_store" } })
+			.mockResolvedValue(reply);
+		showsSecret(asked(), [], undefined, { name: "Staging", profile: "not-kept", watch: undefined, once });
+		fireEvent.click(await screen.findByRole("checkbox"));
+		fireEvent.change(screen.getByLabelText(secret.label), { target: { value: "fixture-beta" } });
+		fireEvent.click(button(t("team.secret.give")));
+		await screen.findByText(t("team.secret.notKept"));
+		await act(async () => window.dispatchEvent(new Event("focus")));
+		expect(once).toHaveBeenCalledTimes(3);
+		expect(screen.getByText(t("team.secret.notKept"))).toBeTruthy();
 	});
 
 	it("waits for the server preview and inspects a lost receipt without giving again", async () => {

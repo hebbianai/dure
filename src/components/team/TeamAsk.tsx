@@ -277,6 +277,7 @@ function useHeldSecret(
 			current = false;
 		};
 	}, [secrets, conversation, seq, heard, reads, offered, refresh]);
+	const offset = sent?.offset ?? 0;
 	const untilMs = held !== undefined && held !== "none" && held.state === "held" ? held.untilMs : undefined;
 	useEffect(() => {
 		if (untilMs === undefined) return;
@@ -287,11 +288,11 @@ function useHeldSecret(
 			},
 			// A missed deadline read gets one retry when the status turns
 			// unknown. Further failures wait for the conversation to refresh.
-			Math.max(0, untilMs - Date.now()) + (stale ? 2_000 : 1_000),
+			Math.max(0, untilMs - Date.now() - offset) + (stale ? 2_000 : 1_000),
 		);
 		return () => window.clearTimeout(timer);
-	}, [untilMs, stale]);
-	return { held, sent, stale, nowMs, readAgain };
+	}, [untilMs, stale, offset]);
+	return { held, sent, stale, nowMs: nowMs + offset, readAgain };
 }
 
 /** Keep an admitted form mounted across a refresh while there is still room. */
@@ -397,9 +398,9 @@ export function SecretCard({
 				{sent.command && <WithCode words="team.secret.askedBy" slot="command" code={sent.command} />}
 			</>}
 			{response && <>
-				{computer && remote.preview && !remote.preview.server && <p className="m-0"><WholeWords text={agent} /></p>}
+				{computer && remote.preview && <p className="m-0"><WholeWords text={agent} /></p>}
 				{view.view === "held" && !computer && held && held !== "none" && <SecretSource phone={held.phoneName} />}
-				{view.view === "give" && <KeptAsker agent={agent} choices={kept} server={remote.preview?.server} />}
+				{view.view === "give" && !computer && <KeptAsker agent={agent} choices={kept} />}
 				<WithCode words={computer && remote.preview ? "team.secret.serverAs" : "team.secret.as"} slot="name" code={response.name}
 					vars={computer ? { server: computer } : undefined} />
 				<InsetPanel className="px-2 py-1">
@@ -416,6 +417,7 @@ export function SecretCard({
 						label={response.label}
 						off={off}
 						kept={kept}
+						server={computer && remote.preview?.server ? { name: computer, login: remote.preview.server.user } : undefined}
 						keepAs={response.label}
 						give={(secret) => remote.preview ? remote.give(secret) : secrets && change(() => deadline === undefined
 							? secrets.give(conversation, message.seq, secret)

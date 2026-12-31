@@ -178,7 +178,7 @@ pub(super) async fn give(
             agent,
             conversation: conversation.clone(),
             id: if latest_start_ms.is_some() {
-                submission_id("offer", &format!("server:{request_id}"))?
+                server::offer_id(request_id)?
             } else {
                 submission_id("offer", request_id)?
             },
