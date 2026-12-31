@@ -1333,7 +1333,7 @@ pub(crate) async fn apply_provider_event(
         {
             pending = Some((binding, tail, at, notify));
         } else if uncovered > 0 {
-            crate::agent_history_index::prepare(store, id, &tail).await?;
+            crate::agent_history_index::prepare(store, id, &tail, false).await?;
         }
     }
     let mut connection = store
@@ -2674,7 +2674,7 @@ async fn finish_history(
     {
         return Ok(None);
     }
-    crate::agent_history_index::prepare(store, id, tail).await?;
+    crate::agent_history_index::prepare(store, id, tail, true).await?;
     let mut tx = store
         .begin_immediate_with_retry("finish_agent_history")
         .await?;
