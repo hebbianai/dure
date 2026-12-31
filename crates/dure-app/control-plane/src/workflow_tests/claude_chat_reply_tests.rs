@@ -243,10 +243,7 @@ impl Claude {
         .await
         .unwrap();
         let with = &read["answer"]["with"];
-        (
-            with["receipts"][0]["status"].clone(),
-            with["progress"].clone(),
-        )
+        (with["receipts"][0].clone(), with["progress"].clone())
     }
 }
 
@@ -364,10 +361,12 @@ async fn what_claude_does_before_it_takes_a_message_up_is_no_answer_to_it() {
     let mut claude = Claude::start().await;
     let one = claude.ask("one").await;
     claude.holds(&one, "waiting").await;
-    claude.says("The background job ended").await;
+    for step in 0..=crate::agent_conversation_outcome::OUTCOME_TAIL_ROWS {
+        claude.says(&format!("Background step {step}")).await;
+    }
     let (receipt, progress) = claude.shown().await;
-    assert_eq!(receipt, "sent");
-    assert!(progress.get("summary").is_none(), "{progress}");
+    assert_eq!(receipt, json!({"seq": 1, "status": "sent"}));
+    assert!(progress.is_null(), "{progress}");
     claude.holds(&one, "started").await;
     claude.completes(&one).await;
     assert_eq!(claude.page().await, ["Question"]);
@@ -384,7 +383,9 @@ async fn what_claude_does_before_it_takes_a_message_up_is_no_answer_to_it() {
     claude.says("Another job ended").await;
     claude.holds(&two, "started").await;
     claude.says("Second answer").await;
-    assert_eq!(claude.shown().await.1["summary"], "Second answer");
+    let (_, progress) = claude.shown().await;
+    assert!(progress.get("summary").is_none());
+    assert!(progress["activityAtMs"].is_i64());
     claude.completes(&two).await;
     assert_eq!(
         claude.page().await,
@@ -569,7 +570,7 @@ async fn work_shows_that_claude_read_a_message_without_sharing_its_transcript() 
     claude.ends("turn_completed", "woke-up").await;
     claude.ask("one").await;
     let (receipt, progress) = claude.shown().await;
-    assert_eq!(receipt, "sent");
+    assert_eq!(receipt["status"], "sent");
     assert!(progress.get("summary").is_none(), "{progress}");
     assert!(progress.get("activityAtMs").is_none(), "{progress}");
 
@@ -586,7 +587,7 @@ async fn work_shows_that_claude_read_a_message_without_sharing_its_transcript() 
         )
         .await;
     let (receipt, progress) = claude.shown().await;
-    assert_eq!(receipt, "read");
+    assert_eq!(receipt["status"], "read");
     assert!(progress["activityAtMs"].is_i64(), "{progress}");
 
     claude.says("The cause is a stale cache.").await;
@@ -629,18 +630,18 @@ async fn a_long_turn_of_claude_keeps_its_progress_when_its_start_is_far_back() {
         claude.says(&format!("Step {step} is done.")).await;
     }
     let (receipt, progress) = claude.shown().await;
-    assert_eq!(receipt, "read");
+    assert_eq!(receipt["status"], "read");
     assert!(progress.get("summary").is_none());
     assert!(progress["activityAtMs"].is_i64());
     // An end that no start explains changes nothing about it.
     claude.ends("turn_completed", "never-started").await;
     let (receipt, progress) = claude.shown().await;
-    assert_eq!(receipt, "read");
+    assert_eq!(receipt["status"], "read");
     assert!(progress.get("summary").is_none());
     assert!(progress["activityAtMs"].is_i64());
     // A turn that failed did read the message.
     claude
         .ends("turn_failed", one.client_message_id.as_str())
         .await;
-    assert_eq!(claude.shown().await.0, "read");
+    assert_eq!(claude.shown().await.0["status"], "read");
 }

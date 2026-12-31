@@ -782,6 +782,23 @@ where
         })
     }
 
+    /// Inspect one input including holds that precede the newest timeline page.
+    pub async fn inspect_input_with_wait(
+        &self,
+        request: &dure_app::AgentInputReadRequestV1,
+    ) -> Result<dure_app::AgentInputInspectionV1, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        let runtime = |binding: &AgentInteractionBindingV1| {
+            self.runtime_registry
+                .resolve(binding)
+                .ok()
+                .map(|provider| crate::agent_conversation::queue_runtime(provider.as_ref()))
+        };
+        Ok(self.service.inspect_input(request, Some(&runtime)).await?)
+    }
+
     async fn inspect_input(
         &self,
         body: &Value,
@@ -795,16 +812,11 @@ where
         if request.schema_version != 1 {
             return Err(AgentConversationApiErrorV1::RequestInvalid);
         }
-        let runtime = |binding: &AgentInteractionBindingV1| {
-            self.runtime_registry
-                .resolve(binding)
-                .ok()
-                .map(|provider| crate::agent_conversation::queue_runtime(provider.as_ref()))
+        let mut inspected = if form.input_wait {
+            self.inspect_input_with_wait(&request).await?
+        } else {
+            self.service.inspect_input(&request, None).await?
         };
-        let mut inspected = self
-            .service
-            .inspect_input(&request, form.input_wait.then_some(&runtime))
-            .await?;
         // Only the original form echoes the message for idempotency checks.
         // Status readers need why the provider refused it, never the rest of
         // a provider's reply.

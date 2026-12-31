@@ -222,6 +222,27 @@ async fn chat_input_evidence(
         .active_turn
         .as_ref()
         .is_some_and(|turn| turn.turn_id == intent.turn_id);
+    // A provider can hold a prompt through more than one page of
+    // unrelated work. The store follows this input back to its handoff.
+    if active
+        && chat
+            .rows
+            .first()
+            .is_some_and(|row| row.cursor.sequence > effect.timeline_cursor.sequence)
+    {
+        let inspected = state
+            .agent_conversations
+            .inspect_input_with_wait(&dure_app::AgentInputReadRequestV1 {
+                schema_version: 1,
+                interaction_session_id: intent.interaction_session_id.clone(),
+                client_message_id: intent.client_message_id.clone(),
+            })
+            .await
+            .map_err(|_| unreadable("input_wait"))?;
+        if inspected.wait.is_some() || inspected.input.is_none() {
+            return Ok(InputEvidence::default());
+        }
+    }
     let mut evidence = InputEvidence {
         active,
         ..Default::default()
