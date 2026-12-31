@@ -286,7 +286,11 @@ export function UsageDetailTable({
 			>
 				<table
 					ref={tableRef}
-					className="w-full border-collapse text-left text-[11px] tabular-nums [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap"
+					className={`w-full border-collapse text-left text-[11px] tabular-nums [&_td]:whitespace-nowrap ${
+						stacked
+							? "[&_th]:whitespace-normal [&_th]:break-keep [&_th]:leading-tight"
+							: "[&_th]:whitespace-nowrap"
+					}`}
 				>
 					<thead>
 						<tr className="border-b border-border/60 text-muted-foreground">
