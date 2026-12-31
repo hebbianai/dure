@@ -64,9 +64,17 @@ it("withdraws stale choices when a snapshot is invalid or unavailable", async ()
 
 it("keeps a local card beside a malformed server request", async () => {
 	await vi.waitFor(() => expect(show).toHaveBeenCalledWith([waiting]));
-	mocks.invoke.mockResolvedValueOnce([{ ...waiting, sessionId: "", remote: {} }, waiting]);
+	const remote = {
+		profile: "cedar", server: "cedar", profiles: ["cedar", "another"], agent: "Robin", project: "Garden",
+		target: { source: "ssh", hostId: "cedar", remote: { host: "cedar.example", port: 22, user: "sprout" } },
+	};
+	const other = { ...waiting, id: "a".repeat(32), remote };
+	mocks.invoke.mockResolvedValueOnce([
+		{ ...other, sessionId: "" }, waiting, { ...other, workspaceId: "" },
+		{ ...other, remote: { ...remote, profiles: ["local"] } }, other,
+	]);
 	await mocks.listen.mock.calls[0][1]();
-	expect(show).toHaveBeenLastCalledWith([waiting]);
+	expect(show).toHaveBeenLastCalledWith([waiting, other]);
 });
 
 it("sends only the desktop ID and decision and requires a confirmed reply", async () => {

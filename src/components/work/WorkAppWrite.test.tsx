@@ -267,7 +267,7 @@ it("keeps every waiting request reachable without a conversation and follows a d
 	const other = { ...request, remote, id: "b".repeat(32), agentId: "away" };
 	useAgentAttention.setState({ appWrites: [request, other] });
 	render(<WorkAppRequests />);
-	const row = screen.getByRole("button", { name: /App requests.*2/ });
+	const row = screen.getByRole("button", { name: `${t("work.appWrite.requests")} 2` });
 	fireEvent.click(row);
 	expect(row.getAttribute("aria-current")).toBe("true");
 	render(<WorkAppRequestColumn />);

@@ -34,6 +34,7 @@ export function WorkAppRequests() {
 	};
 	return (
 		<Button type="button" variant="ghost" size="sm" aria-current={selected || undefined}
+			aria-label={`${t("work.appWrite.requests")} ${waiting.length}`}
 			className={cn("mx-1.5 shrink-0 justify-start gap-2 text-xs", selected && "bg-glass-tint-selected text-foreground")}
 			onClick={select}>
 			<ActivityDot activity="blocked" decorative />
