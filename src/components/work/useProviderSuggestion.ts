@@ -10,6 +10,9 @@ import type { NewAgentChoices } from "@/lib/work/newAgentDraft";
 
 type Suggestion = Awaited<ReturnType<ReturnType<typeof createAgentStartClient>["suggestProvider"]>>;
 
+type LevelSuggestion = Awaited<ReturnType<ReturnType<typeof createAgentStartClient>["suggestWorkLevel"]>>;
+type Route = NonNullable<Awaited<ReturnType<typeof resolveProjectBackend>>>;
+
 /** One question per choice of target and permissions, independent of the
  * draft text. A late answer cannot replace a manual pick or another host. */
 export function useProviderSuggestion(
@@ -24,10 +27,12 @@ export function useProviderSuggestion(
 	const project = choices.projectId ?? undefined;
 	const interaction = choices.interactionPreference;
 	const permission = autoPermission(choices.permission);
-	const target = open && !choices.cloud && !choices.cloudIfPossible && !choices.reportsTo && profile ? profile : undefined;
-	const [answer, setAnswer] = useState<{ key: string; pick?: Suggestion; error?: unknown; wrongRoute?: boolean }>();
+	const level = choices.workLevel;
+	const effort = level ? choices.effort ?? undefined : undefined;
+	const target = open && !choices.cloud && !choices.cloudIfPossible && (!choices.reportsTo || level) && profile ? profile : undefined;
+	const [answer, setAnswer] = useState<{ key: string; pick?: Suggestion | LevelSuggestion; route?: Route; error?: unknown; wrongRoute?: boolean }>();
 	const inFlight = useRef<Promise<void> | undefined>(undefined);
-	const [support, setSupport] = useState<{ target: string; supported: boolean; older: boolean; missingSince?: number }>();
+	const [support, setSupport] = useState<{ target: string; entry?: DureBackendProfileSummary; supported: boolean; older: boolean; missingSince?: number }>();
 	const current = !host && target && support?.target === target ? support : undefined;
 	const answered = useDureBackendAnsweredSince(target ?? "", current?.missingSince);
 	useEffect(() => {
@@ -42,7 +47,7 @@ export function useProviderSuggestion(
 			// A missing catalog at first launch can precede the first backend
 			// answer. A known profile without support is already conclusive.
 			if (live) setSupport({
-				target, supported: !!entry?.protocolSupported && entry.offersProviderChoice === true,
+				target, entry, supported: !!entry?.protocolSupported && entry.offersProviderChoice === true,
 				older: !!entry && entry.offersProviderChoice !== true,
 				missingSince: !entry && !answered ? since : undefined,
 			});
@@ -51,16 +56,19 @@ export function useProviderSuggestion(
 	}, [target, host, current, answered]);
 	const supported = host ? !!target && serverProfile?.id === target && serverProfile.protocolSupported &&
 		serverProfile.offersProviderChoice === true : !!current?.supported;
-	const enabled = supported && wantAuto;
+	const entry = host ? serverProfile : current?.entry;
+	const levels = supported && entry?.offersWorkLevelChoice === true;
+	const queuedLevels = levels && entry?.offersQueuedWorkLevelChoice === true;
+	const enabled = supported && wantAuto && (!level || levels);
 	const [setupRevision, setSetupRevision] = useState(0);
 	const paused = useRef<string | undefined>(undefined);
-	const key = enabled ? JSON.stringify([host, target, project, permission, interaction, setupRevision]) : undefined;
+	const key = enabled ? JSON.stringify([host, target, project, permission, interaction, setupRevision, level, effort]) : undefined;
 	useEffect(() => {
 		// Send takes over. Its answer, including a refusal, belongs to this
 		// intent. Releasing the draft must not start a new round of reads.
 		if (preparing) {
 			paused.current = key;
-			if (key) setAnswer({ key });
+			if (key) setAnswer((previous) => level && previous?.key === key ? previous : { key });
 			return;
 		}
 		if (key && paused.current === key) return;
@@ -74,7 +82,8 @@ export function useProviderSuggestion(
 		inFlight.current = (async () => {
 			await previous;
 			if (signal.aborted) return;
-			let partial: Suggestion | undefined;
+			let partial: typeof answer;
+			let askedOn: Route | undefined;
 			for (const first of [true, false]) {
 				try {
 					const route = await resolveProjectBackend(host ? { kind: "ssh", sshHostId: host } : { kind: "local" });
@@ -83,18 +92,24 @@ export function useProviderSuggestion(
 						setAnswer({ key, wrongRoute: true });
 						return;
 					}
-					const pick = await createAgentStartClient().suggestProvider(permission, route, project, interaction);
+					askedOn = route;
+					const client = createAgentStartClient();
+					const pick = level
+						? await client.suggestWorkLevel({
+							workLevel: level, effort, projectId: project, permissionOverride: permission, interactionPreference: interaction,
+						}, route)
+						: await client.suggestProvider(permission, route, project, interaction);
 					if (signal.aborted) return;
-					setAnswer({ key, pick });
+					setAnswer({ key, pick, route });
 					if (!first || !pick.notice?.leftOut?.length) return;
-					partial = pick;
+					partial = { key, pick, route };
 				} catch (error) {
 					if (signal.aborted) return;
 					const code = error instanceof Error && "code" in error ? error.code : undefined;
 					const waiting = providerCheckIncomplete(code) || code === "backend_request_deadline_exceeded" ||
 						code === "backend_transport_queue_timeout" || code === "backend_transport_timeout";
 					if (!first || !waiting) {
-						setAnswer({ key, error, pick: waiting ? partial : undefined });
+						setAnswer({ route: askedOn, ...(waiting ? partial : undefined), key, error });
 						return;
 					}
 				}
@@ -111,9 +126,11 @@ export function useProviderSuggestion(
 	const pending = checkingProfile || (enabled && !latest);
 	// An explicit Auto pick cannot silently turn into a direct start when
 	// the person moves this draft to an older host.
-	const unavailable = open && choices.autoProvider === true && !supported && !pending;
+	const unavailable = open && choices.autoProvider === true && (!supported || (!!level && !levels)) && !pending;
 	return {
-		supported,
+		supported, levels, queuedLevels,
+		route: latest?.route,
+		levelPick: latest?.pick && "levelRevision" in latest.pick ? latest.pick : undefined,
 		...(retryProfile ? { retryProfile } : {}),
 		...(checkingProfile ? { checkingProfile: true } : {}),
 		...(current?.older ? { older: true } : {}),

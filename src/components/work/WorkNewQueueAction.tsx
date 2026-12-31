@@ -83,7 +83,7 @@ export function useWorkNewQueueAction(
 	const queueSupported =
 		queueSupportedOverride ??
 		isQueueSupportedOnProfile(queueByProfile, state.profile);
-	const show = queueSupported && !hide && !state.backendSetup && !state.attempt;
+	const show = queueSupported && (!state.choices.workLevel || state.auto?.queuedLevels === true) && !hide && !state.backendSetup && !state.attempt;
 	// Queuing stays enabled when the login is at its usage limit (#4858).
 	const cannotQueue =
 		!show || disabled || state.offline || Boolean(state.checkingBackend);
@@ -131,6 +131,7 @@ export function useWorkNewQueueAction(
 					? { body: "", files: [], sending: false }
 					: { sending: false },
 			);
+			if (request.workLevel) state.change({ autoProvider: true, workLevel: undefined, workLevelRoute: undefined, effort: null });
 			if (request.name && state.choices.name === request.name) {
 				state.change({ name: null });
 			}

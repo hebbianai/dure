@@ -195,7 +195,7 @@ function kept() {
 		attempt: null,
 	});
 	expect(useWorkNewStore.getState().choices).toEqual(choices);
-	expect(screen.getByText(project.name)).toBeTruthy();
+	expect(screen.getByRole("button", { name: new RegExp(`^${project.name}(?: · |$)`) })).toBeTruthy();
 	expect(launch).not.toHaveBeenCalled();
 }
 
@@ -443,9 +443,10 @@ it.each(["unreadable", "offline"] as const)(
 		}
 		await show();
 		expect(line()).toBeNull();
-		expect(button(t("work.new.runSettings")).textContent).toBe(
-			"Build box is offline · Reconnect",
-		);
+		expect(screen.getByText("Build box is offline · Reconnect").getAttribute("role")).toBe("status");
+		fireEvent.keyDown(button(t("work.new.runSettings")), { key: "Enter" });
+		expect(screen.getByRole("menuitem", { name: t("work.new.reconnect") })).toBeTruthy();
+		fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
 		blocked();
 	},
 );
@@ -488,9 +489,8 @@ it("still asks for an update if an existing backend cannot start an agent from a
 	expect(line()).toBeNull();
 	await act(async () => void fireEvent.keyDown(box(), { key: "Enter" }));
 	expect(launch).toHaveBeenCalledOnce();
-	expect(button(t("work.new.runSettings")).textContent).toContain(
-		t("work.new.backendRequired"),
-	);
+	const message = [t("work.new.backendRequired"), t("work.new.reviewOptions")].join(" · ");
+	expect(screen.getByText(message).getAttribute("role")).toBe("status");
 });
 
 it.each(["shared", "moved", "ambiguous"])(

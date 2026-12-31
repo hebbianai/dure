@@ -4,7 +4,6 @@
   "agents.permission.serverFallbackHint",
   "agents.permission.serverUnavailableHint",
   "agents.runtime.fromNextStep",
-  "agents.runtime.namedFromNextStep",
   "agents.runtime.pickAppliesNextStep",
   "agents.startFailure.effortUnsupported",
   "agents.startFailure.modelUnsupported",

@@ -121,10 +121,11 @@ function renderedControls(
 	shown = agent,
 	shownBinding = binding,
 ) {
-	const { container } = render(
-		<NativeAgentToolbar agent={shown} binding={shownBinding} runtime={runtime} />,
-	);
-	const ids = [...container.querySelectorAll("[data-agent-toolbar-control]")]
+	render(<NativeAgentToolbar agent={shown} binding={shownBinding} runtime={runtime} />);
+	// The shared launch trigger opens the same toolbar slots in a portal.
+	const trigger = screen.queryByRole("button", { name: t("work.new.runSettings") });
+	if (trigger) fireEvent.keyDown(trigger, { key: "Enter" });
+	const ids = [...document.querySelectorAll("[data-agent-toolbar-control]")]
 		.map((node) => node.getAttribute("data-agent-toolbar-control"))
 		.sort();
 	cleanup();
@@ -350,7 +351,7 @@ describe("NativeAgentToolbar beside the Conversation (#2718)", () => {
 		});
 	});
 
-	it("leaves the launch pills to the composer while the Conversation is shown", () => {
+	it("leaves the launch menu to the composer while the Conversation is shown", () => {
 		expect(launchControls("terminal")).toEqual([
 			"launch-effort",
 			"launch-model",
@@ -359,7 +360,7 @@ describe("NativeAgentToolbar beside the Conversation (#2718)", () => {
 		expect(launchControls("conversation")).toEqual([]);
 	});
 
-	it("keeps them while the Conversation cannot be shown, which shows the terminal", () => {
+	it("keeps the launch menu while the Conversation cannot be shown, which shows the terminal", () => {
 		useStore.setState({ sessionAgentRuntimeState: {} });
 		expect(launchControls("conversation")).toEqual([
 			"launch-effort",

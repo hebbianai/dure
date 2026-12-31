@@ -15,6 +15,7 @@ export function pickedRequest(
 ): StartNewAgentRequest {
 	return {
 		...request, requestId: crypto.randomUUID(), provider, autoProvider: false, placeChosen: true,
+		workLevel: undefined, workLevelRoute: undefined, effort: null,
 		accountId: accountId === undefined ? selected(provider, request.hostId) : accountId,
 		accountChoice: accountId === undefined ? "app_selected" : "fixed",
 		permission: autoPermission(request.permission),

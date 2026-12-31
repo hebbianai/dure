@@ -503,7 +503,6 @@ export const agents: Record<string, string> = {
 	"agents.runtime.settingsPending": "현재 응답이 끝나면 적용됩니다",
 	"agents.runtime.fromNextTurn": "다음 턴부터",
 	"agents.runtime.fromNextStep": "다음 단계부터",
-	"agents.runtime.namedFromNextStep": "다음 단계부터 {pick}",
 	"agents.runtime.fromThisTurn": "이번 턴부터",
 	"agents.runtime.pickNotTaken": "에이전트가 이 선택을 적용하지 않았습니다",
 	"agents.runtime.restartsAfterTurn": "에이전트를 다시 시작합니다. 이번 턴이 끝난 뒤 고르세요",

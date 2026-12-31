@@ -6,12 +6,12 @@ import type { NewAgentChoices } from "@/lib/work/newAgentDraft";
 import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
 import { useProviderSuggestion } from "./useProviderSuggestion";
 
-const api = vi.hoisted(() => ({ profiles: vi.fn(), suggest: vi.fn(), route: vi.fn() }));
+const api = vi.hoisted(() => ({ profiles: vi.fn(), level: vi.fn(), suggest: vi.fn(), route: vi.fn() }));
 vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
 	...await original<typeof import("@/lib/ipc/dureBackendProfiles")>(),
 	listDureBackendProfiles: api.profiles,
 }));
-vi.mock("@/lib/ipc/dureAgentStart", () => ({ createAgentStartClient: () => ({ suggestProvider: api.suggest }) }));
+vi.mock("@/lib/ipc/dureAgentStart", () => ({ createAgentStartClient: () => ({ suggestProvider: api.suggest, suggestWorkLevel: api.level }) }));
 vi.mock("@/lib/agents/projectBackend", () => ({ resolveProjectBackend: api.route }));
 
 const choice: NewAgentChoices = {
@@ -25,6 +25,28 @@ beforeEach(() => {
 	api.route.mockResolvedValue(route);
 });
 afterEach(cleanup);
+
+it("previews the pins together on the selected host and separates direct and queued capability", async () => {
+	const workLevel = { kind: "hard", providerId: "codex", executionProfile: { kind: "provider_default" } } as const;
+	const selected = { ...choice, hostId: "remote", projectId: "project", autoProvider: true, workLevel,
+		interactionPreference: "native_cli" as const, effort: "high" };
+	const host = testDureBackendProfile("studio", "ssh", { offersProviderChoice: true, offersWorkLevelChoice: true });
+	const remote = testDureBackendRouteAuthority("desk", "3", "studio");
+	api.route.mockResolvedValue(remote);
+	api.level.mockResolvedValue({ provider: "codex", model: "one", levelRevision: 7 });
+	const { result, rerender } = renderHook((profile: typeof host) =>
+		useProviderSuggestion(true, "studio", selected, true, false, profile), { initialProps: host });
+	await waitFor(() => expect(result.current.levelPick?.levelRevision).toBe(7));
+	expect(api.level).toHaveBeenCalledExactlyOnceWith({
+		permissionOverride: "require_approvals", workLevel, effort: "high", projectId: "project", interactionPreference: "native_cli",
+	}, remote);
+	expect(result.current.queuedLevels).toBe(false);
+	rerender({ ...host, offersQueuedWorkLevelChoice: true });
+	expect(result.current.queuedLevels).toBe(true);
+	rerender({ ...host, offersWorkLevelChoice: undefined, offersQueuedWorkLevelChoice: true });
+	expect(result.current).toMatchObject({ queuedLevels: false, missing: true, enabled: false });
+	expect(api.suggest).not.toHaveBeenCalled();
+});
 
 it.each([{}, { offersProviderChoice: true as const, protocolSupported: false }])(
 	"never converts an explicit Auto pick to a start on an old host",

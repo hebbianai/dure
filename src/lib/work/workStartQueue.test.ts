@@ -355,6 +355,10 @@ describe("workStartQueue domain helpers", () => {
 			ephemeral: false,
 		};
 
+		const kind = { ...restore, start: { ...restore.start, workLevel: { kind: "easy" } } };
+		expect(patchQueuedStartRestore(kind, { kind: "model", model: "one" }, "named").start.workLevel).toBeUndefined();
+		expect(patchQueuedStartRestore(kind, { kind: "undo" }, "undo").start.workLevel).toEqual({ kind: "easy" });
+
 		const accountPatched = patchQueuedStartRestore(
 			restore,
 			{

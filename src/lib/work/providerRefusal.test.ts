@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { t } from "@/lib/i18n";
 import { momentLabel } from "@/lib/ui/moment";
-import { loginReason, refusalRows, refusalSummary, manualLogin } from "./providerRefusal";
+import { kindRefusalLabels, loginReason, refusalRows, refusalSummary, manualLogin } from "./providerRefusal";
 
 const login = { providerId: "codex", executionProfile: { kind: "provider_default" as const } };
 const full = (resetsAtMs: number | null) => ({
@@ -10,6 +10,22 @@ const full = (resetsAtMs: number | null) => ({
 const now = 100_000_000;
 const nextRoomAtMs = now + 3_600_000;
 const later = nextRoomAtMs + 60_000;
+
+it("only carries a confirmed reset into the kind preview while it is current", () => {
+	const refusal = { logins: [full(later), full(nextRoomAtMs)], nextRoomAtMs };
+	expect(kindRefusalLabels(refusal, now)).toEqual({
+		pill: t("work.launch.noRoom"),
+		preview: t("work.launch.noRoomUntil", { time: momentLabel(nextRoomAtMs, now) }),
+	});
+	const blocked = { pill: t("work.launch.cannotStart"), preview: t("work.launch.cannotStart") };
+	expect(kindRefusalLabels(refusal, nextRoomAtMs)).toEqual(blocked);
+	expect(kindRefusalLabels({ logins: [full(null)] }, now)).toEqual(blocked);
+	expect(kindRefusalLabels({ logins: [full(nextRoomAtMs), full(null)], nextRoomAtMs }, now)).toEqual(blocked);
+	expect(kindRefusalLabels({ logins: [full(nextRoomAtMs)] }, now)).toEqual(blocked);
+	expect(kindRefusalLabels({ ...refusal, services: [{ providerId: "west", reason: "not_listed" }] }, now))
+		.toEqual(blocked);
+	expect(kindRefusalLabels({ logins: [{ ...login, reason: "unsupported" }] }, now)).toEqual(blocked);
+});
 
 it("gives the first reset in the headline only when every login is known full until then", () => {
 	expect(refusalSummary({ logins: [full(later), full(nextRoomAtMs)], nextRoomAtMs }, now))

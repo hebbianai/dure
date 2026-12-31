@@ -325,6 +325,7 @@ export function patchQueuedStartRestore(
 			break;
 		case "model":
 			if (patch.model) {
+				delete nextStart.workLevel;
 				nextStart.model = patch.model;
 			} else {
 				delete nextStart.model;

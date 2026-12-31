@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { closeLaunchMenu } from "@/test/launchMenu";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
@@ -998,8 +999,8 @@ describe("a failed turn's actions", () => {
 		expect(screen.getByText(TOO_NEW)).toBeTruthy();
 		// Its action opens the composer's model picker.
 		fireEvent.click(button(t("agents.chat.recovery.chooseModel"))!);
-		expect(screen.getByRole("option", { name: "QA" })).toBeTruthy();
-		fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+		expect(screen.getByRole("menuitemradio", { name: "QA" })).toBeTruthy();
+		closeLaunchMenu();
 
 		// The model picker's own update check: Settings > General reports it.
 		fireEvent.click(button(t("settings.general.appUpdates.check"))!);
@@ -1320,7 +1321,7 @@ describe("a failed turn's actions", () => {
 		expect(screen.getAllByText(t("agents.chat.turnFailure.modelLimit", { model: "Opus" }))).toHaveLength(1);
 		expect(button(t("agents.chat.recovery.switchTo", { name: "work" }))).toBeTruthy();
 		fireEvent.click(button(t("agents.chat.recovery.chooseModel"))!);
-		expect(screen.getByRole("option", { name: "QA" })).toBeTruthy();
+		expect(screen.getByRole("menuitemradio", { name: "QA" })).toBeTruthy();
 	});
 
 	it("says when the limit resets, and keeps the provider's words in its tooltip (#4493)", () => {
@@ -1348,7 +1349,7 @@ describe("a failed turn's actions", () => {
 		).toBeTruthy();
 		expect(button(t("agents.chat.recovery.chooseModel"))).toBeNull();
 		expect(
-			screen.queryByRole("combobox", { name: t("agents.chat.modelLabel") }),
+			screen.queryByRole("button", { name: t("work.new.runSettings") }),
 		).toBeNull();
 		expect(button(t("settings.general.appUpdates.check"))).toBeTruthy();
 	});
