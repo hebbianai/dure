@@ -874,6 +874,138 @@ async fn a_connection_attached_to_stop_a_busy_driver_lets_go_of_it() {
     }
 }
 
+#[cfg(unix)]
+struct CancellingDrainConnection {
+    accepting: AtomicBool,
+}
+
+#[cfg(unix)]
+impl AgentProviderCommands for CancellingDrainConnection {
+    fn queue_ready<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<bool, AgentProviderCommandErrorV1>>
+                + Send
+                + 'a,
+        >,
+    > {
+        let ready = self.accepting.load(Ordering::SeqCst);
+        Box::pin(async move { Ok(ready) })
+    }
+
+    fn start_turn<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async {
+            Err(AgentProviderCommandErrorV1::new(
+                "test_command",
+                "unexpected start_turn",
+            ))
+        })
+    }
+
+    fn answer_pending<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentPendingAnswerIntentV1,
+        _request: &'a AgentPendingRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async {
+            Err(AgentProviderCommandErrorV1::new(
+                "test_command",
+                "unexpected answer_pending",
+            ))
+        })
+    }
+
+    fn interrupt_turn<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _request: &'a AgentInterruptTurnRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async {
+            Err(AgentProviderCommandErrorV1::new(
+                "test_command",
+                "unexpected interrupt_turn",
+            ))
+        })
+    }
+}
+
+#[cfg(unix)]
+impl ManagedProviderConnection for CancellingDrainConnection {
+    fn is_connected(&self) -> bool {
+        true
+    }
+
+    fn begin_idle_drain(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
+        self.accepting.store(false, Ordering::SeqCst);
+        Box::pin(async { false })
+    }
+
+    fn cancel_drain(&self) {
+        self.accepting.store(true, Ordering::SeqCst);
+    }
+
+    fn activity(&self) -> crate::managed_provider_connection::ActivityFuture<'_> {
+        Box::pin(async { None })
+    }
+}
+
+/// Cancelling an idle drain after `drain_and_stop` fails restores turn
+/// acceptance and publishes a Runtime notification so continuation wakes any
+/// queued turn that saw the drain refuse.
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_an_idle_drain_publishes_a_runtime_notification() {
+    let fixture = fixture(FailedLogin::Replaced, "completed").await;
+    let connection = Arc::new(CancellingDrainConnection {
+        accepting: AtomicBool::new(true),
+    });
+    let files = runtime_files(&fixture.manager.configuration, &fixture.binding).unwrap();
+    let slot = fixture.manager.slot(&fixture.binding).await;
+    *slot.lock().await = Some(ActiveManagedRuntime {
+        binding: fixture.binding.clone(),
+        cwd: fixture.base(),
+        descriptor: fixture.descriptor.clone(),
+        files,
+        settings: ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
+        bridge: Arc::clone(&connection) as Arc<dyn ManagedProviderConnection>,
+    });
+
+    let mut notifications = fixture.manager.conversation_service.subscribe_state();
+    let error = fixture
+        .manager
+        .stop_binding(&fixture.binding, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::SourceBusy, "{error:?}");
+    assert!(
+        connection.accepting.load(Ordering::SeqCst),
+        "cancel_drain must restore turn acceptance before notifying"
+    );
+    let notice = notifications
+        .try_recv()
+        .expect("cancelling an idle drain must publish a Runtime notification");
+    assert_eq!(
+        notice.interaction_session_id,
+        fixture.binding.interaction_session_id
+    );
+    assert!(
+        notice
+            .kinds
+            .contains(&crate::agent_conversation::AgentConversationNotificationKindV1::Runtime),
+        "{:?}",
+        notice.kinds
+    );
+}
+
 /// The backend keeps a session whose own login failed with these codes, and
 /// the CLI and the desktop app word exactly the ones their list names.
 #[test]

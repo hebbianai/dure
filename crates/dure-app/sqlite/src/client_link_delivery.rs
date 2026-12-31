@@ -475,18 +475,15 @@ impl SqliteDomainStore {
         Ok(found != 0)
     }
 
-    /// What waits for an agent from one profile: inbox Messages opened since
-    /// `since_ms` and not yet acknowledged whose interaction IDs match
-    /// `interactions` (a `LIKE` pattern), and queued conversation input not
-    /// yet started whose IDs start with `input_prefix` and end with
-    /// `input_suffix` or its refused-steer fallback. Messages older than that,
-    /// such as ones left in a Session that ended, no longer hold the next back.
-    pub async fn client_link_waiting(
+    /// Unread inbox Messages from one profile opened since `since_ms` and not
+    /// yet acknowledged whose interaction IDs match `interactions` (a `LIKE`
+    /// pattern). Messages older than that, such as ones left in a Session that
+    /// ended, no longer hold the next back.
+    pub async fn client_link_unread(
         &self,
         interactions: &str,
-        (input_prefix, input_suffix): (&str, &str),
         since_ms: i64,
-    ) -> Result<(u32, u32), DomainStoreErrorV1> {
+    ) -> Result<u32, DomainStoreErrorV1> {
         let unread = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(DISTINCT json_extract(event.event_json, '$.kind.interactionId')) \
              FROM workflow_interaction_deliveries AS delivery \
@@ -504,6 +501,16 @@ impl SqliteDomainStore {
         .fetch_one(&self.pool)
         .await
         .map_err(|error| map_sqlx("count_client_link_unread", error))?;
+        Ok(u32::try_from(unread).unwrap_or(u32::MAX))
+    }
+
+    /// Queued conversation input from one profile not yet started whose IDs
+    /// start with `input_prefix` and end with `input_suffix` or its
+    /// refused-steer fallback.
+    pub async fn client_link_queued(
+        &self,
+        (input_prefix, input_suffix): (&str, &str),
+    ) -> Result<u32, DomainStoreErrorV1> {
         let queued = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_queued_inputs_sql()))
             .bind(input_prefix)
             .bind(after_all(input_prefix))
@@ -513,8 +520,7 @@ impl SqliteDomainStore {
             .fetch_one(&self.pool)
             .await
             .map_err(|error| map_sqlx("count_client_link_queued", error))?;
-        let count = |value: i64| u32::try_from(value).unwrap_or(u32::MAX);
-        Ok((count(unread), count(queued)))
+        Ok(u32::try_from(queued).unwrap_or(u32::MAX))
     }
 
     /// The queued conversation input not yet started whose IDs start with

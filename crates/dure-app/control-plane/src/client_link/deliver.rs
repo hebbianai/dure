@@ -50,15 +50,79 @@ pub(super) const RETRY: Duration = Duration::from_secs(5);
 
 /// Unread inbox Messages of one kind from one profile at which an agent's
 /// next of that kind waits.
-pub(super) const MAX_UNREAD_PER_RECIPIENT: u32 = 32;
+const MAX_UNREAD_PER_RECIPIENT: u32 = 32;
 
 /// How far back an unread Message counts: one left in a Session that ended
 /// stops holding the next back after this.
-pub(super) const UNREAD_COUNTS_FOR_MS: i64 = 24 * 60 * 60 * 1000;
+const UNREAD_COUNTS_FOR_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Queued inputs of one kind from one profile at which a Chat agent's next
 /// of that kind waits.
-pub(super) const MAX_QUEUED_PER_RECIPIENT: u32 = 2;
+const MAX_QUEUED_PER_RECIPIENT: u32 = 2;
+
+/// What opening a recipient's countable inbox for a remote delivery yields.
+pub(super) enum OpenInbox {
+    Ready(Box<AgentInbox>),
+    /// No such agent here, or one that can never receive again.
+    NotHere,
+    /// Stopped, changing runtime, lacking a countable inbox, or Session gone
+    /// for now.
+    Later,
+}
+
+/// Resolves `recipient`'s countable inbox for a remote delivery. A terminal
+/// without an inbox waits for one: the bounds below count what waits in an
+/// inbox, and typed text leaves nothing to count.
+pub(super) async fn open_inbox(state: &ServiceState, recipient: &AgentIdV1) -> OpenInbox {
+    let parent = ChildParent::Agent {
+        agent_id: recipient.clone(),
+        session: None,
+    };
+    match AgentInbox::waking(state, &parent).await {
+        Ok(Some(
+            AgentInbox::Terminal(_)
+            | AgentInbox::Resting(Resting {
+                has_inbox: false, ..
+            }),
+        )) => OpenInbox::Later,
+        Ok(Some(inbox)) => OpenInbox::Ready(Box::new(inbox)),
+        Ok(None) => OpenInbox::NotHere,
+        Err(_) => OpenInbox::Later,
+    }
+}
+
+/// Whether `inbox` still has room under the waiting bound for `source` and
+/// `kind`: a Chat conversation bounds only its queued inputs, and a terminal
+/// inbox bounds only its unread Messages.
+pub(super) async fn inbox_has_room(
+    state: &ServiceState,
+    inbox: &AgentInbox,
+    source: &str,
+    recipient: &AgentIdV1,
+    kind: Kind,
+    now_ms: i64,
+) -> Result<bool, dure_app::DomainStoreErrorV1> {
+    let (interactions, (input_prefix, input_suffix)) = waiting_patterns(source, recipient, kind);
+    match inbox {
+        AgentInbox::Conversation(_) => Ok(state
+            .store
+            .client_link_queued((&input_prefix, &input_suffix))
+            .await?
+            < MAX_QUEUED_PER_RECIPIENT),
+        AgentInbox::Session(_)
+        | AgentInbox::Resting(Resting {
+            has_inbox: true, ..
+        }) => Ok(state
+            .store
+            .client_link_unread(&interactions, now_ms.saturating_sub(UNREAD_COUNTS_FOR_MS))
+            .await?
+            < MAX_UNREAD_PER_RECIPIENT),
+        AgentInbox::Terminal(_)
+        | AgentInbox::Resting(Resting {
+            has_inbox: false, ..
+        }) => Ok(false),
+    }
+}
 
 /// An entry as a link holds it until it is decided.
 #[derive(Clone, Debug)]
@@ -286,22 +350,9 @@ pub(crate) async fn decide(
             until: *until,
         };
     }
-    let parent = ChildParent::Agent {
-        agent_id: recipient.clone(),
-        session: None,
-    };
-    let inbox = match AgentInbox::waking(state, &parent).await {
-        // A terminal without an inbox waits for one: the bounds below count
-        // what waits in an inbox, and typed text leaves nothing to count.
-        Ok(Some(
-            AgentInbox::Terminal(_)
-            | AgentInbox::Resting(Resting {
-                has_inbox: false, ..
-            }),
-        )) => return retry(Some(lane), RECHECK),
-        Ok(Some(inbox)) => inbox,
-        // It can never receive again.
-        Ok(None) => {
+    let inbox = match open_inbox(state, &recipient).await {
+        OpenInbox::Ready(inbox) => inbox,
+        OpenInbox::NotHere => {
             return keep(
                 state,
                 consent,
@@ -310,8 +361,7 @@ pub(crate) async fn decide(
             )
             .await;
         }
-        // Stopped, changing runtime, or its Session is gone for now.
-        Err(_) => return retry(Some(lane), RECHECK),
+        OpenInbox::Later => return retry(Some(lane), RECHECK),
     };
     let ready = lock(budgets).recipient_ready_at(kind, &recipient, now);
     if ready > now {
@@ -323,20 +373,9 @@ pub(crate) async fn decide(
     let Ok(now_ms) = clock() else {
         return retry(Some(lane), RETRY);
     };
-    let (interactions, (input_prefix, input_suffix)) =
-        waiting_patterns(&consent.profile_id, &recipient, kind);
-    match state
-        .store
-        .client_link_waiting(
-            &interactions,
-            (&input_prefix, &input_suffix),
-            now_ms.saturating_sub(UNREAD_COUNTS_FOR_MS),
-        )
-        .await
-    {
-        Ok((unread, queued))
-            if unread < MAX_UNREAD_PER_RECIPIENT && queued < MAX_QUEUED_PER_RECIPIENT => {}
-        Ok(_) => return retry(Some(lane), RECHECK),
+    match inbox_has_room(state, &inbox, &consent.profile_id, &recipient, kind, now_ms).await {
+        Ok(true) => {}
+        Ok(false) => return retry(Some(lane), RECHECK),
         Err(_) => return retry(Some(lane), RETRY),
     }
     let (title, markdown) = match &entry.content {
