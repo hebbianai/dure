@@ -27,6 +27,7 @@ import {
 	type PendingQueueRestore,
 	useWorkStartQueueStore,
 } from "./workStartQueueStore";
+import { useWorkConversationStore } from "./workConversationStore";
 import { useWorkNewStore } from "./workNewStore";
 
 const UNDO_TOAST_MS = 8_000;
@@ -35,6 +36,7 @@ const inFlightRestoreIds = new Set<string>();
 /** Selects a queued item in Work, closing Work New so its detail pane shows. */
 export function selectQueuedWorkItem(key: string): void {
 	useWorkNewStore.getState().close();
+	useWorkConversationStore.getState().leaveAppRequests();
 	useWorkStartQueueStore.getState().select(key);
 }
 

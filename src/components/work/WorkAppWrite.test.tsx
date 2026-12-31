@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { WorkAppRequests } from "@/components/work/WorkAppRequests";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { WorkAppRequestColumn, WorkAppRequests } from "@/components/work/WorkAppRequests";
 import { ServerAppAsks, WorkReviewAsks } from "@/components/work/WorkAgentAsks";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
@@ -37,6 +38,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
+	useWorkConversationStore.getState().leaveAppRequests();
 	vi.useRealTimers();
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useStore.setState({ agents: [], projects: [], sshHosts: [] });
@@ -265,13 +267,19 @@ it("keeps every waiting request reachable without a conversation and follows a d
 	const other = { ...request, remote, id: "b".repeat(32), agentId: "away" };
 	useAgentAttention.setState({ appWrites: [request, other] });
 	render(<WorkAppRequests />);
-	fireEvent.click(screen.getByRole("button", { name: /App requests.*2/ }));
-	expect(screen.getByRole("dialog").textContent).toContain("Robin");
+	const row = screen.getByRole("button", { name: /App requests.*2/ });
+	fireEvent.click(row);
+	expect(row.getAttribute("aria-current")).toBe("true");
+	render(<WorkAppRequestColumn />);
+	expect(screen.getByRole("region", { name: t("work.appWrite.requests") }).textContent).toContain("Robin");
 	expect(screen.getAllByRole("button", { name: t("agents.chat.allow") })).toHaveLength(2);
 	act(() => useAgentAttention.setState({ appWrites: [request, { ...other, status: "denied", answeredMs: 222 }] }));
 	expect(screen.getByRole("status").textContent).toContain(t("work.appWrite.denied"));
 	expect(allow()).toBeTruthy();
 	expect(answer).not.toHaveBeenCalled();
+	update({ status: "denied", answeredMs: 333 });
+	expect(row.isConnected).toBe(false);
+	expect(useWorkConversationStore.getState().appRequests).toEqual([]);
 });
 
 it("shows a card in a server conversation before this computer has a matching terminal record", () => {

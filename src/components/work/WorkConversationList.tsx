@@ -54,6 +54,7 @@ import { groupDropChange, rowChoices } from "@/lib/work/workSections";
 export function WorkConversationList({ className }: { className?: string }) {
 	const list = useWorkConversations();
 	const newOpen = useWorkNewStore((state) => state.open);
+	const appsOpen = useWorkConversationStore((state) => state.appRequests.length > 0);
 	const query = useWorkConversationStore((state) => state.query);
 	const all = useWorkConversationStore((state) => state.all);
 	const queueByProfile = useWorkStartQueueStore((state) => state.byProfile);
@@ -205,7 +206,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 				compact={!view.showPreviews}
 				pinMark={!headedPinned}
 				markedUnread={rowChoices(row, list.choices).markedUnread}
-				selected={!newOpen && !selectedQueueKey && row.key === list.selected?.key}
+				selected={!newOpen && !appsOpen && !selectedQueueKey && row.key === list.selected?.key}
 				onSelectRow={handleSelectRow}
 			/>
 		</li>
@@ -329,7 +330,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 								every={list.every}
 								nameOf={nameOf}
 								projectOf={projectOf}
-								selected={newOpen || selectedQueueKey ? undefined : list.selected?.key}
+								selected={newOpen || appsOpen || selectedQueueKey ? undefined : list.selected?.key}
 								noAgents={found.length === 0 && visibleQueuedEntries.length === 0}
 								onSelectRow={handleSelectRow}
 							/>

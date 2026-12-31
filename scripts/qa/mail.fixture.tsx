@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { WorkAppRequests } from "@/components/work/WorkAppRequests";
+import { WorkAppRequests, WorkAppRequestColumn } from "@/components/work/WorkAppRequests";
 import { WorkListHead } from "@/components/work/WorkListHead";
 import { WorkReviewAsks } from "@/components/work/WorkAgentAsks";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -80,7 +80,10 @@ const root = document.getElementById("root");
 if (root) createRoot(root).render(
 	<TooltipProvider>
 		{scene.startsWith("write-server-list")
-			? <div className="flex h-screen w-72 flex-col border-r bg-sidebar text-foreground"><WorkListHead /><WorkAppRequests /></div>
+			? <div className="flex h-screen bg-background text-foreground">
+				<div className="flex w-56 shrink-0 flex-col border-r bg-sidebar"><WorkListHead /><WorkAppRequests /></div>
+				{scene.endsWith("-open") && <WorkAppRequestColumn />}
+			</div>
 			: write
 			? <div className="@container/chat h-screen bg-background py-4 text-foreground"><WorkReviewAsks agent={editor} /></div>
 			: <div className="h-screen overflow-y-auto bg-background text-foreground" style={{ padding: 32 }}><AppsPage targetRule={scene === "custom-rule" ? rule.id : undefined} /></div>}
