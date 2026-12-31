@@ -56,7 +56,7 @@ fn common(host_instance_id: &str) -> ManifestCommon {
             minimum: ProtocolVersion { major: 1, minor: 0 },
             maximum: ProtocolVersion { major: 1, minor: 1 },
         },
-        capabilities: vec!["screen_snapshot".into()],
+        capabilities: vec!["screen_snapshot".into()].into(),
         lifetime: HostLifetimeIdentity {
             workspace_id: "workspace".into(),
             session_id: "session".into(),
@@ -1742,11 +1742,11 @@ fn legacy_v1_exited_manifest_is_retirable_for_current_replacement_retry() {
     let mut legacy = starting("legacy-host-v1");
     legacy.common.schema_version = 1;
     legacy.common.host_build_version = "0.1.0".into();
-    legacy.common.capabilities = vec!["screen_snapshot".into()];
+    legacy.common.capabilities = vec!["screen_snapshot".into()].into();
     session.publish_starting(&lock, legacy).unwrap();
     let mut legacy_exit = exited("legacy-host-v1");
     legacy_exit.common.host_build_version = "0.1.0".into();
-    legacy_exit.common.capabilities = vec!["screen_snapshot".into()];
+    legacy_exit.common.capabilities = vec!["screen_snapshot".into()].into();
     session.publish_exited(&lock, legacy_exit.clone()).unwrap();
 
     session

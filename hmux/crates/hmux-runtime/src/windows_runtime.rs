@@ -244,7 +244,9 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
     capabilities
 }
 
-fn effective_managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String> {
+fn effective_managed_host_capabilities(
+    process_observed_agent_prompt: bool,
+) -> hmux_host::local_protocol::ManifestCapabilities {
     managed_create_failure::effective_host_capabilities(managed_host_capabilities(
         process_observed_agent_prompt,
     ))
@@ -3945,7 +3947,13 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
 fn managed_hosts_list_only_the_implied_names_older_clients_need() {
     for process_observed in [false, true] {
         let mut listed = advertised_capabilities();
+        assert_eq!(listed.len(), 23, "put new names in additional_capabilities");
         listed.extend(managed_host_capabilities(process_observed));
+        assert_eq!(
+            listed.len(),
+            53 + usize::from(process_observed),
+            "put new names in additional_capabilities"
+        );
         assert_implied_capabilities(SessionClass::Managed, &listed);
     }
 }

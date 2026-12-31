@@ -1644,7 +1644,7 @@ mod tests {
                 minimum: ProtocolVersion { major: 1, minor: 0 },
                 maximum: ProtocolVersion { major: 1, minor: 1 },
             },
-            capabilities: vec!["screen_snapshot".into()],
+            capabilities: vec!["screen_snapshot".into()].into(),
             lifetime: HostLifetimeIdentity {
                 workspace_id: workspace_id.into(),
                 session_id: session_id.into(),

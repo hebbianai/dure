@@ -139,6 +139,16 @@ impl SessionDescriptor {
         hmux_session_protocol::lists_capability(self.session_class, &self.capabilities, capability)
     }
 
+    /// Refuse a required feature before connecting, including when an older
+    /// catalog could not forward its name. The Host must still negotiate it.
+    pub fn require_capability(&self, capability: &'static str) -> Result<(), ClientError> {
+        if self.lists_capability(capability) {
+            Ok(())
+        } else {
+            Err(ClientError::MissingCapability { capability })
+        }
+    }
+
     /// The fence that reaches this exact Host generation and no other.
     pub fn fence(&self) -> Result<SessionFence, ClientError> {
         let channel_epoch = self
@@ -425,7 +435,7 @@ impl From<DiscoveredSession> for SessionDescriptor {
             host_instance_id: common.host_instance_id.clone(),
             host_build_version: common.host_build_version.clone(),
             supported_protocol,
-            capabilities: common.capabilities.clone(),
+            capabilities: common.capabilities.to_vec(),
             retirement_policy: common.retirement_policy,
             host_process,
             created_unix_ms: common.created_unix_ms.to_string(),
@@ -632,7 +642,7 @@ mod tests {
                     minimum: PROTOCOL_V1,
                     maximum: PROTOCOL_V1,
                 },
-                capabilities,
+                capabilities: capabilities.into(),
                 lifetime: HostLifetimeIdentity {
                     workspace_id: fence.workspace_id,
                     session_id: fence.session_id,

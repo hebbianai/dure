@@ -101,7 +101,7 @@ fn assert_forced_retirement_via(cut: RetirementCut, exact: bool) {
             minimum: PROTOCOL_V1,
             maximum: PROTOCOL_V1,
         },
-        capabilities: vec![],
+        capabilities: Default::default(),
         lifetime: HostLifetimeIdentity {
             workspace_id: "workspace".into(),
             session_id: "session".into(),

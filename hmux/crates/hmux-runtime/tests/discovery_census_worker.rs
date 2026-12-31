@@ -26,7 +26,7 @@ fn publish_ready(root: &DiscoveryRoot, workspace_id: &str, session_id: &str) -> 
             minimum: ProtocolVersion { major: 1, minor: 0 },
             maximum: ProtocolVersion { major: 1, minor: 1 },
         },
-        capabilities: Vec::new(),
+        capabilities: Default::default(),
         lifetime: HostLifetimeIdentity {
             workspace_id: workspace_id.into(),
             session_id: session_id.into(),
