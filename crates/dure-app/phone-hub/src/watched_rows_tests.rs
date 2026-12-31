@@ -2000,23 +2000,8 @@ fn resume_choice_names_only_the_current_dialog_and_keeps_the_terminal_fallback()
     rows.read("a", 1, menu, T0);
     assert_eq!(
         serde_json::to_value(rows.served_with("a", T0, &Recovery::default())).unwrap(),
-        json!({"displayState": "input", "terminalDialog": true, "resumeChoice": "attention-1"})
-    );
-    let mut current = row("a");
-    current
-        .capabilities
-        .push(hmux_runtime_contract::TERMINAL_RESUME_FULL_CAPABILITY.into());
-    rows.rows.serve(
-        std::slice::from_mut(&mut current),
-        &rows.layout.get_with_screen().1,
-        T0,
-        true,
-        &Recovery::default(),
-        None,
-    );
-    assert_eq!(
-        current.presentation.unwrap().remember_resume,
-        Some(crate::conversation::REMEMBERS_RESUME)
+        json!({"displayState": "input", "terminalDialog": true, "resumeChoice": "attention-1",
+            "rememberResume": crate::conversation::REMEMBERS_RESUME})
     );
     rows.read("a", 2, working(0), T0);
     assert_eq!(

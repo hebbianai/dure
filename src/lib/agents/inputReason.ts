@@ -52,7 +52,7 @@ type AgentTerminalWaitReason = Exclude<AgentInputReason, "held_prompts" | "resum
 /** Stable answers to the Host's resume menu, independent of the labels
  * translated by each client. An older backend refuses unrecognized options. */
 export const RESUME_QUESTION = "Resume this long conversation?";
-export const RESUME_OPTIONS = {
+const RESUME_OPTIONS = {
 	summary: "Resume from summary",
 	full: "Resume full session as-is",
 	summaryAlways: "Always resume from summary",

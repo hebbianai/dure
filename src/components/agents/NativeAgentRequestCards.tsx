@@ -38,7 +38,7 @@ import {
 	answerableQuestion,
 	type PendingQuestion,
 } from "@/lib/agents/questionRequest";
-import { useResumeMenuOptions } from "@/lib/agents/chat/useResumeOptions";
+import { useResumeOptions } from "@/lib/agents/chat/useResumeOptions";
 import { RESUME_QUESTION, type ResumeChoice, resumeOption } from "@/lib/agents/inputReason";
 import { t } from "@/lib/i18n";
 import {
@@ -64,7 +64,7 @@ export interface NativeAgentRequestAnswerState {
 export interface NativeAgentRequestsView extends NativeAgentRequests {
 	readonly agentId: string;
 	readonly agentTitle?: string;
-	readonly resumeOptions: ReturnType<typeof useResumeMenuOptions>;
+	readonly resumeOptions: ReturnType<typeof useResumeOptions>;
 	resume(choice: ResumeChoice, always: boolean, onChanged?: () => void): void;
 	readonly terminalEpoch?: string;
 	/** This window's answers to the whole ask, where the Host takes them. */
@@ -96,7 +96,7 @@ export function useNativeAgentRequests(
 	const terminalEpoch = runtime?.terminalEpoch;
 	const agentTitle = useAgentTitle(requests.resumeChoice ? agent : undefined);
 	const backendProfileId = managedBackendProfileId(agent);
-	const resumeOptions = useResumeMenuOptions(agent, requests.resumeChoice && terminalEpoch);
+	const resumeOptions = useResumeOptions(requests.resumeChoice && backendProfileId);
 	// The attention the agent waits on when a refusal comes back.
 	const waitsOn = useRef<string>(undefined);
 	useEffect(() => {

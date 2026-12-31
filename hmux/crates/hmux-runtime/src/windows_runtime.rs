@@ -189,7 +189,6 @@ fn advertised_capabilities() -> Vec<String> {
             // The same shared transaction rechecks the attention under the
             // Host lock before an answer's first byte.
             hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY,
-            hmux_runtime_contract::TERMINAL_RESUME_FULL_CAPABILITY,
             // And the draft before a resolution's first byte.
             hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY,
         ]

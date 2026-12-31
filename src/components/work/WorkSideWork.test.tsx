@@ -10,13 +10,12 @@ import { useResumeFromPreference } from "@/lib/agents/terminalLaunchPresentation
 import { useNativeAgentQuestionAnswering } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
 import type { AgentQuestionRequest } from "@/lib/agents/questionRequest";
 import { t } from "@/lib/i18n";
-import * as inspection from "@/lib/hmux/identity/exactHmuxSessionInspection";
 import * as profiles from "@/lib/ipc/dureBackendProfiles";
 import { remoteHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { testDureBackendProfile, testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
-import { hmuxSessionMetadataFixture, hmuxSessionSummaryFixture, managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
+import { managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 
 const mocks = vi.hoisted(() => ({ answers: vi.fn(), hidden: vi.fn() }));
 vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
@@ -90,9 +89,6 @@ beforeEach(() => {
 	vi.useFakeTimers();
 	useStore.setState({
 		agents: [agent], sessionAgentRuntimeState: {},
-		hmuxSessionMetadata: hmuxSessionMetadataFixture({
-			sessionId: agent.sessionId, terminalEpoch: "epoch-1", capabilities: ["terminal_resume_full_v1"],
-		}),
 	});
 	useAgentAttention.setState({ displayStates: { helper: "input" } });
 	useNativeAgentQuestionAnswering.setState({ byAgent: new Map() });
@@ -170,33 +166,6 @@ it("pins the approval over an SSH terminal only when Work can answer it", () => 
 	expect(mocks.hidden.mock.lastCall).toEqual([false]);
 });
 
-it("leaves an older Host on the summary key even with a current backend", () => {
-	useBackendCompatibilityStore.setState({ profiles: [testDureBackendProfile("local", "local", {
-		offersResumeChoice: true, remembersResumeChoice: true,
-	})] });
-	useStore.setState({ hmuxSessionMetadata: hmuxSessionMetadataFixture({
-		sessionId: agent.sessionId, terminalEpoch: "epoch-1", capabilities: [],
-	}) });
-	hostSays("resume_choice");
-	render(<WorkSideWork agent={agent} nativeView="conversation" onSelectNativeView={() => {}} />);
-	expect(screen.getByRole("button", { name: t("agents.resumeChoice.summary") })).toBeTruthy();
-	expect(screen.queryByRole("button", { name: t("agents.resumeChoice.full") })).toBeNull();
-	expect(screen.queryByRole("checkbox")).toBeNull();
-});
-
-it("ignores full support reported by another terminal generation", async () => {
-	const inspect = vi.spyOn(inspection, "inspectHmuxSessionExact").mockResolvedValue(hmuxSessionSummaryFixture({
-		sessionId: agent.sessionId, terminalEpoch: "earlier", capabilities: ["terminal_resume_full_v1"],
-	}));
-	useBackendCompatibilityStore.setState({ profiles: [testDureBackendProfile("local", "local", { offersResumeChoice: true })] });
-	useStore.setState({ hmuxSessionMetadata: {} });
-	hostSays("resume_choice");
-	render(<WorkSideWork agent={agent} nativeView="conversation" onSelectNativeView={() => {}} />);
-	await act(() => vi.advanceTimersByTimeAsync(500));
-	expect(inspect).toHaveBeenCalledExactlyOnceWith({ sessionId: agent.sessionId, workspaceId: "workspace-1" });
-	expect(screen.queryByRole("button", { name: t("agents.resumeChoice.full") })).toBeNull();
-});
-
 it("offers both choices in a detached window and keeps the opt-in off", async () => {
 	const lookup = vi.spyOn(profiles, "listDureBackendProfiles").mockResolvedValue([
 		testDureBackendProfile("local", "local", { offersResumeChoice: true, remembersResumeChoice: true }),
@@ -232,20 +201,25 @@ it("keeps the automatic resume line gone after the next turn even without a new 
 	expect(result.current).toBeUndefined();
 });
 
-it("leaves a resume choice to the person and opens the terminal on refusal", async () => {
+it.each([
+	["summary", "Resume from summary"],
+	["full", "Resume full session as-is"],
+] as const)("leaves the %s card and opens the terminal when the Host refuses its key", async (choice, option) => {
+	useBackendCompatibilityStore.setState({ profiles: [testDureBackendProfile("local", "local", { offersResumeChoice: true })] });
 	hostSays("resume_choice");
 	const select = vi.fn();
 	render(<WorkSideWork agent={agent} nativeView="conversation" onSelectNativeView={select} />);
 	expect(mocks.answers).not.toHaveBeenCalled();
 	mocks.answers.mockRejectedValueOnce({ code: "agent_runtime_native_answer_changed" });
 	await act(() => vi.advanceTimersByTimeAsync(500));
-	const summary = screen.getByRole("button", { name: t("agents.resumeChoice.summary") });
-	await act(async () => fireEvent.click(summary));
+	const button = screen.getByRole("button", { name: t(`agents.resumeChoice.${choice}`) });
+	await act(async () => fireEvent.click(button));
 	expect(mocks.answers).toHaveBeenCalledExactlyOnceWith(
 		expect.objectContaining({ agentId: agent.id, expectedTerminalEpoch: "epoch-1" }),
-		"attention-8", "Resume this long conversation?", "Resume from summary",
+		"attention-8", "Resume this long conversation?", option,
 	);
 	expect(select).toHaveBeenCalledWith("terminal");
+	expect(card()).not.toBeNull();
 	hostSays(undefined);
 	expect(card()).toBeNull();
 });
