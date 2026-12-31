@@ -23,17 +23,20 @@ const tracker = { ...work, service: "issues", id: "c".repeat(32), name: "Orchard
 	projects: scene === "tracker" ? [] : [garden], needsSignIn: scene === "expired", renewalPending: scene === "renewal" };
 const custom = { ...work, id: "d".repeat(32), service: "custom", name: "Library",
 	address: "https://docs.example.org:8443/mcp", projects: [garden] };
+const rule = { id: "e".repeat(32), project: garden, tool: "add_comment" };
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
 const invoke = bridge.invoke.bind(bridge);
 bridge.invoke = async (command, args = {}) => {
 	if (command === "mail_connections") return {
 		issuesHost,
-		connections: scene === "custom-granted" ? [work, custom] : scene.startsWith("custom-") ? [work] : scene === "setup" ? [] : scene === "connect" ? [work] :
+		connections: scene === "custom-rule" ? [work, { ...custom, rules: [rule] }] :
+			scene === "custom-granted" ? [work, custom] : scene.startsWith("custom-") ? [work] : scene === "setup" ? [] : scene === "connect" ? [work] :
 			["tracker", "expired", "renewal"].includes(scene) ? [work, tracker] : [
 			work,
 			{ id: "b".repeat(32), name: "Private", address: "private@example.org", projects: scene === "empty" ? [] : [garden], needsSignIn: true, temporary: false, removing: scene === "empty" || scene === "recovery" },
 		],
 	};
+	if (command === "mail_remove_rule" && args.id === custom.id && args.ruleId === rule.id) return { issuesHost, connections: [work, custom] };
 	if (command === "custom_connect" && scene === "custom-refused") throw "custom_no_self_registration";
 	if (command === "custom_connect" && scene === "custom-signin-host") return { issuesHost, connections: [work], confirmSignInHost: "id.other.example" };
 	if (command === "mail_disconnect" && scene === "recovery") return { issuesHost, connections: [work], missingSignIn: true };
@@ -46,7 +49,7 @@ bridge.invoke = async (command, args = {}) => {
 const editor = managedAgentFixture({ name: "Editor", projectId: garden.id });
 const write = scene.startsWith("write-");
 if (write) {
-	const status = scene === "write-allowed" ? "allowed" : scene === "write-denied" ? "denied"
+	const status = ["write-allowed", "write-saved", "write-unsaved", "write-automatic"].includes(scene) ? "allowed" : scene === "write-denied" ? "denied"
 		: scene === "write-withdrawn" ? "withdrawn"
 		: scene === "write-reconnect" ? "reconnect" : scene === "write-refused" ? "refused"
 		: scene === "write-uncertain" ? "uncertain" : "waiting";
@@ -54,9 +57,12 @@ if (write) {
 	useAgentAttention.setState({ appWrites: [{
 		id: "f".repeat(32), agentId: editor.id, projectId: garden.id, sessionId: "session-1", workspaceId: "workspace-1",
 		name: custom.name, address: custom.address,
-		host: "docs.example.org:8443", tool: "add_comment", description: "Adds a comment to a page.",
+		host: "docs.example.org:8443", tool: rule.tool, description: "Adds a comment to a page.",
 		arguments: JSON.stringify({ page: "Spring plans", text: "Ready for review." }, null, 2),
 		status, askedMs: Date.now(), repeat: scene === "write-repeat",
+		destructive: scene !== "write-tool-changed", toolChanged: scene === "write-tool-changed",
+		ruleId: scene === "write-automatic" ? rule.id : null,
+		saved: scene === "write-saved" ? true : scene === "write-unsaved" ? false : null,
 		answeredMs: status === "waiting" ? null : new Date().setHours(14, 5, 0, 0),
 	}] });
 }
@@ -66,9 +72,18 @@ if (root) createRoot(root).render(
 	<TooltipProvider>
 		{write
 			? <div className="@container/chat h-screen bg-background py-4 text-foreground"><WorkReviewAsks agent={editor} /></div>
-			: <div className="h-screen overflow-y-auto bg-background text-foreground" style={{ padding: 32 }}><AppsPage /></div>}
+			: <div className="h-screen overflow-y-auto bg-background text-foreground" style={{ padding: 32 }}><AppsPage targetRule={scene === "custom-rule" ? rule.id : undefined} /></div>}
 	</TooltipProvider>,
 );
+if (scene === "write-automatic") {
+	const observer = new MutationObserver(() => {
+		const summary = document.querySelector("summary");
+		if (!summary) return;
+		observer.disconnect();
+		summary.click();
+	});
+	observer.observe(document.body, { childList: true, subtree: true });
+}
 if (scene === "disconnect" || scene === "grant" || scene === "recovery") {
 	const observer = new MutationObserver(() => {
 		if (!root?.textContent?.includes("Studio")) return;
@@ -85,7 +100,7 @@ if (scene === "disconnect" || scene === "grant" || scene === "recovery") {
 	observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 }
 
-if (scene.startsWith("custom-")) {
+if (scene.startsWith("custom-") && scene !== "custom-rule") {
 	const observer = new MutationObserver(() => {
 		const input = document.querySelector<HTMLInputElement>('input[type="url"]');
 		const section = input?.closest("section");

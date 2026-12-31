@@ -6,7 +6,7 @@
 // now stays (TeamAgentNow).
 import { type ReactNode, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { WorkAppWrite } from "@/components/work/WorkAppWrite";
+import { WorkAppWrite, WorkAppWriteHistory } from "@/components/work/WorkAppWrite";
 import { appWriteFor } from "@/lib/agents/appWrites";
 import { WorkWaitingReview } from "@/components/work/WorkWaitingReview";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
@@ -121,6 +121,7 @@ export function WorkReviewAsks({ agent, title }: { agent: Agent; title?: string 
 		appWrites.filter((request) => appWriteFor(agent, request)),
 	));
 	if (!questions.length && !actions.length) return null;
+	const agentName = title || agent.displayName || agent.name;
 	// A new revision restarts the press guard while the PR keeps its draft and focus.
 	const stack = [
 		...actions.map(({ id, status }) => [id, status].join(":")),
@@ -129,18 +130,19 @@ export function WorkReviewAsks({ agent, title }: { agent: Agent; title?: string 
 	return (
 		<AsksPlace>
 			<div className="flex max-h-[65vh] flex-col gap-2 overflow-y-auto">
-				{actions.map((request) => (
-					<WorkAppWrite key={request.id} request={request} requester={agent} agentName={title || agent.displayName || agent.name} stack={stack} />
+				{actions.filter((request) => !request.ruleId).map((request) => (
+					<WorkAppWrite key={request.id} request={request} requester={agent} agentName={agentName} stack={stack} />
 				))}
 				{questions.map((question) => (
 					<WorkWaitingReview
 						key={JSON.stringify([question.authority.revision, question.authorId, question.readerId, question.url])}
 						question={question}
-						author={title || agent.displayName || agent.name}
+						author={agentName}
 						projectId={agent.projectId}
 						stack={stack}
 					/>
 				))}
+				<WorkAppWriteHistory actions={actions} agent={agentName} />
 			</div>
 		</AsksPlace>
 	);

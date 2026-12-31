@@ -358,6 +358,63 @@ describe("Apps › Issue tracker", () => {
 
 describe("Apps › Add by address", () => {
 	const custom = { ...mail, service: "custom", id: "d".repeat(32), name: "Documents", address: "https://docs.example/mcp", projects: [] };
+	const rule = { id: "e".repeat(32), project: garden, tool: "add_comment" };
+	const granted = { ...custom, projects: [studio, garden], rules: [rule] };
+
+	it.each([
+		{ ...rule, id: "invalid" },
+		{ ...rule, tool: "add comment" },
+		{ ...rule, project: { ...garden, rootId: "replaced" } },
+	])("rejects a malformed rule or a rule outside its grant", async invalid => {
+		invoke.mockResolvedValueOnce({ connections: [{ ...granted, rules: [invalid] }] });
+		show();
+		await screen.findByText(t("settings.apps.unavailable"));
+		expect(screen.queryByText(t("common.remove"))).toBeNull();
+	});
+
+	it("opens the exact rule from Work and removes only that rule without changing the project", async () => {
+		const other = { ...rule, id: "f".repeat(32), project: studio };
+		const both = { ...granted, rules: [other, rule] };
+		connections = [both];
+		render(<TooltipProvider><AppsPage targetRule={rule.id} /></TooltipProvider>);
+		const row = await screen.findByRole("group", { name: "Garden · add_comment" });
+		expect(document.activeElement).toBe(row);
+		expect(screen.queryByText(t("settings.custom.ask"))).toBeNull();
+		expect(action).not.toHaveBeenCalled();
+		action.mockResolvedValueOnce({ connections: [{ ...granted, rules: [other] }] });
+		fireEvent.click(within(row).getByRole("button", { name: t("common.remove") }));
+		await waitFor(() => expect(row.isConnected).toBe(false));
+		expect(action).toHaveBeenCalledWith("mail_remove_rule", { id: custom.id, ruleId: rule.id });
+		expect(screen.getByRole("group", { name: "Studio · add_comment" })).toBeTruthy();
+		expect(screen.getByText("Garden")).toBeTruthy();
+	});
+
+	it("keeps an old Work link separate from a new rule for the same tool", async () => {
+		connections = [granted];
+		render(<TooltipProvider><AppsPage targetRule={"f".repeat(32)} /></TooltipProvider>);
+		const notice = await screen.findByText(t("settings.custom.ruleGone"));
+		expect(document.activeElement).toBe(notice);
+		expect(screen.getByText(rule.tool)).toBeTruthy();
+		expect(action).not.toHaveBeenCalled();
+	});
+
+	it("shows an unsaved removal and retries the save without repeating Remove", async () => {
+		connections = [granted];
+		show();
+		await screen.findByText(rule.tool);
+		action.mockResolvedValueOnce({ connections: [{ ...granted, rules: [], unsaved: true }] });
+		press("common.remove");
+		await screen.findByText(t("settings.apps.unsaved"));
+		expect(screen.queryByText(rule.tool)).toBeNull();
+		action.mockResolvedValueOnce({ connections: [{ ...granted, rules: [] }] });
+		press("common.retry");
+		await screen.findByText(t("settings.custom.ask"));
+		expect(action.mock.calls).toEqual([
+			["mail_remove_rule", { id: custom.id, ruleId: rule.id }],
+			["mail_retry", { id: custom.id }],
+		]);
+	});
+
 	it("shows the host before connecting and requires separate confirmation for project access", async () => {
 		show();
 		const section = within(await screen.findByRole("region", { name: t("settings.custom.title") }));

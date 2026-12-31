@@ -8,6 +8,8 @@ import { listenWhenReady } from "@/lib/platform/tauriBridge";
 
 const statuses = ["waiting", "sending", "allowed", "denied", "withdrawn", "reconnect", "refused", "changed", "noAccess", "uncertain"] as const;
 
+export type AppWriteChoice = "deny" | "once" | "always";
+
 export interface AppWriteRequest {
 	readonly id: string;
 	readonly agentId: string;
@@ -24,10 +26,16 @@ export interface AppWriteRequest {
 	readonly status: typeof statuses[number];
 	readonly answeredMs: number | null;
 	readonly repeat: boolean;
+	readonly destructive: boolean;
+	readonly toolChanged: boolean;
+	/** Only actions taken under an existing rule carry its ID. */
+	readonly ruleId: string | null;
+	/** The outcome of Always allow, separate from the service response. */
+	readonly saved: boolean | null;
 }
 
 function request(value: unknown): AppWriteRequest {
-	const { id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args, askedMs, answeredMs, repeat, status: state } = asRecord(value) ?? {};
+	const { id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args, askedMs, answeredMs, repeat, destructive, toolChanged, ruleId, saved, status: state } = asRecord(value) ?? {};
 	const status = statuses.find((s) => s === state);
 	const target = typeof address === "string" && parseCustomAppAddress(address);
 	if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
@@ -38,9 +46,12 @@ function request(value: unknown): AppWriteRequest {
 		typeof description !== "string" || typeof args !== "string" || !args ||
 		typeof askedMs !== "number" || !Number.isSafeInteger(askedMs) ||
 		(answeredMs !== null && (typeof answeredMs !== "number" || !Number.isSafeInteger(answeredMs))) ||
-		typeof repeat !== "boolean" || !status)
+		typeof repeat !== "boolean" || !status ||
+		typeof destructive !== "boolean" || typeof toolChanged !== "boolean" ||
+		(ruleId !== null && (typeof ruleId !== "string" || !/^[0-9a-f]{32}$/.test(ruleId) || status === "waiting")) ||
+		(saved !== null && (typeof saved !== "boolean" || ruleId !== null || status === "waiting" || status === "sending")))
 		throw new TypeError("Invalid app action");
-	return { id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args, askedMs, status, answeredMs, repeat };
+	return { id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args, askedMs, status, answeredMs, repeat, destructive, toolChanged, ruleId, saved };
 }
 
 export function followAppWrites(show: (requests: AppWriteRequest[]) => void) {
@@ -69,8 +80,8 @@ export function followAppWrites(show: (requests: AppWriteRequest[]) => void) {
 	};
 }
 
-export async function answerAppWrite(id: string, approve: boolean) {
-	const reply = await invoke<unknown>("app_write_answer", { id, approve });
+export async function answerAppWrite(id: string, choice: AppWriteChoice) {
+	const reply = await invoke<unknown>("app_write_answer", { id, choice });
 	if (typeof reply !== "boolean") throw new TypeError("Invalid app answer");
 	return reply;
 }

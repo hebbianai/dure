@@ -21,15 +21,15 @@ const workCorner = {
 
 const customApps = {
   page: "scripts/qa/mail.fixture.html",
-  scenes: ["custom-preview", "custom-granted", "custom-refused", "custom-signin-host"].flatMap((scene) => [scene, `${scene}-ko`]),
-  about: "Settings › Apps with an MCP host preview, a project grant, a registration refusal and a separate sign-in host prompt",
+  scenes: ["custom-preview", "custom-granted", "custom-rule", "custom-refused", "custom-signin-host"].flatMap((scene) => [scene, `${scene}-ko`]),
+  about: "Settings › Apps with an MCP host preview, project access and rule removal, a registration refusal and a separate sign-in host prompt",
 };
 
 const appWrites = {
   page: "scripts/qa/mail.fixture.html",
-  scenes: ["write-waiting", "write-allowed", "write-denied", "write-withdrawn", "write-reconnect", "write-refused", "write-uncertain", "write-repeat", "custom-granted"]
+  scenes: ["write-waiting", "write-tool-changed", "write-saved", "write-unsaved", "write-automatic", "write-allowed", "write-denied", "write-withdrawn", "write-reconnect", "write-refused", "write-uncertain", "write-repeat", "custom-granted"]
     .flatMap((scene) => [scene, scene + "-ko"]),
-  about: "Work decisions for an app action, including sign-in expiration, a service error and a second request after an uncertain result, with its project grant in Apps",
+  about: "Work decisions and automatic app calls, including changed tools, failed saves and a second request after an uncertain result",
 };
 
 const accountsSetup = {

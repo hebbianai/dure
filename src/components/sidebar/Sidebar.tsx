@@ -225,10 +225,7 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
         <Suspense fallback={null}>
           <LazySettingsDialog
             initialPage={settingsPage}
-            initialServer={settingsTarget?.server}
-            initialProvider={settingsTarget?.provider}
-            initialReaderProject={settingsTarget?.readerProject}
-            initialProjectAccountsProject={settingsTarget?.projectAccountsProject}
+            initialTarget={settingsTarget}
             onClose={() => {
               setSettingsOpen(false);
               setSettingsTarget(undefined);
