@@ -108,6 +108,9 @@ describe("WorkWaitingQueueBand", () => {
 		// Reason lines never truncate or line-clamp.
 		const reasons = container.querySelectorAll('[data-slot="work-queue-row-reason"]');
 		expect(reasons).toHaveLength(2);
+		expect(reasons[0].textContent).toBe(
+			"Waits for room on this computer (4 of 4 working). Press Start now, or raise the limit in Settings › Agents.",
+		);
 		for (const reason of reasons) {
 			expect(reason.className).not.toContain("truncate");
 			expect(reason.className).not.toContain("line-clamp");

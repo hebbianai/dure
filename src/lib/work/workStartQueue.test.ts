@@ -244,6 +244,35 @@ describe("workStartQueue domain helpers", () => {
 		).toBeNull();
 	});
 
+	it.each([
+		[
+			"en",
+			"Waits for room on this computer (4 of 4 working). Press Start now, or raise the limit in Settings › Agents.",
+			"Waits for room on build-box (4 of 4 working). Press Start now, or raise the limit on build-box with `dure runs queue limit`.",
+		],
+		[
+			"ko",
+			"이 컴퓨터에 자리가 날 때까지 기다립니다(4/4 작업 중). 지금 시작을 누르거나 설정 › 에이전트에서 한도를 늘리세요.",
+			"build-box에 자리가 날 때까지 기다립니다(4/4 작업 중). 지금 시작을 누르거나 build-box에서 `dure runs queue limit` 명령으로 한도를 늘리세요.",
+		],
+	] as const)("explains local and server working limits immediately in %s", (lang, local, remote) => {
+		setLang(lang);
+		const { waitReason } = summary();
+		expect(formatQueueWaitReason(waitReason, 0)).toBe(local);
+		expect(formatQueueWaitReason(waitReason, 0, lang, { serverName: "build-box" })).toBe(remote);
+	});
+
+	it("prioritizes memory and load over the working limit", () => {
+		const busy = { kind: "computer_busy", workingAgents: 4, maxWorking: 4, loadCritical: true } as const;
+		const server = { serverName: "build-box" };
+		const memory = { ...busy, memoryCritical: true };
+		const load = { ...busy, memoryCritical: false };
+		expect(formatQueueWaitReason(memory, 0)).toBe("Waits for free memory on this computer.");
+		expect(formatQueueWaitReason(memory, 0, "en", server)).toBe("Waits for free memory on build-box.");
+		expect(formatQueueWaitReason(load, 0)).toBe("Waits until this computer is less busy.");
+		expect(formatQueueWaitReason(load, 0, "en", server)).toBe("Waits until build-box is less busy.");
+	});
+
 	it("formats wait reasons and Added times with dayAndClockIn (clock today, date+clock another day) and names remote servers", () => {
 		const nowMs = new Date(2026, 6, 15, 10, 0).getTime();
 		const todayReset = new Date(2026, 6, 15, 14, 30).getTime();
@@ -277,22 +306,6 @@ describe("workStartQueue domain helpers", () => {
 		);
 		expect(tomorrowText).toBe(
 			`Codex is at its limit until ${dayAndClockIn("en", tomorrowReset, nowMs)}.`,
-		);
-
-		const serverBusy = formatQueueWaitReason(
-			{
-				kind: "computer_busy",
-				workingAgents: 4,
-				maxWorking: 4,
-				loadCritical: false,
-				memoryCritical: false,
-			},
-			nowMs,
-			"en",
-			{ serverName: "build-box" },
-		);
-		expect(serverBusy).toBe(
-			"Waits for room on build-box (4 of 4 working).",
 		);
 
 		const folderTrust = formatQueueWaitReason(

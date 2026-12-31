@@ -233,12 +233,12 @@ export function formatQueueWaitReason(
 					: t("work.queue.reason.loadBusy");
 			}
 			return server
-				? t("work.queue.reason.computerBusyOnServer", {
+				? t("work.queue.reason.workingLimitOnServer", {
 						server,
 						working: reason.workingAgents,
 						limit: reason.maxWorking,
 					})
-				: t("work.queue.reason.computerBusy", {
+				: t("work.queue.reason.workingLimit", {
 						working: reason.workingAgents,
 						limit: reason.maxWorking,
 					});

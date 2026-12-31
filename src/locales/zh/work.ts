@@ -548,8 +548,6 @@ export const work: Record<string, string> = {
 	"work.queue.recovery.chooseModel": "选择模型…",
 	"work.queue.recovery.choosePermission": "选择权限…",
 	"work.queue.reason.waiting": "等待空位启动。",
-	"work.queue.reason.computerBusy": "等待此计算机出现空位（正在运行 {working}/{limit}）。",
-	"work.queue.reason.computerBusyOnServer": "等待 {server} 出现空位（正在运行 {working}/{limit}）。",
 	"work.queue.reason.memoryBusy": "等待此计算机释放内存。",
 	"work.queue.reason.memoryBusyOnServer": "等待 {server} 释放内存。",
 	"work.queue.reason.loadBusy": "等待此计算机负载降低。",

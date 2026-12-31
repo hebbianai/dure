@@ -133,6 +133,8 @@ function renderQueueRow(
 		entry.computer,
 		now,
 		item.providerId,
+		currentLanguage(),
+		entry.isServer,
 	);
 	const reason = element(
 		"span",
@@ -295,6 +297,8 @@ function buildQueueDetailSnapshot(
 		entry.computer,
 		now,
 		item.providerId,
+		currentLanguage(),
+		entry.isServer,
 	);
 	const reasonWarn = itemNeedsAttention(item);
 	const canStart = canStartPhoneQueuedItemNow(item);

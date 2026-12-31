@@ -33,11 +33,18 @@ function providerLabel(id) {
 }
 
 /** Plain-English reason for CLI output (lower case after the colon). */
-export function formatQueueWaitReason(reason) {
+export function formatQueueWaitReason(reason, { queueId, host = "this computer", backendId } = {}) {
   if (!reason) return "starting now";
   switch (reason.kind) {
     case "computer_busy":
-      return "waits for room on this computer";
+      if (reason.memoryCritical) return `waits for free memory on ${host}`;
+      if (reason.loadCritical) return `waits until ${host} is less busy`;
+      if (typeof reason.workingAgents === "number" && typeof reason.maxWorking === "number") {
+        const id = typeof queueId === "string" && queueId.trim() ? queueId.trim() : "<id>";
+        const backendFlag = backendId && backendId !== "local" ? ` --backend ${backendId}` : "";
+        return `waits for room on ${host} (${reason.workingAgents} of ${reason.maxWorking} working): start it now with dure runs queue start ${id}${backendFlag}, or raise the limit with dure runs queue limit${backendFlag}`;
+      }
+      return `waits for room on ${host}`;
     case "usage_limit": {
       const target = reason.providerId
         ? reason.accountName
@@ -315,6 +322,11 @@ export async function enqueueAgentRun({
   }
 }
 
+function queueWaitOptions({ backendProfileId: backendId }, queueId) {
+  const host = backendId && backendId !== "local" ? backendId : undefined;
+  return { queueId, host, backendId };
+}
+
 export function formatQueuedRun(report) {
   if (!report.ok) {
     return `${report.error?.remoteCode ?? report.error?.code ?? "queue_failed"}: ${report.error?.message ?? "Could not queue start"}`;
@@ -323,7 +335,8 @@ export function formatQueuedRun(report) {
     return `already started (${report.agentId})`;
   }
   const { item } = report;
-  return `queued #${item.position} (${item.queueId}): ${formatQueueWaitReason(item.waitReason)}`;
+  const reason = formatQueueWaitReason(item.waitReason, queueWaitOptions(report, item.queueId));
+  return `queued #${item.position} (${item.queueId}): ${reason}`;
 }
 
 /** Checks whether the target computer is critically short on memory and, if so,
@@ -707,7 +720,8 @@ export function formatRunsQueueCommand(report) {
   if (!report.ok) {
     const code = report.error?.remoteCode ?? report.error?.code ?? "queue_failed";
     const reason = report.error?.waitReason ?? report.error?.details?.waitReason;
-    const suffix = reason ? `: ${formatQueueWaitReason(reason)}` : "";
+    const queueId = report.queueId ?? report.error?.queueId ?? report.error?.details?.queueId;
+    const suffix = reason ? `: ${formatQueueWaitReason(reason, queueWaitOptions(report, queueId))}` : "";
     return `${code}: ${report.error?.message ?? "Queue request failed"}${suffix}`;
   }
   switch (report.subaction) {
@@ -720,9 +734,8 @@ export function formatRunsQueueCommand(report) {
       }
       lines.push("POS\tID\tPROVIDER\tTITLE\tSTATUS");
       for (const item of report.items) {
-        lines.push(
-          `#${item.position}\t${item.queueId}\t${providerLabel(item.providerId)}\t${item.title}\t${formatQueueWaitReason(item.waitReason)}`,
-        );
+        const reason = formatQueueWaitReason(item.waitReason, queueWaitOptions(report, item.queueId));
+        lines.push(`#${item.position}\t${item.queueId}\t${providerLabel(item.providerId)}\t${item.title}\t${reason}`);
       }
       return lines.join("\n");
     }

@@ -148,6 +148,7 @@ export interface PhoneQueuedEntry {
 	readonly key: string;
 	readonly hubId: string;
 	readonly computer: string;
+	readonly isServer?: boolean;
 	readonly reachable: boolean;
 	readonly item: PhoneQueuedStartSummary;
 }
@@ -593,6 +594,7 @@ export function formatPhoneQueueWaitReason(
 	nowMs: number,
 	providerId: string | null = null,
 	language: string = currentLanguage(),
+	isServer = false,
 ): string {
 	const provider =
 		phoneQueueProviderLabel(providerId) ?? t("work.queue.providerFallback");
@@ -605,11 +607,10 @@ export function formatPhoneQueueWaitReason(
 			if (reason.loadCritical) {
 				return t("work.queue.reason.loadBusy", { computer });
 			}
-			return t("work.queue.reason.computerBusy", {
-				computer,
-				working: reason.workingAgents,
-				limit: reason.maxWorking,
-			});
+			return t(
+				isServer ? "work.queue.reason.workingLimitOnServer" : "work.queue.reason.workingLimit",
+				{ computer, working: reason.workingAgents, limit: reason.maxWorking },
+			);
 		case "usage_limit": {
 			const target = accountTargetLabel(reason.providerId, reason.accountName);
 			if (reason.resetsAtMs !== null) {
