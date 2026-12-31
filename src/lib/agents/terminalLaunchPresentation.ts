@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { hostTurnRuns } from "@/lib/agents/agentStateModel";
+import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { hostTurnMoved } from "@/lib/sessions/runtime/hostTurnActivity";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { observeRuntimeConvergence } from "@/lib/agents/agentRuntimeConvergence";
@@ -137,7 +138,7 @@ export function recordTerminalObservation(
 		selectionRevision: observed.selectionRevision,
 		launchSelection: observed.launchSelection,
 		pendingNativeRehost: observed.pendingNativeRehost,
-		resumeFromPreference: observed.stopFence.terminalEpoch === binding.stopFence?.terminalEpoch
+		resumeFromPreference: binding.stopFence && sameHmuxManagedGeneration(observed.stopFence, binding.stopFence)
 			? observed.resumeFromPreference : undefined,
 	});
 }
