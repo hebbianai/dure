@@ -52,35 +52,25 @@ import { useTeamSpace } from "@/components/team/TeamSpaceRoot";
 import { teamSpace } from "@/lib/team/teamSpace";
 import { TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
 
-import type { Provider } from "@/types";
+import type { OpenSettingsTarget } from "@/lib/settings/settingsBus";
 
 export type { PageId };
 
-type Destination = {
+type Destination = OpenSettingsTarget & {
   route: PageId;
   part?: AgentPart;
   label?: string;
   focusPage?: boolean;
-  server?: string;
-  provider?: Provider;
-  readerProject?: string;
-  projectAccountsProject?: string;
 };
 
 export function SettingsDialog({
   onClose,
   initialPage,
-  initialServer,
-  initialProvider,
-  initialReaderProject,
-  initialProjectAccountsProject,
+  initialTarget,
 }: {
   onClose: () => void;
   initialPage?: PageId;
-  initialServer?: string;
-  initialProvider?: Provider;
-  initialReaderProject?: string;
-  initialProjectAccountsProject?: string;
+  initialTarget?: OpenSettingsTarget;
 }) {
   const mac = isMacPlatform();
   const [apps, setApps] = useState(false);
@@ -100,49 +90,20 @@ export function SettingsDialog({
   const [narrowNavOpen, setNarrowNavOpen] = useState(false);
   const [destination, show] = useState<Destination>({
     route: initialPage ?? "appearance",
-    server: initialServer,
-    provider: initialProvider,
-    readerProject: initialReaderProject,
-    projectAccountsProject: initialProjectAccountsProject,
+    ...initialTarget,
   });
   const { route, label, server } = destination;
-  const previous = useRef({
-    initialPage,
-    initialServer,
-    initialProvider,
-    initialReaderProject,
-    initialProjectAccountsProject,
-  });
+  const previous = useRef({ initialPage, initialTarget });
   useEffect(() => {
-    if (
-      previous.current.initialPage === initialPage &&
-      previous.current.initialServer === initialServer &&
-      previous.current.initialProvider === initialProvider &&
-      previous.current.initialReaderProject === initialReaderProject &&
-      previous.current.initialProjectAccountsProject === initialProjectAccountsProject
-    ) {
-      return;
-    }
-    previous.current = {
-      initialPage,
-      initialServer,
-      initialProvider,
-      initialReaderProject,
-      initialProjectAccountsProject,
-    };
+    if (previous.current.initialPage === initialPage && previous.current.initialTarget === initialTarget) return;
+    previous.current = { initialPage, initialTarget };
     // Opening Settings while it is open, as ⌘, does, keeps the page and
     // whatever runs in it.
     if (!initialPage) return;
-    show({
-      route: initialPage,
-      server: initialServer,
-      provider: initialProvider,
-      readerProject: initialReaderProject,
-      projectAccountsProject: initialProjectAccountsProject,
-    });
+    show({ route: initialPage, ...initialTarget });
     setQuery("");
     setNarrowNavOpen(false);
-  }, [initialPage, initialServer, initialProvider, initialReaderProject, initialProjectAccountsProject]);
+  }, [initialPage, initialTarget]);
   const providers = useAvailableProviders();
   const accounts = useSettingsAccounts();
   // Search finds the Grok Build switch only while the page has it.
@@ -433,7 +394,7 @@ export function SettingsDialog({
               {page === "terminal" && <TerminalPage />}
               {page === "shortcuts" && <ShortcutsPage />}
               {page === "notifications" && <NotificationsPage />}
-              {page === "apps" && <AppsPage />}
+              {page === "apps" && <AppsPage targetRule={destination.appRuleId} />}
               {page === "mobile" && (
                 <MobileConnectivityPage
                   onShowBackend={id => {

@@ -4,7 +4,9 @@
 use super::{oauth, relay::Project, ConnectionIdV1, Service};
 use crate::app_sign_in::SystemSignIns;
 use crate::keystore::Item;
-use dure_app::app_sign_in::relay::{MAX_CUSTOM_ACCOUNTS, MAX_ISSUE_ACCOUNTS, MAX_MAIL_ACCOUNTS};
+use dure_app::app_sign_in::relay::{
+    valid_tool_name, MAX_CUSTOM_ACCOUNTS, MAX_ISSUE_ACCOUNTS, MAX_MAIL_ACCOUNTS,
+};
 use dure_app::app_sign_in::{Retention, SignIn, SignInStore, StoreError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -54,6 +56,34 @@ impl Credential {
     }
 }
 
+// The enclosing account binds the rule to a single connection. Never
+// persist the service's description, schema, arguments or result here.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Rule {
+    pub id: String,
+    pub project: Project,
+    pub tool: String,
+    pub digest: [u8; 32],
+}
+
+// A newer desktop may impose a condition this version cannot enforce.
+// Drop just that rule, leaving other rules and sign-ins readable.
+fn understood_rules<'de, D: serde::Deserializer<'de>>(
+    data: D,
+) -> std::result::Result<Vec<Rule>, D::Error> {
+    let data = serde_json::Value::deserialize(data)?;
+    let serde_json::Value::Array(items) = data else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value::<Rule>(item).ok())
+        // A live rule must also be addressable by Remove in Settings.
+        .filter(|rule| ConnectionIdV1::parse(&rule.id).is_some() && valid_tool_name(&rule.tool))
+        .collect())
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Account {
@@ -71,6 +101,12 @@ pub(super) struct Account {
     pub name: String,
     pub address: String,
     pub projects: BTreeSet<Project>,
+    #[serde(
+        default,
+        deserialize_with = "understood_rules",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub rules: Vec<Rule>,
     pub needs_sign_in: bool,
     pub temporary: bool,
     pub removing: bool,
@@ -80,12 +116,27 @@ pub(super) struct Account {
 }
 
 impl Account {
+    fn retain_granted_rules(&mut self) {
+        self.rules.retain(|rule| {
+            self.service == Service::Custom
+                && !self.removing
+                && !self.needs_sign_in
+                && self.projects.contains(&rule.project)
+        });
+    }
+
     pub fn renewal_pending(&self) -> bool {
         self.renewal.is_some()
     }
 
     pub fn permits(&self, service: Service, project: &Project) -> bool {
         self.service == service && self.active() && self.projects.contains(project)
+    }
+
+    pub fn rule(&self, project: &Project, tool: &str) -> Option<&Rule> {
+        self.rules
+            .iter()
+            .find(|r| &r.project == project && r.tool == tool)
     }
 
     pub fn active(&self) -> bool {
@@ -211,6 +262,7 @@ impl<S: Vault> Accounts<S> {
                     row.projects.clear();
                     row.removing = true;
                 }
+                row.retain_granted_rules();
             }
             // A crash after add but before cleanup may leave both slots.
             if current.generation > 1 {
@@ -389,6 +441,7 @@ impl<S: Vault> Accounts<S> {
             name: name.unwrap_or_else(|| auth.email.clone()),
             address: auth.email,
             projects: BTreeSet::new(),
+            rules: Vec::new(),
             needs_sign_in: false,
             temporary: false,
             removing: false,
@@ -481,11 +534,62 @@ impl<S: Vault> Accounts<S> {
         Ok(())
     }
 
+    // Adding a rule leaves other proposals waiting under their original
+    // revision. Two approvals of the same tool keep the first rule's ID.
+    pub fn save_rule(&mut self, id: &ConnectionIdV1, rule: Rule) -> Result<()> {
+        let mut rows = self.rows().to_vec();
+        let row = rows.iter_mut().find(|a| &a.id == id).ok_or(STORAGE)?;
+        if !row.permits(Service::Custom, &rule.project) {
+            return Err("unavailable");
+        }
+        if let Some(current) = row.rule(&rule.project, &rule.tool) {
+            return (current.digest == rule.digest)
+                .then_some(())
+                .ok_or("unavailable");
+        }
+        let saved = !row.temporary;
+        row.rules.push(rule);
+        self.commit(rows, saved, None)
+    }
+
+    // Automatic expiry must not interrupt a different tool on this
+    // connection. On a storage failure disable the connection until Retry.
+    pub fn expire_rules(
+        &mut self,
+        id: &ConnectionIdV1,
+        stale: impl Fn(&Rule) -> bool,
+    ) -> Result<()> {
+        let mut rows = self.rows().to_vec();
+        let row = rows.iter_mut().find(|a| &a.id == id).ok_or(STORAGE)?;
+        row.rules.retain(|r| !stale(r));
+        let saved = !row.temporary;
+        self.commit(rows, saved, None).inspect_err(|_| {
+            let _ = self.restrict(id, |row| row.rules.retain(|r| !stale(r)));
+        })
+    }
+
+    pub fn remove_rule(&mut self, id: &ConnectionIdV1, rule_id: &str) -> Result<()> {
+        let index = self
+            .find(id)?
+            .rules
+            .iter()
+            .position(|r| r.id == rule_id)
+            .ok_or("unavailable")?;
+        self.restrict(id, |row| {
+            row.rules.remove(index);
+        })?;
+        // As with switching off a project, a failed save leaves the account
+        // disabled with Retry available in Settings.
+        let _ = self.save_restrictions(id);
+        Ok(())
+    }
+
     pub fn edit(&mut self, id: &ConnectionIdV1, edit: impl FnOnce(&mut Account)) -> Result<()> {
         let mut rows = self.rows().to_vec();
         let row = rows.iter_mut().find(|a| &a.id == id).ok_or(STORAGE)?;
         let saved = !row.temporary;
         edit(row);
+        row.retain_granted_rules();
         row.revision = self.last_revision + 1;
         self.commit(rows, saved, None)
     }
@@ -504,6 +608,7 @@ impl<S: Vault> Accounts<S> {
             .find(|row| &row.id == id)
             .ok_or(STORAGE)?;
         change(row);
+        row.retain_granted_rules();
         row.unsaved = !row.temporary;
         self.last_revision += 1;
         row.revision = self.last_revision;

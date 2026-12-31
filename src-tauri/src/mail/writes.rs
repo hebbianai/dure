@@ -1,5 +1,6 @@
 //! The relay can propose or withdraw a call and collect its result. Only Work
-//! can approve it. No approval survives the press or goes to storage.
+//! can approve a call or save a rule. Credentials and rules stay on this desktop.
+use super::accounts::{Accounts, Rule, Vault};
 use super::{
     access, mail_supported, oauth, relay, Action, Answer, ConnectionIdV1, Mail, Query, Result,
     Service, STORAGE,
@@ -8,11 +9,12 @@ use dure_app::app_sign_in::relay::{
     valid_tool_arguments, CustomToolResultV1, CustomToolV1 as Tool, ProjectV1 as Project,
     WriteCallerV1 as Caller,
 };
-use serde::Serialize;
+use dure_app::AgentIdV1;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
-use std::sync::{Arc, LazyLock, Weak};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, Webview};
 
@@ -20,6 +22,15 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(10);
 const SHOW: Duration = Duration::from_secs(12);
 const KEEP: Duration = Duration::from_secs(300);
 const MAX_REQUESTS: usize = 32;
+const HISTORY_PER_AGENT: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Choice {
+    Deny,
+    Once,
+    Always,
+}
 
 pub(super) struct Relay {
     updates: bool,
@@ -66,6 +77,10 @@ struct Card {
     proposal: Arc<Proposal>,
     asked_ms: u64,
     repeat: bool,
+    tool_changed: bool,
+    rule_id: Option<String>,
+    saved: Option<bool>,
+    saving: bool,
     status: Status,
     ended: Option<(Instant, u64)>,
     result: Option<CustomToolResultV1>,
@@ -130,10 +145,12 @@ impl Card {
             "id":self.id, "agentId":p.caller.agent, "projectId":p.project.id,
             "sessionId":p.caller.session.session_id,"workspaceId":p.caller.session.workspace_id,
             "host":p.host, "address":p.address, "name":visible(&p.name),
-            "tool":p.tool.name, "description":visible(&p.tool.description),
+            "tool":p.tool.name, "description": if self.rule_id.is_none() { visible(&p.tool.description) } else { String::new() },
             "arguments":visible(&serde_json::to_string_pretty(&p.arguments).expect("JSON value")),
             "askedMs":self.asked_ms, "answeredMs":self.ended.map(|(_,ms)|ms),
             "status":self.status, "repeat":self.repeat,
+            "toolChanged": self.tool_changed, "ruleId":self.rule_id, "saved":self.saved,
+            "destructive": p.marks["destructiveHint"] != false,
         })
     }
 
@@ -171,12 +188,14 @@ impl Card {
         self.end(status);
     }
 
-    fn withdraw(&mut self) {
+    fn withdraw(&mut self, retries: &mut BTreeMap<RetryKey, Retry>) {
         if self.status == Status::Waiting {
             self.end(Status::Changed);
         }
         // Service text belongs only to the grant that produced it.
-        self.result = None;
+        if self.result.take().is_some() {
+            retries.insert(self.proposal.retry_key(), Retry::Paused);
+        }
     }
 
     fn press(&mut self, approve: bool) -> Result<Option<Arc<Proposal>>> {
@@ -277,10 +296,23 @@ struct Conversation {
     denied: BTreeSet<[u8; 32]>,
 }
 
+type RetryKey = (AgentIdV1, ConnectionIdV1, Project, String);
+
+enum Retry {
+    Ready,
+    Paused,
+}
+
 #[derive(Default)]
 pub(super) struct Requests {
     conversations: Vec<Conversation>,
     cards: Vec<Card>,
+    // Neither a ticket expiring nor a busy agent should erase a lost answer
+    // warning or the record of a call the person did not press.
+    retries: BTreeMap<RetryKey, Retry>,
+    deliveries: Vec<(RetryKey, tokio::sync::oneshot::Receiver<()>)>,
+    changed: BTreeSet<(ConnectionIdV1, Project, String)>,
+    history: VecDeque<(AgentIdV1, Value)>,
     relay: Weak<Relay>,
 }
 
@@ -301,7 +333,7 @@ impl Requests {
         self.relay.strong_count() > 0
     }
 
-    fn press(&mut self, id: &str, approve: bool) -> Result<Press> {
+    fn press(&mut self, id: &str, choice: Choice) -> Result<Press> {
         let online = self.online();
         let card = self
             .cards
@@ -311,7 +343,11 @@ impl Requests {
         if !online {
             return Ok(Press::Offline);
         }
-        if let Some(proposal) = card.press(approve)? {
+        if card.repeat && choice == Choice::Always {
+            return Err("unavailable");
+        }
+        if let Some(proposal) = card.press(choice != Choice::Deny)? {
+            card.saving = choice == Choice::Always;
             return Ok(Press::Send(proposal));
         }
         let conversation = self
@@ -323,7 +359,16 @@ impl Requests {
         Ok(Press::Denied)
     }
 
+    #[cfg(test)]
     fn insert(&mut self, proposal: Proposal) -> Result<(Answer, Option<Scope>)> {
+        self.propose(proposal, None)
+    }
+
+    fn propose(
+        &mut self,
+        proposal: Proposal,
+        rule: Option<&Rule>,
+    ) -> Result<(Answer, Option<Scope>)> {
         let scope = Scope {
             caller: proposal.caller.clone(),
             project: proposal.project.clone(),
@@ -344,11 +389,6 @@ impl Requests {
         {
             return Err("unavailable");
         }
-        let repeat = self.cards.iter().filter(same_agent).any(|c| {
-            c.status == Status::Uncertain
-                && c.proposal.connection == proposal.connection
-                && c.proposal.tool.name == proposal.tool.name
-        });
         // Release collected replies first, then the requester's own oldest
         // answer. A newcomer can still enter a full queue.
         if self.cards.len() >= 2 * MAX_REQUESTS {
@@ -363,16 +403,50 @@ impl Requests {
                 .min()
                 .ok_or("unavailable")?
                 .1;
-            self.cards.remove(index);
+            let evicted = self.cards.remove(index);
+            if evicted.result.is_some() {
+                self.retries
+                    .insert(evicted.proposal.retry_key(), Retry::Paused);
+            }
         }
+        // The relay finishes writing each reply before reading another request.
+        // At most one receipt per single-use result can accumulate between proposals.
+        for (key, mut receipt) in self.deliveries.drain(..) {
+            if receipt.try_recv().is_err() {
+                self.retries.insert(key, Retry::Paused);
+            }
+        }
+        // A session replacement can make the very first ticket unreadable
+        // even while the service call is still running.
+        let repeat = matches!(
+            self.retries
+                .entry(proposal.retry_key())
+                .or_insert(Retry::Ready),
+            Retry::Paused
+        );
+        let rule_id = rule
+            .filter(|r| !repeat && proposal.matches(r))
+            .map(|r| r.id.clone());
         let ticket = nonce()?;
         self.cards.push(Card {
             id: nonce()?,
             ticket: ticket.clone(),
+            tool_changed: self.changed.remove(&(
+                proposal.connection.clone(),
+                proposal.project.clone(),
+                proposal.tool.name.clone(),
+            )),
             proposal: Arc::new(proposal),
             asked_ms: now_ms(),
             repeat,
-            status: Status::Waiting,
+            status: if rule_id.is_some() {
+                Status::Sending
+            } else {
+                Status::Waiting
+            },
+            rule_id,
+            saved: None,
+            saving: false,
             ended: None,
             result: None,
             collected: false,
@@ -386,6 +460,125 @@ impl Requests {
             scope
         });
         Ok((Answer::Pending(ticket), watch))
+    }
+
+    fn views(&self) -> Vec<Value> {
+        self.history
+            .iter()
+            .map(|(_, view)| view.clone())
+            .chain(
+                self.cards
+                    .iter()
+                    .filter(|c| {
+                        c.ended
+                            .is_none_or(|(at, _)| c.rule_id.is_none() && at.elapsed() < SHOW)
+                    })
+                    .map(Card::view),
+            )
+            .collect()
+    }
+
+    fn complete(
+        &mut self,
+        id: &str,
+        answer: Option<Answer>,
+        saved: Option<bool>,
+        book: &Accounts<impl Vault>,
+    ) -> Result<bool> {
+        let card = self
+            .cards
+            .iter_mut()
+            .find(|c| c.id == id && c.status == Status::Sending)
+            .ok_or("unavailable")?;
+        if let Some(answer) = answer {
+            card.finish(answer);
+        } else if card.rule_id.is_some() {
+            card.end(Status::Changed);
+        } else {
+            card.status = Status::Waiting;
+        }
+        let p = &card.proposal;
+        if card.status == Status::Uncertain {
+            self.retries.insert(p.retry_key(), Retry::Paused);
+        } else if card.repeat && matches!(card.status, Status::Allowed | Status::Refused) {
+            self.retries.insert(p.retry_key(), Retry::Ready);
+        }
+        card.saving = false;
+        let ended = card.ended.is_some();
+        card.saved = saved.filter(|_| ended);
+        if card.rule_id.is_some() {
+            let agent = &p.caller.agent;
+            if let Some((index, _)) = self
+                .history
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, (owner, _))| owner == agent)
+                .nth(HISTORY_PER_AGENT - 1)
+            {
+                self.history.remove(index);
+            }
+            self.history.push_back((agent.clone(), card.view()));
+        }
+        if card.collected || !p.current(book) {
+            card.withdraw(&mut self.retries);
+        }
+        // Two waiting cards can finish in either order. Do not promise
+        // another prompt on a failed save if the other card saved a rule.
+        if saved.is_some() {
+            for failed in self.cards.iter_mut().filter(|c| c.saved == Some(false)) {
+                let p = &failed.proposal;
+                if book
+                    .find(&p.connection)
+                    .is_ok_and(|row| row.rule(&p.project, &p.tool.name).is_some())
+                {
+                    failed.saved = None;
+                }
+            }
+        }
+        Ok(ended)
+    }
+
+    fn collect_result(
+        &mut self,
+        book: &Accounts<impl Vault>,
+        query: &Query,
+        delivered: tokio::sync::oneshot::Receiver<()>,
+    ) -> Answer {
+        let Action::FinishWrite { caller, ticket } = &query.action else {
+            return Answer::Uncertain;
+        };
+        let Some(card) = self.cards.iter_mut().find(|c| {
+            &c.ticket == ticket && c.belongs_to(caller, &query.project, &query.connection_id)
+        }) else {
+            // An expired ticket has no tool name. Pause only this agent's
+            // previous tools on this grant, even if a rule is installed later.
+            // Keep a single state per tool, never an archive of tickets.
+            for ((agent, connection, project, _), retry) in &mut self.retries {
+                if agent == &caller.agent
+                    && connection == &query.connection_id
+                    && project == &query.project
+                {
+                    *retry = Retry::Paused;
+                }
+            }
+            return Answer::Uncertain;
+        };
+        if !card.proposal.current(book) {
+            card.withdraw(&mut self.retries);
+        }
+        let answer = card.collect(caller, &query.project, &query.connection_id);
+        match answer {
+            Answer::Uncertain => {
+                self.retries
+                    .insert(card.proposal.retry_key(), Retry::Paused);
+            }
+            Answer::ToolResult(_) | Answer::Refused(_) => {
+                self.deliveries.push((card.proposal.retry_key(), delivered));
+            }
+            _ => {}
+        }
+        answer
     }
 
     fn watch_updates(&mut self, scope: &Scope) -> Option<bool> {
@@ -406,7 +599,7 @@ impl Requests {
             .iter_mut()
             .filter(|c| !c.collected && scope.owns(c))
         {
-            card.withdraw();
+            card.withdraw(&mut self.retries);
             card.collected = true;
         }
     }
@@ -435,16 +628,66 @@ pub(super) fn changed(app: &AppHandle) {
     let _ = app.emit("app-write-requests-changed", ());
 }
 
-pub(super) fn revalidate(app: &AppHandle, book: &super::Accounts<impl super::accounts::Vault>) {
+pub(super) fn revalidate(app: &AppHandle, book: &Accounts<impl Vault>) {
     let _ = update(app, |requests| {
         for card in &mut requests.cards {
             if !card.proposal.current(book) {
-                card.withdraw();
+                card.withdraw(&mut requests.retries);
             }
         }
         Ok(())
     });
     changed(app);
+}
+
+pub(super) fn observe<'a>(
+    app: &'a AppHandle,
+    id: &'a ConnectionIdV1,
+) -> impl Fn(&Tool, &Value) -> std::result::Result<(), oauth::Error> + 'a {
+    move |tool, marks| {
+        access(
+            app,
+            || {},
+            |book| check_definition(book, &app.state::<Mail>().requests, id, tool, marks),
+        )
+        .map_err(|_| oauth::Error::Unavailable)
+    }
+}
+
+// Revoke at discovery, before a later page, a token retry or another tool
+// call can obscure a changed definition. A press still awaiting a service
+// reply must not restore the old definition either.
+fn check_definition(
+    book: &mut Accounts<impl Vault>,
+    requests: &Mutex<Requests>,
+    id: &ConnectionIdV1,
+    tool: &Tool,
+    marks: &Value,
+) -> Result<()> {
+    let row = book.find(id)?;
+    let digest = std::cell::LazyCell::new(|| oauth::custom::fingerprint(tool, marks));
+    let stale = |r: &Rule| r.tool == tool.name && r.digest != *digest;
+    {
+        let mut requests = requests.lock().map_err(|_| STORAGE)?;
+        for card in requests.cards.iter_mut().filter(|c| c.saving) {
+            let p = &card.proposal;
+            if &p.connection == id
+                && p.tool.name == tool.name
+                && (p.tool != *tool || p.marks != *marks)
+            {
+                card.saving = false;
+            }
+        }
+        if !row.rules.iter().any(stale) {
+            return Ok(());
+        }
+        for r in row.rules.iter().filter(|r| stale(r)) {
+            requests
+                .changed
+                .insert((id.clone(), r.project.clone(), r.tool.clone()));
+        }
+    }
+    book.expire_rules(id, stale)
 }
 
 pub(super) fn ask(
@@ -454,7 +697,7 @@ pub(super) fn ask(
     live: &Weak<Relay>,
     tools: Vec<Tool>,
     marks: Option<Value>,
-    deadline: Instant,
+    (deadline, delivered): (Instant, tokio::sync::oneshot::Receiver<()>),
 ) -> Result<Answer> {
     let Action::RequestWrite {
         caller,
@@ -471,7 +714,7 @@ pub(super) fn ask(
         .into_iter()
         .find(|t| t.name == tool)
         .ok_or("unavailable")?;
-    let (answer, watch_scope, start) = access(
+    let (answer, watch_scope, start, automatic) = access(
         app,
         || {},
         |book| {
@@ -484,20 +727,28 @@ pub(super) fn ask(
                     return Err("unavailable");
                 }
                 let start = requests.cards.is_empty();
-                let (answer, watch_scope) = requests.insert(Proposal {
-                    caller,
-                    project: query.project,
-                    connection: query.connection_id,
-                    revision,
-                    updates: live.upgrade().ok_or("unavailable")?.updates,
-                    name: row.name.clone(),
-                    address: row.address.clone(),
-                    host: row.label(),
-                    tool,
-                    marks: marks.ok_or("unavailable")?,
-                    arguments,
-                })?;
-                Ok((answer, watch_scope, start))
+                let rule = row.rule(&query.project, &tool.name);
+                let (answer, watch_scope) = requests.propose(
+                    Proposal {
+                        caller,
+                        project: query.project,
+                        connection: query.connection_id,
+                        revision,
+                        updates: live.upgrade().ok_or("unavailable")?.updates,
+                        name: row.name.clone(),
+                        address: row.address.clone(),
+                        host: row.label(),
+                        tool,
+                        marks: marks.ok_or("unavailable")?,
+                        arguments,
+                    },
+                    rule,
+                )?;
+                let automatic = requests.cards.last().and_then(|card| {
+                    let rule_id = card.rule_id.clone()?;
+                    Some((card.id.clone(), Arc::clone(&card.proposal), rule_id))
+                });
+                Ok((answer, watch_scope, start, automatic))
             })
         },
     )?;
@@ -508,6 +759,13 @@ pub(super) fn ask(
         return Ok(answer);
     }
     changed(app);
+    if let Some((id, proposal, rule_id)) = automatic {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let delivered = delivered.await.is_ok();
+            let _ = execute(app, id, proposal, Approval::Rule { rule_id, delivered }).await;
+        });
+    }
     if start {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -588,7 +846,11 @@ pub(super) fn cancel(state: &Mail, query: &Query) -> Answer {
 
 // This runs inline on the relay. Never wait on the credential store or
 // leave a worker that can take the single-use answer after a busy reply.
-pub(super) fn result(state: &Mail, query: &Query, caller: &Caller, ticket: &str) -> Answer {
+pub(super) fn result(
+    state: &Mail,
+    query: &Query,
+    delivered: tokio::sync::oneshot::Receiver<()>,
+) -> Answer {
     let Ok(owner) = state.owner.try_lock() else {
         return Answer::Retry;
     };
@@ -598,17 +860,60 @@ pub(super) fn result(state: &Mail, query: &Query, caller: &Caller, ticket: &str)
     let Ok(mut requests) = state.requests.try_lock() else {
         return Answer::Retry;
     };
-    let Some(card) = requests.cards.iter_mut().find(|c| c.ticket == ticket) else {
-        return Answer::Uncertain;
-    };
-    if !card.proposal.current(&owner.accounts) {
-        card.withdraw();
-    }
-    card.collect(caller, &query.project, &query.connection_id)
+    requests.collect_result(&owner.accounts, query, delivered)
 }
 
 impl Proposal {
-    fn current<S: super::accounts::Vault>(&self, book: &super::Accounts<S>) -> bool {
+    fn retry_key(&self) -> RetryKey {
+        (
+            self.caller.agent.clone(),
+            self.connection.clone(),
+            self.project.clone(),
+            self.tool.name.clone(),
+        )
+    }
+
+    fn matches(&self, rule: &Rule) -> bool {
+        rule.project == self.project
+            && rule.tool == self.tool.name
+            && rule.digest == oauth::custom::fingerprint(&self.tool, &self.marks)
+    }
+
+    fn save_after(
+        &self,
+        book: &mut Accounts<impl Vault>,
+        answer: &Option<Answer>,
+        confirmed: bool,
+    ) -> bool {
+        confirmed
+            && matches!(answer, Some(Answer::ToolResult(_)))
+            && self.current(book)
+            && self.save_rule(book).is_ok()
+    }
+
+    fn save_rule(&self, book: &mut Accounts<impl Vault>) -> Result<()> {
+        book.save_rule(
+            &self.connection,
+            Rule {
+                id: nonce()?,
+                project: self.project.clone(),
+                tool: self.tool.name.clone(),
+                digest: oauth::custom::fingerprint(&self.tool, &self.marks),
+            },
+        )
+    }
+
+    fn may_send(&self, book: &Accounts<impl Vault>, rule_id: Option<&str>) -> bool {
+        self.current(book)
+            && rule_id.is_none_or(|id| {
+                book.find(&self.connection)
+                    .ok()
+                    .and_then(|row| row.rule(&self.project, &self.tool.name))
+                    .is_some_and(|rule| rule.id == id && self.matches(rule))
+            })
+    }
+
+    fn current(&self, book: &Accounts<impl Vault>) -> bool {
         book.find(&self.connection).is_ok_and(|row| {
             row.revision == self.revision
                 && row.address == self.address
@@ -633,8 +938,8 @@ impl Proposal {
         tauri::async_runtime::block_on(self.check(relay::Check::Current)) == Some(true)
     }
 
-    fn send(&self, app: &AppHandle) -> Option<Answer> {
-        let answer = self.attempt(app)?;
+    fn send(&self, app: &AppHandle, rule_id: Option<&str>) -> Option<Answer> {
+        let answer = self.attempt(app, rule_id)?;
         if matches!(answer, Answer::Reconnect) {
             // Show Sign in again in Settings immediately. As on a read, let
             // the relay return the reason before it drops the old grant.
@@ -643,7 +948,7 @@ impl Proposal {
         Some(answer)
     }
 
-    fn expire(&self, book: &mut super::Accounts<impl super::accounts::Vault>) -> Result<Answer> {
+    fn expire(&self, book: &mut Accounts<impl Vault>) -> Result<Answer> {
         super::finish(
             book,
             &self.connection,
@@ -653,7 +958,7 @@ impl Proposal {
         )
     }
 
-    fn attempt(&self, app: &AppHandle) -> Option<Answer> {
+    fn attempt(&self, app: &AppHandle, rule_id: Option<&str>) -> Option<Answer> {
         let deadline = Instant::now() + Duration::from_secs(20);
         let token = match super::write_token(
             app,
@@ -676,6 +981,7 @@ impl Proposal {
             &self.tool,
             &self.marks,
             &self.arguments,
+            &observe(app, &self.connection),
             deadline,
             || {
                 // After the last tools/list page and DNS lookup, immediately before
@@ -685,7 +991,7 @@ impl Proposal {
                     return false;
                 }
                 if sent.get()
-                    || access(app, || {}, |book| Ok(self.current(book))) != Ok(true)
+                    || access(app, || {}, |book| Ok(self.may_send(book, rule_id))) != Ok(true)
                     || Instant::now() >= deadline
                 {
                     return false;
@@ -694,14 +1000,11 @@ impl Proposal {
                 true
             },
         );
+        let current = access(app, || {}, |book| Ok(self.current(book))) == Ok(true);
         if unavailable.get() && !sent.get() {
             return self.while_offline(app);
         }
-        Some(Self::outcome(
-            response,
-            sent.get(),
-            access(app, || {}, |book| Ok(self.current(book))) == Ok(true),
-        ))
+        Some(Self::outcome(response, sent.get(), current))
     }
 
     fn while_offline(&self, app: &AppHandle) -> Option<Answer> {
@@ -739,14 +1042,7 @@ pub(crate) fn app_write_requests(app: AppHandle, webview: Webview) -> Result<Vec
     if !mail_supported(webview) {
         return Err("unavailable");
     }
-    update(&app, |requests| {
-        Ok(requests
-            .cards
-            .iter()
-            .filter(|c| c.ended.is_none_or(|(at, _)| at.elapsed() < SHOW))
-            .map(Card::view)
-            .collect())
-    })
+    update(&app, |requests| Ok(requests.views()))
 }
 
 #[tauri::command]
@@ -754,47 +1050,79 @@ pub(crate) async fn app_write_answer(
     app: AppHandle,
     webview: Webview,
     id: String,
-    approve: bool,
+    choice: Choice,
 ) -> Result<bool> {
     if !mail_supported(webview) {
         return Err("unavailable");
     }
-    let pressed = update(&app, |requests| requests.press(&id, approve))?;
+    let pressed = update(&app, |requests| requests.press(&id, choice))?;
     changed(&app);
     let proposal = match pressed {
         Press::Offline => return Ok(false),
         Press::Denied => return Ok(true),
         Press::Send(proposal) => proposal,
     };
+    execute(app, id, proposal, Approval::Press(choice)).await
+}
+
+enum Approval {
+    Press(Choice),
+    Rule { rule_id: String, delivered: bool },
+}
+
+async fn execute(
+    app: AppHandle,
+    id: String,
+    proposal: Arc<Proposal>,
+    approval: Approval,
+) -> Result<bool> {
+    // The service and the credential store can both block. A lost ticket
+    // never starts a call. A lost service answer never creates a rule.
     let owner = app.clone();
-    let answer = tauri::async_runtime::spawn_blocking(move || proposal.send(&owner))
-        .await
-        .unwrap_or(Some(Answer::Uncertain));
-    // Revalidate and publish under the same lock order as account edits.
-    let finished = access(
-        &app,
-        || {},
-        |book| {
-            update(&app, |requests| {
-                let card = requests
-                    .cards
-                    .iter_mut()
-                    .find(|c| c.id == id)
-                    .ok_or("unavailable")?;
-                if let Some(answer) = answer {
-                    card.finish(answer);
+    let sending = Arc::clone(&proposal);
+    let always = matches!(approval, Approval::Press(Choice::Always));
+    let (answer, confirmed) = tauri::async_runtime::spawn_blocking(move || {
+        let answer = match &approval {
+            Approval::Press(_) => sending.send(&owner, None),
+            Approval::Rule {
+                rule_id,
+                delivered: true,
+            } => sending.send(&owner, Some(rule_id)),
+            Approval::Rule {
+                delivered: false, ..
+            } => Some(Answer::Changed),
+        };
+        let confirmed =
+            always && matches!(answer, Some(Answer::ToolResult(_))) && sending.caller_current();
+        (answer, confirmed)
+    })
+    .await
+    .unwrap_or((Some(Answer::Uncertain), false));
+    tauri::async_runtime::spawn_blocking(move || {
+        // Revalidate and publish under the same lock order as account edits.
+        let finished = access(
+            &app,
+            || {},
+            |book| {
+                let saved = if always {
+                    let current = confirmed
+                        && update(&app, |q| {
+                            Ok(q.cards
+                                .iter()
+                                .any(|c| c.id == id && c.saving && !c.collected))
+                        })?;
+                    Some(proposal.save_after(book, &answer, current))
                 } else {
-                    card.status = Status::Waiting;
-                }
-                if card.collected || !card.proposal.current(book) {
-                    card.withdraw();
-                }
-                Ok(card.ended.is_some())
-            })
-        },
-    )?;
-    changed(&app);
-    Ok(finished)
+                    None
+                };
+                update(&app, |requests| requests.complete(&id, answer, saved, book))
+            },
+        )?;
+        changed(&app);
+        Ok(finished)
+    })
+    .await
+    .map_err(|_| "unavailable")?
 }
 
 async fn notice(app: AppHandle, check: relay::Check, id: String, proposal: Arc<Proposal>) {
@@ -815,6 +1143,9 @@ async fn notice(app: AppHandle, check: relay::Check, id: String, proposal: Arc<P
 }
 
 #[cfg(test)]
+mod rules_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use dure_app::{AgentIdV1, AgentSpawnParentV1, ProjectIdV1};
@@ -826,7 +1157,7 @@ mod tests {
         ticket
     }
 
-    fn proposal() -> Proposal {
+    pub(super) fn proposal() -> Proposal {
         Proposal {
             updates: true,
             caller: Caller {
@@ -919,12 +1250,39 @@ mod tests {
         });
         assert_ne!(a.is_some(), b.is_some());
         assert_eq!(a.or(b).unwrap().arguments, p.arguments);
-        let mut card = guard.into_inner().unwrap();
-        card.end(Status::Uncertain);
-        assert!(card.press(true).is_err());
+        let card = guard.into_inner().unwrap();
+        let id = card.id.clone();
         queue.cards.push(card);
+        let (book, _) = super::super::accounts::tests::custom_book(&p.address, p.project.clone());
+        queue
+            .complete(&id, Some(Answer::Uncertain), None, &book)
+            .unwrap();
+        assert!(queue.cards[0].press(true).is_err());
         queue.insert(p).unwrap();
         assert!(queue.cards[1].repeat);
+    }
+
+    #[test]
+    fn a_lost_answer_still_requires_a_press_after_ticket_collection_and_expiry() {
+        let mut queue = Requests::default();
+        let p = proposal();
+        queue.insert(proposal()).unwrap();
+        let card = &mut queue.cards[0];
+        card.press(true).unwrap();
+        let id = card.id.clone();
+        let (book, _) = super::super::accounts::tests::custom_book(&p.address, p.project.clone());
+        queue
+            .complete(&id, Some(Answer::Uncertain), None, &book)
+            .unwrap();
+        assert!(matches!(
+            queue.cards[0].collect(&p.caller, &p.project, &p.connection),
+            Answer::Uncertain
+        ));
+        let now = Instant::now();
+        queue.tick(now, now + KEEP);
+        assert!(queue.cards.is_empty());
+        queue.insert(p).unwrap();
+        assert!(queue.cards[0].repeat);
     }
 
     #[test]
@@ -964,7 +1322,10 @@ mod tests {
         let _reconnected = requests.register(true);
         assert!(p.current(&book));
         let id = requests.cards[0].id.clone();
-        assert!(matches!(requests.press(&id, true), Ok(Press::Send(_))));
+        assert!(matches!(
+            requests.press(&id, Choice::Once),
+            Ok(Press::Send(_))
+        ));
         let card = &mut requests.cards[0];
         card.finish(Answer::Refused(CustomToolResultV1 {
             text: "invalid arguments".into(),
@@ -988,10 +1349,16 @@ mod tests {
         requests.insert(proposal()).unwrap();
         let id = requests.cards[0].id.clone();
         drop(first);
-        assert!(matches!(requests.press(&id, true), Ok(Press::Offline)));
+        assert!(matches!(
+            requests.press(&id, Choice::Once),
+            Ok(Press::Offline)
+        ));
         assert!(requests.cards[0].status == Status::Waiting);
         let second = requests.register(true);
-        assert!(matches!(requests.press(&id, true), Ok(Press::Send(_))));
+        assert!(matches!(
+            requests.press(&id, Choice::Once),
+            Ok(Press::Send(_))
+        ));
         requests.cards[0].finish(Answer::ToolResult(CustomToolResultV1 {
             text: "done".into(),
         }));
@@ -1107,7 +1474,7 @@ mod tests {
         };
         let locked = state.owner.lock().unwrap();
         assert!(matches!(
-            result(&state, &query, &p.caller, &ticket),
+            result(&state, &query, tokio::sync::oneshot::channel().1),
             Answer::Retry
         ));
         drop(locked);
@@ -1124,7 +1491,10 @@ mod tests {
         let (_, watch) = requests.insert(proposal()).unwrap();
         let scope = watch.unwrap();
         let id = requests.cards[0].id.clone();
-        assert!(matches!(requests.press(&id, false), Ok(Press::Denied)));
+        assert!(matches!(
+            requests.press(&id, Choice::Deny),
+            Ok(Press::Denied)
+        ));
         let p = proposal();
         assert!(matches!(
             requests.cards[0].collect(&p.caller, &p.project, &p.connection),
@@ -1155,7 +1525,10 @@ mod tests {
         let (_, watch) = requests.insert(first).unwrap();
         let scope = watch.unwrap();
         let id = requests.cards[0].id.clone();
-        assert!(matches!(requests.press(&id, false), Ok(Press::Denied)));
+        assert!(matches!(
+            requests.press(&id, Choice::Deny),
+            Ok(Press::Denied)
+        ));
         let mut reordered = proposal();
         reordered.arguments = json!({"items":[{"b":2,"a":1},3]});
         assert!(matches!(
@@ -1249,12 +1622,15 @@ mod tests {
         let _relay = requests.register(true);
         requests.insert(proposal()).unwrap();
         let id = requests.cards[0].id.clone();
-        assert!(matches!(requests.press(&id, false), Ok(Press::Denied)));
+        assert!(matches!(
+            requests.press(&id, Choice::Deny),
+            Ok(Press::Denied)
+        ));
         let _renewed = requests.register(true);
         let mut another = proposal();
         another.arguments = json!({"body": "new"});
         requests.insert(another).unwrap();
-        requests.cards[1].withdraw();
+        requests.cards[1].withdraw(&mut requests.retries);
         assert!(matches!(
             requests.cards[1].notify,
             Some(relay::Check::Closed(_))
@@ -1300,7 +1676,7 @@ mod tests {
         assert!(book.find(&id).unwrap().needs_sign_in);
         assert!(!p.current(&book));
         card.finish(answer);
-        card.withdraw();
+        card.withdraw(&mut requests.retries);
         assert!(matches!(card.notify.take(), Some(relay::Check::Closed(_))));
         assert!(card.notify.is_none());
         assert!(matches!(
@@ -1340,16 +1716,16 @@ mod tests {
         let card = &mut requests.cards[0];
         book.edit(&id, |row| row.needs_sign_in = true).unwrap();
         assert!(!card.proposal.current(&book));
-        card.withdraw();
-        card.withdraw();
+        card.withdraw(&mut requests.retries);
+        card.withdraw(&mut requests.retries);
         assert!(matches!(card.notify.take(), Some(relay::Check::Closed(_))));
         assert!(card.press(true).is_err());
-        card.withdraw();
+        card.withdraw(&mut requests.retries);
         assert!(card.notify.is_none());
         requests.insert(proposal()).unwrap();
         let sending = &mut requests.cards[1];
         sending.press(true).unwrap();
-        sending.withdraw();
+        sending.withdraw(&mut requests.retries);
         assert!(sending.notify.is_none());
         sending.finish(Answer::Uncertain);
         assert!(matches!(sending.notify, Some(relay::Check::Answered(_))));
@@ -1392,7 +1768,7 @@ mod tests {
             }));
             assert!(card.needs_notice());
             if withdrawn {
-                card.withdraw();
+                card.withdraw(&mut requests.retries);
             } else {
                 assert!(matches!(
                     card.collect(&p.caller, &p.project, &p.connection),

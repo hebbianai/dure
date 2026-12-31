@@ -304,7 +304,7 @@ async fn serve(
             local().is_some_and(|current| profile.same_connection_identity(&current))
                 && program.prove(inner, path).as_ref() == Some(&peer)
         },
-        move |query, deadline| super::read(&owner, query, deadline, &live),
+        move |query, deadline, delivered| super::read(&owner, query, deadline, &live, delivered),
     )
     .await
 }
@@ -330,7 +330,10 @@ async fn serve_with<S, V, R>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
     V: FnMut(&S) -> bool,
-    R: Fn(Query, std::time::Instant) -> Answer + Clone + Send + 'static,
+    R: Fn(Query, std::time::Instant, tokio::sync::oneshot::Receiver<()>) -> Answer
+        + Clone
+        + Send
+        + 'static,
 {
     let mut in_flight: BTreeMap<dure_app::app_sign_in::ConnectionIdV1, Arc<Semaphore>> =
         BTreeMap::new();
@@ -354,6 +357,9 @@ where
                 .entry(query.connection_id.clone())
                 .or_insert_with(|| Arc::new(Semaphore::new(1))),
         );
+        // A read can time out while its blocking worker is still running.
+        // Never let that worker start a write after the backend received Retry.
+        let (delivered, receipt) = tokio::sync::oneshot::channel();
         let reply = match slot.try_acquire_owned() {
             Ok(_permit)
                 if matches!(
@@ -361,13 +367,13 @@ where
                     Action::FinishWrite { .. } | Action::WithdrawWrite { .. }
                 ) =>
             {
-                reader(query, deadline.into_std())
+                reader(query, deadline.into_std(), receipt)
             }
             Ok(permit) => {
                 let run = reader.clone();
                 let handle = spawn_blocking(move || {
                     let _permit = permit;
-                    run(query, deadline.into_std())
+                    run(query, deadline.into_std(), receipt)
                 });
                 match timeout_at(deadline, handle).await {
                     Ok(Ok(answer)) => answer,
@@ -380,7 +386,15 @@ where
             return None;
         }
         let expired = matches!(reply, Answer::Reconnect);
-        send_reply(stream.get_mut(), compatible(reply, asking, updates)).await?;
+        // A refusal downgraded to Uncertain on an older stream must not
+        // count as delivery of the service's answer.
+        let reply = compatible(reply, asking, updates);
+        let confirm = (asking && matches!(reply, Answer::Pending(_)))
+            || matches!(reply, Answer::ToolResult(_) | Answer::Refused(_));
+        send_reply(stream.get_mut(), reply).await?;
+        if confirm {
+            let _ = delivered.send(());
+        }
         if expired {
             return None;
         }
@@ -535,6 +549,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_delivered_tickets_and_service_results_can_continue_automatically() {
+        for (asking, updates, lose_stream) in [
+            (true, true, false),
+            (true, true, true),
+            (false, true, false),
+            (false, true, true),
+            (false, false, false),
+        ] {
+            let mut grants = grants();
+            grants[0].service = Service::Custom;
+            let caller = dure_app::app_sign_in::relay::WriteCallerV1 {
+                agent: dure_app::AgentIdV1::new("writer").unwrap(),
+                session: dure_app::AgentSpawnParentV1 {
+                    session_id: "session".into(),
+                    workspace_id: "work".into(),
+                },
+                pid: 123,
+                start_marker: "start".into(),
+            };
+            let query = Query {
+                project: chosen(),
+                connection_id: grants[0].connection_id.clone(),
+                action: if asking {
+                    Action::RequestWrite {
+                        caller,
+                        tool: "send".into(),
+                        arguments: json!({}),
+                    }
+                } else {
+                    Action::FinishWrite {
+                        caller,
+                        ticket: "a".repeat(32),
+                    }
+                },
+            };
+            let snapshot = Snapshot {
+                schema_version: 1,
+                grants,
+            };
+            let (report, mut receipts) = tokio::sync::mpsc::unbounded_channel();
+            let (desktop, mut backend) = tokio::io::duplex(4096);
+            backend
+                .write_all(format!("{}\n", serde_json::to_string(&query).unwrap()).as_bytes())
+                .await
+                .unwrap();
+            backend.shutdown().await.unwrap();
+            if lose_stream {
+                drop(backend);
+            }
+            serve_with(
+                &mut BufReader::new(desktop),
+                &snapshot,
+                IO,
+                updates,
+                |_| true,
+                move |_, _, receipt| {
+                    report.send(receipt).unwrap();
+                    if asking {
+                        Answer::Pending("a".repeat(32))
+                    } else {
+                        Answer::Refused(dure_app::app_sign_in::relay::CustomToolResultV1 {
+                            text: "invalid".into(),
+                        })
+                    }
+                },
+            )
+            .await;
+            assert_eq!(
+                receipts.recv().await.unwrap().await.is_err(),
+                lose_stream || !updates
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_hung_service_returns_retry_and_keeps_mail_and_tracker_answering_on_the_same_stream()
     {
         use dure_app::app_sign_in::relay::{IssueV1 as Issue, MessageV1 as Message};
@@ -578,7 +667,7 @@ mod tests {
                 Duration::from_millis(250),
                 true,
                 |_| true,
-                move |query, _| match query.action {
+                move |query, _, _| match query.action {
                     Action::ListTools
                     | Action::CallTool { .. }
                     | Action::ListWrites

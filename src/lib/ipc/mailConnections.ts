@@ -1,4 +1,4 @@
-// Only account labels and project grants cross this boundary. The native
+// Only account labels, project grants and rule summaries cross this boundary. The native
 // client picks and reads the setup file and handles the browser callback.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -22,6 +22,12 @@ export interface MailProject {
 	readonly repositoryId: string;
 }
 
+interface AppRule {
+	readonly id: string;
+	readonly project: MailProject;
+	readonly tool: string;
+}
+
 export interface AppConnection {
 	readonly service: "mail" | "issues" | "custom";
 	readonly renewalPending: boolean;
@@ -29,6 +35,7 @@ export interface AppConnection {
 	readonly name: string;
 	readonly address: string;
 	readonly projects: readonly MailProject[];
+	readonly rules: readonly AppRule[];
 	readonly needsSignIn: boolean;
 	readonly temporary: boolean;
 	readonly removing: boolean;
@@ -65,6 +72,12 @@ function invalid(): never {
 	throw new TypeError("Invalid mail settings response");
 }
 
+export const isAppId = (value: unknown): value is string =>
+	typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
+
+export const isAppToolName = (value: unknown): value is string =>
+	typeof value === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(value);
+
 function readProject(value: unknown): MailProject {
 	const { id, scopeId, rootId, repositoryId } = asRecord(value) ?? {};
 	if (typeof id !== "string" || !id || typeof scopeId !== "string" || !scopeId ||
@@ -72,15 +85,24 @@ function readProject(value: unknown): MailProject {
 	return { id, scopeId, rootId, repositoryId };
 }
 
+function readRule(value: unknown): AppRule {
+	const { id, project, tool } = asRecord(value) ?? {};
+	if (!isAppId(id) || !isAppToolName(tool)) invalid();
+	return { id, project: readProject(project), tool };
+}
+
 function readConnection(value: unknown): AppConnection {
-	const { service = "mail", renewalPending = false, id, name, address, projects, needsSignIn, temporary, removing, unsaved = false } = asRecord(value) ?? {};
+	const { service = "mail", renewalPending = false, id, name, address, projects, rules = [], needsSignIn, temporary, removing, unsaved = false } = asRecord(value) ?? {};
 	if ((service !== "mail" && service !== "issues" && service !== "custom") || typeof renewalPending !== "boolean" ||
-		typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
+		!isAppId(id) ||
 		typeof name !== "string" || !name || typeof address !== "string" || !address ||
 		(service === "custom" && parseCustomAppAddress(address)?.address !== address) ||
-		!Array.isArray(projects) ||
+		!Array.isArray(projects) || !Array.isArray(rules) || (service !== "custom" && rules.length > 0) ||
 		typeof needsSignIn !== "boolean" || typeof temporary !== "boolean" || typeof removing !== "boolean" || typeof unsaved !== "boolean") invalid();
-	return { service, renewalPending, id, name, address, projects: projects.map(readProject), needsSignIn, temporary, removing, unsaved };
+	const grants = projects.map(readProject);
+	const tools = rules.map(readRule);
+	if (tools.some(rule => !grants.some(project => projectKey(project) === projectKey(rule.project)))) invalid();
+	return { service, renewalPending, id, name, address, projects: grants, rules: tools, needsSignIn, temporary, removing, unsaved };
 }
 
 export type AppAction =
@@ -89,6 +111,7 @@ export type AppAction =
 	| { command: "mail_connect"; name: string | null }
 	| { command: "mail_reconnect"; id: string; signInHost?: string }
 	| { command: "mail_disconnect" | "mail_retry"; id: string }
+	| { command: "mail_remove_rule"; id: string; ruleId: string }
 	| { command: "mail_project"; id: string; project: MailProject; allow: boolean };
 
 export async function mailConnections({ command, ...args }: AppAction) {
@@ -120,7 +143,7 @@ export async function localMailProjects() {
 const projectKey = ({ id, scopeId, rootId, repositoryId }: MailProject) =>
 	JSON.stringify([id, scopeId, rootId, repositoryId]);
 
-export function mailProjectOptions(grants: readonly MailProject[], local: Awaited<ReturnType<typeof localMailProjects>> = []) {
+export function mailProjectOptions(grants: readonly MailProject[], local: Awaited<ReturnType<typeof localMailProjects>> = [], rules: readonly AppRule[] = []) {
 	const names = new Map(local.map(({ project, name }) => [projectKey(project), name]));
 	const granted = new Set(grants.map(projectKey));
 	const choices = new Map(grants.map(project => [projectKey(project), project]));
@@ -133,6 +156,7 @@ export function mailProjectOptions(grants: readonly MailProject[], local: Awaite
 		const detail = fields.filter(field => others.some(other => other.project[field] !== project[field]));
 		return {
 			key, project, granted: granted.has(key),
+			rules: rules.filter(rule => projectKey(rule.project) === key),
 			label: detail.length ? `${label} (${detail.map(field => project[field]).join(" · ")})` : label,
 		};
 	});

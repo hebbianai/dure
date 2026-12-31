@@ -1,5 +1,5 @@
 //! App access belongs to the signed desktop. Only account labels, stable IDs and
-//! project choices reach Settings. Only Work can authorize one proposed change.
+//! project choices and rule labels reach Settings. Only Work can authorize changes.
 
 mod accounts;
 mod oauth;
@@ -220,10 +220,11 @@ fn read(
     query: Query,
     deadline: Instant,
     live: &std::sync::Weak<writes::Relay>,
+    delivered: tokio::sync::oneshot::Receiver<()>,
 ) -> Answer {
     match &query.action {
-        Action::FinishWrite { caller, ticket } => {
-            return writes::result(&app.state::<Mail>(), &query, caller, ticket);
+        Action::FinishWrite { .. } => {
+            return writes::result(&app.state::<Mail>(), &query, delivered);
         }
         Action::WithdrawWrite { .. } => {
             let answer = writes::cancel(&app.state::<Mail>(), &query);
@@ -255,10 +256,16 @@ fn read(
         Action::Search(text) => oauth::search_threads(&token, text, deadline).map(Answer::Threads),
         Action::RequestWrite { tool, .. } => {
             marks = None;
-            oauth::custom::inspect(&token, tool, &mut marks, deadline)
+            oauth::custom::inspect(
+                &token,
+                tool,
+                &mut marks,
+                &writes::observe(app, id),
+                deadline,
+            )
         }
         action @ (Action::ListTools | Action::CallTool { .. } | Action::ListWrites) => {
-            oauth::custom::read(&token, action, deadline)
+            oauth::custom::read(&token, action, &writes::observe(app, id), deadline)
         }
         action => oauth::read_issues(&token, action, deadline).map(Answer::Issues),
     });
@@ -278,9 +285,16 @@ fn read(
     }
     match answer {
         Answer::Tools(_) if marks.is_none() => Answer::Changed,
-        Answer::Tools(tools) => {
-            writes::ask(app, query, revision, live, tools, marks, deadline).unwrap_or(Answer::Retry)
-        }
+        Answer::Tools(tools) => writes::ask(
+            app,
+            query,
+            revision,
+            live,
+            tools,
+            marks,
+            (deadline, delivered),
+        )
+        .unwrap_or(Answer::Retry),
         other => other,
     }
 }
@@ -370,6 +384,9 @@ async fn settings(
                         "service":row.service, "renewalPending": row.renewal_pending(),
                         "id": row.id, "name": row.name, "address": row.address,
                         "projects": row.projects, "temporary": row.temporary,
+                        "rules": row.rules.iter().map(|r| json!({
+                            "id":r.id, "project":r.project, "tool":r.tool
+                        })).collect::<Vec<_>>(),
                         "needsSignIn": row.needs_sign_in, "removing": row.removing, "unsaved": row.unsaved
                     })
                 })
@@ -606,6 +623,20 @@ pub(crate) async fn mail_project(
         if !allow {
             let _ = with_accounts(app, |book| book.save_restrictions(&id));
         }
+        Ok(SettingsOutcome::Ok)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn mail_remove_rule(
+    app: AppHandle,
+    webview: Webview,
+    id: ConnectionIdV1,
+    rule_id: String,
+) -> Result<Value> {
+    settings(app, webview, move |app| {
+        with_accounts(app, |book| book.remove_rule(&id, &rule_id))?;
         Ok(SettingsOutcome::Ok)
     })
     .await

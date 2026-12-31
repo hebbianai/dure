@@ -151,7 +151,7 @@ describe("SettingsDialog", () => {
     HTMLElement.prototype.scrollIntoView = scroll;
     try {
       useStore.setState({ projects: [{ id: "desktop", kind: "local", path: "/app", isRepo: true, name: "Payments" }] });
-      render(<SettingsDialog initialPage="agents" initialReaderProject="desktop" onClose={vi.fn()} />);
+      render(<SettingsDialog initialPage="agents" initialTarget={{ readerProject: "desktop" }} onClose={vi.fn()} />);
       const field = await screen.findByRole("combobox", { name: "Payments" });
       await waitFor(() => expect(document.activeElement).toBe(field));
       expect(scroll.mock.contexts).toContain(field);
@@ -405,8 +405,7 @@ describe("SettingsDialog", () => {
       <SettingsDialog
         onClose={vi.fn()}
         initialPage="accounts"
-        initialServer="work-server"
-        initialProvider="codex"
+        initialTarget={{ server: "work-server", provider: "codex" }}
       />,
     );
     await waitFor(()=>expect(rule()?.textContent).toContain("work-server"));
@@ -481,7 +480,7 @@ it.each(["accounts","providers","agentTooling","plugins","usage"] as const)("ope
 
 it("keeps the linked provider when another section opens and loads trusted folders only on demand", async () => {
   useStore.setState({ accounts: [{ id: "desk", provider: "claude", name: "Desk", dir: "/tmp/desk" }] });
-  render(<SettingsDialog initialPage="accounts" initialProvider="claude" onClose={vi.fn()} />);
+  render(<SettingsDialog initialPage="accounts" initialTarget={{ provider: "claude" }} onClose={vi.fn()} />);
   await waitFor(() => expect(rule()).toBeTruthy());
   expect(reads.trust).not.toHaveBeenCalled();
   expect(reads.home).toHaveBeenCalledOnce();
@@ -497,7 +496,7 @@ it("keeps the linked provider when another section opens and loads trusted folde
   expect(observed()).toHaveLength(1);
 });
 it("opens Details for the provider named in a CLI link", async () => {
-  render(<SettingsDialog initialPage="providers" initialProvider="codex" onClose={vi.fn()} />);
+  render(<SettingsDialog initialPage="providers" initialTarget={{ provider: "codex" }} onClose={vi.fn()} />);
   await waitFor(() =>
     expect(providerRow("codex").querySelector("details[data-provider-details]")?.hasAttribute("open")).toBe(true),
   );
@@ -558,7 +557,7 @@ it.each([
 });
 
 it("keeps matching section labels on a server and explains where its launch defaults are set", async () => {
-  render(<SettingsDialog initialPage="accounts" initialServer="work-server" initialProvider="codex" onClose={vi.fn()} />);
+  render(<SettingsDialog initialPage="accounts" initialTarget={{ server: "work-server", provider: "codex" }} onClose={vi.fn()} />);
   const heading = screen.getByRole("heading", { name: t("settings.agents.new") });
   const installed = await screen.findByRole("heading", { name: t("settings.agents.installed") });
   expect(installed.className).toBe(heading.className);
@@ -584,7 +583,7 @@ it.each([
     fireEvent.click(screen.getByText(t("settings.stats.title")));
     await waitFor(() => expect(document.querySelector("[data-section=usage]")?.hasAttribute("open")).toBe(true));
     expect(select.textContent).toContain("work-server");
-    view.rerender(<SettingsDialog initialPage="providers" initialProvider="codex" onClose={vi.fn()} />);
+    view.rerender(<SettingsDialog initialPage="providers" initialTarget={{ provider: "codex" }} onClose={vi.fn()} />);
     await waitFor(() => expect(document.querySelector(selector)?.hasAttribute("open")).toBe(true));
   } else {
     const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
