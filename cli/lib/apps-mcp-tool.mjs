@@ -222,11 +222,15 @@ async function requestApp(endpoint, action, args, environment, capability) {
     // Only translate known refusals. Upstream diagnostics can contain private data.
     if (action === "finish_write") throw new Error(uncertain);
     switch (backendRefusalCode(error)) {
+      case "backend_busy":
+        if (action === "request_write") throw new Error("Dure is busy. Check Work for an open request. Do not resubmit it.");
+        break;
       case "backend_operation_unavailable": throw new Error(`${subject} is unavailable. ${appGuidance}`);
       case "message_too_large": throw new Error(tool ? "This tool result is too long to read." : issues ? "This issue result is too long to read." : "This mail thread is too long to read.");
     }
   }
-  if (action === "finish_write" || (sent && action === "request_write")) throw new Error(uncertain);
+  if (action === "finish_write") throw new Error(uncertain);
+  if (sent && action === "request_write") throw new Error("Dure could not confirm the request. Check Work. Do not resubmit it.");
   if (capability === writeCapability) throw new Error("App writes are unavailable. Use a listed connection with writeRequests true.");
   throw new Error(`${subject} is unavailable. Try again.`);
 }

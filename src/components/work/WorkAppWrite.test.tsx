@@ -91,6 +91,16 @@ it.each(["sending", "allowed", "denied", "expired", "changed", "noAccess", "unce
 	},
 );
 
+it("keeps a shared agent ID off the badge while showing the card only on the verified terminal", () => {
+	const remote = { ...agent, runtimeBinding: managedBindingFixture({ backendProfileId: "server" }) };
+	useStore.setState({ agents: [agent, remote] });
+	expect(readNeedsPerson().has(agent.id)).toBe(false);
+	const { container, rerender } = render(<WorkReviewAsks agent={remote} />);
+	expect(container.textContent).toBe("");
+	rerender(<WorkReviewAsks agent={agent} />);
+	expect(allow()).toBeTruthy();
+});
+
 it.each([
 	{ sessionId: "restarted" }, { workspaceId: "elsewhere" }, { backendProfileId: "server" },
 ])(

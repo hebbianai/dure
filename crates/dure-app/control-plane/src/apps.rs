@@ -449,7 +449,16 @@ pub(super) async fn dispatch(
         .desktop
         .try_send((job, reply))
         .map_err(|_| retry())?;
-    let answer = receive.await.map_err(|_| retry())?;
+    // A lost reply can leave a card in Work. Never tell a caller it can
+    // safely repeat that request once it has reached the desktop.
+    let lost = || {
+        if name == REQUEST_WRITE {
+            BackendDispatchError::terminal("backend_operation_failed")
+        } else {
+            retry()
+        }
+    };
+    let answer = receive.await.map_err(|_| lost())?;
     // Expiration withdraws the registration immediately after sending this
     // refusal. No account or mail data is returned on this path.
     if matches!(answer, Answer::Unavailable) {
@@ -459,7 +468,7 @@ pub(super) async fn dispatch(
         || !state.is_mutation_authority()
         || !active().is_some_and(|now| Arc::ptr_eq(&now, &connection))
     {
-        return Err(retry());
+        return Err(lost());
     }
     let mut result = json!({"schemaVersion":1, "account":connection.account, "connectionId":id});
     match (name, answer) {
@@ -512,7 +521,8 @@ pub(super) async fn dispatch(
             }
             result["threads"] = json!(items);
         }
-        _ => return Err(retry()),
+        (_, Answer::Retry) => return Err(retry()),
+        _ => return Err(lost()),
     }
     Ok(result)
 }

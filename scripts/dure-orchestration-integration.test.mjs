@@ -533,6 +533,24 @@ describe("connected apps over the MCP bridge", () => {
     });
   });
 
+  it("distinguishes a busy request from a lost reply without recommending another write", async () => {
+    const { profile, env } = setup([...capabilities, "apps.custom.v1", "apps.write.v1"]);
+    const { connectionId } = account;
+    const check = (action, input) => handleMcpRequest({
+      jsonrpc: "2.0", method: "tools/call", params: { name: "apps_write", arguments: { action, connectionId, ...input } },
+    }, env);
+    let code = "backend_busy";
+    const respond = vi.fn(() => backendReply(profile.expected, { code, message: "private" }));
+    await withLocalBackend(profile, respond, async () => {
+      const args = { tool: "add_comment", arguments: {} };
+      await expect(check("request", args)).rejects.toThrow(/^Dure is busy\..*Do not resubmit it\.$/u);
+      code = "backend_operation_failed";
+      await expect(check("request", args)).rejects.toThrow(/^Dure could not confirm the request\..*Do not resubmit it\.$/u);
+      await expect(check("result", { ticket: "ab".repeat(16) })).rejects.toThrow(/^It may have been done\. Do not retry/u);
+      expect(respond).toHaveBeenCalledTimes(3);
+    });
+  });
+
   it("lists three connections on demand and keeps only attributed issue data", async () => {
     const capability = "apps.issues.v1";
     const { profile, env } = setup([...capabilities, capability]);

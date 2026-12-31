@@ -119,10 +119,12 @@ function needsPersonFor(
 	}
 	const appAskedMs = new Map<string, number>();
 	for (const request of appWrites) {
-		if (request.status === "waiting" && agents.some((agent) => appWriteFor(agent, request))) {
-			const { agentId, askedMs } = request;
-			appAskedMs.set(agentId, Math.min(askedMs, appAskedMs.get(agentId) ?? Infinity));
-		}
+		if (request.status !== "waiting") continue;
+		// The badge is keyed by ID alone. An ID shared across backends cannot
+		// name just the local row, even though its terminal can show the card.
+		const matches = agents.filter((agent) => agent.id === request.agentId);
+		if (matches.length === 1 && appWriteFor(matches[0], request))
+			appAskedMs.set(request.agentId, request.askedMs);
 	}
 	const next = deriveNeedsPerson(agents, {
 		appAskedMs,

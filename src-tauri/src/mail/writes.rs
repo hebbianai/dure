@@ -576,6 +576,33 @@ mod tests {
     }
 
     #[test]
+    fn removing_and_readding_a_project_or_closing_the_stream_invalidates_the_card() {
+        let live = Arc::new(());
+        let mut request = proposal(&live);
+        let (mut book, id) =
+            super::super::accounts::tests::custom_book(&request.address, request.project.clone());
+        request.connection = id.clone();
+        request.revision = book.revision;
+        assert!(request.current(&book));
+        let mut requests = Requests::default();
+        requests.insert(request).unwrap();
+        let card = &mut requests.0[0];
+        book.edit(&id, |row| row.projects.clear()).unwrap();
+        assert!(!card.proposal.current(&book));
+        book.edit(&id, |row| {
+            row.projects.insert(card.proposal.project.clone());
+        })
+        .unwrap();
+        assert!(!card.proposal.current(&book));
+        let mut retry = proposal(&live);
+        retry.connection = id;
+        retry.revision = book.revision;
+        assert!(retry.current(&book));
+        drop(live);
+        assert!(!retry.current(&book));
+    }
+
+    #[test]
     fn loss_after_handoff_is_uncertain_even_if_the_desktop_loses_its_grant() {
         assert!(matches!(
             Proposal::outcome(Err(oauth::Error::Timeout), true, true),

@@ -540,4 +540,4 @@ impl<S: Vault> Accounts<S> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
