@@ -73,6 +73,11 @@ vi.mock("@/lib/ipc/conversations", () => ({
 		mocks.readTranscript(...args),
 	followProviderConversationTranscript: (...args: unknown[]) =>
 		mocks.followTranscript(...args),
+	readAgentBackgroundWork: async () => ({
+		items: [],
+		counts: { subagents: 0, workflows: 0, shells: 0, monitors: 0 },
+		truncated: false,
+	}),
 }));
 
 vi.mock("@/lib/agents/agentRuntimeProjectionInspection", () => ({
