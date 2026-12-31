@@ -5,7 +5,7 @@
 // `held` is the value given and held, with Take it back; `used` is it once
 // the approval was used; `gone` has no status left on this computer.
 // `elsewhere` is the open card on a server's backend,
-// which names that computer; `unnamed` is it where no name is known, as on
+// with a directly paired phone allowed to answer in `phone`; `unnamed` is it where no name is known, as on
 // this computer's backend from before the card; `declined` is the card the
 // person declined. `kept` has the project's only kept value chosen (#4625),
 // `kept-other` one with another name than the request's, `kept-two` two that fit, `kept-type` a value typed to be kept, `kept-locked`
@@ -224,6 +224,12 @@ const PRESSES: Record<string, readonly string[]> = {
 };
 const NO_PRESSES: readonly string[] = [];
 
+const server = scene === "elsewhere" || scene === "phone";
+function watchAnsweringPhone(tell: (allowed: boolean) => void) {
+	tell(scene === "phone");
+	return () => {};
+}
+
 function WorkSecretFixture() {
 	const state = useSyncExternalStore(
 		(listener) => store.subscribe(listener),
@@ -232,7 +238,7 @@ function WorkSecretFixture() {
 	const actions = useMemo(
 		() => ({
 			...channelsActions(store, host.client),
-			...(scene === "elsewhere" || scene === "unnamed" ? {} : { secrets }),
+			...(server ? { watchAnsweringPhone } : scene === "unnamed" ? {} : { secrets }),
 		}),
 		[],
 	);
@@ -240,7 +246,7 @@ function WorkSecretFixture() {
 	const snapshot = useMemo(() => {
 		const read = withAppAgents(channelsSnapshot(state, ORG, false), appAgents);
 		// The agent's backend runs on a server, as the person calls it.
-		if (scene !== "elsewhere") return read;
+		if (!server) return read;
 		return { ...read, organizations: read.organizations.map((each) => ({ ...each, server: "build-mac" })) };
 	}, [state, appAgents]);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
