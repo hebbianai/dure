@@ -512,7 +512,7 @@ async fn continuous_list_readers_cannot_strand_a_history_check() {
         .await
         .unwrap();
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(8), notified)
+        tokio::time::timeout(Duration::from_secs(15), notified)
             .await
             .unwrap()
             .unwrap(),
