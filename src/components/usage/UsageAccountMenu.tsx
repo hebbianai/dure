@@ -22,7 +22,6 @@ import {
 } from "@/lib/agents/loginIdentity";
 import { providerSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
-import type { AccountLoginIdentity } from "@/lib/ipc";
 import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import {
 	type AccountMenuLimit,
@@ -31,7 +30,6 @@ import {
 import {
 	buildUsageAccountMenu,
 	collectUsageAccountCandidates,
-	resolveSelectedProviderAccount,
 	type UsageAccountMenuRow,
 } from "@/lib/usage/usageAccountMenuModel";
 import { cn } from "@/lib/utils";
@@ -54,7 +52,6 @@ export function UsageAccountMenu({
 	provider,
 	title,
 	activeLabel,
-	activeIdentity,
 	showScope = false,
 	accountLimit,
 	menuBoundary,
@@ -62,7 +59,6 @@ export function UsageAccountMenu({
 	provider: Provider;
 	title: string;
 	activeLabel: string;
-	activeIdentity?: AccountLoginIdentity | null;
 	showScope?: boolean;
 	accountLimit?: (profile: UsagePopoverAccount) => UsageAccountLimit | null;
 	/** The area the menu stays inside, scrolling when its accounts do not
@@ -78,7 +74,6 @@ export function UsageAccountMenu({
 		() => accounts.filter((account) => account.provider === provider),
 		[accounts, provider],
 	);
-	const activeDir = resolveSelectedProviderAccount(accounts, provider, activeId)?.dir;
 	const dirs = useMemo(
 		() => [undefined, ...providerAccounts.map((account) => account.dir)],
 		[providerAccounts],
@@ -92,16 +87,13 @@ export function UsageAccountMenu({
 			provider,
 			accounts: providerAccounts,
 			systemLabel,
-			identityFor: (dir) => {
-				if (dir === activeDir && activeIdentity !== undefined) return activeIdentity;
-				return identities.get(loginIdentityKey(provider, dir));
-			},
+			identityFor: (dir) => identities.get(loginIdentityKey(provider, dir)),
 			signedInAtFor: (dir) => signedInAt.get(loginIdentityKey(provider, dir)),
 			registry: known?.registry,
 			registryReadAtMs: known?.readAtMs,
 		});
 		return buildUsageAccountMenu({ candidates, activeId, systemLabel });
-	}, [provider, providerAccounts, systemLabel, identities, signedInAt, activeDir, activeIdentity, known, activeId]);
+	}, [provider, providerAccounts, systemLabel, identities, signedInAt, known, activeId]);
 
 	// Outlives the menu, which closes as a sign-in is chosen in it.
 	const terminal = useSignInDialog();

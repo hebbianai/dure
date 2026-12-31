@@ -11,9 +11,10 @@
 use base64::Engine as _;
 #[cfg(target_os = "macos")]
 pub(crate) use dure_provider_profile::claude_login::claude_keychain_service;
-use dure_provider_profile::claude_login::CLAUDE_CREDENTIAL_FILE;
+use dure_provider_profile::claude_login::{self, CLAUDE_CREDENTIAL_FILE};
 use dure_provider_profile::login_usage::read_grok_account;
 use dure_provider_profile::usage_check::collector::now_millis;
+use dure_provider_profile::usage_check::launch::{LaunchError, Launches};
 pub(crate) use dure_provider_profile::usage_check::{
     claude_login_present, credential_file_stamp, read_credential_file, StoredLoginStamp,
     StoredLoginUnreadable,
@@ -189,7 +190,7 @@ pub(crate) fn claude_keychain_item_stamp(
 /// Whether Claude Code holds a login for this config directory, as its usage
 /// check reads it. An access token past its expiry still counts: Claude Code
 /// renews it on next use.
-fn claude_login_status(
+fn stored_claude_login_status(
     directory: &Path,
     scoped_config_root: Option<&str>,
     keychain: Option<&Path>,
@@ -201,6 +202,27 @@ fn claude_login_status(
         None | Some(Ok(false)) => LoginStatus::Unauthenticated,
         Some(Ok(true)) => LoginStatus::Authenticated,
         Some(Err(StoredLoginUnreadable)) => LoginStatus::Unknown,
+    }
+}
+
+/// The store cannot see a login from the environment or a settings helper,
+/// and can be empty briefly while Claude Code replaces its credential.
+async fn claude_login_status<L: Launches>(
+    home: &str,
+    scoped_config_root: Option<&str>,
+    keychain: Option<&Path>,
+) -> LoginStatus {
+    let directory = scoped_config_root
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(home).join(".claude"));
+    let stored = stored_claude_login_status(&directory, scoped_config_root, keychain);
+    if stored != LoginStatus::Unauthenticated {
+        return stored;
+    }
+    match claude_login::auth_status::<L>(home, scoped_config_root, now_millis()).await {
+        Ok(status) if status.is_signed_in() => LoginStatus::Authenticated,
+        Ok(_) | Err(LaunchError::Unavailable) => LoginStatus::Unauthenticated,
+        Err(LaunchError::Failed) => LoginStatus::Unknown,
     }
 }
 
@@ -271,11 +293,10 @@ fn decode_jwt_payload(token: &str) -> Option<serde_json::Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// `dir`은 계정 overlay 디렉터리(accounts 모듈이 만든 것), 비어 있으면 시스템
-/// 기본 로그인(canonical 홈)을 읽는다. 파일 읽기가 있으므로 async 러너에서
-/// 돈다 — 느린 홈(네트워크/FUSE)에서 IPC 디스패치를 막지 않는다.
-#[tauri::command(async)]
-pub fn account_login_identity(
+/// An empty directory selects the system login. Run off the IPC dispatch
+/// thread because reading the store and asking a provider can take time.
+#[tauri::command]
+pub async fn account_login_identity(
     provider: String,
     dir: Option<String>,
 ) -> Result<LoginIdentity, String> {
@@ -285,10 +306,8 @@ pub fn account_login_identity(
     Ok(match provider.as_str() {
         "claude" => {
             let identity_root = root.as_deref().unwrap_or_else(|| Path::new(&home));
-            let credential_root = root
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(&home).join(".claude"));
-            let status = claude_login_status(&credential_root, dir, None);
+            let status =
+                claude_login_status::<crate::usage_launch::DesktopLaunch>(&home, dir, None).await;
             claude_identity_at(identity_root, status)
         }
         "codex" => {
@@ -333,25 +352,27 @@ pub fn account_login_identity(
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_antigravity_account_is_signed_in_while_its_login_files_are_there() {
+    #[tokio::test]
+    async fn an_antigravity_account_is_signed_in_while_its_login_files_are_there() {
         let account = tempfile::tempdir().unwrap();
         let dir = account.path().to_str().unwrap().to_string();
-        let status = || {
+        let status = || async {
             account_login_identity("antigravity".into(), Some(dir.clone()))
+                .await
                 .unwrap()
                 .status
         };
-        assert_eq!(status(), LoginStatus::Unauthenticated);
+        assert_eq!(status().await, LoginStatus::Unauthenticated);
         let login = account.path().join(".gemini/antigravity-cli");
         std::fs::create_dir_all(&login).unwrap();
         std::fs::write(login.join("antigravity-oauth-token-unified"), b"token").unwrap();
-        assert_eq!(status(), LoginStatus::Unauthenticated);
+        assert_eq!(status().await, LoginStatus::Unauthenticated);
         std::fs::write(login.join("antigravity-oauth-token-unified-session"), b"").unwrap();
-        assert_eq!(status(), LoginStatus::Authenticated);
+        assert_eq!(status().await, LoginStatus::Authenticated);
         // The person's own login is in the keychain and stays unknown.
         assert_eq!(
             account_login_identity("antigravity".into(), None)
+                .await
                 .unwrap()
                 .status,
             LoginStatus::Unknown
@@ -448,7 +469,8 @@ mod tests {
         let keychain = Some(private_keychain(home.path()));
         #[cfg(not(target_os = "macos"))]
         let keychain: Option<PathBuf> = None;
-        let status = || claude_login_status(&directory, directory.to_str(), keychain.as_deref());
+        let status =
+            || stored_claude_login_status(&directory, directory.to_str(), keychain.as_deref());
         let file = directory.join(CLAUDE_CREDENTIAL_FILE);
         assert_eq!(status(), LoginStatus::Unauthenticated);
         std::fs::write(
@@ -496,13 +518,13 @@ mod tests {
                 keychain.to_str().unwrap(),
             ]));
         };
-        let status = || claude_login_status(&directory, Some(config_root), Some(&keychain));
+        let status = || stored_claude_login_status(&directory, Some(config_root), Some(&keychain));
         write(r#"{"mcpOAuth":{"server":{"accessToken":"mcp-fixture"}}}"#);
         assert_eq!(status(), LoginStatus::Unauthenticated);
         write(r#"{"claudeAiOauth":{"accessToken":"fixture-token"}}"#);
         assert_eq!(status(), LoginStatus::Authenticated);
         assert_eq!(
-            claude_login_status(&directory, Some("/elsewhere"), Some(&keychain)),
+            stored_claude_login_status(&directory, Some("/elsewhere"), Some(&keychain)),
             LoginStatus::Unauthenticated
         );
     }
@@ -585,6 +607,176 @@ mod tests {
             claude_keychain_item_stamp(Some("/elsewhere"), Some(&keychain)),
             StoredLoginStamp::Absent
         );
+    }
+
+    #[cfg(unix)]
+    mod claude_launch {
+        use super::*;
+        use dure_provider_profile::usage_check::launch::{LaunchCommand, LaunchError, Launches};
+        use std::os::unix::fs::PermissionsExt;
+
+        struct Fixture;
+
+        impl Launches for Fixture {
+            async fn launch_command(
+                program: &'static str,
+                home: &Path,
+            ) -> Result<LaunchCommand, LaunchError> {
+                assert_eq!(program, "claude");
+                let executable = home.join(program);
+                if !executable.exists() {
+                    return Err(LaunchError::Unavailable);
+                }
+                Ok(LaunchCommand {
+                    executable,
+                    environment: [
+                        ("HOME", home.to_str().unwrap()),
+                        ("CLAUDE_CODE_OAUTH_TOKEN", "fixture"),
+                        ("CLAUDE_CONFIG_DIR", "/elsewhere"),
+                        ("ANTHROPIC_CONFIG_DIR", "/elsewhere"),
+                    ]
+                    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                    .into(),
+                })
+            }
+        }
+
+        async fn check(
+            script: Option<&str>,
+            account: bool,
+            stored: Option<&str>,
+        ) -> (LoginStatus, usize) {
+            let temp = tempfile::tempdir().unwrap();
+            let home = temp.path();
+            let folder = home.join(".dure/accounts/claude-example");
+            let dir = account.then(|| folder.to_str().unwrap());
+            let directory = dir
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".claude"));
+            std::fs::create_dir_all(&directory).unwrap();
+            if let Some(stored) = stored {
+                std::fs::write(directory.join(CLAUDE_CREDENTIAL_FILE), stored).unwrap();
+            }
+            if let Some(script) = script {
+                let program = home.join("claude");
+                let body = format!(
+                    r#"#!/bin/sh
+echo called >> "$HOME/calls"
+[ "$*" = "auth status --json" ] || exit 9
+{script}
+"#
+                );
+                std::fs::write(&program, body).unwrap();
+                std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            #[cfg(target_os = "macos")]
+            let keychain = Some(private_keychain(home));
+            #[cfg(not(target_os = "macos"))]
+            let keychain: Option<PathBuf> = None;
+            let status =
+                claude_login_status::<Fixture>(home.to_str().unwrap(), dir, keychain.as_deref())
+                    .await;
+            let calls = std::fs::read_to_string(home.join("calls")).unwrap_or_default();
+            (status, calls.lines().count())
+        }
+
+        #[tokio::test]
+        async fn system_login_keeps_ambient_auth_but_no_config_directory() {
+            let script = r#"[ -z "$CLAUDE_CONFIG_DIR$ANTHROPIC_CONFIG_DIR" ] || exit 9
+[ "$CLAUDE_CODE_OAUTH_TOKEN" = fixture ] || exit 9
+echo '{"loggedIn":true}'"#;
+            assert_eq!(
+                check(Some(script), false, None).await,
+                (LoginStatus::Authenticated, 1)
+            );
+        }
+
+        #[tokio::test]
+        async fn an_account_with_only_mcp_logins_asks_in_its_own_folder_without_ambient_auth() {
+            let script = r#"[ "$CLAUDE_CONFIG_DIR" = "$HOME/.dure/accounts/claude-example" ] || exit 9
+[ "$ANTHROPIC_CONFIG_DIR" = "$CLAUDE_CONFIG_DIR" ] || exit 9
+[ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] || exit 9
+echo '{"loggedIn":true}'"#;
+            let mcp = r#"{"mcpOAuth":{"server":{"accessToken":"fixture"}}}"#;
+            assert_eq!(
+                check(Some(script), true, Some(mcp)).await,
+                (LoginStatus::Authenticated, 1)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_stored_or_unreadable_login_never_starts_claude() {
+            let login = r#"{"claudeAiOauth":{"accessToken":"fixture","expiresAt":1}}"#;
+            assert_eq!(
+                check(Some("exit 2"), true, Some(login)).await,
+                (LoginStatus::Authenticated, 0)
+            );
+            assert_eq!(
+                check(Some("exit 2"), true, Some("bad")).await,
+                (LoginStatus::Unknown, 0)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_missing_program_leaves_an_absent_login_signed_out() {
+            assert_eq!(
+                check(None, false, None).await,
+                (LoginStatus::Unauthenticated, 0)
+            );
+        }
+
+        #[tokio::test]
+        async fn claude_can_confirm_sign_out_with_exit_one() {
+            let script = r#"echo '{"loggedIn":false}'; exit 1"#;
+            assert_eq!(
+                check(Some(script), false, None).await,
+                (LoginStatus::Unauthenticated, 1)
+            );
+        }
+
+        #[tokio::test]
+        async fn an_expired_login_is_signed_out() {
+            let script = r#"echo '{"loggedIn":true,"loginExpiresAt":"2001-01-01T00:00:00Z"}'"#;
+            assert_eq!(
+                check(Some(script), false, None).await,
+                (LoginStatus::Unauthenticated, 1)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_failed_process_cannot_confirm_sign_out() {
+            let script = r#"echo '{"loggedIn":false}'; exit 2"#;
+            assert_eq!(
+                check(Some(script), true, None).await,
+                (LoginStatus::Unknown, 1)
+            );
+        }
+
+        #[tokio::test]
+        async fn malformed_output_leaves_the_login_unknown() {
+            assert_eq!(
+                check(Some("echo invalid"), true, None).await,
+                (LoginStatus::Unknown, 1)
+            );
+        }
+
+        #[tokio::test]
+        async fn excessive_output_leaves_the_login_unknown() {
+            let script = r#"printf '%70000s' ' '; echo '{"loggedIn":false}'"#;
+            assert_eq!(
+                check(Some(script), false, None).await,
+                (LoginStatus::Unknown, 1)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_timeout_leaves_the_login_unknown() {
+            let script = r#"/bin/sleep 15; echo '{"loggedIn":false}'"#;
+            assert_eq!(
+                check(Some(script), false, None).await,
+                (LoginStatus::Unknown, 1)
+            );
+        }
     }
 
     #[test]

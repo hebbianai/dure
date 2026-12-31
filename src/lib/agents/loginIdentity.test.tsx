@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountLoginIdentity } from "@/lib/ipc";
 
@@ -34,6 +35,123 @@ function deferred<T>() {
 	});
 	return { promise, resolve };
 }
+
+describe("shared login identity", () => {
+	const signedOut = { status: "unauthenticated", email: "old@example.com", plan: null } as const;
+	const signedIn = { status: "authenticated", email: "new@example.com", plan: "Max" } as const;
+
+	it("does not start a read during render", () => {
+		function View() {
+			useLoginIdentity("claude", "/accounts/render");
+			useLoginIdentities("claude", [undefined], true);
+			return null;
+		}
+		renderToString(<View />);
+		expect(readIdentity).not.toHaveBeenCalled();
+	});
+
+	it("keeps a same-login sign-in when an ordinary refresh after the TTL fails", async () => {
+		const dir = "/accounts/claude-expired-cache";
+		const clock = vi.spyOn(Date, "now");
+		try {
+			readIdentity.mockResolvedValueOnce(signedIn).mockRejectedValueOnce(new Error("offline"));
+			const first = renderHook(() => useLoginIdentity("claude", dir));
+			await waitFor(() => expect(first.result.current).toEqual(signedIn));
+			clock.mockReturnValue(Date.now() + 21_000);
+			const second = renderHook(() => useLoginIdentity("claude", dir));
+			await act(async () => {});
+			expect(readIdentity).toHaveBeenCalledTimes(2);
+			expect(first.result.current).toEqual(signedIn);
+			expect(second.result.current).toEqual(signedIn);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it("shares one pending read across three views and ignores repeated focus while checking", async () => {
+		const dir = "/accounts/claude-shared";
+		const key = loginIdentityKey("claude", dir);
+		const first = deferred<AccountLoginIdentity>();
+		const next = deferred<AccountLoginIdentity>();
+		readIdentity.mockReturnValue(first.promise);
+		const popover = renderHook(() => useLoginIdentity("claude", dir));
+		const settings = renderHook(() => useLoginIdentity("claude", dir));
+		const menu = renderHook(() => useLoginIdentities("claude", [dir, dir], true));
+		expect(readIdentity).toHaveBeenCalledTimes(1);
+		await act(async () => first.resolve(signedOut));
+		expect(menu.result.current.identities.get(key)).toEqual(signedOut);
+		readIdentity.mockReturnValue(next.promise);
+		act(() => {
+			window.dispatchEvent(new Event("focus"));
+			window.dispatchEvent(new Event("focus"));
+		});
+		expect(readIdentity).toHaveBeenCalledTimes(2);
+		// The click that focused the window may be on the Sign in it shows.
+		expect(settings.result.current).toEqual(signedOut);
+		expect(menu.result.current.identities.get(key)).toEqual(signedOut);
+		await act(async () => next.resolve(signedIn));
+		expect(popover.result.current).toEqual(signedIn);
+		expect(settings.result.current).toEqual(signedIn);
+		expect(menu.result.current.identities.get(key)).toEqual(signedIn);
+		act(() => void window.dispatchEvent(new Event("focus")));
+		expect(readIdentity).toHaveBeenCalledTimes(2);
+	});
+
+	it("rechecks sign-out on reopen, clears it while pending and caches the new sign-in", async () => {
+		const dir = "/accounts/claude-reopen";
+		const pending = deferred<AccountLoginIdentity>();
+		readIdentity.mockResolvedValueOnce(signedOut).mockReturnValueOnce(pending.promise);
+		const first = renderHook(() => useLoginIdentity("claude", dir));
+		await waitFor(() => expect(first.result.current).toEqual(signedOut));
+		first.unmount();
+		const second = renderHook(() => useLoginIdentity("claude", dir));
+		expect(second.result.current).toBeUndefined();
+		expect(readIdentity).toHaveBeenCalledTimes(2);
+		await act(async () => pending.resolve(signedIn));
+		expect(second.result.current).toEqual(signedIn);
+		second.unmount();
+		const third = renderHook(() => useLoginIdentity("claude", dir));
+		expect(third.result.current).toEqual(signedIn);
+		expect(readIdentity).toHaveBeenCalledTimes(2);
+	});
+
+	it("does not restore a sign-out when a menu recheck fails", async () => {
+		const dir = "/accounts/claude-failed";
+		const key = loginIdentityKey("claude", dir);
+		readIdentity.mockResolvedValueOnce(signedOut).mockRejectedValueOnce(new Error("offline"));
+		const single = renderHook(() => useLoginIdentity("claude", dir));
+		await waitFor(() => expect(single.result.current).toEqual(signedOut));
+		const menu = renderHook(() => useLoginIdentities("claude", [dir], true));
+		await waitFor(() => expect(menu.result.current.identities.get(key)).toBeNull());
+		expect(single.result.current).toBeNull();
+		expect(readIdentity).toHaveBeenCalledTimes(2);
+	});
+
+	it("drops a shown sign-out when the check on focus fails", async () => {
+		const dir = "/accounts/claude-focus-failed";
+		readIdentity.mockResolvedValueOnce(signedOut).mockRejectedValueOnce(new Error("offline"));
+		const view = renderHook(() => useLoginIdentity("claude", dir));
+		await waitFor(() => expect(view.result.current).toEqual(signedOut));
+		act(() => void window.dispatchEvent(new Event("focus")));
+		await waitFor(() => expect(view.result.current).toBeNull());
+	});
+
+	it("keeps the latest read across views when the answers arrive in reverse order", async () => {
+		const dir = "/accounts/claude-shared-order";
+		const key = loginIdentityKey("claude", dir);
+		const earlier = deferred<AccountLoginIdentity>();
+		const later = deferred<AccountLoginIdentity>();
+		readIdentity.mockReturnValueOnce(earlier.promise).mockReturnValue(later.promise);
+		const single = renderHook(() => useLoginIdentity("claude", dir));
+		const menu = renderHook(() => useLoginIdentities("claude", [dir], false));
+		act(() => clearLoginIdentityCache("claude", dir));
+		await act(async () => later.resolve(signedIn));
+		await act(async () => earlier.resolve(signedOut));
+		expect(single.result.current).toEqual(signedIn);
+		expect(menu.result.current.identities.get(key)).toEqual(signedIn);
+		expect(readIdentity).toHaveBeenCalledTimes(2);
+	});
+});
 
 describe("loginIdentity response reversal", () => {
 	it("prevents a stale in-flight signed-out response from poisoning useLoginIdentity after re-sign-in", async () => {
