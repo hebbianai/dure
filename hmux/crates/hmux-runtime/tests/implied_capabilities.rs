@@ -1,17 +1,15 @@
-//! A later Host may stop listing what a parent implies
-//! (`IMPLIED_CAPABILITIES_V1`, #2037). These run managed Hosts whose lists
-//! leave the implied names out and show that what those names gate still
-//! works: each report field `agent_state_report_v1` implies, and the
-//! provider-state environment the managed class implies.
+//! Managed Hosts still negotiate the names implied by their session class
+//! and accept every field implied by `agent_state_report_v1` (#2037).
 #![cfg(unix)]
 
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport, AgentStateReportCausality,
-    AgentStateReportObservationFence, AgentStateReportOutcome, LocalSessionCatalog,
-    LocalSessionObserver, ManagedAgentStateReporter, ManagedAttachRequest, ManagedCreateRequest,
-    ManagedSessionCreator, ManagedSessionStopper, ManagedStopRequest, ObserverAttachOptions,
-    PermissionMode, ProviderConversationIdentity, ProviderConversationIdentitySeed,
-    ProviderStateEnvironment, ReportWait, SessionDescriptor, SessionSelector,
+    AgentStateReportObservationFence, AgentStateReportOutcome, ConnectionOptions, LocalAttachRole,
+    LocalSessionCatalog, LocalSessionObserver, ManagedAgentStateReporter, ManagedAttachRequest,
+    ManagedCreateRequest, ManagedSessionCreator, ManagedSessionStopper, ManagedStopRequest,
+    ObserverAttachOptions, PermissionMode, ProviderConversationIdentity,
+    ProviderConversationIdentitySeed, ProviderStateEnvironment, ReportWait, SessionDescriptor,
+    SessionSelector,
 };
 use hmux_host::local_discovery::SessionClass;
 use hmux_host::local_protocol::{
@@ -34,10 +32,7 @@ fn a_host_that_lists_only_agent_state_reports_takes_every_field_they_imply() {
 
 #[test]
 fn a_managed_host_that_lists_none_of_the_names_its_class_implies_still_offers_them() {
-    run_isolated_fixture(
-        "managed_host_listing_none_of_its_class_names_fixture",
-        implied_by(ImpliedBy::SessionClass(SessionClass::Managed)),
-    );
+    run_isolated_fixture("managed_host_listing_none_of_its_class_names_fixture", &[]);
 }
 
 /// Runs `fixture` in its own process, with `omitted` left off every Host list
@@ -83,7 +78,7 @@ fn managed_host_listing_none_of_its_class_names_fixture() {
         BTreeSet::from(["OPENAI_API_KEY".to_string()]),
     )
     .unwrap();
-    let descriptor = ManagedSessionCreator::new(runtime)
+    let created = ManagedSessionCreator::new(runtime)
         .with_discovery_root(&discovery_root)
         .create(
             ManagedCreateRequest::new(
@@ -108,22 +103,30 @@ fn managed_host_listing_none_of_its_class_names_fixture() {
             .with_provider_state_environment(environment)
             .unwrap(),
         )
-        .unwrap()
-        .session()
-        .descriptor()
-        .clone();
+        .unwrap();
+    let descriptor = created.session().descriptor();
     let _stop = StopOnDrop {
         runtime,
         cwd: &cwd,
         discovery_root: &discovery_root,
-        descriptor: &descriptor,
+        descriptor,
     };
-    for name in implied_by(ImpliedBy::SessionClass(SessionClass::Managed)) {
+    let implied = implied_by(ImpliedBy::SessionClass(SessionClass::Managed));
+    let mut observer = created
+        .session()
+        .connect_with_options(
+            ConnectionOptions::new(LocalAttachRole::Observer, None)
+                .with_optional_capabilities(implied),
+        )
+        .unwrap();
+    for name in implied {
         assert!(
             !descriptor.capabilities.iter().any(|listed| listed == name),
             "the fixture Host still lists {name}",
         );
+        assert!(observer.supports(name), "the Host did not select {name}");
     }
+    observer.detach("checked_implied_capabilities").unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let seen = loop {

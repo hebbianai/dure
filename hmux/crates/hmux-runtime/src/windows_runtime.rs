@@ -52,8 +52,7 @@ use hmux_host::local_protocol::{
     FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY, FrameBody, FrameCodec, FrameLimits,
     HelloAck, InputReceipt, InputReceiptState, LIMIT_MENU_DISMISS_CAPABILITY, LifecycleState,
     MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
-    MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
-    MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY, MANAGED_PROVIDER_STOP_CAPABILITY,
+    MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY, MANAGED_PROVIDER_STOP_CAPABILITY,
     ManagedProviderStopReceipt, ManagedProviderStopReceiptState, OperationReceiptReason,
     PROTOCOL_V1, PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY, ProcessProof,
@@ -86,7 +85,6 @@ use hmux_runtime_contract::{
     ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest,
     ManagedStopBrokerResponse, ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt,
     ManagedStopReconcileRequest, ManagedStopRefusalReason, ManagedStopRequest,
-    PROVIDER_STATE_ENVIRONMENT_CAPABILITY, PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
     ProviderConversationIdentitySeed, ProviderStateEnvironment,
     STANDALONE_CREATE_BROKER_SUBCOMMAND, StandaloneCreateBrokerResponse, StandaloneCreateReceipt,
     StandaloneCreateRequest, StandaloneRecipeRequirement, TerminalDefaultColors,
@@ -200,7 +198,6 @@ fn advertised_capabilities() -> Vec<String> {
 
 fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String> {
     let capabilities = [
-        hmux_host::local_protocol::PROVIDER_RELEASE_BARRIER_CAPABILITY,
         hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY,
@@ -216,22 +213,16 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
         AGENT_STATE_REPORT_CAPABILITY,
         AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
-        AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
         FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY,
         MANAGED_PROVIDER_STOP_CAPABILITY,
         MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
-        MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY,
         hmux_host::local_protocol::MANAGED_PROVIDER_SETTLED_ERROR_STOP_CAPABILITY,
         hmux_host::local_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY,
         hmux_host::local_protocol::AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY,
-        hmux_host::local_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY,
         MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
         LIMIT_MENU_DISMISS_CAPABILITY,
         PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
-        PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
         PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
-        PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
-        PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
     ]
     .map(str::to_string)
     .to_vec();
@@ -3944,6 +3935,15 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
     mutex
         .lock()
         .map_err(|_| "hmux runtime lock was poisoned".into())
+}
+
+#[test]
+fn managed_hosts_list_only_the_implied_names_older_reporters_need() {
+    for process_observed in [false, true] {
+        let mut listed = advertised_capabilities();
+        listed.extend(managed_host_capabilities(process_observed));
+        assert_implied_capabilities(SessionClass::Managed, &listed);
+    }
 }
 
 #[cfg(test)]
