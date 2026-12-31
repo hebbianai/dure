@@ -44,23 +44,32 @@ impl TerminalSurfaceAttachment {
         timeout: Duration,
         admits: impl FnOnce() -> bool,
     ) -> Result<InputReceipt, ClientError> {
-        Self::answer_local_attention(catalog, expected, attention_id, timeout, |runtime| {
-            if !runtime.is_some_and(|state| {
-                state.input_reason == Some(crate::AgentInputReason::ResumeChoice)
-                    && state.attention_id.as_deref() == Some(attention_id)
-            }) {
-                return Err(attention_response_changed());
-            }
-            if !admits() {
-                return Err(attention_response_not_admitted(
-                    "the resume menu takes no answer from here; nothing was written",
-                ));
-            }
-            Ok(vec![match choice {
-                ResumeChoice::Summary => ("Enter", "Enter"),
-                ResumeChoice::Full => ("2", "Digit2"),
-            }])
-        })
+        let required = (choice == ResumeChoice::Full)
+            .then_some(hmux_runtime_contract::TERMINAL_RESUME_FULL_CAPABILITY);
+        Self::answer_local_attention(
+            catalog,
+            expected,
+            attention_id,
+            timeout,
+            required,
+            |runtime| {
+                if !runtime.is_some_and(|state| {
+                    state.input_reason == Some(crate::AgentInputReason::ResumeChoice)
+                        && state.attention_id.as_deref() == Some(attention_id)
+                }) {
+                    return Err(attention_response_changed());
+                }
+                if !admits() {
+                    return Err(attention_response_not_admitted(
+                        "the resume menu takes no answer from here; nothing was written",
+                    ));
+                }
+                Ok(vec![match choice {
+                    ResumeChoice::Summary => ("Enter", "Enter"),
+                    ResumeChoice::Full => ("2", "Digit2"),
+                }])
+            },
+        )
     }
 
     /// Hands `answers` to the hook that waits for them, on one exact local
@@ -78,7 +87,7 @@ impl TerminalSurfaceAttachment {
         answers: &[AgentQuestionAnswer],
         timeout: Duration,
     ) -> Result<InputReceipt, ClientError> {
-        let mut surface = Self::connect_local_attention_response(catalog, expected)?;
+        let mut surface = Self::connect_local_attention_response(catalog, expected, None)?;
         let response = AttentionResponseInputIntent {
             expected_attention_id: attention_id.to_owned(),
             keys: Vec::new(),
@@ -107,6 +116,7 @@ impl TerminalSurfaceAttachment {
     pub(super) fn connect_local_attention_response(
         catalog: &LocalSessionCatalog,
         expected: &SessionFence,
+        required: Option<&str>,
     ) -> Result<Self, ClientError> {
         let session = open_exact_local_managed(
             catalog,
@@ -114,6 +124,12 @@ impl TerminalSurfaceAttachment {
             "hmux_attention_response_requires_managed",
             "an attention response requires a managed session",
         )?;
+        if required.is_some_and(|name| !session.descriptor().capabilities.iter().any(|c| c == name))
+        {
+            return Err(attention_response_not_admitted(
+                "this Host cannot answer in full",
+            ));
+        }
         let options = Self::connection_options(TerminalSurfaceAccess::ReadOnly, None)
             .with_terminal_attention_response_input()
             .with_terminal_attention_answers_input();

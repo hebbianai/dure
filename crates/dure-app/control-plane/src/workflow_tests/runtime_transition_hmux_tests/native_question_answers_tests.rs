@@ -222,13 +222,12 @@ async fn native_question_answers_resume_choice() {
 
     for saved in [None, Some(Full), Some(Summary)] {
         let (root, mut state, _, _) = fixture(Vec::new()).await;
-        let typed = root.path().join("resume-answer");
         write_fixture_executable(
             root.path().join("claude-fixture"),
             format!(
                 r#"#!/bin/sh
 stty raw -echo
-typed='{}'
+typed='{}'/"$2"
 while [ ! -e "$typed.open" ]; do sleep 0.02; done
 printf '\033[2J\033[H  ❯ 1. Resume from summary (instant, recommended)\r\n'
 printf "    2. Resume full session as-is\r\n    3. Don't ask again\r\n\r\n"
@@ -238,7 +237,7 @@ while [ ! -e "$typed.done" ]; do sleep 0.02; done
 printf '\033[2J\033[H\033]7501;state=idle:app=claude-code\007RESUMED'
 exec cat >> "$typed"
 "#,
-                typed.display()
+                root.path().display()
             ),
         );
         let hmux = RealHmux::install(root, &mut state);
@@ -247,21 +246,32 @@ exec cat >> "$typed"
         if saved == Some(Full) {
             remember(&state, Full).unwrap();
         }
-        let source = launch_provider(&state, &hmux, "resuming", "claude", Some(CONVERSATION)).await;
-        let id = AgentIdV1::new("agent-resuming").unwrap();
-        bind_source(&state, &id, &source).await;
-        state_reporter::report_conversation(
-            &hmux,
-            &source,
-            hmux_client::AgentRuntimeActivity::Waiting,
-            hmux_client::AgentRuntimeAttention::None,
-            false,
-            Some(CONVERSATION),
-        );
-        fs::write(typed.with_extension("open"), "").unwrap();
-        state_reporter::await_agent_state(&hmux, &source, |state| {
-            state.input_reason == Some(hmux_session_protocol::AgentInputReason::ResumeChoice)
-        });
+        let launch = async |conversation: &str| {
+            let typed = hmux.root.join(conversation);
+            let id = AgentIdV1::new(format!("agent-{conversation}")).unwrap();
+            let source =
+                launch_provider(&state, &hmux, conversation, "claude", Some(conversation)).await;
+            bind_source_conversation(&state, &id, &source, Some(conversation)).await;
+            state_reporter::report_conversation(
+                &hmux,
+                &source,
+                hmux_client::AgentRuntimeActivity::Waiting,
+                hmux_client::AgentRuntimeAttention::None,
+                false,
+                Some(conversation),
+            );
+            fs::write(typed.with_extension("open"), "").unwrap();
+            state_reporter::await_agent_state(&hmux, &source, |state| {
+                state.input_reason == Some(hmux_session_protocol::AgentInputReason::ResumeChoice)
+            });
+            (id, source, typed)
+        };
+        let (id, source, typed) = launch(CONVERSATION).await;
+        let other = if saved == Some(Summary) {
+            Some(launch(CONTINUED).await)
+        } else {
+            None
+        };
 
         let mut pass = crate::host_pass::HostPass::default();
         let mut reader = Reader::new(&state);
@@ -274,8 +284,9 @@ exec cat >> "$typed"
             .unwrap();
         };
         read().await;
-        if saved == Some(Summary) {
-            // A choice saved on another card while this menu is open.
+        if let Some((_, _, second)) = &other {
+            // Both agents are waiting when the person changes Settings.
+            assert!(fs::read(second).unwrap_or_default().is_empty());
             assert!(fs::read(&typed).unwrap_or_default().is_empty());
             remember(&state, Summary).unwrap();
         }
@@ -307,36 +318,47 @@ exec cat >> "$typed"
             assert_eq!(choice().await, "full");
         }
         let deadline = Instant::now() + Duration::from_secs(10);
-        let notice = || state.resume_choices.notice(&id, &source.terminal_epoch);
-        while fs::read(&typed).unwrap_or_default().is_empty() {
-            assert!(Instant::now() < deadline, "missing answer for {saved:?}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert_eq!(notice(), None, "the answer has not closed the menu yet");
-        fs::write(typed.with_extension("done"), "").unwrap();
-        if saved.is_some() {
-            while notice() != saved {
-                assert!(Instant::now() < deadline, "missing receipt for {saved:?}");
-                read().await;
+        for (id, source, typed) in std::iter::once((id, source, typed)).chain(other) {
+            let notice = || state.resume_choices.notice(&id, &source.terminal_epoch);
+            while fs::read(&typed).unwrap_or_default().is_empty() {
+                assert!(Instant::now() < deadline, "missing answer for {saved:?}");
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            state_reporter::report(
-                &hmux,
-                &source,
-                hmux_client::AgentRuntimeActivity::Working,
-                hmux_client::AgentRuntimeAttention::None,
-                false,
+            assert_eq!(notice(), None, "the answer has not closed the menu yet");
+            fs::write(typed.with_extension("done"), "").unwrap();
+            if saved.is_some() {
+                while notice() != saved {
+                    assert!(Instant::now() < deadline, "missing receipt for {saved:?}");
+                    read().await;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                state_reporter::report(
+                    &hmux,
+                    &source,
+                    hmux_client::AgentRuntimeActivity::Working,
+                    hmux_client::AgentRuntimeAttention::None,
+                    false,
+                );
+                while notice().is_some() {
+                    assert!(Instant::now() < deadline, "receipt survived a new turn");
+                    read().await;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                state_reporter::report(
+                    &hmux,
+                    &source,
+                    hmux_client::AgentRuntimeActivity::Waiting,
+                    hmux_client::AgentRuntimeAttention::None,
+                    true,
+                );
+                read().await;
+                assert_eq!(notice(), None, "receipt returned after the turn ended");
+            }
+            assert_eq!(
+                fs::read(&typed).unwrap(),
+                if saved == Some(Summary) { b"\r" } else { b"2" }
             );
-            while notice().is_some() {
-                assert!(Instant::now() < deadline, "receipt survived a new turn");
-                read().await;
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            hmux.stop(&source);
         }
-        assert_eq!(
-            fs::read(&typed).unwrap(),
-            if saved == Some(Summary) { b"\r" } else { b"2" }
-        );
-        hmux.stop(&source);
     }
 }

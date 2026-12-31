@@ -431,6 +431,8 @@ describe("the card above the box (#3113)", () => {
 			aboutChanged: vi.fn(),
 			resized: vi.fn(),
 		});
+		// A detached checkbox receives a click but no change event.
+		document.body.append(area.root);
 		const check = () => area.root.querySelector("input")!;
 		const full = () => area.root.querySelectorAll("button")[1];
 		area.paint();
@@ -452,6 +454,7 @@ describe("the card above the box (#3113)", () => {
 		expect(check().checked).toBe(true);
 		full().click();
 		expect(act.answerQuestion).toHaveBeenNthCalledWith(2, card, "Always resume full session as-is");
+		area.root.remove();
 	});
 
 	it("answers a terminal agent's one-choice question above the box, and leads to its terminal (#2011)", () => {

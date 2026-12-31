@@ -299,6 +299,9 @@ pub const TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY: &str =
 /// input reached the PTY since it was raised. Records use the base minor.
 pub const TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY: &str =
     "terminal_attention_response_input_v1";
+/// This Host accepts the second choice on a recognized resume menu under
+/// the same attention fence. Earlier Hosts accept only Enter.
+pub const TERMINAL_RESUME_FULL_CAPABILITY: &str = "terminal_resume_full_v1";
 /// Lets a writable structured surface resolve the person's unsent draft with
 /// a draft-resolution intent: one Enter, or one Backspace per character the
 /// Host counted, written as one PTY transaction and admitted only while that

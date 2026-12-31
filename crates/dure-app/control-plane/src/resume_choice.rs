@@ -235,7 +235,16 @@ impl HostReader for Reader {
         let id = &reading.agent_id;
         let turns = reading.runtime.turn_completed_count();
         let Some(attention) = reading.runtime.input_wait(AgentInputReason::ResumeChoice) else {
+            // During a repaint the same question may briefly look like
+            // a generic dialog. It still waits for a person.
+            if reading.runtime.attention
+                == crate::hmux_session_inspection::AgentRuntimeAttention::InputRequired
+            {
+                return;
+            }
             let idle = !reading.runtime.is_turn_running()
+                && reading.runtime.attention
+                    == crate::hmux_session_inspection::AgentRuntimeAttention::None
                 && reading.runtime.lifecycle
                     == crate::hmux_session_inspection::AgentRuntimeLifecycle::Running;
             if state

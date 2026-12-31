@@ -345,6 +345,7 @@ fn advertised_base_capabilities() -> Vec<String> {
     );
     capabilities
         .push(hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY.to_string());
+    capabilities.push(hmux_runtime_contract::TERMINAL_RESUME_FULL_CAPABILITY.to_string());
     capabilities.extend(question_wait::HOST_CAPABILITIES.map(str::to_string));
     capabilities
         .push(hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY.to_string());

@@ -738,7 +738,7 @@ impl TerminalSurfaceAttachment {
         timeout: Duration,
         admits: impl FnOnce(&hmux_session_protocol::AgentApprovalRequest) -> bool,
     ) -> Result<InputReceipt, ClientError> {
-        Self::answer_local_attention(catalog, expected, attention_id, timeout, |runtime| {
+        Self::answer_local_attention(catalog, expected, attention_id, timeout, None, |runtime| {
             match offered_approval(runtime, attention_id, choice, always_rule).map(admits) {
                 Some(true) => Ok(keys.to_vec()),
                 Some(false) => Err(attention_response_not_admitted(
@@ -773,7 +773,7 @@ impl TerminalSurfaceAttachment {
         timeout: Duration,
         admits: impl FnOnce() -> bool,
     ) -> Result<InputReceipt, ClientError> {
-        Self::answer_local_attention(catalog, expected, attention_id, timeout, |runtime| {
+        Self::answer_local_attention(catalog, expected, attention_id, timeout, None, |runtime| {
             let place = offered_option(runtime, attention_id, question, option)
                 .ok_or_else(attention_response_changed)?;
             let key = option_keys.get(place).copied().ok_or_else(|| {
@@ -799,11 +799,12 @@ impl TerminalSurfaceAttachment {
         expected: &SessionFence,
         attention_id: &str,
         timeout: Duration,
+        required: Option<&str>,
         answer: impl FnOnce(
             Option<&crate::AgentRuntimeStateDescriptor>,
         ) -> Result<Vec<(&'k str, &'k str)>, ClientError>,
     ) -> Result<InputReceipt, ClientError> {
-        let mut surface = Self::connect_local_attention_response(catalog, expected)?;
+        let mut surface = Self::connect_local_attention_response(catalog, expected, required)?;
         let answered = answer(surface.initial_agent_runtime_state()).and_then(|keys| {
             surface.send_attention_response_confirmed(attention_id, &keys, timeout)
         });

@@ -951,6 +951,11 @@ impl WatchedRows {
             presentation.remember_resume = presentation
                 .resume_choice
                 .as_ref()
+                .filter(|_| {
+                    row.capabilities
+                        .iter()
+                        .any(|cap| cap == hmux_runtime_contract::TERMINAL_RESUME_FULL_CAPABILITY)
+                })
                 .map(|_| crate::conversation::REMEMBERS_RESUME);
             presentation.held_prompts = shows.held_prompts;
             presentation.limit_resets_at_ms = shows.limit_resets_at_ms;
