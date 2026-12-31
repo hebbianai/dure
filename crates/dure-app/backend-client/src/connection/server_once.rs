@@ -4,6 +4,7 @@ use super::*;
 use crate::{WipedBytes, serialize_request_alone};
 
 pub const SERVER_ONCE: &str = "agent_secret.server_once.v1";
+pub const SERVER_KEPT: &str = "agent_secret.server_kept.v1";
 pub const SERVER_READY: &[u8] = b"dure.server_once.v1 ready\n";
 /// Includes the envelope and JSON escaping of the command, folder and value.
 pub const SERVER_FRAME: usize = 32 * 1024;
@@ -21,9 +22,9 @@ fn frame(
     selected: &SelectedProfile,
     id: &str,
     body: &serde_json::Value,
+    required: &[&str],
 ) -> Result<WipedBytes, DureBackendTransportError> {
-    let mut frame =
-        serialize_request_alone(selected, id, "team.personal_secret", body, &[SERVER_ONCE])?;
+    let mut frame = serialize_request_alone(selected, id, "team.personal_secret", body, required)?;
     if frame.0.len() > SERVER_FRAME {
         return Err(DureBackendTransportError::new(
             "backend_transport_input_limit",
@@ -45,12 +46,25 @@ pub async fn server_once(
     body: &serde_json::Value,
     current: impl Fn() -> bool,
 ) -> Result<serde_json::Value, DureBackendTransportError> {
-    if !selected
-        .profile
-        .expected
-        .capabilities
-        .iter()
-        .any(|cap| cap == SERVER_ONCE)
+    let supports = |name: &str| {
+        selected
+            .profile
+            .expected
+            .capabilities
+            .iter()
+            .any(|c| c == name)
+    };
+    // A typed answer can still use the original gateway. A saved answer,
+    // offer or revocation must never be downgraded to a typed answer.
+    let required: &[&str] = if body.get("kept").is_some()
+        || body.get("action").is_none()
+        || (body.pointer("/action/inspect").is_some() && supports(SERVER_KEPT))
+    {
+        &[SERVER_ONCE, SERVER_KEPT]
+    } else {
+        &[SERVER_ONCE]
+    };
+    if !required.iter().all(|cap| supports(cap))
         || !matches!(
             selected.profile.transport,
             ProfileTransport::Ssh {
@@ -100,7 +114,7 @@ pub async fn server_once(
             return Err(DureBackendTransportError::untrusted_peer());
         }
         let id = crate::request_id()?;
-        let request = frame(selected, &id, body)?;
+        let request = frame(selected, &id, body, required)?;
         if !current() {
             return Err(DureBackendTransportError::backend_replaced());
         }
@@ -119,7 +133,7 @@ pub async fn server_once(
             // The write completed. A replaced profile can't prove non-delivery.
             return Err(unreadable_answer());
         }
-        crate::parse_response(&reply.0, &id, selected, &[SERVER_ONCE]).map(|r| r.result)
+        crate::parse_response(&reply.0, &id, selected, required).map(|r| r.result)
     })
     .await
 }
@@ -141,7 +155,7 @@ mod tests {
             json!({"give":{"value":"\\".repeat(4096)}}),
             json!({"takeBack":{}}),
         ] {
-            let frame = frame(&profile, "request", &action).unwrap();
+            let frame = frame(&profile, "request", &action, &[SERVER_ONCE]).unwrap();
             assert_eq!(frame.0.len(), SERVER_FRAME);
             assert_eq!(
                 frame.0.iter().position(|&b| b == b'\n'),

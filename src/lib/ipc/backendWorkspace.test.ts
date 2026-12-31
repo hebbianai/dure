@@ -33,6 +33,15 @@ describe("a server's workspace", () => {
 		expect(mocks.invoke).toHaveBeenCalledTimes(3);
 	});
 
+	it("exposes server offers only with the server revocation capability", async () => {
+		says({ ...OPEN, features: [...KEEPS, "agent_secret.server_once.v1", "agent_secret.kept.v1"] });
+		expect(await backendWorkspace("stage")).not.toHaveProperty("keepsSecrets");
+		says({ ...OPEN, features: [...KEEPS, "agent_secret.server_kept.v1"] });
+		expect(await backendWorkspace("stage")).toHaveProperty("keepsSecrets", true);
+		expect(await backendWorkspace("stage")).not.toHaveProperty("secrets");
+		expect(await backendWorkspace("local")).not.toHaveProperty("keepsSecrets");
+	});
+
 	it("offers the read-only lookup only while this backend advertises it", async () => {
 		says({ ...OPEN, features: [...KEEPS, "conversations.direct_with.v1"] });
 		expect(await backendWorkspace("build")).toMatchObject({ directWith: true });

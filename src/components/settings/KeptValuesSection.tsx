@@ -5,6 +5,7 @@ import { FormField } from "@/components/common/FormField";
 import { FlatRow } from "@/components/settings/FlatRow";
 import { useLocalProjects } from "@/components/settings/useLocalProjects";
 import { lastGiven } from "@/components/team/KeptValues";
+import { untilTime } from "@/components/team/SecretLifetime";
 import { SecretForm } from "@/components/team/SecretForm";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { Button } from "@/components/ui/button";
@@ -13,7 +14,8 @@ import { Input } from "@/components/ui/input";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { t } from "@/lib/i18n";
 import { keepsSecretsHere } from "@/lib/ipc/backendWorkspace";
-import { addKept, forgetKept, keptValues, replaceKept } from "@/lib/ipc/keptValues";
+import { addKept, forgetKept, keptValues, onKeptValuesChanged, replaceKept } from "@/lib/ipc/keptValues";
+import { useServerName } from "@/lib/team/keptOfProject";
 import { projectName } from "@/lib/team/projectDecisions";
 import type { GivenSecret, KeptValue, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
 
@@ -23,29 +25,43 @@ type Open = { on: "add" } | { on: "replace" | "forget"; id: string };
 const typed = (secret: GivenSecret) => (typeof secret === "string" ? secret : "");
 
 export function KeptValuesSection() {
+	const serverName = useServerName();
 	const [offered, setOffered] = useState(false);
 	const [values, setValues] = useState<readonly KeptValue[]>([]);
 	const [notice, setNotice] = useState<TeamNotice>();
 	const [forgotten, setForgotten] = useState(false);
 	const [open, setOpen] = useState<Open>();
-	const [busy, setBusy] = useState(false);
+	const [changing, setChanging] = useState<readonly string[]>([]);
+	const latest = useRef(0);
 	const read = useCallback(async () => {
+		const revision = ++latest.current;
 		const answer = await keptValues();
+		if (revision !== latest.current) return;
 		if (answer.taken) setValues(answer.values);
 		else setNotice(answer.notice);
 	}, []);
 	useEffect(() => {
-		void read();
+		const unlisten = onKeptValuesChanged(read);
+		void unlisten.then(read, read);
 		void keepsSecretsHere().then(setOffered);
+		return () => { void unlisten.then((stop) => stop(), () => {}); };
 	}, [read]);
-	const change = async (request: () => Promise<TeamOutcome<{ left?: number }>>, forgets = false) => {
-		setBusy(true);
+	// The store drops a pending removal once every possible use has expired.
+	useEffect(() => {
+		const now = Date.now();
+		const first = Math.min(...values.flatMap(({ pendingUntilMs }) => pendingUntilMs && pendingUntilMs > now ? [pendingUntilMs] : []));
+		if (!Number.isFinite(first)) return;
+		const timer = window.setTimeout(() => void read(), first - now + 100);
+		return () => window.clearTimeout(timer);
+	}, [read, values]);
+	const change = async (id: string, request: () => Promise<TeamOutcome<{ left?: number }>>, forgets = false) => {
+		setChanging((rows) => [...rows, id]);
 		setNotice(undefined);
 		setForgotten(false);
 		const outcome = await request();
-		setBusy(false);
+		setChanging((rows) => rows.filter((row) => row !== id));
 		if (outcome.taken) {
-			setOpen(undefined);
+			setOpen((current) => current && (current.on === "add" ? "add" : current.id) === id ? undefined : current);
 			setForgotten(forgets && outcome.left === 0);
 		} else setNotice(outcome.notice);
 		void read();
@@ -53,43 +69,57 @@ export function KeptValuesSection() {
 	// What was kept can still be forgotten once the backend is an older one.
 	if (!offered && values.length === 0) return null;
 	const row = (value: KeptValue) => {
-		const { id, label, project, removing } = value;
-		if (open?.on === "forget" && open.id === id)
+		const { id, label, project, server, pendingUntilMs, removing } = value;
+		const computer = server ? serverName(server) : value.computer;
+		const busy = changing.includes(id);
+		if (!removing && open?.on === "forget" && open.id === id)
 			return (
 				<InlineConfirmRow
-					question={t("settings.privacy.kept.forgetConfirm", { label })}
+					question={computer ? t("settings.privacy.kept.forgetServer", { label, computer }) : t("settings.privacy.kept.forgetConfirm", { label })}
 					confirmLabel={t("settings.privacy.kept.forget")}
 					wholeQuestion
 					busy={busy}
-					onConfirm={() => void change(() => forgetKept(id), true)}
+					onConfirm={() => void change(id, () => forgetKept(id), true)}
 					onCancel={() => setOpen(undefined)}
 				/>
 			);
-		const about = [projectName(project), t("common.backend.thisComputer"), removing ? t("settings.privacy.kept.notRemoved") : lastGiven(value)];
+		const place = server && computer ? t("settings.privacy.kept.loginOnServer", { login: server.user, server: computer })
+			: computer ?? t("common.backend.thisComputer");
+		const pending = pendingUntilMs && computer ? t("settings.privacy.kept.pending", {
+			server: computer, time: untilTime(pendingUntilMs),
+		}) : undefined;
+		const status = removing && !value.localDeleted ? t("settings.privacy.kept.notRemoved") : lastGiven(value);
+		const retry = !(value.profileGone && value.localDeleted) && (
+			<Button size="xs" variant="outline" disabled={busy} onClick={() => void change(id, () => forgetKept(id), true)}>
+				{t(pending && value.localDeleted ? "team.secret.takeBack" : "common.retry")}
+			</Button>
+		);
 		return (
 			<>
-				<FlatRow title={label} desc={about.join(" · ")}>
-					<div className="flex gap-1.5">
-						{removing ? (
-							<Button size="xs" variant="outline" disabled={busy} onClick={() => void change(() => forgetKept(id), true)}>
-								{t("common.retry")}
-							</Button>
-						) : <>
-							{offered && <Button size="xs" variant="outline" disabled={busy} onClick={() => setOpen({ on: "replace", id })}>
+				<FlatRow title={label} desc={[projectName(project), place, status].join(" · ")}>
+					{removing ? !pending && retry : (
+						<div className="flex gap-1.5">
+							{(offered || computer) && <Button size="xs" variant="outline" disabled={busy} onClick={() => setOpen({ on: "replace", id })}>
 								{t("settings.privacy.kept.replace")}
 							</Button>}
 							<Button size="xs" variant="outline" disabled={busy} onClick={() => setOpen({ on: "forget", id })}>
 								{t("settings.privacy.kept.forget")}
 							</Button>
-						</>}
-					</div>
+						</div>
+					)}
 				</FlatRow>
-				{open?.on === "replace" && open.id === id && (
+				{pending && (
+					<div className="flex items-center justify-between gap-2">
+						<p className="m-0 text-status-warn" role="status">{pending}</p>
+						{retry}
+					</div>
+				)}
+				{!removing && open?.on === "replace" && open.id === id && (
 					<SecretForm
 						label={t("team.secret.value")}
 						off={busy}
 						giveText={t("settings.privacy.kept.replace")}
-						give={(secret) => void change(() => replaceKept(id, typed(secret)))}
+						give={(secret) => void change(id, () => replaceKept(id, typed(secret)))}
 						cancel={() => setOpen(undefined)}
 						cancelText={t("common.cancel")}
 					/>
@@ -101,12 +131,12 @@ export function KeptValuesSection() {
 		<section className="flex w-full flex-col gap-4 border-t border-border py-6">
 			<FlatRow title={t("settings.privacy.kept.title")} desc={t("settings.privacy.kept.desc")}>
 				{offered && open?.on !== "add" && (
-					<Button size="xs" variant="outline" disabled={busy} onClick={() => setOpen({ on: "add" })}>{t("common.add")}</Button>
+					<Button size="xs" variant="outline" disabled={changing.includes("add")} onClick={() => setOpen({ on: "add" })}>{t("common.add")}</Button>
 				)}
 			</FlatRow>
-			{open?.on === "add" && <AddKept busy={busy} cancel={() => setOpen(undefined)} add={(...kept) => void change(() => addKept(...kept))} />}
+			{open?.on === "add" && <AddKept busy={changing.includes("add")} cancel={() => setOpen(undefined)} add={(...kept) => void change("add", () => addKept(...kept))} />}
 			{values.length > 0 && (
-				<ul className="m-0 flex list-none flex-col gap-4 p-0">
+				<ul className="m-0 flex list-none flex-col gap-4 p-0 [overflow-wrap:anywhere]">
 					{values.map((value) => <li key={value.id} className="flex flex-col gap-2 text-xs">{row(value)}</li>)}
 				</ul>
 			)}

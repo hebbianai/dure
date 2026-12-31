@@ -44,7 +44,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const CONVERSATION = "dm-release-publish";
 const AGENT_PRINCIPAL = "prn-release-publish";
-const once = scene === "server-lost" || scene === "server-once" || scene === "server-retry";
+const once = scene.startsWith("server-");
 const LABEL = "Release key";
 
 const project: Project = { id: "proj-atlas", name: "atlas", kind: "local", path: "/Users/dev/atlas", isRepo: true };
@@ -59,7 +59,7 @@ const agent: Agent = {
 	worktreePath: "/Users/dev/atlas/.worktrees/release-publish",
 	branch: "agent/release-publish",
 };
-useStore.setState({ projects: [project], agents: [agent] });
+useStore.setState({ sshHosts: [{ id: "stage", name: "Staging", host: "staging.example", user: "deploy", port: 22, auth: "auto" }], projects: [project], agents: [agent] });
 useAgentAttention.setState({ displayStates: { [agent.id]: scene === "give" || scene === "short" ? "waiting" : "working" } });
 
 /** The scenes where the person gave the value, or declined it. */
@@ -170,6 +170,11 @@ const KEPT: KeptValue[] = [
 	{ id: "a", label: scene === "kept-two" || scene === "kept-other" ? "Registry, publish only" : LABEL, project: "/Users/dev/atlas/.git", lastGiven: { atMs: NOW - 2 * HOUR, agent: "release-fix" } },
 	{ id: "b", label: "Registry, read only", project: "/Users/dev/atlas/.git" },
 ];
+const folder = "/srv/atlas";
+const checked = {
+	computer: "deploy@staging.example:22", user: "deploy", host: "staging.example", port: 22, project: folder,
+	kept: { taken: true as const, project: folder, values: scene === "server-keep" ? [] : [{ ...KEPT[0], project: folder }] },
+};
 const secrets: TeamSecretActions = {
 	release: "once",
 	give: async () => ({ taken: true }),
@@ -225,6 +230,8 @@ const PRESSES: Record<string, readonly string[]> = {
 	"kept-type": ['[data-slot="team-ask"] input[type="checkbox"]'],
 	"kept-ahead": [`button[aria-label="${t("team.secret.sendFirst")}"]`, '[role="dialog"] [role="radio"]:last-of-type'],
 };
+PRESSES["server-ahead"] = PRESSES["kept-ahead"];
+PRESSES["server-keep"] = PRESSES["kept-type"];
 const NO_PRESSES: readonly string[] = [];
 
 const server = once || scene === "elsewhere" || scene === "phone";
@@ -241,9 +248,12 @@ function WorkSecretFixture() {
 	const actions = useMemo(
 		() => ({
 			...channelsActions(store, host.client),
+			...(scene === "server-ahead" ? { secrets: { ...secrets,
+				offer: async () => ({ taken: true as const, agent: agent.name, server: checked, clock: { nowMs: NOW, received: NOW }, give: async () => ({ taken: true as const }) }),
+			} } : {}),
 			...(once ? { serverOnce: { profile: "staging", exchange: async (_card: unknown, action: object, binding?: string) => {
 				if ("takeBack" in action || (binding && scene === "server-lost")) throw new Error("offline");
-				return { binding: "example", nowMs: NOW, ready: !given, held: given ? { seq: 2, givenAtMs: NOW, untilMs: NOW + HOUR, state: "held" as const } : undefined };
+				return { binding: "example", server: scene === "server-kept" || scene === "server-keep" || scene === "server-ahead" ? checked : undefined, nowMs: NOW, ready: !given, held: given ? { seq: 2, givenAtMs: NOW, untilMs: NOW + HOUR, state: "held" as const } : undefined };
 			} } } : server ? { watchAnsweringPhone } : scene === "unnamed" ? {} : { secrets }),
 		}),
 		[],
@@ -256,7 +266,7 @@ function WorkSecretFixture() {
 		return { ...read, organizations: read.organizations.map((each) => ({ ...each, server: once ? "Staging" : "build-mac" })) };
 	}, [state, appAgents]);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
-	useTyped(scene === "short" ? "abc" : scene === "kept-type" || scene === "server-lost" ? "example-value" : undefined);
+	useTyped(scene === "short" ? "abc" : scene === "kept-type" || scene === "server-keep" || scene === "server-lost" ? "example-value" : undefined);
 	usePresses(PRESSES[scene] ?? NO_PRESSES);
 	return (
 		<TooltipProvider>

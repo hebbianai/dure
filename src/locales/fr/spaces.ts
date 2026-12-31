@@ -58,6 +58,8 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.add": "Ajouter un projet",
 	"spaces.locations.removeKeepsDisk": "Les dossiers du projet et les worktrees ne seront pas supprimés du disque.",
 	"spaces.locations.removeForgetsKept": "Retirer de Dure la dernière copie locale fait aussi oublier ses mots de passe et clés conservés.",
+	"spaces.locations.removeServerKept": "Dure tentera d’oublier les mots de passe et clés conservés ici pour ce projet sur le serveur.",
+	"spaces.locations.serverKeptLeft": "Dure n’a pas pu confirmer que tous les mots de passe et clés conservés ont été retirés de {server}. Vérifiez dans Paramètres → {page}.",
 	"spaces.locations.removeKeptLeft": "Le projet a été supprimé, mais certains de ses mots de passe et clés sont peut-être encore conservés sur cet ordinateur.",
 	"spaces.locations.removeKillFailed": "Certaines sessions n’ont pas pu être arrêtées ; le projet a donc été conservé.\n{error}",
 	"spaces.locations.noMatches": "Aucun projet correspondant",
