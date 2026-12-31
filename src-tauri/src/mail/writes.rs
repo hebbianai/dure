@@ -656,9 +656,7 @@ pub(crate) fn app_write_requests(app: AppHandle, webview: Webview) -> Result<Vec
         Ok(requests
             .cards
             .iter()
-            .filter(|c| {
-                c.status != Status::Withdrawn && c.ended.is_none_or(|(at, _)| at.elapsed() < SHOW)
-            })
+            .filter(|c| c.ended.is_none_or(|(at, _)| at.elapsed() < SHOW))
             .map(Card::view)
             .collect())
     })
@@ -959,6 +957,8 @@ mod tests {
         let card = &mut requests.cards[0];
         assert!(card.press(true).is_err());
         assert!(card.collected && card.notify.is_none());
+        assert_eq!(card.view()["status"], "withdrawn");
+        assert!(card.ended.is_some());
         requests.insert(p).unwrap();
     }
 

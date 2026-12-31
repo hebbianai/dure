@@ -442,6 +442,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.denied": "거부했습니다",
 	"work.appWrite.reconnect": "{name} 로그인이 만료되어 아무것도 보내지 않았습니다. 설정 › 앱에서 다시 로그인하세요.",
 	"work.appWrite.refused": "서비스가 오류를 알렸고 일부는 처리되었을 수 있습니다. 다시 허용하기 전에 서비스에서 확인하세요.",
+	"work.appWrite.withdrawn": "{agent} 에이전트가 요청을 철회했습니다. 아무것도 보내지 않았습니다.",
 	"work.appWrite.changed": "요청 후 에이전트, 프로젝트, 연결 또는 도구가 바뀌어 아무것도 보내지 않았습니다.",
 	"work.appWrite.noAccess": "현재 로그인으로는 이 작업을 할 수 없습니다.",
 	"work.appWrite.uncertain": "처리되었는지 Dure가 확인하지 못했습니다. 다시 시도하기 전에 서비스에서 확인하세요.",

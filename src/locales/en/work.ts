@@ -441,6 +441,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.appWrite.denied": "Denied",
 	"work.appWrite.reconnect": "Nothing was sent: your sign-in to {name} ended. Sign in again in Settings › Apps.",
 	"work.appWrite.refused": "The service returned an error, and part of it may have been done. Check the service before allowing it again.",
+	"work.appWrite.withdrawn": "{agent} withdrew the request. Nothing was sent.",
 	"work.appWrite.changed": "Nothing was sent, because the agent, project, connection or tool changed after the request.",
 	"work.appWrite.noAccess": "This sign-in doesn’t allow this action.",
 	"work.appWrite.uncertain": "Dure couldn't tell whether this was done. Check the service before trying again.",
