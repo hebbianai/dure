@@ -438,6 +438,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.denied": "Negado",
 	"work.appWrite.reconnect": "Nada foi enviado. Sua sessão em {name} terminou. Entre novamente em Configurações › Aplicativos.",
 	"work.appWrite.refused": "O serviço retornou um erro e parte da ação pode ter sido concluída. Confira o resultado no serviço antes de permitir a ação novamente.",
+	"work.appWrite.withdrawn": "{agent} retirou a solicitação. Nada foi enviado.",
 	"work.appWrite.changed": "Nada foi enviado porque o agente, o projeto, a conexão ou a ferramenta mudou após a solicitação.",
 	"work.appWrite.noAccess": "Este login não permite esta ação.",
 	"work.appWrite.uncertain": "O Dure não conseguiu confirmar se a ação foi realizada. Confira no serviço antes de tentar de novo.",

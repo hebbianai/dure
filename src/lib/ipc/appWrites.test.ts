@@ -38,6 +38,15 @@ it("reads after subscribing and ignores events' contents and stale or disposed s
 	expect(mocks.stop).toHaveBeenCalledOnce();
 });
 
+it("keeps the withdrawn card beside the next waiting request", async () => {
+	await vi.waitFor(() => expect(show).toHaveBeenCalledWith([waiting]));
+	const withdrawn = { ...waiting, status: "withdrawn", answeredMs: 42 };
+	const next = { ...waiting, id: "c".repeat(32) };
+	mocks.invoke.mockResolvedValueOnce([withdrawn, next]);
+	await mocks.listen.mock.calls[0][1]();
+	expect(show).toHaveBeenLastCalledWith([withdrawn, next]);
+});
+
 it("withdraws stale choices when a snapshot is invalid or unavailable", async () => {
 	await vi.waitFor(() => expect(show).toHaveBeenCalledWith([waiting]));
 	const refresh = mocks.listen.mock.calls[0][1];

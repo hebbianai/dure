@@ -104,7 +104,7 @@ it("denies only the shown request and never repeats an unconfirmed answer", asyn
 	expect(answer).toHaveBeenCalledExactlyOnceWith(request.id, false);
 });
 
-it.each(["sending", "allowed", "denied", "reconnect", "refused", "changed", "noAccess", "uncertain"] as const)(
+it.each(["sending", "allowed", "denied", "withdrawn", "reconnect", "refused", "changed", "noAccess", "uncertain"] as const)(
 	"withdraws attention and both choices for %s", (status) => {
 		render(<WorkReviewAsks agent={agent} />);
 		update({ status, answeredMs: 2234 });

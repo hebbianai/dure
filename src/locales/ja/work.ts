@@ -438,6 +438,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.denied": "拒否しました",
 	"work.appWrite.reconnect": "{name} のログイン期限が切れたため、何も送信されていません。設定 › アプリから再度ログインしてください。",
 	"work.appWrite.refused": "サービスからエラーが返されました。処理の一部が完了している可能性があります。再度許可する前にサービスで結果を確認してください。",
+	"work.appWrite.withdrawn": "{agent} がリクエストを取り下げました。何も送信されませんでした。",
 	"work.appWrite.changed": "リクエスト後にエージェント、プロジェクト、接続、またはツールが変わったため、何も送信していません。",
 	"work.appWrite.noAccess": "現在のサインインではこの操作はできません。",
 	"work.appWrite.uncertain": "Dure は操作が実行されたか確認できませんでした。再試行する前にサービスで確認してください。",

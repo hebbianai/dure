@@ -221,8 +221,18 @@ fn read(
     deadline: Instant,
     live: &std::sync::Weak<writes::Relay>,
 ) -> Answer {
-    if let Action::FinishWrite { caller, ticket } = &query.action {
-        return writes::result(&app.state::<Mail>(), &query, caller, ticket);
+    match &query.action {
+        Action::FinishWrite { caller, ticket } => {
+            return writes::result(&app.state::<Mail>(), &query, caller, ticket);
+        }
+        Action::WithdrawWrite { .. } => {
+            let answer = writes::cancel(&app.state::<Mail>(), &query);
+            if matches!(answer, Answer::Withdrawn) {
+                writes::changed(app);
+            }
+            return answer;
+        }
+        _ => {}
     }
     let mut marks = None;
     let id = &query.connection_id;

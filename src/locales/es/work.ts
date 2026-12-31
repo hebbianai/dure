@@ -438,6 +438,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.denied": "Se denegó",
 	"work.appWrite.reconnect": "No se envió nada. Tu sesión en {name} terminó. Vuelve a iniciar sesión en Ajustes › Aplicaciones.",
 	"work.appWrite.refused": "El servicio devolvió un error y es posible que se haya completado parte de la acción. Comprueba el resultado en el servicio antes de volver a permitirla.",
+	"work.appWrite.withdrawn": "{agent} retiró la solicitud. No se envió nada.",
 	"work.appWrite.changed": "No se envió nada porque el agente, el proyecto, la conexión o la herramienta cambió después de la solicitud.",
 	"work.appWrite.noAccess": "Este inicio de sesión no permite esta acción.",
 	"work.appWrite.uncertain": "Dure no pudo confirmar si se realizó la acción. Consulta el servicio antes de volver a intentarlo.",

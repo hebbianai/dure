@@ -27,7 +27,7 @@ const customApps = {
 
 const appWrites = {
   page: "scripts/qa/mail.fixture.html",
-  scenes: ["write-waiting", "write-allowed", "write-denied", "write-reconnect", "write-refused", "write-uncertain", "write-repeat", "custom-granted"]
+  scenes: ["write-waiting", "write-allowed", "write-denied", "write-withdrawn", "write-reconnect", "write-refused", "write-uncertain", "write-repeat", "custom-granted"]
     .flatMap((scene) => [scene, scene + "-ko"]),
   about: "Work decisions for an app action, including sign-in expiration, a service error and a second request after an uncertain result, with its project grant in Apps",
 };
