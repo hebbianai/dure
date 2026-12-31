@@ -56,6 +56,16 @@ const watched = (events: TeamEvent[], gap = false) => ({ gap, events });
 const seqs = (state: WorkspaceState) => state.timelines.get("c")?.messages.map((each) => each.seq);
 
 describe("withPage", () => {
+	it("keeps an omitted receipt only for the same message and resets it for new words", () => {
+		const window = withNewest(undefined, { messages: [message(1, { receipt: "inSession" })], more: false });
+		const read = (extra: Partial<TeamMessage>) => withNewest(window, { messages: [message(1, extra)], more: false }).messages[0].receipt;
+		expect(read({})).toBe("inSession");
+		expect(read({ body: "changed" })).toBe("sent");
+		expect(read({ receipt: "sent" })).toBe("sent");
+		expect(read({ id: "other" })).toBeUndefined();
+		expect(read({ deletedAtMs: 123 })).toBeUndefined();
+	});
+
 	it("pages older and newer messages into one window, one copy per seq", () => {
 		let window = withPage(undefined, "latest", { messages: [message(5), message(6)], more: true });
 		expect(window).toMatchObject({ older: true, atLatest: true });

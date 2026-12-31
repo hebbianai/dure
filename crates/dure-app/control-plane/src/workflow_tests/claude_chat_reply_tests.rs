@@ -231,6 +231,11 @@ impl Claude {
 
     /// The receipts and the progress line of the conversation.
     async fn shown(&self) -> (Value, Value) {
+        let with = self.annotations().await;
+        (with["receipts"][0].clone(), with["progress"].clone())
+    }
+
+    async fn annotations(&self) -> Value {
         let read = super::super::super::team_personal_tests::query(
             &self.mentioned.state,
             None,
@@ -242,8 +247,7 @@ impl Claude {
         )
         .await
         .unwrap();
-        let with = &read["answer"]["with"];
-        (with["receipts"][0].clone(), with["progress"].clone())
+        read["answer"]["with"].clone()
     }
 }
 
@@ -367,7 +371,24 @@ async fn what_claude_does_before_it_takes_a_message_up_is_no_answer_to_it() {
     let (receipt, progress) = claude.shown().await;
     assert_eq!(receipt, json!({"seq": 1, "status": "sent"}));
     assert!(progress.is_null(), "{progress}");
+    let runtimes = &claude.mentioned.state.agent_conversation_runtimes;
+    let binding = &claude.binding;
+    let commands = runtimes.resolve(binding).unwrap();
+    assert!(
+        runtimes
+            .retire(&binding.interaction_session_id, &binding.runtime)
+            .unwrap()
+    );
+    assert_eq!(claude.shown().await, (receipt, Value::Null));
+    runtimes.register(binding.clone(), commands).unwrap();
+
     claude.holds(&one, "started").await;
+    let (receipt, progress) = claude.shown().await;
+    assert_eq!(
+        receipt,
+        json!({"seq": 1, "status": "sent", "inSession": true})
+    );
+    assert!(progress.is_null(), "{progress}");
     claude.completes(&one).await;
     assert_eq!(claude.page().await, ["Question"]);
 
@@ -390,6 +411,51 @@ async fn what_claude_does_before_it_takes_a_message_up_is_no_answer_to_it() {
     assert_eq!(
         claude.page().await,
         ["Question", "Question", "Question", "Second answer"]
+    );
+}
+
+#[tokio::test]
+async fn a_canceled_steer_never_inherits_the_turns_later_work() {
+    let mut claude = Claude::start().await;
+    let one = claude.ask("one").await;
+    let two = claude.adds(&one, "two").await;
+    claude.holds(&two, "waiting").await;
+    claude.holds(&two, "canceled").await;
+    for step in 0..=crate::agent_conversation_outcome::OUTCOME_TAIL_ROWS {
+        claude.says(&format!("For the first input {step}")).await;
+        if step == 0 || step == crate::agent_conversation_outcome::OUTCOME_TAIL_ROWS {
+            assert_eq!(
+                claude.annotations().await["receipts"],
+                json!([
+                    {"seq": 1, "status": "read"},
+                    {"seq": 2, "status": "sent"}
+                ])
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_input_omits_only_its_own_receipt() {
+    let claude = Claude::start().await;
+    let one = claude.ask("one").await;
+    claude.adds(&one, "two").await;
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(claude.mentioned.state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE agent_turn_effects SET intent_json = '{}' WHERE interaction_session_id = ?1 AND client_message_id = ?2")
+        .bind(one.interaction_session_id.as_str())
+        .bind(one.client_message_id.as_str())
+        .execute(&pool).await.unwrap();
+    pool.close().await;
+    assert_eq!(
+        claude.annotations().await["receipts"],
+        json!([
+            {"seq": 2, "status": "sent", "inSession": true}
+        ])
     );
 }
 

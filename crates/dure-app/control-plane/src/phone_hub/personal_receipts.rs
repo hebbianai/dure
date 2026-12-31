@@ -1,9 +1,9 @@
 //! Per-message progress from the existing inbox, input effects and replies.
 //! Nothing here records another delivery or read state.
 use dure_app::{
-    AgentIdV1, AgentInputReceiptV1, AgentQueuedTurnStateV1, AgentTimelineItemBodyV1,
-    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineToolStateV1,
-    AgentTurnEffectStateV1, waiting_prompts,
+    AgentIdV1, AgentInputReceiptV1, AgentPromptStateV1, AgentQueuedTurnStateV1,
+    AgentTimelineItemBodyV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
+    AgentTimelineToolStateV1, AgentTurnEffectStateV1,
 };
 use dure_team::conversation::{Delivery, DeliveryState};
 use dure_team::host::{MessagePage, MessageReceipt, MessageStatus};
@@ -11,7 +11,7 @@ use dure_team::host::{MessagePage, MessageReceipt, MessageStatus};
 use crate::agent_conversation_outcome::{OUTCOME_TAIL_ROWS, read_tail};
 use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::Opened;
-use crate::timeline_turns::RowTurns;
+use crate::timeline_turns::{RowTurns, prompt_state};
 use crate::{BackendDispatchError, ServiceState};
 
 use super::personal_delivery::read_chat_input;
@@ -108,9 +108,11 @@ pub(super) async fn annotate(
         };
         let mut in_session = false;
         if !answered && let Some(delivery) = current {
-            let evidence = input_evidence(state, opened, delivery, &mut chat_tail)
-                .await
-                .unwrap_or_default();
+            let evidence = match input_evidence(state, opened, delivery, &mut chat_tail).await {
+                Ok(evidence) => evidence,
+                Err(_) if status == MessageStatus::Sent => continue,
+                Err(_) => InputEvidence::default(),
+            };
             if evidence.read {
                 status = MessageStatus::Read;
             }
@@ -158,7 +160,7 @@ async fn input_evidence(
         });
     }
     if chat_tail.is_none() {
-        *chat_tail = Some(load_chat_tail(state, delivery.agent.as_str()).await);
+        *chat_tail = Some(load_chat_tail(state, delivery.agent.as_str()).await?);
     }
     let Some(Some(chat)) = chat_tail else {
         return Ok(InputEvidence::default());
@@ -182,15 +184,17 @@ async fn input_evidence(
     Ok(evidence)
 }
 
-async fn load_chat_tail(state: &ServiceState, agent: &str) -> Option<AgentTimelinePageV1> {
-    let agent_id = AgentIdV1::new(agent).ok()?;
-    let ChildRuntime::Chat(binding) = child_runtime(state, &agent_id).await.ok()? else {
-        return None;
+async fn load_chat_tail(
+    state: &ServiceState,
+    agent: &str,
+) -> Result<Option<AgentTimelinePageV1>, BackendDispatchError> {
+    let agent_id = AgentIdV1::new(agent).map_err(unreadable)?;
+    let ChildRuntime::Chat(binding) = child_runtime(state, &agent_id).await? else {
+        return Ok(None);
     };
     read_tail(&state.store, &binding, OUTCOME_TAIL_ROWS)
         .await
-        .ok()
-        .flatten()
+        .map_err(unreadable)
 }
 
 async fn chat_input_evidence(
@@ -213,36 +217,50 @@ async fn chat_input_evidence(
         || intent.interaction_session_id != chat.binding.interaction_session_id
         || effect.timeline_cursor.epoch != chat.final_cursor.epoch
         || effect.timeline_cursor.sequence > chat.final_cursor.sequence
-        || waiting_prompts(&chat.rows, chat.active_turn.as_ref())
-            .contains(&intent.client_message_id)
     {
         return Ok(InputEvidence::default());
+    }
+    // Even a steer can be held or dropped while the turn does other work.
+    // Only steps after this prompt's own take-up can count for it.
+    let mut after = effect.timeline_cursor.sequence;
+    let earlier;
+    let rows = if chat
+        .rows
+        .first()
+        .is_some_and(|row| row.cursor.sequence > after)
+    {
+        earlier = state
+            .store
+            .input_prompt_rows(&chat.binding, &intent.client_message_id, after)
+            .await
+            .map_err(unreadable)?;
+        &earlier
+    } else {
+        &chat.rows
+    };
+    for row in rows.iter().rev() {
+        if row.cursor.sequence < after {
+            break;
+        }
+        if row.cursor.sequence <= chat.final_cursor.sequence
+            && row.item.client_message_id.as_ref() == Some(&intent.client_message_id)
+            && let Some(prompt) = prompt_state(&row.item)
+        {
+            if prompt != AgentPromptStateV1::Started {
+                return Ok(InputEvidence::default());
+            }
+            after = row.cursor.sequence;
+            break;
+        }
     }
     let active = chat
         .active_turn
         .as_ref()
-        .is_some_and(|turn| turn.turn_id == intent.turn_id);
-    // A provider can hold a prompt through more than one page of
-    // unrelated work. The store follows this input back to its handoff.
-    if active
-        && chat
-            .rows
-            .first()
-            .is_some_and(|row| row.cursor.sequence > effect.timeline_cursor.sequence)
-    {
-        let inspected = state
-            .agent_conversations
-            .inspect_input_with_wait(&dure_app::AgentInputReadRequestV1 {
-                schema_version: 1,
-                interaction_session_id: intent.interaction_session_id.clone(),
-                client_message_id: intent.client_message_id.clone(),
-            })
-            .await
-            .map_err(|_| unreadable("input_wait"))?;
-        if inspected.wait.is_some() || inspected.input.is_none() {
-            return Ok(InputEvidence::default());
-        }
-    }
+        .is_some_and(|turn| turn.turn_id == intent.turn_id)
+        && state
+            .agent_conversation_runtimes
+            .resolve(&chat.binding)
+            .is_ok();
     let mut evidence = InputEvidence {
         active,
         ..Default::default()
@@ -250,7 +268,7 @@ async fn chat_input_evidence(
     let turns = RowTurns::of_page(chat, Some((&intent.turn_id, &intent.client_message_id)));
     for (row, turn) in chat.rows.iter().zip(turns) {
         if row.cursor.epoch != effect.timeline_cursor.epoch
-            || row.cursor.sequence <= effect.timeline_cursor.sequence
+            || row.cursor.sequence <= after
             || turn.as_ref() != Some(&intent.turn_id)
         {
             continue;

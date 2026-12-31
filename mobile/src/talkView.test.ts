@@ -864,18 +864,19 @@ describe("talkView", () => {
 		query.mockResolvedValueOnce(current("sent", "agent.step", true))
 			.mockResolvedValueOnce(current("sent"))
 			.mockResolvedValueOnce(current("sent", undefined, true))
+			.mockResolvedValueOnce(page([mine(1, "While you work")]))
 			.mockResolvedValueOnce(current("read"))
 			.mockResolvedValue(current("answered"));
 		open();
 		await settle();
 		expect(host.textContent).not.toContain(t("talk.receipt.saved"));
-		for (const status of ["saved", "inSession", "read", "answered"] as const) {
+		for (const status of ["saved", "inSession", "inSession", "read", "answered"] as const) {
 			await vi.advanceTimersByTimeAsync(6_000);
 			expect(host.textContent).toContain(t(`talk.receipt.${status}`));
 			expect(words()).toEqual(["While you work"]);
 		}
 		await vi.advanceTimersByTimeAsync(60_000);
-		expect(query).toHaveBeenCalledTimes(5);
+		expect(query).toHaveBeenCalledTimes(6);
 		expect(command).not.toHaveBeenCalled();
 	});
 
@@ -1315,17 +1316,26 @@ describe("talkView", () => {
 				receipts: [{ seq: 1, status: "read" }],
 			} } },
 		});
-		query.mockResolvedValueOnce(pending({ summary: "Unmarked session text", activityAtMs: AT }))
-			.mockResolvedValueOnce(pending({ explicit: true, summary: "Running tests", activityAtMs: AT }))
+		const update = "Checked the files. ".padEnd(200, "a");
+		const activity = pending({ summary: "Unmarked session text", activityAtMs: AT + 55_000 });
+		query.mockResolvedValueOnce(activity).mockResolvedValueOnce(activity).mockResolvedValueOnce(activity)
+			.mockResolvedValueOnce(pending({ explicit: true, summary: update, activityAtMs: AT }))
 			.mockResolvedValue(page([mine(1, "Check the build"), message(2, "Done")], false, [{ seq: 1, status: "answered" }]));
-		open();
+		let clock = AT + 60_000;
+		open({ now: () => clock });
 		await settle();
-		view?.agentWorks({ workingSinceMs: AT });
+		view?.agentWorks(true);
 		const status = host.querySelector(".chat__status")!;
-		expect(status.textContent).toBe("Working · active 1m ago");
+		expect(status.textContent).toBe(t("chat.status.working"));
+		for (clock of [AT + 61_000, AT + 67_000]) {
+			view?.told();
+			await settle();
+			expect(status.textContent).toBe("Working · active just now");
+		}
+		view?.agentWorks({ workingSinceMs: AT });
 		view?.told();
 		await settle();
-		expect(status.textContent).toBe("Working · “Running tests”");
+		expect(status.querySelector(".talk__report")?.textContent).toBe(update);
 		expect(words()).toEqual(["Check the build"]);
 		view?.told();
 		await settle();

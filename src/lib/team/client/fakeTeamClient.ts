@@ -147,7 +147,7 @@ function page(messages: readonly TeamMessage[], range: TeamRange, limit: number)
 		more = after.length > picked.length;
 	}
 	const receipts = picked.flatMap(({ seq, receipt }) =>
-		receipt === "inSession" ? [{ seq, status: "sent", inSession: true }] : receipt ? [{ seq, status: receipt }] : []);
+		receipt ? [receipt === "inSession" ? { seq, status: "sent", inSession: true } : { seq, status: receipt }] : []);
 	const agentDeliveries = picked.flatMap(({ seq, agentDelivery }) => agentDelivery ? [{ seq, ...agentDelivery }] : []);
 	return { answer: "messages", with: { messages: picked.map(wireMessage), more, receipts, agentDeliveries } };
 }

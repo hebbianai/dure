@@ -498,7 +498,7 @@ export const team: Record<string, string> = {
 	"team.alert.summaryMore": "还有 {count} 条",
 	"team.rail.unread": "{count} 条未读",
 	"team.message.receipt.saved": "已保存到 Dure",
-	"team.message.receipt.inSession": "已送达聊天",
+	"team.message.receipt.inSession": "已送达",
 	"team.message.receipt.read": "已读",
 	"team.message.receipt.answered": "已回复",
 	"team.message.receipt.waits": "你的消息在等待",
