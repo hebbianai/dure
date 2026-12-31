@@ -19,13 +19,9 @@ import type {
 import { listenWhenReady as listen } from "@/lib/platform/tauriBridge";
 import type {
 	DurePluginCatalogSnapshotV2,
-	DurePluginLegacyCatalogEntry,
 	DurePluginSettingsSnapshot,
 	DurePluginSettingsTargetV2,
 } from "@/lib/plugins/durePlugins";
-
-export const durePluginCatalog = () =>
-	invoke<DurePluginLegacyCatalogEntry[]>("dure_plugin_catalog");
 
 export const durePluginCatalogV2 = () =>
 	invoke<DurePluginCatalogSnapshotV2>("dure_plugin_catalog_v2");
@@ -59,7 +55,7 @@ export interface DurePluginPermissionTargetRequest {
 	workspace_root: string;
 }
 
-export interface DurePluginPermissionMutationRequest
+interface DurePluginPermissionMutationRequest
 	extends DurePluginPermissionTargetRequest {
 	request_id: string;
 	expected_record_revision: string;
@@ -81,7 +77,7 @@ export interface DurePluginPermissionDisableRequest
 	request_id: string;
 }
 
-export type DurePluginPermissionReviewComparison =
+type DurePluginPermissionReviewComparison =
 	| { status: "no_reviewed_plan" }
 	| {
 			status: "matches_reviewed_projection";
@@ -97,7 +93,7 @@ export type DurePluginPermissionReviewComparison =
 			reviewed_plan_digest: string;
 	  };
 
-export interface DurePluginPermissionReviewSnapshot {
+interface DurePluginPermissionReviewSnapshot {
 	current: PluginPermissionReviewProjectionV2;
 	comparison: DurePluginPermissionReviewComparison;
 }
@@ -114,11 +110,11 @@ export interface DurePluginPermissionSnapshot {
 	enabled: boolean;
 }
 
-export type DurePluginPermissionDisableRequestPersistence =
+type DurePluginPermissionDisableRequestPersistence =
 	| "recorded"
 	| "retirement_repair_no_transition";
 
-export type DurePluginPermissionRuntimeRetirement = "succeeded" | "failed";
+type DurePluginPermissionRuntimeRetirement = "succeeded" | "failed";
 
 export interface DurePluginPermissionDisableReceipt
 	extends DurePluginPermissionSnapshot {

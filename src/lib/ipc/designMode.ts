@@ -14,9 +14,6 @@ export const designModeOpenBrowser = (
 	nonce: string,
 ) => invoke<string>("design_mode_open_browser", { url, script, nonce });
 
-export const designModeCloseBrowser = () =>
-	invoke<void>("design_mode_close_browser");
-
 /** 집은 요소를 크롭해 PNG로 저장하고 경로를 돌려준다. 화면 기록 권한이 없으면
  *  실패하고, 호출자는 그것을 무시하고 진행한다(fail-open). */
 export const designModeScreenshot = (rect: {

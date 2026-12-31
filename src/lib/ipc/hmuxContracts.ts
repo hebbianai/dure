@@ -14,7 +14,7 @@ import type { ManagedCreateAdvanceResolution } from "@/lib/hmux/managed/managedC
 import type { ManagedRehostTargetReceiptV1 } from "@/lib/hmux/managed/managedRehostTargetReceipt";
 import type { Provider, TerminalEnvironment } from "@/types";
 
-export type HmuxWorkingDirectorySource =
+type HmuxWorkingDirectorySource =
 	| "launch_fallback"
 	| "osc7"
 	| "process_inspection";
@@ -167,7 +167,7 @@ export interface HmuxConnectionDiagnosticEvent {
 	details?: Record<string, unknown>;
 }
 
-export interface HmuxSessionRetirementPolicy {
+interface HmuxSessionRetirementPolicy {
 	kind: "after_graceful_last_client_departure_v1";
 	gracePeriodMs: number;
 }
