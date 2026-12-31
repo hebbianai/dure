@@ -61,6 +61,22 @@ Object.defineProperty(globalThis.navigator, "locks", {
 // jsdom 환경(.test.tsx)용 브라우저 API 폴리필 — radix scroll-area 등이 요구한다.
 // node 환경 테스트는 window가 없어 이 블록을 건너뛴다.
 if (typeof window !== "undefined") {
+  // jsdom has no layout. Treat mocked element sizes as borderless so viewport
+  // reads (client size) and row measurements (offset size) agree.
+  Object.defineProperties(Element.prototype, {
+    clientWidth: {
+      configurable: true,
+      get(this: Element) {
+        return this instanceof HTMLElement ? this.offsetWidth : 0;
+      },
+    },
+    clientHeight: {
+      configurable: true,
+      get(this: Element) {
+        return this instanceof HTMLElement ? this.offsetHeight : 0;
+      },
+    },
+  });
   if (!("ResizeObserver" in window)) {
     class ResizeObserverStub {
       observe() {}
