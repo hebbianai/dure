@@ -586,6 +586,34 @@ async fn conversation_resume_uses_real_hmux() {
         );
     }
 
+    // A fork takes the same history into a conversation of its own, so it
+    // starts beside the holder (#1176).
+    let mut fork = resume_request("fork-beside-holder");
+    fork.as_object_mut()
+        .unwrap()
+        .remove("providerConversationRef");
+    fork["providerConversationFork"] = json!({ "sourceConversationRef": CONVERSATION });
+    fork["worktree"] = json!({ "kind": "dedicated", "branch": "agent/fork-beside-holder" });
+    let (_, forked) = preview_and_apply_request(&state, &fork).await;
+    assert_eq!(forked["receipt"]["state"], "succeeded", "{forked}");
+    let (fork_generation, fork_session) = generation(hmux.requests().last().unwrap());
+    let started = started_providers(&arguments, 2).await;
+    assert!(
+        started
+            .lines()
+            .last()
+            .unwrap()
+            .ends_with(&format!("fork {CONVERSATION}")),
+        "{started}"
+    );
+    assert_eq!(
+        hmux_client::probe_local_process_generation(&holder_session.provider_process).unwrap(),
+        hmux_client::LocalProcessGenerationStatus::Live,
+        "a fork must leave its source running"
+    );
+    hmux.stop(&fork_generation);
+    real_hmux::RealHmux::assert_exited(&fork_session).await;
+
     hmux.stop(&holder_generation);
     real_hmux::RealHmux::assert_exited(&holder_session).await;
     let (_, resumed) = preview_and_apply(&state, "resume-contender").await;
@@ -596,8 +624,8 @@ async fn conversation_resume_uses_real_hmux() {
     );
     let launches = hmux.requests();
     let (contender_generation, contender_session) = generation(launches.last().unwrap());
-    // Both started providers were handed the exact conversation to resume.
-    let started = started_providers(&arguments, 2).await;
+    // Every started provider was handed the exact conversation.
+    let started = started_providers(&arguments, 3).await;
     assert!(
         started.lines().all(|line| line.contains(CONVERSATION)),
         "{started}"
