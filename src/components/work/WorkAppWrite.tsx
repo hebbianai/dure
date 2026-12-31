@@ -24,18 +24,22 @@ export function WorkAppWrite({ request, requester, agentName: agent, stack }: {
 	const heading = useId();
 	const today = useLocalDayTick();
 	const [busy, setBusy] = useState(false);
-	const [failed, setFailed] = useState(false);
+	const [failure, setFailure] = useState<"offline" | "uncertain">();
 	const { held, answers, pressHandlers } = useHeldAnswers(stack, [agent, project]);
 	const [beforeAgent, afterAgent] = tAround("work.appWrite.warning", "agent");
 	const [beforeProject, afterProject] = tAround("work.appWrite.question", "project");
 	const answer = async (approve: boolean) => {
 		setBusy(true);
+		setFailure(undefined);
 		try {
 			// The desktop's next snapshot says what was decided, even when
 			// another window answered first or the session ended.
-			if (!await answerAppWrite(id, approve)) setFailed(true);
+			if (!await answerAppWrite(id, approve)) {
+				setFailure("offline");
+				setBusy(false);
+			}
 		} catch {
-			setFailed(true);
+			setFailure("uncertain");
 		}
 	};
 	return (
@@ -46,6 +50,7 @@ export function WorkAppWrite({ request, requester, agentName: agent, stack }: {
 		>
 			<h3 id={heading} className="font-medium">
 				{status === "waiting" && <ActivityDot activity="blocked" decorative />} <bdi>{name}</bdi> · <code>{tool}</code>
+				{status === "waiting" && <span className="font-normal text-muted-foreground"> · {t("work.appWrite.asked", { time: dayAndClockIn(currentLang(), request.askedMs, today) })}</span>}
 			</h3>
 			<p className="text-muted-foreground" dir="ltr">{address}</p>
 			{status === "waiting" ? (
@@ -58,7 +63,7 @@ export function WorkAppWrite({ request, requester, agentName: agent, stack }: {
 					</div>}
 					<pre className="select-text whitespace-pre-wrap rounded-md bg-muted p-2" dir="ltr">{request.arguments}</pre>
 					<p className="font-medium">{beforeProject}<bdi>{project}</bdi>{afterProject}</p>
-					<ErrorText>{failed && t("work.appWrite.uncertain")}</ErrorText>
+					<ErrorText>{failure && t(`work.appWrite.${failure}`)}</ErrorText>
 					<div className="mt-1 flex flex-wrap gap-2">
 						<Button type="button" size="sm" variant="outline" aria-disabled={held || undefined} disabled={busy}
 							onClick={(event) => { if (answers(event)) void answer(false); }}>

@@ -4,7 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkReviewAsks } from "@/components/work/WorkAgentAsks";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
+import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import type { AppWriteRequest } from "@/lib/ipc/appWrites";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -42,6 +43,9 @@ it("shows service text as data and names the local agent, project and full addre
 	const { container } = render(<WorkReviewAsks agent={agent} />);
 	expect(readNeedsPerson().get(agent.id)).toEqual({ reason: "approval", sinceMs: request.askedMs });
 	expect(screen.getByRole("heading").textContent).toContain("Notes · comment");
+	expect(screen.getByRole("heading").textContent).toContain(t("work.appWrite.asked", {
+		time: dayAndClockIn(currentLang(), request.askedMs, Date.now()),
+	}));
 	expect(screen.getByText(request.address)).toBeTruthy();
 	expect(container.textContent).toContain(t("work.appWrite.warning", { agent: "Editor" }));
 	expect(container.textContent).toContain(t("work.appWrite.question", { project: "Garden" }));
@@ -68,6 +72,17 @@ it("holds a new request, rejects a press started before the hold ended and answe
 	fireEvent.click(allow());
 	fireEvent.click(allow());
 	expect(answer).toHaveBeenCalledExactlyOnceWith("b".repeat(32), true);
+});
+
+it("allows a new press only when the desktop confirms nothing was sent", async () => {
+	answer.mockResolvedValueOnce(false);
+	render(<WorkReviewAsks agent={agent} />);
+	stand();
+	await act(async () => { fireEvent.click(allow()); });
+	expect(screen.getByRole("alert").textContent).toBe(t("work.appWrite.offline"));
+	expect(answer).toHaveBeenCalledTimes(1);
+	await act(async () => { fireEvent.click(allow()); });
+	expect(answer).toHaveBeenCalledTimes(2);
 });
 
 it("denies only the shown request and never repeats an unconfirmed answer", async () => {

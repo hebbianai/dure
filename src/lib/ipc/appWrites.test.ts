@@ -53,8 +53,9 @@ it("withdraws stale choices when a snapshot is invalid or unavailable", async ()
 
 it("sends only the desktop ID and decision and requires a confirmed reply", async () => {
 	await vi.waitFor(() => expect(show).toHaveBeenCalled());
-	mocks.invoke.mockResolvedValueOnce(true).mockResolvedValueOnce("yes");
+	mocks.invoke.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce("yes");
 	expect(await answerAppWrite(waiting.id, false)).toBe(true);
 	expect(mocks.invoke).toHaveBeenLastCalledWith("app_write_answer", { id: waiting.id, approve: false });
 	expect(await answerAppWrite(waiting.id, true)).toBe(false);
+	await expect(answerAppWrite(waiting.id, true)).rejects.toThrow();
 });
