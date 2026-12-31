@@ -10,34 +10,23 @@ use dure_app::app_sign_in::relay::{
 };
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, Webview};
 
-const WAIT: Duration = Duration::from_secs(90);
+const CHECK_INTERVAL: Duration = Duration::from_secs(10);
 const SHOW: Duration = Duration::from_secs(12);
 const KEEP: Duration = Duration::from_secs(300);
 const MAX_REQUESTS: usize = 32;
 
-pub(super) struct Registration<'a> {
-    app: &'a AppHandle,
-    pub live: Arc<()>,
+pub(super) struct Relay {
+    updates: bool,
 }
 
-impl<'a> Registration<'a> {
-    pub fn new(app: &'a AppHandle) -> Self {
-        Self {
-            app,
-            live: Arc::new(()),
-        }
-    }
-}
-
-impl Drop for Registration<'_> {
-    fn drop(&mut self) {
-        self.live = Arc::new(());
-        withdraw(self.app);
-    }
+// A socket can be replaced while Work is waiting. Only a current
+// registration can accept a press. The grant itself belongs to Accounts.
+pub(super) fn register(app: &AppHandle, updates: bool) -> Result<Arc<Relay>> {
+    update(app, |requests| Ok(requests.register(updates)))
 }
 
 struct Proposal {
@@ -45,7 +34,7 @@ struct Proposal {
     project: Project,
     connection: ConnectionIdV1,
     revision: u64,
-    live: Weak<()>,
+    updates: bool,
     name: String,
     address: String,
     host: String,
@@ -61,7 +50,8 @@ enum Status {
     Sending,
     Allowed,
     Denied,
-    Expired,
+    Reconnect,
+    Refused,
     Changed,
     NoAccess,
     Uncertain,
@@ -72,11 +62,12 @@ struct Card {
     ticket: String,
     proposal: Arc<Proposal>,
     asked_ms: u64,
-    expires: Instant,
     repeat: bool,
     status: Status,
     ended: Option<(Instant, u64)>,
     result: Option<CustomToolResultV1>,
+    collected: bool,
+    notify: Option<relay::Check>,
 }
 
 fn now_ms() -> u64 {
@@ -95,13 +86,36 @@ fn nonce() -> Result<String> {
 // Keep JSON escapes intact. Reveal directional overrides, zero-width marks
 // and other non-printing characters even when they occur in a property name.
 fn visible(text: &str) -> String {
+    static MARK: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\p{M}").expect("Unicode mark"));
+    static PICTOGRAPH: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"\p{Extended_Pictographic}").expect("Unicode pictograph")
+    });
+    let emoji = |ch: char| !ch.is_ascii() && PICTOGRAPH.is_match(ch.encode_utf8(&mut [0; 4]));
     let mut shown = String::new();
-    for ch in text.chars() {
-        if matches!(ch, '"' | '\'' | '\\' | '\n') {
+    let mut chars = text.chars().peekable();
+    let mut previous = None;
+    let mut after_emoji = false;
+    while let Some(ch) = chars.next() {
+        let variation = ch == '\u{fe0f}'
+            && (previous.is_some_and(emoji)
+                || (matches!(previous, Some('0'..='9' | '#' | '*'))
+                    && chars.peek() == Some(&'\u{20e3}')));
+        let hidden = matches!(ch, '\u{034f}' | '\u{180b}'..='\u{180d}' | '\u{180f}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
+        if hidden && !variation {
+            shown.extend(ch.escape_unicode());
+        } else if matches!(ch, '"' | '\'' | '\\' | '\n')
+            || (!ch.is_ascii() && MARK.is_match(ch.encode_utf8(&mut [0; 4])))
+            || (after_emoji && ch == '\u{200d}' && chars.peek().copied().is_some_and(emoji))
+        {
             shown.push(ch);
         } else {
             shown.extend(ch.escape_debug());
         }
+        after_emoji =
+            emoji(ch) || (after_emoji && (variation || matches!(ch, '\u{1f3fb}'..='\u{1f3ff}')));
+        previous = Some(ch);
     }
     shown
 }
@@ -121,6 +135,17 @@ impl Card {
     }
 
     fn end(&mut self, status: Status) {
+        if self.proposal.updates {
+            self.notify = nonce().ok().map(|id| {
+                // Only pre-handoff failures become Changed or Reconnect.
+                // A 401 from the call itself gets the ordinary notice.
+                if matches!(status, Status::Changed | Status::Reconnect) {
+                    relay::Check::Closed(id)
+                } else {
+                    relay::Check::Answered(id)
+                }
+            });
+        }
         self.status = status;
         self.ended = Some((Instant::now(), now_ms()));
     }
@@ -131,6 +156,11 @@ impl Card {
                 self.result = Some(result);
                 Status::Allowed
             }
+            Answer::Refused(reason) => {
+                self.result = Some(reason);
+                Status::Refused
+            }
+            Answer::Reconnect => Status::Reconnect,
             Answer::Changed => Status::Changed,
             Answer::NoAccess => Status::NoAccess,
             _ => Status::Uncertain,
@@ -142,25 +172,12 @@ impl Card {
         if self.status == Status::Waiting {
             self.end(Status::Changed);
         }
-        if self.status == Status::Allowed {
-            // Results still belong to the grant that produced them.
-            self.result = None;
-        }
+        // Service text belongs only to the grant that produced it.
+        self.result = None;
     }
 
-    fn expire(&mut self, now: Instant) {
-        if self.status == Status::Waiting && now >= self.expires {
-            self.end(Status::Expired);
-        }
-    }
-
-    fn press(&mut self, approve: bool, now: Instant) -> Result<Option<Arc<Proposal>>> {
-        self.expire(now);
+    fn press(&mut self, approve: bool) -> Result<Option<Arc<Proposal>>> {
         if self.status != Status::Waiting {
-            return Err("unavailable");
-        }
-        if self.proposal.live.strong_count() == 0 {
-            self.end(Status::Changed);
             return Err("unavailable");
         }
         if !approve {
@@ -169,6 +186,11 @@ impl Card {
         }
         self.status = Status::Sending;
         Ok(Some(Arc::clone(&self.proposal)))
+    }
+
+    fn needs_notice(&self) -> bool {
+        !self.collected
+            && (!matches!(self.status, Status::Allowed | Status::Refused) || self.result.is_some())
     }
 
     fn collect(
@@ -181,15 +203,19 @@ impl Card {
         if &p.caller != caller || &p.project != project || &p.connection != connection {
             return Answer::Uncertain;
         }
-        self.expire(Instant::now());
+        self.collected = self.ended.is_some();
         // The decision survives a relay renewal. Only the service's data is
         // single-use and tied to the original grant.
         match self.status {
-            Status::Denied | Status::Expired => Answer::Declined,
+            Status::Denied => Answer::Declined,
             Status::Changed => Answer::Changed,
+            Status::Reconnect => Answer::Reconnect,
             Status::NoAccess => Answer::NoAccess,
-            _ if self.proposal.live.strong_count() == 0 => Answer::Uncertain,
             Status::Waiting | Status::Sending => Answer::Pending(self.ticket.clone()),
+            Status::Refused => self
+                .result
+                .take()
+                .map_or(Answer::Uncertain, Answer::Refused),
             Status::Allowed => self
                 .result
                 .take()
@@ -200,47 +226,96 @@ impl Card {
 }
 
 #[derive(Default)]
-pub(super) struct Requests(Vec<Card>);
+pub(super) struct Requests {
+    cards: Vec<Card>,
+    relay: Weak<Relay>,
+}
+
+enum Press {
+    Offline,
+    Denied,
+    Send(Arc<Proposal>),
+}
 
 impl Requests {
+    fn register(&mut self, updates: bool) -> Arc<Relay> {
+        let relay = Arc::new(Relay { updates });
+        self.relay = Arc::downgrade(&relay);
+        relay
+    }
+
+    fn online(&self) -> bool {
+        self.relay.strong_count() > 0
+    }
+
+    fn press(&mut self, id: &str, approve: bool) -> Result<Press> {
+        let online = self.online();
+        let card = self
+            .cards
+            .iter_mut()
+            .find(|c| c.id == id && c.status == Status::Waiting)
+            .ok_or("unavailable")?;
+        if !online {
+            return Ok(Press::Offline);
+        }
+        Ok(card.press(approve)?.map_or(Press::Denied, Press::Send))
+    }
+
     fn insert(&mut self, proposal: Proposal) -> Result<String> {
-        let now = Instant::now();
         let same_agent = |c: &&Card| c.proposal.caller.agent == proposal.caller.agent;
-        if self.0.len() >= MAX_REQUESTS
-            || self.0.iter().filter(same_agent).any(|c| c.ended.is_none())
+        if self.cards.iter().filter(|c| c.ended.is_none()).count() >= MAX_REQUESTS
+            || self
+                .cards
+                .iter()
+                .filter(same_agent)
+                .any(|c| c.ended.is_none())
         {
             return Err("unavailable");
         }
-        let repeat = self.0.iter().filter(same_agent).any(|c| {
+        let repeat = self.cards.iter().filter(same_agent).any(|c| {
             c.status == Status::Uncertain
                 && c.proposal.connection == proposal.connection
                 && c.proposal.tool.name == proposal.tool.name
         });
+        // Answers have a separate budget. A busy agent cannot take the
+        // last slot for a new request. Discard collected replies first.
+        if self.cards.len() >= 2 * MAX_REQUESTS {
+            let index = self
+                .cards
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| c.ended.map(|(at, _)| ((!c.collected, at), i)))
+                .min()
+                .ok_or("unavailable")?
+                .1;
+            self.cards.remove(index);
+        }
         let ticket = nonce()?;
-        self.0.push(Card {
+        self.cards.push(Card {
             id: nonce()?,
             ticket: ticket.clone(),
             proposal: Arc::new(proposal),
             asked_ms: now_ms(),
-            expires: now + WAIT,
             repeat,
             status: Status::Waiting,
             ended: None,
             result: None,
+            collected: false,
+            notify: None,
         });
         Ok(ticket)
     }
 
     fn tick(&mut self, previous: Instant, now: Instant) -> bool {
         let mut refresh = false;
-        for card in &mut self.0 {
-            card.expire(now);
+        for card in &self.cards {
             if let Some((at, _)) = card.ended {
                 refresh |= at >= previous || (previous < at + SHOW && now >= at + SHOW);
             }
         }
-        self.0
-            .retain(|c| c.ended.is_none_or(|(at, _)| now.duration_since(at) < KEEP));
+        self.cards.retain(|c| {
+            !c.collected || c.ended.is_none_or(|(at, _)| now.duration_since(at) < KEEP)
+        });
         refresh
     }
 }
@@ -255,10 +330,12 @@ fn changed(app: &AppHandle) {
     let _ = app.emit("app-write-requests-changed", ());
 }
 
-pub(super) fn withdraw(app: &AppHandle) {
+pub(super) fn revalidate(app: &AppHandle, book: &super::Accounts<impl super::accounts::Vault>) {
     let _ = update(app, |requests| {
-        for card in &mut requests.0 {
-            card.withdraw();
+        for card in &mut requests.cards {
+            if !card.proposal.current(book) {
+                card.withdraw();
+            }
         }
         Ok(())
     });
@@ -269,7 +346,7 @@ pub(super) fn ask(
     app: &AppHandle,
     query: Query,
     revision: u64,
-    live: &Weak<()>,
+    live: &Weak<Relay>,
     tools: Vec<Tool>,
     marks: Option<Value>,
     deadline: Instant,
@@ -294,20 +371,20 @@ pub(super) fn ask(
         || {},
         |book| {
             let row = book.find(&query.connection_id)?;
-            if revision != book.revision || !row.permits(Service::Custom, &query.project) {
+            if revision != row.revision || !row.permits(Service::Custom, &query.project) {
                 return Err("unavailable");
             }
             update(app, |requests| {
-                if live.strong_count() == 0 || Instant::now() >= deadline {
+                if !live.ptr_eq(&requests.relay) || Instant::now() >= deadline {
                     return Err("unavailable");
                 }
-                let start = requests.0.is_empty();
+                let start = requests.cards.is_empty();
                 let ticket = requests.insert(Proposal {
                     caller,
                     project: query.project,
                     connection: query.connection_id,
                     revision,
-                    live: live.clone(),
+                    updates: live.upgrade().ok_or("unavailable")?.updates,
                     name: row.name.clone(),
                     address: row.address.clone(),
                     host: row.label(),
@@ -320,6 +397,7 @@ pub(super) fn ask(
         },
     )?;
     changed(app);
+    tauri::async_runtime::spawn(watch(app.clone(), ticket.clone()));
     if start {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -329,8 +407,18 @@ pub(super) fn ask(
                 let tick = update(&app, |requests| {
                     let now = Instant::now();
                     let refresh = requests.tick(previous, now);
+                    for card in &mut requests.cards {
+                        if let Some(check) = card.notify.take().filter(|_| card.needs_notice()) {
+                            tauri::async_runtime::spawn(notice(
+                                app.clone(),
+                                check,
+                                card.id.clone(),
+                                Arc::clone(&card.proposal),
+                            ));
+                        }
+                    }
                     previous = now;
-                    Ok((requests.0.is_empty(), refresh))
+                    Ok((requests.cards.is_empty(), refresh))
                 });
                 match tick {
                     Ok((false, true)) => changed(&app),
@@ -343,48 +431,127 @@ pub(super) fn ask(
     Ok(Answer::Pending(ticket))
 }
 
-pub(super) fn result(app: &AppHandle, query: &Query, caller: &Caller, ticket: &str) -> Answer {
-    update(app, |requests| {
-        let card = requests
-            .0
-            .iter_mut()
-            .find(|c| c.ticket == ticket)
-            .ok_or("unavailable")?;
-        Ok(card.collect(caller, &query.project, &query.connection_id))
-    })
-    .unwrap_or(Answer::Uncertain)
+// Never hold either lock across an inspection. Only an affirmative end
+// for the original session can retire a still-waiting card.
+async fn watch(app: AppHandle, ticket: String) {
+    loop {
+        tokio::time::sleep(CHECK_INTERVAL).await;
+        let Ok(proposal) = update(&app, |requests| {
+            requests
+                .cards
+                .iter()
+                .find(|c| c.ticket == ticket && !c.collected)
+                .map(|c| Arc::clone(&c.proposal))
+                .ok_or("unavailable")
+        }) else {
+            return;
+        };
+        if proposal.ended().await {
+            let _ = update(&app, |requests| {
+                if let Some(card) = requests
+                    .cards
+                    .iter_mut()
+                    .find(|c| c.ticket == ticket && !c.collected)
+                {
+                    card.withdraw();
+                    card.collected = true;
+                }
+                Ok(())
+            });
+            changed(&app);
+            return;
+        }
+    }
+}
+
+// This runs inline on the relay. Never wait on the credential store or
+// leave a worker that can take the single-use answer after a busy reply.
+pub(super) fn result(state: &Mail, query: &Query, caller: &Caller, ticket: &str) -> Answer {
+    let Ok(owner) = state.owner.try_lock() else {
+        return Answer::Retry;
+    };
+    let Some(owner) = owner.as_ref() else {
+        return Answer::Uncertain;
+    };
+    let Ok(mut requests) = state.requests.try_lock() else {
+        return Answer::Retry;
+    };
+    let Some(card) = requests.cards.iter_mut().find(|c| c.ticket == ticket) else {
+        return Answer::Uncertain;
+    };
+    if !card.proposal.current(&owner.accounts) {
+        card.withdraw();
+    }
+    card.collect(caller, &query.project, &query.connection_id)
 }
 
 impl Proposal {
     fn current<S: super::accounts::Vault>(&self, book: &super::Accounts<S>) -> bool {
-        self.live.strong_count() > 0
-            && book.revision == self.revision
-            && book.find(&self.connection).is_ok_and(|row| {
-                row.address == self.address && row.permits(Service::Custom, &self.project)
-            })
+        book.find(&self.connection).is_ok_and(|row| {
+            row.revision == self.revision
+                && row.address == self.address
+                && row.permits(Service::Custom, &self.project)
+        })
     }
 
-    fn send(&self, app: &AppHandle) -> Answer {
-        let token = access(app, relay::changed, |book| {
-            if !self.current(book) {
-                return Err("unavailable");
-            }
-            book.token(&self.connection)
-        });
-        let Ok(token) = token else {
-            return Answer::Changed;
+    async fn check(&self, check: relay::Check) -> Option<bool> {
+        relay::check_write(&self.caller, &self.project, &self.connection, check).await
+    }
+
+    async fn ended(&self) -> bool {
+        // The local Host may be gone before the backend can read its exit.
+        let root = hmux_client::ProcessDescriptor {
+            process_id: self.caller.pid,
+            start_marker: self.caller.start_marker.clone(),
         };
-        if tauri::async_runtime::block_on(relay::current_write(
-            &self.caller,
-            &self.project,
+        matches!(
+            hmux_client::probe_local_process_generation(&root),
+            Ok(hmux_client::LocalProcessGenerationStatus::Absent)
+        ) || (self.updates && self.check(relay::Check::Waiting).await == Some(false))
+    }
+
+    fn caller_current(&self) -> bool {
+        tauri::async_runtime::block_on(self.check(relay::Check::Current)) == Some(true)
+    }
+
+    fn send(&self, app: &AppHandle) -> Option<Answer> {
+        let answer = self.attempt(app)?;
+        if matches!(answer, Answer::Reconnect) {
+            // Show Sign in again in Settings immediately. As on a read, let
+            // the relay return the reason before it drops the old grant.
+            return Some(access(app, || {}, |book| self.expire(book)).unwrap_or(Answer::Changed));
+        }
+        Some(answer)
+    }
+
+    fn expire(&self, book: &mut super::Accounts<impl super::accounts::Vault>) -> Result<Answer> {
+        super::finish(
+            book,
             &self.connection,
-        ))
-        .is_none()
-        {
-            return Answer::Changed;
+            self.revision,
+            true,
+            Err(oauth::Error::Reconnect),
+        )
+    }
+
+    fn attempt(&self, app: &AppHandle) -> Option<Answer> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let token = match super::write_token(
+            app,
+            &self.connection,
+            &self.project,
+            self.revision,
+            deadline,
+        ) {
+            Ok(token) => token,
+            Err(oauth::Error::Reconnect) => return Some(Answer::Reconnect),
+            Err(_) => return Some(Answer::Changed),
+        };
+        if !self.caller_current() {
+            return self.while_offline(app);
         }
         let sent = std::cell::Cell::new(false);
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let unavailable = std::cell::Cell::new(false);
         let response = oauth::custom::write(
             &token,
             &self.tool,
@@ -394,13 +561,11 @@ impl Proposal {
             || {
                 // After the last tools/list page and DNS lookup, immediately before
                 // the only tools/call. Never use the read path's token retry here.
+                if !self.caller_current() {
+                    unavailable.set(true);
+                    return false;
+                }
                 if sent.get()
-                    || tauri::async_runtime::block_on(relay::current_write(
-                        &self.caller,
-                        &self.project,
-                        &self.connection,
-                    ))
-                    .is_none()
                     || access(app, || {}, |book| Ok(self.current(book))) != Ok(true)
                     || Instant::now() >= deadline
                 {
@@ -410,11 +575,26 @@ impl Proposal {
                 true
             },
         );
-        Self::outcome(
+        if unavailable.get() && !sent.get() {
+            return self.while_offline(app);
+        }
+        Some(Self::outcome(
             response,
             sent.get(),
             access(app, || {}, |book| Ok(self.current(book))) == Ok(true),
-        )
+        ))
+    }
+
+    fn while_offline(&self, app: &AppHandle) -> Option<Answer> {
+        // Only a failure before handoff may return the card to Waiting.
+        if update(app, |requests| Ok(requests.online())) == Ok(false)
+            || (self.updates
+                && tauri::async_runtime::block_on(self.check(relay::Check::Waiting)).is_none())
+        {
+            None
+        } else {
+            Some(Answer::Changed)
+        }
     }
 
     fn outcome(
@@ -424,6 +604,10 @@ impl Proposal {
     ) -> Answer {
         match response {
             Ok(answer) if current && sent => answer,
+            // Local expiry or a rejected sign-in during tool discovery
+            // means no call went out. Never invite a repeat after handoff.
+            Err(oauth::Error::SignIn) => Answer::Reconnect,
+            Err(oauth::Error::Reconnect) if !sent => Answer::Reconnect,
             Err(oauth::Error::Forbidden | oauth::Error::Reconnect) => Answer::NoAccess,
             _ if sent => Answer::Uncertain,
             _ => Answer::Changed,
@@ -438,7 +622,7 @@ pub(crate) fn app_write_requests(app: AppHandle, webview: Webview) -> Result<Vec
     }
     update(&app, |requests| {
         Ok(requests
-            .0
+            .cards
             .iter()
             .filter(|c| c.ended.is_none_or(|(at, _)| at.elapsed() < SHOW))
             .map(Card::view)
@@ -456,32 +640,59 @@ pub(crate) async fn app_write_answer(
     if !mail_supported(webview) {
         return Err("unavailable");
     }
-    let proposal = update(&app, |requests| {
-        requests
-            .0
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or("unavailable")?
-            .press(approve, Instant::now())
-    })?;
+    let pressed = update(&app, |requests| requests.press(&id, approve))?;
     changed(&app);
-    if let Some(proposal) = proposal {
-        let owner = app.clone();
-        let answer = tauri::async_runtime::spawn_blocking(move || proposal.send(&owner))
-            .await
-            .unwrap_or(Answer::Uncertain);
-        update(&app, |requests| {
-            let card = requests
-                .0
-                .iter_mut()
-                .find(|c| c.id == id)
-                .ok_or("unavailable")?;
-            card.finish(answer);
-            Ok(())
-        })?;
-        changed(&app);
+    let proposal = match pressed {
+        Press::Offline => return Ok(false),
+        Press::Denied => return Ok(true),
+        Press::Send(proposal) => proposal,
+    };
+    let owner = app.clone();
+    let answer = tauri::async_runtime::spawn_blocking(move || proposal.send(&owner))
+        .await
+        .unwrap_or(Some(Answer::Uncertain));
+    // Revalidate and publish under the same lock order as account edits.
+    let finished = access(
+        &app,
+        || {},
+        |book| {
+            update(&app, |requests| {
+                let card = requests
+                    .cards
+                    .iter_mut()
+                    .find(|c| c.id == id)
+                    .ok_or("unavailable")?;
+                if let Some(answer) = answer {
+                    card.finish(answer);
+                } else {
+                    card.status = Status::Waiting;
+                }
+                if card.collected || !card.proposal.current(book) {
+                    card.withdraw();
+                }
+                Ok(card.ended.is_some())
+            })
+        },
+    )?;
+    changed(&app);
+    Ok(finished)
+}
+
+async fn notice(app: AppHandle, check: relay::Check, id: String, proposal: Arc<Proposal>) {
+    // Retry only the idempotent inbox notice, never the service call.
+    for delay in [0, 1, 3, 10, 30].into_iter().chain(std::iter::repeat(60)) {
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+        if update(&app, |requests| {
+            Ok(requests
+                .cards
+                .iter()
+                .any(|c| c.id == id && c.needs_notice()))
+        }) != Ok(true)
+            || proposal.check(check.clone()).await == Some(true)
+        {
+            return;
+        }
     }
-    Ok(true)
 }
 
 #[cfg(test)]
@@ -489,9 +700,9 @@ mod tests {
     use super::*;
     use dure_app::{AgentIdV1, AgentSpawnParentV1, ProjectIdV1};
 
-    fn proposal(live: &Arc<()>) -> Proposal {
+    fn proposal() -> Proposal {
         Proposal {
-            live: Arc::downgrade(live),
+            updates: true,
             caller: Caller {
                 agent: AgentIdV1::new("agent-a").unwrap(),
                 session: AgentSpawnParentV1 {
@@ -523,13 +734,48 @@ mod tests {
     }
 
     #[test]
-    fn ticket_only_reads_the_result_and_two_windows_cannot_both_send() {
-        let live = Arc::new(());
+    fn a_late_answer_still_needs_a_press() {
         let mut queue = Requests::default();
-        let ticket = queue.insert(proposal(&live)).unwrap();
-        assert!(queue.insert(proposal(&live)).is_err());
-        let mut card = queue.0.pop().unwrap();
-        let p = proposal(&live);
+        let start = Instant::now();
+        queue.insert(proposal()).unwrap();
+        queue.tick(start, start + Duration::from_secs(180));
+        let card = &mut queue.cards[0];
+        assert!(card.status == Status::Waiting);
+        assert!(card.press(true).unwrap().is_some());
+    }
+
+    #[test]
+    fn combining_marks_are_readable_but_hidden_direction_changes_are_visible() {
+        let text = "สวัสดี नमस्ते 👩‍💻 👩🏽‍💻 ❤️ ❤️‍🔥 🏳️‍🌈 1️⃣";
+        assert_eq!(visible(text), text);
+        for ch in [
+            '\u{34f}',
+            '\u{180b}',
+            '\u{180c}',
+            '\u{180d}',
+            '\u{180f}',
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{e0100}',
+            '\u{e01ef}',
+        ] {
+            assert_eq!(
+                visible(&format!("a{ch}")),
+                format!("a{}", ch.escape_unicode())
+            );
+        }
+        assert_eq!(visible("❤️\u{fe0f}"), "❤️\\u{fe0f}");
+        assert_eq!(visible("x\u{200d}💻"), "x\\u{200d}💻");
+        assert_eq!(visible("a\u{202e}b\u{2066}"), "a\\u{202e}b\\u{2066}");
+    }
+
+    #[test]
+    fn ticket_only_reads_the_result_and_two_windows_cannot_both_send() {
+        let mut queue = Requests::default();
+        let ticket = queue.insert(proposal()).unwrap();
+        assert!(queue.insert(proposal()).is_err());
+        let mut card = queue.cards.pop().unwrap();
+        let p = proposal();
         assert_ne!(card.id, ticket);
         assert!(matches!(
             card.collect(&p.caller, &p.project, &p.connection),
@@ -540,14 +786,7 @@ mod tests {
         let shown = view["arguments"].as_str().unwrap();
         assert!(shown.contains("\\u{202e}") && shown.contains("\\u{200b}"));
         let guard = std::sync::Mutex::new(card);
-        let press = || {
-            guard
-                .lock()
-                .unwrap()
-                .press(true, Instant::now())
-                .ok()
-                .flatten()
-        };
+        let press = || guard.lock().unwrap().press(true).ok().flatten();
         let (a, b) = std::thread::scope(|s| {
             let first = s.spawn(press);
             (press(), first.join().unwrap())
@@ -556,21 +795,20 @@ mod tests {
         assert_eq!(a.or(b).unwrap().arguments, p.arguments);
         let mut card = guard.into_inner().unwrap();
         card.end(Status::Uncertain);
-        assert!(card.press(true, Instant::now()).is_err());
-        queue.0.push(card);
+        assert!(card.press(true).is_err());
+        queue.cards.push(card);
         queue.insert(p).unwrap();
-        assert!(queue.0[1].repeat);
+        assert!(queue.cards[1].repeat);
     }
 
     #[test]
-    fn denial_expiry_or_desktop_shutdown_never_leave_an_approval() {
-        let live = Arc::new(());
+    fn denial_never_leaves_an_approval() {
         let mut queue = Requests::default();
         {
-            queue.insert(proposal(&live)).unwrap();
-            let card = queue.0.last_mut().unwrap();
-            assert!(card.press(false, Instant::now()).unwrap().is_none());
-            let p = proposal(&live);
+            queue.insert(proposal()).unwrap();
+            let card = queue.cards.last_mut().unwrap();
+            assert!(card.press(false).unwrap().is_none());
+            let p = proposal();
             let mut other = p.caller.clone();
             other.start_marker = "replacement".into();
             assert!(matches!(
@@ -582,85 +820,230 @@ mod tests {
                 Answer::Declined
             ));
         }
-        queue.insert(proposal(&live)).unwrap();
-        let card = queue.0.last_mut().unwrap();
-        assert!(card.press(true, card.expires).is_err());
-        assert!(card.status == Status::Expired);
-        queue.insert(proposal(&live)).unwrap();
-        drop(live);
-        assert!(queue
-            .0
-            .last_mut()
-            .unwrap()
-            .press(true, Instant::now())
-            .is_err());
     }
 
     #[test]
-    fn denial_and_expiry_remain_declined_on_repeated_lookups() {
-        let live = Arc::new(());
-        let p = proposal(&live);
+    fn a_renewal_on_another_connection_keeps_the_request_and_service_data() {
+        let mut p = proposal();
+        let (mut book, id) =
+            super::super::accounts::tests::custom_book(&p.address, p.project.clone());
+        p.revision = book.find(&id).unwrap().revision;
+        p.connection = id;
         let mut requests = Requests::default();
-        for expired in [false, true] {
-            requests.insert(proposal(&live)).unwrap();
-            let card = requests.0.last_mut().unwrap();
-            if expired {
-                card.expire(card.expires);
-            } else {
-                card.press(false, Instant::now()).unwrap();
-            }
-            for _ in 0..2 {
-                assert!(matches!(
-                    card.collect(&p.caller, &p.project, &p.connection),
-                    Answer::Declined
-                ));
-            }
+        let first = requests.register(true);
+        requests.insert(p).unwrap();
+        let p = Arc::clone(&requests.cards[0].proposal);
+        super::super::accounts::tests::renew_other(&mut book);
+        drop(first);
+        let _reconnected = requests.register(true);
+        assert!(p.current(&book));
+        let id = requests.cards[0].id.clone();
+        assert!(matches!(requests.press(&id, true), Ok(Press::Send(_))));
+        let card = &mut requests.cards[0];
+        card.finish(Answer::Refused(CustomToolResultV1 {
+            text: "invalid arguments".into(),
+        }));
+        super::super::accounts::tests::renew_other(&mut book);
+        assert!(p.current(&book));
+        assert!(
+            matches!(card.collect(&p.caller, &p.project, &p.connection), Answer::Refused(reason) if reason.text == "invalid arguments")
+        );
+        assert!(matches!(
+            card.collect(&p.caller, &p.project, &p.connection),
+            Answer::Uncertain
+        ));
+    }
+
+    #[test]
+    fn a_replaced_relay_keeps_waiting_cards_and_uncollected_answers() {
+        let mut requests = Requests::default();
+        let first = requests.register(true);
+        let start = Instant::now();
+        requests.insert(proposal()).unwrap();
+        let id = requests.cards[0].id.clone();
+        drop(first);
+        assert!(matches!(requests.press(&id, true), Ok(Press::Offline)));
+        assert!(requests.cards[0].status == Status::Waiting);
+        let second = requests.register(true);
+        assert!(matches!(requests.press(&id, true), Ok(Press::Send(_))));
+        requests.cards[0].finish(Answer::ToolResult(CustomToolResultV1 {
+            text: "done".into(),
+        }));
+        drop(second);
+        let _third = requests.register(true);
+        requests.tick(start, start + Duration::from_secs(3600));
+        let p = proposal();
+        assert!(
+            matches!(requests.cards[0].collect(&p.caller, &p.project, &p.connection),
+            Answer::ToolResult(result) if result.text == "done")
+        );
+        requests.tick(start, start + Duration::from_secs(3601));
+        assert!(requests.cards.is_empty());
+    }
+
+    #[test]
+    fn a_busy_lookup_leaves_the_single_use_answer_alone() {
+        let state = Mail::default();
+        let p = proposal();
+        let ticket = {
+            let mut requests = state.requests.lock().unwrap();
+            let ticket = requests.insert(proposal()).unwrap();
+            requests.cards[0].finish(Answer::ToolResult(CustomToolResultV1 {
+                text: "saved".into(),
+            }));
+            ticket
+        };
+        let query = Query {
+            connection_id: p.connection.clone(),
+            project: p.project.clone(),
+            action: Action::FinishWrite {
+                caller: p.caller.clone(),
+                ticket: ticket.clone(),
+            },
+        };
+        let locked = state.owner.lock().unwrap();
+        assert!(matches!(
+            result(&state, &query, &p.caller, &ticket),
+            Answer::Retry
+        ));
+        drop(locked);
+        let mut requests = state.requests.lock().unwrap();
+        assert!(
+            matches!(requests.cards[0].collect(&p.caller, &p.project, &p.connection), Answer::ToolResult(value) if value.text == "saved")
+        );
+    }
+
+    #[test]
+    fn a_full_answer_history_still_admits_another_agent() {
+        let mut requests = Requests::default();
+        for _ in 0..2 * MAX_REQUESTS {
+            requests.insert(proposal()).unwrap();
+            requests.cards.last_mut().unwrap().press(false).unwrap();
         }
+        let mut next = proposal();
+        next.caller.agent = AgentIdV1::new("agent-b").unwrap();
+        requests.insert(next).unwrap();
+        assert_eq!(requests.cards.len(), 2 * MAX_REQUESTS);
     }
 
     #[test]
     fn a_renewed_relay_preserves_unsent_answers_only_for_the_original_caller() {
-        let live = Arc::new(());
         let mut requests = Requests::default();
-        requests.insert(proposal(&live)).unwrap();
-        requests.0[0].press(false, Instant::now()).unwrap();
-        requests.insert(proposal(&live)).unwrap();
-        drop(live);
-        for card in &mut requests.0 {
-            card.withdraw();
-        }
-        let renewed = Arc::new(());
-        let p = proposal(&renewed);
+        requests.insert(proposal()).unwrap();
+        requests.cards[0].press(false).unwrap();
+        requests.insert(proposal()).unwrap();
+        requests.cards[1].withdraw();
+        assert!(matches!(
+            requests.cards[1].notify,
+            Some(relay::Check::Closed(_))
+        ));
+        assert!(matches!(
+            requests.cards[0].notify,
+            Some(relay::Check::Answered(_))
+        ));
+        let now = Instant::now();
+        requests.tick(now, now + Duration::from_secs(3600));
+        let p = proposal();
         let mut other = p.caller.clone();
         other.start_marker = "replacement".into();
         for _ in 0..2 {
             assert!(matches!(
-                requests.0[0].collect(&other, &p.project, &p.connection),
+                requests.cards[0].collect(&other, &p.project, &p.connection),
                 Answer::Uncertain
             ));
             assert!(matches!(
-                requests.0[0].collect(&p.caller, &p.project, &p.connection),
+                requests.cards[0].collect(&p.caller, &p.project, &p.connection),
                 Answer::Declined
             ));
             assert!(matches!(
-                requests.0[1].collect(&p.caller, &p.project, &p.connection),
+                requests.cards[1].collect(&p.caller, &p.project, &p.connection),
                 Answer::Changed
             ));
         }
     }
 
     #[test]
-    fn removing_and_readding_a_project_or_closing_the_stream_invalidates_the_card() {
-        let live = Arc::new(());
-        let mut request = proposal(&live);
+    fn expiry_after_waiting_enables_sign_in_and_leaves_the_ticket_readable() {
+        let mut p = proposal();
+        let (mut book, id) =
+            super::super::accounts::tests::custom_book(&p.address, p.project.clone());
+        p.connection = id.clone();
+        p.revision = book.find(&id).unwrap().revision;
+        let mut requests = Requests::default();
+        let _registration = requests.register(true);
+        requests.insert(p).unwrap();
+        let card = &mut requests.cards[0];
+        let p = card.press(true).unwrap().unwrap();
+        let answer = p.expire(&mut book).unwrap();
+        assert!(book.find(&id).unwrap().needs_sign_in);
+        assert!(!p.current(&book));
+        card.finish(answer);
+        card.withdraw();
+        assert!(matches!(card.notify.take(), Some(relay::Check::Closed(_))));
+        assert!(card.notify.is_none());
+        assert!(matches!(
+            card.collect(&p.caller, &p.project, &id),
+            Answer::Reconnect
+        ));
+        assert!(matches!(
+            Proposal::outcome(Err(oauth::Error::Reconnect), false, true),
+            Answer::Reconnect
+        ));
+        assert!(matches!(
+            Proposal::outcome(Err(oauth::Error::SignIn), true, true),
+            Answer::Reconnect
+        ));
+
+        requests.insert(proposal()).unwrap();
+        let sent = &mut requests.cards[1];
+        sent.press(true).unwrap();
+        sent.finish(Proposal::outcome(Err(oauth::Error::Reconnect), true, true));
+        assert!(sent.status == Status::NoAccess);
+        assert!(matches!(
+            sent.notify.take(),
+            Some(relay::Check::Answered(_))
+        ));
+        assert!(sent.notify.is_none());
+    }
+
+    #[test]
+    fn replacing_a_sign_in_closes_only_a_waiting_request() {
+        let mut p = proposal();
+        let (mut book, id) =
+            super::super::accounts::tests::custom_book(&p.address, p.project.clone());
+        p.connection = id.clone();
+        p.revision = book.find(&id).unwrap().revision;
+        let mut requests = Requests::default();
+        requests.insert(p).unwrap();
+        let card = &mut requests.cards[0];
+        book.edit(&id, |row| row.needs_sign_in = true).unwrap();
+        assert!(!card.proposal.current(&book));
+        card.withdraw();
+        card.withdraw();
+        assert!(matches!(card.notify.take(), Some(relay::Check::Closed(_))));
+        assert!(card.press(true).is_err());
+        card.withdraw();
+        assert!(card.notify.is_none());
+        requests.insert(proposal()).unwrap();
+        let sending = &mut requests.cards[1];
+        sending.press(true).unwrap();
+        sending.withdraw();
+        assert!(sending.notify.is_none());
+        sending.finish(Answer::Uncertain);
+        assert!(matches!(sending.notify, Some(relay::Check::Answered(_))));
+    }
+
+    #[test]
+    fn removing_and_readding_a_project_invalidates_the_card() {
+        let mut request = proposal();
         let (mut book, id) =
             super::super::accounts::tests::custom_book(&request.address, request.project.clone());
         request.connection = id.clone();
-        request.revision = book.revision;
+        request.revision = book.find(&id).unwrap().revision;
         assert!(request.current(&book));
         let mut requests = Requests::default();
         requests.insert(request).unwrap();
-        let card = &mut requests.0[0];
+        let card = &mut requests.cards[0];
         book.edit(&id, |row| row.projects.clear()).unwrap();
         assert!(!card.proposal.current(&book));
         book.edit(&id, |row| {
@@ -668,26 +1051,24 @@ mod tests {
         })
         .unwrap();
         assert!(!card.proposal.current(&book));
-        let mut retry = proposal(&live);
+        let mut retry = proposal();
         retry.connection = id;
-        retry.revision = book.revision;
+        retry.revision = book.find(&retry.connection).unwrap().revision;
         assert!(retry.current(&book));
-        drop(live);
-        assert!(!retry.current(&book));
     }
 
     #[test]
     fn service_data_is_consumed_once_or_withdrawn_when_the_sign_in_expires() {
-        let live = Arc::new(());
         let mut requests = Requests::default();
-        let p = proposal(&live);
+        let p = proposal();
         for withdrawn in [false, true] {
-            requests.insert(proposal(&live)).unwrap();
-            let card = requests.0.last_mut().unwrap();
-            assert!(card.press(true, Instant::now()).unwrap().is_some());
+            requests.insert(proposal()).unwrap();
+            let card = requests.cards.last_mut().unwrap();
+            assert!(card.press(true).unwrap().is_some());
             card.finish(Answer::ToolResult(CustomToolResultV1 {
                 text: "private".into(),
             }));
+            assert!(card.needs_notice());
             if withdrawn {
                 card.withdraw();
             } else {
@@ -696,6 +1077,7 @@ mod tests {
                     Answer::ToolResult(_)
                 ));
             }
+            assert!(!card.needs_notice());
             assert!(matches!(
                 card.collect(&p.caller, &p.project, &p.connection),
                 Answer::Uncertain
@@ -720,6 +1102,10 @@ mod tests {
                 false
             ),
             Answer::Uncertain
+        ));
+        assert!(matches!(
+            Proposal::outcome(Err(oauth::Error::Reconnect), true, true),
+            Answer::NoAccess
         ));
         assert!(matches!(
             Proposal::outcome(Err(oauth::Error::Forbidden), true, true),

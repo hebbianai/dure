@@ -698,7 +698,9 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
     use dure_app::app_sign_in::relay::{
         CUSTOM_CAPABILITY, CustomToolResultV1, WRITE_CAPABILITY as CAP,
     };
-    let (_root, state, _) = connected().await;
+    let (_root, mut state, _) = connected().await;
+    let prompts = FakePromptDeliverer::new([DeliveryOutcome::Succeed, DeliveryOutcome::Succeed]);
+    Arc::get_mut(&mut state).unwrap().workflow_prompt_deliverer = Arc::new(prompts.clone());
     let mut desktop = replace_desktop(&state);
     let (_app, desktop_stream) = crate::fixture_stream::pair().await;
     let signed = dure_backend_client::peer::program(&desktop_stream).unwrap();
@@ -809,6 +811,25 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
     };
     let (asked, (owner, project)) = tokio::join!(start(call.clone()), serve);
     assert_eq!(asked.unwrap()["pending"], ticket);
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&owner.agent)
+        .await
+        .unwrap()
+        .unwrap();
+    super::terminal_inbox_tests::report(&state, &authority, "waiting", ("none", None));
+    // Match the provider and conversation recorded by seed_native_owner.
+    let shown = state
+        .hmux_identity
+        .discovery_root
+        .join("session-worker.json");
+    let mut host: Value = serde_json::from_slice(&fs::read(&shown).unwrap()).unwrap();
+    let agent = state.store.agent(&owner.agent).await.unwrap().unwrap();
+    host["provider_id"] = json!(agent.provider_id);
+    host["providerConversationIdentity"]["provider_id"] = json!(agent.provider_id);
+    host["providerConversationIdentity"]["conversation_id"] =
+        json!(authority.binding.provider_conversation_id);
+    fs::write(shown, host.to_string()).unwrap();
     let checked = json!({"schemaVersion":1,"caller":owner,"project":project,"connectionId":ID});
     let check = |input| {
         let mut req = test_request(&state, apps::CHECK_WRITE, &[CAP], input);
@@ -840,6 +861,46 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
             .unwrap()["current"],
         true
     );
+    let mut waiting = checked.clone();
+    waiting["check"] = json!("waiting");
+    assert_eq!(
+        apps::check_write(&state, Some(&signed), check(waiting.clone()))
+            .await
+            .unwrap()["ended"],
+        false
+    );
+    let mut answered = checked.clone();
+    answered["check"] = json!({"answered":"not-an-id"});
+    assert!(
+        apps::check_write(&state, Some(&signed), check(answered.clone()))
+            .await
+            .is_err()
+    );
+    answered["check"] = json!({"answered":"ab".repeat(16)});
+    assert!(
+        apps::check_write(&state, None, check(answered.clone()))
+            .await
+            .is_err()
+    );
+    assert!(
+        apps::check_write(
+            &state,
+            Some(&signed.of_another_process()),
+            check(answered.clone())
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        apps::check_write(&state, Some(&signed), check(answered.clone()))
+            .await
+            .unwrap(),
+        json!({"schemaVersion":1,"notified":true})
+    );
+    assert!(
+        desktop.is_empty(),
+        "Only an agent request can enqueue a tool"
+    );
     for field in ["agent", "startMarker"] {
         let mut other = checked.clone();
         other["caller"][field] = json!("someone-else");
@@ -854,6 +915,14 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
         (Answer::Pending(ticket.clone()), "pending", json!(ticket)),
         (Answer::Declined, "status", json!("declined")),
         (Answer::NoAccess, "status", json!("noAccess")),
+        (Answer::Reconnect, "status", json!("reconnect")),
+        (
+            Answer::Refused(CustomToolResultV1 {
+                text: "Missing title".into(),
+            }),
+            "reason",
+            json!("Missing title"),
+        ),
         (Answer::Changed, "status", json!("changed")),
         (Answer::Uncertain, "status", json!("uncertain")),
         (
@@ -881,6 +950,71 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
         let (result, ()) = tokio::join!(poll(finish.clone()), serve);
         assert_eq!(result.unwrap()[field], expected);
     }
+    let grants = std::mem::take(&mut *state.mail.write().unwrap());
+    assert!(
+        apps::check_write(&state, Some(&signed), check(checked.clone()))
+            .await
+            .is_err()
+    );
+    answered["check"] = json!({"answered":"cd".repeat(16)});
+    assert!(
+        apps::check_write(&state, Some(&signed), check(answered.clone()))
+            .await
+            .is_err()
+    );
+    let mut closed = answered.clone();
+    closed["check"] = json!({"closed":"cd".repeat(16)});
+    let mut replaced = closed.clone();
+    replaced["caller"]["startMarker"] = json!("new-process");
+    let mut moved = closed.clone();
+    moved["project"]["id"] = json!("different-project");
+    for other in [replaced, moved] {
+        assert!(
+            apps::check_write(&state, Some(&signed), check(other))
+                .await
+                .is_err()
+        );
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            apps::check_write(&state, Some(&signed), check(closed.clone()))
+                .await
+                .unwrap(),
+            json!({"schemaVersion":1,"notified":true})
+        );
+    }
+    let received = prompts.requests();
+    assert_eq!(received.len(), 2);
+    assert!(received[0].handoff.contains("apps_write result"));
+    assert_eq!(
+        received[1].handoff,
+        "Work closed your app request.\n\nNothing was sent. List the apps again before a new request."
+    );
+    *state.mail.write().unwrap() = grants;
+    super::child_result_delivery_tests::report_child(
+        &state,
+        &authority,
+        "exited",
+        "waiting",
+        ("none", None),
+        "2",
+    );
+    assert_eq!(
+        apps::check_write(&state, Some(&signed), check(waiting))
+            .await
+            .unwrap()["ended"],
+        true
+    );
+    assert!(
+        apps::check_write(&state, Some(&signed), check(answered))
+            .await
+            .is_err()
+    );
+    assert!(
+        apps::check_write(&state, Some(&signed), check(checked.clone()))
+            .await
+            .is_err()
+    );
     state.mail.write().unwrap().clear();
     assert!(
         apps::check_write(&state, Some(&signed), check(checked))

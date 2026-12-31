@@ -386,7 +386,7 @@ fn failed_renewal_save_uses_the_latest_token_and_retries_without_exchanging_agai
     assert_eq!(book.store.tokens.borrow().len(), 2);
     book.store.refuse_write.set(false);
     let (_, token) = book
-        .for_read(&id, Service::Issues, &project("project"))
+        .for_call(&id, Service::Issues, &project("project"), None, None)
         .unwrap();
     assert_eq!(token, rotated().token);
     let mut book = Accounts::open(book.store).unwrap();
@@ -426,6 +426,125 @@ fn disconnect_during_renewal_revokes_the_new_token_without_restoring_access() {
 }
 
 #[test]
+fn renewing_credentials_preserves_the_grant_revision() {
+    let studio = project("studio");
+    let address = "https://notes.example/mcp";
+    let (mut book, id) = custom_book(address, studio.clone());
+    let revision = |book: &mut Accounts<_>| {
+        book.for_call(&id, Service::Custom, &studio, None, None)
+            .unwrap()
+            .0
+    };
+    let before = revision(&mut book);
+    renew_other(&mut book);
+    assert_eq!(revision(&mut book), before);
+    book.renew(&id, auth(address)).unwrap();
+    assert_eq!(revision(&mut book), before);
+    assert!(serde_json::to_value(book.find(&id).unwrap())
+        .unwrap()
+        .get("revision")
+        .is_none());
+}
+
+#[test]
+fn approval_uses_the_renewed_token_or_stops_if_the_exchange_is_refused() {
+    use crate::mail::TokenRequest;
+    use oauth::Error;
+    use std::time::{Duration, Instant};
+
+    let address = "https://notes.example/mcp";
+    let studio = project("studio");
+    let (mut book, id) = custom_book(address, studio.clone());
+    let revision = book.find(&id).unwrap().revision;
+    let request = TokenRequest {
+        id: &id,
+        service: Service::Custom,
+        project: &studio,
+        deadline: Instant::now() + Duration::from_secs(10),
+    };
+    for refused in [true, false] {
+        let ready = request.prepare(
+            &mut Some(revision),
+            |expected, fresh| book.for_call(&id, Service::Custom, &studio, expected, fresh),
+            |token| {
+                assert_eq!(token, b"credential-value");
+                if refused {
+                    return Err(Error::Reconnect);
+                }
+                Ok(Some(oauth::Authorized {
+                    email: address.into(),
+                    ..rotated()
+                }))
+            },
+        );
+        if refused {
+            assert_eq!(ready, Err(Error::Reconnect));
+            assert!(book.find(&id).unwrap().active());
+        } else {
+            assert_eq!(ready.unwrap(), rotated().token);
+        }
+        assert_eq!(book.find(&id).unwrap().revision, revision);
+    }
+    assert_eq!(book.token(&id).unwrap(), rotated().token);
+}
+
+#[test]
+fn putting_the_project_back_does_not_restore_the_waiting_grant() {
+    let studio = project("studio");
+    let (mut book, id) = custom_book("https://notes.example/mcp", studio.clone());
+    let before = book.find(&id).unwrap().revision;
+    book.edit(&id, |row| row.projects.clear()).unwrap();
+    book.edit(&id, |row| {
+        row.projects.insert(studio.clone());
+    })
+    .unwrap();
+    assert_eq!(
+        book.for_call(&id, Service::Custom, &studio, Some(before), None),
+        Err("unavailable")
+    );
+}
+
+#[test]
+fn removal_during_exchange_saves_the_new_token_only_for_revocation() {
+    let address = "https://notes.example/mcp";
+    let studio = project("studio");
+    let (mut book, id) = custom_book(address, studio.clone());
+    let (before, _) = book
+        .for_call(&id, Service::Custom, &studio, None, None)
+        .unwrap();
+    book.begin_removal(&id).unwrap();
+    let fresh = oauth::Authorized {
+        email: address.into(),
+        ..rotated()
+    };
+    assert_eq!(
+        book.for_call(&id, Service::Custom, &studio, Some(before), Some(fresh)),
+        Err("unavailable")
+    );
+    book.persist_restriction(&id).unwrap();
+    assert_eq!(book.revocation(&id).unwrap().unwrap(), rotated().token);
+}
+
+#[test]
+fn an_expired_sign_in_disables_the_connection_but_missing_permission_does_not() {
+    use crate::mail::{finish, Answer};
+    use oauth::Error;
+
+    let (mut book, id) = custom_book("https://notes.example/mcp", project("studio"));
+    let revision = book.find(&id).unwrap().revision;
+    assert!(matches!(
+        finish(&mut book, &id, revision, true, Err(Error::Forbidden)),
+        Ok(Answer::NoAccess)
+    ));
+    assert!(book.find(&id).unwrap().active());
+    assert!(matches!(
+        finish(&mut book, &id, revision, true, Err(Error::Reconnect)),
+        Ok(Answer::Reconnect)
+    ));
+    assert!(book.find(&id).unwrap().needs_sign_in);
+}
+
+#[test]
 fn custom_connections_start_private_and_replace_the_id_on_reconnect() {
     let mut book = Accounts::open(Fixture::default()).unwrap();
     let address = "https://docs.example:8443/mcp?token=secret";
@@ -444,7 +563,7 @@ fn custom_connections_start_private_and_replace_the_id_on_reconnect() {
     })
     .unwrap();
     assert!(book
-        .for_read(&id, Service::Issues, &project("studio"))
+        .for_call(&id, Service::Issues, &project("studio"), None, None)
         .is_err());
     book.renew(&id, auth(address)).unwrap();
     book.edit(&id, |a| a.needs_sign_in = true).unwrap();
@@ -467,13 +586,24 @@ pub(in crate::mail) fn custom_book(
     address: &str,
     granted: Project,
 ) -> (Accounts<impl Vault>, ConnectionIdV1) {
-    let mut book = Accounts::open(Fixture::default()).unwrap();
+    let (mut book, _) = tracker();
     book.connect(Service::Custom, None, Some("Notes".into()), auth(address))
         .unwrap();
-    let id = book.rows()[0].id.clone();
+    let id = book.rows().last().unwrap().id.clone();
     book.edit(&id, |a| {
         a.projects.insert(granted);
     })
     .unwrap();
     (book, id)
+}
+
+pub(in crate::mail) fn renew_other(book: &mut Accounts<impl Vault>) {
+    let id = book
+        .rows()
+        .iter()
+        .find(|row| row.service == Service::Issues)
+        .unwrap()
+        .id
+        .clone();
+    book.renew(&id, rotated()).unwrap();
 }

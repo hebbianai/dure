@@ -57,6 +57,10 @@ impl Credential {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Account {
+    // In-flight operations belong to a grant, not its rotating access token.
+    // A fresh sign-in or project edit replaces the grant in this process.
+    #[serde(skip)]
+    pub revision: u64,
     #[serde(default, skip_serializing_if = "Service::is_mail")]
     pub service: Service,
     pub id: ConnectionIdV1,
@@ -171,7 +175,7 @@ pub(super) struct Accounts<S: Vault> {
     current: Index,
     temporary: BTreeMap<ConnectionIdV1, SignIn<S>>,
     available: bool,
-    pub revision: u64,
+    pub last_revision: u64,
 }
 
 fn random_id() -> Result<ConnectionIdV1> {
@@ -219,7 +223,7 @@ impl<S: Vault> Accounts<S> {
             current,
             temporary: BTreeMap::new(),
             available,
-            revision: 0,
+            last_revision: 0,
         })
     }
 
@@ -245,21 +249,34 @@ impl<S: Vault> Accounts<S> {
             .map_err(|_| STORAGE)
     }
 
-    pub fn for_read(
+    pub fn for_call(
         &mut self,
         id: &ConnectionIdV1,
         service: Service,
         project: &Project,
+        expected: Option<u64>,
+        fresh: Option<oauth::Authorized>,
     ) -> Result<(u64, Zeroizing<Vec<u8>>)> {
+        // Even if access changed during the exchange, keep the new token for
+        // revocation. Then check the original grant before returning it.
+        let rotated = fresh.is_some();
+        if let Some(fresh) = fresh {
+            match self.renew(id, fresh) {
+                Ok(()) => (),
+                Err(STORAGE) if self.find(id)?.renewal_pending() => (),
+                Err(error) => return Err(error),
+            }
+        }
         let row = self.find(id)?;
-        if !row.permits(service, project) {
+        let revision = row.revision;
+        if expected.is_some_and(|previous| previous != revision) || !row.permits(service, project) {
             return Err("unavailable");
         }
-        if row.renewal_pending() {
+        if !rotated && row.renewal_pending() {
             // A locked store need not interrupt reads from the in-memory grant.
             let _ = self.save_renewal(id);
         }
-        Ok((self.revision, self.token(id)?))
+        Ok((revision, self.token(id)?))
     }
 
     pub fn optional_token(&self, id: &ConnectionIdV1) -> Result<Option<Zeroizing<Vec<u8>>>> {
@@ -310,7 +327,7 @@ impl<S: Vault> Accounts<S> {
             self.current.retired = index.retired;
         }
         self.current.accounts = accounts;
-        self.revision += 1;
+        self.last_revision += 1;
         Ok(())
     }
 
@@ -352,7 +369,9 @@ impl<S: Vault> Accounts<S> {
                 if row.address != auth.email {
                     return Err("wrong_account");
                 }
-                return self.save(row.clone(), old, auth.token);
+                let mut replacement = row.clone();
+                replacement.revision = self.last_revision + 1;
+                return self.save(replacement, old, auth.token);
             }
             // A new browser grant cannot prove the same user and workspace.
             // Replace an expired connection, including its ID and grants.
@@ -363,6 +382,7 @@ impl<S: Vault> Accounts<S> {
             self.check_new(service, &auth.email)?;
         }
         let row = Account {
+            revision: self.last_revision + 1,
             service,
             id: random_id()?,
             credential: Credential::new(random_id()?, &auth.token),
@@ -392,7 +412,7 @@ impl<S: Vault> Accounts<S> {
             return Err("wrong_account");
         }
         row.renewal = Some(auth.token);
-        self.revision += 1;
+        self.last_revision += 1;
         self.save_renewal(id)
     }
 
@@ -466,6 +486,7 @@ impl<S: Vault> Accounts<S> {
         let row = rows.iter_mut().find(|a| &a.id == id).ok_or(STORAGE)?;
         let saved = !row.temporary;
         edit(row);
+        row.revision = self.last_revision + 1;
         self.commit(rows, saved, None)
     }
 
@@ -484,7 +505,8 @@ impl<S: Vault> Accounts<S> {
             .ok_or(STORAGE)?;
         change(row);
         row.unsaved = !row.temporary;
-        self.revision += 1;
+        self.last_revision += 1;
+        row.revision = self.last_revision;
         Ok(())
     }
 
