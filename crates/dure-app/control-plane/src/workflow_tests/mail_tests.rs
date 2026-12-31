@@ -698,7 +698,9 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
     use dure_app::app_sign_in::relay::{
         CUSTOM_CAPABILITY, CustomToolResultV1, WRITE_CAPABILITY as CAP,
     };
-    let (_root, state, _) = connected().await;
+    let (_root, mut state, _) = connected().await;
+    let prompts = FakePromptDeliverer::new([DeliveryOutcome::Succeed, DeliveryOutcome::Succeed]);
+    Arc::get_mut(&mut state).unwrap().workflow_prompt_deliverer = Arc::new(prompts.clone());
     let mut desktop = replace_desktop(&state);
     let (_app, desktop_stream) = crate::fixture_stream::pair().await;
     let signed = dure_backend_client::peer::program(&desktop_stream).unwrap();
@@ -816,6 +818,16 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
         .unwrap()
         .unwrap();
     super::terminal_inbox_tests::report(&state, &authority, "waiting", ("none", None));
+    // Match the provider and conversation recorded by seed_native_owner.
+    let shown = state
+        .hmux_identity
+        .discovery_root
+        .join("session-worker.json");
+    let mut host: Value = serde_json::from_slice(&fs::read(&shown).unwrap()).unwrap();
+    host["provider_id"] = json!("claude");
+    host["providerConversationIdentity"]["provider_id"] = json!("claude");
+    host["providerConversationIdentity"]["conversation_id"] = json!("conversation-1");
+    fs::write(shown, host.to_string()).unwrap();
     let checked = json!({"schemaVersion":1,"caller":owner,"project":project,"connectionId":ID});
     let check = |input| {
         let mut req = test_request(&state, apps::CHECK_WRITE, &[CAP], input);
@@ -868,9 +880,21 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
             .await
             .is_err()
     );
-    apps::check_write(&state, Some(&signed), check(answered.clone()))
+    assert!(
+        apps::check_write(
+            &state,
+            Some(&signed.of_another_process()),
+            check(answered.clone())
+        )
         .await
-        .unwrap();
+        .is_err()
+    );
+    assert_eq!(
+        apps::check_write(&state, Some(&signed), check(answered.clone()))
+            .await
+            .unwrap(),
+        json!({"schemaVersion":1,"notified":true})
+    );
     assert!(
         desktop.is_empty(),
         "Only an agent request can enqueue a tool"
@@ -924,6 +948,47 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
         let (result, ()) = tokio::join!(poll(finish.clone()), serve);
         assert_eq!(result.unwrap()[field], expected);
     }
+    let grants = std::mem::take(&mut *state.mail.write().unwrap());
+    assert!(
+        apps::check_write(&state, Some(&signed), check(checked.clone()))
+            .await
+            .is_err()
+    );
+    answered["check"] = json!({"answered":"cd".repeat(16)});
+    assert!(
+        apps::check_write(&state, Some(&signed), check(answered.clone()))
+            .await
+            .is_err()
+    );
+    let mut closed = answered.clone();
+    closed["check"] = json!({"closed":"cd".repeat(16)});
+    let mut replaced = closed.clone();
+    replaced["caller"]["startMarker"] = json!("new-process");
+    let mut moved = closed.clone();
+    moved["project"]["id"] = json!("different-project");
+    for other in [replaced, moved] {
+        assert!(
+            apps::check_write(&state, Some(&signed), check(other))
+                .await
+                .is_err()
+        );
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            apps::check_write(&state, Some(&signed), check(closed.clone()))
+                .await
+                .unwrap(),
+            json!({"schemaVersion":1,"notified":true})
+        );
+    }
+    let received = prompts.requests();
+    assert_eq!(received.len(), 2);
+    assert!(received[0].handoff.contains("apps_write result"));
+    assert_eq!(
+        received[1].handoff,
+        "Work closed your app request before anyone answered.\n\nNothing was sent. List the apps again before a new request."
+    );
+    *state.mail.write().unwrap() = grants;
     super::child_result_delivery_tests::report_child(
         &state,
         &authority,

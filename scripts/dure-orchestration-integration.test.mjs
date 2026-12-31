@@ -516,7 +516,7 @@ describe("connected apps over the MCP bridge", () => {
         const result = await execute("result", { ticket });
         expect(result.status).toBe(status);
         if (status === "uncertain") expect(result.guidance).toContain("Do not retry");
-        if (status === "reconnect") expect(result.guidance).toMatch(/apps_write list.*Do not repeat/u);
+        if (status === "reconnect") expect(result.guidance).toMatch(/Nothing was sent.*apps_write list.*ask again with a new request/u);
       }
       reply = { status: "refused", reason: text, token: "private" };
       expect(await execute("result", { ticket })).toEqual({

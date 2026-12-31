@@ -130,7 +130,7 @@ function appResult(action, args, result, trackers, custom, writes) {
     switch (result.status) {
       case "declined": return { ...account, status: "declined" };
       case "reconnect": return { ...account, status: "reconnect",
-        guidance: "This sign-in expired. Use apps_write list with this connectionId to check it. Do not repeat the action." };
+        guidance: "Nothing was sent. This sign-in expired. Use apps_write list with this connectionId to check it. Once that works, you can ask again with a new request." };
       case "refused": {
         const reason = result.reason;
         if (action !== "finish_write" || typeof reason !== "string" || Buffer.byteLength(reason) > 256 * 1024) return;

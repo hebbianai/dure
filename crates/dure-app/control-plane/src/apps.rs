@@ -310,7 +310,8 @@ pub(super) async fn check_write(
         };
         return Ok(json!({"schemaVersion":1,"ended":ended}));
     }
-    let wake = if let WriteCheckV1::Answered(id) = check.check {
+    let closed = matches!(check.check, WriteCheckV1::Closed(_));
+    let wake = if let WriteCheckV1::Answered(id) | WriteCheckV1::Closed(id) = check.check {
         use crate::{agent_inbox::AgentInbox, child_result_delivery::ChildParent};
         if !valid_ticket(&id) {
             return Err(unavailable());
@@ -336,9 +337,34 @@ pub(super) async fn check_write(
     if current.agent != owner.agent || current.root != root || current.project != check.project {
         return Err(unavailable());
     }
-    verify_grant()?;
     if let Some((inbox, id)) = wake {
         use crate::agent_inbox::{Hearing, InboxMessage, InboxMessageIds};
+        let (title, markdown) = if closed {
+            // The original grant may be gone. This fixed notice cannot
+            // authorize a call or tell the agent to look up a lost ticket.
+            let connections = state.mail.read().map_err(|_| unavailable())?;
+            if !state.is_mutation_authority()
+                || connections.get(&check.connection_id).is_some_and(|c| {
+                    c.service != Service::Custom || c.writer.as_ref() != Some(desktop)
+                })
+                || connections
+                    .values()
+                    .filter_map(|c| c.writer.as_ref())
+                    .any(|writer| writer != desktop)
+            {
+                return Err(unavailable());
+            }
+            (
+                "Work closed your app request before anyone answered.",
+                "Nothing was sent. List the apps again before a new request.",
+            )
+        } else {
+            verify_grant()?;
+            (
+                "Work answered your app request",
+                "If the request is still pending, use apps_write result with your original ticket. Do not repeat the action.",
+            )
+        };
         // No ticket, approval ID, service text or result belongs in the inbox.
         inbox
             .deliver(
@@ -348,17 +374,17 @@ pub(super) async fn check_write(
                         interaction_id: format!("apps-answer-{id}"),
                         input_id: format!("apps-answer-{id}"),
                     },
-                    title: "Work answered your app request".into(),
-                    markdown:
-                        "If the request is still pending, use apps_write result with your original ticket. Do not repeat the action."
-                            .into(),
+                    title: title.into(),
+                    markdown: markdown.into(),
                     from: None,
                     hearing: Hearing::NextStep,
                     chat_notice: None,
                 },
             )
             .await?;
+        return Ok(json!({"schemaVersion":1,"notified":true}));
     }
+    verify_grant()?;
     Ok(json!({"schemaVersion":1,"current":true}))
 }
 

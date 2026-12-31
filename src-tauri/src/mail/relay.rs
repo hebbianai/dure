@@ -291,7 +291,8 @@ pub(super) async fn check_write(
     }
     match check {
         Check::Waiting => result["ended"].as_bool().map(|ended| !ended),
-        _ => result["current"].as_bool(),
+        Check::Answered(_) | Check::Closed(_) => result["notified"].as_bool(),
+        Check::Current => result["current"].as_bool(),
     }
 }
 
@@ -306,8 +307,8 @@ async fn serve(
     let program = backend_program()?;
     let peer = program.prove(stream.get_ref(), path)?;
     let owner = app.clone();
-    let registration = super::writes::Registration::new(app, updates);
-    let live = Arc::downgrade(&registration.live);
+    let registration = super::writes::register(app, updates).ok()?;
+    let live = Arc::downgrade(&registration);
     serve_with(
         &mut stream,
         &snapshot,
