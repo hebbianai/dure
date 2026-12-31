@@ -250,7 +250,7 @@ function UsageDetailTable({
 				</span>
 			)}
 			<div className="overflow-x-auto">
-				<table className="w-full border-collapse text-left text-[11px] tabular-nums">
+				<table className="w-full border-collapse text-left text-[11px] tabular-nums [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap">
 					<thead>
 						<tr className="border-b border-border/60 text-muted-foreground">
 							{headers}
@@ -418,11 +418,11 @@ function CompactionLine({
 			</td>
 			<CompactionCell
 				cell={fmtCompactionInput(compaction)}
-				className={`py-1 px-1.5 text-right whitespace-nowrap ${tone}`}
+				className={`py-1 px-1.5 text-right ${tone}`}
 			/>
 			<CompactionCell
 				cell={fmtCompactionElapsed(compaction)}
-				className={`py-1 pl-1.5 text-right whitespace-nowrap ${tone}`}
+				className={`py-1 pl-1.5 text-right ${tone}`}
 			/>
 		</tr>
 	);
