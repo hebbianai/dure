@@ -71,14 +71,30 @@ pub async fn server_once(
         let mut hello = [0; SERVER_READY.len()];
         if output.read_exact(&mut hello).await.is_err() {
             // A key refusal is final here, even when the profile pins more.
-            child.one_key = false;
-            return Err(ssh_ended(
+            child.may_try_another_key = false;
+            let error = ssh_ended(
                 &mut child,
                 true,
                 Some(&materials),
                 "The server gateway did not answer",
             )
-            .await);
+            .await;
+            // Older gateways exit through usage() for an unknown command.
+            if child
+                .process
+                .try_wait()
+                .ok()
+                .flatten()
+                .and_then(|s| s.code())
+                == Some(2)
+            {
+                return Err(DureBackendTransportError::with_details(
+                    "backend_transport_ssh_failed",
+                    "Unknown Work gateway command",
+                    Some(json!({"gateway":"unsupported"})),
+                ));
+            }
+            return Err(error);
         }
         if hello != SERVER_READY {
             return Err(DureBackendTransportError::untrusted_peer());
@@ -100,7 +116,8 @@ pub async fn server_once(
             .await
             .map_err(|_| unreadable_answer())?;
         if !current() {
-            return Err(DureBackendTransportError::backend_replaced());
+            // The write completed. A replaced profile can't prove non-delivery.
+            return Err(unreadable_answer());
         }
         crate::parse_response(&reply.0, &id, selected, &[SERVER_ONCE]).map(|r| r.result)
     })

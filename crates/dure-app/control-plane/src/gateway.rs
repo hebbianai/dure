@@ -148,6 +148,14 @@ async fn server_once(_: GatewayOptions) -> Result<(), ControlPlaneError> {
 /// one line. Read directly into the wiping allocation, bypassing buffered stdin.
 #[cfg(unix)]
 async fn server_once(options: GatewayOptions) -> Result<(), ControlPlaneError> {
+    serve_once(options, tokio::io::stdout()).await
+}
+
+#[cfg(unix)]
+pub(crate) async fn serve_once(
+    options: GatewayOptions,
+    mut output: impl AsyncWrite + Unpin,
+) -> Result<(), ControlPlaneError> {
     use dure_backend_client::{SERVER_FRAME, SERVER_READY, WipedBytes, peer::BackendProgram};
     use std::os::fd::AsFd as _;
 
@@ -171,7 +179,6 @@ async fn server_once(options: GatewayOptions) -> Result<(), ControlPlaneError> {
             .ok_or_else(invalid)
     };
     let peer = prove()?;
-    let mut output = tokio::io::stdout();
     output.write_all(SERVER_READY).await?;
     output.flush().await?;
     let mut input = std::fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);

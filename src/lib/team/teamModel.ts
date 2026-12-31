@@ -711,9 +711,10 @@ export interface ServerCard {
 }
 
 export type ServerAction = { inspect: Record<string, never> } | { takeBack: Record<string, never> }
-	| { give: { value: string; submissionId: string } };
+	| { give: { value: string; submissionId: string; latestStartMs: number } };
 
 export interface ServerPreview {
+	nowMs: number;
 	binding: string;
 	ready: boolean;
 	held?: TeamHeldSecret;

@@ -453,7 +453,7 @@ impl Secrets {
         preview: Option<server::Preview<'_>>,
     ) -> Result<Slot, SecretRefusal> {
         let (mut kept, now_ms) = self.0.kept();
-        if preview.is_some_and(|shown| !shown.matches(&given)) {
+        if preview.is_some_and(|shown| !shown.allows(now_ms, &given)) {
             return Err(SecretRefusal::TargetUnavailable);
         }
         if kept.iter().any(|it| it.is(&given.conversation, given.seq)) {
@@ -1061,6 +1061,15 @@ async fn card_states(
             .into_iter()
             .collect());
     }
+    with_releases(&opened, conversation, seq, cards).await
+}
+
+async fn with_releases(
+    opened: &crate::team::Opened,
+    conversation: ResourceId,
+    seq: Option<u64>,
+    mut cards: Vec<Value>,
+) -> Result<Vec<Value>, BackendDispatchError> {
     let used = opened
         .used_secrets(conversation, seq, MOST_KEPT)
         .await

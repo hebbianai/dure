@@ -366,11 +366,13 @@ export function SecretCard({
 		: (direct && dmPartner(snapshot, direct.conversation)?.name) || t("team.agent.yours");
 	const author = snapshot.directory.get(message.author);
 	const remote = useServerOnce(computer && question && message.author !== snapshot.viewer ? actions.serverOnce : undefined,
-		message, author?.kind === "agent" ? author.agentId : undefined);
+		message, author?.kind === "agent" ? author.agentId : undefined, heard);
 	const held = remote.preview ? (remote.preview.held ?? "none") : localHeld;
 	const here = (computer === undefined ? secrets !== undefined : remote.preview?.ready === true) && message.author !== snapshot.viewer;
 	if (!question && !sent) return children;
-	const view = question ? secretCardView(question.ask, question.settled, held, here, remote.preview ? 0 : nowMs, remote.preview ? "once" : secrets?.release)
+	const view = remote.uncertainUntil !== undefined
+		? remote.nowMs < remote.uncertainUntil ? { view: "uncertain" as const, untilMs: remote.uncertainUntil } : { view: "gone" as const }
+		: question ? secretCardView(question.ask, question.settled, held, here, remote.preview ? remote.nowMs : nowMs, remote.preview ? "once" : secrets?.release)
 		: heldView(held, nowMs, "once") ?? { view: "gone" as const };
 	const off = busy || !!remote.busy || closed || decline?.off === true;
 	const change = async (request: (secrets: TeamSecretActions) => Promise<TeamOutcome>) => {
@@ -395,11 +397,11 @@ export function SecretCard({
 				{sent.command && <WithCode words="team.secret.askedBy" slot="command" code={sent.command} />}
 			</>}
 			{response && <>
-				{computer && remote.preview && <ServerLine server={computer} words="team.secret.serverOn" />}
 				{computer && remote.preview && <p className="m-0"><WholeWords text={agent} /></p>}
 				{view.view === "held" && !computer && held && held !== "none" && <SecretSource phone={held.phoneName} />}
 				{view.view === "give" && <KeptAsker agent={agent} choices={kept} />}
-				<WithCode words="team.secret.as" slot="name" code={response.name} />
+				<WithCode words={computer && remote.preview ? "team.secret.serverAs" : "team.secret.as"} slot="name" code={response.name}
+					vars={computer ? { server: computer } : undefined} />
 				<InsetPanel className="px-2 py-1">
 					<code className="font-mono break-all whitespace-pre-wrap">{response.command}</code>
 				</InsetPanel>
@@ -423,10 +425,10 @@ export function SecretCard({
 					/>}
 				</AnswerSecret>
 			)}
-			{view.view === "held" && (
+			{(view.view === "held" || view.view === "uncertain") && (
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
 					<p className="m-0 text-muted-foreground">{stale ? t("team.secret.statusUnknown") : <SecretTime
-						words={remote.problem === "serverTakeBack" ? "team.secret.serverTakeBack" : sent?.history ? "team.secret.waitingUntil" : sent ? "team.secret.waitingOnce" : "team.secret.held"}
+						words={remote.problem === "serverTakeBack" ? "team.secret.serverTakeBack" : view.view === "uncertain" ? "team.secret.serverMayUse" : sent?.history ? "team.secret.waitingUntil" : sent ? "team.secret.waitingOnce" : "team.secret.held"}
 						atMs={view.untilMs}
 						text={remote.preview || (held && held !== "none" && held.timed) ? undefined : clockTime(view.untilMs)}
 					/>}</p>
@@ -439,7 +441,7 @@ export function SecretCard({
 						disabled={busy || !!remote.busy || (closed && !remote.preview)}
 						onClick={() => remote.preview ? void remote.takeBack() : void change((secrets) => secrets.takeBack(conversation, message.seq))}
 					>
-						{t(remote.problem === "serverTakeBack" ? "common.retry" : "team.secret.takeBack")}
+						{t("team.secret.takeBack")}
 					</Button>
 				</div>
 			)}
@@ -469,11 +471,13 @@ export function SecretCard({
 			)}
 			{/* Why it can't be given here comes first, then what can be done. */}
 			{view.view === "elsewhere" && (remote.pending ? t("common.loading") : <GiveItOn computer={computer} />)}
-			{remote.problem && remote.problem !== "serverTakeBack" && <>
-				<p role="status" className="m-0 text-muted-foreground">{t(`team.secret.${remote.problem}`)}</p>
-				{!remote.preview && remote.problem !== "serverUpdate" && <Button type="button" size="xs" variant="outline"
-					className="self-start" disabled={remote.busy} onClick={() => void remote.retry()}>{t("common.retry")}</Button>}
-			</>}
+			{computer && remote.problem && remote.problem !== "serverTakeBack" && (
+				<p role="status" className="m-0 break-words text-muted-foreground">{t(`team.secret.${remote.problem}`, { server: computer })}</p>
+			)}
+			{(view.view === "uncertain" || (!remote.preview && remote.problem && remote.problem !== "serverUpdate")) && (
+				<Button type="button" size="xs" variant="outline" className="self-start" disabled={remote.busy}
+					onClick={() => void remote.retry()}>{t("common.retry")}</Button>
+			)}
 			{view.view === "elsewhere" && decline?.allowed && (
 				<Button
 					type="button"

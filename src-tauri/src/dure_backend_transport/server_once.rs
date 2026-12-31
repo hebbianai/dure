@@ -19,6 +19,7 @@ struct Request<'a> {
 }
 
 fn changed() -> TeamError {
+    // Refusal harm (access): a changed key can send the value to a different server under the same profile.
     TeamError::hosting("server_changed")
 }
 
@@ -101,10 +102,25 @@ impl DureBackendTransportState {
                 {
                     changed()
                 }
-                "backend_transport_ssh_failed" | "backend_transport_peer_untrusted" => {
+                "backend_transport_ssh_failed"
+                    if error
+                        .details
+                        .as_ref()
+                        .is_some_and(|d| d["gateway"] == "unsupported") =>
+                {
                     TeamError::hosting("server_update")
                 }
-                "backend_transport_generation_mismatch" | "team_refused" => changed(),
+                "backend_transport_generation_mismatch" | "backend_transport_peer_untrusted" => {
+                    changed()
+                }
+                "team_refused"
+                    if error
+                        .details
+                        .as_ref()
+                        .is_some_and(|d| d["reasonCode"] == "preview_changed") =>
+                {
+                    changed()
+                }
                 _ => TeamError::unreachable(),
             })?;
         shown(&reply, seq, &stamp)
@@ -115,6 +131,13 @@ impl DureBackendTransportState {
 /// the server adds to its response becomes a label or a diagnostic.
 fn shown(reply: &Value, seq: u64, stamp: &str) -> Result<Value, TeamError> {
     let bad = TeamError::host_error;
+    if reply["schemaVersion"] == 1 && reply["refused"]["refused"] == "secret.no_room" {
+        return Ok(json!({"binding":stamp,"ready":false,"cards":[],"noRoom":true}));
+    }
+    let now = reply["nowMs"]
+        .as_i64()
+        .filter(|time| (1..=8_640_000_000_000_000).contains(time))
+        .ok_or_else(bad)?;
     let ready = reply["ready"].as_bool().ok_or_else(bad)?;
     if reply["schemaVersion"] != 1 || reply.get("held").is_none() {
         return Err(bad());
@@ -144,7 +167,7 @@ fn shown(reply: &Value, seq: u64, stamp: &str) -> Result<Value, TeamError> {
         }
         cards.push(card);
     }
-    Ok(json!({"binding":stamp, "ready":ready, "cards":cards}))
+    Ok(json!({"binding":stamp, "ready":ready, "cards":cards,"nowMs":now}))
 }
 
 #[cfg(all(test, unix))]
@@ -190,7 +213,7 @@ mod tests {
         };
         let stamp = binding(&first, &ServerCard::deserialize(&card()).unwrap()).unwrap();
         state.proven.proved(&selected, &pins[1]);
-        let mut give = json!({"binding":stamp, "card":card(), "action":{"give":{"submissionId":"first","value":"fixture-marker"}}});
+        let mut give = json!({"binding":stamp, "card":card(), "action":{"give":{"submissionId":"first","latestStartMs":1,"value":"fixture-marker"}}});
         assert_eq!(failed(&mut give).await, Some("server_changed"));
         state.proven.proved(&selected, &pins[0]);
         give["card"]["command"] = json!("other");
@@ -200,7 +223,7 @@ mod tests {
 
     #[test]
     fn the_reply_keeps_no_words_of_the_server() {
-        let mut answer = json!({"schemaVersion":1,"ready":false,"held":{
+        let mut answer = json!({"schemaVersion":1,"nowMs":1,"ready":false,"held":{
             "seq":3,"state":"held","givenAtMs":1,"untilMs":2,"name":"foreign-marker"
         }, "extra":"foreign-marker"});
         let view = shown(&answer, 3, "bound").unwrap();

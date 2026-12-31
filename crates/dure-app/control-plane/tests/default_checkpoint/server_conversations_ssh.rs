@@ -234,13 +234,37 @@ fn an_answer_whose_connection_ended_before_its_reply_is_found_there_and_stands_o
             "schemaVersion":1, "generation": selected.profile.expected.generation,
             "card": {"conversation": conversation, "message": "m-1", "seq": 1, "agent":AGENT,
                 "label":"Release key", "command":"./release", "name":"KEY", "folder":"/srv"},
-            "action":{"give":{"submissionId":"one","value":marker}}
+            "action":{"give":{"submissionId":"one","latestStartMs":i64::MAX,"value":marker}}
         });
         let refusal = server_once(&selected, &config, &key, &request, || true)
             .await
             .unwrap_err();
         assert_eq!(refusal.code(), "team_refused");
         assert!(!format!("{refusal:?}").contains(&marker));
+
+        let mut replaced = selected.clone();
+        replaced.profile.expected.generation = "local-v1-11111111111111111111111111111111".into();
+        let refusal = server_once(&replaced, &config, &key, &request, || {
+            panic!("wrong generation invited input")
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(refusal.code(), "backend_transport_generation_mismatch");
+
+        // Another program owned by the very same account at the right
+        // address. The gateway must refuse before the client can write.
+        let socket = read_descriptor(&server).socket_path;
+        let saved = socket.with_extension("saved");
+        fs::rename(&socket, &saved).unwrap();
+        let other = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let answer = server_once(&selected, &config, &key, &request, || {
+            panic!("wrong program invited input")
+        })
+        .await;
+        drop(other);
+        fs::rename(&saved, &socket).unwrap();
+        assert!(answer.is_err());
         for root in [&computer, &server] {
             no_marker(root, marker.as_bytes());
         }

@@ -26,7 +26,8 @@ async fn server_once_checks_the_whole_card_and_releases_only_to_its_session() {
     let inspect = preview(&state).await;
     assert_eq!(send(&state, &inspect).await.unwrap()["ready"], true);
     let mut give = inspect.clone();
-    give["action"] = json!({"give":{"value":MARKER, "submissionId":"first"}});
+    give["action"] =
+        json!({"give":{"value":MARKER, "submissionId":"first","latestStartMs":NOW_MS}});
     for path in [
         "/generation",
         "/card/message",
@@ -52,6 +53,9 @@ async fn server_once_checks_the_whole_card_and_releases_only_to_its_session() {
         assert!(send(&state, &other).await.is_err());
     }
     assert!(secret(&state, None, give.clone()).await.is_err());
+    let mut late = give.clone();
+    late["action"]["give"]["latestStartMs"] = json!(NOW_MS - 1);
+    assert!(send(&state, &late).await.is_err());
     let receipt = send(&state, &give).await.unwrap();
     assert_eq!(receipt["held"]["state"], "held");
     assert_eq!(receipt["held"]["untilMs"], NOW_MS + 3_600_000);
@@ -65,7 +69,10 @@ async fn server_once_checks_the_whole_card_and_releases_only_to_its_session() {
         secret(&state, Some(300), lead_run()).await.unwrap()["value"],
         MARKER
     );
-    assert_eq!(send(&state, &inspect).await.unwrap()["ready"], false);
+    let used = send(&state, &inspect).await.unwrap();
+    assert_eq!(used["ready"], false);
+    assert_eq!(used["held"]["state"], "used");
+    assert_eq!(used["held"]["endedAtMs"], NOW_MS);
     assert!(
         secret(&state, Some(300), lead_run())
             .await
@@ -80,7 +87,8 @@ async fn server_once_checks_the_whole_card_and_releases_only_to_its_session() {
 async fn server_take_back_is_bound_to_the_card_and_safe_to_repeat() {
     let (_root, state) = setup().await;
     let mut request = preview(&state).await;
-    request["action"] = json!({"give":{"value":MARKER,"submissionId":"first"}});
+    request["action"] =
+        json!({"give":{"value":MARKER,"submissionId":"first","latestStartMs":NOW_MS}});
     send(&state, &request).await.unwrap();
     request["action"] = json!({"takeBack":{}});
     let mut other = request.clone();
@@ -100,3 +108,56 @@ async fn server_take_back_is_bound_to_the_card_and_safe_to_repeat() {
             .is_none()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inspection_during_installation_never_reports_an_empty_card() {
+    let (_root, state) = setup().await;
+    let inspect = preview(&state).await;
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    state.phone_hub.secrets.test().pause_install = Some(gate.clone());
+    let mut give = inspect.clone();
+    give["action"] =
+        json!({"give":{"value":MARKER, "submissionId":"first","latestStartMs":NOW_MS}});
+    let worker = state.clone();
+    let attempt = tokio::spawn(async move { send(&worker, &give).await });
+    tokio::time::timeout(HANG_DEADLINE, gate.wait())
+        .await
+        .unwrap();
+    assert!(send(&state, &inspect).await.is_err());
+    gate.wait().await;
+    let receipt = attempt.await.unwrap().unwrap();
+    assert_eq!(receipt["held"]["state"], "held");
+    assert_eq!(send(&state, &inspect).await.unwrap(), receipt);
+    later(&state, 3_600_001);
+    assert_eq!(
+        send(&state, &inspect).await.unwrap()["held"]["state"],
+        "time_up"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_preview_and_give_share_the_holders_capacity() {
+    let (_root, state) = setup().await;
+    let mut request = preview(&state).await;
+    let target = offers::direct(&state, LEAD).await;
+    for n in 0..8 {
+        let label = format!("key-{n}");
+        let receipt = offers::send(&state, &label, offers::offer(&target, &label), None)
+            .await
+            .unwrap();
+        assert!(receipt["accepted"]["seq"].is_u64());
+    }
+    assert_eq!(
+        send(&state, &request).await.unwrap()["refused"]["refused"],
+        "secret.no_room"
+    );
+    request["action"] =
+        json!({"give":{"value":MARKER, "submissionId":"first","latestStartMs":NOW_MS}});
+    assert_eq!(
+        send(&state, &request).await.unwrap()["refused"]["refused"],
+        "secret.no_room"
+    );
+}
+
+#[cfg(target_os = "linux")]
+mod ssh;

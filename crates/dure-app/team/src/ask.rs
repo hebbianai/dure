@@ -137,6 +137,7 @@ pub enum ServerAction<T> {
     Inspect {},
     Give {
         submission_id: crate::id::ClientId,
+        latest_start_ms: i64,
         value: T,
     },
     TakeBack {},

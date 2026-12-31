@@ -44,7 +44,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const CONVERSATION = "dm-release-publish";
 const AGENT_PRINCIPAL = "prn-release-publish";
-const once = scene === "server-once" || scene === "server-retry";
+const once = scene === "server-lost" || scene === "server-once" || scene === "server-retry";
 const LABEL = "Release key";
 
 const project: Project = { id: "proj-atlas", name: "atlas", kind: "local", path: "/Users/dev/atlas", isRepo: true };
@@ -219,6 +219,7 @@ function usePresses(steps: readonly string[]) {
 }
 
 const PRESSES: Record<string, readonly string[]> = {
+	"server-lost": ['[data-slot="team-ask"] button[type="submit"]'],
 	"server-retry": ['[data-slot="team-ask"] button'],
 	"kept-locked": ['[data-slot="team-ask"] button[type="submit"]'],
 	"kept-type": ['[data-slot="team-ask"] input[type="checkbox"]'],
@@ -240,9 +241,9 @@ function WorkSecretFixture() {
 	const actions = useMemo(
 		() => ({
 			...channelsActions(store, host.client),
-			...(once ? { serverOnce: async (_card: unknown, action: object) => {
-				if ("takeBack" in action) throw new Error("offline");
-				return { binding: "example", ready: !given, held: given ? { seq: 2, givenAtMs: NOW, untilMs: NOW + HOUR, state: "held" as const } : undefined };
+			...(once ? { serverOnce: async (_card: unknown, action: object, binding?: string) => {
+				if ("takeBack" in action || (binding && scene === "server-lost")) throw new Error("offline");
+				return { binding: "example", nowMs: NOW, ready: !given, held: given ? { seq: 2, givenAtMs: NOW, untilMs: NOW + HOUR, state: "held" as const } : undefined };
 			} } : server ? { watchAnsweringPhone } : scene === "unnamed" ? {} : { secrets }),
 		}),
 		[],
@@ -255,7 +256,7 @@ function WorkSecretFixture() {
 		return { ...read, organizations: read.organizations.map((each) => ({ ...each, server: once ? "Staging" : "build-mac" })) };
 	}, [state, appAgents]);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
-	useTyped(scene === "short" ? "abc" : scene === "kept-type" ? "example-value" : undefined);
+	useTyped(scene === "short" ? "abc" : scene === "kept-type" || scene === "server-lost" ? "example-value" : undefined);
 	usePresses(PRESSES[scene] ?? NO_PRESSES);
 	return (
 		<TooltipProvider>

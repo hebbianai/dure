@@ -30,7 +30,7 @@ pub struct SshChild {
     process: Child,
     stderr: JoinSet<Option<Refused>>,
     /// Held to one of the profile's keys, so another may still be the server's.
-    one_key: bool,
+    may_try_another_key: bool,
     profile_id: String,
     app_host_id: Option<String>,
 }
@@ -144,7 +144,7 @@ async fn ssh_ended(
             tokio::time::timeout(ENDED_STATUS_WAIT, child.stderr.join_next()).await
     {
         if matches!(refused, Refused::ServerKey) {
-            if child.one_key {
+            if child.may_try_another_key {
                 return DureBackendTransportError::new("backend_transport_ssh_failed", message);
             }
             return DureBackendTransportError::with_details(
@@ -464,7 +464,7 @@ async fn spawn_ssh(
         Box::new(SshChild {
             process,
             stderr,
-            one_key: one_key.is_some(),
+            may_try_another_key: one_key.is_some(),
             profile_id: selected.profile.id.clone(),
             app_host_id: selected.app_host_id.clone(),
         }),

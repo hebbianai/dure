@@ -17,11 +17,16 @@ pub(super) struct Preview<'a> {
     pub(super) card: &'a ServerCard,
     generation: &'a str,
     current: &'a str,
+    latest_start_ms: Option<i64>,
 }
 
 impl Preview<'_> {
     /// Called under the holder lock, both on reservation and on take-back.
-    pub(super) fn matches(self, given: &Given) -> bool {
+    pub(super) fn allows(self, now_ms: i64, given: &Given) -> bool {
+        self.latest_start_ms.is_some_and(|limit| now_ms <= limit) && self.matches(given)
+    }
+
+    fn matches(self, given: &Given) -> bool {
         let card = self.card;
         self.generation == self.current
             && given.is(&card.conversation, card.seq)
@@ -47,6 +52,12 @@ pub(super) async fn dispatch(
         card: &card,
         generation: &generation,
         current: &state.descriptor.generation,
+        latest_start_ms: match &action {
+            ServerAction::Give {
+                latest_start_ms, ..
+            } => Some(*latest_start_ms),
+            _ => None,
+        },
     };
     let changed = || refused("preview_changed");
     if schema_version != 1 || shown.current != shown.generation {
@@ -89,6 +100,7 @@ pub(super) async fn dispatch(
         ServerAction::Give {
             submission_id,
             value,
+            ..
         } => {
             if !protocol::value_ok(value.text().as_bytes()) {
                 return Err(invalid("value"));
@@ -109,6 +121,8 @@ pub(super) async fn dispatch(
             .await?;
             match result {
                 answer::Answer::New(slot) => {
+                    #[cfg(test)]
+                    holder.pause(|test| test.pause_install.take()).await;
                     local().await?;
                     holder.accept(slot, value).ok_or_else(changed)?;
                 }
@@ -124,6 +138,9 @@ pub(super) async fn dispatch(
                         ),
                         Repeat::Same
                     ) => {}
+                answer::Answer::Refused(SecretRefusal::NoRoom) => {
+                    return Ok(offer::declined(SecretRefusal::NoRoom));
+                }
                 _ => return Err(changed()),
             }
         }
@@ -140,13 +157,31 @@ pub(super) async fn dispatch(
             }
         }
     }
-    let (kept, _) = holder.0.kept();
-    let held = kept.iter().find(|it| it.is(&card.conversation, card.seq));
-    if held.is_some_and(|it| !shown.matches(it)) {
-        return Err(changed());
-    }
+    let (live, now_ms) = {
+        let (kept, now_ms) = holder.0.kept();
+        let held = kept.iter().find(|it| it.is(&card.conversation, card.seq));
+        if held.is_some_and(|it| !shown.matches(it)) {
+            return Err(changed());
+        }
+        // The conversation can announce a committed answer before its value
+        // is installed. Never report a transient slot as an empty card.
+        let live = held
+            .map(|it| it.status().ok_or_else(|| refused("given_already")))
+            .transpose()?;
+        if ready && live.is_none() && !Secrets::room(&kept, &card.agent) {
+            return Ok(offer::declined(SecretRefusal::NoRoom));
+        }
+        (live, now_ms)
+    };
+    let cards = with_releases(
+        &opened,
+        card.conversation,
+        Some(card.seq),
+        live.into_iter().collect(),
+    )
+    .await?;
     Ok(
-        json!({ "schemaVersion": 1, "ready": ready && held.is_none(), "held": held.and_then(Given::status) }),
+        json!({ "schemaVersion": 1, "ready": ready && cards.is_empty(), "held": cards.first(), "nowMs":now_ms }),
     )
 }
 
