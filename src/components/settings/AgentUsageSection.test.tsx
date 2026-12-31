@@ -631,6 +631,11 @@ describe("AgentUsageSection", () => {
 		fireEvent.click(
 			within(row).getByText(t("settings.stats.byAgent.detailToggle")),
 		);
+		expect(
+			await within(row).findByText(
+				t("settings.stats.byAgent.compactionHeading"),
+			),
+		).toBeTruthy();
 		expect(readUsageMock).toHaveBeenCalledTimes(1);
 
 		const compactionBlock = row.querySelector<HTMLElement>(
