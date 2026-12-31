@@ -21,15 +21,17 @@ export function loginIdentityKey(provider: Provider, dir: string | undefined): s
 type LocalLogin = { provider: Provider; dir: string | undefined; key: string };
 const visible = new Map<string, { login: LocalLogin; readers: number }>();
 
-function read({ provider, dir, key }: LocalLogin): void {
+function read({ provider, dir, key }: LocalLogin, keepShown = false): void {
   const last = useLogins.getState()[key];
   if (last?.pending) return;
-  // A sign-out can change outside this window. Hide it until confirmed again.
+  // A sign-out can change outside this window. A view that opens doesn't show
+  // it until confirmed again; one that shows it already keeps it until then,
+  // so the click that brings the window forward still finds its Sign in.
   const previous = last?.value?.status === "unauthenticated" ? undefined : last?.value;
   if (previous && last.at !== undefined && Date.now() - last.at < TTL_MS) return;
 
   const pending = accountLoginIdentity(provider, dir);
-  useLogins.setState({ [key]: { ...last, value: previous, pending } });
+  useLogins.setState({ [key]: { ...last, value: keepShown ? last?.value : previous, pending } });
   const finish = (value: AccountLoginIdentity | null, at: number | undefined) => {
     const current = useLogins.getState()[key];
     // Invalidation retires the pending read even if it finishes last.
@@ -44,7 +46,7 @@ function read({ provider, dir, key }: LocalLogin): void {
 
 function recheckSignedOut(): void {
   for (const { login } of visible.values()) {
-    if (useLogins.getState()[login.key]?.value?.status === "unauthenticated") read(login);
+    if (useLogins.getState()[login.key]?.value?.status === "unauthenticated") read(login, true);
   }
 }
 

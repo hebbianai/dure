@@ -86,8 +86,9 @@ describe("shared login identity", () => {
 			window.dispatchEvent(new Event("focus"));
 		});
 		expect(readIdentity).toHaveBeenCalledTimes(2);
-		expect(settings.result.current).toBeUndefined();
-		expect(menu.result.current.identities.get(key)).toBeUndefined();
+		// The click that focused the window may be on the Sign in it shows.
+		expect(settings.result.current).toEqual(signedOut);
+		expect(menu.result.current.identities.get(key)).toEqual(signedOut);
 		await act(async () => next.resolve(signedIn));
 		expect(popover.result.current).toEqual(signedIn);
 		expect(settings.result.current).toEqual(signedIn);
@@ -124,6 +125,15 @@ describe("shared login identity", () => {
 		await waitFor(() => expect(menu.result.current.identities.get(key)).toBeNull());
 		expect(single.result.current).toBeNull();
 		expect(readIdentity).toHaveBeenCalledTimes(2);
+	});
+
+	it("drops a shown sign-out when the check on focus fails", async () => {
+		const dir = "/accounts/claude-focus-failed";
+		readIdentity.mockResolvedValueOnce(signedOut).mockRejectedValueOnce(new Error("offline"));
+		const view = renderHook(() => useLoginIdentity("claude", dir));
+		await waitFor(() => expect(view.result.current).toEqual(signedOut));
+		act(() => void window.dispatchEvent(new Event("focus")));
+		await waitFor(() => expect(view.result.current).toBeNull());
 	});
 
 	it("keeps the latest read across views when the answers arrive in reverse order", async () => {
