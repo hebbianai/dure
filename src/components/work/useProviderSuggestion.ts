@@ -1,5 +1,8 @@
 import { useDureBackendAnsweredSince } from "@/lib/ipc/dureBackendAnswers";
-import { providerCheckIncomplete, waitForProviderCheck } from "../../../cli/lib/contracts/launch-provider.mjs";
+import { BACKEND_WAIT_MS, backendRequestWait } from "@/lib/ipc/dureBackend";
+import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
+import { onLocalBackendUp, usePreviousBackendStore } from "@/lib/platform/previousBackend";
+import { providerCheckIncomplete } from "../../../cli/lib/contracts/launch-provider.mjs";
 import { useEffect, useRef, useState } from "react";
 import { resolveProjectBackend } from "@/lib/agents/projectBackend";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
@@ -12,6 +15,21 @@ type Suggestion = Awaited<ReturnType<ReturnType<typeof createAgentStartClient>["
 
 type LevelSuggestion = Awaited<ReturnType<ReturnType<typeof createAgentStartClient>["suggestWorkLevel"]>>;
 type Route = NonNullable<Awaited<ReturnType<typeof resolveProjectBackend>>>;
+
+/** Only the read-only preview has this cadence. Send owns its own deadline. */
+function waitForPreview(signal: AbortSignal, local: boolean) {
+	return new Promise<void>((resolve) => {
+		const timer = setTimeout(done, 1000);
+		const unsubscribe = local ? onLocalBackendUp(done) : undefined;
+		signal.addEventListener("abort", done, { once: true });
+		function done() {
+			clearTimeout(timer);
+			unsubscribe?.();
+			signal.removeEventListener("abort", done);
+			resolve();
+		}
+	});
+}
 
 /** One question per choice of target and permissions, independent of the
  * draft text. A late answer cannot replace a manual pick or another host. */
@@ -82,13 +100,18 @@ export function useProviderSuggestion(
 		inFlight.current = (async () => {
 			await previous;
 			if (signal.aborted) return;
-			let partial: typeof answer;
-			let askedOn: Route | undefined;
-			for (const first of [true, false]) {
+			let partialOn: Route | undefined;
+			let silentSince = Date.now();
+			while (!signal.aborted) {
+				let askedOn: Route | undefined;
 				try {
 					const route = await resolveProjectBackend(host ? { kind: "ssh", sshHostId: host } : { kind: "local" });
 					if (signal.aborted) return;
 					if (!route || route.profileId !== target) {
+						setAnswer({ key, wrongRoute: true });
+						return;
+					}
+					if (partialOn && !sameDureBackendRouteAuthority(partialOn, route)) {
 						setAnswer({ key, wrongRoute: true });
 						return;
 					}
@@ -101,20 +124,27 @@ export function useProviderSuggestion(
 						: await client.suggestProvider(permission, route, project, interaction);
 					if (signal.aborted) return;
 					setAnswer({ key, pick, route });
-					if (!first || !pick.notice?.leftOut?.length) return;
-					partial = { key, pick, route };
+					if (partialOn || !pick.notice?.leftOut?.length) return;
+					partialOn = route;
 				} catch (error) {
 					if (signal.aborted) return;
 					const code = error instanceof Error && "code" in error ? error.code : undefined;
-					const waiting = providerCheckIncomplete(code) || code === "backend_request_deadline_exceeded" ||
-						code === "backend_transport_queue_timeout" || code === "backend_transport_timeout";
-					if (!first || !waiting) {
-						setAnswer({ route: askedOn, ...(waiting ? partial : undefined), key, error });
+					const checking = providerCheckIncomplete(code);
+					const wait = backendRequestWait(code);
+					const { start, updatingData } = usePreviousBackendStore.getState().shown;
+					const startup = !host && (start === "starting" || updatingData) && wait === "unreachable";
+					// A partial result is usable now. One follow-up can improve it,
+					// but repeated checking or silence must not replace it with an error.
+					if (partialOn && (checking || wait)) return;
+					// An explicit checking response proves the host is answering.
+					// An unanswered transport gets only the normal Work wait window.
+					if (checking) silentSince = Date.now();
+					else if ((!startup && wait !== "waiting") || Date.now() - silentSince >= BACKEND_WAIT_MS) {
+						setAnswer({ route: askedOn, key, error });
 						return;
 					}
 				}
-				await waitForProviderCheck(signal).catch(() => {});
-				if (signal.aborted) return;
+				await waitForPreview(signal, !host);
 			}
 		})();
 		return () => controller.abort();

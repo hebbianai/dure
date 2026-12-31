@@ -3,6 +3,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { testDureBackendProfile, testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { NewAgentChoices } from "@/lib/work/newAgentDraft";
+import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
 import { useProviderSuggestion } from "./useProviderSuggestion";
 
@@ -141,20 +142,94 @@ it("asks once on closing setup and never replays an old refusal", async () => {
 	expect(api.suggest).toHaveBeenCalledTimes(2);
 });
 
-it.each(["backend_request_deadline_exceeded", "backend_transport_timeout", "agent_spawn_provider_checking"])(
-	"refreshes a read once after %s and sends no task", async (code) => {
+const failure = (code: string) => Object.assign(new Error(code), { code });
+const checking = failure("agent_spawn_provider_checking");
+async function tick(ms: number) {
+	// Finish profile discovery before advancing the retry clock.
+	await act(async () => {});
+	await act(() => vi.advanceTimersByTimeAsync(ms));
+}
+const localProfile = testDureBackendProfile("local", "local", { offersProviderChoice: true, offersWorkLevelChoice: true });
+
+it.each(["Auto", "kind"])("keeps %s checking past two cold reads, including a new visit after ten quiet minutes", async (mode) => {
+	vi.useFakeTimers();
+	try {
+		api.profiles.mockResolvedValue([localProfile]);
+		const read = mode === "Auto" ? api.suggest : api.level;
+		const draft: NewAgentChoices = mode === "Auto" ? choice : { ...choice, workLevel: { kind: "hard" } };
+		const ready = { provider: "codex", ...(mode === "kind" && { model: "one", levelRevision: 8 }) };
+		read.mockRejectedValueOnce(checking).mockRejectedValueOnce(checking).mockResolvedValueOnce(ready)
+			.mockRejectedValueOnce(checking).mockResolvedValueOnce(ready);
+		const { result, rerender } = renderHook((open: boolean) =>
+			useProviderSuggestion(open, "local", draft, true), { initialProps: true });
+		await tick(999);
+		expect(read).toHaveBeenCalledOnce();
+		await tick(1);
+		expect(read).toHaveBeenCalledTimes(2);
+		expect(result.current).toMatchObject({ pending: true, error: undefined });
+		await tick(1000);
+		expect(result.current.pick).toEqual(ready);
+		rerender(false);
+		await tick(600_000);
+		expect(read).toHaveBeenCalledTimes(3);
+		rerender(true);
+		await tick(1000);
+		expect(read).toHaveBeenCalledTimes(5);
+		expect(result.current.pick).toEqual(ready);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("retries startup failures and wakes immediately when this backend comes up", async () => {
+	vi.useFakeTimers();
+	try {
+		usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, start: "starting" } });
+		const unavailable = failure("backend_transport_unavailable");
+		api.suggest.mockRejectedValueOnce(unavailable).mockRejectedValueOnce(unavailable).mockResolvedValue({ provider: "codex" });
+		const { result } = renderHook(() => useProviderSuggestion(true, "local", choice, true));
+		await tick(1100);
+		expect(api.suggest).toHaveBeenCalledTimes(2);
+		await act(async () => { usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, start: "up" } }); });
+		expect(result.current.pick?.provider).toBe("codex");
+		await tick(5000);
+		expect(api.suggest).toHaveBeenCalledTimes(3);
+	} finally {
+		usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND });
+		vi.useRealTimers();
+	}
+});
+
+it.each(["backend_request_deadline_exceeded", "backend_transport_timeout", "backend_transport_queue_timeout"])(
+	"bounds a persistently silent route after %s without changing the question", async (code) => {
 		vi.useFakeTimers();
 		try {
-			const error = Object.assign(new Error(), { code });
+			const error = failure(code);
 			api.suggest.mockRejectedValue(error);
 			const { result } = renderHook(() => useProviderSuggestion(true, "local",
 				{ ...choice, projectId: "project", interactionPreference: "native_cli" }, true));
-			await act(async () => {});
-			expect(api.suggest).toHaveBeenCalledWith("require_approvals", route, "project", "native_cli");
-			expect(result.current.pending).toBe(true);
-			await act(() => vi.advanceTimersByTimeAsync(2999));
-			expect(api.suggest).toHaveBeenCalledOnce();
-			await act(() => vi.advanceTimersByTimeAsync(6000));
+			await tick(1000);
+			expect(api.suggest).toHaveBeenCalledTimes(2);
+			expect(api.suggest).toHaveBeenLastCalledWith("require_approvals", route, "project", "native_cli");
+			await tick(15_000);
+			expect(result.current.error).toBe(error);
+			const stopped = api.suggest.mock.calls.length;
+			await tick(60_000);
+			expect(api.suggest).toHaveBeenCalledTimes(stopped);
+		} finally {
+			vi.useRealTimers();
+		}
+	},
+);
+
+it.each(["agent_spawn_no_provider_room", "backend_capability_required", "backend_transport_unavailable", "future_failure"])(
+	"ends a preview immediately on %s after checking", async (code) => {
+		vi.useFakeTimers();
+		try {
+			const error = failure(code);
+			api.suggest.mockRejectedValueOnce(checking).mockRejectedValue(error);
+			const { result } = renderHook(() => useProviderSuggestion(true, "local", choice, true));
+			await tick(12_000);
 			expect(api.suggest).toHaveBeenCalledTimes(2);
 			expect(result.current.error).toBe(error);
 		} finally {
@@ -162,6 +237,72 @@ it.each(["backend_request_deadline_exceeded", "backend_transport_timeout", "agen
 		}
 	},
 );
+
+it.each(["partial", "checking"])("refreshes a usable partial once and stops on another %s answer", async (next) => {
+	vi.useFakeTimers();
+	try {
+		const partial = { provider: "claude", notice: { leftOut: [{}] } };
+		api.suggest.mockResolvedValueOnce(partial);
+		if (next === "partial") api.suggest.mockResolvedValue(partial);
+		else api.suggest.mockRejectedValue(checking);
+		const { result } = renderHook(() => useProviderSuggestion(true, "local", choice, true));
+		await tick(500);
+		expect(result.current.pick).toEqual(partial);
+		await tick(60_000);
+		expect(api.suggest).toHaveBeenCalledTimes(2);
+		expect(result.current).toMatchObject({ pending: false, pick: partial, error: undefined });
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("cancels the waiting kind and serializes a change during its next read", async () => {
+	vi.useFakeTimers();
+	try {
+		api.profiles.mockResolvedValue([localProfile]);
+		let finish!: (value: unknown) => void;
+		api.level.mockRejectedValueOnce(checking)
+			.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+			.mockRejectedValueOnce(checking).mockResolvedValue({ provider: "codex", levelRevision: 7 });
+		const { result, rerender } = renderHook((kind: "hard" | "medium" | "easy" | null) =>
+			useProviderSuggestion(kind !== null, "local", { ...choice, workLevel: { kind: kind ?? "hard" } }, true),
+			{ initialProps: "hard" as "hard" | "medium" | "easy" | null });
+		await tick(1000);
+		rerender("medium");
+		await tick(4000);
+		expect(api.level).toHaveBeenCalledTimes(2);
+		await act(async () => finish({ provider: "claude", levelRevision: 1 }));
+		expect(result.current.pick).toBeUndefined();
+		expect(api.level).toHaveBeenCalledTimes(3);
+		rerender("easy");
+		await tick(5000);
+		expect(api.level).toHaveBeenCalledTimes(4);
+		expect(api.level.mock.lastCall?.[0].workLevel.kind).toBe("easy");
+		expect(result.current.levelPick?.levelRevision).toBe(7);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it.each(["close", "manual", "target", "permission", "project", "send"])("cancels the checking timer on %s", async (reason) => {
+	vi.useFakeTimers();
+	try {
+		api.suggest.mockRejectedValueOnce(checking).mockResolvedValue({ provider: "claude" });
+		const { rerender } = renderHook((changed: boolean) => {
+			const next = changed && reason === "permission" ? { ...choice, permission: "auto_edit" as const }
+				: changed && reason === "project" ? { ...choice, projectId: "new" } : choice;
+			return useProviderSuggestion(!changed || reason !== "close", changed && reason === "target" ? "other" : "local",
+				next, !changed || reason !== "manual", changed && reason === "send");
+		}, { initialProps: false });
+		await tick(500);
+		expect(api.suggest).toHaveBeenCalledOnce();
+		rerender(true);
+		await tick(5000);
+		expect(api.suggest).toHaveBeenCalledTimes(reason === "permission" || reason === "project" ? 2 : 1);
+	} finally {
+		vi.useRealTimers();
+	}
+});
 
 it("keeps a partial pick while checking and cancels its refresh on a same-host project change", async () => {
 	vi.useFakeTimers();
