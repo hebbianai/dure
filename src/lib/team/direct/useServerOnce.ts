@@ -1,6 +1,7 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createValueStore } from "@/lib/state/broadcast";
 import { record } from "@/lib/team/client/wireReaders";
-import type { ServerAction, ServerCard, ServerOnce, ServerPreview, TeamMessage } from "@/lib/team/teamModel";
+import type { ServerAction, ServerCard, ServerPreview, TeamChannelsActions, TeamMessage } from "@/lib/team/teamModel";
 
 const HOUR = 3_600_000;
 // The transport accepts up to one minute of clock difference. Until a
@@ -30,10 +31,44 @@ function receipt(preview: ServerPreview): Receipt {
 	return { preview, offset: preview.nowMs - Date.now() };
 }
 
+function deadline(receipt?: Receipt) {
+	const held = receipt?.preview?.held;
+	return receipt?.uncertainUntil ?? (held?.state === "held" ? held.untilMs : undefined);
+}
+
+interface Request {
+	passive: boolean;
+	again?: () => void;
+}
+
+function delivery() {
+	return {
+		receipt: createValueStore<Receipt | undefined>(undefined),
+		submissionId: crypto.randomUUID(),
+		request: undefined as Request | undefined,
+		timer: undefined as number | undefined,
+	};
+}
+
+// Only active deliveries outlive the card in this window. The key names
+// the exact request and profile. The native binding still gates every call.
+const pending = new Map<string, ReturnType<typeof delivery>>();
+const empty = createValueStore<Receipt | undefined>(undefined);
+
+function remember(key: string, current: ReturnType<typeof delivery>, until?: number, offset = 0) {
+	window.clearTimeout(current.timer);
+	if (until === undefined || until <= Date.now() + offset) {
+		if (pending.get(key) === current) pending.delete(key);
+		return;
+	}
+	pending.set(key, current);
+	current.timer = window.setTimeout(() => remember(key, current), Math.min(HOUR + CLOCK_SKEW, until - offset - Date.now()));
+}
+
 /** Only another press can give again. A changed card starts over, but the
  * watch announcing an answer must never cancel a give or take-back. */
 export function useServerOnce(
-	exchange: ServerOnce | undefined, message: TeamMessage, agent: string | undefined,
+	server: TeamChannelsActions["serverOnce"], message: TeamMessage, agent: string | undefined,
 	heard: readonly TeamMessage[] | undefined,
 ) {
 	const { id, conversation, seq, ask } = message;
@@ -41,18 +76,20 @@ export function useServerOnce(
 	const fields = response?.kind === "secret" ? response : undefined;
 	const { name, command, folder, label } = fields ?? {};
 	const target = useMemo(() => {
-		if (!exchange || !agent || !name || !command || !folder || !label) return;
+		if (!server || !agent || !name || !command || !folder || !label) return;
 		const card: ServerCard = { message: id, conversation, seq, agent, name, command, folder, label };
-		return { call: (action: ServerAction, binding?: string) => exchange(card, action, binding), submissionId: crypto.randomUUID() };
-	}, [exchange, agent, name, command, folder, label, id, conversation, seq]);
-	const [state, set] = useState<Receipt & { target: typeof target }>();
-	const counter = useRef(0);
-	const reading = useRef<{ request: number; again: boolean } | undefined>(undefined);
+		const key = JSON.stringify([server.profile, card]);
+		return {
+			key,
+			current: pending.get(key) ?? delivery(),
+			call: (action: ServerAction, binding?: string) => server.exchange(card, action, binding),
+		};
+	}, [server, agent, name, command, folder, label, id, conversation, seq]);
+	const store = target?.current.receipt ?? empty;
+	const active = useSyncExternalStore(store.subscribe, store.get);
 	const [reads, refreshAgain] = useState(0);
-	const active = state?.target === target ? state : undefined;
 	const preview = active?.preview;
-	const held = preview?.held;
-	const until = active?.uncertainUntil ?? (held?.state === "held" ? held.untilMs : undefined);
+	const until = deadline(active);
 	const [now, setNow] = useState(() => Date.now());
 	const nowMs = now + (active?.offset ?? 0);
 	const answer = ask?.settledBy && heard?.find((item) => item.seq === ask.settledBy);
@@ -63,17 +100,21 @@ export function useServerOnce(
 		&& settled + HOUR + CLOCK_SKEW > nowMs);
 
 	const send = async (action: ServerAction, passive = false) => {
-		if (!target || active?.busy || (!preview && !("inspect" in action))) return;
-		if (passive && reading.current?.request === counter.current) {
-			reading.current.again = true;
+		if (!target || store.get()?.busy || (!preview && !("inspect" in action))) return;
+		const { current, key } = target;
+		// Reopening shares an inspection already under way. Its reply may
+		// be the last one to reach us before the server goes offline.
+		if (passive && current.request?.passive) {
+			current.request.again = () => refreshAgain((n) => n + 1);
 			return;
 		}
-		const request = ++counter.current;
-		if (passive) reading.current = { request, again: false };
+		const request: Request = { passive };
+		current.request = request;
 		const update = (next: Receipt) => {
-			if (counter.current !== request) return;
+			if (current.request !== request) return;
 			setNow(Date.now());
-			set({ ...next, target });
+			if (pending.get(key) === current) remember(key, current, deadline(next), next.offset);
+			store.set(next);
 		};
 		// A snapshot taken before a delayed submission reserves its slot
 		// cannot rule out delivery. Wait for a receipt or the server cutoff.
@@ -86,12 +127,13 @@ export function useServerOnce(
 					: limit !== undefined && !reply.held ? "serverCheck" : undefined,
 			});
 		};
-		if (!passive) set({ ...active, target, busy: true });
+		if (!("inspect" in action)) remember(key, current, "give" in action ? action.give.latestStartMs + HOUR : until, active?.offset);
+		if (!passive) store.set({ ...active, busy: true });
 		try {
 			const reply = await target.call(action, preview?.binding);
 			checked(reply, active?.uncertainUntil);
 		} catch (error) {
-			if (counter.current !== request) return;
+			if (current.request !== request) return;
 			if ("takeBack" in action) {
 				update({ ...active, problem: "serverTakeBack" });
 			} else if ("give" in action && problem(error) === "serverUnavailable") {
@@ -106,9 +148,10 @@ export function useServerOnce(
 				update({ problem: problem(error) });
 			}
 		} finally {
-			if (reading.current?.request === request) {
-				if (reading.current.again && counter.current === request) refreshAgain((n) => n + 1);
-				reading.current = undefined;
+			if (current.request === request) {
+				current.request = undefined;
+				const held = store.get()?.preview?.held;
+				if (!held || held.state === "held") request.again?.();
 			}
 		}
 	};
@@ -116,9 +159,12 @@ export function useServerOnce(
 	const refresh = useEffectEvent((initial: boolean) => {
 		if ((initial && eligible) || until !== undefined) void send({ inspect: {} }, true);
 	});
-	useEffect(() => () => { ++counter.current; }, [target]);
 	useEffect(() => { refresh(true); }, [target, ask?.state, settled, reads]);
-	useEffect(() => { refresh(false); }, [heard]);
+	const previous = useRef(heard);
+	useEffect(() => {
+		if (previous.current !== heard) refresh(false);
+		previous.current = heard;
+	}, [heard]);
 	useEffect(() => {
 		if (until === undefined) return;
 		const read = () => {
@@ -147,7 +193,7 @@ export function useServerOnce(
 				// A minute for the login. The holder checks this cutoff under
 				// its lock, so even a lost reply has a known latest expiry.
 				const latestStartMs = Date.now() + (active?.offset ?? 0) + 60_000;
-				await send({ give: { value, submissionId: target.submissionId, latestStartMs } });
+				await send({ give: { value, submissionId: target.current.submissionId, latestStartMs } });
 			}
 			return undefined;
 		},

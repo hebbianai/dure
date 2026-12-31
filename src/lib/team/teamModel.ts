@@ -760,7 +760,7 @@ export interface TeamChannelsActions {
 	 * it, a secret card shows its words and where to give it. */
 	secrets?: TeamSecretActions;
 	/** Only desktop Work can ask the server directly for a checked preview. */
-	serverOnce?: ServerOnce;
+	serverOnce?: { profile: string; exchange: ServerOnce };
 	/** Whether this server lists a directly paired phone allowed to answer. */
 	watchAnsweringPhone?(tell: (allowed: boolean) => void): () => void;
 	markRead(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;

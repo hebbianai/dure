@@ -13,6 +13,7 @@ import { momentLabel } from "@/lib/ui/moment";
 import { useStore } from "@/store";
 import { letItStand } from "@/test/letItStand";
 import {
+	type ServerOnce,
 	type TeamAsk as Ask,
 	type TeamChannelsActions,
 	type TeamHeldSecret,
@@ -419,7 +420,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		card: TeamMessage,
 		messages: TeamMessage[] = [],
 		holds?: () => TeamHeldSecret[],
-		server?: { name: string; watch: TeamChannelsActions["watchAnsweringPhone"]; once?: TeamChannelsActions["serverOnce"] },
+		server?: { name: string; watch: TeamChannelsActions["watchAnsweringPhone"]; once?: ServerOnce; profile?: string },
 		release: TeamSecretActions["release"] = "once",
 		more?: Pick<TeamSecretActions, "check" | "sent" | "kept">,
 	) {
@@ -439,7 +440,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 				directory: new Map([["partner", { name: "Mint" }], ["agent", { name: server ? "Writer" : "agent", kind: "agent", agentId: "agent-1" }]]),
 				messages: new Map([[key, [card, ...messages]]]),
 			},
-			actions: { answer, serverOnce: server?.once, watchAnsweringPhone: server?.watch, ...(secrets ? { secrets } : {}) },
+			actions: { answer, serverOnce: server?.once && { profile: server.profile ?? server.name, exchange: server.once }, watchAnsweringPhone: server?.watch, ...(secrets ? { secrets } : {}) },
 		} as unknown as NonNullable<Parameters<typeof TeamChannelsProvider>[0]["source"]>;
 		const show = (current: TeamMessage, heard: TeamMessage[]) => (
 			<TeamChannelsProvider source={{ ...source, snapshot: { ...source.snapshot, messages: new Map([[key, [current, ...heard]]]) } }}>
@@ -658,10 +659,10 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 
 	it("waits for the server preview and inspects a lost receipt without giving again", async () => {
 		const preview = { binding: "one", nowMs: Date.now(), ready: true };
-		const once = vi.fn<NonNullable<TeamChannelsActions["serverOnce"]>>()
+		const once = vi.fn<ServerOnce>()
 			.mockResolvedValueOnce(preview).mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce({ ...preview, nowMs: preview.nowMs + 65_000 })
 			.mockResolvedValue({ binding: "one", nowMs: Date.now(), ready: false, held: held("held") });
-		showsSecret(asked(), [], undefined, { name: "Staging", watch: undefined, once });
+		showsSecret(asked(), [], undefined, { name: "Staging", profile: "retry", watch: undefined, once });
 		expect(document.querySelector('input[type="password"]')).toBeNull();
 		await screen.findByText("Writer");
 		expect(document.body.textContent).toContain(t("team.secret.serverAs", { server: "Staging", name: secret.name }));
@@ -691,7 +692,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 
 	it("preserves a possible delivery with its latest expiry when the check also fails", async () => {
 		const preview = { binding: "one", nowMs: Date.now(), ready: true };
-		const once = vi.fn<NonNullable<TeamChannelsActions["serverOnce"]>>()
+		const once = vi.fn<ServerOnce>()
 			.mockResolvedValueOnce(preview).mockRejectedValueOnce(new Error("lost")).mockRejectedValueOnce(new Error("offline"))
 			.mockResolvedValueOnce(preview)
 			.mockResolvedValue({ ...preview, ready: false, held: held("taken_back") });
@@ -713,10 +714,120 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(once.mock.calls[4].slice(1)).toEqual([{ takeBack: {} }, "one"]);
 	});
 
+	it("keeps the possible expiry and bound take-back on returning to an offline server", async () => {
+		const preview = { binding: "original", nowMs: Date.now(), ready: true };
+		const once = vi.fn<ServerOnce>()
+			.mockResolvedValueOnce(preview).mockRejectedValue(new Error("offline"));
+		const server = { name: "Staging", watch: undefined, once };
+		showsSecret(asked(), [], undefined, server);
+		fireEvent.change(await screen.findByLabelText(secret.label), { target: { value: "example-marker" } });
+		fireEvent.click(button(t("team.secret.give")));
+		await screen.findByRole("button", { name: t("common.recheck") });
+		const sent = once.mock.calls[1][1];
+		if (!("give" in sent)) throw new Error("missing give");
+		const warning = t("team.secret.serverMayUse", { server: server.name, time: untilTime(sent.give.latestStartMs + 3_600_000) });
+		expect(document.body.textContent).toContain(warning);
+		cleanup();
+
+		await act(async () => { showsSecret(asked(), [], undefined, server); });
+		expect(document.body.textContent).toContain(warning);
+		expect(document.querySelector('input[type="password"]')).toBeNull();
+		expect(once.mock.calls.slice(3).map((call) => call.slice(1))).toEqual([[{ inspect: {} }, "original"]]);
+		once.mockResolvedValueOnce({ ...preview, ready: false, held: held("taken_back") });
+		fireEvent.click(button(t("team.secret.takeBack")));
+		await screen.findByText(t("team.secret.takenBack"));
+		expect(once.mock.lastCall?.slice(1)).toEqual([{ takeBack: {} }, "original"]);
+		cleanup();
+		await act(async () => { showsSecret(asked(), [], undefined, server); });
+		expect(document.body.textContent).not.toContain(warning);
+	});
+
+	it("follows a pending give only on the same profile and exact request", async () => {
+		const preview = { binding: "original", nowMs: Date.now(), ready: true };
+		let lose!: () => void;
+		const once = vi.fn<ServerOnce>().mockResolvedValueOnce(preview)
+			.mockImplementationOnce(() => new Promise((_, reject) => { lose = () => reject(new Error("lost")); }))
+			.mockRejectedValue(new Error("offline"));
+		const server = { name: "Staging", profile: "first", watch: undefined, once };
+		showsSecret(asked(), [], undefined, server);
+		fireEvent.change(await screen.findByLabelText(secret.label), { target: { value: "example-marker" } });
+		fireEvent.click(button(t("team.secret.give")));
+		await waitFor(() => expect(once).toHaveBeenCalledTimes(2));
+		cleanup();
+
+		for (const [profile, command] of [["second", secret.command], ["first", "./other"]]) {
+			showsSecret(asked({ response: { ...secret, command } }), [], undefined, { ...server, profile });
+			await screen.findByText(t("team.secret.serverUnavailable", { server: server.name }));
+			expect(once.mock.lastCall?.slice(1)).toEqual([{ inspect: {} }, undefined]);
+			cleanup();
+		}
+		showsSecret(asked(), [], undefined, server);
+		await act(async () => lose());
+		await screen.findByRole("button", { name: t("team.secret.takeBack") });
+		expect(once.mock.lastCall?.slice(1)).toEqual([{ inspect: {} }, "original"]);
+		expect(once.mock.calls.filter(([, action]) => "give" in action)).toHaveLength(1);
+		expect(document.body.textContent).not.toContain("example-marker");
+	});
+
+	it("remembers a late confirmation and failed take-back only until the server deadline", async () => {
+		vi.useFakeTimers();
+		try {
+			const preview = { binding: "original", nowMs: Date.now(), ready: true };
+			const value = held("held", preview.nowMs + 1000);
+			let finish!: () => void;
+			const once = vi.fn<ServerOnce>().mockResolvedValueOnce(preview)
+				.mockImplementationOnce(() => new Promise((resolve) => {
+					finish = () => resolve({ ...preview, ready: false, held: value });
+				})).mockRejectedValue(new Error("offline"));
+			const server = { name: "Staging", profile: "late", watch: undefined, once };
+			await act(async () => { showsSecret(asked(), [], undefined, server); });
+			fireEvent.change(screen.getByLabelText(secret.label), { target: { value: "example-marker" } });
+			fireEvent.click(button(t("team.secret.give")));
+			cleanup();
+			await act(async () => finish());
+			const reopen = () => act(async () => { showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], undefined, server); });
+			await reopen();
+			await act(async () => { fireEvent.click(button(t("team.secret.takeBack"))); });
+			cleanup();
+			await reopen();
+			expect(document.body.textContent).toContain(t("team.secret.serverTakeBack", { time: untilTime(value.untilMs) }));
+			expect(once.mock.lastCall?.slice(1)).toEqual([{ inspect: {} }, "original"]);
+			cleanup();
+			await act(() => vi.advanceTimersByTimeAsync(1100));
+			await reopen();
+			expect(screen.queryByRole("button", { name: t("team.secret.takeBack") })).toBeNull();
+			expect(once.mock.lastCall?.slice(1)).toEqual([{ inspect: {} }, undefined]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("accepts a release check already in flight when the card reopens offline", async () => {
+		const preview = { binding: "original", nowMs: Date.now(), ready: true };
+		let finish!: () => void;
+		const once = vi.fn<ServerOnce>().mockResolvedValueOnce(preview)
+			.mockResolvedValueOnce({ ...preview, ready: false, held: held("held") })
+			.mockImplementationOnce(() => new Promise((resolve) => {
+				finish = () => resolve({ ...preview, ready: false, held: held("used") });
+			})).mockRejectedValue(new Error("offline"));
+		const server = { name: "Staging", profile: "release", watch: undefined, once };
+		showsSecret(asked(), [], undefined, server);
+		fireEvent.change(await screen.findByLabelText(secret.label), { target: { value: "example-marker" } });
+		fireEvent.click(button(t("team.secret.give")));
+		await screen.findByRole("button", { name: t("team.secret.takeBack") });
+		fireEvent.focus(window);
+		cleanup();
+		showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], undefined, server);
+		await act(async () => finish());
+		expect(screen.getByText(t("team.secret.released"))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("team.secret.takeBack") })).toBeNull();
+		expect(once).toHaveBeenCalledTimes(3);
+	});
+
 	it("keeps the give receipt across the answer watch and reads release on focus", async () => {
 		const preview = { binding: "one", nowMs: Date.now(), ready: true };
 		let finish!: () => void;
-		const once = vi.fn<NonNullable<TeamChannelsActions["serverOnce"]>>()
+		const once = vi.fn<ServerOnce>()
 			.mockResolvedValueOnce(preview)
 			.mockImplementationOnce(() => new Promise((resolve) => {
 				finish = () => resolve({ ...preview, ready: false, held: held("held") });
@@ -750,7 +861,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 
 	it("keeps the server deadline and a retry after an unreachable take-back", async () => {
 		const value = held("held");
-		const once = vi.fn<NonNullable<TeamChannelsActions["serverOnce"]>>()
+		const once = vi.fn<ServerOnce>()
 			.mockResolvedValueOnce({ binding: "one", nowMs: Date.now(), ready: false, held: value })
 			.mockRejectedValueOnce(new Error("offline"))
 			.mockResolvedValueOnce({ binding: "one", nowMs: Date.now(), ready: false, held: held("taken_back") });
