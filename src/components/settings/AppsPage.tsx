@@ -71,11 +71,12 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 	const grant = confirm?.grant;
 	const signInHost = confirm?.signInHost;
 	const origin = grant?.project.remote;
-	const remoteQuestion = origin && t("settings.apps.serverGrant", {
-		project: origin.name, server: origin.server, user: origin.user,
-		question: t(custom ? "settings.custom.serverQuestion" : issues ? "settings.issues.serverQuestion" : "settings.mail.serverQuestion",
+	const paragraphs = origin && [
+		t("settings.apps.serverWarning"),
+		t("settings.apps.serverGrant", { project: origin.name, server: origin.server, user: origin.user }),
+		t(custom ? "settings.custom.serverQuestion" : issues ? "settings.issues.serverQuestion" : "settings.mail.serverQuestion",
 			{ project: origin.name, server: origin.server, address: host ?? address }),
-	});
+	];
 	const selected = granted.map(option => option.label);
 	const expired = (issues || custom) && needsSignIn;
 	const shown = selected.length > 2
@@ -107,12 +108,14 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 			) : confirm ? (
 				<InlineConfirmRow wholeQuestion busy={disabled}
 					question={signInHost ? t("settings.custom.signInHost", { host: host ?? address, signInHost })
-						: grant ? remoteQuestion ?? t(custom ? "settings.custom.grant" : issues ? "settings.issues.grant" : "settings.mail.grant",
+						: grant ? paragraphs?.join(" ") ?? t(custom ? "settings.custom.grant" : issues ? "settings.issues.grant" : "settings.mail.grant",
 							{ project: grant.label, address: host ?? address }) : disconnect}
 					confirmVariant={signInHost || grant ? "default" : "destructive"}
 					confirmLabel={t(signInHost ? "settings.custom.continue" : grant ? "settings.mail.add" : "settings.mail.disconnect")}
 					onCancel={() => ask()}
-					onConfirm={() => change(signInHost ? { command: "mail_reconnect", id, signInHost } : grant ? { command: "mail_project", id, project: grant.project, allow: true } : { command: "mail_disconnect", id })} />
+					onConfirm={() => change(signInHost ? { command: "mail_reconnect", id, signInHost } : grant ? { command: "mail_project", id, project: grant.project, allow: true } : { command: "mail_disconnect", id })}>
+					{paragraphs?.map(text => <span className="mb-2 block last:mb-0" key={text}>{text}</span>)}
+				</InlineConfirmRow>
 			) : (
 				<>
 					{temporary && <p className="text-muted-foreground">{t("settings.mail.temporary")}</p>}

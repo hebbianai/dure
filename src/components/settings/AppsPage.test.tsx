@@ -532,7 +532,10 @@ it("names the login before the grant and lets the person revoke even when the se
 	fireEvent.click(await screen.findByRole("menuitem", { name: label }));
 	const dialog = await screen.findByRole("alertdialog");
 	const question = t("settings.mail.serverQuestion", { project: "Garden", server: "Cedar", address: mail.address });
-	expect(dialog.textContent).toContain(t("settings.apps.serverGrant", { project: "Garden", server: "Cedar", user: "sprout", question }));
+	const paragraphs = [t("settings.apps.serverWarning"),
+		t("settings.apps.serverGrant", { project: "Garden", server: "Cedar", user: "sprout" }), question];
+	expect(dialog.getAttribute("aria-label")).toBe(paragraphs.join(" "));
+	expect([...dialog.querySelectorAll("span > span")].map(node => node.textContent)).toEqual(paragraphs);
 	expect(action).not.toHaveBeenCalled();
 	projects.mockResolvedValue(local);
 	const used = { agent: "Robin", at: 1234 };
