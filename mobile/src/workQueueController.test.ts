@@ -90,6 +90,41 @@ afterEach(() => {
 });
 
 describe("workQueueController", () => {
+	it.each([
+		["en", "Settings › Agents on Studio.", "on build-box with `dure runs queue limit`."],
+		["ko", "Studio의 설정 › 에이전트에서 한도를 늘리세요.", "build-box에서 `dure runs queue limit` 명령으로 한도를 늘리세요."],
+	] as const)("uses each hub's working-limit advice when Start now is blocked in %s", async (language, local, remote) => {
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language });
+		const item = makeItem();
+		const error = vi.fn();
+		const ctrl = createWorkQueueController({
+			list: async () => ok({ schemaVersion: 1, items: [item], room: ROOM }),
+			get: vi.fn(),
+			startNow: async () => err("agent_start_queue_start_blocked", "Blocked", { waitReason: item.waitReason }),
+			reorder: vi.fn(),
+			remove: vi.fn(),
+			undo: vi.fn(),
+			refreshHubs: vi.fn(),
+			showFolderQuestion: vi.fn(),
+			report: vi.fn(),
+			error,
+			changed: vi.fn(),
+		});
+		const hubs = [
+			makeHub("desktop", "Studio"),
+			{ ...makeHub("server", "build-box"), account: { user: "dev", host_key_fingerprints: ["key"] } },
+		];
+		ctrl.observe(hubs, {});
+		await flush();
+		const [desktop, server] = ctrl.entries(hubs, {});
+		expect(desktop.isServer).toBe(false);
+		expect(server.isServer).toBe(true);
+		expect(await ctrl.startNow(desktop)).toBe(false);
+		expect(error).toHaveBeenLastCalledWith(expect.stringContaining(local));
+		expect(await ctrl.startNow(server)).toBe(false);
+		expect(error).toHaveBeenLastCalledWith(expect.stringContaining(remote));
+	});
+
 	it("polls only hubs advertising agent_spawn.queue.v1 and keeps last snapshot when offline", async () => {
 		const item = makeItem();
 		const list = vi.fn(async () => ok({ schemaVersion: 1, items: [item], room: ROOM }));

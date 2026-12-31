@@ -549,8 +549,6 @@ export const work: Record<string, string> = {
 	"work.queue.recovery.chooseModel": "Choisir un modèle…",
 	"work.queue.recovery.choosePermission": "Choisir une autorisation…",
 	"work.queue.reason.waiting": "Attend de la place pour démarrer.",
-	"work.queue.reason.computerBusy": "Attend de la place sur cet ordinateur ({working} sur {limit} actifs).",
-	"work.queue.reason.computerBusyOnServer": "Attend de la place sur {server} ({working} sur {limit} actifs).",
 	"work.queue.reason.memoryBusy": "Attend de la mémoire libre sur cet ordinateur.",
 	"work.queue.reason.memoryBusyOnServer": "Attend de la mémoire libre sur {server}.",
 	"work.queue.reason.loadBusy": "Attend que cet ordinateur soit moins occupé.",

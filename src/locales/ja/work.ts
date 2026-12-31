@@ -549,8 +549,6 @@ export const work: Record<string, string> = {
 	"work.queue.recovery.chooseModel": "モデルを選択…",
 	"work.queue.recovery.choosePermission": "権限を選択…",
 	"work.queue.reason.waiting": "空きができるまで待機しています。",
-	"work.queue.reason.computerBusy": "このコンピューターに空きができるまで待機しています（{working}/{limit} 稼働中）。",
-	"work.queue.reason.computerBusyOnServer": "{server} に空きができるまで待機しています（{working}/{limit} 稼働中）。",
 	"work.queue.reason.memoryBusy": "このコンピューターのメモリに空きができるまで待機しています。",
 	"work.queue.reason.memoryBusyOnServer": "{server} のメモリに空きができるまで待機しています。",
 	"work.queue.reason.loadBusy": "このコンピューターの負荷が下がるまで待機しています。",

@@ -162,7 +162,9 @@ describe("workQueue", () => {
 			"claude",
 			"en",
 		);
-		expect(busy).toBe("Waits for room on Studio (4 of 4 working).");
+		expect(busy).toBe(
+			"Waits for room on Studio (4 of 4 working). Press Start now, or raise the limit in Settings › Agents on Studio.",
+		);
 		expect(busy.toLowerCase()).not.toContain("this computer");
 
 		const memory = formatPhoneQueueWaitReason(
@@ -201,7 +203,35 @@ describe("workQueue", () => {
 			"claude",
 			"ko",
 		);
-		expect(busyKo).toBe("Studio에 자리가 날 때까지 기다립니다(4/4 작업 중).");
+		expect(busyKo).toBe(
+			"Studio에 자리가 날 때까지 기다립니다(4/4 작업 중). 지금 시작을 누르거나 Studio의 설정 › 에이전트에서 한도를 늘리세요.",
+		);
+	});
+
+	it.each([
+		[
+			"en",
+			"Waits for room on Studio (4 of 4 working).",
+			"Waits for room on Studio (4 of 4 working). Press Start now, or raise the limit on Studio with `dure runs queue limit`.",
+			"Waits for free memory on Studio.",
+			"Waits until Studio is less busy.",
+		],
+		[
+			"ko",
+			"Studio에 자리가 날 때까지 기다립니다(4/4 작업 중).",
+			"Studio에 자리가 날 때까지 기다립니다(4/4 작업 중). 지금 시작을 누르거나 Studio에서 `dure runs queue limit` 명령으로 한도를 늘리세요.",
+			"Studio에 메모리 여유가 생길 때까지 기다립니다.",
+			"Studio의 부하가 줄어들 때까지 기다립니다.",
+		],
+	] as const)("gives the server command only for working limits in %s", (language, rowShort, limit, memory, load) => {
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language });
+		const busy = { kind: "computer_busy", workingAgents: 4, maxWorking: 4, loadCritical: true } as const;
+		expect(formatPhoneQueueWaitReason(makeItem().waitReason, "Studio", 0, "claude", language, true)).toBe(limit);
+		for (const isServer of [false, true]) {
+			expect(formatPhoneQueueWaitReason(makeItem().waitReason, "Studio", 0, "claude", language, isServer, "row")).toBe(rowShort);
+			expect(formatPhoneQueueWaitReason({ ...busy, memoryCritical: true }, "Studio", 0, "claude", language, isServer)).toBe(memory);
+			expect(formatPhoneQueueWaitReason({ ...busy, memoryCritical: false }, "Studio", 0, "claude", language, isServer)).toBe(load);
+		}
 	});
 
 	it("uses account wording rather than login in both languages and marks every action-needed wait reason as warning", () => {

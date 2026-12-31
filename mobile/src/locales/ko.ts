@@ -1077,6 +1077,8 @@ export const ko: Record<string, string> = {
   "work.queue.detail.failed": "전체 작업 내용을 불러오지 못했습니다.",
   "work.queue.reason.waiting": "시작을 기다립니다.",
   "work.queue.reason.computerBusy": "{computer}에 자리가 날 때까지 기다립니다({working}/{limit} 작업 중).",
+  "work.queue.reason.workingLimit": "{computer}에 자리가 날 때까지 기다립니다({working}/{limit} 작업 중). 지금 시작을 누르거나 {computer}의 설정 › 에이전트에서 한도를 늘리세요.",
+  "work.queue.reason.workingLimitOnServer": "{computer}에 자리가 날 때까지 기다립니다({working}/{limit} 작업 중). 지금 시작을 누르거나 {computer}에서 `dure runs queue limit` 명령으로 한도를 늘리세요.",
   "work.queue.reason.memoryBusy": "{computer}에 메모리 여유가 생길 때까지 기다립니다.",
   "work.queue.reason.loadBusy": "{computer}의 부하가 줄어들 때까지 기다립니다.",
   "work.queue.reason.checkingAccounts": "{computer}의 Dure가 계정을 확인하는 동안 기다립니다.",
