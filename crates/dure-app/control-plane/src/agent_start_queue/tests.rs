@@ -5,6 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::agent_start_queue;
+use crate::host_pass::{
+    HostPass,
+    tests::{FakeHosts, RECOVERING, working},
+};
 use crate::provider_credential_profile::{
     NativeProviderCredentialProfileLaunchPreparer, ProviderCredentialLaunchFailureV1,
     ProviderCredentialProfileLaunchPreparer, ProviderCredentialProfileRegistry,
@@ -301,6 +305,147 @@ async fn queue_backend(
         Arc::new(QueueTestLaunchPreparer::new(root.path(), false)),
     ));
     (root, state, launcher, deliverer)
+}
+
+fn show_terminal_work(hosts: &mut FakeHosts, name: &str, background_work: bool) {
+    let mut runtime = working();
+    runtime["terminal_epoch"] = format!("{name}-terminal").into();
+    runtime["background_work"] = background_work.into();
+    hosts.show(name, runtime);
+}
+
+async fn queue_with_eight_terminals(background_work: bool) -> (FakeHosts, FakeLauncher) {
+    let (root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    // Keep the fixture's normal memory pressure on 48 GiB of RAM.
+    set_load(
+        &state,
+        Some(ProcessorLoad {
+            one_minute: Some(1.0),
+            logical_cores: Some(16),
+        }),
+    );
+    let mut hosts = FakeHosts::with_backend(root, state).await;
+    for i in 0..8 {
+        let name = format!("terminal-{i}");
+        hosts.add(&name, RECOVERING).await;
+        show_terminal_work(&mut hosts, &name, background_work);
+    }
+    read_terminals(&hosts.state).await;
+    (hosts, launcher)
+}
+
+async fn read_terminals(state: &ServiceState) {
+    HostPass::default()
+        .read(state, &mut [&mut state.start_queue.reader()])
+        .await
+        .unwrap();
+}
+
+async fn enqueue_start(state: &ServiceState) -> Value {
+    call(
+        state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "next-start",
+            "start": start_body("next-start", "claude", "Next task"),
+        }),
+    )
+    .await
+    .unwrap()
+}
+
+async fn list_queue(state: &ServiceState) -> Value {
+    call(state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap()
+}
+
+async fn assert_next_tick_starts(state: &ServiceState, launcher: &FakeLauncher) {
+    assert!(launcher.requests().is_empty());
+    agent_start_queue::tick(state, now_ms().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    assert_eq!(list_queue(state).await["items"], json!([]));
+}
+
+#[tokio::test]
+async fn background_commands_after_eight_ended_turns_leave_room_for_a_start() {
+    let (hosts, launcher) = queue_with_eight_terminals(true).await;
+    let state = &hosts.state;
+    let queued = enqueue_start(state).await;
+    assert_eq!(queued["room"]["loadLevel"], "normal");
+    assert_eq!(queued["room"]["memoryLevel"], "normal");
+    assert_eq!(queued["room"]["maxWorking"], 8);
+    assert_eq!(queued["room"]["workingAgents"], 0);
+    assert_eq!(queued["item"]["position"], 1);
+
+    assert_next_tick_starts(state, &launcher).await;
+}
+
+#[tokio::test]
+async fn ending_one_of_eight_turns_wakes_the_queue_even_with_background_work() {
+    use futures_util::FutureExt;
+
+    let (mut hosts, launcher) = queue_with_eight_terminals(false).await;
+    let queued = enqueue_start(&hosts.state).await;
+    assert_eq!(queued["room"]["workingAgents"], 8);
+    // Consume the enqueue notification so only the next pass can wake us.
+    assert!(
+        hosts
+            .state
+            .start_queue
+            .wake
+            .notified()
+            .now_or_never()
+            .is_some()
+    );
+    agent_start_queue::tick(&hosts.state, now_ms().unwrap())
+        .await
+        .unwrap();
+    assert!(launcher.requests().is_empty());
+    let waiting = list_queue(&hosts.state).await;
+    assert_eq!(
+        waiting["items"][0]["waitReason"],
+        json!(dure_app::QueuedStartWaitReasonV1::ComputerBusy {
+            working_agents: 8,
+            max_working: 8,
+            load_critical: false,
+            memory_critical: false,
+        })
+    );
+
+    show_terminal_work(&mut hosts, "terminal-0", true);
+    let state = &hosts.state;
+    assert!(state.start_queue.wake.notified().now_or_never().is_none());
+    read_terminals(state).await;
+    assert!(state.start_queue.wake.notified().now_or_never().is_some());
+    assert_eq!(list_queue(state).await["room"]["workingAgents"], 7);
+    assert_next_tick_starts(state, &launcher).await;
+}
+
+#[tokio::test]
+async fn critical_memory_holds_starts_even_when_only_background_commands_run() {
+    let (hosts, launcher) = queue_with_eight_terminals(true).await;
+    let state = &hosts.state;
+    set_memory(
+        state,
+        Some(MemoryPressure {
+            compressed_bytes: Some(24 * 1024 * 1024 * 1024),
+            physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+            linux_full_avg10: None,
+        }),
+    );
+    enqueue_start(state).await;
+    agent_start_queue::tick(state, now_ms().unwrap())
+        .await
+        .unwrap();
+    assert!(launcher.requests().is_empty());
+    let waiting = list_queue(state).await;
+    assert_eq!(waiting["room"]["workingAgents"], 0);
+    assert_eq!(waiting["room"]["memoryLevel"], "critical");
+    assert_eq!(waiting["items"][0]["waitReason"]["memoryCritical"], true);
 }
 
 #[tokio::test]
