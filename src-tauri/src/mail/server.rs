@@ -518,7 +518,7 @@ async fn serve(
     let mut heard = SystemTime::now();
     let mut expires = Instant::now() + SILENCE;
     loop {
-        let mut reader = (&mut stream.output).take((MAX_ENVELOPE + 1 - line.0.len()) as u64);
+        let mut reader = stream.output().take((MAX_ENVELOPE + 1 - line.0.len()) as u64);
         let event = tokio::select! {
             biased;
             _ = tokio::time::sleep_until(expires) => return None,
@@ -624,7 +624,7 @@ async fn serve(
         };
         let mut bytes = WipedBytes::encode(&frame, MAX_RESPONSE_BYTES - 1).ok()?;
         bytes.0.push(b'\n');
-        tokio::time::timeout_at(expires, stream.input.write_all(&bytes.0))
+        tokio::time::timeout_at(expires, stream.input().write_all(&bytes.0))
             .await
             .ok()?
             .ok()?;
@@ -645,6 +645,12 @@ impl Request {
         let Ok(revision) = access(app, || {}, |book| Ok(book.find(&key)?.revision)) else {
             return Answer::Unavailable;
         };
+        // A ticket lookup is not another use of the service. Writes record
+        // their own handoff even when the requester never collects the result.
+        let lookup = matches!(
+            query.action,
+            Action::FinishWrite { .. } | Action::WithdrawWrite { .. }
+        );
         let reply = super::read(app, query, deadline.into_std(), live, Some(self), delivered);
         if matches!(
             reply,
@@ -652,14 +658,15 @@ impl Request {
         ) {
             return reply;
         }
-        let read = matches!(
-            reply,
-            Answer::Messages(_)
-                | Answer::Threads(_)
-                | Answer::Issues(_)
-                | Answer::Tools(_)
-                | Answer::ToolResult(_)
-        );
+        let read = !lookup
+            && matches!(
+                reply,
+                Answer::Messages(_)
+                    | Answer::Threads(_)
+                    | Answer::Issues(_)
+                    | Answer::Tools(_)
+                    | Answer::ToolResult(_)
+            );
         if !self.current()
             || Instant::now() >= deadline
             || (read && !used(app, self, &project, &key, revision))

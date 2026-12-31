@@ -2,7 +2,7 @@
 //! Here the fixture acts as two desktops. Neither has a service or an account.
 use super::*;
 use dure_app::app_sign_in::{
-    relay::{GrantV1, SnapshotV1, WriteCheckV1},
+    relay::{GrantV1, SnapshotV1, WRITE_CAPABILITY, WriteCheckV1},
     server::{FromDesktopV1 as FromDesktop, FromServerV1 as FromServer, OpenV1 as Open, SILENCE},
 };
 use dure_backend_client::{
@@ -32,7 +32,7 @@ impl Desktop {
             let mut bytes = Vec::new();
             loop {
                 let frame = tokio::select! {
-                    n=stream.output.read_until(b'\n',&mut bytes)=>{
+                    n=stream.output().read_until(b'\n',&mut bytes)=>{
                         if n.unwrap()==0{return}
                         let msg=serde_json::from_slice(&bytes).unwrap();
                         bytes.clear();
@@ -49,7 +49,7 @@ impl Desktop {
                 };
                 let mut line = serde_json::to_vec(&frame).unwrap();
                 line.push(b'\n');
-                stream.input.write_all(&line).await.unwrap();
+                stream.input().write_all(&line).await.unwrap();
             }
         });
         Self {
@@ -81,6 +81,68 @@ async fn ask(state: &ServiceState, id: &str) -> Result<Value, BackendDispatchErr
     );
     let peer = Peer(exact_local_process_generation(std::process::id()).unwrap());
     apps::dispatch(state, Some(&peer), serde_json::from_value(req).unwrap()).await
+}
+
+const CUSTOM: &str = "dadadadadadadadadadadadadadadada";
+const ARGUMENT: &str = "private-argument-marker";
+
+async fn write_ticket(state: &Arc<ServiceState>, desktop: &mut Desktop) {
+    let owner = state.clone();
+    let call = tokio::spawn(async move {
+        let args = json!({"schemaVersion":1,"session":body()["session"],"connectionId":CUSTOM,
+            "tool":"add_comment","arguments":{"text":ARGUMENT}});
+        let req = test_request(
+            &owner,
+            "apps.request_write",
+            &[WRITE_CAPABILITY, SERVER_APPS],
+            args,
+        );
+        let peer = Peer(exact_local_process_generation(std::process::id()).unwrap());
+        apps::dispatch(&owner, Some(&peer), serde_json::from_value(req).unwrap()).await
+    });
+    let FromServer::Ask {
+        id, caller, query, ..
+    } = desktop.next("proposal").await
+    else {
+        panic!("proposal")
+    };
+    let Action::RequestWrite {
+        caller: author,
+        arguments,
+        ..
+    } = query.action
+    else {
+        panic!("write")
+    };
+    assert_eq!(author, *caller);
+    assert_eq!(arguments["text"], ARGUMENT);
+    let ticket = "bc".repeat(16);
+    for phase in ["before showing", "after press", "before handoff"] {
+        desktop
+            .send(FromDesktop::Check {
+                id: 3,
+                request: id,
+                check: WriteCheckV1::Current,
+            })
+            .await;
+        assert!(matches!(
+            desktop.next(phase).await,
+            FromServer::Checked { current: true, .. }
+        ));
+        if phase == "before showing" {
+            desktop
+                .send(FromDesktop::Answer {
+                    id,
+                    answer: Answer::Pending(ticket.clone()),
+                })
+                .await;
+            assert!(matches!(
+                desktop.next("receipt").await,
+                FromServer::Received { accepted: true, .. }
+            ));
+        }
+    }
+    assert_eq!(call.await.unwrap().unwrap()["pending"], ticket);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -211,12 +273,22 @@ exec '{}' --exact workflow_tests::secret_tests::server::ssh::work_gateway_child 
     };
     let birch = "11".repeat(16);
     let elm = "22".repeat(16);
+    let mut grants = register(&birch, "Birch");
+    grants["register"]["snapshot"]["grants"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(GrantV1 {
+            connection_id: ConnectionIdV1::parse(CUSTOM).unwrap(),
+            account: "library.example".into(),
+            service: Service::Custom,
+            projects: projects.clone()
+        }));
     let (one, _) = server_apps(
         &selected,
         &config,
         &key,
         Some(&state.scope_id),
-        &register(&birch, "Birch"),
+        &grants,
         || true,
     )
     .await
@@ -265,6 +337,7 @@ exec '{}' --exact workflow_tests::secret_tests::server::ssh::work_gateway_child 
         one.next("read receipt").await,
         FromServer::Received { accepted: true, .. }
     ));
+    write_ticket(&state, &mut one).await;
     let late = launch(birch.clone());
     let FromServer::Ask { id, .. } = one.next("late read").await else {
         panic!("read")
@@ -299,7 +372,11 @@ exec '{}' --exact workflow_tests::secret_tests::server::ssh::work_gateway_child 
     drop(two);
     assert_eq!(read(&state, body()).await.unwrap()["account"], "Work");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    for marker in [MAIL.as_bytes(), b"private-label-marker"] {
+    for marker in [
+        MAIL.as_bytes(),
+        b"private-label-marker",
+        ARGUMENT.as_bytes(),
+    ] {
         super::super::secret_tests::check_files(root.path(), marker);
         super::super::secret_tests::check_files(lab, marker);
     }

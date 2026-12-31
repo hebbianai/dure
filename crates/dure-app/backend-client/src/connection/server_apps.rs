@@ -9,8 +9,20 @@ pub const APPS_READY: &[u8] = b"dure.apps.server.v1 ready\n";
 
 pub struct AppsStream {
     _child: Box<SshChild>,
-    pub input: tokio::process::ChildStdin,
-    pub output: BufReader<ChildStdout>,
+    input: tokio::process::ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+// Keep the SSH child and its pipes together, including when a task captures
+// only the fields it reads. Dropping the child terminates the connection.
+impl AppsStream {
+    pub fn input(&mut self) -> &mut tokio::process::ChildStdin {
+        &mut self.input
+    }
+
+    pub fn output(&mut self) -> &mut BufReader<ChildStdout> {
+        &mut self.output
+    }
 }
 
 pub async fn server_apps(
