@@ -12,17 +12,33 @@ use std::collections::BTreeSet;
 
 const MAX_INSPECTED_TOOLS: usize = 2048;
 
+pub(super) enum Operation<'a> {
+    Probe,
+    Read(&'a Action),
+    Inspect(&'a str, &'a mut Option<Value>),
+    Approved(&'a Tool, &'a Value, &'a Value),
+}
+
 pub(super) fn session(
     saved: &Saved,
-    action: &Action,
+    operation: Operation<'_>,
     deadline: Instant,
+    current: impl Fn() -> bool,
 ) -> Result<(Answer, Option<String>), Error> {
     let url = endpoint(&saved.resource)?;
-    let mut session = Session::open(Some(deadline), || {
-        Ok(pinned_until(&url, deadline)?
-            .post(url.clone())
-            .bearer_auth(&saved.access_token.0))
-    })?;
+    exchange(operation, deadline, current, || {
+        let http = pinned_until(&url, deadline)?;
+        Ok(http.post(url.clone()).bearer_auth(&saved.access_token.0))
+    })
+}
+
+pub(super) fn exchange(
+    operation: Operation<'_>,
+    deadline: Instant,
+    current: impl Fn() -> bool,
+    request: impl Fn() -> Result<reqwest::blocking::RequestBuilder, Error>,
+) -> Result<(Answer, Option<String>), Error> {
+    let mut session = Session::open(Some(deadline), request)?;
     let name = ["title", "name"].iter().find_map(|key| {
         session.info[*key]
             .as_str()
@@ -30,18 +46,31 @@ pub(super) fn session(
             .filter(|s| !s.is_empty() && s.len() <= 128 && !s.contains(char::is_control))
             .map(str::to_owned)
     });
-    let answer = run(action, |method, params| session.request(method, params))?;
+    let answer = execute(operation, |method, params| {
+        session.checked_request(method, params, || method != "tools/call" || current())
+    })?;
     Ok((answer, name))
+}
+
+#[cfg(test)]
+pub(super) fn run(
+    action: &Action,
+    request: impl FnMut(&'static str, Value) -> Result<Value, Error>,
+) -> Result<Answer, Error> {
+    execute(Operation::Read(action), request)
 }
 
 // A tool's name alone grants nothing. Consume all pages in this session,
 // rejecting duplicate names even when just one occurrence permits writes.
-pub(super) fn run(
-    action: &Action,
+pub(super) fn execute(
+    mut operation: Operation<'_>,
     mut request: impl FnMut(&'static str, Value) -> Result<Value, Error>,
 ) -> Result<Answer, Error> {
     let mut names = BTreeSet::new();
-    let mut tools = Vec::new();
+    // Keep the two independently bounded lists separate. A service can
+    // connect if at least one of them is usable.
+    let mut reads = Some(Vec::new());
+    let mut writes = Some(Vec::new());
     let mut params = json!({});
     for page in 1..=16 {
         let result = request("tools/list", params)?;
@@ -57,16 +86,34 @@ pub(super) fn run(
                 return Err(Error::Unavailable);
             }
             let hints = &row["annotations"];
-            if hints["readOnlyHint"].as_bool() != Some(true)
-                || hints
+            let read_only = hints["readOnlyHint"].as_bool() == Some(true)
+                && hints
                     .get("destructiveHint")
-                    .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
-                || !row["inputSchema"].is_object()
-            {
+                    .is_none_or(|v| v.is_null() || v.as_bool() == Some(false));
+            if !row["inputSchema"].is_object() {
                 continue;
             }
+            let category = if read_only { &mut reads } else { &mut writes };
+            let Some(tools) = category else { continue };
             if tools.len() >= MAX_CUSTOM_TOOLS {
-                return Err(Error::TooLong);
+                *category = None;
+                continue;
+            }
+            if !read_only {
+                match &mut operation {
+                    Operation::Inspect(wanted, marks) if name == *wanted => {
+                        if hints.to_string().len() > 8192 {
+                            return Err(Error::TooLong);
+                        }
+                        **marks = Some(hints.clone());
+                    }
+                    Operation::Approved(expected, marks, _)
+                        if name == expected.name && hints != *marks =>
+                    {
+                        return Err(Error::Unavailable)
+                    }
+                    _ => {}
+                }
             }
             tools.push(Tool {
                 name: name.into(),
@@ -74,8 +121,10 @@ pub(super) fn run(
                 input_schema: row["inputSchema"].clone(),
             });
         }
-        if !tools_fit(&tools) {
-            return Err(Error::TooLong);
+        for category in [&mut reads, &mut writes] {
+            if category.as_ref().is_some_and(|tools| !tools_fit(tools)) {
+                *category = None;
+            }
         }
         match result.get("nextCursor") {
             None | Some(Value::Null) => break,
@@ -87,33 +136,62 @@ pub(super) fn run(
             _ => return Err(Error::Unavailable),
         }
     }
-    match action {
-        Action::ListTools => Ok(Answer::Tools(tools)),
-        Action::CallTool { tool, arguments }
-            if valid_tool_arguments(arguments) && tools.iter().any(|row| &row.name == tool) =>
-        {
-            let result = request("tools/call", json!({"name":tool,"arguments":arguments}))?;
-            let mut text = Vec::new();
-            if let Some(items) = result["content"].as_array() {
-                for item in items.iter().filter(|item| item["type"] == "text") {
-                    text.push(item["text"].as_str().ok_or(Error::Unavailable)?);
-                }
-            }
-            let text = if text.is_empty() {
-                result
-                    .get("structuredContent")
-                    .filter(|v| v.is_object())
-                    .ok_or(Error::Unavailable)?
-                    .to_string()
-            } else {
-                text.join("\n")
-            };
-            let output = Output { text };
-            if !tool_result_fit(&output) {
+    let tools = match operation {
+        Operation::Probe => {
+            if reads.as_ref().is_some_and(|tools| !tools.is_empty()) {
+                reads
+            } else if writes.as_ref().is_some_and(|tools| !tools.is_empty()) {
+                writes
+            } else if reads.is_none() || writes.is_none() {
                 return Err(Error::TooLong);
+            } else {
+                return Err(Error::NoTools);
             }
-            Ok(Answer::ToolResult(output))
         }
-        _ => Err(Error::Unavailable),
+        Operation::Read(Action::ListTools | Action::CallTool { .. }) => reads,
+        _ => writes,
     }
+    .ok_or(Error::TooLong)?;
+    let (tool, arguments) = match operation {
+        Operation::Probe
+        | Operation::Inspect(..)
+        | Operation::Read(Action::ListTools | Action::ListWrites) => {
+            return Ok(Answer::Tools(tools))
+        }
+        Operation::Read(Action::CallTool { tool, arguments })
+            if tools.iter().any(|row| &row.name == tool) =>
+        {
+            (tool, arguments)
+        }
+        // Compare the service's current description and input schema as well as
+        // the name. A read/write reclassification also cancels the request.
+        Operation::Approved(expected, _, arguments) if tools.contains(expected) => {
+            (&expected.name, arguments)
+        }
+        _ => return Err(Error::Unavailable),
+    };
+    if !valid_tool_arguments(arguments) {
+        return Err(Error::Unavailable);
+    }
+    let result = request("tools/call", json!({"name":tool,"arguments":arguments}))?;
+    let mut text = Vec::new();
+    if let Some(items) = result["content"].as_array() {
+        for item in items.iter().filter(|item| item["type"] == "text") {
+            text.push(item["text"].as_str().ok_or(Error::Unavailable)?);
+        }
+    }
+    let text = if text.is_empty() {
+        result
+            .get("structuredContent")
+            .filter(|v| v.is_object())
+            .ok_or(Error::Unavailable)?
+            .to_string()
+    } else {
+        text.join("\n")
+    };
+    let output = Output { text };
+    if !tool_result_fit(&output) {
+        return Err(Error::TooLong);
+    }
+    Ok(Answer::ToolResult(output))
 }

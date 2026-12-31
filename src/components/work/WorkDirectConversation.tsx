@@ -71,6 +71,7 @@ import { t } from "@/lib/i18n";
 import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { giveKept, keptFor } from "@/lib/ipc/keptValues";
+import { serverPhoneCheck } from "@/lib/ipc/hostPhones";
 import { secretCalls } from "@/lib/ipc/personalWorkspace";
 import { channelsSnapshot } from "@/lib/team/client/channelsSource";
 import { createSecretActions } from "@/lib/team/client/secretActions";
@@ -566,9 +567,10 @@ function ClientSource({
 	const actions = useMemo(
 		() => ({
 			...directConversationActions(store, client, files),
+			...(server === undefined ? {} : { watchAnsweringPhone: serverPhoneCheck(profile) }),
 			...(secrets ? { secrets: createSecretActions(secretCalls, secrets, keepsSecrets && { list: keptFor, give: giveKept }) } : {}),
 		}),
-		[store, client, files, secrets, keepsSecrets],
+		[store, client, files, secrets, keepsSecrets, profile, server],
 	);
 	const read = useMemo(() => channelsSnapshot(state, organization, files !== undefined), [state, organization, files]);
 	// The same snapshot while the people hold every party by its name in the
@@ -710,6 +712,7 @@ function DirectTimeline({
 					unlisted={!row.agent?.app && liveRecipient ? { profile, agentId: liveRecipient } : undefined}
 					line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} profile={profile} departed={!liveRecipient} />} />}
 				/>
+				{!asking && row.agent && <WorkReviewAsks agent={row.agent.app} title={name} />}
 				{startedHere && (
 					<WorkStartedBanner
 						started={started}

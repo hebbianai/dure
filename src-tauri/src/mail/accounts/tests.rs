@@ -462,3 +462,18 @@ fn custom_connections_start_private_and_replace_the_id_on_reconnect() {
     book.finish_removal(&id).unwrap();
     assert!(book.store.tokens.borrow().is_empty());
 }
+
+pub(in crate::mail) fn custom_book(
+    address: &str,
+    granted: Project,
+) -> (Accounts<impl Vault>, ConnectionIdV1) {
+    let mut book = Accounts::open(Fixture::default()).unwrap();
+    book.connect(Service::Custom, None, Some("Notes".into()), auth(address))
+        .unwrap();
+    let id = book.rows()[0].id.clone();
+    book.edit(&id, |a| {
+        a.projects.insert(granted);
+    })
+    .unwrap();
+    (book, id)
+}

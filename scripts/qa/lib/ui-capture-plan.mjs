@@ -25,6 +25,13 @@ const customApps = {
   about: "Settings › Apps with an MCP host preview, a project grant, a registration refusal and a separate sign-in host prompt",
 };
 
+const appWrites = {
+  page: "scripts/qa/mail.fixture.html",
+  scenes: ["write-waiting", "write-allowed", "write-denied", "write-expired", "write-uncertain", "write-repeat", "custom-granted"]
+    .flatMap((scene) => [scene, scene + "-ko"]),
+  about: "Work decisions for an app action, including expiration and a second request after an uncertain result, with its project grant in Apps",
+};
+
 const accountsSetup = {
   page: "scripts/qa/accounts-setup.fixture.html",
   about: "Antigravity accounts with setup pending, complete and signed out",
@@ -185,6 +192,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
     about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
   },
+  "apps-write": { ...appWrites, viewport: { width: 720, height: 690 } },
+  "apps-write-narrow": { ...appWrites, viewport: { width: 390, height: 750 } },
   "apps-custom": { ...customApps, viewport: { width: 740, height: 740 } },
   "apps-custom-narrow": { ...customApps, viewport: { width: 390, height: 880 } },
   "apps-narrow": {
@@ -651,7 +660,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["give", "short", "held", "held-ko", "used", "gone", "elsewhere", "unnamed", "declined", "declined-ko", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
+    scenes: ["give", "short", "held", "held-ko", "used", "gone", "elsewhere", "elsewhere-ko", "phone", "phone-ko", "unnamed", "declined", "declined-ko", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
     about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, where it can't be given, and with values kept for the project",
   },
   "work-pull-requests": {

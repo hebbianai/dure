@@ -1,6 +1,6 @@
-//! Reads through the installed MCP bridge. A desktop connection supplies
-//! only reads for the projects it names. No agent request can install one, pass a URL or
-//! choose an upstream method. Without a connected desktop the map is empty.
+//! Project-scoped calls through the installed MCP bridge. Only the signed
+//! desktop can grant access and decide a write. No agent request can install
+//! a connection, pass a URL or choose an upstream method.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
@@ -10,8 +10,9 @@ use dure_app::app_sign_in::{
     relay::{
         ActionV1 as Action, AnswerV1 as Answer, CUSTOM_CAPABILITY, ISSUES_CAPABILITY,
         MAX_HEADER_BYTES, MAX_QUERY_BYTES, MAX_THREADS, ProjectV1 as Project, QueryV1 as Query,
-        ServiceV1 as Service, issues_fit, messages_fit, tool_result_fit, tools_fit, valid_issue_id,
-        valid_search, valid_tool_arguments, valid_tool_name,
+        ServiceV1 as Service, WRITE_CAPABILITY, WriteCallerV1, issues_fit, messages_fit,
+        tool_result_fit, tools_fit, valid_issue_id, valid_search, valid_tool_arguments,
+        valid_tool_name,
     },
 };
 use dure_app::{
@@ -30,12 +31,16 @@ use crate::project_catalog::{ProjectAuthority, ProjectCatalog};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
 mod relay;
-pub(super) use relay::register;
+pub(super) use dure_app::app_sign_in::relay::CHECK_WRITE;
+pub(super) use relay::{register, signed_desktop};
 
 const LIST: &str = "apps.list";
 const SEARCH: &str = "apps.search";
 const LIST_TOOLS: &str = "apps.list_tools";
 const CALL_TOOL: &str = "apps.call_tool";
+const LIST_WRITES: &str = "apps.list_writes";
+const REQUEST_WRITE: &str = "apps.request_write";
+const FINISH_WRITE: &str = "apps.finish_write";
 const GET_ISSUE: &str = "apps.get_issue";
 const SEARCH_ISSUES: &str = "apps.search_issues";
 pub(super) const OPERATION: &str = "apps.read";
@@ -58,9 +63,10 @@ pub(super) struct Connection {
     pub account: String,
     pub projects: BTreeSet<Project>,
     pub desktop: mpsc::Sender<Job>,
+    pub writer: Option<dure_backend_client::peer::Program>,
 }
 
-pub(super) const OPERATIONS: [&str; 7] = [
+pub(super) const OPERATIONS: [&str; 11] = [
     OPERATION,
     LIST,
     SEARCH,
@@ -68,6 +74,10 @@ pub(super) const OPERATIONS: [&str; 7] = [
     SEARCH_ISSUES,
     LIST_TOOLS,
     CALL_TOOL,
+    LIST_WRITES,
+    REQUEST_WRITE,
+    FINISH_WRITE,
+    CHECK_WRITE,
 ];
 
 pub(super) fn operation(name: &str) -> bool {
@@ -85,6 +95,7 @@ struct Request {
     query: Option<String>,
     tool: Option<String>,
     arguments: Option<Value>,
+    ticket: Option<String>,
 }
 
 fn thread_id(id: &str) -> bool {
@@ -220,7 +231,74 @@ fn too_long() -> BackendDispatchError {
     BackendDispatchError::terminal("message_too_large")
 }
 
-pub(super) async fn read(
+fn valid_ticket(ticket: &str) -> bool {
+    ticket.len() == 32
+        && ticket
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Only the same signed desktop can ask at the press. Recheck the original
+/// session root and project just as on the agent's connection. This check
+/// never creates a permission or sends a service request.
+pub(super) async fn check_write(
+    state: &ServiceState,
+    desktop: Option<&dure_backend_client::peer::Program>,
+    request: BackendRequest,
+) -> Result<Value, BackendDispatchError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Check {
+        schema_version: u16,
+        caller: WriteCallerV1,
+        project: Project,
+        connection_id: ConnectionIdV1,
+    }
+
+    let desktop = desktop.ok_or_else(unavailable)?;
+    if request.expected.scope_id.as_ref() != Some(&state.scope_id)
+        || !request
+            .expected
+            .required_capabilities
+            .iter()
+            .any(|cap| cap == WRITE_CAPABILITY)
+    {
+        return Err(unavailable());
+    }
+    let check: Check = serde_json::from_value(request.body).map_err(|_| unavailable())?;
+    if check.schema_version != 1 {
+        return Err(unavailable());
+    }
+    let owner = check.caller;
+    let root = ProcessDescriptor {
+        process_id: owner.pid,
+        start_marker: owner.start_marker,
+    };
+    let peer = personal_secret::Peer(root.clone());
+    let current = caller(state, &peer, &owner.session)
+        .await
+        .ok_or_else(unavailable)?;
+    if current.agent != owner.agent
+        || current.root != root
+        || current.project != check.project
+        || !state.is_mutation_authority()
+        || !state
+            .mail
+            .read()
+            .map_err(|_| unavailable())?
+            .get(&check.connection_id)
+            .is_some_and(|connection| {
+                connection.service == Service::Custom
+                    && connection.writer.as_ref() == Some(desktop)
+                    && connection.projects.contains(&current.project)
+            })
+    {
+        return Err(unavailable());
+    }
+    Ok(json!({"schemaVersion":1,"current":true}))
+}
+
+pub(super) async fn dispatch(
     state: &ServiceState,
     peer: Option<&personal_secret::Peer>,
     request: BackendRequest,
@@ -235,6 +313,7 @@ pub(super) async fn read(
         OPERATION => CAPABILITY,
         GET_ISSUE | SEARCH_ISSUES => ISSUES_CAPABILITY,
         LIST_TOOLS | CALL_TOOL => CUSTOM_CAPABILITY,
+        LIST_WRITES | REQUEST_WRITE | FINISH_WRITE => WRITE_CAPABILITY,
         _ => return Err(retry()),
     };
     let requested = |capability: &str| {
@@ -256,10 +335,19 @@ pub(super) async fn read(
     if body.schema_version != 1 || !state.is_mutation_authority() {
         return Err(retry());
     }
-    if name != CALL_TOOL && (body.tool.is_some() || body.arguments.is_some()) {
+    if (!matches!(name, CALL_TOOL | REQUEST_WRITE)
+        && (body.tool.is_some() || body.arguments.is_some()))
+        || (name == FINISH_WRITE) != body.ticket.is_some()
+    {
         return Err(retry());
     }
     let before = caller(state, peer, &body.session).await.ok_or_else(retry)?;
+    let write_caller = || WriteCallerV1 {
+        agent: before.agent.clone(),
+        session: body.session.clone(),
+        pid: before.root.process_id,
+        start_marker: before.root.start_marker.clone(),
+    };
     let (id, action) = match (
         name,
         body.connection_id,
@@ -287,19 +375,45 @@ pub(super) async fn read(
                     if issues || custom {
                         row["service"] = json!(c.service);
                     }
+                    if c.service == Service::Custom
+                        && c.writer.is_some()
+                        && requested(WRITE_CAPABILITY)
+                    {
+                        row["writeRequests"] = json!(true);
+                    }
                     row
                 })
                 .collect::<Vec<_>>();
             return Ok(json!({"schemaVersion":1, "connections":connections}));
         }
         (LIST_TOOLS, Some(id), None, None, None) => (id, Action::ListTools),
-        (CALL_TOOL, Some(id), None, None, None) => {
+        (LIST_WRITES, Some(id), None, None, None) => (id, Action::ListWrites),
+        (FINISH_WRITE, Some(id), None, None, None) => {
+            let ticket = body.ticket.filter(|s| valid_ticket(s)).ok_or_else(retry)?;
+            (
+                id,
+                Action::FinishWrite {
+                    caller: write_caller(),
+                    ticket,
+                },
+            )
+        }
+        (CALL_TOOL | REQUEST_WRITE, Some(id), None, None, None) => {
             let tool = body.tool.filter(|s| valid_tool_name(s)).ok_or_else(retry)?;
             let arguments = body
                 .arguments
                 .filter(valid_tool_arguments)
                 .ok_or_else(retry)?;
-            (id, Action::CallTool { tool, arguments })
+            let action = if name == REQUEST_WRITE {
+                Action::RequestWrite {
+                    caller: write_caller(),
+                    tool,
+                    arguments,
+                }
+            } else {
+                Action::CallTool { tool, arguments }
+            };
+            (id, action)
         }
         (SEARCH, Some(id), None, None, Some(query)) if valid_search(&query) => {
             (id, Action::Search(query))
@@ -317,7 +431,11 @@ pub(super) async fn read(
     };
     let active = || state.mail.read().ok()?.get(&id).cloned();
     let connection = active()
-        .filter(|c| c.service == action.service() && c.projects.contains(&before.project))
+        .filter(|c| {
+            c.service == action.service()
+                && c.projects.contains(&before.project)
+                && (capability != WRITE_CAPABILITY || c.writer.is_some())
+        })
         .ok_or_else(unavailable)?;
     let job = Query {
         connection_id: id.clone(),
@@ -331,7 +449,16 @@ pub(super) async fn read(
         .desktop
         .try_send((job, reply))
         .map_err(|_| retry())?;
-    let answer = receive.await.map_err(|_| retry())?;
+    // A lost reply can leave a card in Work. Never tell a caller it can
+    // safely repeat that request once it has reached the desktop.
+    let lost = || {
+        if name == REQUEST_WRITE {
+            BackendDispatchError::terminal("backend_operation_failed")
+        } else {
+            retry()
+        }
+    };
+    let answer = receive.await.map_err(|_| lost())?;
     // Expiration withdraws the registration immediately after sending this
     // refusal. No account or mail data is returned on this path.
     if matches!(answer, Answer::Unavailable) {
@@ -341,14 +468,26 @@ pub(super) async fn read(
         || !state.is_mutation_authority()
         || !active().is_some_and(|now| Arc::ptr_eq(&now, &connection))
     {
-        return Err(retry());
+        return Err(lost());
     }
     let mut result = json!({"schemaVersion":1, "account":connection.account, "connectionId":id});
     match (name, answer) {
-        (LIST_TOOLS, Answer::Tools(tools)) if tools_fit(&tools) => {
+        (LIST_TOOLS | LIST_WRITES, Answer::Tools(tools)) if tools_fit(&tools) => {
             result["tools"] = json!(tools);
         }
-        (CALL_TOOL, Answer::ToolResult(output)) if tool_result_fit(&output) => {
+        (REQUEST_WRITE | FINISH_WRITE, Answer::Pending(ticket))
+            if valid_ticket(&ticket)
+                && (name == REQUEST_WRITE || payload.0["ticket"] == ticket) =>
+        {
+            result["pending"] = json!(ticket);
+        }
+        (
+            REQUEST_WRITE | FINISH_WRITE,
+            status @ (Answer::Declined | Answer::NoAccess | Answer::Uncertain | Answer::Changed),
+        ) => {
+            result["status"] = json!(status);
+        }
+        (CALL_TOOL | FINISH_WRITE, Answer::ToolResult(output)) if tool_result_fit(&output) => {
             result["toolResult"] = json!(output);
         }
         (_, Answer::TooLong) => return Err(too_long()),
@@ -382,7 +521,8 @@ pub(super) async fn read(
             }
             result["threads"] = json!(items);
         }
-        _ => return Err(retry()),
+        (_, Answer::Retry) => return Err(retry()),
+        _ => return Err(lost()),
     }
     Ok(result)
 }

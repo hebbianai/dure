@@ -240,8 +240,9 @@ pub(in crate::mail) fn connect(
     };
     let probe = tools::session(
         &saved,
-        &Action::ListTools,
+        tools::Operation::Probe,
         Instant::now() + Duration::from_secs(20),
+        || true,
     )
     .and_then(|(answer, name)| {
         let name = probe_name(answer, name, host)?;
@@ -255,7 +256,7 @@ pub(in crate::mail) fn connect(
 fn probe_name(answer: Answer, name: Option<String>, host: String) -> Result<String, Error> {
     match answer {
         Answer::Tools(tools) if !tools.is_empty() => Ok(name.unwrap_or(host)),
-        Answer::Tools(_) => Err(Error::NoReadOnlyTools),
+        Answer::Tools(_) => Err(Error::NoTools),
         _ => Err(Error::Unavailable),
     }
 }
@@ -299,7 +300,42 @@ pub(in crate::mail) fn read(
     deadline: Instant,
 ) -> Result<Answer, Error> {
     let saved = Saved::load(bytes)?;
-    tools::session(&saved, action, deadline).map(|(answer, _)| answer)
+    tools::session(&saved, tools::Operation::Read(action), deadline, || true)
+        .map(|(answer, _)| answer)
+}
+
+pub(in crate::mail) fn inspect(
+    bytes: &[u8],
+    name: &str,
+    marks: &mut Option<Value>,
+    deadline: Instant,
+) -> Result<Answer, Error> {
+    let saved = Saved::load(bytes)?;
+    tools::session(
+        &saved,
+        tools::Operation::Inspect(name, marks),
+        deadline,
+        || true,
+    )
+    .map(|(answer, _)| answer)
+}
+
+pub(in crate::mail) fn write(
+    bytes: &[u8],
+    tool: &dure_app::app_sign_in::relay::CustomToolV1,
+    marks: &Value,
+    arguments: &Value,
+    deadline: Instant,
+    current: impl Fn() -> bool,
+) -> Result<Answer, Error> {
+    let saved = Saved::load(bytes)?;
+    tools::session(
+        &saved,
+        tools::Operation::Approved(tool, marks, arguments),
+        deadline,
+        current,
+    )
+    .map(|(answer, _)| answer)
 }
 
 pub(in crate::mail) fn revoke_until(bytes: &[u8], deadline: Instant) -> Result<bool, Error> {

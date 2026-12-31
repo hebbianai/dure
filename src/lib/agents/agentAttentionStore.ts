@@ -1,3 +1,4 @@
+import type { AppWriteRequest } from "@/lib/ipc/appWrites";
 import type { WaitingReview } from "@/lib/ipc/dureProjects";
 import type { LimitMove } from "@/lib/ipc/dureAccountRecovery";
 import { pageWork } from "@/lib/workspace/performance/pageWork";
@@ -132,6 +133,7 @@ interface AgentAttentionStore extends AgentReadFacts {
   waitingSince: Record<string, number>;
   /** Questions this computer's backend lets the person answer for a reader. */
   waitingReviews: readonly WaitingReview[];
+  appWrites: readonly AppWriteRequest[];
   /** The Agents whose open request is still their lead's to answer
    *  (`leadAnswersUntil`), so it needs no person yet. */
   waitsForLead: Record<string, true>;
@@ -305,6 +307,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   episodeAt: {},
   waitingSince: {},
   waitingReviews: [],
+  appWrites: [],
   waitsForLead: {},
   displayStates: {},
   switchingAccount: {},
