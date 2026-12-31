@@ -1417,6 +1417,7 @@ export const en: Record<string, string> = {
   "work.queue.detail.loading": "Loading full task…",
   "work.queue.detail.failed": "Couldn't load the full task.",
   "work.queue.reason.waiting": "Waits to start.",
+  "work.queue.reason.computerBusy": "Waits for room on {computer} ({working} of {limit} working).",
   "work.queue.reason.workingLimit": "Waits for room on {computer} ({working} of {limit} working). Press Start now, or raise the limit in Settings › Agents on {computer}.",
   "work.queue.reason.workingLimitOnServer": "Waits for room on {computer} ({working} of {limit} working). Press Start now, or raise the limit on {computer} with `dure runs queue limit`.",
   "work.queue.reason.memoryBusy": "Waits for free memory on {computer}.",

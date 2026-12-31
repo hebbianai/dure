@@ -587,7 +587,9 @@ export function formatPhoneQueueAddedTime(
 }
 
 /** Complete wait-reason sentence for the phone. Every computer-scoped reason
- * names the paired computer (`computer`) rather than saying "this computer". */
+ * names the paired computer (`computer`) rather than saying "this computer".
+ * Rows pass `"row"` so working-limit holds keep the short sentence without
+ * repeating detail-sheet actions on every row. */
 export function formatPhoneQueueWaitReason(
 	reason: PhoneQueuedStartWaitReason | null,
 	computer: string,
@@ -595,6 +597,7 @@ export function formatPhoneQueueWaitReason(
 	providerId: string | null = null,
 	language: string = currentLanguage(),
 	isServer = false,
+	surface: "detail" | "row" = "detail",
 ): string {
 	const provider =
 		phoneQueueProviderLabel(providerId) ?? t("work.queue.providerFallback");
@@ -606,6 +609,13 @@ export function formatPhoneQueueWaitReason(
 			}
 			if (reason.loadCritical) {
 				return t("work.queue.reason.loadBusy", { computer });
+			}
+			if (surface === "row") {
+				return t("work.queue.reason.computerBusy", {
+					computer,
+					working: reason.workingAgents,
+					limit: reason.maxWorking,
+				});
 			}
 			return t(
 				isServer ? "work.queue.reason.workingLimitOnServer" : "work.queue.reason.workingLimit",

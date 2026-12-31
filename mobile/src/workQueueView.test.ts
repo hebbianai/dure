@@ -66,11 +66,31 @@ afterEach(() => {
 
 describe("workQueueView", () => {
 	it.each([
-		["en", false, "Waits for room on Studio (4 of 4 working). Press Start now, or raise the limit in Settings › Agents on Studio."],
-		["en", true, "Waits for room on Studio (4 of 4 working). Press Start now, or raise the limit on Studio with `dure runs queue limit`."],
-		["ko", false, "Studio에 자리가 날 때까지 기다립니다(4/4 작업 중). 지금 시작을 누르거나 Studio의 설정 › 에이전트에서 한도를 늘리세요."],
-		["ko", true, "Studio에 자리가 날 때까지 기다립니다(4/4 작업 중). 지금 시작을 누르거나 Studio에서 `dure runs queue limit` 명령으로 한도를 늘리세요."],
-	] as const)("shows the working limit in the row and sheet in %s (server %s)", (language, isServer, expected) => {
+		[
+			"en",
+			false,
+			"Waits for room on Studio (4 of 4 working).",
+			"Waits for room on Studio (4 of 4 working). Press Start now, or raise the limit in Settings › Agents on Studio.",
+		],
+		[
+			"en",
+			true,
+			"Waits for room on Studio (4 of 4 working).",
+			"Waits for room on Studio (4 of 4 working). Press Start now, or raise the limit on Studio with `dure runs queue limit`.",
+		],
+		[
+			"ko",
+			false,
+			"Studio에 자리가 날 때까지 기다립니다(4/4 작업 중).",
+			"Studio에 자리가 날 때까지 기다립니다(4/4 작업 중). 지금 시작을 누르거나 Studio의 설정 › 에이전트에서 한도를 늘리세요.",
+		],
+		[
+			"ko",
+			true,
+			"Studio에 자리가 날 때까지 기다립니다(4/4 작업 중).",
+			"Studio에 자리가 날 때까지 기다립니다(4/4 작업 중). 지금 시작을 누르거나 Studio에서 `dure runs queue limit` 명령으로 한도를 늘리세요.",
+		],
+	] as const)("keeps the short working-limit line in the row and shows next steps in the sheet in %s (server %s)", (language, isServer, expectedRow, expectedSheet) => {
 		saveSettingsPreferences({ ...loadSettingsPreferences(), language });
 		const entry = makeEntry({ computer: "Studio", isServer });
 		const band = document.createElement("div");
@@ -82,8 +102,8 @@ describe("workQueueView", () => {
 			moveToFront: vi.fn(),
 			takeOut: vi.fn(),
 		});
-		expect(band.querySelector(".work-queue__reason")?.textContent).toBe(expected);
-		expect(sheet.querySelector(".work-queue-sheet__reason")?.textContent).toBe(expected);
+		expect(band.querySelector(".work-queue__reason")?.textContent).toBe(expectedRow);
+		expect(sheet.querySelector(".work-queue-sheet__reason")?.textContent).toBe(expectedSheet);
 		expect(sheet.querySelector<HTMLButtonElement>('[data-queue-action="startNow"]')?.disabled).toBe(false);
 	});
 
