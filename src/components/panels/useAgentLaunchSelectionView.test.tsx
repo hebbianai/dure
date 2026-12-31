@@ -99,6 +99,21 @@ const renderBox = () =>
 const renderPane = () =>
 	renderHook(() => useView({ paneId: "agent:agent-1" }));
 
+function Surface({ turnRunning = false }: { turnRunning?: boolean }) {
+	const launch = useView({ backendProfileId: "local" });
+	return (
+		<AgentLaunchSelectionControls
+			runtime="chat"
+			provider="codex"
+			catalog={codexModelCatalog}
+			launch={launch}
+			busy={false}
+			turnRunning={turnRunning}
+			turnSettings={{ model: "gpt-5.6-sol", effort: "high" }}
+		/>
+	);
+}
+
 describe("useAgentLaunchSelectionView", () => {
 	beforeEach(() => {
 		vi.resetAllMocks();
@@ -455,20 +470,6 @@ describe("useAgentLaunchSelectionView", () => {
 				updatedAtMs: 1,
 			},
 		});
-		function Surface({ turnRunning = false }: { turnRunning?: boolean }) {
-			const launch = useView({ backendProfileId: "local" });
-			return (
-				<AgentLaunchSelectionControls
-					runtime="chat"
-					provider="codex"
-					catalog={codexModelCatalog}
-					launch={launch}
-					busy={false}
-					turnRunning={turnRunning}
-					turnSettings={{ model: "gpt-5.6-sol", effort: "high" }}
-				/>
-			);
-		}
 		const view = render(<Surface />);
 		await waitFor(() =>
 			expect(

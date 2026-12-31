@@ -74,6 +74,32 @@ const initial = {
 	},
 };
 
+type Draws = { panel: number; composer: number };
+
+const Composer = ({ draws }: { draws: Draws }) => {
+	draws.composer += 1;
+	return null;
+};
+
+const Panel = ({ draws, agentId, interactionSessionId }: {
+	draws: Draws;
+	agentId: string;
+	interactionSessionId: string;
+}) => {
+	draws.panel += 1;
+	const session = useAgentChatSession(agentId, {
+		schemaVersion: 1,
+		kind: "structured_protocol",
+		backendProfileId: "live-profile",
+		interactionSessionId,
+	});
+	return (
+		<AgentChatTranscript session={session}>
+			<Composer draws={draws} />
+		</AgentChatTranscript>
+	);
+};
+
 describe("useAgentChatSession", () => {
 	beforeEach(() => {
 		mocks.invalidation = undefined;
@@ -322,26 +348,8 @@ describe("useAgentChatSession", () => {
 			});
 		};
 		const draws = { panel: 0, composer: 0 };
-		const Composer = () => {
-			draws.composer += 1;
-			return null;
-		};
-		const Panel = () => {
-			draws.panel += 1;
-			const session = useAgentChatSession(agentId, {
-				schemaVersion: 1,
-				kind: "structured_protocol",
-				backendProfileId: "live-profile",
-				interactionSessionId,
-			});
-			return (
-				<AgentChatTranscript session={session}>
-					<Composer />
-				</AgentChatTranscript>
-			);
-		};
 		vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
-		const view = render(<Panel />);
+		const view = render(<Panel draws={draws} agentId={agentId} interactionSessionId={interactionSessionId} />);
 		await waitFor(() => expect(draws.composer).toBeGreaterThan(0));
 		await changed({ liveText: [answer("I read")] });
 		await waitFor(() => expect(view.container.textContent).toContain("I read"));

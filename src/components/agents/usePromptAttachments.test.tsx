@@ -124,25 +124,32 @@ it("keeps the whole draft within one save's limits across drops, and names repea
 	);
 });
 
+function Reader({ scope = "input", unavailable, read, submitted }: {
+	scope?: string | null;
+	unavailable?: string;
+	read: () => Promise<DroppedFilePayload[] | null>;
+	submitted: () => void;
+}) {
+	const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
+	const { takeRead, deferSubmit } = usePromptAttachments({
+		attachments, setAttachments, scope, unavailable,
+		onError: ports.onError, onAttach: ports.onAttach, onReadyToSubmit: submitted,
+	});
+	return (
+		<>
+			<button type="button" onClick={() => takeRead(read())}>take</button>
+			<button type="button" onClick={() => deferSubmit() || submitted()}>send</button>
+			<output>{attachments.map((file) => `${file.fileName}:${file.dataB64}`).join(",")}</output>
+		</>
+	);
+}
+
 it("takes a file its caller reads itself as a file read in: within the draft's limits, named apart, held for by a Send, or not at all", async () => {
 	const screenshot = { fileName: "screen.png", dataB64: "AQI=" };
 	let reading: Promise<DroppedFilePayload[] | null> = Promise.resolve([screenshot]);
 	const submitted = vi.fn();
-	function Reader({ scope = "input", unavailable }: { scope?: string | null; unavailable?: string }) {
-		const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
-		const { takeRead, deferSubmit } = usePromptAttachments({
-			attachments, setAttachments, scope, unavailable,
-			onError: ports.onError, onAttach: ports.onAttach, onReadyToSubmit: submitted,
-		});
-		return (
-			<>
-				<button type="button" onClick={() => takeRead(reading)}>take</button>
-				<button type="button" onClick={() => deferSubmit() || submitted()}>send</button>
-				<output>{attachments.map((file) => `${file.fileName}:${file.dataB64}`).join(",")}</output>
-			</>
-		);
-	}
-	const view = render(<Reader />);
+	const reader = { read: () => reading, submitted };
+	const view = render(<Reader {...reader} />);
 	const take = async () => {
 		fireEvent.click(screen.getByRole("button", { name: "take" }));
 		await act(async () => {});
@@ -167,7 +174,7 @@ it("takes a file its caller reads itself as a file read in: within the draft's l
 		});
 	};
 	slow();
-	const held = render(<Reader />);
+	const held = render(<Reader {...reader} />);
 	await take();
 	send();
 	expect(submitted).not.toHaveBeenCalled();
@@ -189,17 +196,38 @@ it("takes a file its caller reads itself as a file read in: within the draft's l
 	held.unmount();
 	vi.resetAllMocks();
 	reading = Promise.resolve([screenshot]);
-	render(<Reader unavailable="No files here" />);
+	render(<Reader {...reader} unavailable="No files here" />);
 	await take();
 	expect(ports.onError).toHaveBeenCalledWith("No files here");
 	expect(screen.getByRole("status").textContent).toBe("");
 	cleanup();
 	vi.resetAllMocks();
-	render(<Reader scope={null} />);
+	render(<Reader {...reader} scope={null} />);
 	await take();
 	expect(ports.onAttach).not.toHaveBeenCalled();
 	expect(screen.getByRole("status").textContent).toBe("");
 });
+
+function HeldReader({ reading, accepts, submitted, held }: {
+	reading: () => Promise<DroppedFilePayload[] | null>;
+	accepts: () => boolean;
+	submitted: () => void;
+	held: boolean[];
+}) {
+	const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
+	const { takeRead, deferSubmit, submitHeld } = usePromptAttachments({
+		attachments, setAttachments, scope: "input", accepts,
+		onError: ports.onError, onAttach: ports.onAttach, onReadyToSubmit: submitted,
+	});
+	return (
+		<>
+			<button type="button" onClick={() => void takeRead(reading())}>take</button>
+			<button type="button" onClick={() => deferSubmit() || submitted()}>send</button>
+			<button type="button" onClick={() => held.push(submitHeld())}>held</button>
+			<output>{attachments.map((file) => file.fileName).join(",")}</output>
+		</>
+	);
+}
 
 it("leaves out a file read for a draft that no longer takes it, and says whether a Send still waits for a file", async () => {
 	let takes = true;
@@ -210,22 +238,7 @@ it("leaves out a file read for a draft that no longer takes it, and says whether
 		});
 	const held: boolean[] = [];
 	const submitted = vi.fn();
-	function Reader() {
-		const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
-		const { takeRead, deferSubmit, submitHeld } = usePromptAttachments({
-			attachments, setAttachments, scope: "input", accepts: () => takes,
-			onError: ports.onError, onAttach: ports.onAttach, onReadyToSubmit: submitted,
-		});
-		return (
-			<>
-				<button type="button" onClick={() => void takeRead(reading())}>take</button>
-				<button type="button" onClick={() => deferSubmit() || submitted()}>send</button>
-				<button type="button" onClick={() => held.push(submitHeld())}>held</button>
-				<output>{attachments.map((file) => file.fileName).join(",")}</output>
-			</>
-		);
-	}
-	render(<Reader />);
+	render(<HeldReader reading={reading} accepts={() => takes} submitted={submitted} held={held} />);
 	const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 	const file = { fileName: "screen.png", dataB64: "AQI=" };
 	click("take");
@@ -259,6 +272,38 @@ it("leaves out a file read for a draft that no longer takes it, and says whether
 	expect(submitted).toHaveBeenCalledTimes(1);
 });
 
+function Box({ submitted }: { submitted: () => void }) {
+	const [attachments, setAttachments] = useState<
+		Array<DroppedFilePayload & { mediaType: string; bytes: number }>
+	>([]);
+	const { inputProps, deferSubmit } = usePromptAttachments({
+		attachments,
+		setAttachments,
+		scope: "input",
+		onError: ports.onError,
+		onAttach: ports.onAttach,
+		onReadyToSubmit: submitted,
+		keep: (payload, file) => ({
+			...payload,
+			mediaType: file.type,
+			bytes: file.size,
+		}),
+	});
+	return (
+		<>
+			<textarea {...inputProps} />
+			<button type="button" onClick={() => deferSubmit() || submitted()}>
+				send
+			</button>
+			<output>
+				{attachments
+					.map((file) => `${file.fileName}:${file.mediaType}:${file.bytes}`)
+					.join(",")}
+			</output>
+		</>
+	);
+}
+
 it("attaches copied files and screenshots via readClipboardFiles on Linux WebKitGTK and holds deferred submit (#3031)", async () => {
 	let finishRead!: (payloads: DroppedFilePayload[]) => void;
 	ports.readClipboardFiles.mockImplementationOnce(
@@ -268,38 +313,7 @@ it("attaches copied files and screenshots via readClipboardFiles on Linux WebKit
 			}),
 	);
 	const submitted = vi.fn();
-	function Box() {
-		const [attachments, setAttachments] = useState<
-			Array<DroppedFilePayload & { mediaType: string; bytes: number }>
-		>([]);
-		const { inputProps, deferSubmit } = usePromptAttachments({
-			attachments,
-			setAttachments,
-			scope: "input",
-			onError: ports.onError,
-			onAttach: ports.onAttach,
-			onReadyToSubmit: submitted,
-			keep: (payload, file) => ({
-				...payload,
-				mediaType: file.type,
-				bytes: file.size,
-			}),
-		});
-		return (
-			<>
-				<textarea {...inputProps} />
-				<button type="button" onClick={() => deferSubmit() || submitted()}>
-					send
-				</button>
-				<output>
-					{attachments
-						.map((file) => `${file.fileName}:${file.mediaType}:${file.bytes}`)
-						.join(",")}
-				</output>
-			</>
-		);
-	}
-	render(<Box />);
+	render(<Box submitted={submitted} />);
 	const box = screen.getByRole("textbox");
 	// WebKitGTK copied file: text/uri-list in types with stripped empty data.
 	const pasteEvent = createEvent.paste(box, {
@@ -349,26 +363,26 @@ it("attaches copied files and screenshots via readClipboardFiles on Linux WebKit
 	);
 });
 
-it("guards Linux native clipboard reads against null scope, unmount, and scope switches (#3031)", async () => {
-	function GuardedBox({
+function GuardedBox({
+	scope,
+	unavailable,
+}: {
+	scope: string | null;
+	unavailable?: string;
+}) {
+	const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
+	const { inputProps } = usePromptAttachments({
+		attachments,
+		setAttachments,
 		scope,
 		unavailable,
-	}: {
-		scope: string | null;
-		unavailable?: string;
-	}) {
-		const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
-		const { inputProps } = usePromptAttachments({
-			attachments,
-			setAttachments,
-			scope,
-			unavailable,
-			onError: ports.onError,
-			onAttach: ports.onAttach,
-		});
-		return <textarea {...inputProps} />;
-	}
+		onError: ports.onError,
+		onAttach: ports.onAttach,
+	});
+	return <textarea {...inputProps} />;
+}
 
+it("guards Linux native clipboard reads against null scope, unmount, and scope switches (#3031)", async () => {
 	// Null scope without unavailable never invokes readClipboardFiles.
 	const nullView = render(<GuardedBox scope={null} />);
 	fireEvent.paste(screen.getByRole("textbox"), {

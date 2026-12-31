@@ -48,6 +48,11 @@ const moving = (page: Element) =>
 		),
 	].length;
 
+const Still = ({ drawn }: { drawn: () => void }) => {
+	drawn();
+	return null;
+};
+
 describe("WindowMotion", () => {
 	it("rests everything that moves without end while the window is not in front", () => {
 		const { container } = render(
@@ -104,13 +109,9 @@ describe("WindowMotion", () => {
 
 	it("draws again only what moves", () => {
 		const drawn = vi.fn();
-		const Still = () => {
-			drawn();
-			return null;
-		};
 		render(
 			<WindowMotion>
-				<Still />
+				<Still drawn={drawn} />
 			</WindowMotion>,
 		);
 		drawn.mockClear();

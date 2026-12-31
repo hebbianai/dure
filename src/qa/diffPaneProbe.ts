@@ -58,7 +58,7 @@ export async function runDiffPaneProbe(): Promise<void> {
 		openDiffPanel(useStore.getState().activeSpaceId, agentId, "qa-diff");
 		await wait(3000);
 
-		const text = document.body.innerText;
+		const text = document.body.outerText;
 		r.panelTab = text.includes("Diff · qa-diff") ? "OK" : "FAIL";
 		r.fileList =
 			text.includes("a.txt") &&
@@ -119,14 +119,14 @@ export async function runDiffPaneProbe(): Promise<void> {
 			btnMatching(/^Add at L\d+$/)[0]?.click();
 			await wait(300);
 		}
-		const withComment = document.body.innerText;
+		const withComment = document.body.outerText;
 		r.lineCommentAdded =
 			withComment.includes("QA-comment-77") && /:L\d+/.test(withComment)
 				? "OK"
 				: "FAIL";
 		btnMatching(/^Send \(\d+\)$/)[0]?.click();
 		await wait(1500);
-		const afterSend = document.body.innerText;
+		const afterSend = document.body.outerText;
 		r.sendFailsUndelivered =
 			afterSend.includes("session not found") &&
 			afterSend.includes("QA-comment-77") &&

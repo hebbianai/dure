@@ -256,7 +256,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 	const showHistoryShortcut =
 		recentHistory.loadState !== "ready" || recentHistory.entries.length > 0;
 	const openFolderPicker = async () => {
-		if (draft.sending || Boolean(state.attempt) || pickingFolderRef.current)
+		if (draft.sending || state.attempt || pickingFolderRef.current)
 			return;
 		if (state.choices.hostId || typeof isTauri !== "function" || !isTauri()) {
 			setFolderOpen(true);
@@ -461,7 +461,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 					<>
 						{(cloud || problem) && (
 							<p className="mb-2 px-1 text-meta text-muted-foreground">
-								{problem ?? (cloud && cloud.review())}
+								{problem ?? cloud?.review()}
 							</p>
 						)}
 						{!cloud && state.conversations.rows.length === 0 && (

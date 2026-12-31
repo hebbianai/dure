@@ -16,13 +16,13 @@ import { t } from "@/lib/i18n";
 import { reorder } from "@/lib/persistence/storeCollections";
 import type { AppStats } from "@/lib/settings/notifyPrefs";
 import { sshAgentLaunchFeatures } from "@/lib/settings/providerLaunchFeatures";
-import {
-	type AccountProfile,
-	type Agent,
-	type AgentActivity,
-	type Project,
-	type Provider,
-	type SshHostConfig,
+import type {
+	AccountProfile,
+	Agent,
+	AgentActivity,
+	Project,
+	Provider,
+	SshHostConfig,
 } from "@/types";
 
 export interface AgentRegistryStoreSlice {

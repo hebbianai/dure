@@ -255,7 +255,7 @@ function GraphEditorReady({
 		setDraft({ ...draft, definition: result.definition });
 		setSelected(result.nodeId);
 	}
-	function useDailyReview() {
+	function applyDailyReview() {
 		setDraft(
 			dailyReviewWorkflow(
 				{
@@ -496,7 +496,7 @@ function GraphEditorReady({
 										variant="ghost"
 										className="h-auto whitespace-normal text-left lg:mt-4 lg:w-full"
 										disabled={!editable}
-										onClick={useDailyReview}
+										onClick={applyDailyReview}
 									>
 										<Clock3 />
 										{t("automations.graph.dailyReview")}

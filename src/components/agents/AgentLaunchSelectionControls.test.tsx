@@ -37,6 +37,50 @@ vi.mock("@/components/agents/useSignInDialog", () => ({
 }));
 
 
+// The owner's pills as a window that doesn't lock them sees them: one
+// that predates `busy`, or a menu already open when the pane got busy.
+function Unlocked({ launch, busy, published }: {
+	launch: AgentRuntimeLaunchSelectionView;
+	busy: boolean;
+	published: AgentLaunchSelectionPresentationV1[];
+}) {
+	const surface = useAgentLaunchSelectionOwner({
+		runtime: "terminal", provider: "codex", launch, catalog: codexModelCatalog, busy,
+	});
+	if (!surface) return null;
+	published.push(surface.presentation);
+	return <AgentLaunchSelectionSurfaceControls surface={surface} busy={false} />;
+}
+
+function Owner({ turnRunning, takesNextTurn, published }: {
+	turnRunning: boolean;
+	takesNextTurn: boolean;
+	published: AgentLaunchSelectionPresentationV1[];
+}) {
+	const surface = useAgentLaunchSelectionOwner({
+		runtime: "chat",
+		provider: "codex",
+		launch: launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" }),
+		catalog: codexModelCatalog,
+		busy: false,
+		turnRunning,
+		turnSettings: takesNextTurn ? { model: "gpt-5.6-sol", effort: "high" } : null,
+	});
+	if (surface) published.push(surface.presentation);
+	return null;
+}
+
+function Toolbar({ launch, catalog }: {
+	launch: AgentRuntimeLaunchSelectionView;
+	catalog?: typeof codexModelCatalog;
+}) {
+	const presentation = useAgentLaunchControlsPresentation(launch);
+	return (
+		<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch}
+			catalog={catalog} busy={false} presentation={presentation} />
+	);
+}
+
 describe("AgentLaunchSelectionControls", () => {
 	afterEach(() => {
 		cleanup();
@@ -131,19 +175,12 @@ describe("AgentLaunchSelectionControls", () => {
 	it("shows Model, Effort and Permissions, and a pill the person hides stays hidden", async () => {
 		const previousPrefs = useStore.getState().uiPrefs;
 		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" });
-		function Toolbar() {
-			const presentation = useAgentLaunchControlsPresentation(launch);
-			return (
-				<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch}
-					catalog={codexModelCatalog} busy={false} presentation={presentation} />
-			);
-		}
 		const pill = (key: string) => screen.queryByRole("combobox", { name: t(key) });
 		try {
 			useStore.setState({
 				uiPrefs: { ...previousPrefs, hiddenToolbarControls: [] },
 			});
-			render(<Toolbar />);
+			render(<Toolbar launch={launch} catalog={codexModelCatalog} />);
 			expect(pill("agents.chat.modelLabel")).toBeTruthy();
 			expect(pill("agents.chat.effortLabel")).toBeTruthy();
 			expect(pill("agents.chat.permissionLabel")).toBeTruthy();
@@ -173,23 +210,11 @@ describe("AgentLaunchSelectionControls", () => {
 			loaded: true,
 			permissionMode: "skip_permissions",
 		});
-		function Toolbar() {
-			const presentation = useAgentLaunchControlsPresentation(launch);
-			return (
-				<AgentLaunchSelectionControls
-					runtime="chat"
-					provider="codex"
-					launch={launch}
-					busy={false}
-					presentation={presentation}
-				/>
-			);
-		}
 		try {
 			useStore.setState({
 				uiPrefs: { ...previousPrefs, hiddenToolbarControls: ["launch-permissions"] },
 			});
-			render(<Toolbar />);
+			render(<Toolbar launch={launch} />);
 			const permissionButton = { name: t("agents.chat.permissionLabel") };
 			expect(screen.getByRole("combobox", permissionButton)).toBeTruthy();
 			expect(launch.permissionMode).toBe("skip_permissions");
@@ -889,20 +914,10 @@ describe("AgentLaunchSelectionControls", () => {
 
 	it("says a pick it refused for being busy wasn't made, wherever its pills were open (#2718)", async () => {
 		const published: AgentLaunchSelectionPresentationV1[] = [];
-		// The owner's pills as a window that doesn't lock them sees them: one
-		// that predates `busy`, or a menu already open when the pane got busy.
-		function Unlocked({ launch, busy }: { launch: AgentRuntimeLaunchSelectionView; busy: boolean }) {
-			const surface = useAgentLaunchSelectionOwner({
-				runtime: "terminal", provider: "codex", launch, catalog: codexModelCatalog, busy,
-			});
-			if (!surface) return null;
-			published.push(surface.presentation);
-			return <AgentLaunchSelectionSurfaceControls surface={surface} busy={false} />;
-		}
 		const latest = () => published[published.length - 1];
 		const switchSelection = vi.fn(async () => ({ outcome: "applied" as const }));
 		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high", selectionRevision: 1, switchSelection });
-		const { rerender } = render(<Unlocked launch={launch} busy />);
+		const { rerender } = render(<Unlocked published={published} launch={launch} busy />);
 		expect(latest()?.busy).toBe(true);
 		const effort = () => screen.getByRole("combobox", { name: t("agents.chat.effortLabel") });
 		const refusal = () => screen.queryByTitle(t("agents.runtime.busyRefusedDetail"));
@@ -927,7 +942,7 @@ describe("AgentLaunchSelectionControls", () => {
 		// It stays until the next command, which runs once the pane is free.
 		await pickMax();
 		expect(refusal()).not.toBeNull();
-		rerender(<Unlocked launch={launch} busy={false} />);
+		rerender(<Unlocked published={published} launch={launch} busy={false} />);
 		expect(latest()).not.toHaveProperty("busy");
 		expect(refusal()).not.toBeNull();
 		await pickMax();
@@ -936,52 +951,39 @@ describe("AgentLaunchSelectionControls", () => {
 
 		// A switch that lands from anywhere, such as `dure client pane act`,
 		// ends it: it was about the selection before.
-		rerender(<Unlocked launch={launch} busy />);
+		rerender(<Unlocked published={published} launch={launch} busy />);
 		await pickMax();
 		expect(refusal()).not.toBeNull();
-		rerender(<Unlocked launch={{ ...launch, selectionRevision: 2 }} busy />);
+		rerender(<Unlocked published={published} launch={{ ...launch, selectionRevision: 2 }} busy />);
 		expect(refusal()).toBeNull();
 
 		// So does a launch error, which doesn't give the place back to it.
 		const moved = { ...launch, selectionRevision: 2 };
 		await pickMax();
 		expect(refusal()).not.toBeNull();
-		rerender(<Unlocked launch={{ ...moved, error: "backend refused" }} busy />);
+		rerender(<Unlocked published={published} launch={{ ...moved, error: "backend refused" }} busy />);
 		expect(refusal()).toBeNull();
 		expect(screen.getByTitle("backend refused")).toBeTruthy();
-		rerender(<Unlocked launch={moved} busy />);
+		rerender(<Unlocked published={published} launch={moved} busy />);
 		expect(refusal()).toBeNull();
 
 		// And one refused for another runtime of the Agent isn't this one's.
 		await pickMax();
 		expect(refusal()).not.toBeNull();
-		rerender(<Unlocked launch={{ ...moved, ownerKey: "fixture-runtime-2" }} busy />);
+		rerender(<Unlocked published={published} launch={{ ...moved, ownerKey: "fixture-runtime-2" }} busy />);
 		expect(refusal()).toBeNull();
 	});
 
 	it("publishes a turn that holds the picks as busy, so the pills that follow lock too (#2718)", () => {
 		const published: AgentLaunchSelectionPresentationV1[] = [];
-		function Owner({ turnRunning, takesNextTurn }: { turnRunning: boolean; takesNextTurn: boolean }) {
-			const surface = useAgentLaunchSelectionOwner({
-				runtime: "chat",
-				provider: "codex",
-				launch: launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" }),
-				catalog: codexModelCatalog,
-				busy: false,
-				turnRunning,
-				turnSettings: takesNextTurn ? { model: "gpt-5.6-sol", effort: "high" } : null,
-			});
-			if (surface) published.push(surface.presentation);
-			return null;
-		}
 		const latest = () => published[published.length - 1];
-		const { rerender } = render(<Owner turnRunning={false} takesNextTurn={false} />);
+		const { rerender } = render(<Owner published={published} turnRunning={false} takesNextTurn={false} />);
 		expect(latest()).not.toHaveProperty("busy");
 		// A runtime that restarts for any pick takes none while a turn runs.
-		rerender(<Owner turnRunning takesNextTurn={false} />);
+		rerender(<Owner published={published} turnRunning takesNextTurn={false} />);
 		expect(latest()?.busy).toBe(true);
 		// One that takes a pick from its next turn takes it during the turn.
-		rerender(<Owner turnRunning takesNextTurn />);
+		rerender(<Owner published={published} turnRunning takesNextTurn />);
 		expect(latest()).not.toHaveProperty("busy");
 	});
 

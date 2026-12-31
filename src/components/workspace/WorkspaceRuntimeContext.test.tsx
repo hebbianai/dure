@@ -11,17 +11,35 @@ import {
 	WorkspaceRuntimeProvider,
 } from "./WorkspaceRuntimeContext";
 
+type RoleProps = { panelId: string; renders: Map<string, number> };
+
+const RoleProbe = ({ panelId, renders }: RoleProps) => {
+	const role = useWorkspaceTerminalPresentationRole(panelId);
+	renders.set(panelId, (renders.get(panelId) ?? 0) + 1);
+	return <span data-testid={panelId}>{role}</span>;
+};
+
+const ActivationProbe = memo(({ panelId, renders }: RoleProps) => {
+	const role = useWorkspaceTerminalPresentationRole(panelId);
+	renders.set(panelId, (renders.get(panelId) ?? 0) + 1);
+	return <span data-testid={`activation:${panelId}`}>{role}</span>;
+});
+
+const RetentionProbe = () => {
+	const active = useWorkspaceRuntimeActive();
+	const retained = useWorkspaceTerminalPresentationRetained();
+	return (
+		<span data-testid="tier">
+			{`${active ? "active" : "hidden"}:${retained ? "retained" : "released"}`}
+		</span>
+	);
+};
+
 describe("WorkspaceRuntimeContext terminal presentation role", () => {
 	it("rerenders only the old and new foreground panes on selection change", () => {
 		const roleStore = new TerminalPresentationRoleStore();
 		roleStore.configure({ active: true, foregroundPanelId: "term:one" });
 		const renders = new Map<string, number>();
-		const Probe = ({ panelId }: { panelId: string }) => {
-			const role = useWorkspaceTerminalPresentationRole(panelId);
-			renders.set(panelId, (renders.get(panelId) ?? 0) + 1);
-			return <span data-testid={panelId}>{role}</span>;
-		};
-
 		render(
 			<WorkspaceRuntimeProvider
 				desktopId="desktop-1"
@@ -29,9 +47,9 @@ describe("WorkspaceRuntimeContext terminal presentation role", () => {
 				presentationRoleStore={roleStore}
 				commitLayout={() => true}
 			>
-				<Probe panelId="term:one" />
-				<Probe panelId="term:two" />
-				<Probe panelId="term:three" />
+				<RoleProbe renders={renders} panelId="term:one" />
+				<RoleProbe renders={renders} panelId="term:two" />
+				<RoleProbe renders={renders} panelId="term:three" />
 			</WorkspaceRuntimeProvider>,
 		);
 
@@ -54,11 +72,6 @@ describe("WorkspaceRuntimeContext terminal presentation role", () => {
 		const roleStore = new TerminalPresentationRoleStore();
 		roleStore.configure({ active: false, foregroundPanelId: "term:one" });
 		const renders = new Map<string, number>();
-		const Probe = memo(({ panelId }: { panelId: string }) => {
-			const role = useWorkspaceTerminalPresentationRole(panelId);
-			renders.set(panelId, (renders.get(panelId) ?? 0) + 1);
-			return <span data-testid={`activation:${panelId}`}>{role}</span>;
-		});
 		const commitLayout = () => true;
 		const view = (active: boolean) => (
 			<WorkspaceRuntimeProvider
@@ -67,9 +80,9 @@ describe("WorkspaceRuntimeContext terminal presentation role", () => {
 				presentationRoleStore={roleStore}
 				commitLayout={commitLayout}
 			>
-				<Probe panelId="term:one" />
-				<Probe panelId="term:two" />
-				<Probe panelId="term:three" />
+				<ActivationProbe renders={renders} panelId="term:one" />
+				<ActivationProbe renders={renders} panelId="term:two" />
+				<ActivationProbe renders={renders} panelId="term:three" />
 			</WorkspaceRuntimeProvider>
 		);
 		const result = render(view(false));
@@ -93,15 +106,6 @@ describe("WorkspaceRuntimeContext terminal presentation role", () => {
 
 	it("retains terminal presentation for a hidden warm desktop but not a frozen one", () => {
 		const roleStore = new TerminalPresentationRoleStore();
-		const Probe = () => {
-			const active = useWorkspaceRuntimeActive();
-			const retained = useWorkspaceTerminalPresentationRetained();
-			return (
-				<span data-testid="tier">
-					{`${active ? "active" : "hidden"}:${retained ? "retained" : "released"}`}
-				</span>
-			);
-		};
 		const view = (active: boolean, frozen: boolean) => (
 			<WorkspaceRuntimeProvider
 				desktopId="desktop-1"
@@ -110,7 +114,7 @@ describe("WorkspaceRuntimeContext terminal presentation role", () => {
 				presentationRoleStore={roleStore}
 				commitLayout={() => true}
 			>
-				<Probe />
+				<RetentionProbe />
 			</WorkspaceRuntimeProvider>
 		);
 		const result = render(view(true, false));

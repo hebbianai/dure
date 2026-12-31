@@ -85,15 +85,12 @@ export function retirePaintedTerminalCompositionHandoffs<
 	if (retiredCount === 0) return handoffs;
 	const remaining = handoffs.slice(retiredCount);
 	if (!paint) return remaining;
-	return remaining.map((handoff) =>
-		handoff.attachmentToken === paint.attachmentToken
-			? {
-					...handoff,
-					baselineThroughOutputSeq:
-						paint.throughOutputSeq > handoff.baselineThroughOutputSeq
-							? paint.throughOutputSeq
-							: handoff.baselineThroughOutputSeq,
-				}
-			: handoff,
-	);
+	return remaining.map((handoff) => {
+		if (handoff.attachmentToken !== paint.attachmentToken) return handoff;
+		let baselineThroughOutputSeq = handoff.baselineThroughOutputSeq;
+		if (paint.throughOutputSeq > baselineThroughOutputSeq) {
+			baselineThroughOutputSeq = paint.throughOutputSeq;
+		}
+		return { ...handoff, baselineThroughOutputSeq };
+	});
 }

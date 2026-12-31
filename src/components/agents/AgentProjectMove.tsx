@@ -166,7 +166,7 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 		}
 	};
 	const confirmOutsideMove = (replace = false) => {
-		if (!outsideConfirm || !prepared || !prepared.agentId) return;
+		if (!outsideConfirm || !prepared?.agentId) return;
 		const pending = outsideConfirm;
 		void run(async () => {
 			try {

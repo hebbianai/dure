@@ -347,8 +347,7 @@ export function useStructuredTerminalLinkActivation(
 			) {
 				const hit = linkAt(event.clientX, event.clientY);
 				if (
-					!hit ||
-					hit.link.kind !== "url" ||
+					hit?.link.kind !== "url" ||
 					!destinationOf(hit.link, event.shiftKey)
 				) {
 					return "none";

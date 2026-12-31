@@ -7,6 +7,20 @@ import { useTerminalCanvasFontReadiness } from "./useTerminalCanvasFontReadiness
 
 afterEach(() => cleanup());
 
+function RaceHarness({ refreshSurface, load }: {
+	refreshSurface: () => void;
+	load: () => void;
+}) {
+	const [, setRevision] = useState(0);
+	const refresh = useCallback(() => {
+		refreshSurface();
+		setRevision((revision) => revision + 1);
+	}, [refreshSurface]);
+	useTerminalCanvasFontReadiness(refresh);
+	useLayoutEffect(load, [load]);
+	return null;
+}
+
 describe("useTerminalCanvasFontReadiness", () => {
 	it("observes readiness even when the passive effect sees loaded status", async () => {
 		const previous = Object.getOwnPropertyDescriptor(document, "fonts");
@@ -27,22 +41,11 @@ describe("useTerminalCanvasFontReadiness", () => {
 		});
 		const refreshSurface = vi.fn();
 
-		function RaceHarness() {
-			const [, setRevision] = useState(0);
-			const refresh = useCallback(() => {
-				refreshSurface();
-				setRevision((revision) => revision + 1);
-			}, []);
-			useTerminalCanvasFontReadiness(refresh);
-			useLayoutEffect(() => {
+		try {
+			render(<RaceHarness refreshSurface={refreshSurface} load={() => {
 				status = "loaded";
 				resolveReady(fontSet);
-			}, []);
-			return null;
-		}
-
-		try {
-			render(<RaceHarness />);
+			}} />);
 			await waitFor(() => expect(refreshSurface).toHaveBeenCalledOnce());
 			await act(async () => {
 				fontSet.dispatchEvent(new Event("loadingdone"));

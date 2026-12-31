@@ -107,10 +107,8 @@ export function terminalIntentReceiptPendingKinds<TResizeToken>(
 	const pending = (kind: TerminalIntentReceiptKind) => {
 		const highWater = sequence[kind];
 		return (
-			highWater.highestIssuedRecordId >
-			(highWater.highestAcknowledgedRecordId > highWater.highestCanceledRecordId
-				? highWater.highestAcknowledgedRecordId
-				: highWater.highestCanceledRecordId)
+			highWater.highestIssuedRecordId > highWater.highestAcknowledgedRecordId &&
+			highWater.highestIssuedRecordId > highWater.highestCanceledRecordId
 		);
 	};
 	return {

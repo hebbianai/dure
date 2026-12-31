@@ -131,7 +131,7 @@ async function followRefusal(
 			...(chosen ? { accountId: chosen.login, accountChoice: "fixed", cloud: undefined, cloudIfPossible: true, checkouts: undefined } : {}),
 		};
 		const startThere = async () => {
-			if (!chosen || !chosen.offered) return;
+			if (!chosen?.offered) return;
 			const there = await placeStart(here, await prepare(here));
 			return elsewhere(there) ? there : undefined;
 		};

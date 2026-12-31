@@ -165,32 +165,39 @@ it("does not revive an old request when the same owner key returns after replace
 	expect(complete.mock.calls[0][1]).toMatchObject({ ok: false });
 });
 
+type View = { owner: string; run: () => Promise<void>; suspend: boolean };
+
+function Surface({ owner, run, suspend, suspended }: View & { suspended: Promise<void> }) {
+	useNamedPaneAction("pane-named", "switch_runtime:chat", true, run, owner);
+	if (suspend) throw suspended;
+	return <span>{owner}</span>;
+}
+
+function Pane({ original, suspended, capture }: {
+	original: View["run"];
+	suspended: Promise<void>;
+	capture: (replace: (view: View) => void) => void;
+}) {
+	const [view, setView] = useState<View>({
+		owner: "original",
+		run: original,
+		suspend: false,
+	});
+	capture(setView);
+	return (
+		<Suspense fallback={<span>pending</span>}>
+			<Surface {...view} suspended={suspended} />
+		</Suspense>
+	);
+}
+
 it("does not expose an uncommitted suspended render as the action recipient", async () => {
 	mountStatus();
 	const original = vi.fn(async () => {});
 	const replacement = vi.fn(async () => {});
 	const suspended = new Promise<void>(() => {});
-	type View = { owner: string; run: () => Promise<void>; suspend: boolean };
 	let replace: (view: View) => void;
-	function Surface({ owner, run, suspend }: View) {
-		useNamedPaneAction("pane-named", "switch_runtime:chat", true, run, owner);
-		if (suspend) throw suspended;
-		return <span>{owner}</span>;
-	}
-	function Pane() {
-		const [view, setView] = useState<View>({
-			owner: "original",
-			run: original,
-			suspend: false,
-		});
-		replace = setView;
-		return (
-			<Suspense fallback={<span>pending</span>}>
-				<Surface {...view} />
-			</Suspense>
-		);
-	}
-	render(<Pane />);
+	render(<Pane original={original} suspended={suspended} capture={(setView) => { replace = setView; }} />);
 	const complete = vi.fn<CliPaneActionDependencies["complete"]>(async () => {});
 	await dispatchCliPaneActionRequest(
 		{
