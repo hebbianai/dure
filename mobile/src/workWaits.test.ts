@@ -390,6 +390,7 @@ describe("what waits on the Work list", () => {
 		const openTerminal = vi.fn();
 		const info = vi.fn();
 		const answerApproval = vi.fn<(card: NeedsYouCard, choice: AgentApprovalChoice) => void>();
+		const answerQuestion = vi.fn<NonNullable<WaitActions["answerQuestion"]>>();
 		document.body.replaceChildren(
 			renderHomeScreen(
 				{ ...model(sessions), approvalAnswers, ...(search ? { search } : {}) },
@@ -398,6 +399,7 @@ describe("what waits on the Work list", () => {
 					openTerminal,
 					info,
 					answerApproval,
+					answerQuestion,
 					pair: () => {},
 					settings: () => {},
 					refresh: () => {},
@@ -405,7 +407,7 @@ describe("what waits on the Work list", () => {
 				},
 			),
 		);
-		return { open, openTerminal, info, answerApproval };
+		return { open, openTerminal, info, answerApproval, answerQuestion };
 	}
 	/** Whatever waits on the person: an approval's row, or a row that waits. */
 	const waits = () => document.querySelectorAll(".work-approval, .work-row--waits");
@@ -944,7 +946,7 @@ describe("what waits on the Work list", () => {
 	});
 
 	it("explains the long conversation choice and opens only its terminal on a route without answers", () => {
-		const presentation = { terminalDialog: true, resumeChoice: "attention-9" } as const;
+		const presentation = { terminalDialog: true, resumeChoice: "attention-9", rememberResume: true } as const;
 		const { open, openTerminal, answerApproval } = draw([session("docs", "input", { presentation })]);
 		const card = document.querySelector<HTMLElement>('[data-needs-you="docs"]')!;
 		expect(card).not.toBeNull();
@@ -952,6 +954,7 @@ describe("what waits on the Work list", () => {
 			t("home.resumeChoice.question", { provider: PROVIDERS.claude.label }),
 		);
 		expect(card.querySelector(".needs-you__elsewhere")?.textContent).toBe(t("home.resumeChoice.effect"));
+		expect(card.querySelector('input[type="checkbox"]')).toBeNull();
 		expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
 			t("home.resumeChoice.terminal"),
 		]);
@@ -963,6 +966,45 @@ describe("what waits on the Work list", () => {
 		draw([session("docs", "waiting")]);
 		expect(document.querySelector('[data-needs-you="docs"]')).toBeNull();
 		expect(waits()).toHaveLength(0);
+	});
+
+	it("offers only the choices the paired computer accepts", () => {
+		for (const rememberResume of [undefined, false]) {
+			draw([session("docs", "input", {
+				question_answer: true,
+				presentation: { terminalDialog: true, resumeChoice: "7", rememberResume },
+			})]);
+			const card = document.querySelector('[data-needs-you="docs"]')!;
+			expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+				t("home.resumeChoice.summary"),
+				...(rememberResume === undefined ? [] : [t("home.resumeChoice.full")]),
+				t("home.resumeChoice.terminal"),
+			]);
+			expect(card.querySelector('input[type="checkbox"]')).toBeNull();
+		}
+	});
+
+	it("keeps the check only on the same agent, terminal and resume menu across refreshes", () => {
+		const asks = (id: string, resumeChoice: string, epoch = "epoch") => session(id, "input", {
+			question_answer: true,
+			terminal_epoch: epoch,
+			presentation: { terminalDialog: true, resumeChoice, rememberResume: true },
+		});
+		const check = (id: string) =>
+			document.querySelector<HTMLInputElement>(`[data-needs-you="${id}"] input[type="checkbox"]`)!;
+		const { answerQuestion, openTerminal } = draw([asks("one", "7"), asks("two", "7")]);
+		check("one").focus();
+		check("one").click();
+		expect(openTerminal).not.toHaveBeenCalled();
+		expect(answerQuestion).not.toHaveBeenCalled();
+		preserveHomeScroll(document.body, () => draw([asks("two", "7"), asks("one", "7")]));
+		expect(check("one").checked).toBe(true);
+		expect(document.activeElement).toBe(check("one"));
+		expect(check("two").checked).toBe(false);
+		check("two").click();
+		preserveHomeScroll(document.body, () => draw([asks("one", "8"), asks("two", "7", "next")]));
+		expect(check("one").checked).toBe(false);
+		expect(check("two").checked).toBe(false);
 	});
 
 	it("says how many messages unsent text holds", () => {
@@ -1401,28 +1443,51 @@ describe("answering from home", () => {
 		beforeEach(() => {
 			native.hubOpen.mockResolvedValue(probe([session("approve-me", "input", {
 				question_answer: true,
-				presentation: { terminalDialog: true, resumeChoice: "resume-7" },
+				presentation: { terminalDialog: true, resumeChoice: "resume-7", rememberResume: true },
 			})]));
 		});
 
-		it("sends only the summary option past Face ID for this terminal and attention", async () => {
+		const remember = () => card()!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+
+		it.each([
+			["summary", false, "Resume from summary"],
+			["full", false, "Resume full session as-is"],
+			["summary", true, "Always resume from summary"],
+			["full", true, "Always resume full session as-is"],
+		] as const)("sends %s (remember %s) past Face ID for this terminal and attention", async (choice, always, option) => {
 			native.hubAgentQuestionAnswer.mockResolvedValue({ state: "written_to_pty" });
 			dispose = startApp(root);
 			await settle();
 			expect([...card()!.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-				t("home.resumeChoice.summary"), t("home.resumeChoice.terminal"),
+				t("home.resumeChoice.summary"), t("home.resumeChoice.full"), t("home.resumeChoice.terminal"),
 			]);
+			expect(remember().checked).toBe(false);
+			if (always) remember().labels![0].click();
+			expect(remember().checked).toBe(always);
+			expect(biometric.authenticate).not.toHaveBeenCalled();
 			expect(native.hubAgentQuestionAnswer).not.toHaveBeenCalled();
-			press(t("home.resumeChoice.summary"));
+			press(t(`home.resumeChoice.${choice}`));
 			await settle();
 			expect(biometric.authenticate).toHaveBeenCalledOnce();
 			expect(native.hubAgentQuestionAnswer.mock.calls).toEqual([[
 				"qa-hub",
 				{ boxId: "this-laptop", workspaceId: "qa", sessionId: "approve-me" },
-				"epoch-approve-me", "resume-7", "Resume this long conversation?", "Resume from summary",
+				"epoch-approve-me", "resume-7", "Resume this long conversation?", option,
 			]]);
 			expect(native.attachHubSession).not.toHaveBeenCalled();
 			expect(card()).toBeNull();
+		});
+
+		it("sends no saved choice if the owner cancels", async () => {
+			biometric.authenticate.mockRejectedValue("userCancel");
+			dispose = startApp(root);
+			await settle();
+			remember().click();
+			press(t("home.resumeChoice.full"));
+			await settle();
+			expect(biometric.authenticate).toHaveBeenCalledOnce();
+			expect(native.hubAgentQuestionAnswer).not.toHaveBeenCalled();
+			expect(native.attachHubSession).not.toHaveBeenCalled();
 		});
 
 		it("keeps a refused phone on the card and says how to allow answers", async () => {

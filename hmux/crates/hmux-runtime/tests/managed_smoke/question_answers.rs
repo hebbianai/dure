@@ -32,6 +32,15 @@ const QUESTION_DIALOG_NAME: &str = "answer: Which database? (PostgreSQL · SQLit
 
 #[test]
 fn a_resume_choice_takes_one_enter_for_the_summary() {
+    resume_choice("resume-summary", hmux_client::ResumeChoice::Summary, b"\r");
+}
+
+#[test]
+fn a_resume_choice_takes_one_digit_for_the_full_conversation() {
+    resume_choice("resume-full", hmux_client::ResumeChoice::Full, b"2");
+}
+
+fn resume_choice(label: &str, choice: hmux_client::ResumeChoice, expected: &[u8]) {
     let script = r#"stty raw -echo
         while [ ! -e "$1.open" ]; do sleep 0.02; done
         printf '\033[2J\033[H  ❯ 1. Resume from summary (instant, recommended)\r\n'
@@ -40,7 +49,6 @@ fn a_resume_choice_takes_one_enter_for_the_summary() {
         dd bs=1 count=1 2>/dev/null > "$1"
         printf '\033[2J\033[H\033]7501;state=idle:app=claude-code\007RESUMED'
         exec sleep 120"#;
-    let label = "resume-choice";
     let fixture = UnixAgentPromptFixture::with_launch(
         label,
         script,
@@ -58,36 +66,42 @@ fn a_resume_choice_takes_one_enter_for_the_summary() {
         assert!(Instant::now() < deadline, "the menu never raised a wait");
         thread::sleep(Duration::from_millis(50));
     };
-    let pick = |option: &str, admitted: bool| {
-        TerminalSurfaceAttachment::answer_local_question(
-            &LocalSessionCatalog::new(&fixture.discovery_root),
+    let catalog = LocalSessionCatalog::new(&fixture.discovery_root);
+    let pick = |admitted| {
+        TerminalSurfaceAttachment::answer_local_resume(
+            &catalog,
             &fixture.expected_fence,
             &id,
-            "Resume this long conversation?",
-            option,
-            &[("1", "Digit1"), ("2", "Digit2")],
+            choice,
             Duration::from_secs(3),
             || admitted,
         )
         .map(drop)
         .map_err(|error| error.code().to_owned())
     };
-    let summary = "Resume from summary";
-    assert_eq!(
-        pick("Resume full session as-is", true),
-        Err("hmux_attention_response_changed".into())
+    // A provider question with the same words cannot act as a resume card.
+    let ordinary = TerminalSurfaceAttachment::answer_local_question(
+        &catalog,
+        &fixture.expected_fence,
+        &id,
+        "Resume this long conversation?",
+        "Resume full session as-is",
+        &[("1", "Digit1"), ("2", "Digit2")],
+        Duration::from_secs(3),
+        || true,
     );
     assert_eq!(
-        pick(summary, false),
+        ordinary.unwrap_err().code(),
+        "hmux_attention_response_changed"
+    );
+    assert_eq!(
+        pick(false),
         Err("hmux_attention_response_not_admitted".into())
     );
-    pick(summary, true).unwrap();
+    pick(true).unwrap();
     wait_for_screen_text(fixture.created.session(), &["RESUMED"]);
-    assert_eq!(fs::read(&fixture.received_prompt).unwrap(), b"\r");
-    assert_eq!(
-        pick(summary, true),
-        Err("hmux_attention_response_changed".into())
-    );
+    assert_eq!(fs::read(&fixture.received_prompt).unwrap(), expected);
+    assert_eq!(pick(true), Err("hmux_attention_response_changed".into()));
     fixture.stop(label);
 }
 

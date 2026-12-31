@@ -77,6 +77,7 @@
       "agent_runtime.native.answer",
       "agent_runtime.native.answer_question.v1",
       "agent_runtime.native.answer_questions.v1",
+      "agent_runtime.resume_choice.v1",
       "agent_runtime.repair_intent.inspect.v1",
       "agent_runtime.stake.inspect.v1",
       "agent_runtime.turn_model.list.v1",

@@ -236,7 +236,7 @@ describe("createIncomingBanner", () => {
 	it("shows and announces the resume question even with an earlier message in the conversation", () => {
 		const { say, root } = setup();
 		const item = agent("birch", "input");
-		const card = { ...item.card!, resumeChoice: { attentionId: "resume-7", canAnswer: true } };
+		const card = { ...item.card!, resumeChoice: { attentionId: "resume-7", choices: ["summary"] as const, remember: false } };
 		say([{ ...item, card, talk: talkItem("birch", "birch", 2, 0).talk }]);
 		const question = t("home.resumeChoice.question", { provider: PROVIDERS.claude.label });
 		expect(root.querySelector(".incoming__words")?.textContent).toBe(question);

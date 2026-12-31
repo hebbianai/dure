@@ -506,6 +506,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             Box::new(state.at_rest.reader()),
             Box::new(state.start_queue.reader()),
             Box::new(host_pass::ProviderConversations),
+            Box::new(crate::resume_choice::Reader::new(&state)),
         ],
         state.phone_hub.nudges(),
     ));

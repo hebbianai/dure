@@ -4,7 +4,65 @@ use super::*;
 #[cfg(feature = "local-runtime")]
 use hmux_session_protocol::AgentQuestionAnswer;
 
+/// The two answers Dure offers for a long conversation. The provider's
+/// account-wide dismissal is never a choice here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeChoice {
+    Summary,
+    Full,
+}
+
+impl ResumeChoice {
+    /// The card's answer and whether the person asked to use it every time.
+    /// Only a Host-raised resume menu may act on this pair.
+    #[must_use]
+    pub fn from_answer(question: &str, option: &str) -> Option<(Self, bool)> {
+        if question != "Resume this long conversation?" {
+            return None;
+        }
+        match option {
+            "Resume from summary" => Some((Self::Summary, false)),
+            "Resume full session as-is" => Some((Self::Full, false)),
+            "Always resume from summary" => Some((Self::Summary, true)),
+            "Always resume full session as-is" => Some((Self::Full, true)),
+            _ => None,
+        }
+    }
+}
+
 impl TerminalSurfaceAttachment {
+    /// Answer only a Host-recognized resume menu. A provider question with
+    /// identical wording must never receive a saved answer. One digit for
+    /// the second option leaves no trailing Enter for a later prompt.
+    #[cfg(feature = "local-runtime")]
+    pub fn answer_local_resume(
+        catalog: &LocalSessionCatalog,
+        expected: &SessionFence,
+        attention_id: &str,
+        choice: ResumeChoice,
+        timeout: Duration,
+        admits: impl FnOnce() -> bool,
+    ) -> Result<InputReceipt, ClientError> {
+        Self::answer_local_attention(catalog, expected, attention_id, timeout, |runtime| {
+            if !runtime.is_some_and(|state| {
+                state.input_reason == Some(crate::AgentInputReason::ResumeChoice)
+                    && state.attention_id.as_deref() == Some(attention_id)
+            }) {
+                return Err(attention_response_changed());
+            }
+            if !admits() {
+                return Err(attention_response_not_admitted(
+                    "the resume menu takes no answer from here; nothing was written",
+                ));
+            }
+            Ok(vec![match choice {
+                ResumeChoice::Summary => ("Enter", "Enter"),
+                ResumeChoice::Full => ("2", "Digit2"),
+            }])
+        })
+    }
+
     /// Hands `answers` to the hook that waits for them, on one exact local
     /// managed generation, while `attention_id` names its pending question
     /// (`AgentQuestionRequest::takes_answers`). The Host compares them with
@@ -258,6 +316,27 @@ mod tests {
         assert!(codes.contains("hmux_question_already_answered"));
         assert!(codes.contains("hmux_attention_response_changed"));
         assert!(codes.contains("hmux_terminal_input_refused"));
+    }
+
+    #[test]
+    fn resume_choice_only_recognizes_the_two_card_answers_and_explicit_opt_ins() {
+        use ResumeChoice::{Full, Summary};
+        let question = "Resume this long conversation?";
+        for (label, choice, remember) in [
+            ("Resume from summary", Summary, false),
+            ("Resume full session as-is", Full, false),
+            ("Always resume from summary", Summary, true),
+            ("Always resume full session as-is", Full, true),
+        ] {
+            assert_eq!(
+                ResumeChoice::from_answer(question, label),
+                Some((choice, remember))
+            );
+            assert_eq!(ResumeChoice::from_answer("Another question?", label), None);
+        }
+        for other in ["Don't ask again", "2", "Always", "Resume from summary "] {
+            assert_eq!(ResumeChoice::from_answer(question, other), None);
+        }
     }
 
     #[test]

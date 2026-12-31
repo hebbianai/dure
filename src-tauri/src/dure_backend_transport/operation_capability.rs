@@ -523,7 +523,9 @@ const LOCAL_PROFILE: &str = "local";
 /// provider conversations after confirmation (#4898), or answering a pull
 /// request for the person (#4940). Settings opens in a full window, the main
 /// one or one torn out.
-const FULL_WINDOWS_ONLY: [&str; 8] = [
+const FULL_WINDOWS_ONLY: [&str; 10] = [
+    "agent_runtime.resume_choice.answer",
+    "agent_runtime.resume_choice.set",
     "agent_runtime.pr_review.person_answer.v1",
     "client_link.consent.ask",
     "client_link.consent.wait",
@@ -1075,6 +1077,9 @@ mod tests {
                 "agent_runtime.pr_review.person_answer.v1",
                 "agent_runtime.pr_review.waiting.v1",
                 "agent_runtime.reduce_context.v1",
+                "agent_runtime.resume_choice.answer",
+                "agent_runtime.resume_choice.get",
+                "agent_runtime.resume_choice.set",
                 "agent_spawn.child_result_policy.put",
                 "agent_spawn.choose_place",
                 "agent_spawn.cloud_choice",

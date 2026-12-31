@@ -14,7 +14,7 @@
 
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
-import { RESUME_SUMMARY_ANSWER } from "@/lib/agents/inputReason";
+import { resumeOption } from "@/lib/agents/inputReason";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { answerableQuestion } from "@/lib/agents/questionRequest";
@@ -371,7 +371,7 @@ export function wireCardOpen(item: HTMLElement, open: () => void): void {
 	item.classList.add("needs-you__card--openable");
 	item.addEventListener("click", (event) => {
 		const target = event.target;
-		if (target instanceof Element && target.closest("button, a, input, textarea, select, [role='button']")) {
+		if (target instanceof Element && target.closest("button, a, input, label, textarea, select, [role='button']")) {
 			return;
 		}
 		// The tap that ends selecting the card's own words opens nothing.
@@ -574,7 +574,7 @@ function askedInRow(
 	};
 }
 
-/** Only the computer can confirm the cursor is still on the summary option. */
+/** Only the computer can confirm the menu still stands untouched. */
 function renderResumeChoice(
 	card: NeedsYouCard,
 	answers: Readonly<Record<string, ApprovalAnswer>>,
@@ -598,18 +598,30 @@ function renderResumeChoice(
 		item.append(problem);
 	}
 	const buttons = element("div", "needs-you__actions");
+	item.append(buttons);
 	const pick = actions.answerQuestion;
-	if (card.resumeChoice?.canAnswer && pick) {
-		const summary = element("button", "needs-you__action", t("home.resumeChoice.summary"));
-		summary.type = "button";
-		presses.wire(summary, key, () => answer?.state === "sending", () => pick(card, RESUME_SUMMARY_ANSWER.option));
-		buttons.append(summary);
+	const menu = card.resumeChoice;
+	if (menu && pick) {
+		const check = menu.remember ? element("input") : undefined;
+		if (check) {
+			const remember = element("label", "needs-you__remember");
+			check.type = "checkbox";
+			check.disabled = answer?.state === "sending";
+			remember.append(check, t("home.resumeChoice.remember", { provider: PROVIDERS.claude.label }));
+			item.append(remember);
+		}
+		for (const choice of menu.choices) {
+			const button = element("button", "needs-you__action", t(`home.resumeChoice.${choice}`));
+			button.type = "button";
+			presses.wire(button, `${key}:${choice}`, () => answer?.state === "sending", () =>
+				pick(card, resumeOption(choice, check?.checked === true)));
+			buttons.append(button);
+		}
 	}
 	const terminal = element("button", "needs-you__action", t("home.resumeChoice.terminal"));
 	terminal.type = "button";
 	terminal.addEventListener("click", open);
 	buttons.append(terminal);
-	item.append(buttons);
 	return item;
 }
 

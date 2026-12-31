@@ -43,6 +43,9 @@ pub const APP_ANSWERS_CAPABILITY: &str = "backend.app_answers.v1";
 pub fn kept_for_the_person(operation: &str) -> Option<&'static str> {
     match operation {
         "storage.conversations.remove" => Some("storage.conversations.remove.v1"),
+        "agent_runtime.resume_choice.set" | "agent_runtime.resume_choice.answer" => {
+            Some("agent_runtime.resume_choice.v1")
+        }
         "agent_runtime.pr_review.person_answer.v1" => {
             Some("agent_runtime.pr_review.person_answer.v1")
         }

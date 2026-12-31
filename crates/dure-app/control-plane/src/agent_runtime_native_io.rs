@@ -185,7 +185,7 @@ fn names_an_option(body: &Request) -> bool {
 /// The longest Host attention identity an answer may name.
 const MAX_ATTENTION_ID_BYTES: usize = 256;
 /// How long one answer may wait for the Host's receipt.
-const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(super) const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(super) async fn dispatch(
     state: &ServiceState,
@@ -193,7 +193,11 @@ pub(super) async fn dispatch(
 ) -> Result<Value, BackendDispatchError> {
     let body: Request = serde_json::from_value(request.body.clone())
         .map_err(|_| "agent_runtime_native_request_invalid")?;
+    // Only serve_the_person passes a save request after verifying the app.
+    // The ordinary operation list deliberately excludes this name.
+    let remember = request.operation == resume_choice::ANSWER;
     let operation = Operation::of(&request.operation)
+        .or(remember.then_some(Operation::AnswerQuestion))
         .filter(|operation| is_valid_request(*operation, &body))
         .ok_or("agent_runtime_native_request_invalid")?;
     let _guard = state.agent_operations.acquire(&body.agent_id).await;
@@ -259,15 +263,27 @@ pub(super) async fn dispatch(
             .await
         }
         Operation::AnswerQuestion => {
-            answer_question(
+            let question = body.question.unwrap();
+            let option = body.option.unwrap();
+            let choice = hmux_client::ResumeChoice::from_answer(&question, &option);
+            if remember != choice.is_some_and(|(_, keep)| keep) {
+                return Err("agent_runtime_native_request_invalid".into());
+            }
+            let result = answer_question(
                 state,
                 &selection,
                 &authority,
                 body.attention_id.unwrap(),
-                body.question.unwrap(),
-                body.option.unwrap(),
+                question,
+                option,
+                choice.map(|(choice, _)| choice),
             )
-            .await
+            .await?;
+            if let Some((choice, true)) = choice {
+                resume_choice::remember(state, choice)
+                    .map_err(|_| "agent_runtime_native_answer_unconfirmed")?;
+            }
+            Ok(result)
         }
         Operation::AnswerQuestions => {
             answer_questions(
@@ -351,6 +367,7 @@ async fn answer_question(
     attention_id: String,
     question: String,
     option: String,
+    resume: Option<hmux_client::ResumeChoice>,
 ) -> Result<Value, BackendDispatchError> {
     let keys = dure_provider_hooks::native_question::native_question_option_keys(
         selection.provider_id.as_str(),
@@ -361,17 +378,28 @@ async fn answer_question(
         authority,
         attention_id,
         move |catalog, fence, attention_id| {
-            TerminalSurfaceAttachment::answer_local_question(
-                catalog,
-                fence,
-                attention_id,
-                &question,
-                &option,
-                keys,
-                ANSWER_TIMEOUT,
-                // The desktop's own card.
-                || true,
-            )
+            if let Some(choice) = resume {
+                TerminalSurfaceAttachment::answer_local_resume(
+                    catalog,
+                    fence,
+                    attention_id,
+                    choice,
+                    ANSWER_TIMEOUT,
+                    || true,
+                )
+            } else {
+                TerminalSurfaceAttachment::answer_local_question(
+                    catalog,
+                    fence,
+                    attention_id,
+                    &question,
+                    &option,
+                    keys,
+                    ANSWER_TIMEOUT,
+                    // The desktop's own card.
+                    || true,
+                )
+            }
             .map(|_| "written_to_pty")
         },
     )

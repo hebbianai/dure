@@ -106,5 +106,7 @@ export function recordTerminalObservation(
 		selectionRevision: observed.selectionRevision,
 		launchSelection: observed.launchSelection,
 		pendingNativeRehost: observed.pendingNativeRehost,
+		resumeFromPreference: observed.stopFence.terminalEpoch === binding.stopFence?.terminalEpoch
+			? observed.resumeFromPreference : undefined,
 	});
 }

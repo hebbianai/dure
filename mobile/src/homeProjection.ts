@@ -13,6 +13,7 @@ import {
 	parseAgentApprovalRequest,
 } from "@/lib/agents/approvalRequest";
 import { answerableQuestion, type PendingQuestion, parseAgentQuestionRequest } from "@/lib/agents/questionRequest";
+import type { ResumeChoice } from "@/lib/agents/inputReason";
 import {
 	currentEpochFailure,
 	type NeedsPerson,
@@ -162,8 +163,12 @@ export interface NeedsYouCard {
 	 * (#2011): the computer carried it whole and takes its answer from the
 	 * phone (`question_answer`). Any other opens the agent. */
 	readonly question?: PendingQuestion;
-	/** Whether this route takes the summary choice through its guarded question answer. */
-	readonly resumeChoice?: { readonly attentionId: string; readonly canAnswer: boolean };
+	/** The choices this route accepts through its guarded question answer. */
+	readonly resumeChoice?: {
+		readonly attentionId: string;
+		readonly choices: readonly ResumeChoice[];
+		readonly remember: boolean;
+	};
 	/**
 	 * The request a chat-owned agent waits on, read from its timeline
 	 * (`homeChatRequests.ts`), when this card answers it in place (#2471):
@@ -275,6 +280,22 @@ function questionToAnswer(view: HomeRow): PendingQuestion | undefined {
 		: undefined;
 }
 
+/** A different route may describe the menu but cannot vouch for its answers. */
+function resumeMenu(view: HomeRow): NeedsYouCard["resumeChoice"] {
+	const { source } = view.row;
+	const attentionId = view.resumeChoice;
+	if (view.terminalDialog !== true || typeof attentionId !== "string" || !attentionId ||
+		(source.kind === "hub" && source.session.agent_chat)) return undefined;
+	if (source.kind !== "hub" || source.session.question_answer !== true ||
+		source.session.presentation?.resumeChoice !== attentionId) return { attentionId, choices: [], remember: false };
+	const { rememberResume } = source.session.presentation;
+	return {
+		attentionId,
+		choices: typeof rememberResume === "boolean" ? ["summary", "full"] : ["summary"],
+		remember: rememberResume === true,
+	};
+}
+
 /**
  * Every agent only a person can move forward — an approval, an answer, an
  * error or an unexpected exit — and each whose lead may still answer what it
@@ -308,17 +329,7 @@ export function openRequests(
 			continue;
 		const approval = need.reason === "approval" ? answerableApproval(view) : undefined;
 		const question = status.kind === "input" ? questionToAnswer(view) : undefined;
-		const { source } = view.row;
-		// A different route can name the dialog but cannot vouch for its answer.
-		const resumeChoice = status.kind === "input" && !question && view.terminalDialog === true &&
-			typeof view.resumeChoice === "string" && view.resumeChoice &&
-			!(source.kind === "hub" && source.session.agent_chat)
-			? {
-					attentionId: view.resumeChoice,
-					canAnswer: source.kind === "hub" && source.session.question_answer === true &&
-						source.session.presentation?.resumeChoice === view.resumeChoice,
-				}
-			: undefined;
+		const resumeChoice = status.kind === "input" && !question ? resumeMenu(view) : undefined;
 		const chatRequest =
 			view.row.source.kind === "hub" && view.row.source.session.agent_chat === true
 				? homeChatRequestFor(status.kind, chatPending?.[view.row.key])

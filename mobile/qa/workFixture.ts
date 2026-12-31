@@ -298,7 +298,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			activityAt: now - agent.minutes * MINUTE,
 			...(agent.settled ? { settledAtMs: now - agent.minutes * MINUTE } : {}),
 			displayState: agent.state,
-			...(agent.resumeChoice ? { terminalDialog: true, resumeChoice: "attention-9" } : {}),
+			...(agent.resumeChoice ? { terminalDialog: true, resumeChoice: "attention-9", rememberResume: true } : {}),
 			...(agent.turnFailure && { turnFailure: agent.turnFailure }),
 			...(agent.atLimit ? { atLimit: true } : {}),
 			...(agent.workingMinutes ? { workingSinceMs: now - agent.workingMinutes * MINUTE } : {}),

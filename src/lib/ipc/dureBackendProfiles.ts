@@ -53,6 +53,8 @@ export interface DureBackendProfileSummary extends DureBackendProfileChoice {
 	takesFolderAnswers?: true;
 	/** The host declared both the read-only suggestion and the Auto start. */
 	offersProviderChoice?: true;
+	offersResumeChoice?: true;
+	remembersResumeChoice?: true;
 	storesWorkLevels?: true;
 	offersWorkLevelChoice?: true;
 	/** Queued starts by kind require two additional optional capabilities. */
@@ -148,6 +150,10 @@ export async function listDureBackendProfiles(): Promise<
 			...(offersWorkLevelChoice && entry.offersQueuedWorkLevelChoice === true &&
 				{ offersQueuedWorkLevelChoice: true as const }),
 			...(entry.offersProviderChoice === true && { offersProviderChoice: true as const }),
+			...(entry.protocolSupported && entry.offersResumeChoice === true && {
+				offersResumeChoice: true as const,
+				...(entry.id === "local" && entry.remembersResumeChoice === true && { remembersResumeChoice: true as const }),
+			}),
 		};
 	});
 }
