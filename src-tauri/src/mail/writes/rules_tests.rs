@@ -394,3 +394,37 @@ fn checking_a_collected_ticket_after_expiry_pauses_even_a_later_grant_for_the_re
         assert!(!q.cards[1].repeat && q.cards[1].rule_id.is_some());
     }
 }
+
+#[test]
+fn a_restarted_caller_cannot_skip_a_pause_while_its_first_result_is_unread() {
+    for sending in [true, false] {
+        let (mut book, p) = setup();
+        p.save_rule(&mut book).unwrap();
+        let mut q = Requests::default();
+        let id = submit(&mut q, &book, &p, "agent-a");
+        if !sending {
+            q.complete(&id, success(), None, &book).unwrap();
+        }
+        let mut caller = p.caller.clone();
+        caller.session.session_id = "resumed".into();
+        let query = Query {
+            project: p.project.clone(),
+            connection_id: p.connection.clone(),
+            action: Action::FinishWrite {
+                caller: caller.clone(),
+                ticket: q.cards[0].ticket.clone(),
+            },
+        };
+        assert!(matches!(
+            q.collect_result(&book, &query, tokio::sync::oneshot::channel().1),
+            Answer::Uncertain
+        ));
+        if sending {
+            q.complete(&id, success(), None, &book).unwrap();
+        }
+        assert!(q.cards[0].result.is_some());
+        let rule = &book.find(&p.connection).unwrap().rules[0];
+        q.propose(Proposal { caller, ..p }, Some(rule)).unwrap();
+        assert!(q.cards[1].repeat && q.cards[1].rule_id.is_none());
+    }
+}
