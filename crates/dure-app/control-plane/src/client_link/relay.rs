@@ -41,14 +41,12 @@ use tokio::time::Instant;
 
 use super::WIRE;
 use super::deliver::{
-    Decision, Held, Lane, MAX_QUEUED_PER_RECIPIENT, MAX_UNREAD_PER_RECIPIENT, RECHECK, RETRY,
-    UNREAD_COUNTS_FOR_MS, keep, lock,
+    Decision, Held, Lane, OpenInbox, RECHECK, RETRY, inbox_has_room, keep, lock, open_inbox,
 };
 use super::link::{Boxed, Gate, LinkFailure, ProfileLink, relay_gate_key, this_client};
-use super::message::{EntryKey, Kind, frame_relay, relay_source, relayed_sender, waiting_patterns};
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, Resting, remote_notice};
+use super::message::{EntryKey, Kind, frame_relay, relay_source, relayed_sender};
+use crate::agent_inbox::{Hearing, InboxMessage, remote_notice};
 use crate::capability_wire::clock;
-use crate::child_result_delivery::ChildParent;
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const RELAY_DELIVER: &str = "client_link.relay.deliver";
@@ -101,40 +99,24 @@ async fn deliver_here(
         Ok(false) => {}
         Err(_) => return ClientLinkRelayOutcomeV1::Later,
     }
-    let recipient = ChildParent::Agent {
-        agent_id: request.agent_id.clone(),
-        session: None,
-    };
-    let inbox = match AgentInbox::waking(state, &recipient).await {
-        // A terminal without an inbox waits for one: the bounds below count
-        // what waits in an inbox, and typed text leaves nothing to count.
-        Ok(Some(
-            AgentInbox::Terminal(_)
-            | AgentInbox::Resting(Resting {
-                has_inbox: false, ..
-            }),
-        )) => return ClientLinkRelayOutcomeV1::Later,
-        Ok(Some(inbox)) => inbox,
-        // No such agent here, or one that can never receive again.
-        Ok(None) => return ClientLinkRelayOutcomeV1::NotHere,
-        // Stopped, changing runtime, or its Session is gone for now.
-        Err(_) => return ClientLinkRelayOutcomeV1::Later,
+    let inbox = match open_inbox(state, &request.agent_id).await {
+        OpenInbox::Ready(inbox) => inbox,
+        OpenInbox::NotHere => return ClientLinkRelayOutcomeV1::NotHere,
+        OpenInbox::Later => return ClientLinkRelayOutcomeV1::Later,
     };
     // This backend's own bounds on what waits for the agent from relays.
-    let (interactions, (input_prefix, input_suffix)) =
-        waiting_patterns(&relay_source(client_id), &request.agent_id, Kind::Relay);
-    match state
-        .store
-        .client_link_waiting(
-            &interactions,
-            (&input_prefix, &input_suffix),
-            now_ms.saturating_sub(UNREAD_COUNTS_FOR_MS),
-        )
-        .await
+    match inbox_has_room(
+        state,
+        &inbox,
+        &relay_source(client_id),
+        &request.agent_id,
+        Kind::Relay,
+        now_ms,
+    )
+    .await
     {
-        Ok((unread, queued))
-            if unread < MAX_UNREAD_PER_RECIPIENT && queued < MAX_QUEUED_PER_RECIPIENT => {}
-        _ => return ClientLinkRelayOutcomeV1::Later,
+        Ok(true) => {}
+        Ok(false) | Err(_) => return ClientLinkRelayOutcomeV1::Later,
     }
     let (title, markdown) = frame_relay(
         &request.from_profile_id,
