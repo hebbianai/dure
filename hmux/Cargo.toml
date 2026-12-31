@@ -58,7 +58,7 @@ opt-level = 3
 # The release version. Only the programs take it, hmux-cli and hmux-runtime:
 # the libraries keep version = "0.1.0", so a release recompiles none of them
 # unless their code changed (#2866).
-version = "0.3.144"
+version = "0.3.145"
 edition = "2024"
 # What the terminal core and the terminal-state protocol need, which Rust 1.85.0
 # still builds. hmux-host, hmux-client and hmux-runtime need 1.88 (let chains),
