@@ -266,7 +266,7 @@ fn discarding_an_unread_result_during_a_grant_edit_requires_a_press() {
     let remove = book.find(&p.connection).unwrap().rules[1].id.clone();
     book.remove_rule(&p.connection, &remove).unwrap();
     assert!(!q.cards[0].proposal.current(&book));
-    q.cards[0].withdraw(&mut q.paused);
+    q.cards[0].withdraw(&mut q.retries);
     assert!(q.cards[0].result.is_none());
     submit(&mut q, &book, &p, "a");
     assert!(q.cards[1].repeat && q.cards[1].status == Status::Waiting);
@@ -351,35 +351,46 @@ fn concurrent_decisions_do_not_promise_another_prompt_when_a_rule_exists() {
 }
 
 #[test]
-fn checking_a_collected_ticket_after_expiry_pauses_only_the_requesters_rules() {
-    let (mut book, p) = setup();
-    p.save_rule(&mut book).unwrap();
-    let mut q = Requests::default();
-    let id = submit(&mut q, &book, &p, "agent-a");
-    q.complete(&id, success(), None, &book).unwrap();
-    let query = Query {
-        project: p.project.clone(),
-        connection_id: p.connection.clone(),
-        action: Action::FinishWrite {
-            caller: p.caller.clone(),
-            ticket: q.cards[0].ticket.clone(),
-        },
-    };
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    assert!(matches!(
-        q.collect_result(&book, &query, rx),
-        Answer::ToolResult(_)
-    ));
-    tx.send(()).unwrap();
-    let now = Instant::now();
-    q.tick(now, now + KEEP);
-    assert!(q.cards.is_empty());
-    assert!(matches!(
-        q.collect_result(&book, &query, tokio::sync::oneshot::channel().1),
-        Answer::Uncertain
-    ));
-    submit(&mut q, &book, &p, "agent-a");
-    submit(&mut q, &book, &p, "agent-b");
-    assert!(q.cards[0].repeat && q.cards[0].rule_id.is_none());
-    assert!(!q.cards[1].repeat && q.cards[1].rule_id.is_some());
+fn checking_a_collected_ticket_after_expiry_pauses_even_a_later_grant_for_the_requester() {
+    for already_allowed in [false, true] {
+        let (mut book, p) = setup();
+        if already_allowed {
+            p.save_rule(&mut book).unwrap();
+        }
+        let mut q = Requests::default();
+        let _live = q.register(true);
+        let id = submit(&mut q, &book, &p, "agent-a");
+        if !already_allowed {
+            q.press(&id, Choice::Once).unwrap();
+        }
+        q.complete(&id, success(), None, &book).unwrap();
+        let query = Query {
+            project: p.project.clone(),
+            connection_id: p.connection.clone(),
+            action: Action::FinishWrite {
+                caller: p.caller.clone(),
+                ticket: q.cards[0].ticket.clone(),
+            },
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(matches!(
+            q.collect_result(&book, &query, rx),
+            Answer::ToolResult(_)
+        ));
+        tx.send(()).unwrap();
+        let now = Instant::now();
+        q.tick(now, now + KEEP);
+        assert!(q.cards.is_empty());
+        assert!(matches!(
+            q.collect_result(&book, &query, tokio::sync::oneshot::channel().1),
+            Answer::Uncertain
+        ));
+        if !already_allowed {
+            p.save_rule(&mut book).unwrap();
+        }
+        submit(&mut q, &book, &p, "agent-a");
+        submit(&mut q, &book, &p, "agent-b");
+        assert!(q.cards[0].repeat && q.cards[0].rule_id.is_none());
+        assert!(!q.cards[1].repeat && q.cards[1].rule_id.is_some());
+    }
 }

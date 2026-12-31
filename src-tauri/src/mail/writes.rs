@@ -13,7 +13,7 @@ use dure_app::AgentIdV1;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, Webview};
@@ -188,13 +188,13 @@ impl Card {
         self.end(status);
     }
 
-    fn withdraw(&mut self, paused: &mut BTreeSet<RetryKey>) {
+    fn withdraw(&mut self, retries: &mut BTreeMap<RetryKey, Retry>) {
         if self.status == Status::Waiting {
             self.end(Status::Changed);
         }
         // Service text belongs only to the grant that produced it.
         if self.result.take().is_some() {
-            paused.insert(self.proposal.retry_key());
+            retries.insert(self.proposal.retry_key(), Retry::Paused);
         }
     }
 
@@ -296,7 +296,12 @@ struct Conversation {
     denied: BTreeSet<[u8; 32]>,
 }
 
-type RetryKey = (AgentIdV1, ConnectionIdV1, String);
+type RetryKey = (AgentIdV1, ConnectionIdV1, Project, String);
+
+enum Retry {
+    Answered,
+    Paused,
+}
 
 #[derive(Default)]
 pub(super) struct Requests {
@@ -304,7 +309,7 @@ pub(super) struct Requests {
     cards: Vec<Card>,
     // Neither a ticket expiring nor a busy agent should erase a lost answer
     // warning or the record of a call the person did not press.
-    paused: BTreeSet<RetryKey>,
+    retries: BTreeMap<RetryKey, Retry>,
     deliveries: Vec<(RetryKey, tokio::sync::oneshot::Receiver<()>)>,
     changed: BTreeSet<(ConnectionIdV1, Project, String)>,
     history: VecDeque<(AgentIdV1, Value)>,
@@ -400,17 +405,18 @@ impl Requests {
                 .1;
             let evicted = self.cards.remove(index);
             if evicted.result.is_some() {
-                self.paused.insert(evicted.proposal.retry_key());
+                self.retries
+                    .insert(evicted.proposal.retry_key(), Retry::Paused);
             }
         }
         // The relay finishes writing each reply before reading another request.
         // At most one receipt per single-use result can accumulate between proposals.
         for (key, mut receipt) in self.deliveries.drain(..) {
             if receipt.try_recv().is_err() {
-                self.paused.insert(key);
+                self.retries.insert(key, Retry::Paused);
             }
         }
-        let repeat = self.paused.contains(&proposal.retry_key());
+        let repeat = matches!(self.retries.get(&proposal.retry_key()), Some(Retry::Paused));
         let rule_id = rule
             .filter(|r| !repeat && proposal.matches(r))
             .map(|r| r.id.clone());
@@ -486,9 +492,9 @@ impl Requests {
         }
         let p = &card.proposal;
         if card.status == Status::Uncertain {
-            self.paused.insert(p.retry_key());
+            self.retries.insert(p.retry_key(), Retry::Paused);
         } else if card.repeat && matches!(card.status, Status::Allowed | Status::Refused) {
-            self.paused.remove(&p.retry_key());
+            self.retries.insert(p.retry_key(), Retry::Answered);
         }
         card.saving = false;
         let ended = card.ended.is_some();
@@ -508,7 +514,7 @@ impl Requests {
             self.history.push_back((agent.clone(), card.view()));
         }
         if card.collected || !p.current(book) {
-            card.withdraw(&mut self.paused);
+            card.withdraw(&mut self.retries);
         }
         // Two waiting cards can finish in either order. Do not promise
         // another prompt on a failed save if the other card saved a rule.
@@ -538,27 +544,32 @@ impl Requests {
         let Some(card) = self.cards.iter_mut().find(|c| {
             &c.ticket == ticket && c.belongs_to(caller, &query.project, &query.connection_id)
         }) else {
-            // An expired ticket no longer identifies a tool. Fail closed for
-            // this agent's existing rules in this project and connection,
-            // without keeping an unbounded archive of old tickets.
-            if let Ok(row) = book.find(&query.connection_id) {
-                for rule in row.rules.iter().filter(|r| r.project == query.project) {
-                    self.paused
-                        .insert((caller.agent.clone(), row.id.clone(), rule.tool.clone()));
+            // An expired ticket has no tool name. Pause only this agent's
+            // previous tools on this grant, even if a rule is installed later.
+            // Keep a single state per tool, never an archive of tickets.
+            for ((agent, connection, project, _), retry) in &mut self.retries {
+                if agent == &caller.agent
+                    && connection == &query.connection_id
+                    && project == &query.project
+                {
+                    *retry = Retry::Paused;
                 }
             }
             return Answer::Uncertain;
         };
         if !card.proposal.current(book) {
-            card.withdraw(&mut self.paused);
+            card.withdraw(&mut self.retries);
         }
         let answer = card.collect(caller, &query.project, &query.connection_id);
         match answer {
             Answer::Uncertain => {
-                self.paused.insert(card.proposal.retry_key());
+                self.retries
+                    .insert(card.proposal.retry_key(), Retry::Paused);
             }
             Answer::ToolResult(_) | Answer::Refused(_) => {
-                self.deliveries.push((card.proposal.retry_key(), delivered));
+                let key = card.proposal.retry_key();
+                self.retries.entry(key.clone()).or_insert(Retry::Answered);
+                self.deliveries.push((key, delivered));
             }
             _ => {}
         }
@@ -583,7 +594,7 @@ impl Requests {
             .iter_mut()
             .filter(|c| !c.collected && scope.owns(c))
         {
-            card.withdraw(&mut self.paused);
+            card.withdraw(&mut self.retries);
             card.collected = true;
         }
     }
@@ -616,7 +627,7 @@ pub(super) fn revalidate(app: &AppHandle, book: &Accounts<impl Vault>) {
     let _ = update(app, |requests| {
         for card in &mut requests.cards {
             if !card.proposal.current(book) {
-                card.withdraw(&mut requests.paused);
+                card.withdraw(&mut requests.retries);
             }
         }
         Ok(())
@@ -852,6 +863,7 @@ impl Proposal {
         (
             self.caller.agent.clone(),
             self.connection.clone(),
+            self.project.clone(),
             self.tool.name.clone(),
         )
     }
@@ -1613,7 +1625,7 @@ mod tests {
         let mut another = proposal();
         another.arguments = json!({"body": "new"});
         requests.insert(another).unwrap();
-        requests.cards[1].withdraw(&mut requests.paused);
+        requests.cards[1].withdraw(&mut requests.retries);
         assert!(matches!(
             requests.cards[1].notify,
             Some(relay::Check::Closed(_))
@@ -1659,7 +1671,7 @@ mod tests {
         assert!(book.find(&id).unwrap().needs_sign_in);
         assert!(!p.current(&book));
         card.finish(answer);
-        card.withdraw(&mut requests.paused);
+        card.withdraw(&mut requests.retries);
         assert!(matches!(card.notify.take(), Some(relay::Check::Closed(_))));
         assert!(card.notify.is_none());
         assert!(matches!(
@@ -1699,16 +1711,16 @@ mod tests {
         let card = &mut requests.cards[0];
         book.edit(&id, |row| row.needs_sign_in = true).unwrap();
         assert!(!card.proposal.current(&book));
-        card.withdraw(&mut requests.paused);
-        card.withdraw(&mut requests.paused);
+        card.withdraw(&mut requests.retries);
+        card.withdraw(&mut requests.retries);
         assert!(matches!(card.notify.take(), Some(relay::Check::Closed(_))));
         assert!(card.press(true).is_err());
-        card.withdraw(&mut requests.paused);
+        card.withdraw(&mut requests.retries);
         assert!(card.notify.is_none());
         requests.insert(proposal()).unwrap();
         let sending = &mut requests.cards[1];
         sending.press(true).unwrap();
-        sending.withdraw(&mut requests.paused);
+        sending.withdraw(&mut requests.retries);
         assert!(sending.notify.is_none());
         sending.finish(Answer::Uncertain);
         assert!(matches!(sending.notify, Some(relay::Check::Answered(_))));
@@ -1751,7 +1763,7 @@ mod tests {
             }));
             assert!(card.needs_notice());
             if withdrawn {
-                card.withdraw(&mut requests.paused);
+                card.withdraw(&mut requests.retries);
             } else {
                 assert!(matches!(
                     card.collect(&p.caller, &p.project, &p.connection),
