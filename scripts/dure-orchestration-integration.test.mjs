@@ -2142,36 +2142,71 @@ setTimeout(() => {
     ]);
   });
 
-  it("sends an orchestration request again while the backend refuses it at admission, and nothing else (#3152)", async () => {
+  it("retries pre-execution refusals, local backend switches, and idempotent read contention (#3152, #5502)", async () => {
     const root = fixture();
-    fs.writeFileSync(path.join(root, "backend-profiles.json"), JSON.stringify({
-      schemaVersion: 1, kind: "dure.backend_profiles", profiles: [
-        localProfile(root, { generation: "local-generation-1" }),
-      ],
+    const sshProfile = {
+      id: "ssh-worker",
+      default: false,
+      transport: {
+        kind: "ssh",
+        host: "worker.example.test",
+        port: 22,
+        user: "worker",
+        endpoint: { kind: "tcp", host: "127.0.0.1", port: 4317 },
+        batchMode: true,
+        strictHostKeyChecking: "yes",
+        connectTimeoutMs: 1_000,
+      },
+      auth: { kind: "identity_file", reference: "credential-profile:worker" },
+      trust: { kind: "known_hosts", reference: "known-hosts-profile:worker" },
+      expected: {
+        backendId: "dure-remote",
+        generation: "remote-generation-1",
+        protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+        capabilities: ["backend.transport.ssh_gateway", "orchestration.invoke"],
+      },
+      deadlineMs: 1_000,
+    };
+    const writeCatalog = (profile) => fs.writeFileSync(path.join(root, "backend-profiles.json"), JSON.stringify({
+      schemaVersion: 1, kind: "dure.backend_profiles", profiles: [profile, sshProfile],
     }), { mode: 0o600 });
+    writeCatalog(localProfile(root, { generation: "local-generation-1" }));
     const semantic = createOrchestrationRequest({
       method: "events.read",
       body: { schemaVersion: 1, authority: { workspaceId: "workspace-1" }, after: 0, limit: 10 },
     });
+    const mutation = createOrchestrationRequest({
+      method: "interaction.message.open.exact-session",
+      body: { schemaVersion: 1, idempotencyKey: "open-1" },
+    });
     const read = { apiVersion: "dure.orchestration/v1", method: "events.read",
       receipt: { events: [], deliveries: [], nextCursor: 0 } };
-    const refused = (code) => new BackendTransportError("backend_transport_remote_error", {
-      details: { code, disposition: "retry_same" },
+    const refused = (code, reasonCode, disposition = "retry_same", extra = {}) =>
+      new BackendTransportError("backend_transport_remote_error", {
+        details: { code, ...(reasonCode ? { reasonCode } : {}), disposition, ...extra },
+      });
+    const emptyReply = () => new BackendTransportError("backend_transport_malformed_response", {
+      details: { reasonCode: "empty_response" },
     });
-    const ask = (answers) => {
+    const ask = (answers, request = semantic, { endpoint = "backend-profile:local", onAttempt, signal, pause, clock } = {}) => {
       const asked = [];
+      const generations = [];
       const pauses = [];
-      const result = requestOrchestrationThroughBackendProfile("backend-profile:local", semantic, {
+      const result = requestOrchestrationThroughBackendProfile(endpoint, request, {
         environment: { DURE_HOME: root },
-        pause: async (ms) => { pauses.push(ms); },
+        signal,
+        ...(clock ? { clock } : {}),
+        ...(pause === false ? {} : { pause: pause ?? (async (ms) => { pauses.push(ms); }) }),
         performRequest: async (profile, transportRequest) => {
           asked.push(transportRequest);
+          generations.push(profile.expected.generation);
+          onAttempt?.(asked.length);
           const answer = answers[asked.length - 1];
           if (answer instanceof Error) throw answer;
           return { result: answer };
         },
       });
-      return { result, asked, pauses };
+      return { result, asked, generations, pauses };
     };
 
     const busy = ask([refused("backend_busy"), refused("recovering"), read]);
@@ -2179,17 +2214,163 @@ setTimeout(() => {
     expect(busy.asked.map((request) => request.body)).toEqual([semantic, semantic, semantic]);
     expect(busy.pauses).toEqual([250, 1_000]);
 
-    const stays = ask(Array.from({ length: 4 }, () => refused("backend_busy")));
+    // Exhausted retries cover the ~7 s contention window and name each cause.
+    const stays = ask(Array.from({ length: 5 }, () => refused("backend_busy")));
     await expect(stays.result).rejects.toThrow(
-      "All its request slots stayed in use for about 4 s; run the same command again shortly");
-    expect(stays.asked).toHaveLength(4);
+      "All its request slots stayed in use for about 7 s; run the same command again shortly");
+    expect(stays.asked).toHaveLength(5);
+    expect(stays.pauses).toEqual([250, 1_000, 3_000, 3_000]);
 
-    // Past admission the backend may have acted: that is never sent again.
-    for (const failure of [new BackendTransportError("backend_transport_timeout"), refused("orchestration_request_invalid")]) {
+    const waitsForPrevious = refused("recovering", undefined, "retry_same", { waitsForPrevious: { waitedMs: 60_000 } });
+    const keptWait = ask(Array.from({ length: 5 }, () => waitsForPrevious));
+    await expect(keptWait.result).rejects.toBe(waitsForPrevious);
+
+    // Exhausted store-busy, store-unavailable, empty-response, and generation-switch messages.
+    for (const [failure, expectedText] of [
+      [refused("orchestration_store_unavailable", "adapter_busy"),
+        "Its orchestration store stayed busy with concurrent writes for about 7 s; run the same command again shortly"],
+      [refused("orchestration_store_unavailable", "adapter_unavailable"),
+        "Its orchestration store stayed unavailable for about 7 s; run the same command again shortly"],
+      [emptyReply(),
+        "The backend closed the connection without a response for about 7 s; run the same command again shortly"],
+      [new BackendTransportError("backend_transport_generation_mismatch"),
+        "The local backend was still switching generations after about 7 s; run the same command again shortly"],
+    ]) {
+      const exhausted = ask(Array.from({ length: 5 }, () => failure));
+      await expect(exhausted.result).rejects.toThrow(expectedText);
+      expect(exhausted.asked).toHaveLength(5);
+    }
+
+    // Slow store-busy attempts stop once the elapsed retry budget (~12 s) is
+    // exceeded and report the actual elapsed duration instead of stacking 5 waits.
+    let nowMs = 1_000;
+    const slowPauses = [];
+    const slowBusy = ask(Array.from({ length: 5 }, () => refused("orchestration_store_unavailable", "adapter_busy")), semantic, {
+      clock: () => nowMs,
+      onAttempt: () => { nowMs += 6_500; },
+      pause: async (ms) => { slowPauses.push(ms); nowMs += ms; },
+    });
+    await expect(slowBusy.result).rejects.toThrow(
+      "Its orchestration store stayed busy with concurrent writes for about 13 s; run the same command again shortly");
+    expect(slowBusy.asked).toHaveLength(2);
+    expect(slowPauses).toEqual([250]);
+
+    // Re-reads backend-profiles.json on retry so a local generation switch succeeds.
+    const switched = ask([new BackendTransportError("backend_transport_generation_mismatch"), read], semantic, {
+      onAttempt: (attempt) => {
+        if (attempt === 1) writeCatalog(localProfile(root, { generation: "local-generation-2" }));
+      },
+    });
+    await expect(switched.result).resolves.toEqual(read);
+    expect(switched.generations).toEqual(["local-generation-1", "local-generation-2"]);
+    writeCatalog(localProfile(root, { generation: "local-generation-1" }));
+
+    // A concurrent catalog rewrite (`backend_profiles_config_changed`) retries cleanly.
+    const catalogChanged = Object.assign(new Error("changed"), { code: "backend_profiles_config_changed" });
+    const recoveredCatalog = ask([catalogChanged, read]);
+    await expect(recoveredCatalog.result).resolves.toEqual(read);
+    expect(recoveredCatalog.pauses).toEqual([250]);
+
+    // A stopped local backend (unchanged endpoint) fails fast after one retry,
+    // while a generation change in backend-profiles.json continues retrying.
+    const stoppedLocal = ask(Array.from({ length: 5 }, () => new BackendTransportError("backend_transport_unavailable")));
+    await expect(stoppedLocal.result).rejects.toMatchObject({ code: "backend_transport_unavailable" });
+    expect(stoppedLocal.asked).toHaveLength(2);
+    expect(stoppedLocal.pauses).toEqual([250]);
+
+    const restartedLocal = ask([
+      new BackendTransportError("backend_transport_unavailable"),
+      new BackendTransportError("backend_transport_unavailable"),
+      read,
+    ], semantic, {
+      onAttempt: (attempt) => {
+        if (attempt === 1) writeCatalog(localProfile(root, { generation: "local-generation-2" }));
+      },
+    });
+    await expect(restartedLocal.result).resolves.toEqual(read);
+    expect(restartedLocal.generations).toEqual(["local-generation-1", "local-generation-2", "local-generation-2"]);
+    writeCatalog(localProfile(root, { generation: "local-generation-1" }));
+
+    // Idempotent reads recover from store contention, empty local socket replies,
+    // and a single backend deadline exceedance.
+    for (const failure of [
+      refused("orchestration_store_unavailable", "adapter_busy"),
+      refused("orchestration_store_unavailable", "adapter_unavailable"),
+      emptyReply(),
+      refused("backend_request_deadline_exceeded"),
+    ]) {
+      const recovered = ask([failure, read]);
+      await expect(recovered.result).resolves.toEqual(read);
+      expect(recovered.asked).toHaveLength(2);
+    }
+
+    // Backend deadline exceedance retries at most once on idempotent reads.
+    const twoDeadlines = ask([
+      refused("backend_request_deadline_exceeded"),
+      refused("backend_request_deadline_exceeded"),
+      read,
+    ]);
+    await expect(twoDeadlines.result).rejects.toMatchObject({
+      code: "backend_transport_remote_error",
+      details: expect.objectContaining({ code: "backend_request_deadline_exceeded" }),
+    });
+    expect(twoDeadlines.asked).toHaveLength(2);
+
+    // Mutations NEVER retry post-commit / store-busy / transport failures where the backend may have acted.
+    for (const failure of [
+      refused("orchestration_store_unavailable", "adapter_busy"),
+      refused("orchestration_store_unavailable", "adapter_unavailable"),
+      emptyReply(),
+      new BackendTransportError("backend_transport_unavailable"),
+      refused("backend_request_deadline_exceeded"),
+    ]) {
+      const once = ask([failure, { receipt: { ok: true } }], mutation);
+      await expect(once.result).rejects.toBe(failure);
+      expect(once.asked).toHaveLength(1);
+    }
+
+    // SSH profiles do not retry local-only generation mismatch, empty reply, or unavailable transport.
+    for (const failure of [
+      new BackendTransportError("backend_transport_generation_mismatch"),
+      emptyReply(),
+      new BackendTransportError("backend_transport_unavailable"),
+    ]) {
+      const once = ask([failure, read], semantic, { endpoint: "backend-profile:ssh-worker" });
+      await expect(once.result).rejects.toBe(failure);
+      expect(once.asked).toHaveLength(1);
+    }
+
+    // Client timeout, non-empty corrupt JSON, terminal/stale dispositions, and
+    // session observation refusals (owned by sessionStartRequest) never retry.
+    for (const failure of [
+      new BackendTransportError("backend_transport_timeout"),
+      new BackendTransportError("backend_transport_malformed_response"),
+      refused("orchestration_request_invalid", undefined, "terminal"),
+      refused("orchestration_store_unavailable", "adapter_busy", "terminal"),
+      refused("orchestration_store_unavailable", "adapter_busy", "stale_generation"),
+      refused("orchestration_session_unavailable", "hmux_descriptor_timeout", "retry_same"),
+    ]) {
       const once = ask([failure, read]);
       await expect(once.result).rejects.toBe(failure);
       expect(once.asked).toHaveLength(1);
     }
+
+    // Aborting mid-backoff stops with backend_transport_aborted; pre-aborted signal never retries.
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const busyBeforeAbort = refused("backend_busy");
+    const noRetry = ask([busyBeforeAbort, read], semantic, { signal: preAborted.signal });
+    await expect(noRetry.result).rejects.toBe(busyBeforeAbort);
+    expect(noRetry.asked).toHaveLength(1);
+
+    const midAbort = new AbortController();
+    const midRun = ask([refused("backend_busy"), read], semantic, {
+      signal: midAbort.signal,
+      pause: false,
+      onAttempt: () => { setTimeout(() => midAbort.abort(), 10); },
+    });
+    await expect(midRun.result).rejects.toMatchObject({ code: "backend_transport_aborted" });
+    expect(midRun.asked).toHaveLength(1);
   });
 
   it("keeps the Dure CLI a thin client of the selected canonical authority", async () => {

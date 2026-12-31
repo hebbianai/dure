@@ -294,16 +294,17 @@ async function withBackendRejectionDetails(action) {
   } catch (error) {
     if (
       error instanceof BackendTransportError &&
-      error.code === "backend_transport_remote_error" &&
-      typeof error.details?.code === "string"
+      ((error.code === "backend_transport_remote_error" && typeof error.details?.code === "string") ||
+        (error.code === "backend_transport_malformed_response" && error.details?.reasonCode === "empty_response"))
     ) {
       const detail = orchestrationFailureDetail(error);
+      const code = detail.remoteCode ?? detail.code;
       const reason = detail.reasonCode ? `: ${detail.reasonCode}` : "";
       const disposition =
         detail.disposition
           ? ` (${detail.disposition})`
           : "";
-      throw new Error(`${detail.remoteCode}${reason}${disposition}: ${detail.message}`, {
+      throw new Error(`${code}${reason}${disposition}: ${detail.message}`, {
         cause: error,
       });
     }

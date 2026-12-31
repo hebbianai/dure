@@ -110,3 +110,57 @@ async fn a_lock_held_past_the_retry_bound_reports_a_busy_store_and_acknowledges_
         DeliveryState::Acknowledged
     );
 }
+
+#[tokio::test]
+async fn sqlite_busy_read_query_maps_to_adapter_busy() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("locked-read.sqlite");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let (context, _) = observed_events_acknowledgement(&store, "busy-read").await;
+    // Close the WAL pool so SQLite can switch to rollback journal mode, where
+    // an EXCLUSIVE transaction deterministically rejects concurrent read
+    // queries with SQLITE_BUSY.
+    store.pool.close().await;
+
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&path)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Delete);
+    let mut exclusive = SqliteConnection::connect_with(&options).await.unwrap();
+    let reader_pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options.busy_timeout(Duration::ZERO))
+        .await
+        .unwrap();
+    let reader = SqliteDomainStore {
+        pool: reader_pool,
+        busy_retry_delays: RETRY_BRIEFLY,
+        ..store
+    };
+
+    sqlx::query("BEGIN EXCLUSIVE")
+        .execute(&mut exclusive)
+        .await
+        .unwrap();
+
+    let refused = reader
+        .interaction_service()
+        .read_events(coordinator_event_read(&context, EventCursor::BEGINNING))
+        .await;
+    assert_eq!(
+        refused,
+        Err(ServiceError::StorageUnavailable {
+            code: "adapter_busy"
+        })
+    );
+    sqlx::query("ROLLBACK")
+        .execute(&mut exclusive)
+        .await
+        .unwrap();
+
+    let recovered = reader
+        .interaction_service()
+        .read_events(coordinator_event_read(&context, EventCursor::BEGINNING))
+        .await
+        .unwrap();
+    assert!(!recovered.events.is_empty());
+}

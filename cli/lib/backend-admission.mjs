@@ -18,34 +18,74 @@ export const BACKEND_ADMISSION_REFUSALS = new Set(Object.keys(STILL_REFUSED));
  * hands over in that time. */
 const ADMISSION_RETRY_PAUSES_MS = [250, 1_000, 3_000];
 
+/** Wraps `error` with a retry-exhausted `nextStep` sentence unless it is not a
+ * transport error or already explains a wait for a previous backend. */
+export function withRetryNextStep(error, pauses, sentence, elapsedMs) {
+  if (!(error instanceof BackendTransportError) || error.details?.waitsForPrevious) return error;
+  const pauseTotal = pauses.reduce((total, ms) => total + ms, 0);
+  const durationMs = Number.isFinite(elapsedMs) ? Math.max(pauseTotal, elapsedMs) : pauseTotal;
+  const seconds = Number.isFinite(elapsedMs)
+    ? Math.max(1, Math.round(durationMs / 1_000))
+    : Math.round(durationMs / 1_000);
+  return new BackendTransportError(error.code, {
+    details: {
+      ...error.details,
+      nextStep: `${sentence(seconds)}; run the same command again shortly`,
+    },
+  });
+}
+
 /** The last refusal, saying how long it lasted. The request never ran, so the
  * same command can be run again. One that names an older backend it waits for
  * says so already. */
-function stillRefused(error, refusal, pauses) {
-  if (error.details.waitsForPrevious) return error;
-  const seconds = Math.round(pauses.reduce((total, ms) => total + ms, 0) / 1_000);
-  return new BackendTransportError(error.code, { details: { ...error.details,
-    nextStep: `${STILL_REFUSED[refusal](seconds)}; run the same command again shortly` } });
+function stillRefused(error, refusal, pauses, elapsedMs) {
+  return withRetryNextStep(error, pauses, STILL_REFUSED[refusal], elapsedMs);
 }
 
-/** The result of `request()`, sent again after each pause while the backend
- * refuses it at admission. Any other failure is thrown as it is, and the last
- * refusal says how long it lasted. A refusal at admission ran nothing, so a
- * request that changes something may be sent again as well, when its
- * operation answers these codes only there and never after it acted. */
+/** The result of `request()`, sent again after each pause while `retryable`
+ * accepts the failure (by default, while the backend refuses it at admission).
+ * Any other failure is thrown as it is, and an exhausted refusal says how long
+ * it lasted. A refusal at admission ran nothing, so a request that changes
+ * something may be sent again as well, when its operation answers these codes
+ * only there and never after it acted. */
 export async function requestPastAdmission(request, {
-  pauses = ADMISSION_RETRY_PAUSES_MS, pause = sleep, canRetry = () => true,
+  pauses = ADMISSION_RETRY_PAUSES_MS,
+  pause = sleep,
+  clock = Date.now,
+  canRetry = () => true,
+  retryable,
+  budgetMs,
+  onExhausted,
 } = {}) {
+  const startedAt = clock();
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await request();
     } catch (error) {
-      const refusal = backendRefusalCode(error);
-      if (!BACKEND_ADMISSION_REFUSALS.has(refusal) || !canRetry(refusal)) throw error;
-      if (attempt === pauses.length) throw stillRefused(error, refusal, pauses);
-      if (!canRetry(refusal, pauses[attempt])) throw error;
+      let token;
+      if (retryable) {
+        token = retryable(error);
+      } else {
+        const refusal = backendRefusalCode(error);
+        token = BACKEND_ADMISSION_REFUSALS.has(refusal) ? refusal : null;
+      }
+      if (!token || !canRetry(token)) throw error;
+      const elapsedMs = Math.max(0, clock() - startedAt);
+      const overBudget =
+        Number.isFinite(budgetMs) &&
+        attempt > 0 &&
+        elapsedMs + (pauses[attempt] ?? 0) >= budgetMs;
+      if (attempt === pauses.length || overBudget) {
+        const reportedElapsedMs = Number.isFinite(budgetMs) ? elapsedMs : undefined;
+        const exhausted = onExhausted?.(error, token, pauses, reportedElapsedMs);
+        if (exhausted !== undefined) throw exhausted;
+        throw BACKEND_ADMISSION_REFUSALS.has(token)
+          ? stillRefused(error, token, pauses, reportedElapsedMs)
+          : error;
+      }
+      if (!canRetry(token, pauses[attempt])) throw error;
       await pause(pauses[attempt]);
-      if (!canRetry(refusal)) throw error;
+      if (!canRetry(token)) throw error;
     }
   }
 }

@@ -54,7 +54,7 @@ export function loadCursor(checkpointPath) {
   return value.lastAcknowledgedCursor;
 }
 
-export function checkpointCursor(checkpointPath, cursor, receipt) {
+export function checkpointCursor(checkpointPath, cursor, receipt, { keepNewer = false } = {}) {
   if (
     !Number.isSafeInteger(cursor) ||
     cursor < 0 ||
@@ -72,7 +72,10 @@ export function checkpointCursor(checkpointPath, cursor, receipt) {
     }
   }
   const current = loadCursor(checkpointPath);
-  if (cursor < current) throw new Error("orchestration cursor checkpoint would move backwards");
+  if (cursor < current) {
+    if (keepNewer) return;
+    throw new Error("orchestration cursor checkpoint would move backwards");
+  }
   const temporary = path.join(
     parent,
     `.${path.basename(checkpointPath)}.next-${process.pid}-${crypto.randomUUID()}`,

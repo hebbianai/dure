@@ -94,6 +94,30 @@ export function orchestrationFailureDetail(error) {
       "prints the command that finishes it. Until the inbox opens, reach the agent without it, " +
       "for example with `dure send` without --track; resending the same message cannot succeed." };
   }
+  if (!error?.details?.nextStep) {
+    if (detail.code === "backend_transport_malformed_response" && detail.reasonCode === "empty_response") {
+      return { ...detail, message:
+        "The backend closed the connection without returning a response. Retry the same request shortly (if this was a write, reuse the same idempotency key or check current state first)." };
+    }
+    const retryableDisposition = detail.disposition === undefined || detail.disposition === "retry_same";
+    if (retryableDisposition && detail.remoteCode === "orchestration_store_unavailable") {
+      return { ...detail, message: detail.reasonCode === "adapter_busy"
+        ? "The backend's orchestration store was busy with concurrent writes. Retry the same request shortly (if this was a write, reuse the same idempotency key or check current state first)."
+        : "The backend's orchestration store is temporarily unavailable. Retry the same request shortly (if this was a write, reuse the same idempotency key or check current state first)." };
+    }
+    if (retryableDisposition && detail.remoteCode === "backend_request_deadline_exceeded") {
+      return { ...detail, message:
+        "The backend did not finish the request before its response deadline while busy. Retry the same request shortly (if this was a write, reuse the same idempotency key or check current state first)." };
+    }
+    if (retryableDisposition && detail.remoteCode === "backend_busy") {
+      return { ...detail, message:
+        "All of the backend's request slots are in use; retry the same request shortly." };
+    }
+    if (retryableDisposition && detail.remoteCode === "recovering") {
+      return { ...detail, message:
+        "The backend is switching to a new generation; retry the same request shortly." };
+    }
+  }
   if (detail.remoteCode !== "orchestration_session_unavailable") return detail;
   let message;
   if (detail.reasonCode === "hmux_runtime_identity_changed") {

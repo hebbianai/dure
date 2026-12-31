@@ -138,12 +138,13 @@ export function checkpointedCursor(checkpoint) {
   return checkpoint.refused ? 0 : loadCursor(checkpoint.path);
 }
 
-/** Keep `cursor` in `checkpoint`; a refused one fails with its code. */
+/** Advance `checkpoint` through `cursor`; a refused one fails with its code,
+ * and a checkpoint another reader already moved further ahead is kept. */
 export function writeCheckpoint(checkpoint, cursor, receipt) {
   if (checkpoint.refused) {
     throw Object.assign(new Error(`${checkpoint.refused}: ${checkpoint.path}`), { code: checkpoint.refused });
   }
-  checkpointCursor(checkpoint.path, cursor, receipt);
+  checkpointCursor(checkpoint.path, cursor, receipt, { keepNewer: true });
 }
 
 function canCreateCurrentSessionRun(error) {

@@ -4181,6 +4181,10 @@ fn orchestration_store_error(error: DomainStoreErrorV1) -> BackendDispatchError 
         DomainStoreErrorV1::IdempotencyConflict { .. } => {
             ("orchestration_idempotency_conflict", None)
         }
+        DomainStoreErrorV1::Busy { .. } => (
+            "orchestration_store_unavailable",
+            Some(json!({ "reasonCode": "adapter_busy" })),
+        ),
         _ => ("orchestration_store_unavailable", None),
     };
     BackendDispatchError {
