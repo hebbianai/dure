@@ -119,7 +119,10 @@ describe("LocationManagerDialog", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mocks.invoke.mockReset();
-		mocks.invoke.mockImplementation(async (command: string) => (command === "kept_values" ? { removed: 0, left: 0 } : undefined));
+		mocks.invoke.mockImplementation(async (command: string) => {
+			if (command === "dure_backend_profiles") return { schemaVersion: 1, profiles: [] };
+			if (command === "kept_values") return { removed: 0, left: 0 };
+		});
 		mocks.confirm.mockResolvedValue(false);
 		mocks.executeRemoval.mockResolvedValue(undefined);
 		mocks.listProviderConversations.mockResolvedValue([]);
@@ -198,18 +201,20 @@ describe("LocationManagerDialog", () => {
 		expect(server.getByText(new RegExp(t("spaces.locations.removeServerKept")))).toBeTruthy();
 	});
 
-	it("says what may be left once the project is removed, with a way to it, and no failed removal", async () => {
+	it.each(["project-local", "project-remote"])("says what may be left once %s is removed, with a way to it", async (id) => {
 		mocks.invoke.mockImplementation(async (command: string) => {
+			if (command === "dure_backend_profiles") return { schemaVersion: 1, profiles: [] };
 			if (command === "kept_values") throw { code: "team_hosting_failed", because: "kept_store" };
 		});
 		const asked = vi.fn();
 		const stop = onOpenSettings(asked);
 		const close = vi.fn();
 		render(<><LocationManagerDialog open onOpenChange={close} /><BriefToasts className="" /></>);
-		const location = within(document.querySelector<HTMLElement>('[data-location-id="project-local"]')!);
+		const location = within(document.querySelector<HTMLElement>(`[data-location-id="${id}"]`)!);
 		fireEvent.click(location.getByRole("button", { name: t("spaces.locations.remove") }));
 		fireEvent.click(within(location.getByRole("alertdialog")).getByRole("button", { name: t("spaces.locations.remove") }));
-		expect(await screen.findByText(t("spaces.locations.removeKeptLeft"))).toBeTruthy();
+		expect(await screen.findByText(id === "project-local" ? t("spaces.locations.removeKeptLeft")
+			: t("spaces.locations.serverKeptLeft", { server: hosts[0].name, page: t("settings.nav.privacy") }))).toBeTruthy();
 		expect(mocks.message).not.toHaveBeenCalled();
 		fireEvent.click(screen.getByText(t("common.openSettings")));
 		expect(close).toHaveBeenCalledWith(false);

@@ -165,10 +165,21 @@ export function serverOffers(profile: string, projectFor: ProjectFor) {
 		return askWorkspace({ profile }, "secret", { schemaVersion: 1, ...body });
 	};
 	const key = (target: OfferTarget) => JSON.stringify([profile, target.conversation, target.agentId]);
-	const check = async (target: OfferTarget, prior: PendingOffer) => {
+	const previewFor = (preview: OfferTarget) => ask({ preview, project: projectFor(preview.agentId) });
+	const check = async (target: OfferTarget, prior: PendingOffer, reopening = false) => {
 		const { project, binding, submissionId, untilMs } = prior;
-		const reply = record(await ask({ checkOffer: { target, submissionId }, project, binding }).catch(() => undefined));
 		const { conversation } = target;
+		let reply: Document | undefined;
+		try {
+			reply = record(await ask({ checkOffer: { target, submissionId }, project, binding }));
+		} catch (error) {
+			// A replaced backend cannot answer for the previous generation.
+			// Only a new opening may show a separately verified recipient.
+			if (reopening && record(error)?.because === "secret_not_sent") {
+				const next = record(await previewFor(target).catch(() => undefined));
+				if (next?.ready === true && text(next.binding) && next.binding !== binding) return next;
+			}
+		}
 		if (count(reply?.seq) && reply.seq > 0) {
 			if (pendingOffers.get(key(target)) === prior) pendingOffers.delete(key(target));
 			return { unconfirmed: { conversation, seq: reply.seq } };
@@ -181,10 +192,10 @@ export function serverOffers(profile: string, projectFor: ProjectFor) {
 		preview: (preview) => inspectInOrder(profile, async () => {
 			const prior = pendingOffers.get(key(preview));
 			if (prior) {
-				const receipt = await check(preview, prior);
+				const receipt = await check(preview, prior, true);
 				if (receipt) return receipt;
 			}
-			return ask({ preview, project: projectFor(preview.agentId) });
+			return previewFor(preview);
 		}),
 		prepare: (target, reply) => {
 			const server = serverProject(reply, projectFor(target.agentId));
@@ -206,10 +217,11 @@ export function serverOffers(profile: string, projectFor: ProjectFor) {
 							sendFirst: { target, label, ...field, ...(deadlineMs !== undefined && { deadlineMs }) },
 							binding, project, submissionId, latestStartMs, ...(choice && { choice }),
 						});
-						if (pendingOffers.get(id) === prior) pendingOffers.delete(id);
+						if (prior?.binding === binding && pendingOffers.get(id) === prior) pendingOffers.delete(id);
 						return answer;
 					} catch (error) {
-						if (readTeamError(error).refused.reason !== "unavailable") throw error;
+						const { reason } = readTeamError(error).refused;
+						if (reason !== "unavailable" && reason !== "host_error" && reason !== "unreadable") throw error;
 						const untilMs = deadlineMs ?? latestStartMs + 3_600_000;
 						const receipt = { project, binding, submissionId, latestStartMs, untilMs, expires: untilMs - offset };
 						rememberOffer(id, receipt);

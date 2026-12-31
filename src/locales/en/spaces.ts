@@ -59,7 +59,7 @@ export const spacesEnglishTranslations: Record<string, string> = {
 	"spaces.locations.removeKeepsDisk": "Project folders and worktrees will not be deleted from disk.",
 	"spaces.locations.removeForgetsKept": "Removing the last local copy from Dure also forgets its kept passwords and keys.",
 	"spaces.locations.removeServerKept": "Dure will try to forget passwords and keys kept here for this server project.",
-	"spaces.locations.serverKeptLeft": "Dure couldn't confirm that {server} let go of every kept password or key. Check Settings → {privacy}.",
+	"spaces.locations.serverKeptLeft": "Dure couldn't confirm that {server} let go of every kept password or key. Check Settings → {page}.",
 	"spaces.locations.removeKeptLeft": "The project was removed, but some of its passwords and keys may still be kept on this computer.",
 	"spaces.locations.removeKillFailed": "Some sessions could not be terminated, so the project was kept.\n{error}",
 	"spaces.locations.noMatches": "No matching projects",

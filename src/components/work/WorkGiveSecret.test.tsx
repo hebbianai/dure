@@ -117,7 +117,7 @@ describe("giving a value before the agent asks", () => {
 		const kept = { taken: true as const, project, values: [{ id: "release", label: "Release", project, computer }] };
 		show(async () => ({ taken: true, agent: "Mint", server: { project, computer, kept, user: "deploy", host: "stage", port: 22 }, give }));
 		await screen.findByRole("combobox");
-		expect(document.body.textContent).toContain(t("team.secret.onceFor", { agent: "Mint on stage" }));
+		expect(document.body.textContent).toContain(t("team.secret.onceFor", { agent: t("team.secret.agentOnServer", { agent: "Mint", server: "stage" }) }));
 		expect(document.body.textContent).toContain(t("team.secret.keptForServer", { login: "deploy", server: "stage", project: "atlas" }));
 		expect(document.body.textContent).not.toContain(computer);
 		expect(document.body.textContent).not.toContain(t("common.backend.thisComputer"));

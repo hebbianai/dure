@@ -164,7 +164,7 @@ export function LocationManagerDialog({
 			const { keptLeft, server } = await removeProjectAndKept(plan);
 			if (keptLeft) {
 				showErrorToast(server
-					? t("spaces.locations.serverKeptLeft", { server, privacy: t("settings.nav.privacy") })
+					? t("spaces.locations.serverKeptLeft", { server, page: t("settings.nav.privacy") })
 					: t("spaces.locations.removeKeptLeft"), { action: {
 					label: t("common.openSettings"),
 					run: () => {

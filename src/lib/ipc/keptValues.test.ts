@@ -164,6 +164,34 @@ describe("keeping a value for a checked server project", () => {
 		expect(mocks.invoke.mock.lastCall?.[1].body.submissionId).toBe(submissionId);
 	});
 
+	it("checks the original submission when the host writes an unreadable receipt", async () => {
+		mocks.invoke.mockResolvedValueOnce(preview).mockRejectedValueOnce({ code: "team_host_error" })
+			.mockResolvedValueOnce({ seq: 9, nowMs: 2_000 });
+		const ready = await serverOffers("unreadable", () => project).offer!(key, "writer");
+		if (!ready.taken) throw new Error("expected preview");
+		expect(await ready.give("Publish", MARKER)).toMatchObject({ taken: false, notice: { card: { conversation: key, seq: 9 } } });
+		const { submissionId } = mocks.invoke.mock.calls[1][1].body;
+		expect(mocks.invoke.mock.lastCall?.[1].body).toEqual({ schemaVersion: 1, checkOffer: { target, submissionId }, project, binding: "bound" });
+	});
+
+	it("opens a new verified generation without forwarding a lost offer or its submission ID", async () => {
+		const open = () => serverOffers("replaced", () => project).offer!(key, "writer");
+		const lost = { code: "team_unreachable" };
+		mocks.invoke.mockResolvedValueOnce(preview).mockRejectedValueOnce(lost).mockRejectedValueOnce(lost);
+		const first = await open();
+		if (!first.taken) throw new Error("expected preview");
+		await first.give("Publish", MARKER, 90_000);
+		const { submissionId } = mocks.invoke.mock.calls[1][1].body;
+		mocks.invoke.mockRejectedValueOnce({ code: "team_hosting_failed", because: "secret_not_sent" })
+			.mockResolvedValueOnce({ ...preview, binding: "new" });
+		const next = await open();
+		if (!next.taken) throw new Error("expected fresh preview");
+		expect(mocks.invoke.mock.lastCall?.[1].body).toEqual({ schemaVersion: 1, preview: target, project });
+		mocks.invoke.mockResolvedValueOnce({ accepted: { conversation: "dm", seq: 10, submissionId: "new" } });
+		await next.give("Publish", { entry: ENTRY, project });
+		expect(mocks.invoke.mock.lastCall?.[1].body.submissionId).not.toBe(submissionId);
+	});
+
 	it("binds a timed offer and its take-back to separate checked previews", async () => {
 		let folder = project;
 		const offers = serverOffers("stage", () => folder);

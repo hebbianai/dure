@@ -117,7 +117,7 @@ export function useSshHostRemoval() {
 			// Try take-back while the backend profile is still present.
 			if (plan.scope.host && await forgetKeptOfRemovedServer(plan.scope.host)) {
 				showErrorToast(t("spaces.locations.serverKeptLeft", {
-					server: plan.scope.host.name || plan.scope.host.host, privacy: t("settings.nav.privacy"),
+					server: plan.scope.host.name || plan.scope.host.host, page: t("settings.nav.privacy"),
 				}), { action: {
 					label: t("common.openSettings"), run: () => openSettingsPage("privacy"),
 				} });

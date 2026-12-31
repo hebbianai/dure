@@ -76,7 +76,7 @@ describe("Settings › Kept passwords and keys (#4625)", () => {
 		cleanup();
 		render(<KeptValuesSection />);
 		await screen.findByRole("button", { name: t("team.secret.takeBack") });
-		expect(document.body.textContent).toContain("atlas · deploy on Staging");
+		expect(document.body.textContent).toContain(`atlas · ${t("settings.privacy.kept.loginOnServer", { login: "deploy", server: "Staging" })}`);
 		expect(document.body.textContent).not.toContain(t("settings.privacy.kept.notRemoved"));
 		expect(screen.getByRole("status").textContent).toBe(t("settings.privacy.kept.pending", { server: "Staging", time: untilTime(pendingUntilMs) }));
 		mocks.forget.mockResolvedValue({ taken: true, left: 0 });
