@@ -201,8 +201,11 @@ it("keeps automatic actions quiet and opens the original rule from their argumen
 it.each(["refused", "uncertain"] as const)("warns about a %s automatic call in the closed summary", (status) => {
 	update({ status, answeredMs: 2234, ruleId: "d".repeat(32) });
 	const { container } = render(<WorkReviewAsks agent={agent} />);
-	expect(container.querySelector("summary .text-status-warn")?.textContent).toContain(
-		`${t("work.appWrite.automatic")} · ${t(`work.appWrite.${status}`)}`,
+	const warning = container.querySelector("summary .text-status-warn")!;
+	expect(warning.textContent).toBe(t(`work.appWrite.${status}`));
+	expect(warning.classList.contains("block")).toBe(true);
+	expect(warning.previousElementSibling?.textContent).toContain(
+		`${t("work.appWrite.automatic")} · ${dayAndClockIn(currentLang(), 2234, Date.now())}`,
 	);
 });
 

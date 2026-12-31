@@ -115,10 +115,10 @@ export function WorkAppWriteHistory({ actions, agent }: { actions: readonly AppW
 			<Disclosure key={request.id} className="shrink-0 [overflow-wrap:anywhere]" summaryClassName="min-h-6 [&>span]:whitespace-normal"
 				label={<>
 					<bdi>{agent}</bdi> · <bdi>{name}</bdi> · <code>{tool}</code>
-					<span className={warn ? "text-status-warn" : "text-muted-foreground"}>
-						{(status === "allowed" || warn) && <> · {t("work.appWrite.automatic")}</>}
-						{status !== "allowed" && <> · {t(`work.appWrite.${status}`, { agent, name })}</>} · {time}
+					<span className="text-muted-foreground">
+						{" · "}{status === "allowed" || warn ? t("work.appWrite.automatic") : t(`work.appWrite.${status}`, { agent, name })} · {time}
 					</span>
+					{warn && <span className="block text-status-warn">{t(`work.appWrite.${status}`)}</span>}
 				</>}>
 				<p dir="ltr" className="mb-1 text-muted-foreground">{request.address}</p>
 				<Arguments request={request} />
