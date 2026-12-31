@@ -1649,7 +1649,12 @@ mod tests {
             let mut provider = Command::new("sleep").arg("60").spawn().unwrap();
             assert_eq!(read_own_sessions(provider.id()).unwrap(), []);
             end(&mut provider);
-            assert!(read_own_sessions(provider.id()).is_none());
+            // The first reading after it ended may still show it: a table up
+            // to FRESH old is reused, and a census under way when it ended is
+            // shared (#5520). A reading taken after that has it no more.
+            wait_until("an ended provider is not known", || {
+                read_own_sessions(provider.id()).is_none()
+            });
         }
     }
 }
