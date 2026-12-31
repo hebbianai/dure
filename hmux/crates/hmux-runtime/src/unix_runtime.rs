@@ -395,7 +395,7 @@ fn host_capabilities(session_class: SessionClass) -> Vec<String> {
     capabilities
 }
 
-fn effective_managed_host_capabilities() -> Vec<String> {
+fn effective_managed_host_capabilities() -> hmux_host::local_protocol::ManifestCapabilities {
     managed_create_failure::effective_host_capabilities(managed_host_capabilities())
 }
 
@@ -6345,19 +6345,13 @@ mod tests {
         }
     }
 
-    /// The check `publish_starting` makes when a Host creates a session, made
-    /// here without starting one: a session lists only what the oldest reader
-    /// in use accepts (CONTRIBUTING.md, "Hmux capabilities").
     #[test]
-    fn every_unix_host_lists_no_more_than_older_readers_accept() {
-        for session_class in [SessionClass::Standalone, SessionClass::Managed] {
-            let listed = host_capabilities(session_class).len();
-            eprintln!("{session_class:?} Host lists {listed} names");
-            assert!(
-                listed <= hmux_host::local_protocol::MAX_ADVERTISED_CAPABILITIES_V1,
-                "a {session_class:?} Host lists {listed} capabilities and older readers accept \
-                 {}: retire one, or raise the advertised limit in its staged order",
-                hmux_host::local_protocol::MAX_ADVERTISED_CAPABILITIES_V1,
+    fn unix_hosts_keep_the_original_manifest_list_frozen() {
+        for (class, count) in [(SessionClass::Standalone, 49), (SessionClass::Managed, 59)] {
+            assert_eq!(
+                host_capabilities(class).len(),
+                count,
+                "put new names in additional_capabilities"
             );
         }
     }

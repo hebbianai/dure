@@ -3,7 +3,7 @@ use hmux_client::recovery_journal::managed_create_ledger::{
 };
 use hmux_client::recovery_journal::request_fingerprint;
 use hmux_host::local_discovery::SessionClass;
-use hmux_host::local_protocol::lists_capability;
+use hmux_host::local_protocol::{ManifestCapabilities, lists_capability};
 use hmux_runtime_contract::{
     ManagedCreateReceipt, ManagedCreateRequest, ManagedStopConversationFence, ManagedStopRequest,
 };
@@ -74,7 +74,11 @@ pub(crate) fn ensure_required_capabilities(
     host_capabilities: &[String],
 ) -> Result<(), UnsupportedManagedCreateContract> {
     for required_capability in request.required_host_capabilities() {
-        if !lists_capability(SessionClass::Managed, host_capabilities, required_capability) {
+        if !lists_capability(
+            SessionClass::Managed,
+            host_capabilities,
+            required_capability,
+        ) {
             return Err(UnsupportedManagedCreateContract {
                 required_capability,
             });
@@ -92,19 +96,25 @@ pub(crate) fn ready_satisfies_required_capabilities(
         .all(|required| lists_capability(SessionClass::Managed, host_capabilities, required))
 }
 
-/// Applies the isolated old-Host fixture seam to the exact capability manifest
-/// that both admission and the spawned Host observe. Release builds always
-/// preserve the supplied manifest.
-pub(crate) fn effective_host_capabilities(capabilities: Vec<String>) -> Vec<String> {
+/// Admission and the spawned Host use the same split on both platforms.
+/// Keep the original lists frozen. New names belong in the second field.
+pub(crate) fn effective_host_capabilities(original: Vec<String>) -> ManifestCapabilities {
     #[cfg(debug_assertions)]
-    let capabilities = {
+    let original = {
         let omitted = std::env::var(TEST_HOST_OMIT_CAPABILITIES_ENV).unwrap_or_default();
-        capabilities
-            .into_iter()
-            .filter(|capability| !omitted.split(',').any(|value| value == capability))
-            .collect()
+        let mut original = original;
+        original.retain(|name| !omitted.split(',').any(|value| value == name));
+        if std::env::var_os("HMUX_RUNTIME_TEST_EXTENDED_MANIFEST").is_some() {
+            let limit = hmux_host::local_protocol::MAX_ADVERTISED_CAPABILITIES_V1;
+            original.extend((original.len()..limit).map(|i| format!("fixture_original_{i}")));
+            return ManifestCapabilities::new(
+                original,
+                vec!["fixture_input_v2".into(), "fixture_observation_v2".into()],
+            );
+        }
+        original
     };
-    capabilities
+    ManifestCapabilities::new(original, Vec::new())
 }
 
 pub(crate) fn admission_code(

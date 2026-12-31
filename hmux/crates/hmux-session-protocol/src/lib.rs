@@ -58,7 +58,8 @@ mod validation;
 mod wire_frame;
 
 pub use capability_limits::{
-    MAX_ACCEPTED_CAPABILITIES_V1, MAX_ADVERTISED_CAPABILITIES_V1, RETIRED_CAPABILITIES_V1,
+    MAX_ACCEPTED_CAPABILITIES_V1, MAX_ADVERTISED_CAPABILITIES_V1, ManifestCapabilities,
+    RETIRED_CAPABILITIES_V1,
 };
 pub use frame_codec::{DecodedFrame, FrameCodec, FrameCodecError};
 pub use handshake::{

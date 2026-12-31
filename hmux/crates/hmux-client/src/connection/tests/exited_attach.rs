@@ -18,7 +18,7 @@ fn exited_manifest(endpoint_address: String) -> DiscoveryManifest {
                 minimum: PROTOCOL_V1,
                 maximum: PROTOCOL_V1,
             },
-            capabilities: vec!["screen_snapshot".into()],
+            capabilities: vec!["screen_snapshot".into()].into(),
             lifetime: HostLifetimeIdentity {
                 workspace_id: "workspace".into(),
                 session_id: "session".into(),

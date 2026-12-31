@@ -917,18 +917,11 @@ clients and the readers between them update independently, and every reader
 refuses a list longer than its own limit.
 
 - Both limits live in `hmux/crates/hmux-session-protocol/src/capability_limits.rs`.
-  Readers accept `MAX_ACCEPTED_CAPABILITIES_V1` in a manifest, a hello or a
-  hello_ack; readers that predate it accept 64. A build lists at most
-  `MAX_ADVERTISED_CAPABILITIES_V1`, which stays within what the oldest reader in
-  use accepts. A Host checks it when it creates a session, and a client when it
-  builds its hello. `every_unix_host_lists_no_more_than_older_readers_accept` in
-  `hmux-runtime` names the count for Unix Hosts, which list the most. The
-  desktop's remote catalog check (`src/lib/hmux/remote/remoteHmuxBroker.ts`)
-  accepts the same 256.
-- Raising the advertised limit is a staged change, as for backend capabilities.
-  The pull request that raises it names the oldest release that breaks and adds
-  the compatibility note to `scripts/lib/release-notes.mjs`.
-- Everything that reads a discovery root reads each Host's whole list: the
+  Readers accept 256 distinct names across both manifest fields and up to
+  256 names in a hello or hello_ack. Hosts keep `capabilities` and clients
+  keep their hello requests within `MAX_ADVERTISED_CAPABILITIES_V1` (64).
+- Put every new Host capability in `additional_capabilities`, which older readers ignore.
+- The manifest reader joins the two lists once for the
   desktop app, the backend, the `hmux` CLI with its remote and phone gateways,
   and the Hmux runtime's own broker and cleanup. A reader that refuses a
   manifest acts as if that session were not there: it leaves it out of lists,
@@ -947,8 +940,7 @@ refuses a list longer than its own limit.
   a raise. Retired names are listed in `RETIRED_CAPABILITIES_V1`, no Host lists
   them, and a retired name never comes back with another meaning, because an
   older client may still ask for it. `oldest_public_peer` in `hmux-runtime` runs
-  the oldest public `hmux` (v0.2.29) and the last one before implied names
-  (v0.2.129) against this build's Hosts. Its header explains how to build the
+  tagged clients against this build's Hosts. Its header explains how to build the
   old peers and run these tests, which are ignored by default.
 
 ### Store changes

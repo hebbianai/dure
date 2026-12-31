@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-version, cli, hook_path = sys.argv[1:]
+version, cli, *hooks = sys.argv[1:]
 runtime = Path(cli).with_name("hmux-runtime")
 
 
@@ -34,6 +34,14 @@ assert json.loads(info)["buildId"].startswith(version + "+"), info
 
 if "PEER_FENCE" not in os.environ:
     check_terminal("oldest-peer")
+    if not hooks:
+        # Repeat the same recipe so only the active name can refuse it.
+        result = subprocess.run(
+            [cli, "new", "--name", "oldest-peer", "--runtime", runtime, "/bin/sh"],
+            capture_output=True, text=True, timeout=15,
+        )
+        assert result.returncode and "active Hmux session" in result.stderr, result
+        assert len(json.loads(run("--json", "ls"))) == 1
     run("kill", "oldest-peer")
     sys.exit(0)
 
@@ -44,7 +52,42 @@ target = ["--workspace", fence["workspace_id"]]
 guard = ["--expected-fence-json", expected]
 check_terminal(fence["session_id"], target, guard)
 
-spec = importlib.util.spec_from_file_location("hook", hook_path)
+if not hooks:
+    import fcntl
+
+    listing = run("--json", "ls")
+    Path("listing.json").write_text(listing)
+    root = Path(os.environ["HMUX_DISCOVERY_ROOT"])
+    path = next(p for p in root.rglob("manifest.json") if fence["session_id"] in p.read_text())
+    common = json.loads(path.read_text())["manifest"]["common"]
+    assert len(common["capabilities"]) == 64
+    assert len(common["additional_capabilities"]) == 2
+    assert "additional_capabilities" not in listing
+
+    run("kill", fence["session_id"], *target, *guard, "--runtime", runtime)
+    # Wait until the Host no longer protects the directory with its lock.
+    deadline = time.monotonic() + 15
+    with path.with_name("lifetime.lock").open("r+b") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+    assert json.loads(path.read_text())["lifecycle"] == "exited"
+    checkpoint = path.with_name("presentation.json")
+    saved = checkpoint.read_bytes()
+    assert saved
+    aged = time.time() - 45 * 86400
+    for entry in [*path.parent.rglob("*"), path.parent]:
+        if not entry.is_symlink():
+            os.utime(entry, (aged, aged))
+    run("--json", "gc", "--apply", "--all-eligible")
+    assert path.exists() and checkpoint.read_bytes() == saved
+    sys.exit(0)
+
+spec = importlib.util.spec_from_file_location("hook", hooks[0])
 hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook)
 # No external provider or goal server. A finished turn has no successor.

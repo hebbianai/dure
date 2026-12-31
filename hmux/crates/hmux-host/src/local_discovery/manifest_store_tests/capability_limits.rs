@@ -12,19 +12,19 @@ fn capabilities(count: usize) -> Vec<String> {
 
 fn starting_listing(count: usize) -> StartingManifest {
     let mut manifest = starting("host-1");
-    manifest.common.capabilities = capabilities(count);
+    manifest.common.capabilities = capabilities(count).into();
     manifest
 }
 
 fn ready_listing(count: usize) -> ReadyManifest {
     let mut manifest = ready("host-1");
-    manifest.common.capabilities = capabilities(count);
+    manifest.common.capabilities = capabilities(count).into();
     manifest
 }
 
 fn exited_listing(count: usize) -> ExitedManifest {
     let mut manifest = exited("host-1");
-    manifest.common.capabilities = capabilities(count);
+    manifest.common.capabilities = capabilities(count).into();
     manifest
 }
 
