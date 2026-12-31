@@ -45,6 +45,7 @@ import {
 	type TeamSecretActions,
 } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
+import { useServerOnce } from "@/lib/team/direct/useServerOnce";
 import { whenShown } from "@/lib/team/direct/secretEnds";
 import { clockTime, momentLabel } from "@/lib/ui/moment";
 import { useUnsentText } from "@/lib/ui/unsentText";
@@ -331,7 +332,7 @@ function AnswerSecret({ check, conversation, seq, heard, decline, agent, childre
 /** The card of a value an agent's command asks for (#2843): the command
  * and its folder exactly, a masked box for the value with Give once and
  * Decline, and once given, where it stands, with Take it back while it is
- * held. The value goes to this computer's backend alone, which tells the
+ * held. The value goes to the backend that runs the agent, which tells the
  * agent that it was given, never what it is. Where that backend does not
  * take it, the card says so; it is declined from anywhere. */
 export function SecretCard({
@@ -359,15 +360,19 @@ export function SecretCard({
 	const [notice, setNotice] = useState<TeamNotice>();
 	const heard = snapshot.messages.get(conversation);
 	const [kept, readKept] = useKeptChoices(question?.ask.state === "open" ? secrets : undefined, conversation, { seq: message.seq });
-	const { held, sent, stale, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard, !question);
+	const { held: localHeld, sent, stale, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard, !question);
 	const direct = sent?.history && snapshot.conversations.get(organization)?.find((entry) => entry.key === conversation);
 	const agent = question ? snapshot.directory.get(message.author)?.name || message.author
 		: (direct && dmPartner(snapshot, direct.conversation)?.name) || t("team.agent.yours");
-	const here = secrets !== undefined && message.author !== snapshot.viewer;
+	const author = snapshot.directory.get(message.author);
+	const remote = useServerOnce(computer && question && message.author !== snapshot.viewer ? actions.serverOnce : undefined,
+		message, author?.kind === "agent" ? author.agentId : undefined);
+	const held = remote.preview ? (remote.preview.held ?? "none") : localHeld;
+	const here = (computer === undefined ? secrets !== undefined : remote.preview?.ready === true) && message.author !== snapshot.viewer;
 	if (!question && !sent) return children;
-	const view = question ? secretCardView(question.ask, question.settled, held, here, nowMs, secrets?.release)
+	const view = question ? secretCardView(question.ask, question.settled, held, here, remote.preview ? 0 : nowMs, remote.preview ? "once" : secrets?.release)
 		: heldView(held, nowMs, "once") ?? { view: "gone" as const };
-	const off = busy || closed || decline?.off === true;
+	const off = busy || !!remote.busy || closed || decline?.off === true;
 	const change = async (request: (secrets: TeamSecretActions) => Promise<TeamOutcome>) => {
 		if (!secrets) return;
 		setBusy(true);
@@ -390,24 +395,27 @@ export function SecretCard({
 				{sent.command && <WithCode words="team.secret.askedBy" slot="command" code={sent.command} />}
 			</>}
 			{response && <>
-				{view.view === "held" && held && held !== "none" && <SecretSource phone={held.phoneName} />}
+				{computer && remote.preview && <ServerLine server={computer} words="team.secret.serverOn" />}
+				{computer && remote.preview && <p className="m-0"><WholeWords text={agent} /></p>}
+				{view.view === "held" && !computer && held && held !== "none" && <SecretSource phone={held.phoneName} />}
 				{view.view === "give" && <KeptAsker agent={agent} choices={kept} />}
 				<WithCode words="team.secret.as" slot="name" code={response.name} />
 				<InsetPanel className="px-2 py-1">
 					<code className="font-mono break-all whitespace-pre-wrap">{response.command}</code>
 				</InsetPanel>
-				{view.view === "give" && kept && <p className="m-0 text-meta text-muted-foreground">{t("team.secret.canCopy")}</p>}
+				{view.view === "give" && (kept || remote.preview) && <p className="m-0 text-meta text-muted-foreground">{t("team.secret.canCopy")}</p>}
 				<WithCode words="team.secret.in" slot="folder" code={response.folder} />
 			</>}
 			{view.view === "give" && response && decline && (
 				<AnswerSecret agent={agent} check={secrets?.check} conversation={conversation} seq={message.seq} heard={heard} decline={decline}>
 					{(ready, deadline) => <SecretForm
+						key={remote.preview?.binding}
 						ready={ready}
 						label={response.label}
 						off={off}
 						kept={kept}
 						keepAs={response.label}
-						give={(secret) => change((secrets) => deadline === undefined
+						give={(secret) => remote.preview && typeof secret === "string" ? remote.give(secret) : change((secrets) => deadline === undefined
 							? secrets.give(conversation, message.seq, secret)
 							: secrets.give(conversation, message.seq, secret, deadline))}
 						cancel={() => decline.send({ kind: "secret", given: false })}
@@ -418,9 +426,9 @@ export function SecretCard({
 			{view.view === "held" && (
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
 					<p className="m-0 text-muted-foreground">{stale ? t("team.secret.statusUnknown") : <SecretTime
-						words={sent?.history ? "team.secret.waitingUntil" : sent ? "team.secret.waitingOnce" : "team.secret.held"}
+						words={remote.problem === "serverTakeBack" ? "team.secret.serverTakeBack" : sent?.history ? "team.secret.waitingUntil" : sent ? "team.secret.waitingOnce" : "team.secret.held"}
 						atMs={view.untilMs}
-						text={held && held !== "none" && held.timed ? undefined : clockTime(view.untilMs)}
+						text={remote.preview || (held && held !== "none" && held.timed) ? undefined : clockTime(view.untilMs)}
 					/>}</p>
 					<Button
 						type="button"
@@ -428,10 +436,10 @@ export function SecretCard({
 						wrap
 						variant="outline"
 						className="text-[length:inherit] leading-[inherit] font-normal"
-						disabled={busy || closed}
-						onClick={() => void change((secrets) => secrets.takeBack(conversation, message.seq))}
+						disabled={busy || !!remote.busy || (closed && !remote.preview)}
+						onClick={() => remote.preview ? void remote.takeBack() : void change((secrets) => secrets.takeBack(conversation, message.seq))}
 					>
-						{t("team.secret.takeBack")}
+						{t(remote.problem === "serverTakeBack" ? "common.retry" : "team.secret.takeBack")}
 					</Button>
 				</div>
 			)}
@@ -460,7 +468,12 @@ export function SecretCard({
 					? t("team.secret.earlierUses.one") : t("team.secret.earlierUses", { count: sent.history.earlier })}</p>
 			)}
 			{/* Why it can't be given here comes first, then what can be done. */}
-			{view.view === "elsewhere" && <GiveItOn computer={computer} />}
+			{view.view === "elsewhere" && (remote.pending ? t("common.loading") : <GiveItOn computer={computer} />)}
+			{remote.problem && remote.problem !== "serverTakeBack" && <>
+				<p role="status" className="m-0 text-muted-foreground">{t(`team.secret.${remote.problem}`)}</p>
+				{!remote.preview && remote.problem !== "serverUpdate" && <Button type="button" size="xs" variant="outline"
+					className="self-start" disabled={remote.busy} onClick={() => void remote.retry()}>{t("common.retry")}</Button>}
+			</>}
 			{view.view === "elsewhere" && decline?.allowed && (
 				<Button
 					type="button"

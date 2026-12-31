@@ -92,15 +92,16 @@ impl Backend {
         operation: PersonalOperation,
         body: &Value,
     ) -> Result<Value, TeamError> {
-        let backend = ProfileBackend::new(app, self.profile(knows_profile)?);
+        let profile = self.profile(knows_profile)?;
+        let backend = ProfileBackend::new(app, profile);
         let now_ms = || now_ms().map_err(|_| TeamError::unreachable());
-        self.ask(&backend, operation, body, now_ms).await
+        self.ask_for(&backend, operation, body, now_ms, true).await
     }
 
     /// The profile to ask, one of those the app has (`known`). Without a name
     /// the transport would take the default one, and this computer's is asked
     /// as itself.
-    fn profile(&self, known: impl Fn(&str) -> bool) -> Result<&str, TeamError> {
+    pub(super) fn profile(&self, known: impl Fn(&str) -> bool) -> Result<&str, TeamError> {
         match self.profile.as_str() {
             "" | LOCAL_PROFILE => Err(TeamError::not_allowed()),
             profile if known(profile) => Ok(profile),
@@ -119,11 +120,23 @@ impl Backend {
         body: &Value,
         now_ms: impl FnOnce() -> Result<i64, TeamError>,
     ) -> Result<Value, TeamError> {
-        let body = sent(operation, body)?;
+        self.ask_for(requests, operation, body, now_ms, false).await
+    }
+
+    async fn ask_for(
+        &self,
+        requests: &impl PhoneHubRequests,
+        operation: PersonalOperation,
+        body: &Value,
+        now_ms: impl FnOnce() -> Result<i64, TeamError>,
+        desktop_work: bool,
+    ) -> Result<Value, TeamError> {
+        let body = sent_for(operation, body, desktop_work)?;
         let answer = ask(requests, operation.name(), body)
             .await
             .map_err(|error| server_failed(operation, error.wire_code()))?;
         let reader = Foreign {
+            desktop_work,
             person: self.person.as_ref(),
             now_ms: now_ms()?,
         };
@@ -158,6 +171,14 @@ fn is_part(data: &str) -> bool {
 /// The body to send for what a window asked of a server. A field beyond
 /// this is refused, never dropped.
 fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> {
+    sent_for(operation, body, false)
+}
+
+fn sent_for(
+    operation: PersonalOperation,
+    body: &Value,
+    desktop_work: bool,
+) -> Result<Value, TeamError> {
     match operation {
         PersonalOperation::Status if body.as_object().is_some_and(serde_json::Map::is_empty) => {
             Ok(json!({}))
@@ -170,7 +191,7 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
         }
         PersonalOperation::Command => {
             let command: Command = strictly(only(body, "command")?.clone())?;
-            answers(&command)
+            answers(&command, desktop_work)
                 .then(|| json!({ "command": command }))
                 .ok_or_else(TeamError::not_allowed)
         }
@@ -214,8 +235,7 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
             asked.limit = asked.limit.min(MAX_PART_BYTES);
             Ok(json!(asked))
         }
-        // A secret goes only to this computer's backend (#2843): a server's
-        // gets what the connection to it relays, from whatever sent it.
+        // A value never goes on this shared path.
         PersonalOperation::Status | PersonalOperation::Secret => Err(TeamError::not_allowed()),
     }
 }
@@ -327,7 +347,7 @@ fn reading(mut query: Query) -> Result<Query, TeamError> {
 /// and answers a question of that conversation with a choice, fields or its
 /// words alone: a secret is given to the backend that holds it, never said
 /// given by a client (#2825).
-fn answers(command: &Command) -> bool {
+fn answers(command: &Command, desktop_work: bool) -> bool {
     match command {
         Command::MarkRead { .. } => true,
         Command::Post {
@@ -349,7 +369,7 @@ fn answers(command: &Command) -> bool {
                     matches!(
                         answers.value,
                         None | Some(AskAnswer::Select { .. } | AskAnswer::Fields { .. })
-                    )
+                    ) || (desktop_work && answers.value == Some(AskAnswer::Secret { given: false }))
                 })
         }
         _ => false,
@@ -980,6 +1000,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_desktop_work_may_decline_and_no_shared_post_can_give() {
+        for given in [true, false] {
+            let mut body = post();
+            body["command"]["answers"] = json!({"seq":4, "value":{"kind":"secret","given":given}});
+            assert_eq!(
+                sent_for(PersonalOperation::Command, &body, true).is_ok(),
+                !given
+            );
+            refused(PersonalOperation::Command, &body);
+        }
+    }
+
     /// A backend with longer pages would fill one this app takes for broken.
     #[test]
     fn no_longer_page_is_asked_for_than_is_taken() {
@@ -1071,6 +1104,7 @@ mod tests {
     #[test]
     fn a_workspace_that_could_not_be_opened_is_told_from_one_not_made_yet() {
         let reader = Foreign {
+            desktop_work: false,
             person: None,
             now_ms: 1_000,
         };
@@ -1251,6 +1285,7 @@ mod tests {
 
     fn hear(operation: PersonalOperation, answer: Value) -> Result<Value, TeamError> {
         let reader = Foreign {
+            desktop_work: false,
             person: None,
             now_ms: NOW,
         };
@@ -1644,6 +1679,7 @@ mod tests {
     #[test]
     fn a_limit_ends_within_reach() {
         let reader = Foreign {
+            desktop_work: false,
             person: None,
             now_ms: NOW,
         };

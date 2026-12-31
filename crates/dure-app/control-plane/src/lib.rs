@@ -426,6 +426,7 @@ pub struct ControlPlanePreflightV1 {
 
 #[derive(Clone, Debug)]
 pub struct GatewayOptions {
+    pub server_once: bool,
     pub socket_path: PathBuf,
     pub expected_generation: String,
 }

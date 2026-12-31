@@ -28,6 +28,8 @@ pub struct Foreign<'a> {
     /// in their own words: those went out as they are.
     pub person: Option<&'a PrincipalId>,
     pub now_ms: i64,
+    /// Only desktop Work can verify a direct path to a server holder.
+    pub desktop_work: bool,
 }
 
 impl Foreign<'_> {
@@ -160,7 +162,7 @@ impl Foreign<'_> {
     /// own agents' questions (#2825): measured as it came, and again once
     /// what looks like a secret is out, which can make a line longer. None
     /// where the message's words must do: a question that host would refuse,
-    /// and a secret, which no client here asks for another host's backend.
+    /// and a secret outside desktop Work.
     /// No decision kept here holds for another host's project: that host
     /// owns what its projects allow.
     fn question(&self, ask: Ask) -> Option<Ask> {
@@ -173,7 +175,7 @@ impl Foreign<'_> {
         } = ask;
         let mut question = question.redacted();
         question.check().ok()?;
-        if matches!(question.response, Some(AskResponse::Secret { .. })) {
+        if !self.desktop_work && matches!(question.response, Some(AskResponse::Secret { .. })) {
             return None;
         }
         question.project = None;
@@ -306,6 +308,7 @@ mod tests {
     fn shown(mut message: Message) -> Message {
         let person = PrincipalId::new("prn-me").expect("an id");
         let reader = Foreign {
+            desktop_work: false,
             person: Some(&person),
             now_ms: NOW,
         };
@@ -444,6 +447,7 @@ mod tests {
         let mut page: RecentPage = serde_json::from_value(page).expect("a page");
         let person = PrincipalId::new("prn-me").expect("an id");
         Foreign {
+            desktop_work: false,
             person: Some(&person),
             now_ms: NOW,
         }
@@ -500,6 +504,7 @@ mod tests {
         }))
         .expect("a page");
         let reader = Foreign {
+            desktop_work: false,
             person: None,
             now_ms: NOW,
         };
@@ -521,6 +526,7 @@ mod tests {
         }))
         .expect("a page");
         let reader = Foreign {
+            desktop_work: false,
             person: None,
             now_ms: NOW,
         };
@@ -634,8 +640,7 @@ mod tests {
         assert_eq!(question.by_ms, Some(NOW));
     }
 
-    /// A server's agent gets no secret prompt on this computer: its question
-    /// for a secret shows as its words, and the person answers in words.
+    /// A phone connected through this computer sees no server prompt.
     #[test]
     fn a_server_s_secret_question_shows_as_words() {
         let ask = json!({"response": {"kind": "secret", "label": "Deploy token",
@@ -646,10 +651,38 @@ mod tests {
         assert_eq!(shown.ask, None);
     }
 
+    #[test]
+    fn desktop_work_shows_the_exact_checked_command_or_no_card() {
+        let reader = Foreign {
+            person: None,
+            now_ms: NOW,
+            desktop_work: true,
+        };
+        for (command, visible) in [
+            ("run task", true),
+            ("run\u{202e}task", false),
+            (&"x".repeat(1025), false),
+        ] {
+            let mut item = message(
+                "Request",
+                json!({"ask": {"response": {
+                "kind":"secret", "label":"Deploy key", "name":"KEY",
+                "command":command, "folder":"/srv/app"
+            }, "state":"open"}}),
+            );
+            reader.message(&mut item);
+            assert_eq!(item.ask.is_some(), visible);
+            if visible {
+                assert_eq!(json!(item.ask)["response"]["command"], command);
+            }
+        }
+    }
+
     /// A limit does end later than now.
     #[test]
     fn a_limit_ends_when_its_host_says() {
         let reader = Foreign {
+            desktop_work: false,
             person: None,
             now_ms: NOW,
         };
@@ -695,6 +728,7 @@ mod tests {
         }))
         .expect("an event");
         Foreign {
+            desktop_work: false,
             person: None,
             now_ms: NOW,
         }
@@ -710,6 +744,7 @@ mod tests {
         for make in [Event::Posted, Event::Edited, Event::Deleted] {
             let mut event = make(message("Ready\u{202e}.", json!({})));
             Foreign {
+                desktop_work: false,
                 person: None,
                 now_ms: NOW,
             }
@@ -727,6 +762,7 @@ mod tests {
             }))
             .expect("an event");
             Foreign {
+                desktop_work: false,
                 person: None,
                 now_ms: NOW,
             }

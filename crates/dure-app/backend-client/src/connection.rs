@@ -1,5 +1,8 @@
 //! One persistent connection to a backend: its local socket, or an SSH child
 //! running the backend's gateway, with bounded request and response frames.
+mod server_once;
+pub use server_once::*;
+
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 

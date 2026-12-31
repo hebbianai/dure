@@ -12,6 +12,7 @@ mod one_machine;
 mod operation_capability;
 mod profile_fit;
 mod proven_servers;
+mod server_once;
 pub(crate) mod subscription;
 
 pub(crate) use one_machine::OneMachine;

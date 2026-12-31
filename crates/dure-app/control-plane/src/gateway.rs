@@ -127,6 +127,9 @@ where
 }
 
 pub async fn gateway(options: GatewayOptions) -> Result<(), ControlPlaneError> {
+    if options.server_once {
+        return server_once(options).await;
+    }
     gateway_with_io(
         options,
         tokio::io::stdin(),
@@ -134,4 +137,70 @@ pub async fn gateway(options: GatewayOptions) -> Result<(), ControlPlaneError> {
         platform::output_closed(),
     )
     .await
+}
+
+#[cfg(not(unix))]
+async fn server_once(_: GatewayOptions) -> Result<(), ControlPlaneError> {
+    Err(ControlPlaneError::Invalid("Work gateway unavailable"))
+}
+
+/// Prove the socket before inviting any input. The same socket carries just
+/// one line. Read directly into the wiping allocation, bypassing buffered stdin.
+#[cfg(unix)]
+async fn server_once(options: GatewayOptions) -> Result<(), ControlPlaneError> {
+    use dure_backend_client::{SERVER_FRAME, SERVER_READY, WipedBytes, peer::BackendProgram};
+    use std::os::fd::AsFd as _;
+
+    let invalid = || ControlPlaneError::Invalid("Work gateway unavailable");
+    if !valid_generation(&options.expected_generation)
+        || !crate::phone_hub::personal_secret::served()
+    {
+        return Err(invalid());
+    }
+    let mut stream = platform::open(&options).await?;
+    #[cfg(target_os = "linux")]
+    let program = BackendProgram::installed(std::env::current_exe()?.canonicalize()?);
+    #[cfg(target_os = "macos")]
+    let program = Some(BackendProgram::Release);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let program: Option<BackendProgram> = None;
+    let program = program.ok_or_else(invalid)?;
+    let prove = || {
+        program
+            .prove_request(&stream, &options.socket_path)
+            .ok_or_else(invalid)
+    };
+    let peer = prove()?;
+    let mut output = tokio::io::stdout();
+    output.write_all(SERVER_READY).await?;
+    output.flush().await?;
+    let mut input = std::fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let request = tokio::task::spawn_blocking(move || {
+        let mut bytes = WipedBytes(vec![0; SERVER_FRAME]);
+        io::Read::read_exact(&mut input, &mut bytes.0)?;
+        io::Result::Ok(bytes)
+    })
+    .await
+    .map_err(|_| invalid())??;
+    if prove()? != peer || request.0.iter().position(|&b| b == b'\n') != Some(SERVER_FRAME - 1) {
+        return Err(invalid());
+    }
+    stream.write_all(&request.0).await?;
+    drop(request);
+    stream.shutdown().await?;
+    let mut reply = WipedBytes(vec![b' '; SERVER_FRAME]);
+    let mut read = 0;
+    loop {
+        let n = stream.read(&mut reply.0[read..]).await?;
+        if n == 0 {
+            return Err(invalid());
+        }
+        read += n;
+        if reply.0[read - 1] == b'\n' {
+            break;
+        }
+    }
+    output.write_all(&reply.0).await?;
+    output.flush().await?;
+    Ok(())
 }

@@ -699,6 +699,28 @@ interface TeamChannelDraft {
 
 /** What the view asks of whoever holds the organization: the fixture now,
  * the backend's team contract once it is wired. */
+export interface ServerCard {
+	conversation: string;
+	message: string;
+	seq: number;
+	agent: string;
+	label: string;
+	name: string;
+	command: string;
+	folder: string;
+}
+
+export type ServerAction = { inspect: Record<string, never> } | { takeBack: Record<string, never> }
+	| { give: { value: string; submissionId: string } };
+
+export interface ServerPreview {
+	binding: string;
+	ready: boolean;
+	held?: TeamHeldSecret;
+}
+
+export type ServerOnce = (card: ServerCard, action: ServerAction, binding?: string) => Promise<ServerPreview>;
+
 export interface TeamChannelsActions {
 	/** The view shows this conversation, or one thread of it: a source that
 	 * reads from a host reads it now and keeps it current until the returned
@@ -736,6 +758,8 @@ export interface TeamChannelsActions {
 	 * this computer's backend while it says it holds such values. Without
 	 * it, a secret card shows its words and where to give it. */
 	secrets?: TeamSecretActions;
+	/** Only desktop Work can ask the server directly for a checked preview. */
+	serverOnce?: ServerOnce;
 	/** Whether this server lists a directly paired phone allowed to answer. */
 	watchAnsweringPhone?(tell: (allowed: boolean) => void): () => void;
 	markRead(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;

@@ -150,7 +150,7 @@ fn an_answer_whose_connection_ended_before_its_reply_is_found_there_and_stands_o
         &machine,
         &read_descriptor(&server),
         PROFILE,
-        &capabilities(&["team.v1"]),
+        &capabilities(&["team.v1", dure_backend_client::SERVER_ONCE]),
     );
     let over = |operation: &str, body: Value, cut_once: Option<&dyn Fn() -> bool>| {
         over_ssh(
@@ -222,7 +222,44 @@ fn an_answer_whose_connection_ended_before_its_reply_is_found_there_and_stands_o
 
     a_file_goes_there_and_back(ask_over, conversation);
 
+    // The new gateway must prove this real backend before receiving a
+    // marker. A plain post is never an open card, even over a proved SSH hop.
+    runtime.block_on(async {
+        use dure_backend_client::{RuntimeConfig, pinned_keys_of, selected_profile, server_once};
+        let config = RuntimeConfig::default();
+        let selected = selected_profile(&computer, &config, Some(PROFILE)).unwrap();
+        let key = pinned_keys_of(&selected).unwrap().remove(0);
+        let marker = dure_backend_client::request_id().unwrap();
+        let request = json!({
+            "schemaVersion":1, "generation": selected.profile.expected.generation,
+            "card": {"conversation": conversation, "message": "m-1", "seq": 1, "agent":AGENT,
+                "label":"Release key", "command":"./release", "name":"KEY", "folder":"/srv"},
+            "action":{"give":{"submissionId":"one","value":marker}}
+        });
+        let refusal = server_once(&selected, &config, &key, &request, || true)
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.code(), "team_refused");
+        assert!(!format!("{refusal:?}").contains(&marker));
+        for root in [&computer, &server] {
+            no_marker(root, marker.as_bytes());
+        }
+    });
+
     for root in [&server, &computer] {
         kill_backend(root);
+    }
+}
+
+fn no_marker(root: &Path, marker: &[u8]) {
+    for entry in fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            no_marker(&entry.path(), marker);
+        } else if kind.is_file() {
+            let bytes = fs::read(entry.path()).unwrap();
+            assert!(!bytes.windows(marker.len()).any(|part| part == marker));
+        }
     }
 }

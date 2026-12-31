@@ -44,7 +44,8 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const CONVERSATION = "dm-release-publish";
 const AGENT_PRINCIPAL = "prn-release-publish";
-const LABEL = "npm token";
+const once = scene === "server-once" || scene === "server-retry";
+const LABEL = "Release key";
 
 const project: Project = { id: "proj-atlas", name: "atlas", kind: "local", path: "/Users/dev/atlas", isRepo: true };
 const agent: Agent = {
@@ -62,7 +63,7 @@ useStore.setState({ projects: [project], agents: [agent] });
 useAgentAttention.setState({ displayStates: { [agent.id]: scene === "give" || scene === "short" ? "waiting" : "working" } });
 
 /** The scenes where the person gave the value, or declined it. */
-const given = scene === "held" || scene === "used" || scene === "gone";
+const given = scene === "server-retry" || scene === "held" || scene === "used" || scene === "gone";
 const declined = scene === "declined";
 const settled = given || declined;
 
@@ -84,7 +85,7 @@ const SEEDED: FakeOrganization = {
 					seq: 1,
 					author: AGENT_PRINCIPAL,
 					createdAtMs: NOW - 6 * MINUTE,
-					body: "The release notes and the version are ready. Publishing needs the npm token.",
+					body: "The release notes and the version are ready. Publishing needs the release key.",
 					mentions: [],
 					clientId: "cid-1",
 					replies: 0,
@@ -96,7 +97,7 @@ const SEEDED: FakeOrganization = {
 					seq: 2,
 					author: AGENT_PRINCIPAL,
 					createdAtMs: NOW - 5 * MINUTE,
-					body: "The npm token for publishing, please.",
+					body: "May I have the release key?",
 					mentions: [],
 					clientId: "cid-2",
 					replies: 0,
@@ -105,9 +106,9 @@ const SEEDED: FakeOrganization = {
 						response: {
 							kind: "secret",
 							label: LABEL,
-							name: "NPM_TOKEN",
-							command: "npm publish --tag next",
-							folder: "/Users/dev/atlas/.worktrees/release-publish",
+							name: "RELEASE_KEY",
+							command: "./publish --preview",
+							folder: once ? "/srv/release" : agent.worktreePath!,
 						},
 						state: settled ? "answered" : "open",
 						...(settled ? { settledBy: 3, settledAtMs: NOW - 4 * MINUTE } : {}),
@@ -149,7 +150,7 @@ const ROW: WorkRow = {
 		with: [{ principal: AGENT_PRINCIPAL, kind: "agent", agentId: agent.id, name: agent.name }],
 		newest: settled
 			? { seq: 3, atMs: NOW - 4 * MINUTE, author: "prn-me", text: `${LABEL}: ${given ? "given, once" : "not given"}`, files: 0 }
-			: { seq: 2, atMs: NOW - 5 * MINUTE, author: AGENT_PRINCIPAL, text: "The npm token for publishing, please.", files: 0 },
+			: { seq: 2, atMs: NOW - 5 * MINUTE, author: AGENT_PRINCIPAL, text: "May I have the release key?", files: 0 },
 		unread: 0,
 		lastReadSeq: settled ? 3 : 2,
 		source: { profile: "local" },
@@ -218,13 +219,14 @@ function usePresses(steps: readonly string[]) {
 }
 
 const PRESSES: Record<string, readonly string[]> = {
+	"server-retry": ['[data-slot="team-ask"] button'],
 	"kept-locked": ['[data-slot="team-ask"] button[type="submit"]'],
 	"kept-type": ['[data-slot="team-ask"] input[type="checkbox"]'],
 	"kept-ahead": [`button[aria-label="${t("team.secret.sendFirst")}"]`, '[role="dialog"] [role="radio"]:last-of-type'],
 };
 const NO_PRESSES: readonly string[] = [];
 
-const server = scene === "elsewhere" || scene === "phone";
+const server = once || scene === "elsewhere" || scene === "phone";
 function watchAnsweringPhone(tell: (allowed: boolean) => void) {
 	tell(scene === "phone");
 	return () => {};
@@ -238,7 +240,10 @@ function WorkSecretFixture() {
 	const actions = useMemo(
 		() => ({
 			...channelsActions(store, host.client),
-			...(server ? { watchAnsweringPhone } : scene === "unnamed" ? {} : { secrets }),
+			...(once ? { serverOnce: async (_card: unknown, action: object) => {
+				if ("takeBack" in action) throw new Error("offline");
+				return { binding: "example", ready: !given, held: given ? { seq: 2, givenAtMs: NOW, untilMs: NOW + HOUR, state: "held" as const } : undefined };
+			} } : server ? { watchAnsweringPhone } : scene === "unnamed" ? {} : { secrets }),
 		}),
 		[],
 	);
@@ -247,7 +252,7 @@ function WorkSecretFixture() {
 		const read = withAppAgents(channelsSnapshot(state, ORG, false), appAgents);
 		// The agent's backend runs on a server, as the person calls it.
 		if (!server) return read;
-		return { ...read, organizations: read.organizations.map((each) => ({ ...each, server: "build-mac" })) };
+		return { ...read, organizations: read.organizations.map((each) => ({ ...each, server: once ? "Staging" : "build-mac" })) };
 	}, [state, appAgents]);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
 	useTyped(scene === "short" ? "abc" : scene === "kept-type" ? "example-value" : undefined);

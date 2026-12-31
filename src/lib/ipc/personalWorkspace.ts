@@ -7,6 +7,8 @@ import { PRESENTED_MEDIA_SCHEME } from "@/lib/files/presentedMedia";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { readTeamError } from "@/lib/team/client/contract";
 import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/personalTeamClient";
+import { readHeldSecrets } from "@/lib/team/client/askContract";
+import type { ServerOnce } from "@/lib/team/teamModel";
 import type { SecretCalls } from "@/lib/team/client/secretActions";
 import { record } from "@/lib/team/client/wireReaders";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
@@ -77,6 +79,19 @@ export const workspaceCalls = (backend: WorkspaceBackend) =>
 	}) satisfies PersonalCalls & FileCalls;
 
 export const personalCalls = workspaceCalls(HERE);
+
+/** The native command opens a separate verified connection for each call. */
+export function serverOnce(profile: string): ServerOnce {
+	return async (card, action, binding) => {
+		if (!profile || profile === LOCAL_BACKEND_PROFILE) throw new Error("missing server");
+		const reply = record(await askWorkspace({ profile }, "secret", { card, action, binding }));
+		const cards = readHeldSecrets(reply);
+		if (!reply || typeof reply.binding !== "string" || !reply.binding || (binding && reply.binding !== binding)
+			|| typeof reply.ready !== "boolean" || !cards || cards.length > 1 || (cards[0] && cards[0].seq !== card.seq))
+			throw new Error("invalid preview");
+		return { binding: reply.binding, ready: reply.ready, held: cards[0] };
+	};
+}
 
 /** The person's part in a value an agent's command asks for (#2843):
  * this computer's backend alone takes it, and holds it in memory. */
