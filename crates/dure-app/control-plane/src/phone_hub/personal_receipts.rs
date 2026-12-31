@@ -63,8 +63,8 @@ pub(super) async fn annotate(
                             delivery,
                             tails.entry(&delivery.agent).or_default(),
                         )
-                        .await?
-                        .read);
+                        .await
+                        .is_ok_and(|evidence| evidence.read));
                 if !observed {
                     break;
                 }

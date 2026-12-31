@@ -436,30 +436,6 @@ async fn a_canceled_steer_never_inherits_the_turns_later_work() {
 }
 
 #[tokio::test]
-async fn an_unreadable_input_omits_only_its_own_receipt() {
-    let claude = Claude::start().await;
-    let one = claude.ask("one").await;
-    claude.adds(&one, "two").await;
-    let pool = sqlx::SqlitePool::connect_with(
-        sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(claude.mentioned.state.store.database_path()),
-    )
-    .await
-    .unwrap();
-    sqlx::query("UPDATE agent_turn_effects SET intent_json = '{}' WHERE interaction_session_id = ?1 AND client_message_id = ?2")
-        .bind(one.interaction_session_id.as_str())
-        .bind(one.client_message_id.as_str())
-        .execute(&pool).await.unwrap();
-    pool.close().await;
-    assert_eq!(
-        claude.annotations().await["receipts"],
-        json!([
-            {"seq": 2, "status": "sent", "inSession": true}
-        ])
-    );
-}
-
-#[tokio::test]
 async fn every_answer_of_one_turn_arrives_in_order() {
     let mut claude = Claude::start().await;
     let one = claude.ask("one").await;

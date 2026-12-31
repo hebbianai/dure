@@ -392,6 +392,57 @@ async fn work_confirms_each_live_input_without_reading_or_replaying_the_queue() 
 }
 
 #[tokio::test]
+async fn an_unreadable_input_or_retraction_omits_only_its_own_receipt() {
+    use crate::phone_hub::personal_route::mention_ids;
+    for retract in [false, true] {
+        let listed = Listed::working().await;
+        let chat = &listed.chat;
+        chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+        listed.write("first").await;
+        if retract {
+            listed.delete(1).await;
+        }
+        listed.write("second").await;
+        let delivery = listed
+            .opened
+            .message_deliveries(listed.dm.clone(), vec![1])
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|d| d.retracted() == retract)
+            .unwrap();
+        let ids = mention_ids(&listed.opened.organization, &delivery.id);
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(chat.state.store.database_path()),
+        )
+        .await
+        .unwrap();
+        let changed = sqlx::query(
+            "UPDATE agent_turn_effects SET intent_json = '{}'
+             WHERE interaction_session_id = ?1 AND client_message_id = ?2",
+        )
+        .bind(chat.conversation.binding.interaction_session_id.as_str())
+        .bind(ids.input_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+        pool.close().await;
+        let page = listed.timeline().await;
+        assert_eq!(
+            page["receipts"],
+            json!([
+                {"seq": 2, "status": "sent", "inSession": true}
+            ]),
+            "{page}"
+        );
+        if retract {
+            assert_eq!(page["agentDeliveries"][0]["retractionTaken"], false);
+        }
+    }
+}
+
+#[tokio::test]
 async fn work_drops_live_confirmation_on_edit_cancellation_or_runtime_change() {
     for ending in ["edit", "cancel", "replace"] {
         let mut listed = Listed::working().await;
