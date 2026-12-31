@@ -662,7 +662,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		const once = vi.fn<ServerOnce>()
 			.mockResolvedValueOnce(preview).mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce({ ...preview, nowMs: preview.nowMs + 65_000 })
 			.mockResolvedValue({ binding: "one", nowMs: Date.now(), ready: false, held: held("held") });
-		showsSecret(asked(), [], undefined, { name: "Staging", watch: undefined, once });
+		showsSecret(asked(), [], undefined, { name: "Staging", profile: "retry", watch: undefined, once });
 		expect(document.querySelector('input[type="password"]')).toBeNull();
 		await screen.findByText("Writer");
 		expect(document.body.textContent).toContain(t("team.secret.serverAs", { server: "Staging", name: secret.name }));
@@ -767,6 +767,39 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(once.mock.calls.at(-1)?.slice(1)).toEqual([{ inspect: {} }, "original"]);
 		expect(once.mock.calls.filter(([, action]) => "give" in action)).toHaveLength(1);
 		expect(document.body.textContent).not.toContain("example-marker");
+	});
+
+	it("remembers a late confirmation and failed take-back only until the server deadline", async () => {
+		vi.useFakeTimers();
+		try {
+			const preview = { binding: "original", nowMs: Date.now(), ready: true };
+			const value = held("held", preview.nowMs + 1000);
+			let finish!: () => void;
+			const once = vi.fn<ServerOnce>().mockResolvedValueOnce(preview)
+				.mockImplementationOnce(() => new Promise((resolve) => {
+					finish = () => resolve({ ...preview, ready: false, held: value });
+				})).mockRejectedValue(new Error("offline"));
+			const server = { name: "Staging", profile: "late", watch: undefined, once };
+			await act(async () => { showsSecret(asked(), [], undefined, server); });
+			fireEvent.change(screen.getByLabelText(secret.label), { target: { value: "example-marker" } });
+			fireEvent.click(button(t("team.secret.give")));
+			cleanup();
+			await act(async () => finish());
+			const reopen = () => act(async () => { showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], undefined, server); });
+			await reopen();
+			await act(async () => { fireEvent.click(button(t("team.secret.takeBack"))); });
+			cleanup();
+			await reopen();
+			expect(document.body.textContent).toContain(t("team.secret.serverTakeBack", { time: untilTime(value.untilMs) }));
+			expect(once.mock.calls.at(-1)?.slice(1)).toEqual([{ inspect: {} }, "original"]);
+			cleanup();
+			await act(() => vi.advanceTimersByTimeAsync(1100));
+			await reopen();
+			expect(screen.queryByRole("button", { name: t("team.secret.takeBack") })).toBeNull();
+			expect(once.mock.calls.at(-1)?.slice(1)).toEqual([{ inspect: {} }, undefined]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("keeps the give receipt across the answer watch and reads release on focus", async () => {

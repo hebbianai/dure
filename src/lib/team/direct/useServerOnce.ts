@@ -31,6 +31,11 @@ function receipt(preview: ServerPreview): Receipt {
 	return { preview, offset: preview.nowMs - Date.now() };
 }
 
+function deadline(receipt?: Receipt) {
+	const held = receipt?.preview?.held;
+	return receipt?.uncertainUntil ?? (held?.state === "held" ? held.untilMs : undefined);
+}
+
 function delivery() {
 	return {
 		receipt: createValueStore<Receipt | undefined>(undefined),
@@ -40,19 +45,19 @@ function delivery() {
 	};
 }
 
-// Only unresolved presses outlive the card, in this window. The key names
+// Only active deliveries outlive the card in this window. The key names
 // the exact request and profile. The native binding still gates every call.
 const pending = new Map<string, ReturnType<typeof delivery>>();
 const empty = createValueStore<Receipt | undefined>(undefined);
 
-function remember(key: string, current: ReturnType<typeof delivery>, until?: number) {
+function remember(key: string, current: ReturnType<typeof delivery>, until?: number, offset = 0) {
 	window.clearTimeout(current.timer);
-	if (until === undefined) {
+	if (until === undefined || until <= Date.now() + offset) {
 		if (pending.get(key) === current) pending.delete(key);
 		return;
 	}
 	pending.set(key, current);
-	current.timer = window.setTimeout(() => remember(key, current), Math.max(0, until - Date.now()));
+	current.timer = window.setTimeout(() => remember(key, current), Math.min(HOUR + CLOCK_SKEW, until - offset - Date.now()));
 }
 
 /** Only another press can give again. A changed card starts over, but the
@@ -80,8 +85,7 @@ export function useServerOnce(
 	const reading = useRef<{ request: symbol; again: boolean } | undefined>(undefined);
 	const [reads, refreshAgain] = useState(0);
 	const preview = active?.preview;
-	const held = preview?.held;
-	const until = active?.uncertainUntil ?? (held?.state === "held" ? held.untilMs : undefined);
+	const until = deadline(active);
 	const [now, setNow] = useState(() => Date.now());
 	const nowMs = now + (active?.offset ?? 0);
 	const answer = ask?.settledBy && heard?.find((item) => item.seq === ask.settledBy);
@@ -104,7 +108,7 @@ export function useServerOnce(
 		const update = (next: Receipt) => {
 			if (current.request !== request) return;
 			setNow(Date.now());
-			if (next.uncertainUntil === undefined) remember(key, current);
+			if (pending.get(key) === current) remember(key, current, deadline(next), next.offset);
 			store.set(next);
 		};
 		// A snapshot taken before a delayed submission reserves its slot
@@ -118,7 +122,7 @@ export function useServerOnce(
 					: limit !== undefined && !reply.held ? "serverCheck" : undefined,
 			});
 		};
-		if ("give" in action) remember(key, current, action.give.latestStartMs + HOUR - (active?.offset ?? 0));
+		if (!("inspect" in action)) remember(key, current, "give" in action ? action.give.latestStartMs + HOUR : until, active?.offset);
 		if (!passive) store.set({ ...active, busy: true });
 		try {
 			const reply = await target.call(action, preview?.binding);
