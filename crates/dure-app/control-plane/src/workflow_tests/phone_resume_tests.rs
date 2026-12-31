@@ -715,6 +715,7 @@ async fn phone_resume_resumes_ended_unfinished_terminal_without_failure_and_refu
                 execution_profile: dure_app::AgentExecutionProfileV1::ProviderDefault,
                 agent_name: "coordinator-1".into(),
                 worktree: dure_app::AgentSpawnWorktreePolicyV1::ProjectRoot,
+                provider_conversation_fork: None,
                 provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::fresh(),
                 permission_mode: dure_app::AgentSpawnPermissionModeV1::Default,
                 prompt_digest: Some(dure_app::AgentSpawnPromptDigestV1::sha256(
@@ -784,6 +785,7 @@ async fn phone_resume_resumes_ended_unfinished_terminal_without_failure_and_refu
                         session_id: target().session_id,
                         runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
                         provider_id: plan.request.provider_id.clone(),
+                        provider_conversation_fork: plan.request.provider_conversation_fork.clone(),
                         provider_conversation_ref: plan.request.provider_conversation_ref.clone(),
                         permission_mode: plan.request.permission_mode.clone(),
                         setup_command: None,

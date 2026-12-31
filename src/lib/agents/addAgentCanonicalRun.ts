@@ -64,6 +64,7 @@ export interface CanonicalAddAgentRunPolicy {
 	effort?: string;
 	/** Only an explicit Terminal preference pins the new pane to Terminal. */
 	interactionPreference?: "native_cli";
+	providerConversationFork?: { sourceConversationRef: string };
 	actionId: string;
 	existingWorkspace?: {
 		sourceAgentId: string;
@@ -210,6 +211,7 @@ async function buildCanonicalRunRequest(
 		agentName: input.agentName,
 		...(input.agentNameSupplied ? { agentNameSupplied: true as const } : {}),
 		worktree,
+		...(input.providerConversationFork && { providerConversationFork: input.providerConversationFork }),
 		...(input.existingWorkspace
 			? {
 					providerConversationRef:

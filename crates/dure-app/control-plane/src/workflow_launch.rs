@@ -1150,6 +1150,7 @@ mod permission_tests {
                 permission_mode: &ProviderPermissionModeV1::Default,
                 model: None,
                 effort: Some(&AgentSpawnEffortSelectionV1::parse("ultracode").unwrap()),
+                provider_conversation_fork: None,
                 provider_conversation_ref: None,
                 conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                 account_moved: false,

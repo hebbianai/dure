@@ -1,3 +1,4 @@
+import { sameConversationFork, validConversationFork } from "./contracts/agent-spawn-fork.mjs";
 import { WAKE_POLICY } from "./inbox-wake-policy.mjs";
 import { requestPreview, previewRequest, AGENT_SPAWN_QUERY_SCHEMA_VERSION, createPreviewWait, DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, MAX_AGENT_SPAWN_DEADLINE_MS } from "./agent-spawn-preview.mjs";
 import { spawnFailureDetail } from "./agent-spawn-refusals.mjs";
@@ -258,20 +259,10 @@ function validAgentNameSupplied(value) {
 }
 
 function validNormalizedRequest(value) {
-  const setupKeys = value?.setupCommand === undefined ? [] : ["setupCommand"];
-  const executionProfileKeys = value?.executionProfile === undefined
-    ? []
-    : ["executionProfile"];
-  const providerConversationKeys = value?.providerConversationRef === undefined
-    ? []
-    : ["providerConversationRef"];
-  const modelKeys = value?.model === undefined ? [] : ["model"];
-  const effortKeys = value?.effort === undefined ? [] : ["effort"];
-  const interactionKeys = value?.interactionPreference === undefined
-    ? []
-    : ["interactionPreference"];
-  const recordedKeys = ["parent", "parentAgent", "parentClient", "sendDelivery", "agentNameSupplied"]
-    .filter((key) => value?.[key] !== undefined);
+  const recordedKeys = [
+    "executionProfile", "providerConversationRef", "providerConversationFork", "model", "effort", "setupCommand",
+    "interactionPreference", "parent", "parentAgent", "parentClient", "sendDelivery", "agentNameSupplied",
+  ].filter((key) => value?.[key] !== undefined);
   return (
     exactKeys(value, [
       "schemaVersion",
@@ -280,14 +271,8 @@ function validNormalizedRequest(value) {
       "providerId",
       "agentName",
       "worktree",
-      ...providerConversationKeys,
       "permissionMode",
       "promptDigest",
-      ...executionProfileKeys,
-      ...setupKeys,
-      ...modelKeys,
-      ...effortKeys,
-      ...interactionKeys,
       ...recordedKeys,
     ]) &&
     validRequestFields(value) &&
@@ -461,6 +446,7 @@ function validPlan(value) {
     ROOT_ID.test(value.authority.rootId) &&
     REPOSITORY_ID.test(value.authority.repositoryId) &&
     validNormalizedRequest(value.request) &&
+    validConversationFork(value.request, launch?.interactionProfile) &&
     value.request.projectId === value.authority.projectId &&
     isDureDomainIdV1(value.agentId) &&
     isDureDomainIdV1(value.workspaceId) &&
@@ -546,6 +532,7 @@ function validStageInputs(value) {
         "runtime_kind_id",
         "provider_id",
         ...providerConversationKeys,
+        ...(value.provider_conversation_fork === undefined ? [] : ["provider_conversation_fork"]),
         "permission_mode",
         ...setupKeys,
         ...modelKeys,
@@ -774,6 +761,7 @@ function stageInputsMatchPlan(inputs, plan, completed) {
       inputs.provider_id === plan.request.providerId &&
       (inputs.provider_conversation_ref ?? null) ===
         (plan.request.providerConversationRef ?? null) &&
+      sameConversationFork(plan.request.providerConversationFork, inputs.provider_conversation_fork) &&
       inputs.permission_mode === plan.request.permissionMode &&
       inputs.model === plan.request.model &&
       inputs.effort === plan.request.effort &&

@@ -277,6 +277,7 @@ fn request() -> AgentSpawnPreviewIntentV1 {
         execution_profile: AgentExecutionProfileV1::ProviderDefault,
         agent_name: "codex-1".into(),
         worktree: AgentSpawnWorktreePolicyV1::ProjectRoot,
+        provider_conversation_fork: None,
         provider_conversation_ref: Default::default(),
         permission_override: None,
         prompt_digest: Some(AgentSpawnPromptDigestV1::sha256("private prompt")),

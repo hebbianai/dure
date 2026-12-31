@@ -60,6 +60,7 @@ fn spawn_draft(idempotency_key: &str) -> AgentSpawnPlanIntentDraftV1 {
             execution_profile: AgentExecutionProfileV1::ProviderDefault,
             agent_name: format!("codex-{idempotency_key}"),
             worktree: AgentSpawnWorktreePolicyV1::ProjectRoot,
+            provider_conversation_fork: None,
             provider_conversation_ref: Default::default(),
             permission_override: None,
             prompt_digest: None,

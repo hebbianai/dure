@@ -245,10 +245,11 @@ pub(crate) async fn start(
     {
         return Err(invalid());
     }
-    if incoming
-        .launch
-        .get("providerConversationRef")
-        .is_some_and(|value| !value.is_null())
+    if incoming.launch.contains_key("providerConversationFork")
+        || incoming
+            .launch
+            .get("providerConversationRef")
+            .is_some_and(|value| !value.is_null())
     {
         return Err(invalid().with_message("New starts a new conversation."));
     }

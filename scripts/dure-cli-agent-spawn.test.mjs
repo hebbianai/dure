@@ -269,6 +269,21 @@ describe("agent spawn query contract", () => {
     expect(formatAgentSpawnQuery(report)).not.toContain("undefined");
   });
 
+  it("reads a fork's receipt and refuses one whose start names another source", async () => {
+    const value = succeededNativeReceipt();
+    const fork = { sourceConversationRef: "source" };
+    Object.assign(value.plan.request, { interactionPreference: "native_cli", providerConversationFork: fork });
+    const { inputs } = value.completed[1];
+    inputs.provider_conversation_fork = fork;
+    const read = () => collectAgentSpawnQuery({
+      action: "status", idempotencyKey: value.plan.request.idempotencyKey, backend: { profile: profile() },
+      requestBackend: async () => ({ result: { schemaVersion: 1, receipt: value } }),
+    });
+    expect((await read()).receipt?.plan.request.providerConversationFork).toEqual(fork);
+    inputs.provider_conversation_fork = { sourceConversationRef: "other" };
+    expect((await read()).receipt).toBeUndefined();
+  });
+
   it.each([["cloud_cli_missing", "Install"], ["cloud_cli_old", "Update to"]])(
     "explains the required Cloud CLI for %s", async (code, action) => {
       const report = await collectAgentSpawnQuery({

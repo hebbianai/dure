@@ -20,6 +20,42 @@ use crate::agent_spawn_support::{random_nonce, store_error};
 use crate::project_catalog::ProjectProjection;
 use crate::pull_requests;
 
+pub(crate) fn session_request<'a>(
+    request: &'a dure_app::AgentSpawnPreviewRequestV1,
+    launch_features: &'a std::collections::BTreeSet<dure_app::ProviderLaunchFeatureIdV1>,
+) -> dure_app::AgentProviderSessionLaunchRequestV1<'a> {
+    dure_app::AgentProviderSessionLaunchRequestV1 {
+        provider_id: &request.provider_id,
+        permission_mode: &request.permission_mode,
+        model: request.model.as_ref(),
+        effort: request.effort.as_ref(),
+        provider_conversation_fork: request.provider_conversation_fork.as_ref(),
+        provider_conversation_ref: request.provider_conversation_ref.as_option(),
+        conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+        account_moved: request.resumes_on_chosen_account(),
+        launch_features,
+        names_default_mode: false,
+    }
+}
+
+fn preflight_native(
+    providers: &AgentProviderRegistry,
+    request: &dure_app::AgentSpawnPreviewRequestV1,
+) -> Result<Option<dure_app::AgentProviderLaunchPlanV1>, AgentProviderOperationErrorV1> {
+    if request.provider_conversation_fork.is_some() {
+        return providers
+            .session_launch_plan(session_request(request, &Default::default()))
+            .map(|session| session.map(|session| session.launch));
+    }
+    providers.launch_plan(
+        &request.provider_id,
+        &request.permission_mode,
+        request.model.as_ref(),
+        request.effort.as_ref(),
+        request.provider_conversation_ref.as_option(),
+    )
+}
+
 const LOCAL_HMUX_RUNTIME_KIND: &str = "runtime.hmux";
 pub(crate) const PROVIDER_PREFLIGHT_FAILED: &str = "agent_spawn_provider_preflight_failed";
 const RUNTIME_REQUIRED_CAPABILITIES: [&str; 2] = ["provider-launch", "session-create"];
@@ -461,13 +497,7 @@ async fn preview_inner(
                             field: "agentSpawnPlan",
                             reason: "structured launch selection is invalid".into(),
                         }),
-                    Ok(None) => match agent_providers.launch_plan(
-                        &plan.request.provider_id,
-                        &plan.request.permission_mode,
-                        plan.request.model.as_ref(),
-                        plan.request.effort.as_ref(),
-                        plan.request.provider_conversation_ref.as_option(),
-                    ) {
+                    Ok(None) => match preflight_native(agent_providers, &plan.request) {
                         Ok(Some(_)) => Ok(plan),
                         Ok(None) => Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
                             code: "agent_spawn_provider_unavailable",
@@ -697,6 +727,7 @@ mod tests {
             execution_profile: AgentExecutionProfileV1::ProviderDefault,
             agent_name: agent_name.into(),
             worktree: AgentSpawnWorktreePolicyV1::ProjectRoot,
+            provider_conversation_fork: None,
             provider_conversation_ref: Default::default(),
             permission_override: None,
             prompt_digest: Some(AgentSpawnPromptDigestV1::sha256("private prompt")),

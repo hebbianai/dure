@@ -2407,14 +2407,7 @@ async fn apply_agent_spawn_once(
             receipt.plan.request.parent.as_ref(),
         )
         .await?;
-        if project_set.needs_check()
-            || receipt
-                .plan
-                .request
-                .provider_conversation_ref
-                .as_option()
-                .is_some()
-        {
+        if project_set.needs_check() || receipt.plan.request.source_conversation().is_some() {
             let now = now_ms()
                 .map_err(|_| BackendDispatchError::from("agent_spawn_clock_unavailable"))?;
             if project_set.needs_check() {
@@ -2433,7 +2426,7 @@ async fn apply_agent_spawn_once(
                 &receipt.plan.request.project_id,
                 &receipt.plan.request.provider_id,
                 &receipt.plan.request.execution_profile,
-                receipt.plan.request.provider_conversation_ref.as_option(),
+                receipt.plan.request.source_conversation(),
                 now,
             )
             .await?;
@@ -2501,22 +2494,10 @@ async fn apply_agent_spawn_once(
                     .map_err(provider_launch_defaults_error)?;
                 let provider = state
                     .agent_providers
-                    .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
-                        provider_id: &receipt.plan.request.provider_id,
-                        permission_mode: &receipt.plan.request.permission_mode,
-                        model: receipt.plan.request.model.as_ref(),
-                        effort: receipt.plan.request.effort.as_ref(),
-                        provider_conversation_ref: receipt
-                            .plan
-                            .request
-                            .provider_conversation_ref
-                            .as_option(),
-                        conversation_placeholder:
-                            hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-                        account_moved: receipt.plan.request.resumes_on_chosen_account(),
-                        launch_features: &launch_features,
-                        names_default_mode: false,
-                    })
+                    .session_launch_plan(agent_spawn_api::session_request(
+                        &receipt.plan.request,
+                        &launch_features,
+                    ))
                     .map_err(|error| {
                         state.provider_preflight_failure(
                             agent_spawn_api::PROVIDER_PREFLIGHT_FAILED,
@@ -2529,7 +2510,7 @@ async fn apply_agent_spawn_once(
                     .agent_providers
                     .prompt_target(
                         &receipt.plan.request.provider_id,
-                        receipt.plan.request.provider_conversation_ref.as_option(),
+                        receipt.plan.request.launch_conversation(),
                     )
                     .ok_or_else(|| "agent_spawn_provider_unavailable".to_string())?;
                 let provider_executable = resolve_provider_executable(&provider.launch.executable)
@@ -2847,6 +2828,7 @@ async fn workflow_launch_request(
             permission_mode: &permission_mode,
             model: None,
             effort: None,
+            provider_conversation_fork: None,
             provider_conversation_ref: None,
             conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
