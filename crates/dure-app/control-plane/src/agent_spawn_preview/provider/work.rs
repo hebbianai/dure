@@ -4,7 +4,7 @@ use super::*;
 pub(crate) use dure_app::WorkLevelRequestV1 as Request;
 use dure_app::{ProviderLaunchSelectionV1, WorkEffortV1, WorkLevelsV1};
 
-pub(crate) const CAPABILITY: &str = "agent_spawn.work_level.v1";
+pub(crate) use dure_app::AGENT_SPAWN_WORK_LEVEL_CAPABILITY as CAPABILITY;
 
 pub(super) struct Pool(Option<(Request, WorkLevelsV1)>);
 

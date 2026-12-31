@@ -60,6 +60,23 @@ pub(crate) async fn read_on(
     Ok(saved)
 }
 
+pub(crate) async fn checked_on(
+    connection: &mut SqliteConnection,
+    preview: Option<(WorkLevelV1, u64)>,
+) -> Result<WorkLevelsV1, DomainStoreErrorV1> {
+    let saved = read_on(connection).await?;
+    if let Some((level, seen)) = preview {
+        if saved.level_revisions.get(level.as_str()) != Some(&seen) {
+            return Err(identity_conflict(
+                "work_levels",
+                level.as_str(),
+                "work choices changed",
+            ));
+        }
+    }
+    Ok(saved)
+}
+
 impl SqliteDomainStore {
     pub async fn recorded_work_level(
         &self,
@@ -88,17 +105,7 @@ impl SqliteDomainStore {
             .acquire()
             .await
             .map_err(|error| map_sqlx("read_work_levels", error))?;
-        let saved = read_on(&mut connection).await?;
-        if let Some((level, seen)) = preview {
-            if saved.level_revisions.get(level.as_str()) != Some(&seen) {
-                return Err(identity_conflict(
-                    "work_levels",
-                    level.as_str(),
-                    "work choices changed",
-                ));
-            }
-        }
-        Ok(saved)
+        checked_on(&mut connection, preview).await
     }
 
     /// The result includes the current document on a stale edit. No read
