@@ -85,7 +85,9 @@ async function input(hid, action, frame) {
     const { start, end, width, height } = action;
     if (![start.x, start.y, end.x, end.y].every((n) => Number.isFinite(n) && n >= 0 && n <= 1)) throw Error("Invalid touch coordinates");
     // The pinned native HID API takes normalized coordinates; w/h are ABI fields.
-    const touch = (type, p) => hid.touch(type, p.x, p.y, width, height, 0);
+    const touch = async (type, p) => {
+      if (await hid.touch(type, p.x, p.y, width, height, 0) === false) throw Error(`Simulator refused touch ${type}`);
+    };
     await touch("begin", start);
     try {
       if (Math.hypot(start.x - end.x, start.y - end.y) > 0.005) {
@@ -93,7 +95,7 @@ async function input(hid, action, frame) {
       } else await delay(30);
     } finally { await touch("end", end); }
   } else if (action.kind === "button" && action.button === "home") {
-    await hid.button("home");
+    if (await hid.button("home") === false) throw Error("Simulator refused Home");
   } else if (action.kind === "rotate" && typeof action.landscape === "boolean") {
     if (!await hid.orientation(action.landscape ? 3 : 1)) throw Error("Simulator refused rotation");
   } else if (action.kind === "paste") {

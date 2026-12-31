@@ -39,6 +39,22 @@ test("touch releases even when native movement fails; stale frame cannot start i
   assert.deepEqual(calls[0], ["begin", 0.5, 0.7, 100, 200, 0]);
   assert.deepEqual(calls.at(-1), ["end", 0.5, 0.2, 100, 200, 0]);
 });
+test("a native refusal fails the action and releases any accepted touch", async () => {
+  const point = { x: 0.5, y: 0.5 };
+  const frame = { width: 100, height: 200 };
+  for (const [refused, expected] of [
+    ["begin", ["begin"]],
+    ["move", ["begin", "move", "end"]],
+    ["end", ["begin", "end"]],
+  ]) {
+    const calls = [];
+    const hid = { touch: async (phase) => { calls.push(phase); return phase !== refused; } };
+    const end = refused === "move" ? { x: 0.1, y: 0.2 } : point;
+    await assert.rejects(input(hid, { kind: "gesture", start: point, end, ...frame }, frame), /refused touch/);
+    assert.deepEqual(calls, expected);
+  }
+  await assert.rejects(input({ button: async () => false }, { kind: "button", button: "home" }), /refused Home/);
+});
 test("typing releases the modifier after a native failure and rejects Unicode before input", async () => {
   const calls = [];
   const hid = { key: async (phase, usage) => { calls.push([phase, usage]); if (usage === 4) throw Error("key failed"); } };
