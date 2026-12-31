@@ -1720,11 +1720,9 @@ fn chain_stop_converges_every_precheckpoint_host_cut_without_releasing_provider(
         let DiscoveryManifest::Starting(starting) = found.manifest else {
             panic!("{phase} must retain the exact Starting manifest")
         };
-        let release_barrier_advertised = starting
+        let has_release_barrier = starting
             .common
-            .capabilities
-            .iter()
-            .any(|capability| capability == "managed_starting_provider_release_barrier_v1");
+            .lists_capability(hmux_host::local_protocol::PROVIDER_RELEASE_BARRIER_CAPABILITY);
         let checkpoint_missing = managed_create_ledger::starting_generation(
             &discovery_root,
             request.workspace_id(),
@@ -1755,7 +1753,7 @@ fn chain_stop_converges_every_precheckpoint_host_cut_without_releasing_provider(
             thread::sleep(Duration::from_millis(10));
         }
         assert!(
-            release_barrier_advertised,
+            has_release_barrier,
             "the Starting manifest must attest that provider execution is checkpoint-gated"
         );
         assert!(
