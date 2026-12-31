@@ -58,6 +58,7 @@ export interface ChatTimelineContent {
  * rows report their true heights. */
 function observeChatViewport(
 	endFollow: ScrollEndFollow,
+	flushDeviation: () => void,
 ): typeof observeElementRect<HTMLDivElement> {
 	return (instance, callback) =>
 		observeElementRect(instance, (rect) => {
@@ -67,6 +68,8 @@ function observeChatViewport(
 			callback(rect);
 			if (endFollow.following) {
 				instance.scrollToEnd();
+			} else {
+				flushDeviation();
 			}
 		});
 }
@@ -132,8 +135,8 @@ export function AgentChatVirtualTimeline({
 		if (scroller) return followCorner(scroller, setPaddingEnd);
 	}, []);
 	const contentRef = useRef<HTMLDivElement | null>(null);
-	// Size corrections while the user scrolls shift the content instead of
-	// writing the native position; see createGestureScrollDeviation.
+	// The virtualizer owns all anchor corrections. Buffer only the writes it
+	// actually requests while wheel or touch momentum is still running.
 	const [deviation] = useState(() =>
 		createGestureScrollDeviation({
 			readScrollOffset: () => scrollRef.current?.scrollTop ?? 0,
@@ -156,27 +159,13 @@ export function AgentChatVirtualTimeline({
 	// Keep the history action outside the item list: a prepend must anchor the
 	// first durable row even when the action is visible at scroll offset zero.
 	const [headerHeight, setHeaderHeight] = useState(0);
-	const headerAdjustment = useRef<{ offset: number; delta: number } | null>(
-		null,
-	);
 	useLayoutEffect(() => {
 		const element = headerRef.current;
 		if (!element) return;
-		// The first visible height belongs to the initial layout, which opens at
-		// the end; only a later change moves the rows.
-		let measuredHeight: number | null = null;
 		const measure = () => {
 			// Hidden panes have no usable layout; retain their last visible geometry.
 			if (!scrollRef.current?.offsetHeight) return;
-			const height = element.getBoundingClientRect().height;
-			if (height === measuredHeight) return;
-			if (measuredHeight !== null)
-				headerAdjustment.current = {
-					offset: deviation.offset(),
-					delta: height - measuredHeight,
-				};
-			measuredHeight = height;
-			setHeaderHeight(height);
+			setHeaderHeight(element.getBoundingClientRect().height);
 		};
 		measure();
 		const observer = new ResizeObserver(measure);
@@ -219,11 +208,12 @@ export function AgentChatVirtualTimeline({
 				(a, b) => a - b,
 			);
 		},
+		// End anchoring also compensates for a change in the history header.
 		paddingStart: 10 + headerHeight,
 		paddingEnd,
 		anchorTo: "end",
 		scrollEndThreshold: END_THRESHOLD_PX,
-		observeElementRect: observeChatViewport(endFollow),
+		observeElementRect: observeChatViewport(endFollow, deviation.flush),
 		observeElementOffset: (instance, callback) => {
 			const element = instance.scrollElement;
 			const input = () => deviation.input();
@@ -232,11 +222,9 @@ export function AgentChatVirtualTimeline({
 			const unsubscribe = observeElementOffset(
 				instance,
 				(offset, scrolling) => {
-					// display:none can report zero without changing the saved native offset.
-					if (!instance.scrollElement?.offsetHeight) {
-						callback(instance.scrollOffset ?? 0, false);
-						return;
-					}
+					// A hidden pane has no native position to report. The virtualizer's
+					// layout offset already includes corrections held for the gesture.
+					if (!instance.scrollElement?.offsetHeight) return;
 					callback(deviation.scrolled(offset, scrolling), scrolling);
 					// The settle report only repeats the last scroll.
 					if (!scrolling) return;
@@ -257,6 +245,19 @@ export function AgentChatVirtualTimeline({
 		scrollToFn: (offset, { adjustments = 0 }) =>
 			deviation.scrollTo(offset + adjustments),
 	});
+	// Keep compensating for rows entirely above the reader even while moving
+	// up. Only a first measurement replaces an estimate across the top edge.
+	virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
+		item,
+		_delta,
+		instance,
+	) => {
+		const offset = instance.scrollOffset ?? 0;
+		return (
+			item.end <= offset ||
+			(item.start < offset && !instance.itemSizeCache.has(item.key))
+		);
+	};
 	const mountedRows = virtualizer.getVirtualItems();
 	useMountedCount("transcriptRows", mountedRows.length);
 	const contentLayerRef = useCallback(
@@ -279,19 +280,6 @@ export function AgentChatVirtualTimeline({
 			if (!retained.has(String(key))) virtualizer.itemSizeCache.delete(key);
 		}
 	}, [items, disclosures, toolViewports, virtualizer]);
-
-	useLayoutEffect(() => {
-		const adjustment = headerAdjustment.current;
-		headerAdjustment.current = null;
-		if (!adjustment) return;
-		if (endFollow.following) {
-			virtualizer.scrollToEnd();
-		} else if (adjustment.offset > 0) {
-			virtualizer.scrollToOffset(
-				Math.max(0, deviation.offset() + adjustment.delta),
-			);
-		}
-	}, [headerHeight, virtualizer, deviation]);
 
 	// A progress line can become an answer without changing the count.
 	// Conversely, Work can load steps above an answer without changing

@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SafeMarkdown } from "@/components/common/SafeMarkdown";
+import { stubResizeObserver } from "@/test/resizeObserver";
 
 describe("Markdown list windowing", () => {
 	beforeEach(() => {
@@ -32,7 +33,47 @@ describe("Markdown list windowing", () => {
 	});
 	afterEach(() => {
 		cleanup();
+		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
+	});
+
+	it("does not overwrite the enclosing view's jump to the end before its scroll event", () => {
+		const resize = stubResizeObserver();
+		const viewport = document.documentElement;
+		const height = vi
+			.spyOn(viewport, "scrollHeight", "get")
+			.mockReturnValue(2800);
+		const write = vi.fn();
+		Object.defineProperty(viewport, "scrollTo", {
+			configurable: true,
+			value: write,
+		});
+		try {
+			render(
+				<SafeMarkdown
+					markdown={Array.from({ length: 100 }, (_, i) => `- Item ${i}`).join(
+						"\n",
+					)}
+				/>,
+			);
+			viewport.scrollTop = 1400;
+			fireEvent.scroll(window);
+			const above = screen.getAllByRole("listitem")[0]!;
+			resize(above, 48);
+			expect(write).toHaveBeenCalledWith(
+				expect.objectContaining({ top: 1424 }),
+			);
+			write.mockClear();
+			viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight;
+			resize(above, 72);
+			expect(write).not.toHaveBeenCalled();
+			// More lines can wrap before the enclosing view's scroll reports.
+			height.mockReturnValue(3000);
+			resize(above, 96);
+			expect(write).not.toHaveBeenCalled();
+		} finally {
+			Reflect.deleteProperty(viewport, "scrollTo");
+		}
 	});
 
 	it.each(["-", "51."])(

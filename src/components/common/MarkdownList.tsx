@@ -160,12 +160,20 @@ function WindowedList({
 		instance,
 	) => {
 		const offset = instance.scrollOffset ?? 0;
-		return (
-			offset > margin &&
-			offset < margin + instance.getTotalSize() &&
-			!instance.isAtEnd(70) &&
-			item.end <= offset
-		);
+		const element = instance.scrollElement;
+		if (
+			!element ||
+			item.end > offset ||
+			offset <= margin ||
+			offset >= margin + instance.getTotalSize()
+		) return false;
+
+		// The enclosing view may have moved since our last scroll event.
+		// Compare distances from the end because a held correction shifts
+		// both the list's offset and its total size.
+		const distance = instance.getDistanceFromEnd();
+		const native = element.scrollHeight - element.clientHeight - element.scrollTop;
+		return distance > 70 && Math.abs(distance - native) <= 1;
 	};
 	const Tag = ordered ? "ol" : "ul";
 	return (

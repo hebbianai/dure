@@ -329,7 +329,7 @@
     "@fontsource-variable/geist-mono": "^5.3.1",
     "@lezer/highlight": "^1.2.5",
     "@tailwindcss/vite": "^4.3.5",
-    "@tanstack/react-virtual": "3.14.12",
+    "@tanstack/react-virtual": "3.15.6",
     "@tauri-apps/api": "^2.12.4",
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.8.4",
