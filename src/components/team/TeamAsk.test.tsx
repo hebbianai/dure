@@ -713,6 +713,34 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(once.mock.calls[4].slice(1)).toEqual([{ takeBack: {} }, "one"]);
 	});
 
+	it("keeps the possible expiry and bound take-back on returning to an offline server", async () => {
+		const preview = { binding: "original", nowMs: Date.now(), ready: true };
+		const once = vi.fn<NonNullable<TeamChannelsActions["serverOnce"]>>()
+			.mockResolvedValueOnce(preview).mockRejectedValue(new Error("offline"));
+		const server = { name: "Staging", watch: undefined, once };
+		showsSecret(asked(), [], undefined, server);
+		fireEvent.change(await screen.findByLabelText(secret.label), { target: { value: "example-marker" } });
+		fireEvent.click(button(t("team.secret.give")));
+		await screen.findByRole("button", { name: t("common.recheck") });
+		const sent = once.mock.calls[1][1];
+		if (!("give" in sent)) throw new Error("missing give");
+		const warning = t("team.secret.serverMayUse", { server: server.name, time: untilTime(sent.give.latestStartMs + 3_600_000) });
+		expect(document.body.textContent).toContain(warning);
+		cleanup();
+
+		await act(async () => { showsSecret(asked(), [], undefined, server); });
+		expect(document.body.textContent).toContain(warning);
+		expect(document.querySelector('input[type="password"]')).toBeNull();
+		expect(once.mock.calls.slice(3).map((call) => call.slice(1))).toEqual([[{ inspect: {} }, "original"]]);
+		once.mockResolvedValueOnce({ ...preview, ready: false, held: held("taken_back") });
+		fireEvent.click(button(t("team.secret.takeBack")));
+		await screen.findByText(t("team.secret.takenBack"));
+		expect(once.mock.calls.at(-1)?.slice(1)).toEqual([{ takeBack: {} }, "original"]);
+		cleanup();
+		await act(async () => { showsSecret(asked(), [], undefined, server); });
+		expect(document.body.textContent).not.toContain(warning);
+	});
+
 	it("keeps the give receipt across the answer watch and reads release on focus", async () => {
 		const preview = { binding: "one", nowMs: Date.now(), ready: true };
 		let finish!: () => void;
