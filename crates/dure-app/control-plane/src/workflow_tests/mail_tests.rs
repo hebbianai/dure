@@ -137,6 +137,7 @@ async fn connected() -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
         projects: BTreeSet::new(),
         desktop,
         writer: None,
+        withdrawals: false,
     };
     state.mail.write().unwrap().insert(id, Arc::new(connection));
     (root, state, calls)
@@ -675,6 +676,7 @@ async fn custom_reads_require_the_capability_project_and_same_live_grant() {
                     projects: entry.projects.clone(),
                     desktop: entry.desktop.clone(),
                     writer: entry.writer.clone(),
+                    withdrawals: entry.withdrawals,
                 });
             }
             assert!(
@@ -696,7 +698,7 @@ async fn custom_reads_require_the_capability_project_and_same_live_grant() {
 #[tokio::test(flavor = "multi_thread")]
 async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_decision() {
     use dure_app::app_sign_in::relay::{
-        CUSTOM_CAPABILITY, CustomToolResultV1, WRITE_CAPABILITY as CAP,
+        CUSTOM_CAPABILITY, CustomToolResultV1, WITHDRAW_CAPABILITY, WRITE_CAPABILITY as CAP,
     };
     let (_root, mut state, _) = connected().await;
     let prompts = FakePromptDeliverer::new([DeliveryOutcome::Succeed, DeliveryOutcome::Succeed]);
@@ -720,6 +722,7 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
     finish["ticket"] = json!(ticket);
     let start = |input| request(&state, "apps.request_write", CAP, input);
     let poll = |input| request(&state, "apps.finish_write", CAP, input);
+    let withdraw = |input| request(&state, "apps.withdraw_write", WITHDRAW_CAPABILITY, input);
 
     configure(true);
     assert!(start(call.clone()).await.is_err());
@@ -759,6 +762,20 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
         .await
         .is_err()
     );
+    // A desktop supporting one-time writes may predate withdrawal.
+    assert!(withdraw(finish.clone()).await.is_err());
+    {
+        let mut mail = state.mail.write().unwrap();
+        Arc::get_mut(mail.values_mut().next().unwrap())
+            .unwrap()
+            .withdrawals = true;
+    }
+    assert!(
+        request(&state, "apps.withdraw_write", CAP, finish.clone())
+            .await
+            .is_err()
+    );
+    assert!(withdraw(list.clone()).await.is_err());
     for (field, value) in [
         ("approve", json!(true)),
         ("caller", json!({"agent":"reader"})),
@@ -773,10 +790,12 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
         assert!(start(input).await.is_err());
         let mut input = finish.clone();
         input[field] = value;
+        assert!(withdraw(input.clone()).await.is_err());
         assert!(poll(input).await.is_err());
     }
     let mut changed = finish.clone();
     changed["arguments"] = json!({});
+    assert!(withdraw(changed.clone()).await.is_err());
     assert!(poll(changed).await.is_err());
     assert!(poll(call.clone()).await.is_err());
     assert!(start(finish.clone()).await.is_err());
@@ -950,6 +969,22 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
         let (result, ()) = tokio::join!(poll(finish.clone()), serve);
         assert_eq!(result.unwrap()[field], expected);
     }
+    let serve = async {
+        let (query, reply) = desktop.recv().await.unwrap();
+        let Action::WithdrawWrite {
+            caller,
+            ticket: received,
+        } = query.action
+        else {
+            panic!("expected a withdrawal")
+        };
+        assert_eq!(caller, owner);
+        assert_eq!(query.project, project);
+        assert_eq!(received, ticket);
+        assert!(reply.send(Answer::Withdrawn).is_ok());
+    };
+    let (result, ()) = tokio::join!(withdraw(finish.clone()), serve);
+    assert_eq!(result.unwrap()["status"], "withdrawn");
     let grants = std::mem::take(&mut *state.mail.write().unwrap());
     assert!(
         apps::check_write(&state, Some(&signed), check(checked.clone()))

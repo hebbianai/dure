@@ -438,6 +438,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.denied": "已拒绝",
 	"work.appWrite.reconnect": "你在 {name} 的登录已失效，未发送任何内容。请在“设置 › 应用”中重新登录。",
 	"work.appWrite.refused": "服务返回了错误，部分操作可能已完成。再次允许前，请先在服务中查看结果。",
+	"work.appWrite.withdrawn": "{agent} 已撤回请求。未发送任何内容。",
 	"work.appWrite.changed": "请求后智能体、项目、连接或工具发生了变化，因此未发送任何内容。",
 	"work.appWrite.noAccess": "当前登录身份无权执行此操作。",
 	"work.appWrite.uncertain": "Dure 无法确认操作是否已执行。重试前请先在服务中确认。",

@@ -438,6 +438,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.denied": "Action refusée",
 	"work.appWrite.reconnect": "Rien n’a été envoyé. Votre session sur {name} a expiré. Reconnectez-vous dans Paramètres › Applications.",
 	"work.appWrite.refused": "Le service a renvoyé une erreur. L’action a peut-être été effectuée en partie. Vérifiez le résultat sur le service avant de l’autoriser à nouveau.",
+	"work.appWrite.withdrawn": "{agent} a retiré la demande. Rien n’a été envoyé.",
 	"work.appWrite.changed": "Rien n’a été envoyé, car l’agent, le projet, la connexion ou l’outil a changé depuis la demande.",
 	"work.appWrite.noAccess": "Cette connexion ne permet pas cette action.",
 	"work.appWrite.uncertain": "Dure n’a pas pu confirmer si l’action a eu lieu. Vérifiez auprès du service avant de réessayer.",

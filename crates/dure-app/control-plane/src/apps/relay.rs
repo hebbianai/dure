@@ -9,7 +9,7 @@ use crate::{BackendRequest, ServiceState, backend_request_response};
 use dure_app::app_sign_in::relay::{
     AnswerV1 as Answer, CAPABILITY, CUSTOM_CAPABILITY, ISSUES_CAPABILITY, MAX_CUSTOM_ACCOUNTS,
     MAX_ISSUE_ACCOUNTS, MAX_MAIL_ACCOUNTS, MAX_QUERY_BYTES, ServiceV1 as Service,
-    SnapshotV1 as Snapshot, WRITE_CAPABILITY,
+    SnapshotV1 as Snapshot, WITHDRAW_CAPABILITY, WRITE_CAPABILITY,
 };
 use dure_backend_client::{WipedBytes, local_stream::LocalStream, peer, read_bounded_line};
 use serde_json::json;
@@ -37,6 +37,7 @@ fn install<'a>(
     scope_id: &str,
     catalog: &ProjectCatalog,
     writer: Option<&peer::Program>,
+    withdrawals: bool,
 ) -> Option<Registered<'a>> {
     let count = |service| {
         snapshot
@@ -71,6 +72,7 @@ fn install<'a>(
             account: grant.account,
             projects: grant.projects,
             desktop: desktop.clone(),
+            withdrawals,
             writer: writer.filter(|_| grant.service == Service::Custom).cloned(),
         };
         if next.insert(grant.connection_id, Arc::new(entry)).is_some() {
@@ -128,11 +130,8 @@ pub(crate) async fn register(
     }
     let (send, mut jobs) = super::queue();
     let catalog = crate::projects_catalog_before_effects(state).await.ok()?;
-    let writes = request
-        .expected
-        .required_capabilities
-        .iter()
-        .any(|cap| cap == WRITE_CAPABILITY);
+    let required = &request.expected.required_capabilities;
+    let writes = required.iter().any(|cap| cap == WRITE_CAPABILITY);
     let _registered = install(
         &state.mail,
         snapshot,
@@ -140,6 +139,7 @@ pub(crate) async fn register(
         &state.scope_id,
         &catalog,
         opened.filter(|_| writes),
+        required.iter().any(|cap| cap == WITHDRAW_CAPABILITY),
     )?;
     let hello = backend_request_response(
         &state.descriptor,
@@ -268,6 +268,7 @@ mod tests {
                 scope_id,
                 catalog,
                 None,
+                false,
             )
         };
         let custom = |count| {

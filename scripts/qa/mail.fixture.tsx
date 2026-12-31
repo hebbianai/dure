@@ -47,6 +47,7 @@ const editor = managedAgentFixture({ name: "Editor", projectId: garden.id });
 const write = scene.startsWith("write-");
 if (write) {
 	const status = scene === "write-allowed" ? "allowed" : scene === "write-denied" ? "denied"
+		: scene === "write-withdrawn" ? "withdrawn"
 		: scene === "write-reconnect" ? "reconnect" : scene === "write-refused" ? "refused"
 		: scene === "write-uncertain" ? "uncertain" : "waiting";
 	useStore.setState({ agents: [editor], projects: [{ id: garden.id, name: "Garden", path: "/garden", kind: "local", isRepo: true }] });
