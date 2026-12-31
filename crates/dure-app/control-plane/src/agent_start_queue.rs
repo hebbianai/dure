@@ -213,7 +213,7 @@ impl HostReader for QueueTerminalReader {
     }
 
     fn read(&mut self, _: &ServiceState, r: &HostReading) {
-        if r.working() {
+        if r.turn_running() {
             self.seen.insert(r.agent_id.clone());
         }
     }
