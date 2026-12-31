@@ -89,7 +89,7 @@ interface ComposerProps {
 
 /** The same box holds the first draft before it has a conversation to post to. */
 export function MessageComposer({
-	here, channel, controls, send, placeholder, to, extraControl, focusRequested, onFocusRequestHandled, fileContext, layout = "start", focusOnSubmit,
+	here, channel, controls, send, placeholder, to, extraControl, focusRequested, onFocusRequestHandled, fileContext, layout = "start", focusOnSubmit, directOnly,
 }: ComposerProps & {
 	here: DraftPlace;
 	layout?: ChatColumnLayout;
@@ -97,10 +97,14 @@ export function MessageComposer({
 	controls: ReturnType<typeof composerControls>;
 	send: () => Promise<unknown>;
 	focusOnSubmit?: boolean;
+	directOnly?: boolean;
 }) {
 	const { snapshot, actions, conversation, threadRoot, organization, place, replies } = channel ?? {};
 	const { body: draft, chosen, files, answers, notice, sending } = useComposerDrafts((state) => draftAt(state, here));
-	const { change, leave } = useComposerDrafts.getState();
+	const { change: update, leave } = useComposerDrafts.getState();
+	const change: typeof update = directOnly
+		? (place, edit) => update(place, (draft) => ({ ...edit(draft), directOnly: true }))
+		: update;
 	const changeDraft = (changed: Partial<ComposerDraft>) => change(here, () => changed);
 	const setDraft = (body: string) => changeDraft({ body });
 	const setNotice = (said: TeamNotice | undefined) => changeDraft({ notice: said });
