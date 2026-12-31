@@ -23,6 +23,17 @@ function modelLine(label, model, complete) {
   return [label, n("calls"), n("input"), n("cached"), n("cacheWrite"), n("output"), portion, forks];
 }
 
+function compactionLines(rows, detail) {
+  if (!detail) return;
+  const { count: stops, paired, medianBeforeTokens, medianAfterTokens, intervals, medianIntervalMs: ms } = detail;
+  const sizes = paired ? `${count.format(medianBeforeTokens)} → ${count.format(medianAfterTokens)}` : "—";
+  rows.push([`    Median input before → after: ${sizes} (${paired}/${stops} paired)`]);
+  if (intervals) {
+    const elapsed = ms < 60_000 ? `${count.format(ms / 1000)} s` : `${count.format(ms / 60_000)} min`;
+    rows.push([`    Median time between compactions: ${elapsed} (n=${intervals})`]);
+  }
+}
+
 function columns(rows) {
   const widths = rows[0].map((_, i) => i && Math.max(...rows.map((line) => line[i]?.length ?? 0)));
   const width = 80 - widths.reduce((n, w) => n + w + 2, -2);
@@ -64,7 +75,11 @@ export function agentLines(current, hours, backend) {
       const m = pair[0] ?? pair[1];
       const model = m.model ?? "Unknown model";
       rows.push(modelLine(`  ${m.providerId} · ${model}`, pair[0], current.complete));
-      if (current.previous) rows.push(modelLine("    previous", pair[1], current.previous.complete));
+      compactionLines(rows, pair[0]?.compaction);
+      if (current.previous) {
+        rows.push(modelLine("    previous", pair[1], current.previous.complete));
+        compactionLines(rows, pair[1]?.compaction);
+      }
     }
   }
   const period = current.previous ? `last ${hours}h and previous ${hours}h` : `last ${hours}h`;
