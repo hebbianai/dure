@@ -60,11 +60,18 @@ pub(super) struct Connection {
     pub desktop: mpsc::Sender<Job>,
 }
 
+pub(super) const OPERATIONS: [&str; 7] = [
+    OPERATION,
+    LIST,
+    SEARCH,
+    GET_ISSUE,
+    SEARCH_ISSUES,
+    LIST_TOOLS,
+    CALL_TOOL,
+];
+
 pub(super) fn operation(name: &str) -> bool {
-    matches!(
-        name,
-        OPERATION | LIST | SEARCH | GET_ISSUE | SEARCH_ISSUES | LIST_TOOLS | CALL_TOOL
-    )
+    OPERATIONS.contains(&name)
 }
 
 #[derive(Deserialize)]
