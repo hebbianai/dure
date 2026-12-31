@@ -32,6 +32,7 @@ pub(super) struct ProfileFit {
     /// Reading and editing the lists is separate from starting by kind.
     stores_work_levels: bool,
     offers_work_level_choice: bool,
+    offers_queued_work_level_choice: bool,
 }
 
 /// Every capability a request or a subscription from one of the app's
@@ -52,6 +53,10 @@ pub(super) fn profile_fit(expected: &ExpectedBackend) -> ProfileFit {
     let offers_provider_choice = declares(SUGGEST_PROVIDER)
         && declares("agent_spawn.provider_choice.v1")
         && declares("agent_spawn.start.v1");
+    let offers_work_level_choice =
+        offers_provider_choice && declares(dure_backend_client::WORK_LEVEL_CAPABILITY);
+    let protocol_supported = compare_version(&expected.protocol.minimum, &APP_PROTOCOL).is_le()
+        && compare_version(&expected.protocol.maximum, &APP_PROTOCOL).is_ge();
     ProfileFit {
         missing_capabilities: app_capabilities()
             .into_iter()
@@ -60,10 +65,12 @@ pub(super) fn profile_fit(expected: &ExpectedBackend) -> ProfileFit {
         takes_folder_answers: declares(FOLDER_ANSWERS),
         stores_work_levels: declares(WORK_LEVELS),
         offers_provider_choice,
-        offers_work_level_choice: offers_provider_choice
-            && declares(dure_backend_client::WORK_LEVEL_CAPABILITY),
-        protocol_supported: compare_version(&expected.protocol.minimum, &APP_PROTOCOL).is_le()
-            && compare_version(&expected.protocol.maximum, &APP_PROTOCOL).is_ge(),
+        offers_work_level_choice,
+        offers_queued_work_level_choice: protocol_supported
+            && offers_work_level_choice
+            && declares(dure_app::AGENT_START_QUEUE_CAPABILITY)
+            && declares(dure_app::QUEUED_WORK_LEVEL_CAPABILITY),
+        protocol_supported,
     }
 }
 
@@ -113,6 +120,7 @@ mod tests {
                 offers_provider_choice: true,
                 stores_work_levels: true,
                 offers_work_level_choice: true,
+                offers_queued_work_level_choice: true,
             }
         );
     }
@@ -160,6 +168,7 @@ mod tests {
                 offers_provider_choice: true,
                 stores_work_levels: true,
                 offers_work_level_choice: true,
+                offers_queued_work_level_choice: true,
             }
         );
     }
@@ -179,6 +188,7 @@ mod tests {
                 offers_provider_choice: true,
                 stores_work_levels: true,
                 offers_work_level_choice: true,
+                offers_queued_work_level_choice: true,
             }
         );
     }
@@ -190,6 +200,7 @@ mod tests {
         let fit = profile_fit(&expected(older, (1, 0), (1, 0)));
         assert!(!fit.stores_work_levels);
         assert!(fit.offers_provider_choice);
+        assert!(fit.offers_queued_work_level_choice);
         assert!(fit.missing_capabilities.is_empty());
     }
 
@@ -200,7 +211,23 @@ mod tests {
         let fit = profile_fit(&expected(older, (1, 0), (1, 0)));
         assert!(fit.stores_work_levels && fit.offers_provider_choice);
         assert!(!fit.offers_work_level_choice);
+        assert!(!fit.offers_queued_work_level_choice);
         assert!(fit.missing_capabilities.is_empty());
+    }
+
+    #[test]
+    fn a_direct_start_by_kind_still_fits_without_either_queue_capability() {
+        for absent in [
+            dure_app::AGENT_START_QUEUE_CAPABILITY,
+            dure_app::QUEUED_WORK_LEVEL_CAPABILITY,
+        ] {
+            let mut older = this_release();
+            older.retain(|cap| cap != absent);
+            let fit = profile_fit(&expected(older, (1, 0), (1, 0)));
+            assert!(fit.offers_work_level_choice);
+            assert!(!fit.offers_queued_work_level_choice);
+            assert!(fit.missing_capabilities.is_empty());
+        }
     }
 
     #[test]
@@ -211,6 +238,7 @@ mod tests {
             let fit = profile_fit(&expected(older, (1, 0), (1, 0)));
             assert!(!fit.offers_provider_choice);
             assert!(!fit.offers_work_level_choice);
+            assert!(!fit.offers_queued_work_level_choice);
             assert!(fit.missing_capabilities.is_empty());
         }
     }
@@ -251,11 +279,12 @@ mod tests {
             ((2, 0), (2, 0), false),
             ((0, 1), (0, 9), false),
         ] {
+            let fit = profile_fit(&expected(this_release(), minimum, maximum));
             assert_eq!(
-                profile_fit(&expected(this_release(), minimum, maximum)).protocol_supported,
-                supported,
+                fit.protocol_supported, supported,
                 "{minimum:?}..{maximum:?}"
             );
+            assert_eq!(fit.offers_queued_work_level_choice, supported);
         }
     }
 }
