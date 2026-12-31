@@ -454,43 +454,32 @@ pub(super) async fn seed_large_history(store: &SqliteDomainStore) {
 }
 
 #[tokio::test]
-async fn background_batches_yield_to_the_last_list_reader_before_taking_a_permit() {
-    use crate::agent_history_index::prepare;
-    use std::time::Duration;
+async fn queued_background_batches_yield_until_the_last_list_reader_leaves() {
+    use std::task::{Context, Waker};
 
     let root = TempDir::new().unwrap();
     let store = moved_into_chat(&root).await;
-    seed_large_history(&store).await;
-    let binding = interaction_binding();
-    let id = &binding.interaction_session_id;
-    let cursor = AgentTimelineCursorV1 {
-        epoch: binding.timeline_epoch,
-        sequence: 576,
-    };
+    let mut context = Context::from_waker(Waker::noop());
+    let busy = store.history_batches.acquire_many(2).await.unwrap();
+    let check = store.history_batch(true);
+    tokio::pin!(check);
+    assert!(check.as_mut().poll(&mut context).is_pending());
+
+    // Both lists start after the check is queued. It must release its
+    // permit until both leave. A small attachment can still proceed.
     let first = store.reading_agent_list();
     let second = store.reading_agent_list();
-    let check = prepare(&store, id, &cursor, true);
-    tokio::pin!(check);
-    // Poll through the first await. The check must leave both permits for
-    // synchronous attachments, even after one of the readers leaves.
+    drop(busy);
     for reader in [first, second] {
-        tokio::select! {
-            biased;
-            result = &mut check => panic!("indexed during a list: {result:?}"),
-            () = std::future::ready(()) => {}
-        }
+        assert!(check.as_mut().poll(&mut context).is_pending());
         assert!(store.history_batches.try_acquire_many(2).is_ok());
+        let attach = store.history_batch(false);
+        tokio::pin!(attach);
+        assert!(attach.as_mut().poll(&mut context).is_ready());
         drop(reader);
     }
-    tokio::time::timeout(Duration::from_secs(3), check)
-        .await
-        .unwrap()
-        .unwrap();
-    let high: i64 = sqlx::query_scalar("SELECT MAX(sequence) FROM agent_history_index")
-        .fetch_one(&store.pool)
-        .await
-        .unwrap();
-    assert_eq!(high, cursor.sequence);
+    // Ready on the very next poll, without waiting for the fallback timer.
+    assert!(check.poll(&mut context).is_ready());
 }
 
 #[tokio::test]

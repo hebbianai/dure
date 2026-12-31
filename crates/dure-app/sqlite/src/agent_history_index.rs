@@ -178,10 +178,31 @@ pub(crate) async fn extend(
 impl crate::SqliteDomainStore {
     /// Tell background history checks that a list is making many short reads.
     /// The last reader leaving (also on cancellation) wakes them. A reader
-    /// never waits for a batch, another reader, or a writer.
+    /// never has to wait to register its interest.
     #[must_use]
     pub fn reading_agent_list(&self) -> impl Drop {
         self.agent_lists.subscribe()
+    }
+
+    pub(super) async fn history_batch(&self, background: bool) -> tokio::sync::SemaphorePermit<'_> {
+        use tokio::time::{Duration, Instant, timeout_at};
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            let batch = self
+                .history_batches
+                .acquire()
+                .await
+                .expect("the store never closes the history semaphore");
+            // A list may have started while we were queued. Give the permit
+            // back before waiting so small synchronous attachments can run.
+            if !background || self.agent_lists.receiver_count() == 0 || Instant::now() >= deadline {
+                return batch;
+            }
+            drop(batch);
+            // Keep one deadline across overlapping lists so checks make progress.
+            let _ = timeout_at(deadline, self.agent_lists.closed()).await;
+        }
     }
 }
 
@@ -194,20 +215,7 @@ pub(crate) async fn prepare(
     background: bool,
 ) -> Result<(), DomainStoreErrorV1> {
     while let Some(last) = crate::schema::retry_busy_start(store.busy_retry_delays, || async {
-        if background && store.agent_lists.receiver_count() != 0 {
-            // Yield before taking a permit or a connection. Even overlapping
-            // lists cannot stop a check indefinitely or delay a small attach.
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                store.agent_lists.closed(),
-            )
-            .await;
-        }
-        let _batch = store
-            .history_batches
-            .acquire()
-            .await
-            .expect("the store never closes the history semaphore");
+        let _batch = store.history_batch(background).await;
         extend(&store.pool, id, tail.epoch.as_str(), tail.sequence).await
     })
     .await?
