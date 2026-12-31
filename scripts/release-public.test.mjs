@@ -1047,7 +1047,7 @@ describe("a Beta builds main's newest commit its checks reached, not one with a 
       workflow_runs: queue.map(([sha, base]) => done(sha, `gh-readonly-queue/main/pr-2866-${base}`, "merge_group")),
     },
   });
-  // main: green (v0.2.28's source, tagged here as its tag), first, head; main's
+  // main: v0.2.28's source (tagged here as its tag), green, first, head; main's
   // runs on the last two failed, as every other run of the fixture does.
   // `changing` is a file first writes, `edit` what else it changes.
   const beta = ({ changing, edit } = {}) => {
@@ -1057,8 +1057,8 @@ describe("a Beta builds main's newest commit its checks reached, not one with a 
       value.git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", message);
       return value.git("rev-parse", "HEAD");
     };
-    const green = value.sourceSha;
-    value.git("tag", "v0.2.28", green);
+    value.git("tag", "v0.2.28", value.sourceSha);
+    const green = commit("green");
     if (changing) {
       fs.mkdirSync(path.dirname(path.join(value.repo, changing)), { recursive: true });
       fs.writeFileSync(path.join(value.repo, changing), "// changed\n");
@@ -1218,11 +1218,35 @@ describe("a Beta builds main's newest commit its checks reached, not one with a 
     expect(writes(value)).toEqual([]);
   });
 
+  test("starts no version when the newest release already has the commit it would build (v0.3.127)", () => {
+    const { value, green, first, head } = beta();
+    const released = value.sourceSha;
+    // Main's checks reach no further than v0.2.28's own source.
+    value.change({ routes: checks({ main: [released] }) });
+    const result = value.run(script, "preflight");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      `release_beta_source_required: v0.2.28 already has ${released}, the newest commit a Beta could build`,
+    );
+    expect(result.stderr).toContain(`Not building ${head}: release_beta_ci_required: ${head} (main's checks reach ${released})`);
+    expect(writes(value)).toEqual([]);
+    // Once a commit above it is checked, that one is built.
+    value.change({ routes: checks({ main: [released, green] }) });
+    expect(chosen(value).sourceSha).toBe(green);
+    // Nor is a commit below the release's source: v0.2.28 came from first.
+    value.git("tag", "--force", "v0.2.28", first);
+    const below = value.run(script, "preflight");
+    expect(below.status).toBe(1);
+    expect(below.stderr).toContain(`release_beta_source_required: v0.2.28 already has ${first}`);
+    expect(writes(value)).toEqual([]);
+  });
+
   test("refuses without a green run of main within reach, and when GitHub can't be read", () => {
     const { value, first, head } = beta();
     value.change({ routes: checks({ queue: [[first, value.sourceSha], [head, first]] }) });
     const result = value.run(script, "preflight");
-    expect(result.stderr).toContain("release_beta_source_required: none of main's newest");
+    // The walk ends at v0.2.28's own source, which nothing above it on main passed.
+    expect(result.stderr).toContain(`release_beta_source_required: v0.2.28 already has ${value.sourceSha}`);
     expect(result.stderr).toContain(`release_beta_ci_required: ${head} (no successful run of main within reach)`);
     value.change({ routes: { ...checks(), [listed("merge_group")]: 502 } });
     expect(value.run(script, "preflight").status).toBe(1);

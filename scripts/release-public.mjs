@@ -165,7 +165,7 @@ function requireReleaseAdmin() {
 }
 
 const {
-  contains, exactCi, newestBetaSource, releaseCommitsCi, requirePublishableSource, firstParents, followedTag, sourceCi,
+  contains, exactCi, newestBetaSource, releaseCommitsCi, requirePublishableSource, firstParents, followedTag, sourceCi, tagHas,
 } = releaseSourceChecks({
   gh, api, git, run, repository: RELEASE_REPOSITORY,
 });
@@ -230,9 +230,12 @@ function preflight() {
   } else if (process.env.RELEASE_VERIFICATION === "beta") {
     // A Beta of main builds main's newest checked commit, so no merge waits
     // for a release (#2866). The version a Beta follows decides whether the
-    // checks changed since: the newest release in main's history.
+    // checks changed since: the newest release in main's history. That
+    // release already has its source and what is below it: no new version.
+    const released = followedTag(published ?? versionsAt(workflowSha)[0], workflowSha);
     sourceSha = newestBetaSource(firstParents(workflowSha, BETA_SOURCE_DEPTH), {
       since: (sha) => followedTag(published ?? versionsAt(sha)[0], workflowSha),
+      released: (sha) => (tagHas(released, sha) ? released : undefined),
       log: (line) => console.error(line),
     });
   } else {
