@@ -144,7 +144,7 @@ pub(crate) async fn register(
     let hello = backend_request_response(
         &state.descriptor,
         &request.request_id,
-        Ok(json!({"schemaVersion":1})),
+        Ok(json!({"schemaVersion":1,"writeUpdates":writes})),
     );
     let mut bytes = serde_json::to_vec(&hello).ok()?;
     bytes.push(b'\n');
@@ -176,7 +176,8 @@ pub(crate) async fn register(
             .ok()??;
         // An app whose sign-in ended says so and leaves.
         if peer::desktop(desktop.get_ref()).as_ref() != Some(&signed)
-            || !(matches!(answer, Answer::Unavailable) || nothing_more(&desktop))
+            || !(matches!(answer, Answer::Unavailable | Answer::Reconnect)
+                || nothing_more(&desktop))
         {
             return None;
         }

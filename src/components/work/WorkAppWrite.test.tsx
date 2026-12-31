@@ -4,7 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkReviewAsks } from "@/components/work/WorkAgentAsks";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
+import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import type { AppWriteRequest } from "@/lib/ipc/appWrites";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -42,6 +43,9 @@ it("shows service text as data and names the local agent, project and full addre
 	const { container } = render(<WorkReviewAsks agent={agent} />);
 	expect(readNeedsPerson().get(agent.id)).toEqual({ reason: "approval", sinceMs: request.askedMs });
 	expect(screen.getByRole("heading").textContent).toContain("Notes · comment");
+	expect(screen.getByRole("heading").textContent).toContain(t("work.appWrite.asked", {
+		time: dayAndClockIn(currentLang(), request.askedMs, Date.now()),
+	}));
 	expect(screen.getByText(request.address)).toBeTruthy();
 	expect(container.textContent).toContain(t("work.appWrite.warning", { agent: "Editor" }));
 	expect(container.textContent).toContain(t("work.appWrite.question", { project: "Garden" }));
@@ -70,6 +74,26 @@ it("holds a new request, rejects a press started before the hold ended and answe
 	expect(answer).toHaveBeenCalledExactlyOnceWith("b".repeat(32), true);
 });
 
+it("allows a new press only when the desktop confirms nothing was sent", async () => {
+	answer.mockResolvedValueOnce(false);
+	render(<WorkReviewAsks agent={agent} />);
+	stand();
+	await act(async () => { fireEvent.click(allow()); });
+	expect(screen.getByRole("alert").textContent).toBe(t("work.appWrite.offline", { button: t("agents.chat.allow") }));
+	expect(answer).toHaveBeenCalledTimes(1);
+	await act(async () => { fireEvent.click(allow()); });
+	expect(answer).toHaveBeenCalledTimes(2);
+});
+
+it("an offline denial never suggests allowing the request", async () => {
+	answer.mockResolvedValueOnce(false);
+	render(<WorkReviewAsks agent={agent} />);
+	stand();
+	const button = t("agents.chat.deny");
+	await act(async () => { fireEvent.click(screen.getByRole("button", { name: button })); });
+	expect(screen.getByRole("alert").textContent).toBe(t("work.appWrite.offline", { button }));
+});
+
 it("denies only the shown request and never repeats an unconfirmed answer", async () => {
 	answer.mockRejectedValueOnce(new Error("private information"));
 	render(<WorkReviewAsks agent={agent} />);
@@ -80,11 +104,11 @@ it("denies only the shown request and never repeats an unconfirmed answer", asyn
 	expect(answer).toHaveBeenCalledExactlyOnceWith(request.id, false);
 });
 
-it.each(["sending", "allowed", "denied", "expired", "changed", "noAccess", "uncertain"] as const)(
+it.each(["sending", "allowed", "denied", "reconnect", "refused", "changed", "noAccess", "uncertain"] as const)(
 	"withdraws attention and both choices for %s", (status) => {
 		render(<WorkReviewAsks agent={agent} />);
 		update({ status, answeredMs: 2234 });
-		expect(screen.getByRole("status").textContent).toContain(t(`work.appWrite.${status}`, { agent: agent.name }));
+		expect(screen.getByRole("status").textContent).toContain(t(`work.appWrite.${status}`, { agent: agent.name, name: request.name }));
 		expect(screen.queryByRole("button")).toBeNull();
 		expect(readNeedsPerson().has(agent.id)).toBe(false);
 		expect(answer).not.toHaveBeenCalled();

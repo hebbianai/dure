@@ -10,9 +10,9 @@ use dure_app::app_sign_in::{
     relay::{
         ActionV1 as Action, AnswerV1 as Answer, CUSTOM_CAPABILITY, ISSUES_CAPABILITY,
         MAX_HEADER_BYTES, MAX_QUERY_BYTES, MAX_THREADS, ProjectV1 as Project, QueryV1 as Query,
-        ServiceV1 as Service, WRITE_CAPABILITY, WriteCallerV1, issues_fit, messages_fit,
-        tool_result_fit, tools_fit, valid_issue_id, valid_search, valid_tool_arguments,
-        valid_tool_name,
+        ServiceV1 as Service, WRITE_CAPABILITY, WriteCallerV1, WriteCheckV1, issues_fit,
+        messages_fit, tool_result_fit, tools_fit, valid_issue_id, valid_search,
+        valid_tool_arguments, valid_tool_name,
     },
 };
 use dure_app::{
@@ -251,6 +251,8 @@ pub(super) async fn check_write(
     struct Check {
         schema_version: u16,
         caller: WriteCallerV1,
+        #[serde(default)]
+        check: WriteCheckV1,
         project: Project,
         connection_id: ConnectionIdV1,
     }
@@ -274,27 +276,115 @@ pub(super) async fn check_write(
         process_id: owner.pid,
         start_marker: owner.start_marker,
     };
+    let verify_grant = || {
+        if !state.is_mutation_authority()
+            || !state
+                .mail
+                .read()
+                .map_err(|_| unavailable())?
+                .get(&check.connection_id)
+                .is_some_and(|connection| {
+                    connection.service == Service::Custom
+                        && connection.writer.as_ref() == Some(desktop)
+                        && connection.projects.contains(&check.project)
+                })
+        {
+            return Err(unavailable());
+        }
+        Ok(())
+    };
+    if matches!(check.check, WriteCheckV1::Waiting) {
+        verify_grant()?;
+        // A timeout or an unreadable host is not an exit.
+        let ended = match current_binding(state, &owner.agent).await {
+            CurrentBinding::Chat => true,
+            CurrentBinding::Terminal(bound) if bound != owner.session => true,
+            _ => {
+                crate::agent_process::session_root(state, &owner.agent)
+                    .await
+                    .is_ok_and(|now| now != root)
+                    || crate::agent_inbox::inspect(state, &owner.session)
+                        .await
+                        .is_ok_and(|session| session.lifecycle == "exited")
+            }
+        };
+        return Ok(json!({"schemaVersion":1,"ended":ended}));
+    }
+    let closed = matches!(check.check, WriteCheckV1::Closed(_));
+    let wake = if let WriteCheckV1::Answered(id) | WriteCheckV1::Closed(id) = check.check {
+        use crate::{agent_inbox::AgentInbox, child_result_delivery::ChildParent};
+        if !valid_ticket(&id) {
+            return Err(unavailable());
+        }
+        let recipient = ChildParent::Session(owner.session.clone());
+        Some((
+            AgentInbox::of(state, &recipient)
+                .await?
+                .ok_or_else(unavailable)?,
+            id,
+        ))
+    } else {
+        let session = crate::agent_inbox::inspect(state, &owner.session).await?;
+        if session.lifecycle == "exited" || session.health != "healthy" {
+            return Err(unavailable());
+        }
+        None
+    };
     let peer = personal_secret::Peer(root.clone());
     let current = caller(state, &peer, &owner.session)
         .await
         .ok_or_else(unavailable)?;
-    if current.agent != owner.agent
-        || current.root != root
-        || current.project != check.project
-        || !state.is_mutation_authority()
-        || !state
-            .mail
-            .read()
-            .map_err(|_| unavailable())?
-            .get(&check.connection_id)
-            .is_some_and(|connection| {
-                connection.service == Service::Custom
-                    && connection.writer.as_ref() == Some(desktop)
-                    && connection.projects.contains(&current.project)
-            })
-    {
+    if current.agent != owner.agent || current.root != root || current.project != check.project {
         return Err(unavailable());
     }
+    if let Some((inbox, id)) = wake {
+        use crate::agent_inbox::{Hearing, InboxMessage, InboxMessageIds};
+        let (title, markdown) = if closed {
+            // The original grant may be gone. This fixed notice cannot
+            // authorize a call or tell the agent to look up a lost ticket.
+            let connections = state.mail.read().map_err(|_| unavailable())?;
+            if !state.is_mutation_authority()
+                || connections.get(&check.connection_id).is_some_and(|c| {
+                    c.service != Service::Custom || c.writer.as_ref() != Some(desktop)
+                })
+                || connections
+                    .values()
+                    .filter_map(|c| c.writer.as_ref())
+                    .any(|writer| writer != desktop)
+            {
+                return Err(unavailable());
+            }
+            (
+                "Work closed your app request.",
+                "Nothing was sent. List the apps again before a new request.",
+            )
+        } else {
+            verify_grant()?;
+            (
+                "Work answered your app request",
+                "If the request is still pending, use apps_write result with your original ticket. Do not repeat the action.",
+            )
+        };
+        // No ticket, approval ID, service text or result belongs in the inbox.
+        inbox
+            .deliver(
+                state,
+                InboxMessage {
+                    ids: InboxMessageIds {
+                        interaction_id: format!("apps-answer-{id}"),
+                        input_id: format!("apps-answer-{id}"),
+                    },
+                    title: title.into(),
+                    markdown: markdown.into(),
+                    from: None,
+                    hearing: Hearing::NextStep,
+                    chat_notice: None,
+                },
+            )
+            .await?;
+        return Ok(json!({"schemaVersion":1,"notified":true}));
+    }
+    verify_grant()?;
     Ok(json!({"schemaVersion":1,"current":true}))
 }
 
@@ -452,7 +542,7 @@ pub(super) async fn dispatch(
     // A lost reply can leave a card in Work. Never tell a caller it can
     // safely repeat that request once it has reached the desktop.
     let lost = || {
-        if name == REQUEST_WRITE {
+        if matches!(name, REQUEST_WRITE | FINISH_WRITE) {
             BackendDispatchError::terminal("backend_operation_failed")
         } else {
             retry()
@@ -463,6 +553,16 @@ pub(super) async fn dispatch(
     // refusal. No account or mail data is returned on this path.
     if matches!(answer, Answer::Unavailable) {
         return Err(unavailable());
+    }
+    // An expired sign-in removes the registration immediately. Report only
+    // the refusal, without any account label or service data.
+    if matches!(name, REQUEST_WRITE | FINISH_WRITE) && matches!(answer, Answer::Reconnect) {
+        if !state.is_mutation_authority()
+            || caller(state, peer, &body.session).await != Some(before)
+        {
+            return Err(lost());
+        }
+        return Ok(json!({"schemaVersion":1,"connectionId":id,"status":"reconnect"}));
     }
     if caller(state, peer, &body.session).await != Some(before)
         || !state.is_mutation_authority()
@@ -483,9 +583,17 @@ pub(super) async fn dispatch(
         }
         (
             REQUEST_WRITE | FINISH_WRITE,
-            status @ (Answer::Declined | Answer::NoAccess | Answer::Uncertain | Answer::Changed),
+            status @ (Answer::Declined
+            | Answer::NoAccess
+            | Answer::Reconnect
+            | Answer::Uncertain
+            | Answer::Changed),
         ) => {
             result["status"] = json!(status);
+        }
+        (FINISH_WRITE, Answer::Refused(reason)) if tool_result_fit(&reason) => {
+            result["status"] = json!("refused");
+            result["reason"] = json!(reason.text);
         }
         (CALL_TOOL | FINISH_WRITE, Answer::ToolResult(output)) if tool_result_fit(&output) => {
             result["toolResult"] = json!(output);

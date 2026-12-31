@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Webview};
+use zeroize::Zeroizing;
 
 // Never exchange the same refresh token twice or revoke its predecessor while
 // the replacement is being saved, without letting one slow connection block others.
@@ -95,10 +96,10 @@ fn access<T>(
         });
     }
     let accounts = &mut guard.as_mut().ok_or(STORAGE)?.accounts;
-    let before = accounts.revision;
+    let before = accounts.last_revision;
     let result = f(accounts);
-    if accounts.revision != before {
-        writes::withdraw(app);
+    if accounts.last_revision != before {
+        writes::revalidate(app, accounts);
         notify();
         let _ = app.emit("mail-connections-changed", ());
     }
@@ -121,106 +122,148 @@ fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
     })
 }
 
+type Token = Zeroizing<Vec<u8>>;
+
+struct TokenRequest<'a> {
+    id: &'a ConnectionIdV1,
+    service: Service,
+    project: &'a relay::Project,
+    deadline: Instant,
+}
+
+impl TokenRequest<'_> {
+    fn token(
+        &self,
+        app: &AppHandle,
+        revision: &mut Option<u64>,
+        force: bool,
+        mut unavailable: impl FnMut(),
+    ) -> std::result::Result<Token, oauth::Error> {
+        self.prepare(
+            revision,
+            |expected, fresh| {
+                access(
+                    app,
+                    || {},
+                    |book| book.for_call(self.id, self.service, self.project, expected, fresh),
+                )
+                .inspect_err(|cause| {
+                    if *cause == "unavailable" {
+                        unavailable();
+                    }
+                })
+            },
+            |token| match self.service {
+                Service::Mail => Ok(None),
+                Service::Issues => oauth::refresh_issues(token, force, self.deadline),
+                Service::Custom => oauth::custom::refresh(token, force, self.deadline),
+            },
+        )
+    }
+
+    fn prepare(
+        &self,
+        revision: &mut Option<u64>,
+        mut load: impl FnMut(Option<u64>, Option<oauth::Authorized>) -> Result<(u64, Token)>,
+        refresh: impl FnOnce(&[u8]) -> std::result::Result<Option<oauth::Authorized>, oauth::Error>,
+    ) -> std::result::Result<Token, oauth::Error> {
+        use oauth::Error;
+        let lock = match self.service {
+            Service::Mail => None,
+            Service::Issues | Service::Custom => {
+                Some(renewal_lock(self.id).map_err(|_| Error::Unavailable)?)
+            }
+        };
+        let _guard = match &lock {
+            Some(mutex) => Some(mutex.lock().map_err(|_| Error::Unavailable)?),
+            None => None,
+        };
+        let (before, token) = load(*revision, None).map_err(|_| Error::Unavailable)?;
+        *revision = Some(before);
+        if Instant::now() >= self.deadline {
+            return Err(Error::Timeout);
+        }
+        let Some(fresh) = refresh(&token)? else {
+            return Ok(token);
+        };
+        let (_, saved) = load(*revision, Some(fresh)).map_err(|_| Error::Unavailable)?;
+        if Instant::now() >= self.deadline {
+            return Err(Error::Timeout);
+        }
+        Ok(saved)
+    }
+}
+
+// Renew the existing sign-in at most once, before inspecting and calling
+// the approved tool. Only reads can retry after an unauthorized response.
+fn write_token(
+    app: &AppHandle,
+    id: &ConnectionIdV1,
+    project: &relay::Project,
+    revision: u64,
+    deadline: Instant,
+) -> std::result::Result<Token, oauth::Error> {
+    TokenRequest {
+        id,
+        service: Service::Custom,
+        project,
+        deadline,
+    }
+    .token(app, &mut Some(revision), false, || {})
+}
+
 // The service call never holds the state lock. A grant or session change
 // during the call discards even a successful result. A renewed sign-in that
 // arrives after the caller's read deadline is still saved for the next read.
-fn read(app: &AppHandle, query: Query, deadline: Instant, live: &std::sync::Weak<()>) -> Answer {
+fn read(
+    app: &AppHandle,
+    query: Query,
+    deadline: Instant,
+    live: &std::sync::Weak<writes::Relay>,
+) -> Answer {
     if let Action::FinishWrite { caller, ticket } = &query.action {
-        return writes::result(app, &query, caller, ticket);
+        return writes::result(&app.state::<Mail>(), &query, caller, ticket);
     }
     let mut marks = None;
     let id = &query.connection_id;
     let service = query.action.service();
     let mut revision = None;
     let mut load_failure = Answer::Retry;
-    let prepare = |force| {
-        let lock = match service {
-            Service::Mail => None,
-            Service::Issues | Service::Custom => {
-                Some(renewal_lock(id).map_err(|_| oauth::Error::Unavailable)?)
-            }
-        };
-        let _guard = match &lock {
-            Some(mutex) => Some(mutex.lock().map_err(|_| oauth::Error::Unavailable)?),
-            None => None,
-        };
-        let (before, token) = access(
-            app,
-            || {},
-            |book| {
-                if revision.is_some_and(|previous| previous != book.revision) {
-                    return Err("unavailable");
-                }
-                book.for_read(id, service, &query.project)
-            },
-        )
-        .map_err(|cause| {
-            if cause == "unavailable" {
-                load_failure = Answer::Unavailable;
-            }
-            oauth::Error::Unavailable
-        })?;
-        revision = Some(before);
-        if Instant::now() >= deadline {
-            return Err(oauth::Error::Timeout);
-        }
-        let renewed = match service {
-            Service::Mail => return Ok(token),
-            Service::Issues => oauth::refresh_issues(&token, force, deadline)?,
-            Service::Custom => oauth::custom::refresh(&token, force, deadline)?,
-        };
-        let Some(fresh) = renewed else {
-            return Ok(token);
-        };
-        // A concurrent project change or expired read deadline cancels this
-        // request, but the rotated grant must survive for the next read.
-        let saved = access(
-            app,
-            || {},
-            |book| {
-                let unchanged = book.revision == before;
-                if book.renew(id, fresh).is_err() && !book.find(id)?.renewal_pending() {
-                    return Err(STORAGE);
-                }
-                if !unchanged || !book.find(id)?.permits(service, &query.project) {
-                    return Err("unavailable");
-                }
-                revision = Some(book.revision);
-                book.token(id)
-            },
-        )
-        .map_err(|_| oauth::Error::Unavailable)?;
-        if Instant::now() >= deadline {
-            return Err(oauth::Error::Timeout);
-        }
-        Ok(saved)
-    };
-    let answer = with_token(
+    let request = TokenRequest {
+        id,
         service,
-        prepare,
-        |token: zeroize::Zeroizing<Vec<u8>>| match &query.action {
-            Action::Read(thread) => {
-                oauth::get_thread(&token, thread, deadline).map(Answer::Messages)
-            }
-            Action::Search(text) => {
-                oauth::search_threads(&token, text, deadline).map(Answer::Threads)
-            }
-            Action::RequestWrite { tool, .. } => {
-                marks = None;
-                oauth::custom::inspect(&token, tool, &mut marks, deadline)
-            }
-            action @ (Action::ListTools | Action::CallTool { .. } | Action::ListWrites) => {
-                oauth::custom::read(&token, action, deadline)
-            }
-            action => oauth::read_issues(&token, action, deadline).map(Answer::Issues),
-        },
-    );
+        project: &query.project,
+        deadline,
+    };
+    let prepare = |force| {
+        request.token(app, &mut revision, force, || {
+            load_failure = Answer::Unavailable
+        })
+    };
+    let answer = with_token(service, prepare, |token: Token| match &query.action {
+        Action::Read(thread) => oauth::get_thread(&token, thread, deadline).map(Answer::Messages),
+        Action::Search(text) => oauth::search_threads(&token, text, deadline).map(Answer::Threads),
+        Action::RequestWrite { tool, .. } => {
+            marks = None;
+            oauth::custom::inspect(&token, tool, &mut marks, deadline)
+        }
+        action @ (Action::ListTools | Action::CallTool { .. } | Action::ListWrites) => {
+            oauth::custom::read(&token, action, deadline)
+        }
+        action => oauth::read_issues(&token, action, deadline).map(Answer::Issues),
+    });
     let Some(revision) = revision else {
         return load_failure;
     };
-    let forbidden = matches!(answer, Err(oauth::Error::Forbidden));
-    let answer = finish(app, id, revision, answer);
-    if !matches!(query.action, Action::RequestWrite { .. }) {
+    let requesting = matches!(query.action, Action::RequestWrite { .. });
+    // The relay writes the expiration refusal before dropping its registration.
+    let answer = access(
+        app,
+        || {},
+        |book| finish(book, id, revision, requesting, answer),
+    )
+    .unwrap_or(Answer::Retry);
+    if !requesting {
         return answer;
     }
     match answer {
@@ -228,7 +271,6 @@ fn read(app: &AppHandle, query: Query, deadline: Instant, live: &std::sync::Weak
         Answer::Tools(tools) => {
             writes::ask(app, query, revision, live, tools, marks, deadline).unwrap_or(Answer::Retry)
         }
-        Answer::Retry if forbidden => Answer::NoAccess,
         other => other,
     }
 }
@@ -247,31 +289,29 @@ fn with_token<T>(
 }
 
 fn finish(
-    app: &AppHandle,
+    book: &mut Accounts<impl accounts::Vault>,
     id: &ConnectionIdV1,
     revision: u64,
+    requesting: bool,
     answer: std::result::Result<Answer, oauth::Error>,
-) -> Answer {
-    // The relay writes the expiration refusal before dropping its registration.
-    access(
-        app,
-        || {},
-        |book| {
-            if revision != book.revision {
-                return Err("unavailable");
+) -> Result<Answer> {
+    if revision != book.find(id)?.revision {
+        return Err("unavailable");
+    }
+    Ok(match answer {
+        Ok(response) => response,
+        Err(oauth::Error::Reconnect | oauth::Error::WrongAccount) => {
+            book.edit(id, |a| a.needs_sign_in = true)?;
+            if requesting {
+                Answer::Reconnect
+            } else {
+                Answer::Unavailable
             }
-            Ok(match answer {
-                Ok(response) => response,
-                Err(oauth::Error::Reconnect | oauth::Error::WrongAccount) => {
-                    book.edit(id, |a| a.needs_sign_in = true)?;
-                    Answer::Unavailable
-                }
-                Err(oauth::Error::TooLong) => Answer::TooLong,
-                Err(_) => Answer::Retry,
-            })
-        },
-    )
-    .unwrap_or(Answer::Retry)
+        }
+        Err(oauth::Error::Forbidden) if requesting => Answer::NoAccess,
+        Err(oauth::Error::TooLong) => Answer::TooLong,
+        Err(_) => Answer::Retry,
+    })
 }
 
 fn reason(error: oauth::Error) -> &'static str {

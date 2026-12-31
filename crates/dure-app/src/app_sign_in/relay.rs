@@ -70,6 +70,18 @@ pub struct QueryV1 {
     pub action: ActionV1,
 }
 
+/// The signed desktop checks liveness while a card waits, then asks the
+/// backend to wake just that session. Neither path can authorize a call.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum WriteCheckV1 {
+    #[default]
+    Current,
+    Waiting,
+    Answered(String),
+    Closed(String),
+}
+
 /// Filled by the backend after checking the local peer, session and agent.
 /// A pending request belongs to this exact process generation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -210,6 +222,8 @@ pub enum AnswerV1 {
     Declined,
     Uncertain,
     NoAccess,
+    Reconnect,
+    Refused(CustomToolResultV1),
     Changed,
 }
 

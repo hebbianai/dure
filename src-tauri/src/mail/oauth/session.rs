@@ -1,6 +1,9 @@
 //! One Streamable HTTP session per read. Custom endpoints prepare a newly
 //! resolved, pinned request at each step, including the notification.
-use super::{reads::rpc_result, Error, Instant, RequestBuilder, Response};
+use super::{
+    reads::{rpc_reply, rpc_result, RpcReply},
+    Error, Instant, RequestBuilder, Response,
+};
 use reqwest::header::HeaderValue;
 use serde_json::{json, Value};
 
@@ -41,7 +44,7 @@ fn send(request: RequestBuilder, deadline: Option<Instant>) -> Result<Response, 
     if reply.status() == 403 {
         return Err(Error::Forbidden);
     }
-    if !reply.status().is_success() {
+    if !reply.status().is_success() && reply.status() != 400 {
         return Err(Error::Unavailable);
     }
     Ok(reply)
@@ -95,21 +98,22 @@ impl<F: Fn() -> Result<RequestBuilder, Error>> Session<F> {
     }
 
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, Error> {
-        self.checked_request(method, params, || true)
+        self.checked_request(method, params, || Ok(()))?.success()
     }
 
     pub fn checked_request(
         &mut self,
         method: &str,
         params: Value,
-        current: impl FnOnce() -> bool,
-    ) -> Result<Value, Error> {
+        current: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<RpcReply, Error> {
         self.id += 1;
         let builder =
             self.prepare(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}))?;
-        if !current() || self.deadline.is_some_and(|end| Instant::now() >= end) {
+        current()?;
+        if self.deadline.is_some_and(|end| Instant::now() >= end) {
             return Err(Error::Unavailable);
         }
-        rpc_result(send(builder, self.deadline)?, self.id, self.deadline)
+        rpc_reply(send(builder, self.deadline)?, self.id, self.deadline)
     }
 }

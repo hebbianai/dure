@@ -6,7 +6,7 @@ import { asRecord } from "@/lib/payloadGuards";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 
-const statuses = ["waiting", "sending", "allowed", "denied", "expired", "changed", "noAccess", "uncertain"] as const;
+const statuses = ["waiting", "sending", "allowed", "denied", "reconnect", "refused", "changed", "noAccess", "uncertain"] as const;
 
 export interface AppWriteRequest {
 	readonly id: string;
@@ -70,5 +70,7 @@ export function followAppWrites(show: (requests: AppWriteRequest[]) => void) {
 }
 
 export async function answerAppWrite(id: string, approve: boolean) {
-	return await invoke<unknown>("app_write_answer", { id, approve }) === true;
+	const reply = await invoke<unknown>("app_write_answer", { id, approve });
+	if (typeof reply !== "boolean") throw new TypeError("Invalid app answer");
+	return reply;
 }
