@@ -125,6 +125,16 @@ impl Card {
         self.result = Some(answer);
     }
 
+    fn withdraw(&mut self) {
+        if self.status == Status::Waiting {
+            self.end(Status::Changed, Answer::Changed);
+        }
+        if self.status == Status::Allowed {
+            // Results still belong to the grant that produced them.
+            self.result = None;
+        }
+    }
+
     fn expire(&mut self, now: Instant) {
         if self.status == Status::Waiting && now >= self.expires {
             self.end(Status::Expired, Answer::Declined);
@@ -229,9 +239,7 @@ fn changed(app: &AppHandle) {
 pub(super) fn withdraw(app: &AppHandle) {
     let _ = update(app, |requests| {
         for card in &mut requests.0 {
-            if card.status == Status::Waiting {
-                card.end(Status::Changed, Answer::Changed);
-            }
+            card.withdraw();
         }
         Ok(())
     });
@@ -600,6 +608,27 @@ mod tests {
         assert!(retry.current(&book));
         drop(live);
         assert!(!retry.current(&book));
+    }
+
+    #[test]
+    fn an_expired_sign_in_withdraws_a_result_even_before_the_stream_closes() {
+        let live = Arc::new(());
+        let mut requests = Requests::default();
+        let p = proposal(&live);
+        requests.insert(proposal(&live)).unwrap();
+        let card = &mut requests.0[0];
+        assert!(card.press(true, Instant::now()).unwrap().is_some());
+        card.end(
+            Status::Allowed,
+            Answer::ToolResult(dure_app::app_sign_in::relay::CustomToolResultV1 {
+                text: "private".into(),
+            }),
+        );
+        card.withdraw();
+        assert!(matches!(
+            card.collect(&p.caller, &p.project, &p.connection),
+            Answer::Uncertain
+        ));
     }
 
     #[test]
