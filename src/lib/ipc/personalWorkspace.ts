@@ -10,7 +10,7 @@ import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/pe
 import { readHeldSecrets } from "@/lib/team/client/askContract";
 import { readServer, serverChoices } from "@/lib/ipc/keptValues";
 import type { ServerOnce, ServerProject } from "@/lib/team/teamModel";
-import { offerActions, type SecretCalls, secretParts } from "@/lib/team/client/secretActions";
+import { offerActions, type OfferTarget, type SecretCalls, secretParts } from "@/lib/team/client/secretActions";
 import { count, type Document, moment, record, text } from "@/lib/team/client/wireReaders";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
 import { settleWithin } from "@/lib/scheduling/settleWithin";
@@ -164,9 +164,8 @@ export function serverOffers(profile: string, projectFor: ProjectFor) {
 		if (!profile || profile === LOCAL_BACKEND_PROFILE) throw new Error("missing server");
 		return askWorkspace({ profile }, "secret", { schemaVersion: 1, ...body });
 	};
-	type Target = { agentId: string; conversation: string };
-	const key = (target: Target) => JSON.stringify([profile, target.conversation, target.agentId]);
-	const check = async (target: Target, prior: PendingOffer) => {
+	const key = (target: OfferTarget) => JSON.stringify([profile, target.conversation, target.agentId]);
+	const check = async (target: OfferTarget, prior: PendingOffer) => {
 		const { project, binding, submissionId, untilMs } = prior;
 		const reply = record(await ask({ checkOffer: { target, submissionId }, project, binding }).catch(() => undefined));
 		const { conversation } = target;

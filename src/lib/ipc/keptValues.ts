@@ -1,7 +1,9 @@
 // The passwords and keys kept on this computer for a project (#4625), through
 // `src-tauri/src/hub/kept_values.rs`. No answer holds a value.
 import { invoke } from "@tauri-apps/api/core";
-import type { SshAddress } from "@/lib/ssh/sshAddress";
+import { listen } from "@tauri-apps/api/event";
+import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
+import { sameSshAddress, type SshAddress } from "@/lib/ssh/sshAddress";
 import { readTeamError } from "@/lib/team/client/contract";
 import { count, each, moment, record, text } from "@/lib/team/client/wireReaders";
 import type { KeptGive } from "@/lib/team/client/secretActions";
@@ -35,6 +37,7 @@ function readKept(value: unknown): KeptValue | undefined {
 		label: entry.label,
 		project: entry.project,
 		...(text(entry.computer) && entry.computer ? { computer: entry.computer, server: readServer(entry) } : {}),
+		...(entry.removing === true && text(entry.profile) ? { profile: entry.profile } : {}),
 		...(entry.removing === true && moment(entry.pendingUntilMs) ? { pendingUntilMs: entry.pendingUntilMs, localDeleted: entry.localDeleted === true } : {}),
 		...(given && moment(given.atMs) && text(given.agent) ? { lastGiven: { atMs: given.atMs, agent: given.agent } } : {}),
 		...(entry.removing === true ? { removing: true as const } : {}),
@@ -60,8 +63,23 @@ export function serverChoices(value: unknown, project: string, computer: string)
 	return { taken: true, project, values };
 }
 
-/** Everything kept, for Settings. */
-export const keptValues = () => outcome(async () => ({ values: each((await ask({ do: "list" }))?.values, readKept) }));
+/** Local deletion precedes remote confirmation, which can time out. */
+export const onKeptValuesChanged = (read: () => void) => listen("kept-values-changed", () => read());
+
+/** Everything kept, for Settings. Only offer take-back while the profile
+ * that can reach the server still exists. */
+export const keptValues = () => outcome(async () => {
+	const values = each((await ask({ do: "list" }))?.values, readKept);
+	if (values.some((value) => value.profile && value.pendingUntilMs)) {
+		const profiles = await listDureBackendProfilesIfAny().catch(() => undefined);
+		for (const value of values) {
+			if (!profiles || !value.profile || !value.server) continue;
+			const target = profiles.find((item) => item.id === value.profile)?.target;
+			if (target?.source !== "ssh" || !sameSshAddress(value.server, target.remote)) value.profileGone = true;
+		}
+	}
+	return { values };
+});
 
 /** What is kept for the project of the agent `target` names, as the backend
  * has it; `undefined` when it has no project on record. */

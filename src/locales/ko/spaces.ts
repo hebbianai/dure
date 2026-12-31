@@ -59,7 +59,7 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.removeKeepsDisk": "프로젝트 폴더와 워크트리는 디스크에서 삭제하지 않습니다.",
 	"spaces.locations.removeForgetsKept": "Dure에서 마지막 로컬 사본을 제거하면 보관한 비밀번호와 키도 함께 지웁니다.",
 	"spaces.locations.removeServerKept": "이 서버 프로젝트를 위해 여기에 보관한 비밀번호와 키도 지우려고 시도합니다.",
-	"spaces.locations.serverKeptLeft": "{server}에서 보관한 비밀번호나 키를 모두 되돌려 받았는지 확인하지 못했습니다. 설정 → 개인정보 보호에서 확인하세요.",
+	"spaces.locations.serverKeptLeft": "{server}에서 보관한 비밀번호나 키를 모두 되돌려 받았는지 확인하지 못했습니다. 설정 → {privacy}에서 확인하세요.",
 	"spaces.locations.removeKeptLeft": "프로젝트는 제거했지만 비밀번호와 키 일부가 이 컴퓨터에 아직 남아 있을 수 있습니다.",
 	"spaces.locations.removeKillFailed": "일부 세션을 종료하지 못해 프로젝트를 유지했습니다.\n{error}",
 	"spaces.locations.noMatches": "일치하는 프로젝트가 없습니다",

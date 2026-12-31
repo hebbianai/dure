@@ -190,6 +190,23 @@ describe("giving a value before the agent asks", () => {
 		expect(refresh).toHaveBeenCalledOnce();
 	});
 
+	it("rechecks a missing receipt without keeping the form or repeating the give", async () => {
+		const untilMs = Date.now() + 60_000;
+		const give = vi.fn().mockResolvedValue({ taken: false, notice: { reason: "secret.unknown", untilMs } });
+		const prepare = vi.fn().mockResolvedValueOnce({ taken: true, agent: "Mint", give })
+			.mockResolvedValueOnce({ taken: false, notice: { reason: "secret.unknown", card: { conversation: "dm", seq: 3 } } });
+		show(prepare);
+		await screen.findByLabelText(t("team.secret.value"));
+		type("team.secret.visibleLabel", "Publishing");
+		type("team.secret.value", crypto.randomUUID());
+		press("team.secret.give");
+		await screen.findByText(untilTime(untilMs));
+		expect(document.querySelector("input")).toBeNull();
+		press("common.recheck");
+		expect(await screen.findByText(t("team.secret.checkMessage"))).toBeTruthy();
+		expect(give).toHaveBeenCalledOnce();
+	});
+
 	it("points to the original message when the backend can identify it", async () => {
 		const give = vi.fn().mockResolvedValue({ taken: false, notice: {
 			reason: "secret.unknown", card: { conversation: "local", seq: 3 },

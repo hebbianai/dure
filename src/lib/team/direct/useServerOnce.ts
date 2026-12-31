@@ -123,7 +123,7 @@ export function useServerOnce(
 		const checked = (reply: ServerPreview, limit?: number) => {
 			const uncertain = limit !== undefined && !reply.held && reply.nowMs <= limit - HOUR;
 			update({
-				...receipt(reply),
+				...receipt(reply.notice || !preview?.notice ? reply : { ...reply, notice: preview.notice }),
 				uncertainUntil: uncertain ? limit : undefined,
 				problem: uncertain && active?.problem === "serverTakeBack" ? "serverTakeBack"
 					: limit !== undefined && !reply.held ? "serverCheck" : undefined,

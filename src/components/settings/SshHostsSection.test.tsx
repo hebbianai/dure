@@ -32,6 +32,10 @@ const mocks = vi.hoisted(() => ({
 	keyAsks: [] as import("@/lib/ipc").SshKeyAsk[],
 }));
 
+vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureBackendProfiles")>()),
+	listDureBackendProfilesIfAny: async () => [],
+}));
 vi.mock("@/lib/ipc/keptValues", () => ({ forgetKeptOfServer: mocks.forgetKeptOfServer }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
 	message: mocks.messageDialog,

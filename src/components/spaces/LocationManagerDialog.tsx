@@ -161,11 +161,10 @@ export function LocationManagerDialog({
 	const executeRemoval = async (plan: ProjectRemovalPlan) => {
 		setRemovalBusy(true);
 		try {
-			const { keptLeft } = await removeProjectAndKept(plan);
+			const { keptLeft, server } = await removeProjectAndKept(plan);
 			if (keptLeft) {
-				const server = plan.sshHostScope.find((item) => item.hostId === plan.project?.sshHostId)?.host;
-				showErrorToast(plan.project?.kind === "ssh"
-					? t("spaces.locations.serverKeptLeft", { server: server?.name || server?.host || plan.project.name })
+				showErrorToast(server
+					? t("spaces.locations.serverKeptLeft", { server, privacy: t("settings.nav.privacy") })
 					: t("spaces.locations.removeKeptLeft"), { action: {
 					label: t("common.openSettings"),
 					run: () => {

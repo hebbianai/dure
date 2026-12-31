@@ -14,6 +14,8 @@ export interface KeptValue {
 	computer?: string;
 	server?: SshAddress;
 	localDeleted?: boolean;
+	profile?: string;
+	profileGone?: boolean;
 	/** Latest possible remote use while a removal awaits confirmation. */
 	pendingUntilMs?: number;
 }

@@ -86,6 +86,18 @@ describe("Settings › Kept passwords and keys (#4625)", () => {
 		expect(mocks.forget).toHaveBeenCalledTimes(2);
 	});
 
+	it("shows only the last possible use once the server profile is gone", async () => {
+		const pendingUntilMs = Date.now() + 3_600_000;
+		mocks.list.mockResolvedValue({ taken: true, values: [{ ...token, computer: "deploy@other:22",
+			server: { host: "other", user: "deploy", port: 22 }, removing: true, localDeleted: true, pendingUntilMs, profileGone: true }] });
+		render(<KeptValuesSection />);
+		expect((await screen.findByRole("status")).textContent).toBe(t("settings.privacy.kept.pending", {
+			server: "other", time: untilTime(pendingUntilMs),
+		}));
+		expect(screen.queryByRole("button", { name: t("team.secret.takeBack") })).toBeNull();
+		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+	});
+
 	it("shows local deletion right away and lets another row be forgotten while the server is offline", async () => {
 		useStore.setState({ sshHosts: [{ user: "deploy", host: "stage", port: 22, name: "Staging", id: "staging", auth: "auto" }] });
 		const other = { ...token, id: "b", label: "Other" };

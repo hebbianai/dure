@@ -65,6 +65,14 @@ describe("kept passwords and keys (#4625)", () => {
 		});
 	});
 
+	it("detects a removed profile while local deletion awaits remote confirmation", async () => {
+		mocks.invoke.mockResolvedValueOnce({ values: [{ id: ENTRY, label: "Release", project: "/srv/atlas",
+			host: "stage", login: "deploy", port: 22, computer: "deploy@stage:22", profile: "staging",
+			removing: true, localDeleted: true, pendingUntilMs: 9000 }] })
+			.mockResolvedValueOnce({ schemaVersion: 1, profiles: [] });
+		expect(await keptValues()).toMatchObject({ values: [{ profileGone: true, localDeleted: true, pendingUntilMs: 9000 }] });
+	});
+
 	it("counts a removal it can't read as one that is left", async () => {
 		mocks.invoke.mockResolvedValueOnce({ removed: 1, left: 0 });
 		expect(await forgetKept(ENTRY)).toEqual({ taken: true, left: 0 });
@@ -134,6 +142,26 @@ describe("keeping a value for a checked server project", () => {
 		expect(await open()).toMatchObject({ taken: false, notice: { card: { conversation: key, seq: 8 } } });
 		expect(mocks.invoke.mock.lastCall?.[1].body).toEqual(read);
 		expect(mocks.invoke).toHaveBeenCalledTimes(4);
+	});
+
+	it("reuses a missing offer's submission only after the cutoff and another explicit give", async () => {
+		const open = () => serverOffers("retry", () => project).offer!(key, "writer");
+		const offline = { code: "team_unreachable" };
+		mocks.invoke.mockResolvedValueOnce(preview).mockRejectedValueOnce(offline)
+			.mockRejectedValueOnce(offline).mockRejectedValueOnce(offline);
+		const first = await open();
+		if (!first.taken) throw new Error("expected preview");
+		await first.give("Publish", { entry: ENTRY, project });
+		const { latestStartMs, submissionId } = mocks.invoke.mock.calls[1][1].body;
+		expect(await open()).toEqual({ taken: false, notice: { reason: "secret.unknown", untilMs: latestStartMs + 3_600_000 } });
+		const nowMs = latestStartMs + 1;
+		mocks.invoke.mockResolvedValueOnce({ seq: null, nowMs }).mockResolvedValueOnce({ ...preview, nowMs });
+		const second = await open();
+		if (!second.taken) throw new Error("expected second preview");
+		expect(mocks.invoke.mock.calls.filter(([, request]) => request.body.sendFirst)).toHaveLength(1);
+		mocks.invoke.mockResolvedValueOnce({ accepted: { conversation: "dm", seq: 9, submissionId } });
+		expect(await second.give("Publish", { entry: ENTRY, project })).toEqual({ taken: true });
+		expect(mocks.invoke.mock.lastCall?.[1].body.submissionId).toBe(submissionId);
 	});
 
 	it("binds a timed offer and its take-back to separate checked previews", async () => {

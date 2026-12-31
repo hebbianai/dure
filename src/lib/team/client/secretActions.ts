@@ -9,14 +9,14 @@ import { conversationOf, type ConversationKey, type GivenSecret, type KeptChoice
 
 /** The requests of `team.personal_secret` the person makes, each by the
  * conversation's id on this computer's backend. */
-interface Target {
+export interface OfferTarget {
 	conversation: string;
 	agentId: string;
 }
 
 export interface SecretCalls {
-	preview(check: Target | { conversation: string; seq: number }): Promise<unknown>;
-	sendFirst(target: Target, label: string, value: string, deadlineMs?: number): Promise<unknown>;
+	preview(check: OfferTarget | { conversation: string; seq: number }): Promise<unknown>;
+	sendFirst(target: OfferTarget, label: string, value: string, deadlineMs?: number): Promise<unknown>;
 	offer(conversation: string, seq: number, until?: boolean): Promise<unknown>;
 	give(conversation: string, seq: number, value: string, deadlineMs?: number): Promise<unknown>;
 	takeBack(conversation: string, seq: number): Promise<unknown>;
@@ -81,9 +81,9 @@ async function outcome(asked: () => Promise<unknown>, done: (doc: Document) => b
 /** Bind the give to the preview for this opening. A server also binds
  * take-back to the exact offer that was read. */
 interface OfferCalls {
-	preview(target: Target): Promise<unknown>;
+	preview(target: OfferTarget): Promise<unknown>;
 	offer: SecretCalls["offer"];
-	prepare(target: Target, reply: Document): {
+	prepare(target: OfferTarget, reply: Document): {
 		server?: ServerProject;
 		send(label: string, secret: GivenSecret, deadlineMs?: number): Promise<unknown>;
 	} | undefined;
