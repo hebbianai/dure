@@ -106,7 +106,7 @@ impl Peer {
             .with_discovery_root(&self.discovery_root)
             .create(
                 ManagedCreateRequest::new(
-                    &format!("create-{provider}"),
+                    format!("create-{provider}"),
                     session,
                     workspace,
                     provider,
@@ -122,7 +122,7 @@ impl Peer {
         let descriptor = created.session().descriptor();
         let fence = descriptor.fence().unwrap();
         let mut cleanup = StopOnDrop(Some(|| {
-            let request = ManagedStopRequest::new(&format!("stop-{provider}"), session, workspace)
+            let request = ManagedStopRequest::new(format!("stop-{provider}"), session, workspace)
                 .unwrap()
                 .with_expected_fence(
                     &fence.runner_principal,

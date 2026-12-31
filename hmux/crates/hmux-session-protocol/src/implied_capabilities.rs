@@ -13,10 +13,8 @@ pub enum ImpliedBy {
     SessionClass(SessionClass),
 }
 
-/// Each parent with the names it implies. A capability that arrived after its
-/// parent, or that some public Host lacked despite the parent, stays a check of its
-/// own. A capability added from now on can never join a group, because
-/// earlier Hosts list the parent without it.
+/// A name can only join a group if every public Host with the parent has
+/// always supported it. New capabilities therefore need their own checks.
 pub const IMPLIED_CAPABILITIES_V1: &[(ImpliedBy, &[&str])] = &[
     (
         ImpliedBy::Capability(crate::AGENT_STATE_REPORT_CAPABILITY),
@@ -40,6 +38,8 @@ pub const IMPLIED_CAPABILITIES_V1: &[(ImpliedBy, &[&str])] = &[
             crate::MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY,
             crate::SEMANTIC_IDLE_OBSERVATION_CAPABILITY,
             crate::PROVIDER_RELEASE_BARRIER_CAPABILITY,
+            // Keep both environment names listed. Clients before v0.2.131
+            // check them after launch and can report failure for a live provider.
             crate::PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
             crate::PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
         ],

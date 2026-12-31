@@ -72,14 +72,17 @@ fn assert_implied_capabilities(class: SessionClass, listed: &[String]) {
             ImpliedBy::SessionClass(required) => *required == class,
         };
         for &name in *implied {
+            let needed_by_older_clients = matches!(
+                name,
+                hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY
+                    | AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY
+                    | FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY
+                    | PROVIDER_STATE_ENVIRONMENT_CAPABILITY
+                    | PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY
+            );
             assert_eq!(
                 names(name),
-                matches!(
-                    name,
-                    hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY
-                        | AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY
-                        | FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY
-                ),
+                applies && needed_by_older_clients,
                 "unexpected advertisement of {name} on {class:?}",
             );
             assert_eq!(lists_capability(class, listed, name), applies, "{name}");

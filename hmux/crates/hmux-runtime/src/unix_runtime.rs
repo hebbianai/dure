@@ -130,6 +130,7 @@ use hmux_runtime_contract::{
     ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest,
     ManagedRehostBrokerResponse, ManagedStopBrokerResponse, ManagedStopFailure, ManagedStopOutcome,
     ManagedStopReceipt, ManagedStopReconcileRequest, ManagedStopRefusalReason, ManagedStopRequest,
+    PROVIDER_STATE_ENVIRONMENT_CAPABILITY, PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
     ProviderConversationIdentitySeed, ProviderStateEnvironment,
     STANDALONE_CREATE_BROKER_SUBCOMMAND, StandaloneResurrectionRecipe,
     TERMINAL_INPUT_INTENT_CAPABILITY, TerminalEnvironment, interactive_terminal_environment_policy,
@@ -349,6 +350,8 @@ fn advertised_base_capabilities() -> Vec<String> {
 
 fn managed_host_capabilities() -> Vec<String> {
     let capabilities = [
+        PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
+        PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
         MANAGED_PROVIDER_STOP_CAPABILITY,
         MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
         hmux_host::local_protocol::MANAGED_PROVIDER_SETTLED_ERROR_STOP_CAPABILITY,
@@ -6335,7 +6338,7 @@ mod tests {
     }
 
     #[test]
-    fn unix_hosts_list_only_the_implied_names_older_reporters_need() {
+    fn unix_hosts_list_only_the_implied_names_older_clients_need() {
         for session_class in [SessionClass::Standalone, SessionClass::Managed] {
             assert_implied_capabilities(session_class, &host_capabilities(session_class));
         }

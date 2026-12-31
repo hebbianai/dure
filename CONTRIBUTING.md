@@ -940,9 +940,9 @@ refuses a list longer than its own limit.
   their parent (another capability or the managed session class) applies.
   Read a Host's list through `lists_capability`, even in the Host itself.
   The Host selects requested names even when it omits them from the manifest.
-  It still lists three report names so an older broker can report a turn's
-  start and a repeated completion cannot end the next turn. A capability
-  added later than its parent never joins a group.
+  Hosts still list the names older clients need to report turns safely and
+  recognize successful launches with provider environment changes. A
+  capability added later than its parent never joins a group.
 - Retiring a capability that no supported peer needs any more buys room without
   a raise. Retired names are listed in `RETIRED_CAPABILITIES_V1`, no Host lists
   them, and a retired name never comes back with another meaning, because an

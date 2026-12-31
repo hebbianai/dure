@@ -85,6 +85,7 @@ use hmux_runtime_contract::{
     ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest,
     ManagedStopBrokerResponse, ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt,
     ManagedStopReconcileRequest, ManagedStopRefusalReason, ManagedStopRequest,
+    PROVIDER_STATE_ENVIRONMENT_CAPABILITY, PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
     ProviderConversationIdentitySeed, ProviderStateEnvironment,
     STANDALONE_CREATE_BROKER_SUBCOMMAND, StandaloneCreateBrokerResponse, StandaloneCreateReceipt,
     StandaloneCreateRequest, StandaloneRecipeRequirement, TerminalDefaultColors,
@@ -223,6 +224,8 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         LIMIT_MENU_DISMISS_CAPABILITY,
         PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
         PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
+        PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
+        PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
     ]
     .map(str::to_string)
     .to_vec();
@@ -3938,7 +3941,7 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
 }
 
 #[test]
-fn managed_hosts_list_only_the_implied_names_older_reporters_need() {
+fn managed_hosts_list_only_the_implied_names_older_clients_need() {
     for process_observed in [false, true] {
         let mut listed = advertised_capabilities();
         listed.extend(managed_host_capabilities(process_observed));

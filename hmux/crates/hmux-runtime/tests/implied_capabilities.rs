@@ -32,7 +32,10 @@ fn a_host_that_lists_only_agent_state_reports_takes_every_field_they_imply() {
 
 #[test]
 fn a_managed_host_that_lists_none_of_the_names_its_class_implies_still_offers_them() {
-    run_isolated_fixture("managed_host_listing_none_of_its_class_names_fixture", &[]);
+    run_isolated_fixture(
+        "managed_host_listing_none_of_its_class_names_fixture",
+        implied_by(ImpliedBy::SessionClass(SessionClass::Managed)),
+    );
 }
 
 /// Runs `fixture` in its own process, with `omitted` left off every Host list
