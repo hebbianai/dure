@@ -11,7 +11,7 @@ function withReceipts(messages: readonly TeamMessage[], receipts: unknown, deliv
 		if (!receipt || !count(receipt.seq)) return undefined;
 		const { status } = receipt;
 		if (status !== "sent" && status !== "read" && status !== "answered") return undefined;
-		return { seq: receipt.seq, status } as const;
+		return { seq: receipt.seq, status: status === "sent" && receipt.inSession === true ? "inSession" : status } as const;
 	}).map(({ seq, status }) => [seq, status] as const));
 	const agents = new Map(each(deliveries, (item) => {
 		const row = record(item);
@@ -34,7 +34,8 @@ function positiveTimestamp(value: unknown): number | undefined {
 function readConversationProgress(value: unknown): TeamConversationProgress | undefined {
 	const doc = record(value);
 	if (!doc) return undefined;
-	const summary = text(doc.summary) ? doc.summary.trim() || undefined : undefined;
+	// Older hosts mixed transcript excerpts with deliberate progress updates.
+	const summary = doc.explicit === true && text(doc.summary) ? doc.summary.trim() || undefined : undefined;
 	const updatedAtMs = positiveTimestamp(doc.updatedAtMs);
 	const activityAtMs = positiveTimestamp(doc.activityAtMs);
 	if (summary === undefined && activityAtMs === undefined) return undefined;

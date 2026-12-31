@@ -559,7 +559,7 @@ async fn an_unexplained_end_inside_a_turn_takes_no_answer_away() {
 }
 
 #[tokio::test]
-async fn work_shows_that_claude_read_a_message_and_what_it_found() {
+async fn work_shows_that_claude_read_a_message_without_sharing_its_transcript() {
     let mut claude = Claude::start().await;
     // Words of a turn before the question are neither.
     claude
@@ -591,7 +591,8 @@ async fn work_shows_that_claude_read_a_message_and_what_it_found() {
 
     claude.says("The cause is a stale cache.").await;
     let (_, progress) = claude.shown().await;
-    assert_eq!(progress["summary"], "The cause is a stale cache.");
+    assert!(progress.get("summary").is_none());
+    assert!(progress["activityAtMs"].is_i64());
 }
 
 #[tokio::test]
@@ -629,12 +630,14 @@ async fn a_long_turn_of_claude_keeps_its_progress_when_its_start_is_far_back() {
     }
     let (receipt, progress) = claude.shown().await;
     assert_eq!(receipt, "read");
-    assert_eq!(progress["summary"], format!("Step {rows} is done."));
+    assert!(progress.get("summary").is_none());
+    assert!(progress["activityAtMs"].is_i64());
     // An end that no start explains changes nothing about it.
     claude.ends("turn_completed", "never-started").await;
     let (receipt, progress) = claude.shown().await;
     assert_eq!(receipt, "read");
-    assert_eq!(progress["summary"], format!("Step {rows} is done."));
+    assert!(progress.get("summary").is_none());
+    assert!(progress["activityAtMs"].is_i64());
     // A turn that failed did read the message.
     claude
         .ends("turn_failed", one.client_message_id.as_str())

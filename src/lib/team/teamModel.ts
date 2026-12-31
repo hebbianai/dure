@@ -459,7 +459,7 @@ export interface TeamMessage {
 	/** A personal page's projection of the backend's existing receipts. */
 	/** Work alone adds the last two for an agent that never started: the
 	 * message waits for another try, or nothing is left to say of it. */
-	receipt?: "sent" | "read" | "answered" | "waits" | "none";
+	receipt?: "sent" | "inSession" | "read" | "answered" | "waits" | "none";
 	createdAtMs: number;
 	editedAtMs?: number;
 	deletedAtMs?: number;

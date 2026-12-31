@@ -498,6 +498,7 @@ export const team: Record<string, string> = {
 	"team.alert.summaryMore": "ほか {count} 件",
 	"team.rail.unread": "未読 {count} 件",
 	"team.message.receipt.saved": "Dure に保存済み",
+	"team.message.receipt.inSession": "チャットに送信済み",
 	"team.message.receipt.read": "既読",
 	"team.message.receipt.answered": "回答済み",
 	"team.message.receipt.waits": "メッセージが待っています",

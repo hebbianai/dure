@@ -146,7 +146,8 @@ function page(messages: readonly TeamMessage[], range: TeamRange, limit: number)
 		picked = after.slice(0, limit);
 		more = after.length > picked.length;
 	}
-	const receipts = picked.flatMap(({ seq, receipt }) => receipt ? [{ seq, status: receipt }] : []);
+	const receipts = picked.flatMap(({ seq, receipt }) =>
+		receipt === "inSession" ? [{ seq, status: "sent", inSession: true }] : receipt ? [{ seq, status: receipt }] : []);
 	const agentDeliveries = picked.flatMap(({ seq, agentDelivery }) => agentDelivery ? [{ seq, ...agentDelivery }] : []);
 	return { answer: "messages", with: { messages: picked.map(wireMessage), more, receipts, agentDeliveries } };
 }
@@ -359,7 +360,7 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 					for (const message of where.messages) {
 						if (message.seq > command.seq || message.author !== org.workspace.principal) continue;
 						if (message.agentDelivery?.retractionTaken === false) message.agentDelivery.retractionTaken = true;
-						if (message.receipt === "sent") message.receipt = "read";
+						if (message.receipt === "sent" || message.receipt === "inSession") message.receipt = "read";
 					}
 					for (const watcher of org.watchers) {
 						org.gap = true;

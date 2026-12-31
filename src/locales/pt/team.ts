@@ -498,6 +498,7 @@ export const team: Record<string, string> = {
 	"team.alert.summaryMore": "mais {count}",
 	"team.rail.unread": "{count} não lidas",
 	"team.message.receipt.saved": "Salva no Dure",
+	"team.message.receipt.inSession": "Entregue ao chat",
 	"team.message.receipt.read": "Lido",
 	"team.message.receipt.answered": "Respondido",
 	"team.message.receipt.waits": "Sua mensagem aguarda",

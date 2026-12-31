@@ -3,11 +3,12 @@
  */
 
 import { programReport } from "@/lib/agents/programStatus";
-import type { TeamMessage } from "@/lib/team/teamModel";
+import type { TeamConversationProgress, TeamMessage } from "@/lib/team/teamModel";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
 import { sameHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
+import { relativeTime } from "./relativeTime";
 import {
 	followWorkingMinutes,
 	type LiveTurn,
@@ -27,6 +28,7 @@ export interface TalkStatusOptions {
 
 export interface TalkStatusState {
 	readonly messages: readonly TeamMessage[] | undefined;
+	readonly progress?: TeamConversationProgress;
 	readonly match: number | undefined;
 	readonly stale: boolean;
 	readonly works: boolean | LiveTurn;
@@ -40,21 +42,20 @@ export function createTalkStatus(options: TalkStatusOptions) {
 	let drawnTurn: LiveTurn | undefined;
 	let stopMinutes: (() => void) | undefined;
 
-	function showReport(report: string | undefined): void {
+	function showReport(detail: string | undefined): void {
 		const previous = status.querySelector(".talk__report");
-		const message = programReport(report);
-		if (!message) {
+		if (!detail) {
 			previous?.remove();
 			return;
 		}
-		const text = ` · ${t("agents.row.programQuote", { message })}`;
+		const text = ` · ${detail}`;
 		if (!previous) status.append(element("span", "talk__report", text));
 		else if (previous.textContent !== text) previous.textContent = text;
 	}
 
 	return {
 		hasTurn: () => drawnTurn !== undefined,
-		paint({ messages, match, stale, works, readAtMs, visible, disposed }: TalkStatusState): void {
+		paint({ messages, progress, match, stale, works, readAtMs, visible, disposed }: TalkStatusState): void {
 			const turn = messages && match === undefined && !stale && typeof works === "object" ? works : undefined;
 			if (turn) {
 				// The status is a live region. Leave its loader and unchanged words
@@ -74,8 +75,6 @@ export function createTalkStatus(options: TalkStatusOptions) {
 					if (drawnTurn.workingSinceMs !== turn.workingSinceMs || drawnTurn.turnClock !== turn.turnClock)
 						setWorkingTime(words, turn);
 				}
-				const report = quietWait ? undefined : turn.programReport;
-				if (!drawnTurn || drawnTurn.programReport !== report || heavyChanged) showReport(report);
 			} else {
 				const parts: Node[] = [];
 				if (!messages) {
@@ -88,6 +87,15 @@ export function createTalkStatus(options: TalkStatusOptions) {
 					parts.push(loader(12), element("span", undefined, t("chat.status.working")));
 				}
 				status.replaceChildren(...parts);
+			}
+			if (messages && match === undefined && !stale && works) {
+				const quiet = turn?.progressUnconfirmed || turn?.compactingSinceMs !== undefined || turn?.heavyTurnWait
+					? undefined : progress;
+				const message = programReport(quiet?.summary ?? (turn?.heavyTurnWait ? undefined : turn?.programReport));
+				const at = quiet?.activityAtMs;
+				const clock = turn?.turnClock?.now() ?? now();
+				showReport(message ? t("agents.row.programQuote", { message })
+					: at && at <= clock ? t("chat.backgroundWork.activeAgo", { age: relativeTime(at, clock) }) : undefined);
 			}
 			drawnTurn = turn;
 			stopMinutes?.();

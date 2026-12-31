@@ -498,6 +498,7 @@ export const team: Record<string, string> = {
 	"team.alert.summaryMore": "{count}개 더",
 	"team.rail.unread": "읽지 않음 {count}개",
 	"team.message.receipt.saved": "Dure에 저장됨",
+	"team.message.receipt.inSession": "채팅에 전달됨",
 	"team.message.receipt.read": "읽음",
 	"team.message.receipt.answered": "답변됨",
 	"team.message.receipt.waits": "메시지가 기다리는 중",

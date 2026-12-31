@@ -1054,6 +1054,7 @@ export const ko: Record<string, string> = {
   "talk.place.why.unused": "이 프로젝트와 계정에는 아직 {cloud}가 설정되지 않은 것으로 보입니다. 컴퓨터의 Dure에서 직접 보낸 작업이 한 번 잘 되면 다음부터는 알아서 갈 수 있습니다.",
   "talk.place.why.setup": "이 프로젝트에는 아직 {cloud}가 설정되지 않았습니다.",
   "talk.receipt.saved": "Dure에 저장됨",
+  "talk.receipt.inSession": "채팅에 전달됨",
   "talk.receipt.read": "읽음",
   "talk.receipt.answered": "답변됨",
   "work.queue.bandTitle": "대기열",

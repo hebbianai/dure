@@ -7,21 +7,15 @@
 //! 1. Explicit quiet updates sent via `dure notify --progress -- "<finding>"`
 //!    (`PersonalProgressStore`), persisted in a bounded private JSON record so
 //!    they survive reconnects and backend restarts and update in place.
-//! 2. Complete committed `Assistant` messages and verified provider activity
-//!    timestamps inside an active Chat turn that carries an accepted input from
-//!    an unanswered person message in this direct conversation. Reasoning, raw
-//!    commands, tool output, live drafts, and unrelated background turns are
-//!    never forwarded.
+//! 2. Activity times from the exact Chat inputs matched by personal_receipts.
+//!    A turn can serve several conversations. Only explicit updates supply text.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use dure_app::{
-    AgentIdV1, AgentSpawnJournalStore as _, AgentTimelineItemBodyV1, AgentTimelineMessageRoleV1,
-    AgentTimelinePageV1, AgentTurnEffectStateV1,
-};
+use dure_app::AgentIdV1;
 use dure_hub_protocol::notice::check_kept_notice_text;
 use dure_team::conversation::{MAX_BODY_BYTES, beginning};
 use dure_team::host::{ConversationProgress, MessagePage};
@@ -31,16 +25,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use crate::agent_conversation_outcome::{OUTCOME_TAIL_ROWS, read_tail};
-use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::Opened;
-use crate::timeline_turns::RowTurns;
 use crate::{BackendDispatchError, ServiceState, now_ms, private_record};
 
 use super::notices::Sender;
-use super::personal_delivery::read_chat_input;
-use super::personal_ops::{opened as opened_personal, personal_error};
-use super::personal_route::mention_ids;
+use super::personal_ops::opened as opened_personal;
 
 const FILE: &str = "personal-progress.json";
 const VERSION: u16 = 1;
@@ -348,22 +337,18 @@ fn quiet_not_kept(sender: &Sender, reason: &str) -> Value {
 
 /// Annotates a personal direct-conversation message page with quiet interim
 /// progress while at least one person message awaits an answer.
-pub(super) async fn annotate(
+pub(super) fn annotate(
     state: &ServiceState,
     opened: &Opened,
     page: &mut MessagePage,
-) -> Result<(), BackendDispatchError> {
+    agent: &AgentRef,
+    answered: u64,
+    activity_at_ms: Option<i64>,
+) {
     let Some(first) = page.messages.first() else {
-        return Ok(());
+        return;
     };
     let conversation = first.conversation.clone();
-    let Some(reply) = opened
-        .reply_status(conversation.clone())
-        .await
-        .map_err(personal_error)?
-    else {
-        return Ok(());
-    };
     let unanswered: Vec<_> = page
         .messages
         .iter()
@@ -374,7 +359,7 @@ pub(super) async fn annotate(
                     .receipts
                     .iter()
                     .find(|receipt| receipt.seq == message.seq)
-                    .map_or(message.seq > reply.answered, |receipt| {
+                    .map_or(message.seq > answered, |receipt| {
                         receipt.status != dure_team::host::MessageStatus::Answered
                     })
         })
@@ -383,9 +368,9 @@ pub(super) async fn annotate(
         state.phone_hub.personal_progress.clear_through(
             &opened.organization,
             &conversation,
-            reply.answered,
+            answered,
         );
-        return Ok(());
+        return;
     }
 
     let explicit = state
@@ -394,7 +379,7 @@ pub(super) async fn annotate(
         .get_unanswered(
             &opened.organization,
             &conversation,
-            reply.agent.as_str(),
+            agent.as_str(),
             unanswered[0].seq.saturating_sub(1),
         )
         .filter(|entry| {
@@ -405,204 +390,20 @@ pub(super) async fn annotate(
                         .is_none_or(|at| at <= entry.updated_at_ms)
             })
         });
-    let seqs: Vec<u64> = unanswered.iter().map(|message| message.seq).collect();
-    let deliveries = opened
-        .message_deliveries(conversation.clone(), seqs)
-        .await
-        .map_err(personal_error)?;
-
-    let active_turn = read_active_person_turn_progress(
-        state,
-        opened,
-        reply.agent.as_str(),
-        &unanswered,
-        &deliveries,
-    )
-    .await?;
-
-    let mut summary: Option<String> = None;
-    let mut updated_at_ms: Option<i64> = None;
-    let mut activity_at_ms: Option<i64> = None;
-
-    if let Some(turn) = active_turn {
-        activity_at_ms = turn.last_activity_at_ms;
-        if let Some((text, at_ms)) = turn.finding {
-            summary = Some(text);
-            updated_at_ms = Some(at_ms);
-        }
-    }
-
     if let Some(stored) = explicit {
-        activity_at_ms =
-            Some(activity_at_ms.map_or(stored.updated_at_ms, |at| at.max(stored.updated_at_ms)));
-        if updated_at_ms.is_none_or(|turn_at| stored.updated_at_ms >= turn_at) {
-            summary = Some(stored.summary);
-            updated_at_ms = Some(stored.updated_at_ms);
-        }
-    }
-
-    if summary.is_some() || activity_at_ms.is_some() {
         page.progress = Some(ConversationProgress {
-            summary,
-            updated_at_ms,
+            explicit: true,
+            summary: Some(stored.summary),
+            updated_at_ms: Some(stored.updated_at_ms),
+            activity_at_ms: Some(activity_at_ms.unwrap_or_default().max(stored.updated_at_ms)),
+        });
+    } else if activity_at_ms.is_some() {
+        page.progress = Some(ConversationProgress {
+            explicit: false,
+            summary: None,
+            updated_at_ms: None,
             activity_at_ms,
         });
-    }
-    Ok(())
-}
-
-struct ActiveTurnProgress {
-    finding: Option<(String, i64)>,
-    last_activity_at_ms: Option<i64>,
-}
-
-async fn read_active_person_turn_progress(
-    state: &ServiceState,
-    opened: &Opened,
-    agent: &str,
-    unanswered: &[&dure_team::conversation::Message],
-    deliveries: &[dure_team::conversation::Delivery],
-) -> Result<Option<ActiveTurnProgress>, BackendDispatchError> {
-    let Ok(agent_id) = AgentIdV1::new(agent) else {
-        return Ok(None);
-    };
-    let Ok(ChildRuntime::Chat(binding)) = child_runtime(state, &agent_id).await else {
-        return Ok(None);
-    };
-    let Ok(Some(chat)) = read_tail(&state.store, &binding, OUTCOME_TAIL_ROWS).await else {
-        return Ok(None);
-    };
-    let Some(active_turn) = chat.active_turn.as_ref() else {
-        return Ok(None);
-    };
-
-    let mut input_ids: Vec<String> = deliveries
-        .iter()
-        .filter(|delivery| delivery.agent.as_str() == agent)
-        .map(|delivery| mention_ids(&opened.organization, &delivery.id).input_id)
-        .collect();
-    if deliveries
-        .iter()
-        .any(|delivery| crate::agent_start::is_note_delivery(&delivery.id))
-        && let Some(initial_id) = initial_chat_input_id(state, &agent_id, unanswered).await
-    {
-        input_ids.push(initial_id);
-    }
-
-    let mut anchor: Option<(String, i64)> = None;
-    for input_id in input_ids {
-        let progress = read_chat_input(state, &chat.binding, &input_id).await?;
-        let Some(effect) = progress.effect else {
-            continue;
-        };
-        if effect.state != AgentTurnEffectStateV1::Accepted
-            || effect.intent.runtime != chat.binding.runtime
-            || effect.intent.turn_id != active_turn.turn_id
-        {
-            continue;
-        }
-        let seq = effect.timeline_cursor.sequence;
-        let epoch = effect.timeline_cursor.epoch.as_str().to_owned();
-        anchor = match anchor {
-            Some((existing_epoch, existing_seq)) if existing_epoch == epoch => {
-                Some((existing_epoch, existing_seq.min(seq)))
-            }
-            Some(existing) => Some(existing),
-            None => Some((epoch, seq)),
-        };
-    }
-
-    let Some((anchor_epoch, anchor_seq)) = anchor else {
-        // Active turn does not carry any accepted input from this person's
-        // unanswered Work request (e.g. unrelated background traffic).
-        return Ok(None);
-    };
-
-    Ok(Some(extract_active_turn_progress(
-        &chat,
-        &active_turn.turn_id,
-        &anchor_epoch,
-        anchor_seq,
-    )))
-}
-
-async fn initial_chat_input_id(
-    state: &ServiceState,
-    agent_id: &AgentIdV1,
-    unanswered: &[&dure_team::conversation::Message],
-) -> Option<String> {
-    if !unanswered
-        .iter()
-        .any(|message| message.client_id.as_str().starts_with("start-"))
-    {
-        return None;
-    }
-    let receipt = state
-        .store
-        .agent_spawn_receipt_by_agent_id(agent_id)
-        .await
-        .ok()??;
-    let client = format!("start-{}", receipt.operation_id.as_str());
-    if !unanswered
-        .iter()
-        .any(|message| message.client_id.as_str() == client)
-    {
-        return None;
-    }
-    let (_, id, status) = crate::agent_start::structured_prompt(state, &receipt).await?;
-    (status == AgentTurnEffectStateV1::Accepted).then(|| id.to_string())
-}
-
-fn extract_active_turn_progress(
-    chat: &AgentTimelinePageV1,
-    turn_id: &dure_app::AgentTurnIdV1,
-    anchor_epoch: &str,
-    anchor_seq: i64,
-) -> ActiveTurnProgress {
-    let mut finding: Option<(String, i64)> = None;
-    let mut last_activity_at_ms: Option<i64> = None;
-
-    for (row, turn) in chat.rows.iter().zip(RowTurns::of_page(chat, None)) {
-        if row.cursor.epoch.as_str() != anchor_epoch
-            || row.cursor.sequence <= anchor_seq
-            || turn.as_ref() != Some(turn_id)
-        {
-            continue;
-        }
-        match &row.item.body {
-            AgentTimelineItemBodyV1::Message {
-                role: AgentTimelineMessageRoleV1::Assistant,
-                markdown,
-            } => {
-                if row.item.created_at_ms > 0 {
-                    last_activity_at_ms = Some(
-                        last_activity_at_ms
-                            .map_or(row.item.created_at_ms, |at| at.max(row.item.created_at_ms)),
-                    );
-                }
-                if let Some(summary) = summarize_finding(markdown) {
-                    finding = Some((summary, row.item.created_at_ms));
-                }
-            }
-            AgentTimelineItemBodyV1::Reasoning { .. }
-            | AgentTimelineItemBodyV1::Plan { .. }
-            | AgentTimelineItemBodyV1::Tool { .. }
-                if row.item.created_at_ms > 0 =>
-            {
-                // Record only the verified timestamp; never forward reasoning,
-                // raw commands, or tool output into the conversation line.
-                last_activity_at_ms = Some(
-                    last_activity_at_ms
-                        .map_or(row.item.created_at_ms, |at| at.max(row.item.created_at_ms)),
-                );
-            }
-            _ => {}
-        }
-    }
-
-    ActiveTurnProgress {
-        finding,
-        last_activity_at_ms,
     }
 }
 

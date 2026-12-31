@@ -163,7 +163,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		now,
 	});
 	const paintStatus = () =>
-		talkStatus.paint({ messages: pages?.messages, match: timeline.match, stale, works, readAtMs, visible, disposed });
+		talkStatus.paint({ messages: pages?.messages, progress: pages?.progress, match: timeline.match, stale, works, readAtMs, visible, disposed });
 	const files = createTalkFiles({
 		conversation: row.conversation,
 		computer,

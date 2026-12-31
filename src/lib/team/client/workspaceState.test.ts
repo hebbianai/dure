@@ -257,6 +257,7 @@ describe("applyWatched", () => {
 			expect(receipt(edit(read(workspace(), "old words", status), "new words"))).toBe(status);
 		}
 		const updated = edit(original, "new words");
+		expect(receipt(edit(read(workspace(), "old words", "inSession"), "new words"))).toBe("sent");
 		expect(receipt(updated)).toBe("sent");
 		expect(receipt(read(updated, "new words"))).toBe("read");
 	});

@@ -494,6 +494,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.notDelivered.agentApproval": "Delivery pending · {agent} needs approval",
 	"team.notDelivered.agentQuestion": "Delivery pending · {agent} is waiting for an answer",
 	"team.message.receipt.saved": "Saved in Dure",
+	"team.message.receipt.inSession": "Delivered to Chat",
 	"team.message.receipt.read": "Read",
 	"team.message.receipt.answered": "Answered",
 	"team.message.receipt.waits": "Your message waits",
