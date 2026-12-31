@@ -1,7 +1,6 @@
-import { useEffect } from "react";
 import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
 import { agentCredentialReferenceId, loginAccount } from "@/lib/agents/agentLaunchCredential";
-import { rereadLoginIdentity, useLoginIdentity, useLoginSignedInAt } from "@/lib/agents/loginIdentity";
+import { useLoginIdentity, useLoginSignedInAt } from "@/lib/agents/loginIdentity";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -38,14 +37,6 @@ export function useWorkNeedsSignIn(agent: Agent | undefined): {
 	const signedInAtMs = useLoginSignedInAt(login);
 	const signIn = exited && !(signedInAtMs !== undefined && signedInAtMs > exitedAtMs);
 	const read = agent && signIn && login && !login.server ? agent.provider : undefined;
-	const dir = login?.dir;
-	const identity = useLoginIdentity(read, dir);
-	// It can be signed in outside Dure, in another window.
-	useEffect(() => {
-		if (!read) return;
-		const reread = () => rereadLoginIdentity(read, dir);
-		window.addEventListener("focus", reread);
-		return () => window.removeEventListener("focus", reread);
-	}, [read, dir]);
+	const identity = useLoginIdentity(read, login?.dir);
 	return { signIn, signedOut: signIn && identity?.status === "unauthenticated" };
 }

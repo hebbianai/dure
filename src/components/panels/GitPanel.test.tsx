@@ -85,6 +85,21 @@ describe("Git panel for a checkout (#1105)", () => {
 		mocks.invoke.mockResolvedValue({ status: "available" });
 	});
 
+	it("keeps focus on Git actions and preserves the draft and scroll position across renders", async () => {
+		const { rerender } = render(<GitPanel {...props} />);
+		const changes = await screen.findByText(t("panels.git.cleanWorkingTree"));
+		const list = changes.parentElement!;
+		const message = screen.getByPlaceholderText(t("panels.git.commitMessagePlaceholder")) as HTMLTextAreaElement;
+		fireEvent.change(message, { target: { value: "Draft" } });
+		list.scrollTop = 30;
+		const fetch = screen.getByRole("button", { name: "Fetch" });
+		fetch.focus();
+		rerender(<GitPanel {...props} />);
+		expect(document.activeElement).toBe(fetch);
+		expect(screen.getByPlaceholderText(message.placeholder)).toHaveProperty("value", "Draft");
+		expect(screen.getByText(t("panels.git.cleanWorkingTree")).parentElement?.scrollTop).toBe(30);
+	});
+
 	it("runs git in the checkout it names, with no project registered there", async () => {
 		render(
 			<GitPanel {...paneProps({ path: "/work/repo/.worktrees/fix", source: "local" })} />,

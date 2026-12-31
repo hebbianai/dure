@@ -189,7 +189,7 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 	const stillFinished = async (target: WorkRow) => {
 		const listed = listedFinished(target);
 		if (!listed) return false;
-		if (!listed.read || listed.read.kind !== "chat") return true;
+		if (listed.read === false || listed.read?.kind !== "chat") return true;
 		if ((await listed.read.read()) === true) return !!listedFinished(target);
 		forgetTurn(target.key);
 		return false;

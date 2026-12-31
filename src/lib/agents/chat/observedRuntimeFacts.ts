@@ -136,8 +136,7 @@ export function observedSessionInit(
 	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
 		const body = page.rows[index]?.item.body;
 		if (
-			!body ||
-			body.type !== "provider_evidence" ||
+			body?.type !== "provider_evidence" ||
 			body.kind !== "provider_session_initialized" ||
 			typeof body.value !== "object" ||
 			body.value === null
@@ -408,8 +407,7 @@ export function observedConversationTitle(
 	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
 		const body = page.rows[index]?.item.body;
 		if (
-			!body ||
-			body.type !== "provider_evidence" ||
+			body?.type !== "provider_evidence" ||
 			body.kind !== "conversation_title" ||
 			typeof body.value !== "object" ||
 			body.value === null
@@ -435,8 +433,7 @@ export function observedProviderCatalog(
 	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
 		const body = page.rows[index]?.item.body;
 		if (
-			!body ||
-			body.type !== "provider_evidence" ||
+			body?.type !== "provider_evidence" ||
 			body.kind !== "provider_catalog" ||
 			(namespace !== undefined && body.namespace !== namespace) ||
 			typeof body.value !== "object" ||
@@ -470,8 +467,7 @@ export function observedProviderCommands(
 	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
 		const body = page.rows[index]?.item.body;
 		if (
-			!body ||
-			body.type !== "provider_evidence" ||
+			body?.type !== "provider_evidence" ||
 			body.kind !== "provider_commands" ||
 			typeof body.value !== "object" ||
 			body.value === null

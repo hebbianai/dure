@@ -30,7 +30,7 @@ export function SecretForm({ label, off, ready = true, kept, keepAs, onChosen, g
 	keepAs?: string | (() => string);
 	/** Tells which kept value stands in the field, by its label. */
 	onChosen?: (label: string | undefined) => void;
-	give: (secret: GivenSecret) => Promise<TeamOutcome | undefined> | void;
+	give: (secret: GivenSecret) => Promise<TeamOutcome | undefined> | undefined;
 	cancel: () => void;
 	cancelText: string;
 }) {

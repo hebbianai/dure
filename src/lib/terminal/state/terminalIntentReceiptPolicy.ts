@@ -14,9 +14,7 @@ import {
 import type { TerminalIntentReceiptKind } from "./terminalIntentReceiptSequence";
 
 type TerminalIntentReceiptOutcome =
-	| InputReceipt["outcome"]
-	| ResizeReceipt["outcome"]
-	| WheelReceipt["outcome"];
+	InputReceipt["outcome"] | ResizeReceipt["outcome"] | WheelReceipt["outcome"];
 
 const reasonSchemas = {
 	input: {

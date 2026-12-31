@@ -16,6 +16,11 @@ vi.mock("@/components/Toaster", () => ({
 
 afterEach(cleanup);
 
+function Content({ id, shown }: { id: string; shown: Map<string, boolean> }) {
+	shown.set(id, useShownToPerson());
+	return null;
+}
+
 describe("activateOnPointerDown", () => {
 	it("moves the working line's light only in the pane in focus", () => {
 		const rendered = vi.fn();
@@ -70,11 +75,7 @@ describe("activateOnPointerDown", () => {
 
 	it("tells what is in a pane when its tab is hidden behind another", () => {
 		const shown = new Map<string, boolean>();
-		function Content({ id }: { id: string }) {
-			shown.set(id, useShownToPerson());
-			return null;
-		}
-		const Pane = activateOnPointerDown(({ api }: IDockviewPanelProps) => <Content id={api.id} />);
+		const Pane = activateOnPointerDown(({ api }: IDockviewPanelProps) => <Content id={api.id} shown={shown} />);
 		let dock!: DockviewApi;
 		render(
 			<DockviewReact

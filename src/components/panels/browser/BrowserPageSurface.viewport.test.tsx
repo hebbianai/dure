@@ -102,7 +102,7 @@ it("fits only the controlling pane and waits for held keys to be released", asyn
 				),
 			};
 			result = { control, response: { success: true }, observation: null };
-		} else throw Error("unexpected " + body.kind);
+		} else throw Error(`unexpected ${body.kind}`);
 		return {
 			schemaVersion: 1,
 			backendId: route.backend.id,
