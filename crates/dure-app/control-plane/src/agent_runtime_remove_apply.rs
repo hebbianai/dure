@@ -1,8 +1,8 @@
 use dure_app::{
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseIntentV1, AgentRuntimeCloseRecordV1,
-    AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalRequesterV1, AgentRuntimeTransitionStore as _,
-    AgentSpawnParentClientV1, SessionCheckoutIdentityV1, SessionCheckoutOwnerV1,
-    WorkflowSessionGenerationV1,
+    AgentRuntimeCloseStore as _, AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalRequesterV1,
+    AgentRuntimeTransitionStore as _, AgentSpawnParentClientV1, SessionCheckoutIdentityV1,
+    SessionCheckoutOwnerV1, WorkflowSessionGenerationV1,
 };
 use dure_session_runtime::CheckoutSessionRuntime;
 use serde_json::{Value, json};
@@ -179,6 +179,23 @@ pub(super) async fn finish_locked(
         .await
         .map_err(store_error)?
     else {
+        // A dispatch stop owns its close without a separate removal
+        // record. A resumable runtime stop must leave the links alone.
+        let operation = &close.intent.operation_id;
+        if state
+            .store
+            .agent_runtime_close_owner(operation)
+            .await
+            .map_err(store_error)?
+            == dure_app::AgentRuntimeCloseOwnerV1::AgentRemoval
+        {
+            let _serial = state.agent_manager_lock.write().await;
+            state
+                .store
+                .finish_dispatch_stop_links(operation, close.updated_at_ms)
+                .await
+                .map_err(store_error)?;
+        }
         return Ok(());
     };
     state.rehost_watches.forget(&close.intent.source.agent_id);
@@ -205,6 +222,7 @@ pub(super) async fn finish_locked(
         .take_back_made_trust(&close.intent.source.agent_id)
         .await
         .map_err(runtime_error)?;
+    let _serial = state.agent_manager_lock.write().await;
     state
         .store
         .finish_agent_runtime_removal(&close.intent.operation_id, now_ms().map_err(runtime_error)?)

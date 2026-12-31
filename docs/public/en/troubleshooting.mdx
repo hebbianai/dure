@@ -24,7 +24,7 @@ Confirm that the signed-in account can read that repository, then refresh the Gi
 
 ## A setting or plugin is missing
 
-Use the [settings guide](/en/settings) for current locations in the Basic and Beta interfaces. Open **Plugins** in the sidebar to inspect compatibility and available settings, then refresh its catalog. A rejected or conflicting package is not an active integration; see [plugins](/en/plugins).
+Search **Settings** for the control or check the [settings guide](/en/settings). Open **Settings → Agents → Plugins** to inspect compatibility and available settings, then refresh the catalog. If Dure rejects a package or reports a conflict, see [plugins](/en/plugins).
 
 ## A task appears disconnected or ended
 
@@ -44,9 +44,14 @@ For a macOS warning, confirm the official download and follow [Apple's guidance]
 
 ## An agent can't reach other computers on the local network after an update
 
-On a Mac, macOS may stop tools that an agent runs, such as Node.js or Python, from reaching other computers on the local network. They fail with "No route to host" (`EHOSTUNREACH`), while the internet still works. macOS ties this permission to the app process that started the agent, and an update replaces that process. macOS may block a tool this way without asking.
+On a Mac, macOS may stop tools that an agent runs, such as Node.js or Python, from reaching other computers on the local network. They fail with "No route to host" (`EHOSTUNREACH`), while the internet still works.
 
-Choose **Update agents** in the notice after the update, or **Restart** in the agent's menu. The agent keeps its conversation. If a restarted agent still can't connect, check that Dure is on under **System Settings → Privacy & Security → Local Network**.
+On Apple Silicon Macs running macOS 15 or later, agents in a terminal and Chats started on current Dure releases keep their local network access across Dure updates once you allow it. macOS asks once when you continue from the local-network notice or press **Request access** under **Settings → Privacy & permissions → Local network**.
+
+- **If macOS didn't ask or you chose Don't Allow:** open **System Settings → Privacy & Security → Local Network** and turn on **each Dure entry** (macOS can list two Dure entries: one for the app window and one for background agents and Chats).
+- **If an older agent still can't connect (or on macOS 14 and earlier, or when a session fell back to launching through the app):** choose **Update agents** in the notice after the update, or **Restart** in the agent's menu. The agent keeps its conversation.
+
+An agent keeps what you allowed Dure until it ends, also when Dure is closed. See [Privacy and usage data](/en/privacy-and-telemetry#macos-permissions) for more on macOS permissions.
 
 ## Collect a useful report
 

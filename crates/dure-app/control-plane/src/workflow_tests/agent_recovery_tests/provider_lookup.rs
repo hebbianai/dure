@@ -13,6 +13,7 @@ struct SlowLogins {
     probes: AtomicUsize,
     signed_out: AtomicBool,
     failed_usage: AtomicBool,
+    west_full: AtomicBool,
     refuse: AtomicBool,
     via_runtime: AtomicBool,
     captured: std::sync::atomic::AtomicI64,
@@ -58,7 +59,13 @@ impl ProviderCredentialProfileLaunchPreparer for SlowLogins {
         });
         login.usage.weekly = Some(UsageWindowV1 {
             captured_at_ms: captured,
-            used_percent: if id == "east" { 10.0 } else { 60.0 },
+            used_percent: if id == "east" {
+                10.0
+            } else if self.west_full.load(Ordering::SeqCst) {
+                100.0
+            } else {
+                60.0
+            },
             resets_at_ms: Some(now + 86_400_000),
         });
         login
@@ -106,6 +113,141 @@ impl ProviderCredentialProfileLaunchPreparer for SlowLogins {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn provider_choice_finished_error_keeps_the_other_logins_reset() {
+    let (root, mut state, runtime, _) =
+        recovery_pool_fixture(&["east", "west"], &[], |_, _| false).await;
+    let _repo = super::super::child_result_delivery_tests::register_child_project(&state).await;
+    let (logins, mut wire) = install(&mut state);
+    logins.west_full.store(true, Ordering::SeqCst);
+    logins.via_runtime.store(true, Ordering::SeqCst);
+    logins.failed_usage.store(true, Ordering::SeqCst);
+    // A reply naming a different home is final even when another login is full.
+    let program = root.path().join("other-home");
+    crate::fixture_executable::write_fixture_executable(
+        &program,
+        r#"#!/bin/sh
+read -r init
+printf '{"id":1,"result":{"codexHome":"%s/other"}}\n' "$CODEX_HOME"
+"#,
+    );
+    *runtime.login_probe.lock().unwrap() = Some(Probe::Slow(program));
+    for start in [false, true] {
+        if start {
+            wire.operation = crate::agent_start::OPERATION.into();
+            wire.expected.required_capabilities = vec![
+                crate::agent_start::CAPABILITY.into(),
+                "agent_spawn.provider_choice.v1".into(),
+            ];
+            wire.body = json!({"schemaVersion":1, "idempotencyKey":"closed", "note":"Compare",
+                "providerId":"auto","place":{"kind":"project","projectId":"child-result-project"},
+                "worktree":{"kind":"project_root"},"prepareOnly":true});
+        }
+        let refusal = dispatch(&state, &wire).await.unwrap_err();
+        assert_eq!(refusal.code, "agent_spawn_no_provider_room");
+        let details = refusal.details.unwrap();
+        assert_eq!(details["logins"][0]["reason"], "unconfirmed");
+        assert_eq!(details["logins"][1]["reason"], "limit");
+        assert!(details["nextRoomAtMs"].is_i64());
+        assert_eq!(
+            details["nextRoomAtMs"],
+            details["logins"][1]["limit"]["resetsAtMs"]
+        );
+    }
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn provider_choice_takes_a_late_inconclusive_probe_once_and_preserves_the_reset() {
+    let (root, mut state, runtime, _) =
+        recovery_pool_fixture(&["east", "west"], &[], |_, _| false).await;
+    let _repo = super::super::child_result_delivery_tests::register_child_project(&state).await;
+    let (logins, mut wire) = install(&mut state);
+    logins.west_full.store(true, Ordering::SeqCst);
+    logins.via_runtime.store(true, Ordering::SeqCst);
+    let program = root.path().join("late-close");
+    crate::fixture_executable::write_fixture_executable(
+        &program,
+        "#!/bin/sh\nread -r init\nsleep 3\n",
+    );
+    *runtime.login_probe.lock().unwrap() = Some(Probe::Slow(program));
+    wire.operation = crate::agent_start::OPERATION.into();
+    wire.expected.required_capabilities = vec![
+        crate::agent_start::CAPABILITY.into(),
+        "agent_spawn.provider_choice.v1".into(),
+    ];
+    wire.body = json!({"schemaVersion":1, "idempotencyKey":"late-close", "note":"Compare",
+        "providerId":"auto","place":{"kind":"project","projectId":"child-result-project"},
+        "worktree":{"kind":"project_root"},"prepareOnly":true});
+
+    let first = dispatch(&state, &wire).await.unwrap_err();
+    assert_eq!(first.code, "agent_spawn_provider_checking");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let retry = dispatch(&state, &wire).await.unwrap_err();
+    assert_eq!(logins.probes.load(Ordering::SeqCst), 1);
+    assert_eq!(retry.code, "agent_spawn_no_provider_room");
+    let details = retry.details.unwrap();
+    assert_eq!(details["logins"][0]["reason"], "unconfirmed");
+    assert_eq!(details["logins"][1]["reason"], "limit");
+    assert!(details["nextRoomAtMs"].is_i64());
+    assert_eq!(
+        details["nextRoomAtMs"],
+        details["logins"][1]["limit"]["resetsAtMs"]
+    );
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn provider_choice_a_late_check_beats_a_limit_on_the_same_prepare_key() {
+    let (_root, mut state, runtime, _) =
+        recovery_pool_fixture(&["east", "west"], &[], |_, _| false).await;
+    let _repo = super::super::child_result_delivery_tests::register_child_project(&state).await;
+    let (logins, mut wire) = install(&mut state);
+    logins.west_full.store(true, Ordering::SeqCst);
+    wire.operation = crate::agent_start::OPERATION.into();
+    wire.expected.required_capabilities = vec![
+        crate::agent_start::CAPABILITY.into(),
+        "agent_spawn.provider_choice.v1".into(),
+    ];
+    wire.body = json!({"schemaVersion":1, "idempotencyKey":"cold", "note":"Describe the changes",
+        "providerId":"auto","place":{"kind":"project","projectId":"child-result-project"},
+        "worktree":{"kind":"project_root"},"prepareOnly":true});
+
+    let first = tokio::time::timeout(Duration::from_millis(2500), dispatch(&state, &wire))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(first.code, "agent_spawn_provider_checking");
+    assert_eq!(json!(first.disposition), "retry_same");
+    let details = first.details.unwrap();
+    assert!(details.get("nextRoomAtMs").is_none());
+    assert_eq!(details["logins"][0]["reason"], "unconfirmed");
+    assert_eq!(details["logins"][1]["reason"], "limit");
+
+    // Another start on that same login must not evict the first answer.
+    let mut other = wire.clone();
+    other.body["idempotencyKey"] = json!("also-cold");
+    assert_eq!(
+        dispatch(&state, &other).await.unwrap_err().code,
+        "agent_spawn_provider_checking"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let second = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(second["providerNotice"]["reason"], "room");
+    let repeated = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(repeated["receipt"], second["receipt"]);
+    let independent = dispatch(&state, &other).await.unwrap();
+    assert_eq!(independent["providerNotice"]["reason"], "room");
+    assert_ne!(
+        independent["receipt"]["operationId"],
+        second["receipt"]["operationId"]
+    );
+    assert_eq!(logins.probes.load(Ordering::SeqCst), 2);
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn provider_suggestion_four_recent_logins_need_no_slow_probe_and_sign_out_wins() {
     let (_root, mut state, _, _) =
@@ -143,6 +285,110 @@ fn install(state: &mut Arc<ServiceState>) -> (Arc<SlowLogins>, BackendRequest) {
     (logins, wire)
 }
 
+async fn hold_catalog_refresh(
+    state: &ServiceState,
+    provider: &str,
+    listing: Option<Value>,
+    age: i64,
+) {
+    use dure_provider_profile::login_evidence::Identity;
+
+    let id = ProviderIdV1::new(provider).unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    let now = now_ms().unwrap();
+    let earlier = now - age;
+    for account in &policy.accounts {
+        let login = state.credential_profiles.lookup.bind(
+            Identity {
+                provider: id.clone(),
+                profile: account.execution_profile(),
+                account: Some(account.profile.reference_id.clone()),
+                model_owner: None,
+                paid: false,
+                written: None,
+            },
+            earlier,
+        );
+        login.confirm(earlier, earlier);
+        if let Some(listing) = listing.clone() {
+            login.models(earlier, false, async move { Some(listing) });
+            tokio::task::yield_now().await;
+        }
+        // Hold a synthetic background refresh open. No program is run.
+        login.models(now, false, std::future::pending());
+    }
+}
+
+const ELEVEN_MINUTES: i64 = 11 * 60 * 1000;
+
+#[tokio::test]
+async fn provider_suggestion_first_named_request_after_a_pause_includes_both_logins() {
+    for (provider, model) in [("claude", "default"), ("codex", "fixture")] {
+        let (_root, mut state, _, _) =
+            recovery_pool_fixture_on(provider, None, &["east", "west"], &[], |_, _| false, None)
+                .await;
+        let (logins, mut wire) = install(&mut state);
+        let listing = json!({"models":[{"value":model}]});
+        hold_catalog_refresh(&state, provider, Some(listing), ELEVEN_MINUTES).await;
+        // One service has a fresh reading, the other has to ask its fixture runtime.
+        let probe = provider == "codex";
+        logins.failed_usage.store(probe, Ordering::SeqCst);
+        logins.via_runtime.store(probe, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        wire.body["model"] = json!(model);
+        let answer = dispatch(&state, &wire).await.unwrap();
+        assert_eq!(answer["providerId"], provider);
+        assert_eq!(answer["model"], model);
+        assert_eq!(answer["executionProfile"]["reference_id"], "east");
+        assert_eq!(answer["providerNotice"]["reason"], "room");
+        assert!(answer["providerNotice"].get("leftOut").is_none());
+        assert_eq!(
+            logins.probes.load(Ordering::SeqCst),
+            if probe { 2 } else { 0 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn provider_suggestion_an_old_list_cannot_exclude_the_only_login() {
+    let catalog = json!({"chatRuntimeVersion":"1.0.0","models":[
+        {"value":"fixture","supportedEffortLevels":["low"]},
+        {"value":"default","minimumRuntimeVersion":"2.0.0"}
+    ]});
+    for (listing, age) in [
+        (None, 0),
+        (Some(catalog.clone()), ELEVEN_MINUTES),
+        (Some(catalog), 0),
+    ] {
+        let (_root, mut state, _, _) =
+            recovery_pool_fixture_on("claude", None, &["east"], &[], |_, _| false, None).await;
+        let (_, mut wire) = install(&mut state);
+        let current = listing.is_some() && age == 0;
+        hold_catalog_refresh(&state, "claude", listing, age).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for (model, effort) in [
+            ("new-model", None),
+            ("fixture", Some("high")),
+            ("default", None),
+        ] {
+            wire.body = json!({"schemaVersion":1, "model":model, "effort":effort});
+            let answer = dispatch(&state, &wire).await;
+            if current {
+                assert_eq!(answer.unwrap_err().code, "agent_spawn_no_provider_room");
+            } else {
+                let answer = answer.unwrap();
+                assert_eq!(answer["providerNotice"]["reason"], "only_login");
+                assert_eq!(answer["model"], model);
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn provider_suggestion_a_late_answer_only_confirms_the_login_that_stayed_signed_in() {
     let (_root, mut state, _, _) =
@@ -152,7 +398,17 @@ async fn provider_suggestion_a_late_answer_only_confirms_the_login_that_stayed_s
     // A failed reading cannot authorize either login. Both checks are
     // longer than the suggestion; a second question shares them.
     let first = dispatch(&state, &wire).await.unwrap_err();
-    assert_eq!(first.code, "agent_spawn_no_provider_room");
+    assert_eq!(first.code, "agent_spawn_provider_checking");
+    let details = first.details.unwrap();
+    assert_eq!(details["logins"].as_array().unwrap().len(), 2);
+    assert!(
+        details["logins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["reason"] == "unconfirmed")
+    );
+    assert!(details.get("nextRoomAtMs").is_none());
     assert_eq!(logins.probes.load(Ordering::SeqCst), 2);
     logins.signed_out.store(true, Ordering::SeqCst);
     let _ = tokio::time::timeout(Duration::from_millis(350), dispatch(&state, &wire)).await;
@@ -246,39 +502,6 @@ async fn provider_suggestion_rechecks_a_replaced_generation_under_the_same_refer
     assert_eq!(logins.probes.load(Ordering::SeqCst), 1);
 }
 
-#[derive(Clone)]
-pub(super) enum Probe {
-    SignedOut,
-    #[cfg(unix)]
-    Slow(std::path::PathBuf),
-}
-
-impl Probe {
-    pub(super) async fn confirm(
-        &self,
-        within: Duration,
-    ) -> Result<bool, StructuredProviderRuntimeErrorV1> {
-        match (self, within) {
-            (Self::SignedOut, _) => Err(crate::codex_structured_connection::signed_out()),
-            #[cfg(unix)]
-            (Self::Slow(executable), within) => {
-                let home = executable.parent().unwrap();
-                let environment = ProviderStateEnvironment::new(std::collections::BTreeMap::from(
-                    [("CODEX_HOME".into(), home.to_string_lossy().into_owned())],
-                ))
-                .unwrap();
-                crate::codex_structured_connection::confirm_target_login(
-                    executable,
-                    &environment,
-                    Some(home),
-                    within,
-                )
-                .await
-            }
-        }
-    }
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn provider_suggestion_allows_a_late_codex_process_answer_without_extending_the_question() {
@@ -302,7 +525,7 @@ echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
     let first = tokio::time::timeout(Duration::from_millis(2500), dispatch(&state, &wire))
         .await
         .unwrap();
-    assert_eq!(first.unwrap_err().code, "agent_spawn_no_provider_room");
+    assert_eq!(first.unwrap_err().code, "agent_spawn_provider_checking");
     tokio::time::sleep(Duration::from_secs(2)).await;
     let answer = dispatch(&state, &wire).await.unwrap();
     assert_eq!(answer["providerNotice"]["reason"], "room");

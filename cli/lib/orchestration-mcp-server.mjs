@@ -294,16 +294,17 @@ async function withBackendRejectionDetails(action) {
   } catch (error) {
     if (
       error instanceof BackendTransportError &&
-      error.code === "backend_transport_remote_error" &&
-      typeof error.details?.code === "string"
+      ((error.code === "backend_transport_remote_error" && typeof error.details?.code === "string") ||
+        (error.code === "backend_transport_malformed_response" && error.details?.reasonCode === "empty_response"))
     ) {
       const detail = orchestrationFailureDetail(error);
+      const code = detail.remoteCode ?? detail.code;
       const reason = detail.reasonCode ? `: ${detail.reasonCode}` : "";
       const disposition =
         detail.disposition
           ? ` (${detail.disposition})`
           : "";
-      throw new Error(`${detail.remoteCode}${reason}${disposition}: ${detail.message}`, {
+      throw new Error(`${code}${reason}${disposition}: ${detail.message}`, {
         cause: error,
       });
     }
@@ -563,10 +564,20 @@ async function readCurrentEvents({
   const context = await currentDispatchContext(environment, dependencies);
   const checkpoint = currentOrchestrationCheckpoint(environment, context.endpointFence?.endpointRef);
   const acknowledgedCursor = checkpointedCursor(checkpoint);
-  const after = Math.max(
-    acknowledgedCursor,
-    intent.acknowledgement?.through ?? 0,
-  );
+  if (intent.acknowledgement && intent.acknowledgement.through < acknowledgedCursor) {
+    throw Object.assign(
+      new Error(
+        `orchestration_events_read: acknowledgement.through (${intent.acknowledgement.through}) is behind the acknowledged checkpoint (${acknowledgedCursor}). ` +
+          `Read without acknowledgement or use cursor ${acknowledgedCursor} or later; retrying the same request cannot succeed.`,
+      ),
+      {
+        code: "orchestration_request_invalid",
+        field: "acknowledgement.through",
+        disposition: "terminal",
+      },
+    );
+  }
+  const after = intent.acknowledgement?.through ?? acknowledgedCursor;
   const body = {
     schemaVersion: 1,
     authority: context.target?.authority,
@@ -600,9 +611,7 @@ async function readCurrentEvents({
       response.receipt,
       intent.acknowledgement.through,
     );
-    if (acknowledged.through >= acknowledgedCursor) {
-      writeCheckpoint(checkpoint, acknowledged.through, acknowledged.deliveryReceiptId);
-    }
+    writeCheckpoint(checkpoint, acknowledged.through, acknowledged.deliveryReceiptId);
   }
   const read = intent.includeInteractions
     ? {

@@ -1,6 +1,7 @@
 /** Answering an approval or a one-choice question from home's Needs you section. */
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import { RESUME_SUMMARY_ANSWER } from "@/lib/agents/inputReason";
 import { answerableQuestion } from "@/lib/agents/questionRequest";
 import { sendApprovalAnswer, sendQuestionAnswer } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
@@ -22,6 +23,7 @@ export interface HomeApprovalPort {
 	update(answers: HomeApprovalAnswers): void;
 	/** The approval sheet the answer passes. */
 	gate(): ApprovalGate;
+	openTerminal(): void;
 }
 
 type Send = (
@@ -29,9 +31,11 @@ type Send = (
 ) => ReturnType<typeof sendApprovalAnswer>;
 
 /** The answer `picked` is to what `card` waits on, or nothing. */
-function answerOf({ approval, question }: NeedsYouCard, picked: HomeAnswer): Send | undefined {
+function answerOf({ approval, question, resumeChoice }: NeedsYouCard, picked: HomeAnswer): Send | undefined {
 	if (typeof picked === "string")
 		return approval && ((...to) => sendApprovalAnswer(...to, picked, allowShown(approval.request, picked)));
+	if (resumeChoice?.canAnswer && picked.option === RESUME_SUMMARY_ANSWER.option)
+		return (...to) => sendQuestionAnswer(...to, RESUME_SUMMARY_ANSWER.question, RESUME_SUMMARY_ANSWER.option);
 	const asked = question && answerableQuestion(question.request);
 	return asked && ((...to) => sendQuestionAnswer(...to, asked.question, picked.option));
 }
@@ -50,7 +54,7 @@ export async function answerHomeApproval(
 	const { source } = card.view.row;
 	if (source.kind !== "hub") return false;
 	const send = answerOf(card, picked);
-	const attentionId = (card.approval ?? card.question)?.attentionId;
+	const attentionId = (card.approval ?? card.question ?? card.resumeChoice)?.attentionId;
 	if (!send || !attentionId) return false;
 	const key = needsYouKey(card);
 	if (port.answers()[key]?.state === "sending") return false;
@@ -68,6 +72,7 @@ export async function answerHomeApproval(
 	let next: ApprovalAnswer | undefined;
 	try {
 		const result = await send(port.gate(), key, source.hubId, target, session.terminal_epoch, attentionId);
+		if (card.resumeChoice && result?.state === "refused" && result.code === "attention_changed") port.openTerminal();
 		const problem = result && approvalAnswerProblem(result);
 		if (problem) next = { attentionId, state: "failed", problem };
 		else if (result) next = { attentionId, state: "sent" };

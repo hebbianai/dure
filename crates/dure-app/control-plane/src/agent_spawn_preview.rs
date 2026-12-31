@@ -3,9 +3,10 @@ mod account;
 mod occupied_folder_tests;
 mod provider;
 pub(crate) use account::{Choice as AccountChoice, Need, alternative, candidate, for_cloud};
+pub(crate) use provider::work::CAPABILITY as WORK_LEVEL_CAPABILITY;
 pub(crate) use provider::{
-    AutoSettings, check_room as check_auto_provider_room, is_supported as provider_plan_supported,
-    lookup, suggest,
+    AutoSettings, catalog_levels, check_room as check_auto_provider_room,
+    is_supported as provider_plan_supported, lookup, suggest,
 };
 
 use super::*;
@@ -33,6 +34,7 @@ struct AgentSpawnPreviewBody {
     #[serde(default)]
     project_path: Option<String>,
     provider_id: ProviderIdV1,
+    work_level: Option<dure_app::WorkLevelRequestV1>,
     /// None names no account: the start takes the system login, or the first
     /// listed account when Dure may choose.
     execution_profile: Option<AgentExecutionProfileV1>,
@@ -166,6 +168,17 @@ pub(crate) async fn preview_agent_spawn_at(
 ) -> Result<Value, BackendDispatchError> {
     let mut incoming: AgentSpawnPreviewBody = serde_json::from_value(body.clone())
         .map_err(|_| "agent_spawn_request_invalid".to_string())?;
+    if body.get("workLevel").is_some()
+        && (resolved.is_none()
+            || incoming.provider_id.as_str() != "auto"
+            || body.get("model").is_some()
+            || incoming
+                .work_level
+                .as_ref()
+                .is_none_or(|level| !level.valid()))
+    {
+        return Err("agent_spawn_request_invalid".into());
+    }
     let names_account = incoming.execution_profile.is_some();
     let execution_profile = incoming
         .execution_profile
@@ -351,13 +364,21 @@ pub(crate) async fn preview_agent_spawn_at(
     } else {
         crate::project_accounts::StartAccountSet::default()
     };
-    let provider_notice = if request.provider_id.as_str() == "auto" {
+    let (provider_notice, work) = if request.provider_id.as_str() == "auto" {
         if resolved.is_none() {
             return Err("agent_spawn_request_invalid".into());
         }
-        Some(provider::choose(state, &mut request, existing.as_ref(), &effective_set).await?)
+        let (notice, work) = provider::choose(
+            state,
+            &mut request,
+            existing.as_ref(),
+            &effective_set,
+            incoming.work_level,
+        )
+        .await?;
+        (Some(notice), work)
     } else {
-        None
+        (None, None)
     };
     let may_change_account = incoming
         .account_choice
@@ -622,7 +643,7 @@ pub(crate) async fn preview_agent_spawn_at(
             project.projection().clone(),
             request,
             recorded_at_ms,
-            (start, service_resolved_base),
+            (start, service_resolved_base, work.as_ref()),
         )
         .await?
     } else if service_resolved_base {
@@ -711,9 +732,8 @@ pub(crate) async fn preview_agent_spawn_at(
     Ok(response)
 }
 
-/// How long a start waits for the provider's answer about its login. Clients
-/// give a preview 2.5 seconds, and Codex answers in about a tenth of one; the
-/// tests' stand-in may run on a busy machine.
+/// How long ordinary preparation waits for a login check. The test
+/// stand-in may run on a busy machine. Auto has one shared deadline.
 const LOGIN_PROBE: std::time::Duration =
     std::time::Duration::from_millis(if cfg!(test) { 30_000 } else { 1_500 });
 

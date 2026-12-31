@@ -152,6 +152,12 @@ const AUDITED_SITES: &[AuditedSite] = &[
             (".provider_recovery_policy(", 1),
         ],
     },
+    // Work level defaults are scoped to the target and its allowed logins.
+    AuditedSite {
+        file: "agent_spawn_preview/provider/catalog_levels.rs",
+        role: SiteRole::Enforced,
+        counts: &[("project_accounts::effective_set_in(", 1)],
+    },
     // Auto provider suggestion (`agent_spawn.suggest_provider`).
     AuditedSite {
         file: "agent_spawn_preview/provider/suggest.rs",
@@ -161,14 +167,15 @@ const AUDITED_SITES: &[AuditedSite] = &[
             ("project_accounts::effective_set_in(", 1),
         ],
     },
-    // Cloud destination choice (`agent_spawn.choose_place`) and blocked-account hint.
+    // Cloud destination choice (`agent_spawn.choose_place`), blocked-account hint,
+    // and the other login a refused cloud start offers (`alternative`).
     AuditedSite {
         file: "agent_start/destination.rs",
         role: SiteRole::Enforced,
         counts: &[
             ("project_accounts::build_effective_policy(", 1),
-            ("project_accounts::effective_set_for_start(", 1),
-            ("project_accounts::check_account_start(", 1),
+            ("project_accounts::effective_set_for_start(", 2),
+            ("project_accounts::check_account_start(", 2),
             (".needs_check()", 1),
             ("agent_spawn_preview::for_cloud(", 1),
             (".provider_recovery_policy(", 1),

@@ -28,7 +28,7 @@ const queueBackend = (capabilities = [AGENT_SPAWN_QUEUE_CAPABILITY]) => ({
 });
 
 describe("dure run --when-room", () => {
-  it("parses --when-room and refuses it with cloud options, hand-off or --provider auto", () => {
+  it("parses --when-room and refuses it with cloud options, hand-off or Auto with a fixed account", () => {
     const opts = parseOpts(["--when-room", "--provider", "codex", "Audit logs"], { run: true });
     expect(opts.whenRoom).toBe(true);
     expect(cloudRunProblem("codex", opts)).toBeUndefined();
@@ -36,8 +36,8 @@ describe("dure run --when-room", () => {
     expect(cloudRunProblem("codex", { whenRoom: true, cloudIfPossible: true })).toMatch(/--when-room.*--cloud-if-possible/);
     expect(cloudRunProblem("codex", { whenRoom: true, issue: "4858" })).toBeUndefined();
     expect(cloudRunProblem("codex", { whenRoom: true, handOff: true })).toMatch(/--hand-off without --when-room/);
-    expect(cloudRunProblem("auto", { whenRoom: true })).toMatch(/explicit --provider with --when-room/);
-    expect(cloudRunProblem("auto", { whenRoom: true, account: "work" })).toMatch(/explicit --provider with --when-room/);
+    expect(cloudRunProblem("auto", { whenRoom: true })).toBeUndefined();
+    expect(cloudRunProblem("auto", { whenRoom: true, account: "work" })).toMatch(/specific account/);
   });
 
   it("only assigns queued issues on a backend that records them", async () => {
@@ -172,7 +172,7 @@ describe("dure run --when-room", () => {
     expect(report.ok).toBe(true);
   });
 
-  it("refuses --when-room with providerId auto without enqueuing", async () => {
+  it("refuses --when-room with Auto and an account without enqueuing", async () => {
     const requestBackend = vi.fn();
     const report = await enqueueAgentRun({
       projectPath: "/repo",
@@ -185,7 +185,7 @@ describe("dure run --when-room", () => {
     });
     expect(report.ok).toBe(false);
     expect(report.error.code).toBe("agent_spawn_request_invalid");
-    expect(report.error.message).toMatch(/explicit --provider with --when-room/);
+    expect(report.error.message).toMatch(/specific account/);
     expect(requestBackend).not.toHaveBeenCalled();
   });
 
@@ -506,6 +506,25 @@ describe("automatic short-memory waiting (#4858 slice 4)", () => {
     expect(requestBackend).not.toHaveBeenCalled();
   });
 
+  it("queues the resolved workers only with support for moving their notices", async () => {
+    const caps = [AGENT_SPAWN_QUEUE_CAPABILITY, AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY];
+    const workers = ["agent-one", "agent-two"];
+    const requestBackend = vi.fn(async () => ({ result: { queued: false } }));
+    const args = {
+      projectPath: "/repo", providerId: "codex", startedByAgent: true,
+      handOffWorkers: workers, prompt: "Review", idempotencyKey: "split-review",
+      requestBackend, environment: { DURE_AGENT_ID: "agent-lead" },
+    };
+    await enqueueAgentRunWhenMemoryShort({ ...args, backend: queueBackend(caps) });
+    expect(requestBackend).not.toHaveBeenCalled();
+    const supported = [...caps, "agent_manager.notices.v1"];
+    await enqueueAgentRunWhenMemoryShort({ ...args, backend: queueBackend(supported) });
+    expect(requestBackend.mock.calls[0][1]).toMatchObject({
+      requiredCapabilities: supported,
+      body: { handOffWorkers: workers, onlyWhenMemoryShort: true },
+    });
+  });
+
   it("enqueues agent starts when memory is short with distinct JSON state and no receipt", async () => {
     const caps = [AGENT_SPAWN_QUEUE_CAPABILITY, AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY];
     const requestBackend = vi.fn(async (_profile, envelope) => {
@@ -514,6 +533,7 @@ describe("automatic short-memory waiting (#4858 slice 4)", () => {
       expect(envelope.body.onlyWhenMemoryShort).toBe(true);
       expect(envelope.body.callerClaim).toEqual({ agentId: "agent-lead" });
       expect(envelope.body.handOffReporters).toEqual(["agent-rep-1"]);
+      expect(envelope.body).not.toHaveProperty("handOffWorkers");
       return {
         result: {
           schemaVersion: 1,

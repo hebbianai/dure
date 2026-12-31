@@ -108,18 +108,18 @@ export type AgentNoticeAdmission =
 export const agentNoticeAdmit = (sender: string, text: string) =>
 	invoke<AgentNoticeAdmission>("agent_notice_admit", { sender, text });
 
-export type NotificationAuthorization =
+type NotificationAuthorization =
 	| "authorized"
 	| "denied"
 	| "not-determined"
 	| "unknown";
 
-export type NotificationSender =
+type NotificationSender =
 	| "dure-app"
 	| "dure-installed-bridge"
 	| "unknown";
 
-export type NotificationPresentation =
+type NotificationPresentation =
 	| "temporary"
 	| "persistent"
 	| "disabled"
@@ -159,7 +159,7 @@ export interface NotificationPaneTarget {
 
 /** The person's conversation with an agent in Work, where its backend keeps
  * the agent's messages (#3105). */
-export interface NotificationWorkPlace {
+interface NotificationWorkPlace {
 	organization: string;
 	conversation: string;
 }
@@ -220,7 +220,7 @@ export interface NotificationClickQaContext {
 	stage?: NotificationClickQaStage;
 }
 
-export type NotificationClickQaStage =
+type NotificationClickQaStage =
 	| "preparing"
 	| "dispatched"
 	| "armed"

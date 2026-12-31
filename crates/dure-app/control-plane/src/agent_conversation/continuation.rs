@@ -75,6 +75,10 @@ struct Wakes {
     at_ms: BTreeMap<Owed, Wake>,
     /// The current run of failures of each retried step, and its reason.
     failures: BTreeMap<Owed, (u32, &'static str)>,
+    /// The last settled (`retries: false`) failure logged per Agent, kept until
+    /// that Agent succeeds, retries, fails for another reason, or receives a
+    /// state/timeline/recovery change.
+    settled_failures: BTreeMap<AgentIdV1, &'static str>,
 }
 
 /// A recovery has a wall-clock target. A provider delay must also expire
@@ -99,6 +103,9 @@ impl Wake {
 impl Wakes {
     fn hold(&mut self, owed: Owed, at_ms: i64, now_ms: i64) {
         self.failures.remove(&owed);
+        if let Owed::Agent(agent_id) = &owed {
+            self.settled_failures.remove(agent_id);
+        }
         let delay = Duration::from_millis(at_ms.saturating_sub(now_ms).max(0) as u64);
         let deadline = tokio::time::Instant::now().checked_add(delay);
         self.at_ms.insert(owed, Wake { at_ms, deadline });
@@ -107,11 +114,46 @@ impl Wakes {
     fn settle(&mut self, owed: &Owed) {
         self.failures.remove(owed);
         self.at_ms.remove(owed);
+        if let Owed::Agent(agent_id) = owed {
+            self.settled_failures.remove(agent_id);
+        }
+    }
+
+    /// Records a settled failure that will not be retried by this loop.
+    /// Repeated scans for the same unchanged reason log only once until
+    /// something changes for the Agent.
+    fn settled_failed(&mut self, agent_id: AgentIdV1, code: &'static str) {
+        let owed = Owed::Agent(agent_id.clone());
+        self.failures.remove(&owed);
+        self.at_ms.remove(&owed);
+        if self.settled_failures.insert(agent_id.clone(), code) != Some(code) {
+            backend_log::record(chat_step_failed(
+                AgentId::of(&agent_id),
+                ChatStep::Continue,
+                Reason::of(code),
+                false,
+            ));
+        }
+    }
+
+    /// Clears any deduplicated settled failure for `agent_id` once a new event
+    /// arrives for it, so a later failure under the new state is logged again.
+    fn changed(&mut self, agent_id: &AgentIdV1) {
+        self.settled_failures.remove(agent_id);
+    }
+
+    /// Clears all deduplicated settled failures when notifications lagged so a
+    /// missed state or timeline change does not suppress a new failure.
+    fn clear_settled_failures(&mut self) {
+        self.settled_failures.clear();
     }
 
     /// Schedules the next attempt of a failed step. A run of failures
     /// reports once for each reason.
     fn failed(&mut self, owed: Owed, code: &'static str, now_ms: i64) {
+        if let Owed::Agent(agent_id) = &owed {
+            self.settled_failures.remove(agent_id);
+        }
         let (failures, reported) = self.failures.get(&owed).copied().unwrap_or((0, ""));
         if reported != code {
             let (agent, step) = match &owed {
@@ -166,7 +208,7 @@ impl Wakes {
     }
 }
 
-fn retry_delay_ms(failures: u32) -> i64 {
+pub(crate) fn retry_delay_ms(failures: u32) -> i64 {
     RETRY_MIN_MS
         .saturating_mul(1 << failures.saturating_sub(1).min(5))
         .min(RETRY_MAX_MS)
@@ -211,7 +253,7 @@ async fn scan(
     pending: &mut BTreeSet<AgentIdV1>,
     wakes: &mut Wakes,
 ) -> Result<(), &'static str> {
-    let registered = pend_registered(state, pending).await;
+    let registered = pend_registered(state, pending, wakes).await;
     match enqueue_active(state, pending).await.and(registered) {
         Ok(()) => wakes.settle(&Owed::Scan),
         Err(code) => wakes.failed(Owed::Scan, code, clock()?),
@@ -226,11 +268,13 @@ async fn scan(
 async fn pend_registered(
     state: &ServiceState,
     pending: &mut BTreeSet<AgentIdV1>,
+    wakes: &mut Wakes,
 ) -> Result<(), &'static str> {
     // A registration cleared the login failure or park recovery kept of
     // them (#2662): their readers read them again, also when nothing else
     // they read changes.
     for agent_id in state.agent_conversation_runtimes.take_cleared_waits() {
+        wakes.changed(&agent_id);
         let _ = state
             .agent_conversations
             .publish_recovery_change(&agent_id)
@@ -240,6 +284,7 @@ async fn pend_registered(
     for interaction_session_id in state.agent_conversation_runtimes.take_registered() {
         match state.store.agent_interaction(&interaction_session_id).await {
             Ok(Some(binding)) => {
+                wakes.changed(&binding.agent_id);
                 pending.insert(binding.agent_id);
             }
             Ok(None) => {}
@@ -296,11 +341,15 @@ pub(crate) async fn advance(
     // Before what waits: that was sent behind the lost turn. A question that
     // could not be asked never ends a goal.
     let now = clock().map_err(Stalled::owed)?;
-    let wake_at_ms = match cut_turn::ask_for_lost_answer(state, &binding, now).await {
+    let mut wake_at_ms = match cut_turn::ask_for_lost_answer(state, &binding, now).await {
         Ok(until) => wake_at_ms.into_iter().chain(until).min(),
         Err(stalled) if goal.is_none() => return Err(stalled),
         Err(_) => wake_at_ms,
     };
+    if matches!(recovery, Ok(AgentRecoveryHoldV1::Released)) {
+        let retry = crate::child_result_notices::retry(state, &binding, now).await;
+        wake_at_ms = wake_at_ms.into_iter().chain(retry).min();
+    }
     if state
         .store
         .has_queued_agent_turns(&binding.interaction_session_id)
@@ -397,7 +446,7 @@ pub(crate) async fn advance(
             .await
             .map(|()| None)
             .map_err(Stalled::settled),
-        None => Ok(None),
+        None => Ok(wake_at_ms),
     }
 }
 
@@ -503,6 +552,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             // conversation it took over after a cut turn is told (#3099).
             () = state.agent_conversation_runtimes.registered() => scan(&state, &mut pending, &mut wakes).await?,
             Some(agent_id) = native_failures.recv() => {
+                wakes.changed(&agent_id);
                 pending.insert(agent_id);
             }
             notification = notifications.recv() => match notification {
@@ -540,6 +590,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                                     .chat_timeline_changed(&binding.agent_id, working);
                             }
                             if !only_meta {
+                                wakes.changed(&binding.agent_id);
                                 pending.insert(binding.agent_id);
                             }
                         }
@@ -548,7 +599,10 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                         Err(_) => {}
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => scan(&state, &mut pending, &mut wakes).await?,
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    wakes.clear_settled_failures();
+                    scan(&state, &mut pending, &mut wakes).await?;
+                }
                 Err(broadcast::error::RecvError::Closed) => return Ok(()),
             },
             completed = jobs.join_next_with_id(), if !jobs.is_empty() => {
@@ -570,13 +624,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                         if stalled.owed || !goal_recorded {
                             wakes.failed(owed, stalled.code, clock()?);
                         } else {
-                            backend_log::record(chat_step_failed(
-                                AgentId::of(&agent_id),
-                                ChatStep::Continue,
-                                Reason::of(stalled.code),
-                                false,
-                            ));
-                            wakes.settle(&owed);
+                            wakes.settled_failed(agent_id, stalled.code);
                         }
                     }
                 }
@@ -725,5 +773,49 @@ mod tests {
             Some(&serde_json::json!("agent_queue_store_failed"))
         );
         assert_eq!(events[1].field("retries"), Some(&serde_json::json!(true)));
+    }
+
+    #[test]
+    fn settled_failures_log_once_per_reason_until_changed_or_cleared() {
+        let _ = backend_log::take_recorded();
+        let agent_id = AgentIdV1::new("agent-0123456789abcdef0123456789abcdef").unwrap();
+        let mut wakes = Wakes::default();
+
+        // Repeated settled failures with the same reason log only once.
+        wakes.settled_failed(agent_id.clone(), "agent_recovery_failed");
+        wakes.settled_failed(agent_id.clone(), "agent_recovery_failed");
+        wakes.settled_failed(agent_id.clone(), "agent_recovery_failed");
+        let events = backend_log::take_recorded();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].name(), "chat_step_failed");
+        assert_eq!(
+            events[0].field("reason"),
+            Some(&serde_json::json!("agent_recovery_failed"))
+        );
+        assert_eq!(events[0].field("retries"), Some(&serde_json::json!(false)));
+
+        // A different reason logs once for the new reason.
+        wakes.settled_failed(agent_id.clone(), "agent_recovery_accounts_exhausted");
+        wakes.settled_failed(agent_id.clone(), "agent_recovery_accounts_exhausted");
+        let events = backend_log::take_recorded();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].field("reason"),
+            Some(&serde_json::json!("agent_recovery_accounts_exhausted"))
+        );
+
+        // A change notification or step settlement resets deduplication.
+        wakes.changed(&agent_id);
+        wakes.settled_failed(agent_id.clone(), "agent_recovery_accounts_exhausted");
+        assert_eq!(backend_log::take_recorded().len(), 1);
+
+        wakes.settle(&Owed::Agent(agent_id.clone()));
+        wakes.settled_failed(agent_id.clone(), "agent_recovery_accounts_exhausted");
+        assert_eq!(backend_log::take_recorded().len(), 1);
+
+        // Broadcast lag clears dedup so a missed state change logs once more.
+        wakes.clear_settled_failures();
+        wakes.settled_failed(agent_id, "agent_recovery_accounts_exhausted");
+        assert_eq!(backend_log::take_recorded().len(), 1);
     }
 }

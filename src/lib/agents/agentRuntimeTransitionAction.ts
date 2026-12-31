@@ -135,6 +135,9 @@ export interface AgentRuntimeAtRestRequest
 		| "beforeTransition"
 	> {
 	readonly edit: AgentWaitingChangeEdit;
+	/** The change it is about, where another may wait by now: then nothing
+	 * is changed. */
+	readonly expectedChangeId?: string;
 	/** The person confirmed that it applies at once, over the agent's work
 	 * when the agent is busy. That is the request it always was: it does not
 	 * wait, and it ends the change it was built on. */
@@ -174,7 +177,7 @@ export const transitionAgentRuntime = async (
  * gets the request every backend got before, and its busy answer is the
  * refusal it was. */
 export const transitionAgentRuntimeAtRest = (
-	{ edit, now, ...request }: AgentRuntimeAtRestRequest,
+	{ edit, now, expectedChangeId, ...request }: AgentRuntimeAtRestRequest,
 	observer?: AgentRuntimeTransitionObserver,
 ): Promise<AgentRuntimeAtRestOutcome> => {
 	const once = (
@@ -190,7 +193,7 @@ export const transitionAgentRuntimeAtRest = (
 					expectedSourceRevision,
 				},
 				observer,
-				{ edit, now },
+				{ edit, now, expectedChangeId },
 			),
 		);
 	if (!now) return once("preserve");
@@ -223,7 +226,7 @@ async function transitionOnce(
 		beforeTransition,
 	}: AgentRuntimeTransitionRequest,
 	observer?: AgentRuntimeTransitionObserver,
-	atRest?: Pick<AgentRuntimeAtRestRequest, "edit" | "now">,
+	atRest?: Pick<AgentRuntimeAtRestRequest, "edit" | "now" | "expectedChangeId">,
 ): Promise<AgentRuntimeAtRestOutcome> {
 	const initialAgent = resolveTargetAgent(agentId, backendProfileId);
 	// A setting edit names the conversation visible at invocation. Runtime
@@ -248,6 +251,7 @@ async function transitionOnce(
 	const rehostConvergence = convergeManagedAgentRehost(
 		agentId,
 		`agent:${agentId}`,
+		backendProfileId,
 	);
 	await rehostConvergence.catch(() => null);
 	const {
@@ -301,6 +305,9 @@ async function transitionOnce(
 			atRest.edit,
 			atRest.now === true,
 		);
+	if (atRest?.expectedChangeId !== undefined && kept?.changeId !== atRest.expectedChangeId) {
+		throw new Error("client_agent_runtime_transition_conflict");
+	}
 	// Asked to go on already: its backend tells the agent, so a second press
 	// that didn't see the change yet must not tell it too (#4621).
 	if (atRest?.edit.goesOn && kept?.goesOnFrom !== undefined && kept.cause === undefined) {

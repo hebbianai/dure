@@ -94,7 +94,7 @@ await useStore.persist.rehydrate();
 useStore.setState(state => ({ projects: [], agents: [], sshHosts: [],
  accounts: [{ id: "codex-personal", name: "Personal", provider: "codex", dir: "/qa/accounts/codex-personal" }],
  installedAgents: ["codex"], activeAccounts: { codex: "codex-personal" },
- uiPrefs: { ...state.uiPrefs, defaultProvider: "codex", onboardingDismissed: false, firstStartHintsSeen: [], interfaceMode: "pro" },
+ uiPrefs: { ...state.uiPrefs, defaultProvider: "codex", onboardingDismissed: false, firstStartHintsSeen: [] },
 }));
 useWindowSidebarStore.setState({ tab: scene === "new" || scene === "minimum" ? "spaces" : "work", open: true, width: scene === "minimum" ? 207 : 300 });
 useWorkNewStore.setState({ open: scene === "empty", choices: { projectId: null, hostId: null, provider: "codex", accountId: "codex-personal", model: null, effort: null, permission: "inherit", name: null, reportsTo: null } });
@@ -121,7 +121,9 @@ if (launch) {
  useWorkNewStore.getState().setStarted({
   requestId: "start-target", agentId: "target", profile: "local", name: "find-slow-tests",
   conversation: "cnv-target", seq: 1, place: cloud ? cloudProvider("codex")!.name : "cedar",
-  ...(offer ? { cloudOffer: { provider: asksFor, body: {} } } : chosenPlace ? { placeNotice: { place: chosenPlace, provider: "codex" as const, account: "Work" } } : { accountNotice: describeLaunchAccount(first ? { reason: "first", leftPercent: 43, resetsAtMs: Date.now() + 21.5 * 3600_000 } : {
+  ...(scene === "account-auto" ? { providerNotice: { provider: "codex" as const, notice: {
+   reason: "room" as const, leftPercent: 77, window: "weekly" as const, accountName: "Work", resetsAtMs: Date.now() + 3_600_000,
+  } } } : offer ? { cloudOffer: { provider: asksFor, body: {} } } : chosenPlace ? { placeNotice: { place: chosenPlace, provider: "codex" as const, account: "Work" } } : { accountNotice: describeLaunchAccount(first ? { reason: "first", leftPercent: 43, resetsAtMs: Date.now() + 21.5 * 3600_000 } : {
    reason: "limit", limit: { window: switched ? "weekly" : "5h", ...(switched ? { scope: "Fable" } : {}), resetsAtMs: reset.getTime() },
    ...(fixed ? { alternative: "home" } : {}),
   }, selected, chosen, "codex", useStore.getState().accounts, undefined,

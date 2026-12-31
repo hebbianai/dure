@@ -36,6 +36,25 @@ function agent(sessionId: string) {
 	});
 }
 
+function RuntimeControls({ execute }: {
+	execute: (sessionId?: string, conversationId?: string) => Promise<{ outcome: "applied" }>;
+}) {
+	const controller = useAgentPanelState(agentId, paneId);
+	const sessionId = controller.agent?.sessionId;
+	return (
+		<AgentLaunchSelectionControls
+			runtime="chat"
+			provider="codex"
+			launch={{
+				...controller.launchSelection,
+				switchSelection: () =>
+					execute(sessionId, controller.agent?.conversationId),
+			}}
+			busy={false}
+		/>
+	);
+}
+
 it.each(["runtime", "conversation", "name"])(
 	"carries the committed action target into the real setting registration (%s)",
 	async (change) => {
@@ -54,23 +73,7 @@ it.each(["runtime", "conversation", "name"])(
 				outcome: "applied" as const,
 			}),
 		);
-		function RuntimeControls() {
-			const controller = useAgentPanelState(agentId, paneId);
-			const sessionId = controller.agent?.sessionId;
-			return (
-				<AgentLaunchSelectionControls
-					runtime="chat"
-					provider="codex"
-					launch={{
-						...controller.launchSelection,
-						switchSelection: () =>
-							execute(sessionId, controller.agent?.conversationId),
-					}}
-					busy={false}
-				/>
-			);
-		}
-		render(<RuntimeControls />);
+		render(<RuntimeControls execute={execute} />);
 		const complete = vi.fn<CliPaneActionDependencies["complete"]>(
 			async () => {},
 		);
@@ -117,6 +120,18 @@ it.each(["runtime", "conversation", "name"])(
 	},
 );
 
+function Controls({ execute }: { execute: () => Promise<{ outcome: "applied" }> }) {
+	const controller = useAgentPanelState(agentId, paneId);
+	return (
+		<AgentLaunchSelectionControls
+			runtime="chat"
+			provider="codex"
+			launch={{ ...controller.launchSelection, switchSelection: execute }}
+			busy={false}
+		/>
+	);
+}
+
 it.each(["conversation", "metadata"])(
 	"projects the canonical conversation and qualifies its claimed action (%s)",
 	async (change) => {
@@ -145,18 +160,7 @@ it.each(["conversation", "metadata"])(
 			}),
 		);
 		const execute = vi.fn(async () => ({ outcome: "applied" as const }));
-		function Controls() {
-			const controller = useAgentPanelState(agentId, paneId);
-			return (
-				<AgentLaunchSelectionControls
-					runtime="chat"
-					provider="codex"
-					launch={{ ...controller.launchSelection, switchSelection: execute }}
-					busy={false}
-				/>
-			);
-		}
-		render(<Controls />);
+		render(<Controls execute={execute} />);
 		expect(
 			paneActionSnapshot(paneId)?.actionDefinitions?.["settings.permission"]
 				.current,

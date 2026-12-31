@@ -1007,6 +1007,11 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
         confirmed: false,
         renewed_at_ms: Some(NOW_MS),
         usage: Some(LoginUsageV1 {
+            // Even a populated comparison is private to the execution host.
+            pace: serde_json::from_value(json!([["weekly", {
+                "capturedAt": captured - 6 * 3600, "usedPercent": 20, "resetsAt": NOW_S + 3600
+            }]]))
+            .unwrap(),
             captured_at_ms: Some(captured * 1000),
             source: Some(UsageSourceV1::Check),
             five_hour: None,

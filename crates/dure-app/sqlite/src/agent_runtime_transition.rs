@@ -12,6 +12,7 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
 
 use crate::SqliteDomainStore;
+use crate::agent_recovery::UNFINISHED;
 use crate::agent_runtime_close::{
     EFFECTIVE_CLOSE, close_owner_on, effective_close_for_agent_on,
     ensure_runtime_successor_source_on, ensure_transition_source_on, transition_follows_close_on,
@@ -128,11 +129,10 @@ pub(crate) async fn incomplete_recovery_candidates(
     query_recovery_candidates(pool, false).await
 }
 
-async fn query_recovery_candidates(
-    pool: &SqlitePool,
-    include_stable_structured: bool,
-) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
-    let rows = sqlx::query(AssertSqlSafe(format!(
+// Use the partial index's predicate on both reads. Without it the deferred
+// check scans the entire transition journal once per structured Agent.
+fn recovery_candidates_sql() -> String {
+    format!(
         r#"
         SELECT agent_id FROM (
             SELECT agent_id
@@ -143,15 +143,17 @@ async fn query_recovery_candidates(
             UNION
             SELECT agent_id
             FROM agent_runtime_transitions
-            WHERE state IN ('admitted', 'target_started')
-               OR (state = 'source_stopped'
-                   AND COALESCE(json_extract(record_json, '$.deferredTarget.state'), '') != 'waiting')
+            WHERE {ACTIVE_TRANSITION}
+              AND (state IN ('admitted', 'target_started')
+                OR (state = 'source_stopped'
+                    AND COALESCE(json_extract(record_json, '$.deferredTarget.state'), '') != 'waiting'))
             UNION
             SELECT agent_id FROM agent_runtime_selections AS selections
             WHERE ?1 AND interaction_profile = 'structured_protocol'
               AND NOT EXISTS (
                   SELECT 1 FROM agent_runtime_transitions AS transition
                   WHERE transition.agent_id = selections.agent_id
+                    AND transition.{ACTIVE_TRANSITION}
                     AND transition.state = 'source_stopped'
                     AND json_extract(transition.record_json, '$.deferredTarget.state') = 'waiting'
               )
@@ -168,11 +170,18 @@ async fn query_recovery_candidates(
         )
         ORDER BY agent_id
         "#
-    )))
-    .bind(include_stable_structured)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| map_sqlx("read_agent_runtime_recovery_candidates", error))?;
+    )
+}
+
+async fn query_recovery_candidates(
+    pool: &SqlitePool,
+    include_stable_structured: bool,
+) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
+    let rows = sqlx::query(AssertSqlSafe(recovery_candidates_sql()))
+        .bind(include_stable_structured)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_runtime_recovery_candidates", error))?;
     rows.into_iter()
         .map(|row| {
             let agent_id: String = row
@@ -575,6 +584,47 @@ pub(crate) async fn active_transition(
         .await
         .map_err(|error| map_sqlx("read_active_agent_runtime_transition", error))?;
     active_transition_on(&mut connection, agent_id).await
+}
+
+pub(crate) async fn discard_admitted(
+    pool: &SqlitePool,
+    operation_id: &OperationIdV1,
+    expected_journal_revision: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| map_sqlx("discard_admitted_agent_runtime_transition", error))?;
+    begin_immediate(&mut connection, "discard_admitted_agent_runtime_transition").await?;
+    let result = async {
+        let deleted = sqlx::query(AssertSqlSafe(format!(
+            "DELETE FROM agent_runtime_transitions \
+             WHERE operation_id = ?1 AND state = 'admitted' AND journal_revision = ?2 \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM agent_runtime_transition_requests AS req \
+                   WHERE req.agent_id = agent_runtime_transitions.agent_id \
+                     AND json_extract(req.outcome_json, '$.operationId') = agent_runtime_transitions.operation_id \
+               ) \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM agent_recoveries AS r \
+                   WHERE r.agent_id = agent_runtime_transitions.agent_id \
+                     AND {UNFINISHED} \
+               )"
+        )))
+        .bind(operation_id.as_str())
+        .bind(expected_journal_revision)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("discard_admitted_agent_runtime_transition", error))?;
+        Ok(deleted.rows_affected() == 1)
+    }
+    .await;
+    finish_transaction(
+        &mut connection,
+        "discard_admitted_agent_runtime_transition",
+        result,
+    )
+    .await
 }
 
 async fn require_agent_provider(
@@ -1380,6 +1430,35 @@ mod snapshot_tests {
         AgentTimelineEpochV1, AgentTimelineStore, DomainStore, ProviderIdV1,
         ProviderPermissionModeV1, WorkspaceIdV1,
     };
+
+    #[tokio::test]
+    async fn recovery_uses_the_active_index_for_both_transition_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        let plan = sqlx::query(AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {}",
+            recovery_candidates_sql()
+        )))
+        .bind(true)
+        .fetch_all(&store.pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get::<String, _>("detail"))
+        .collect::<Vec<_>>()
+        .join("\n");
+        assert_eq!(
+            plan.matches("agent_runtime_transitions_active_idx").count(),
+            2,
+            "{plan}"
+        );
+        assert!(
+            plan.contains("SEARCH transition USING INDEX agent_runtime_transitions_active_idx"),
+            "{plan}"
+        );
+    }
 
     /// A commit replacing both the selection and its binding on another
     /// account while a runtime state snapshot is mid-read cannot split them:

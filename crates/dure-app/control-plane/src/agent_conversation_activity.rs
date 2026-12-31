@@ -36,7 +36,7 @@ use crate::agent_conversation_api::{
 };
 use crate::agent_conversation_outcome::{
     CLOUD_TURN_ROWS, ChatRuntime, ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS,
-    chat_runtime, cloud_turn_unconfirmed, latest_turn_completed, read_tail,
+    chat_runtime, cloud_turn_unconfirmed, latest_turn_completed, read_tail, resting_chats,
 };
 use crate::chat_limits::stopped_at_limit;
 use crate::structured_provider_runtime::{ProviderWork, StructuredProviderRuntimeRegistry};
@@ -360,6 +360,7 @@ impl ActivityFeed {
         &mut self,
         store: &SqliteDomainStore,
     ) -> Result<Vec<AgentActivityV1>, BackendDispatchError> {
+        let _reading = store.reading_agent_list();
         self.agents.clear();
         self.sent.clear();
         self.unread.clear();
@@ -370,6 +371,7 @@ impl ActivityFeed {
                 .agent_interactions(after.as_ref(), SNAPSHOT_PAGE)
                 .await
                 .map_err(|_| BackendDispatchError::from("agent_activity_unavailable"))?;
+            let mut rests = resting_chats(store, &page).await;
             for binding in &page {
                 if self.agents.len() >= MAX_SNAPSHOT_AGENTS {
                     self.complete = false;
@@ -381,7 +383,10 @@ impl ActivityFeed {
                 );
                 // An Agent that cannot be read now is left out, as if
                 // unobserved, and read again soon.
-                match self.observe(store, &binding.agent_id).await {
+                match self
+                    .observe(store, &binding.agent_id, rests.remove(&binding.agent_id))
+                    .await
+                {
                     Ok(Some(activity)) => {
                         self.sent.insert(binding.agent_id.clone(), activity);
                     }
@@ -488,7 +493,7 @@ impl ActivityFeed {
                         continue;
                     }
                 };
-                match self.observe(store, &agent_id).await {
+                match self.observe(store, &agent_id, None).await {
                     Ok(Some(activity)) => {
                         if self.sent.get(&agent_id) != Some(&activity) {
                             self.sent.insert(agent_id, activity.clone());
@@ -515,8 +520,17 @@ impl ActivityFeed {
         &self,
         store: &SqliteDomainStore,
         agent_id: &AgentIdV1,
+        rest: Option<ChatRuntime>,
     ) -> Result<Option<AgentActivityV1>, String> {
-        observe_with(store, &self.runtimes, agent_id, self.cloud_turns, |_| {}).await
+        observe_runtime(
+            store,
+            &self.runtimes,
+            agent_id,
+            self.cloud_turns,
+            rest,
+            |_| {},
+        )
+        .await
     }
 
     async fn agent_of(
@@ -586,7 +600,21 @@ pub(crate) async fn observe_with(
     cloud_turns: bool,
     inspect: impl FnOnce(&AgentTimelinePageV1),
 ) -> Result<Option<AgentActivityV1>, String> {
-    let runtime = chat_runtime(store, agent_id).await?;
+    observe_runtime(store, runtimes, agent_id, cloud_turns, None, inspect).await
+}
+
+async fn observe_runtime(
+    store: &SqliteDomainStore,
+    runtimes: &AgentConversationRuntimeRegistry,
+    agent_id: &AgentIdV1,
+    cloud_turns: bool,
+    rest: Option<ChatRuntime>,
+    inspect: impl FnOnce(&AgentTimelinePageV1),
+) -> Result<Option<AgentActivityV1>, String> {
+    let runtime = match rest {
+        Some(rest) => Some(rest),
+        None => chat_runtime(store, agent_id).await?,
+    };
     if !matches!(runtime, Some(ChatRuntime::Running(_))) {
         let rests = runtime.as_ref().is_some_and(ChatRuntime::rests_at_limit);
         runtimes.note_limit_stop(agent_id, rests);

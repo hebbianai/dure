@@ -1,6 +1,19 @@
 //! One advisory input to the affected agent or, for time alone, its manager.
 use super::*;
 
+// Manager advisories predate transfers. In the absence of a transfer keep
+// using the listing, including an older client's choice.
+async fn manager(
+    state: &ServiceState,
+    id: &AgentIdV1,
+) -> Result<Option<AgentIdV1>, BackendDispatchError> {
+    let routes = crate::run_links::NoticeParents::read(&state.store).await?;
+    if let Some(to) = routes.moved(id) {
+        return Ok(Some(to.clone()));
+    }
+    crate::agent_manager::manager_of(&state.store, id).await
+}
+
 pub(super) fn duration(seconds: i64) -> String {
     let minutes = seconds / 60;
     match (minutes / 60, minutes % 60) {
@@ -12,12 +25,7 @@ pub(super) fn duration(seconds: i64) -> String {
     }
 }
 
-pub(super) fn agent_notice(
-    r: &Reading,
-    senders: &[messages::Sender],
-    count: usize,
-    commands: usize,
-) -> String {
+pub(super) fn agent_notice(r: &Reading, senders: &str, count: usize, commands: usize) -> String {
     use dure_provider_profile::transcript::compaction::ADVICE_OPENING;
     let mut facts = Vec::new();
     if r.count > 0 {
@@ -33,10 +41,11 @@ pub(super) fn agent_notice(
     }
     if count > 0 {
         let unit = if count == 1 { "message" } else { "messages" };
-        let got = format!(
-            "you got {count} {unit}: {}",
-            messages::description(senders, count)
-        );
+        let mut got = format!("you got {count} {unit}");
+        if !senders.is_empty() {
+            got.push_str(": ");
+            got.push_str(senders);
+        }
         if r.often_until.is_some() {
             facts.push(got);
         } else {
@@ -48,7 +57,7 @@ pub(super) fn agent_notice(
         facts.push(format!("and you ran {commands} {unit} yourself"));
     }
     format!(
-        "{ADVICE_OPENING}{}. If part of your work can go on independently, you can hand it off. For example, `dure run --hand-off \"Review the tests in crates/x for #4890 and tell me what fails\"`. Dure won't tell you again in this episode.",
+        "{ADVICE_OPENING}{}. Every step makes you read your whole conversation again. Decide before your next step: can another agent take over a part of your work, including what will still come in for it? If so, hand it off now, for example with `dure run --hand-off \"Review the tests in crates/x for #4890 and tell me what fails\"`. If not, say why in one sentence and carry on. Dure won't tell you again in this episode.",
         facts.join("; ")
     )
 }
@@ -79,10 +88,19 @@ pub(super) async fn previous(
     chat: Option<&dure_app::AgentInteractionBindingV1>,
 ) -> Result<Vec<Prior>, ()> {
     let prefix = notice_prefix(id, conversation);
-    let managing = if let Some(manager) = crate::agent_manager::manager_of(&state.store, id)
-        .await
-        .map_err(|_| ())?
-    {
+    // A terminal may have received the advice in its former Chat.
+    let former = if chat.is_none() {
+        state
+            .agent_conversations
+            .service()
+            .binding_for_agent(id)
+            .await
+            .map_err(|_| ())?
+    } else {
+        None
+    };
+    let chat = chat.or(former.as_ref());
+    let managing = if let Some(manager) = manager(state, id).await.map_err(|_| ())? {
         state
             .agent_conversations
             .service()
@@ -174,13 +192,21 @@ pub(super) struct Delivery {
 
 impl Delivery {
     pub async fn send(self, state: &ServiceState, id: &AgentIdV1) -> Advice {
+        let _serial = if self.agent {
+            None
+        } else {
+            let Ok(guard) = state.agent_manager_lock.try_read() else {
+                return Advice::Wait;
+            };
+            Some(guard)
+        };
         let recipient = if self.agent {
             id.clone()
         } else {
             let Ok(Some(_)) = crate::agent_manager::run_parent(&state.store, id).await else {
                 return Advice::Wait;
             };
-            let Ok(Some(manager)) = crate::agent_manager::manager_of(&state.store, id).await else {
+            let Ok(Some(manager)) = manager(state, id).await else {
                 return Advice::Wait;
             };
             manager
@@ -251,10 +277,10 @@ mod notice_tests {
             ..Reading::default()
         };
         assert_eq!(
-            agent_notice(&r, &senders, 42, 210),
-            r#"Dure: you may have too much to do. In the last 3 hours you compacted 7 times, 1 h 30 min of it holding you up; you got 42 messages: 18 from roadmap-2662, 11 from the person and 13 from 6 other agents; and you ran 210 commands yourself. If part of your work can go on independently, you can hand it off. For example, `dure run --hand-off "Review the tests in crates/x for #4890 and tell me what fails"`. Dure won't tell you again in this episode."#
+            agent_notice(&r, &messages::description(&senders, 42), 42, 210),
+            r#"Dure: you may have too much to do. In the last 3 hours you compacted 7 times, 1 h 30 min of it holding you up; you got 42 messages: 18 from roadmap-2662, 11 from the person and 13 from 6 other agents; and you ran 210 commands yourself. Every step makes you read your whole conversation again. Decide before your next step: can another agent take over a part of your work, including what will still come in for it? If so, hand it off now, for example with `dure run --hand-off "Review the tests in crates/x for #4890 and tell me what fails"`. If not, say why in one sentence and carry on. Dure won't tell you again in this episode."#
         );
         let fast = Reading { held_ms: 0, ..r };
-        assert!(agent_notice(&fast, &[], 0, 0).contains("you compacted 7 times. If part"));
+        assert!(agent_notice(&fast, "", 0, 0).contains("you compacted 7 times. Every step"));
     }
 }

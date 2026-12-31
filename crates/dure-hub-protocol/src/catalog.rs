@@ -420,6 +420,15 @@ pub struct SessionPresentation {
     /// when the account sheet opens (`session_account.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<SessionAccountSummary>,
+    /// This computer answers `ProviderMovesV1`, `MoveToProviderV1` and
+    /// `CancelProviderMoveV1` for the row (#2857). Without it a phone sends none
+    /// of them. An odd value reads as absent and costs no row.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "told_true"
+    )]
+    pub provider_move: Option<bool>,
     /// The approval the agent waits on, while the Host carries what its
     /// provider asks. It names the same wait as `display_state: "blocked"`;
     /// the phone's home shows it there and answers it with
@@ -709,6 +718,10 @@ pub struct SessionPresentation {
     /// input wait.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_dialog: Option<bool>,
+    /// The attention ID of a long conversation's resume menu. An older
+    /// phone still opens the terminal via `terminalDialog`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_choice: Option<String>,
     /// How many messages unsent text at the agent's prompt holds, while the
     /// Host waits on the person for that (`input_required` with the reason
     /// `held_prompts`). Only the person can send or clear that text, in the
@@ -1445,6 +1458,29 @@ mod tests {
         let older: SessionPresentation =
             serde_json::from_str(r#"{"activityAt":1700000000000}"#).unwrap();
         assert_eq!(older.account, None);
+    }
+
+    /// Only a plain yes offers another provider, and an odd value costs neither
+    /// the row nor the list (#2857).
+    #[test]
+    fn only_a_plain_yes_offers_another_provider() {
+        let offered = |value: serde_json::Value| {
+            serde_json::from_value::<SessionPresentation>(value)
+                .unwrap()
+                .provider_move
+        };
+        assert_eq!(
+            offered(serde_json::json!({ "providerMove": true })),
+            Some(true)
+        );
+        for odd in [
+            serde_json::json!({}),
+            serde_json::json!({ "providerMove": false }),
+            serde_json::json!({ "providerMove": "codex" }),
+            serde_json::json!({ "providerMove": { "to": "codex" } }),
+        ] {
+            assert_eq!(offered(odd), None);
+        }
     }
 
     /// A pending approval travels in the shape the phone's shared reader

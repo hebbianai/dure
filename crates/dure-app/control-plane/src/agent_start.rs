@@ -73,6 +73,13 @@ pub(crate) fn supported(body: &Value, capabilities: &[String]) -> bool {
     if body.get("startedByAgent").is_some() && !capabilities.iter().any(|cap| cap == AGENT_ORIGIN) {
         return false;
     }
+    if body.get("workLevel").is_some()
+        && !capabilities
+            .iter()
+            .any(|cap| cap == crate::agent_spawn_preview::WORK_LEVEL_CAPABILITY)
+    {
+        return false;
+    }
     if body["providerId"] == "auto"
         && !capabilities
             .iter()
@@ -226,6 +233,10 @@ pub(crate) async fn start(
             && (!incoming.started_by_agent || matches!(source, Source::Phone)))
         || !crate::valid_token(&incoming.idempotency_key)
         || (!incoming.prepare_only && incoming.launch.contains_key("accountChoice"))
+        || (incoming.launch.contains_key("workLevel")
+            && (body["providerId"] != "auto"
+                || !body["workLevel"].is_object()
+                || incoming.launch.contains_key("model")))
         || (body["providerId"] == "auto"
             && (!matches!(source, Source::DesktopOrCli)
                 || !incoming.prepare_only
@@ -271,6 +282,17 @@ pub(crate) async fn start(
     if let Some(existing) = &existing {
         let conflict = || BackendDispatchError::terminal("agent_spawn_idempotency_conflict");
         if existing.plan.agent_id != agent_id {
+            return Err(conflict());
+        }
+        if incoming.prepare_only
+            && body["providerId"] != "auto"
+            && state
+                .store
+                .recorded_work_level(&existing.operation_id)
+                .await
+                .map_err(crate::agent_spawn_support::store_error)?
+                .is_some()
+        {
             return Err(conflict());
         }
         let planned = existing.plan.request.prompt_digest.as_ref();

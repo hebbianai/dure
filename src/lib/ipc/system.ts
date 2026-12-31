@@ -18,6 +18,7 @@ import type { HubAgentSettingReply } from "@/lib/hub/agentSettingWire";
 import type { HubFileDiffReply, RemoteFileDiff } from "@/lib/hub/fileDiffBridge";
 import type { HubGitStatusReply, RemoteGitStatus } from "@/lib/hub/gitStatusBridge";
 import type { AgentKind, LaunchTarget } from "@/lib/hub/launchOfferWire";
+import type { HubProviderMoveReply } from "@/lib/hub/providerMoveWire";
 import type { HubSessionAccountReply } from "@/lib/hub/sessionAccountWire";
 import type { SidebarLayout } from "@/lib/hub/sidebarLayout";
 import type { HubStartAgentReply } from "@/lib/hub/startAgentBridge";
@@ -49,7 +50,7 @@ export const trustProjectFolder = (path: string) =>
 	invoke<void>("trust_project_folder", { path });
 
 /** provider별 배선 상태 — 읽기 전용 프로브(백엔드가 mutate-to-probe 금지 계약). */
-export interface CodexOverlayWiring {
+interface CodexOverlayWiring {
 	notifyMerged: boolean;
 	trustRekeyed: boolean;
 }
@@ -64,7 +65,7 @@ export const providerWiringStatus = (codexAccountDir?: string) =>
 		codexAccountDir: codexAccountDir ?? null,
 	});
 
-export interface DureCliIdentity {
+interface DureCliIdentity {
 	version: string;
 	digest: string;
 	installRoot: string;
@@ -468,34 +469,9 @@ export const requestPrivacyPrompt = (kind: "automation" | "local_network") =>
 export const openPrivacyPane = (pane: string) =>
 	invoke<void>("open_privacy_pane", { pane });
 
-// ── 원격 로그인 자세 (설정 → 모바일) ────────────────────────────────────
-//
-// 허브 구조에서 폰은 노트북에 SSH 로 붙는다. 꺼져 있으면 페어링이 "호스트 키가
-// 없습니다" 로 실패하는데, 그 문장만으로는 무엇을 켜야 하는지 알 수 없다.
-
-/** 이 기계가 폰의 SSH 를 받을 준비가 됐는지, 어떤 자세로 받는지. */
-export interface RemoteLoginPosture {
-	/** `null` 은 확인하지 못했다는 뜻이다 — `false` 와 구별해서 말해야 한다. */
-	running: boolean | null;
-	has_host_key: boolean;
-	/** 폰이 QR 로 받아 고정하는 그 지문. */
-	host_key_fingerprint: string | null;
-	/**
-	 * 비밀번호 인증이 열려 있는지. 폰 키의 강제 명령과 **별개의 문**이다 —
-	 * 켜져 있으면 계정 비밀번호로 셸이 열린다.
-	 */
-	password_authentication: boolean | null;
-	firewall_enabled: boolean | null;
-}
-
-export const remoteLoginPosture = () =>
-	invoke<RemoteLoginPosture>("remote_login_posture");
-
-// ── 폰 허브 ────────────────────────────────────────────────────────────
-//
-// SSH 페어링(위)과 다른 경로다. 이쪽은 앱이 직접 리스너를 띄우므로 사용자가
-// 시스템 원격 로그인을 켤 필요가 없다. 둘은 공존한다 — 앱이 꺼져 있을 때
-// 닿아야 하는 경로는 여전히 SSH다. `src-tauri/src/hub/mod.rs` 참조.
+// The phone hub runs its own listener, so pairing works without enabling
+// system Remote Login. SSH still allows access while the app is closed.
+// See src-tauri/src/hub/mod.rs.
 
 export interface PairedDevice {
 	device_id: string;
@@ -736,6 +712,13 @@ export const hubSessionAccountResult = (
 	requestId: string,
 	result: HubSessionAccountReply,
 ) => invoke<boolean>("hub_session_account_result", { requestId, result });
+
+/** The answer to a phone that lets an agent go on with another provider. An
+ * unknown `requestId` returns false, as for [`hubSessionAccountResult`]. */
+export const hubProviderMoveResult = (
+	requestId: string,
+	result: HubProviderMoveReply,
+) => invoke<boolean>("hub_provider_move_result", { requestId, result });
 
 /** The answer to a phone's agent setting. An unknown `requestId` returns
  * false, as for [`hubSessionAccountResult`]. */

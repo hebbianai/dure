@@ -757,7 +757,7 @@ impl Turn {
                     error: CommandError::new("cloud_task_limit", cloud::TASK_LIMIT),
                 }
             } else {
-                stderr.failure(before_start)
+                stderr.failure(before_start, self.never_sent)
             }
         };
         // A dropped stream, a Stop, or malformed output cannot prove

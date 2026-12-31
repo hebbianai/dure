@@ -5,12 +5,15 @@
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
 import { WAKE_POLICY } from "./inbox-wake-policy.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
+import { NOTICES_CAPABILITY } from "./agent-manager-choice.mjs";
 import { approvalCapability, approvalRefusal } from "./permission-override.mjs";
-import { AGENT_ORIGIN, AGENT_SPAWN_UNATTENDED_CAPABILITY, acceptsAgentOrigin, queuedAutoProviderProblem, startRequest } from "./agent-start-query.mjs";
+import { AGENT_ORIGIN, AGENT_SPAWN_UNATTENDED_CAPABILITY, acceptsAgentOrigin, startRequest } from "./agent-start-query.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim, nobodyAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { WORK_LEVEL, QUEUED_WORK_LEVEL, validLevelRequest } from "./contracts/work-level-launch.mjs";
+import { PROVIDER_CHECKING, PROVIDER_CHOICE } from "./contracts/launch-provider.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { spawnParentRequestFields } from "./contracts/spawn-parent.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
@@ -56,10 +59,12 @@ export function formatQueueWaitReason(reason) {
     case "permission_removed":
       return "chosen permission is no longer allowed";
     case "model_unavailable":
+      if (!reason.model && reason.providerId === "auto") return "no model matches the requested choices";
       return reason.model ? `model "${reason.model}" is no longer available` : "chosen model is no longer available";
     case "folder_unavailable":
       return reason.trustRequired ? "waits for folder trust" : "project folder is unavailable";
     case "start_blocked":
+      if (reason.code === PROVIDER_CHECKING) return "waits while Dure checks accounts";
       return reason.code === "agent_start_queue_unreadable_row"
         ? "needs a newer Dure version"
         : `blocked (${reason.code ?? "start_failed"})`;
@@ -74,6 +79,8 @@ function queueRequest(backend, operation, body, { requestBackend, deadlineMs, ex
     operation,
     requiredCapabilities: [
       AGENT_SPAWN_QUEUE_CAPABILITY,
+      ...(body.start?.providerId === "auto" ? [PROVIDER_CHOICE] : []),
+      ...(body.start?.workLevel ? [WORK_LEVEL, QUEUED_WORK_LEVEL] : []),
       ...(approval ? [approval] : []),
       ...(body.issue ? [PROGRESS_CAPABILITY] : []),
       ...(body.start?.notifyBatchMs === undefined ? [] : [WAKE_POLICY]),
@@ -137,6 +144,22 @@ function queueCatchError(error, profile) {
   };
 }
 
+function levelQueueProblem(backend, level, providerId, model) {
+  if (level === undefined) return null;
+  if (providerId !== "auto" || model !== undefined || !validLevelRequest(level)) {
+    return { code: "agent_spawn_request_invalid", message: "Choose a valid kind of work or a model." };
+  }
+  return backendCapabilityUnsupported(backend, WORK_LEVEL, "start by kind of work") ??
+    backendCapabilityUnsupported(backend, QUEUED_WORK_LEVEL, "queue a start by kind of work");
+}
+
+function autoQueueProblem(backend, executionProfile, worktree) {
+  if (executionProfile !== undefined || worktree?.kind === "cloud") {
+    return { code: "agent_spawn_request_invalid", message: "Choose a service to use a specific account or the cloud." };
+  }
+  return backendCapabilityUnsupported(backend, PROVIDER_CHOICE, "choose a service for this start");
+}
+
 /** Enqueues a `dure run --when-room` start on the target backend. */
 export async function enqueueAgentRun({
   explicitName,
@@ -146,7 +169,7 @@ export async function enqueueAgentRun({
   implicitProject = false,
   projectId,
   projectPath,
-  providerId,
+  providerId, workLevel,
   worktree = { kind: "project_root" },
   permissionOverride,
   model,
@@ -173,7 +196,9 @@ export async function enqueueAgentRun({
   warn = (text) => process.stderr.write(text),
 } = {}) {
   const base = { schemaVersion: 1, apiVersion: "dure.run-queue/v1", action: "enqueue" };
-  const refusal = approvalRefusal(backend?.profile, providerId, permissionOverride) ?? unsupportedError(backend, "queue a start for when there is room");
+  const refusal = approvalRefusal(backend?.profile, providerId, permissionOverride) ??
+    unsupportedError(backend, "queue a start for when there is room") ??
+    levelQueueProblem(backend, workLevel, providerId, model);
   if (refusal) return { ...base, ok: false, error: refusal };
 
   if (issue && !backend.profile.expected?.capabilities?.includes(PROGRESS_CAPABILITY)) {
@@ -183,16 +208,10 @@ export async function enqueueAgentRun({
     } };
   }
 
-  const autoProblem = queuedAutoProviderProblem(providerId);
-  if (autoProblem) {
-    return {
-      ...base,
-      ok: false,
-      error: {
-        code: "agent_spawn_request_invalid",
-        message: autoProblem,
-      },
-    };
+  if (providerId === "auto") {
+    const error = autoQueueProblem(backend, executionProfile, worktree);
+    if (error) return { ...base, ok: false, error };
+    permissionOverride ??= "require_approvals";
   }
 
   if (runtime === "chat" && PROVIDERS[providerId] && !PROVIDERS[providerId].structuredChat) {
@@ -206,8 +225,22 @@ export async function enqueueAgentRun({
     };
   }
   const deliveryRefusal = (notifyBatchMs === undefined ? null : backendCapabilityUnsupported(backend, WAKE_POLICY, "hold messages for a digest")) ??
-    await sendDeliveryUnsupported({ providerId, sendDelivery, notifyBatchMs, backend, deadlineMs });
+    (providerId === "auto" ? null : await sendDeliveryUnsupported({ providerId, sendDelivery, notifyBatchMs, backend, deadlineMs }));
   if (deliveryRefusal) return { ...base, ok: false, error: deliveryRefusal };
+
+  const parentFields = spawnParentRequestFields(parent, true);
+  if (parentFields.parentClient) {
+    return {
+      ...base,
+      ok: false,
+      error: {
+        code: "agent_spawn_request_invalid",
+        message: workLevel
+          ? "A start with a parent on another computer cannot wait in line. Omit --when-room to start directly."
+          : "Cross-backend --parent cannot wait in line yet; omit --parent or start directly without --when-room.",
+      },
+    };
+  }
 
   const previewWait = createPreviewWait({ deadlineMs, generatedKey, json, warn });
   const project = await wholeProjectId(projectId, { backend, requestBackend, previewWait });
@@ -218,17 +251,6 @@ export async function enqueueAgentRun({
   const fixedAccount = !appSelected || noRecovery;
   const accountChoice = executionProfile ? (fixedAccount ? "fixed" : "automatic") : undefined;
 
-  const parentFields = spawnParentRequestFields(parent, true);
-  if (parentFields.parentClient) {
-    return {
-      ...base,
-      ok: false,
-      error: {
-        code: "agent_spawn_request_invalid",
-        message: "Cross-backend --parent cannot wait in line yet; omit --parent or start directly without --when-room.",
-      },
-    };
-  }
   const effectiveInteractionPreference = notifyBatchMs !== undefined ? "native_cli" :
     chatFallback && interactionPreference === "native_cli" && setupCommand === undefined &&
     sendDelivery === undefined && backend.profile?.transport?.kind === "ssh"
@@ -243,6 +265,7 @@ export async function enqueueAgentRun({
     providerId,
     ...(worktree ? { worktree } : {}),
     ...(permissionOverride === undefined ? {} : { permissionOverride }),
+    ...(workLevel === undefined ? {} : { workLevel }),
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(executionProfile ? { executionProfile } : {}),
@@ -315,7 +338,7 @@ export async function enqueueAgentRunWhenMemoryShort({
   implicitProject = false,
   projectId,
   projectPath,
-  providerId,
+  providerId, workLevel,
   worktree = { kind: "project_root" },
   permissionOverride,
   model,
@@ -333,6 +356,7 @@ export async function enqueueAgentRunWhenMemoryShort({
   noRecovery = false,
   ephemeral = false,
   handOffReporters = [],
+  handOffWorkers = [],
   prompt,
   idempotencyKey,
   generatedKey = false,
@@ -344,33 +368,44 @@ export async function enqueueAgentRunWhenMemoryShort({
   warn = (text) => process.stderr.write(text),
 } = {}) {
   const caps = backend?.profile?.expected?.capabilities ?? [];
+  // Once a memory check is sent, only a definite negative reply lets a
+  // start by kind proceed directly. Missing capabilities remain errors.
+  const unavailable = (error) => workLevel !== undefined && startedByAgent ? {
+    schemaVersion: 1, apiVersion: "dure.run-queue/v1", ok: false, queued: false, state: "error",
+    error: error ?? { code: "agent_spawn_request_invalid",
+      message: "Dure couldn't check memory for this kind of work on the selected computer. Nothing started." },
+  } : { queued: false };
+  const levelError = levelQueueProblem(backend, workLevel, providerId, model);
+  if (levelError) return unavailable(levelError);
   if (
     !startedByAgent ||
     !backend?.profile ||
     backend.error ||
     worktree?.kind === "cloud" ||
-    providerId === "auto" ||
+    (providerId === "auto" && autoQueueProblem(backend, executionProfile, worktree)) ||
     !caps.includes(AGENT_SPAWN_QUEUE_CAPABILITY) ||
+    (handOffWorkers.length > 0 && !caps.includes(NOTICES_CAPABILITY)) ||
     !caps.includes(AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY)
   ) {
-    return { queued: false };
+    return unavailable();
   }
   if (runtime === "chat" && PROVIDERS[providerId] && !PROVIDERS[providerId].structuredChat) {
-    return { queued: false };
+    return unavailable();
   }
+  if (providerId === "auto") permissionOverride ??= "require_approvals";
   if (approvalRefusal(backend?.profile, providerId, permissionOverride)) {
-    return { queued: false };
+    return unavailable();
   }
   if (notifyBatchMs !== undefined && !caps.includes(WAKE_POLICY)) {
-    return { queued: false };
+    return unavailable();
   }
   const parentFields = spawnParentRequestFields(parent, true);
-  if (parentFields.parentClient) {
-    return { queued: false };
-  }
+  // A queue entry cannot carry a parent on another computer. As for
+  // plain Auto, keep that parent on a direct start. No enqueue was sent.
+  if (parentFields.parentClient) return { queued: false };
   const previewWait = createPreviewWait({ deadlineMs, generatedKey, json, warn });
   const project = await wholeProjectId(projectId, { backend, requestBackend, previewWait });
-  if (project.error) return { queued: false };
+  if (project.error) return unavailable(project.error);
 
   const unattended = nobodyThere &&
     caps.includes(AGENT_SPAWN_UNATTENDED_CAPABILITY) === true;
@@ -390,6 +425,7 @@ export async function enqueueAgentRunWhenMemoryShort({
     providerId,
     ...(worktree ? { worktree } : {}),
     ...(permissionOverride === undefined ? {} : { permissionOverride }),
+    ...(workLevel === undefined ? {} : { workLevel }),
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(executionProfile ? { executionProfile } : {}),
@@ -424,13 +460,20 @@ export async function enqueueAgentRunWhenMemoryShort({
         onlyWhenMemoryShort: true,
         ...(localCaller ? { callerClaim: localCaller } : {}),
         ...(reporters.length > 0 ? { handOffReporters: reporters } : {}),
+        ...(handOffWorkers.length ? { handOffWorkers } : {}),
         ...(notify === undefined ? {} : { notify }),
         ...(noRecovery ? { noRecovery: true } : {}),
         ...(ephemeral ? { ephemeral: true } : {}),
       },
-      { requestBackend, deadlineMs, extraCapabilities: [AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY] },
+      { requestBackend, deadlineMs, extraCapabilities: [
+        AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY,
+        ...(handOffWorkers.length ? [NOTICES_CAPABILITY] : []),
+      ] },
     );
     const result = response.result ?? response;
+    if (providerId === "auto" && result?.queued !== false && !(result?.queued === true && result.item)) {
+      throw new Error("The backend did not confirm whether the start is in line.");
+    }
     if (result?.queued !== true || !result.item) {
       return { queued: false };
     }
@@ -459,7 +502,8 @@ export async function enqueueAgentRunWhenMemoryShort({
     };
   } catch (error) {
     const remote = error?.remoteCode ?? error?.code;
-    if (remote === "agent_spawn_idempotency_conflict" || remote === "agent_start_queue_full") {
+    // Only a definite negative memory-guard reply permits direct Auto preparation.
+    if (providerId === "auto" || remote === "agent_spawn_idempotency_conflict" || remote === "agent_start_queue_full") {
       return {
         schemaVersion: 1,
         apiVersion: "dure.run-queue/v1",
@@ -485,7 +529,7 @@ export async function maybeQueueAgentRun(opts, context) {
     return false;
   }
   const {
-    projectPath, providerId, worktree, executionProfile, runInterface,
+    projectPath, providerId, workLevel, worktree, executionProfile, runInterface,
     runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, handOff, backend, deadlineMs,
   } = context;
   const guarded = await enqueueAgentRunWhenMemoryShort({
@@ -495,7 +539,7 @@ export async function maybeQueueAgentRun(opts, context) {
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,
-    providerId,
+    providerId, workLevel,
     worktree,
     permissionOverride: runPermissions(opts).permissionOverride,
     setupCommand: opts.setupCommand,
@@ -511,6 +555,7 @@ export async function maybeQueueAgentRun(opts, context) {
     noRecovery: opts.noRecovery === true,
     ephemeral: opts.ephemeral === true,
     handOffReporters: handOff?.reporters ?? [],
+    handOffWorkers: handOff?.workers ?? [],
     prompt: runPrompt,
     idempotencyKey,
     generatedKey: !opts.idempotencyKey,
@@ -534,8 +579,8 @@ export async function maybeQueueAgentRun(opts, context) {
 }
 
 /** Runs `dure run --when-room`, writing the output and setting `process.exitCode`. */
-export async function runQueuedAgent(opts, {
-  projectPath, providerId, worktree, executionProfile, runInterface,
+async function runQueuedAgent(opts, {
+  projectPath, providerId, workLevel, worktree, executionProfile, runInterface,
   runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, backend, deadlineMs,
 }) {
   const queued = await enqueueAgentRun({
@@ -545,7 +590,7 @@ export async function runQueuedAgent(opts, {
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,
-    providerId,
+    providerId, workLevel,
     worktree,
     permissionOverride: runPermissions(opts).permissionOverride,
     setupCommand: opts.setupCommand,

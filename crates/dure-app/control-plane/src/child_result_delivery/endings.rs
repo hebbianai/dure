@@ -208,7 +208,7 @@ impl EndingWindows {
     }
 }
 
-/// Whether this ending was already opened in the parent's inbox before a
+/// Whether this outcome was already opened in the parent's inbox before a
 /// restart, either on its own or inside a coalesced batch Message.
 pub(super) async fn already_delivered(
     state: &ServiceState,
@@ -317,7 +317,21 @@ pub(super) async fn deliver_batch(
     children: &mut BTreeMap<OperationIdV1, LinkedChild>,
     now: i64,
 ) {
-    let TerminalEndingBatch { inbox, entries, .. } = batch;
+    let _delivery = state.agent_manager_lock.read().await;
+    let Ok(routes) = crate::run_links::NoticeParents::read(&state.store).await else {
+        return;
+    };
+    let TerminalEndingBatch {
+        inbox, mut entries, ..
+    } = batch;
+    entries.retain(|id, _| {
+        children
+            .get(id)
+            .is_some_and(|child| child.still_reports_to(&routes))
+    });
+    if entries.is_empty() {
+        return;
+    }
     if entries.len() == 1 {
         let (operation_id, entry) = entries.into_iter().next().unwrap();
         let Some(child) = children.get_mut(&operation_id) else {
@@ -374,18 +388,21 @@ pub(super) async fn deliver_batch(
     // that was never opened still counts as undelivered in
     // `terminal_child_outcome_delivered`.
     if durable_inbox {
-        let links: Vec<(String, String)> = ordered
+        let links = ordered
             .iter()
-            .map(|(operation_id, entry)| {
-                (
-                    interaction_id(operation_id, &entry.recorded_parent, &entry.observed.marker),
-                    batch_message_id.clone(),
-                )
+            .map(|(run, entry)| dure_app_sqlite::TerminalPart {
+                run: run.clone(),
+                outcome_id: interaction_id(run, &entry.recorded_parent, &entry.observed.marker),
+                marker: entry.observed.marker.clone(),
+                outcome: Some(entry.observed.outcome),
+                name: entry.name.clone(),
+                title: entry.title.clone(),
+                markdown: entry.markdown.clone(),
             })
-            .collect();
+            .collect::<Vec<_>>();
         if state
             .store
-            .record_terminal_child_deliveries(&links)
+            .link_child_message(&links, &batch_message_id)
             .await
             .is_err()
         {

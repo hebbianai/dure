@@ -1,6 +1,6 @@
 //! What a running backend clears from its store: the upgrade backup once it is
 //! spent, the names of starts that will register no Agent, and the write
-//! receipts nothing asks for again.
+//! receipts and spent `source_retained` runtime rows nothing asks for again.
 //!
 //! The storage loop calls this at each of its readings
 //! ([`crate::storage_warning`]). Receipts go a batch at a time with a rest in

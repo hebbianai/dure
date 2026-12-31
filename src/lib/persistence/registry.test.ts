@@ -74,6 +74,15 @@ vi.mock(
 );
 
 describe("agent registry runtime binding", () => {
+	it("tells the CLI when a server worker's parent receives no notices", () => {
+		useStore.setState({ agents: [
+			agentFixture({ id: "silent", leadNotTold: true }),
+			agentFixture({ id: "ordinary" }),
+		] });
+		const [silent, ordinary] = buildRegistry().agents;
+		expect(silent).toHaveProperty("leadNotTold", true);
+		expect(ordinary).not.toHaveProperty("leadNotTold");
+	});
 	it("publishes the structured interaction identity without exposing composed draft data", () => {
 		const profile = { schemaVersion: 1 as const, kind: "structured_protocol" as const, backendProfileId: "local", interactionSessionId: "interaction-registry" };
 		useStore.setState({ agents: [agentFixture({ id: "chat-registry", runtimeBinding: undefined, interactionProfile: profile })],

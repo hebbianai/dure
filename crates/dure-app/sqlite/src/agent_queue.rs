@@ -17,6 +17,7 @@ use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use crate::SqliteDomainStore;
 use crate::agent_queued_steer::{Waiting, ended_unread_on, next_for_person_turn_on, next_on};
+use crate::agent_runtime_close::EFFECTIVE_CLOSE;
 use crate::agent_runtime_transition::{active_transition_on, selection_on};
 use crate::agent_timeline::{
     active_turn_for_session, append_item_on, binding_for_agent_on, pending_for_runtime,
@@ -1123,10 +1124,35 @@ async fn input_wait_on(
     let Some(active) = active_turn_for_session(connection, binding).await? else {
         return Ok(None);
     };
+    let rows = input_prompt_rows_on(connection, binding, id, sequence).await?;
+    Ok(dure_app::waiting_prompts(&rows, Some(&active))
+        .contains(id)
+        .then_some(AgentInputWaitV1::NotTakenUp))
+}
+
+impl SqliteDomainStore {
+    /// The prompt and its take-up evidence can precede the newest page.
+    /// They survive a runtime disconnect, even when no live queue can wait.
+    pub async fn input_prompt_rows(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        id: &AgentClientMessageIdV1,
+        sequence: i64,
+    ) -> Result<Vec<dure_app::AgentTimelineRowV1>, DomainStoreErrorV1> {
+        input_prompt_rows_on(&self.pool, binding, id, sequence).await
+    }
+}
+
+async fn input_prompt_rows_on<'a>(
+    connection: impl sqlx::Executor<'a, Database = sqlx::Sqlite>,
+    binding: &AgentInteractionBindingV1,
+    id: &AgentClientMessageIdV1,
+    sequence: i64,
+) -> Result<Vec<dure_app::AgentTimelineRowV1>, DomainStoreErrorV1> {
     // Read just this prompt from its handoff through the tail, even if
     // its steer row is no longer on the newest page. Evidence can omit
-    // the turn ID. The shared timeline rule decides membership and state.
-    let rows = sqlx::query(
+    // the turn ID.
+    sqlx::query(
         "SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id, \
          provider_message_id, body_json, created_at_ms FROM agent_timeline_rows \
          WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence >= ?3 \
@@ -1144,10 +1170,7 @@ async fn input_wait_on(
     .map_err(|error| map_sqlx("read_input_prompt_state", error))?
     .into_iter()
     .map(crate::agent_timeline::timeline_row_from_row)
-    .collect::<Result<Vec<_>, _>>()?;
-    Ok(dure_app::waiting_prompts(&rows, Some(&active))
-        .contains(id)
-        .then_some(AgentInputWaitV1::NotTakenUp))
+    .collect()
 }
 
 async fn queued_wait_on(
@@ -1553,10 +1576,30 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
     fn agents_with_queued_turns(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>> {
         Box::pin(async move {
             let eligible = not_unconfirmed_fallback_sql(1);
-            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!("SELECT DISTINCT session.agent_id FROM agent_queued_turns AS queued JOIN agent_interaction_sessions AS session USING (interaction_session_id) WHERE queued.state = 'queued' AND {eligible} ORDER BY session.agent_id")))
-                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                .fetch_all(&self.pool).await.map_err(|error| map_sqlx("read_queued_agents", error))?
-                .into_iter().map(|id| AgentIdV1::new(id).map_err(|error| corrupt_identifier("queued agent", error))).collect()
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+                "SELECT DISTINCT session.agent_id \
+                 FROM agent_queued_turns AS queued \
+                 JOIN agent_interaction_sessions AS session USING (interaction_session_id) \
+                 WHERE queued.state = 'queued' AND {eligible} \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM agent_runtime_selections AS selections \
+                       WHERE selections.agent_id = session.agent_id \
+                         AND selections.interaction_profile != 'structured_protocol' \
+                   ) \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM agent_runtime_selections AS selections \
+                       JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE} \
+                       WHERE selections.agent_id = session.agent_id AND closes.state = 'stopped' \
+                   ) \
+                 ORDER BY session.agent_id"
+            )))
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_queued_agents", error))?
+            .into_iter()
+            .map(|id| AgentIdV1::new(id).map_err(|error| corrupt_identifier("queued agent", error)))
+            .collect()
         })
     }
 

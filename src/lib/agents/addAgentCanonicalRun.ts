@@ -62,7 +62,7 @@ export interface CanonicalAddAgentRunPolicy {
 	prompt?: string;
 	model?: string;
 	effort?: string;
-	/** The shared preference resolver pins Terminal unless Pro opts into Chat. */
+	/** Only an explicit Terminal preference pins the new pane to Terminal. */
 	interactionPreference?: "native_cli";
 	actionId: string;
 	existingWorkspace?: {

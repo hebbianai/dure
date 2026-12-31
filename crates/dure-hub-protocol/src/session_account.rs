@@ -44,6 +44,8 @@
 //! the desktop wrote for it. A desktop built before them sends none, which
 //! reads as "no separate limit in use", "not known whether an agent ran" and
 //! "named by its label". Neither side claims anything the other did not say.
+//! The optional `session_id` also keeps version 1: older phones ignore it
+//! and older computers omit it, leaving the phone on the session it asked about.
 
 use crate::frame::{self, FrameError};
 use crate::versioned::{Document, DocumentError};
@@ -119,7 +121,7 @@ const MAX_KNOWN_UNIX_MS: i64 = 8_640_000_000_000_000;
 
 /// Reads `signed_out` leniently so an unfamiliar or malformed value on one
 /// account counts as absent instead of failing the entire account list.
-fn lenient_signed_out<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn lenient_signed_out<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<AccountSignedOut>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
@@ -145,7 +147,7 @@ fn lenient_signed_out<'de, D: serde::Deserializer<'de>>(
 
 /// Reads an optional epoch millisecond timestamp leniently so an unfamiliar or
 /// malformed value on one account counts as absent instead of failing the list.
-fn lenient_unix_ms<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn lenient_unix_ms<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<i64>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
@@ -156,7 +158,7 @@ fn lenient_unix_ms<'de, D: serde::Deserializer<'de>>(
 
 /// Reads an optional non-empty string leniently so an unfamiliar or malformed
 /// value on one account counts as absent instead of failing the list.
-fn lenient_non_empty_string<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn lenient_non_empty_string<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
@@ -339,6 +341,13 @@ pub enum SessionAccountOutcome {
 pub struct HubSessionAccountResult {
     pub hub_session_account_version: u16,
     pub outcome: SessionAccountOutcome,
+    /// The session the agent runs in after this answer.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_non_empty_string"
+    )]
+    pub session_id: Option<String>,
     /// The accounts as they stand after this answer. Empty on a refusal that
     /// could not read them.
     #[serde(default)]
@@ -356,6 +365,7 @@ impl HubSessionAccountResult {
         Self {
             hub_session_account_version: HUB_SESSION_ACCOUNT_VERSION,
             outcome,
+            session_id: None,
             accounts,
             detail: None,
             code: None,
@@ -367,6 +377,7 @@ impl HubSessionAccountResult {
         Self {
             hub_session_account_version: HUB_SESSION_ACCOUNT_VERSION,
             outcome: SessionAccountOutcome::Refused,
+            session_id: None,
             accounts: Vec::new(),
             detail: Some(detail.into()),
             code: Some(code.into()),
@@ -475,6 +486,50 @@ mod tests {
                 }),
             },
         ]
+    }
+
+    #[test]
+    fn the_session_crosses_with_the_accounts_and_an_older_phone_ignores_it() {
+        #[derive(Deserialize)]
+        struct OlderAnswer {
+            hub_session_account_version: u16,
+            outcome: SessionAccountOutcome,
+            accounts: Vec<SessionAccountChoice>,
+            detail: Option<String>,
+            code: Option<String>,
+        }
+        let mut answer = serde_json::to_value(HubSessionAccountResult::answered(
+            SessionAccountOutcome::Switched,
+            choices(),
+        ))
+        .unwrap();
+        answer["session_id"] = serde_json::json!("next");
+        let framed = frame::encode(&answer, MAX_SESSION_ACCOUNT_BYTES).unwrap();
+        let received = read(&mut framed.as_slice()).unwrap();
+        assert_eq!(serde_json::to_value(&received).unwrap(), answer);
+        let old: OlderAnswer =
+            serde_json::from_value(serde_json::to_value(received).unwrap()).unwrap();
+        assert_eq!(old.hub_session_account_version, 1);
+        assert_eq!(old.outcome, SessionAccountOutcome::Switched);
+        assert_eq!(old.accounts, choices());
+        assert_eq!((old.detail, old.code), (None, None));
+    }
+
+    #[test]
+    fn an_absent_or_malformed_session_never_costs_the_account_list() {
+        let sent = HubSessionAccountResult::answered(SessionAccountOutcome::Listed, choices());
+        let mut answer = serde_json::to_value(&sent).unwrap();
+        assert!(answer.get("session_id").is_none());
+        assert_eq!(read(&mut encode(&sent).unwrap().as_slice()).unwrap(), sent);
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!("  "),
+            serde_json::json!({}),
+        ] {
+            answer["session_id"] = invalid;
+            let framed = frame::encode(&answer, MAX_SESSION_ACCOUNT_BYTES).unwrap();
+            assert_eq!(read(&mut framed.as_slice()).unwrap(), sent);
+        }
     }
 
     #[test]

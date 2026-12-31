@@ -7,17 +7,18 @@ import {
 	waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { AgentMenuEntry } from "@/components/agents/AgentMenuEntry";
 import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
 import { setLang, t } from "@/lib/i18n";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
-const mode = vi.hoisted(() => ({ pro: true }));
-vi.mock("@/components/workspace/useInterfaceMode", () => ({
-	useInterfaceMode: () => (mode.pro ? "pro" : "basic"),
-}));
 beforeEach(() => {
 	setLang("en");
-	mode.pro = true;
 });
 afterEach(cleanup);
 function fixture() {
@@ -36,29 +37,44 @@ function fixture() {
 	};
 	return session;
 }
-it("sets a free-text goal and keeps a failed submission available for editing", async () => {
-	const session = chatComposerSessionFixture("codex");
-	vi.mocked(session.putGoal)
-		.mockResolvedValueOnce(false)
-		.mockResolvedValueOnce(true);
-	render(<AgentGoalBar session={session} />);
-	fireEvent.click(screen.getByRole("button", { name: "Set goal" }));
-	fireEvent.change(screen.getByRole("textbox", { name: "Objective" }), {
-		target: { value: "Complete the launch and choose the next useful task" },
-	});
-	fireEvent.click(screen.getByRole("button", { name: "Save goal" }));
-	await waitFor(() => expect(session.putGoal).toHaveBeenCalledTimes(1));
-	expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
-		"Complete the launch and choose the next useful task",
-	);
-	fireEvent.click(screen.getByRole("button", { name: "Save goal" }));
-	await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
-	expect(session.putGoal).toHaveBeenLastCalledWith({
-		objective: "Complete the launch and choose the next useful task",
-		status: "active",
-		expectedRevision: 0,
-	});
-});
+it.each(["pane", "work"])(
+	"sets a goal from the %s menu and keeps failed submissions editable",
+	async (menuId) => {
+		const session = chatComposerSessionFixture("codex");
+		vi.mocked(session.putGoal)
+			.mockResolvedValueOnce(false)
+			.mockResolvedValueOnce(true);
+		render(
+			<>
+				<AgentGoalBar session={session} menuId={menuId} />
+				<DropdownMenu>
+					<DropdownMenuTrigger>More</DropdownMenuTrigger>
+					<DropdownMenuContent>
+						<AgentMenuEntry menuId={menuId} action="goal" />
+					</DropdownMenuContent>
+				</DropdownMenu>
+			</>,
+		);
+		expect(screen.queryByRole("button", { name: "Set goal" })).toBeNull();
+		fireEvent.pointerDown(screen.getByText("More"), { button: 0 });
+		fireEvent.click(await screen.findByRole("menuitem", { name: "Set goal" }));
+		fireEvent.change(screen.getByRole("textbox", { name: "Objective" }), {
+			target: { value: "Complete the launch and choose the next useful task" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Save goal" }));
+		await waitFor(() => expect(session.putGoal).toHaveBeenCalledTimes(1));
+		expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+			"Complete the launch and choose the next useful task",
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Save goal" }));
+		await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+		expect(session.putGoal).toHaveBeenLastCalledWith({
+			objective: "Complete the launch and choose the next useful task",
+			status: "active",
+			expectedRevision: 0,
+		});
+	},
+);
 it("preserves a draft when another teammate changes the goal and requires an explicit choice to apply it", async () => {
 	const session = fixture();
 	const { rerender } = render(<AgentGoalBar session={session} />);
@@ -94,11 +110,8 @@ it("preserves a draft when another teammate changes the goal and requires an exp
 		}),
 	);
 });
-it("pauses and resumes the observed revision, also in Basic", async () => {
-	// Only a person lifts a pause the person caused, so Basic, where the
-	// person can pause a goal, can resume it too.
+it("pauses and resumes the observed revision", async () => {
 	const session = fixture();
-	mode.pro = false;
 	const { rerender } = render(<AgentGoalBar session={session} />);
 	fireEvent.click(screen.getByRole("button", { name: "Pause" }));
 	await waitFor(() =>
@@ -125,19 +138,18 @@ it("pauses and resumes the observed revision, also in Basic", async () => {
 			expectedRevision: 2,
 		}),
 	);
-	mode.pro = true;
 	rerender(<AgentGoalBar session={paused} />);
 	expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
 });
 it.each(["complete", "failed"] as const)(
-	"offers neither Pause nor Resume for a %s goal in Basic",
+	"offers Resume and Edit for a %s goal",
 	(status) => {
 		const session = fixture();
-		mode.pro = false;
 		session.page!.goal = { ...session.page!.goal!, status };
 		render(<AgentGoalBar session={session} />);
 		expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
-		expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+		expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Edit goal" })).toBeTruthy();
 	},
 );
 it.each([
@@ -173,9 +185,11 @@ it("shows a written detail as written and no line for another code", () => {
 	expect(container.textContent).not.toContain("tool_canceled");
 	expect(container.textContent).not.toContain("commandExecution");
 });
-it("does not offer a new goal in Basic", () => {
-	mode.pro = false;
-	render(<AgentGoalBar session={chatComposerSessionFixture("codex")} />);
+it("renders no line without a goal", () => {
+	const { container } = render(
+		<AgentGoalBar session={chatComposerSessionFixture("codex")} />,
+	);
+	expect(container.childElementCount).toBe(0);
 	expect(screen.queryByRole("button", { name: "Set goal" })).toBeNull();
 });
 

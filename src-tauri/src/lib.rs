@@ -125,6 +125,7 @@ pub mod plugin_native_apply_executor;
 pub mod plugin_native_cli_inspect;
 pub mod plugin_native_cli_state;
 pub mod plugin_native_target_binding;
+mod client_storage;
 #[cfg(all(test, unix, feature = "provider-conformance-test-support"))]
 mod plugin_native_provider_route_conformance_tests;
 pub mod plugin_catalog;
@@ -138,7 +139,6 @@ mod quick_message;
 mod release_download;
 mod remote_accounts;
 mod remote_git_checkout_helper;
-mod remote_login;
 mod remote_hmux;
 mod scm_write;
 mod remote_hmux_install;
@@ -393,59 +393,16 @@ async fn hmux_inspect_sessions_exact(
 }
 
 #[tauri::command]
-async fn list_existing_worktrees(
-    repo: String,
-    preferred_path: Option<String>,
-) -> Result<existing_worktree::ExistingWorktreeList, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        existing_worktree::list(&repo, preferred_path.as_deref())
-    })
-        .await
-        .map_err(|error| format!("list existing worktrees task failed: {error}"))?
-}
-
-#[tauri::command]
-async fn inspect_existing_worktree(
-    state: State<'_, AppState>,
-    repo: String,
-    reference: existing_worktree::ExistingWorktreeRef,
-) -> Result<existing_worktree::ExistingWorktreeCandidate, String> {
-    let hmux = Arc::clone(&state.hmux);
-    tauri::async_runtime::spawn_blocking(move || {
-        existing_worktree::inspect(&repo, reference, &hmux)
-    })
-    .await
-    .map_err(|error| format!("inspect existing worktree task failed: {error}"))?
-}
-
-#[tauri::command]
 async fn resolve_existing_worktree(
-    state: State<'_, AppState>,
     repo: String,
     reference: existing_worktree::ExistingWorktreeRef,
     receipt_id: String,
 ) -> Result<existing_worktree::ExistingWorktreeResolution, String> {
-    let hmux = Arc::clone(&state.hmux);
     tauri::async_runtime::spawn_blocking(move || {
-        existing_worktree::resolve(&repo, reference, &receipt_id, &hmux)
+        existing_worktree::resolve(&repo, reference, &receipt_id)
     })
     .await
     .map_err(|error| format!("resolve existing worktree task failed: {error}"))
-}
-
-#[tauri::command]
-async fn recover_existing_worktree_ownership(
-    state: State<'_, AppState>,
-    repo: String,
-    reference: existing_worktree::ExistingWorktreeRef,
-    expected_receipt_id: Option<String>,
-) -> Result<existing_worktree::ExistingWorktreeRecovery, String> {
-    let hmux = Arc::clone(&state.hmux);
-    tauri::async_runtime::spawn_blocking(move || {
-        existing_worktree::recover(&repo, reference, expected_receipt_id.as_deref(), &hmux)
-    })
-    .await
-    .map_err(|error| format!("recover existing worktree ownership task failed: {error}"))
 }
 
 #[tauri::command]
@@ -1069,12 +1026,6 @@ fn agent_diff_stat(path: String, base_ref: Option<String>) -> Result<diff::Agent
     diff::agent_diff_stat(&path, base_ref.as_deref())
 }
 
-/// 워크트리의 fork-point 대비 full unified diff.
-#[tauri::command(async)]
-fn agent_diff(path: String, base_ref: Option<String>) -> Result<String, String> {
-    diff::agent_diff(&path, base_ref.as_deref())
-}
-
 /// 리뷰를 부탁할 만한 사람들, 최근 함께 일한 순.
 #[tauri::command(async)]
 fn agent_reviewer_candidates(path: String) -> Option<Vec<forge::Reviewer>> {
@@ -1128,15 +1079,6 @@ fn agent_file_diff(
     commit: Option<String>,
 ) -> Result<diff::AgentFileDiff, String> {
     diff::agent_file_diff(&path, base_ref.as_deref(), &file, commit.as_deref())
-}
-
-/// 패널 새로고침용: 같은 스냅샷에서 stat + full diff를 한 번에.
-#[tauri::command(async)]
-fn agent_diff_review(
-    path: String,
-    base_ref: Option<String>,
-) -> Result<diff::AgentDiffReview, String> {
-    diff::agent_diff_review(&path, base_ref.as_deref())
 }
 
 /// Run a command in a login shell (so provider CLIs like `claude`/`codex` are
@@ -2404,6 +2346,7 @@ pub fn run() {
     let builder = quick_message::configure(builder);
     let builder = server::launch_queries::configure(builder);
     let builder = window_visibility::configure(builder);
+    let builder = client_storage::configure(builder);
     let builder = webview_recovery::configure(builder);
     webview_storage::apply_dev(&mut context).expect("invalid dev WebView data-store identity");
     let app = builder
@@ -2528,7 +2471,6 @@ pub fn run() {
             hub::commands::hub_git_status_result,
             hub::commands::hub_file_diff_result,
             hub::commands::hub_remote_file_diff,
-            remote_login::remote_login_posture,
             server::launch_queries::cli_publish_launch_answers,
             server::cli_request_claim,
             server::cli_request_begin_decision,
@@ -2561,6 +2503,10 @@ pub fn run() {
             window_visibility::window_visibility_lease_set,
             window_visibility::window_visibility_lease_remove,
             window_visibility::window_visibility_leases_list,
+            client_storage::client_storage_load_all,
+            client_storage::client_storage_sync_since,
+            client_storage::client_storage_commit,
+            client_storage::client_storage_migrate_from_webview,
             full_window::open_desktop_window,
             full_window::open_secondary_window,
             dure_backend_transport::dure_backend_profiles,
@@ -2574,10 +2520,7 @@ pub fn run() {
             hmux_list_sessions,
             hmux_inspect_sessions_exact,
             hmux_local_state_gc,
-            list_existing_worktrees,
-            inspect_existing_worktree,
             resolve_existing_worktree,
-            recover_existing_worktree_ownership,
             external_workspace::external_workspace_targets,
             external_workspace::open_external_workspace,
             hmux_resolve_managed_rehost,
@@ -2634,6 +2577,7 @@ pub fn run() {
             hub::host_commands::hub_host_phone_remove,
             hub::commands::hub_start_agent_result,
             hub::commands::hub_session_account_result,
+            hub::commands::hub_provider_move_result,
             hub::commands::hub_agent_setting_result,
             hub::commands::hub_agent_remove_result,
             remote_hmux::remote_hmux_pane_depart_gracefully,
@@ -2805,7 +2749,6 @@ pub fn run() {
             project_accounts::server_project_accounts_sign_move,
             design_mode::design_mode_open_browser,
             design_mode::design_mode_screenshot,
-            design_mode::design_mode_close_browser,
             feedback_capture::feedback_capture_main_window,
             feedback_capture::feedback_environment,
             telemetry::telemetry_state,
@@ -2858,8 +2801,6 @@ pub fn run() {
             agent_pull_request_create,
             agent_commits,
             agent_diff_stat,
-            agent_diff,
-            agent_diff_review,
             agent_file_diff,
             agent_commit_detail,
             agent_reviewer_candidates,
@@ -2871,7 +2812,6 @@ pub fn run() {
             diff_review_store::diff_review_target_record,
             diff_review_store::diff_review_targets_reconcile,
             diff_review_store::diff_review_snapshot,
-            plugin_catalog::dure_plugin_catalog,
             plugin_catalog::dure_plugin_catalog_v2,
             plugin_catalog::dure_plugin_settings_get,
             plugin_catalog::dure_plugin_settings_update,
@@ -2892,6 +2832,7 @@ pub fn run() {
         // Every window is already closed at `Exit`; a bounded final flush
         // blocks no UI and the worker cannot keep the process alive.
         if matches!(event, tauri::RunEvent::Exit) {
+            client_storage::shutdown(app);
             app_run.end(durable_exit.exit_cause());
             hub::commands::stop_open_invites(app);
             dictation::end(app);

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { closeLaunchMenu } from "@/test/launchMenu";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
@@ -163,6 +164,25 @@ function recoveryHandlers(withTarget = true): ChatTurnFailureRecovery {
 
 const button = (name: string) => screen.queryByRole("button", { name });
 
+// The pane's own surface, which owns the launch selection.
+function PaneSurface({ value, launch, recovery }: {
+	value: AgentChatSessionView;
+	launch: ReturnType<typeof agentLaunchSelectionFixture>;
+	recovery?: ChatTurnFailureRecovery;
+}) {
+	const { launchSelection } = useChatLaunchSelectionOwner(value, {
+		agentId: value.draftIdentity.agentId,
+		launch,
+		busy: false,
+	});
+	return <AgentChatSurface session={value} launchSelection={launchSelection} recovery={recovery} />;
+}
+
+function Latest({ failure }: { failure: ReturnType<typeof presentTurnFailure> }) {
+	const latest = useLatestTurnFailure(failure);
+	return latest ? <TurnFailureDetailLine failure={latest} className="" /> : null;
+}
+
 describe("a failed turn's actions", () => {
 	beforeEach(() => {
 		// jsdom has no layout; expose a visible viewport to the real virtualizer.
@@ -171,10 +191,7 @@ describe("a failed turn's actions", () => {
 				return this.hasAttribute("data-index") ? 32 : 600;
 			},
 		);
-		useStore.setState((state) => ({
-			chatDrafts: {},
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" },
-		}));
+		useStore.setState({ chatDrafts: {} });
 		mocks.checkForAppUpdatesInSettings.mockClear();
 	});
 
@@ -984,16 +1001,7 @@ describe("a failed turn's actions", () => {
 
 	it("name Dure's runtime for a model it is too old for, and offer another model or an update", () => {
 		const launch = agentLaunchSelectionFixture();
-		// The pane's own surface, which owns the launch selection.
-		function PaneSurface({ value }: { value: AgentChatSessionView }) {
-			const { launchSelection } = useChatLaunchSelectionOwner(value, {
-				agentId: value.draftIdentity.agentId,
-				launch,
-				busy: false,
-			});
-			return <AgentChatSurface session={value} launchSelection={launchSelection} />;
-		}
-		render(<PaneSurface value={runtimeOutdated()} />);
+		render(<PaneSurface launch={launch} value={runtimeOutdated()} />);
 		expect(
 			screen.getByText(t("agents.chat.turnFailure.runtimeOutdated")),
 		).toBeTruthy();
@@ -1001,8 +1009,8 @@ describe("a failed turn's actions", () => {
 		expect(screen.getByText(TOO_NEW)).toBeTruthy();
 		// Its action opens the composer's model picker.
 		fireEvent.click(button(t("agents.chat.recovery.chooseModel"))!);
-		expect(screen.getByRole("option", { name: "QA" })).toBeTruthy();
-		fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+		expect(screen.getByRole("menuitemradio", { name: "QA" })).toBeTruthy();
+		closeLaunchMenu();
 
 		// The model picker's own update check: Settings > General reports it.
 		fireEvent.click(button(t("settings.general.appUpdates.check"))!);
@@ -1308,34 +1316,22 @@ describe("a failed turn's actions", () => {
 	it("say the limit of one model on the latest failure alone, and open the picker for another (#4493)", () => {
 		const launch = agentLaunchSelectionFixture();
 		const recovery = { ...recoveryHandlers(), limit: { model: "Opus" } };
-		function PaneSurface({ value }: { value: AgentChatSessionView }) {
-			const { launchSelection } = useChatLaunchSelectionOwner(value, {
-				agentId: value.draftIdentity.agentId,
-				launch,
-				busy: false,
-			});
-			return <AgentChatSurface session={value} launchSelection={launchSelection} recovery={recovery} />;
-		}
 		render(
-			<PaneSurface value={failedSession(failedTurns({ reason: "usage_limit" }, { reason: "usage_limit" }))} />,
+			<PaneSurface launch={launch} recovery={recovery} value={failedSession(failedTurns({ reason: "usage_limit" }, { reason: "usage_limit" }))} />,
 		);
 		expect(screen.getAllByText(t("agents.chat.turnFailure.usageLimit"))).toHaveLength(1);
 		expect(screen.getAllByText(t("agents.chat.turnFailure.modelLimit", { model: "Opus" }))).toHaveLength(1);
 		expect(button(t("agents.chat.recovery.switchTo", { name: "work" }))).toBeTruthy();
 		fireEvent.click(button(t("agents.chat.recovery.chooseModel"))!);
-		expect(screen.getByRole("option", { name: "QA" })).toBeTruthy();
+		expect(screen.getByRole("menuitemradio", { name: "QA" })).toBeTruthy();
 	});
 
 	it("says when the limit resets, and keeps the provider's words in its tooltip (#4493)", () => {
 		const resetsAtMs = new Date(2030, 0, 2, 18).getTime();
 		const failure = { ...presentTurnFailure("usage_limit"), detail: "You've hit your weekly limit" };
-		function Latest() {
-			const latest = useLatestTurnFailure(failure);
-			return latest ? <TurnFailureDetailLine failure={latest} className="" /> : null;
-		}
 		render(
 			<ChatTurnFailureSurfaceProvider recovery={{ limit: { resetsAtMs } }}>
-				<Latest />
+				<Latest failure={failure} />
 			</ChatTurnFailureSurfaceProvider>,
 		);
 		const time = dayAndClockIn(currentLang(), resetsAtMs, Date.now());
@@ -1351,7 +1347,7 @@ describe("a failed turn's actions", () => {
 		).toBeTruthy();
 		expect(button(t("agents.chat.recovery.chooseModel"))).toBeNull();
 		expect(
-			screen.queryByRole("combobox", { name: t("agents.chat.modelLabel") }),
+			screen.queryByRole("button", { name: t("work.new.runSettings") }),
 		).toBeNull();
 		expect(button(t("settings.general.appUpdates.check"))).toBeTruthy();
 	});

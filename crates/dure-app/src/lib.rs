@@ -87,6 +87,7 @@ mod schedule;
 mod session_checkout;
 pub mod shell_words;
 mod work_claim;
+mod work_levels;
 mod work_message;
 mod workflow;
 
@@ -426,6 +427,7 @@ pub use session_checkout::{
     SessionCheckoutOwnerV1, SessionCheckoutRecordV1,
 };
 pub use work_claim::*;
+pub use work_levels::*;
 pub use work_message::{typed_work_message, work_message_preview};
 pub use workflow::{
     DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1, DelegateOncePreparedV1,

@@ -163,6 +163,13 @@ pub(crate) const SELECTED_RECEIPTS: &str = r#"SELECT operation_id FROM agent_spa
             WHERE planned_agent_name IN (?2, ?4))
     ORDER BY operation_id LIMIT 65"#;
 
+/// Optional facts recorded beside a plan without changing the strict journal record.
+#[derive(Default)]
+pub struct AgentSpawnOptions<'a> {
+    pub start_folder: Option<&'a str>,
+    pub work_level: Option<&'a dure_app::WorkLevelStartV1>,
+}
+
 /// Plans a Run. Like every journal append, it waits out a write lock held past
 /// the busy timeout on the store's retry schedule; only the start is retried,
 /// so `admit` still runs at most once.
@@ -172,12 +179,16 @@ pub(crate) async fn append_planned_resolving_provider_defaults<F>(
     event_id: OperationEventIdV1,
     recorded_at_ms: i64,
     started_by_agent: bool,
-    start_folder: Option<&str>,
+    options: AgentSpawnOptions<'_>,
     admit: F,
 ) -> Result<AgentSpawnJournalReceiptV1, DomainStoreErrorV1>
 where
     F: FnOnce(AgentSpawnPlanV1) -> Result<AgentSpawnPlanV1, DomainStoreErrorV1>,
 {
+    let AgentSpawnOptions {
+        start_folder,
+        work_level: choice,
+    } = options;
     validate_agent_spawn_plan_intent_v1(&draft).map_err(|error| {
         DomainStoreErrorV1::InvalidRecord {
             field: "agentSpawnPlan",
@@ -198,6 +209,18 @@ where
                     draft.request.idempotency_key
                 ),
             });
+        }
+        // An edit while the provider checks ran cannot authorize a different
+        // choice. Compare only this level, under the plan's write lock.
+        if let Some(choice) = choice {
+            let current = crate::work_levels::read_on(&mut transaction).await?;
+            if current.level_revisions.get(choice.request.kind.as_str())
+                != Some(&choice.level_revision)
+            {
+                return Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
+                    code: "agent_spawn_revision_conflict",
+                });
+            }
         }
         let defaults = crate::provider_launch_defaults::read_on(&mut transaction).await?;
         let plan = create_agent_spawn_plan_from_defaults_v1(draft, &defaults).map_err(|error| {
@@ -232,6 +255,19 @@ where
             recorded_at_ms,
         };
         let receipt = append_event_on(&mut transaction, &event).await?;
+        if let Some(choice) = choice {
+            let document =
+                serde_json::to_string(choice).map_err(|e| serialization("start choice", e))?;
+            sqlx::query(
+                "INSERT INTO agent_spawn_work_levels (operation_id, plan_sequence, selection_json) \
+                 VALUES (?1, 1, ?2)",
+            )
+            .bind(operation_id.as_str())
+            .bind(document)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|e| map_sqlx("save_start_choice", e))?;
+        }
         if started_by_agent || !features.is_empty() || start_folder.is_some() {
             let features_json = (!features.is_empty())
                 .then(|| serde_json::to_string(&features))
@@ -314,10 +350,12 @@ pub enum AgentSpawnListing<'a> {
     /// Runs whose operation ID, Agent ID or name equals this selector, or whose
     /// Agent somebody gave that name.
     Selected(&'a str),
-    /// Runs that recorded this exact Session as their parent.
+    /// Runs still reporting to this exact Session.
     ChildrenOfSession(&'a AgentSpawnParentV1),
-    /// Runs that recorded this Agent as their parent, or, without naming an
-    /// Agent, a Session that no Agent but this one and the Run's own ran in.
+    /// Original launches by this Agent, directly or through its unique
+    /// Session. Claim ownership survives notice transfers.
+    StartedByAgent(&'a AgentIdV1),
+    /// Runs whose notices this Agent receives now.
     ChildrenOfAgent(&'a AgentIdV1),
 }
 
@@ -328,6 +366,37 @@ pub(crate) async fn list_receipts(
     after: Option<&OperationIdV1>,
     listing: AgentSpawnListing<'_>,
 ) -> Result<Vec<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
+    Ok(list_with_routes(pool, after, listing, false).await?.0)
+}
+
+impl crate::SqliteDomainStore {
+    pub async fn child_receipts(
+        &self,
+        after: Option<&OperationIdV1>,
+        listing: AgentSpawnListing<'_>,
+    ) -> Result<
+        (
+            Vec<AgentSpawnJournalReceiptV1>,
+            std::collections::BTreeMap<dure_app::AgentIdV1, dure_app::AgentIdV1>,
+        ),
+        DomainStoreErrorV1,
+    > {
+        list_with_routes(&self.pool, after, listing, true).await
+    }
+}
+
+async fn list_with_routes(
+    pool: &SqlitePool,
+    after: Option<&OperationIdV1>,
+    listing: AgentSpawnListing<'_>,
+    include_routes: bool,
+) -> Result<
+    (
+        Vec<AgentSpawnJournalReceiptV1>,
+        std::collections::BTreeMap<dure_app::AgentIdV1, dure_app::AgentIdV1>,
+    ),
+    DomainStoreErrorV1,
+> {
     let mut connection = pool
         .acquire()
         .await
@@ -344,7 +413,12 @@ pub(crate) async fn list_receipts(
                 .ok_or_else(|| storage("missing_agent_spawn_receipt", "catalog receipt missing"))?;
             receipts.push(receipt);
         }
-        Ok(receipts)
+        let routes = if include_routes {
+            crate::SqliteDomainStore::notice_parents_on(&mut connection).await?
+        } else {
+            Default::default()
+        };
+        Ok((receipts, routes))
     }
     .await;
     finish_transaction(&mut connection, "list_agent_spawn_receipts", result).await

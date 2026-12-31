@@ -148,7 +148,7 @@ export function requestAgentCredentialTransition({
 						: undefined;
 				if (kept) throw kept;
 				if (!(error instanceof DureAgentRuntimeSourceActiveError)) {
-					throw await accountSwitchFailure(agentId, targetCredentialId, error);
+					throw await accountSwitchFailure(agentId, targetCredentialId, error, undefined, backendProfileId);
 				}
 				// Selecting an account never authorizes interrupting active work,
 				// and what a backend can't keep for the agent's rest is refused.

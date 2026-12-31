@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     agent_inbox::Handed,
-    agent_manager::manager_of,
+    agent_manager::{HandOffWorkers, manager_of},
     agent_runtime_projection::{AgentRuntimeObservedV1, read_from},
     agent_spawn_support::store_error,
     caller_agent_claim::CallerAgentClaimV1,
@@ -27,6 +27,8 @@ struct Request {
     brief: String,
     issue: Option<String>,
     reporters: BTreeSet<AgentIdV1>,
+    #[serde(default)]
+    workers: BTreeSet<AgentIdV1>,
     reuse: Option<AgentIdV1>,
     #[serde(default)]
     claimed: bool,
@@ -89,17 +91,39 @@ async fn current(
     ))
 }
 
+#[derive(Clone, Copy)]
+enum Recipient {
+    Reporter,
+    Reuse { with_workers: bool },
+}
+
+impl Recipient {
+    async fn allowed(
+        self,
+        state: &ServiceState,
+        agent: &AgentIdV1,
+        to: &AgentIdV1,
+    ) -> Result<bool, BackendDispatchError> {
+        match self {
+            Self::Reuse { with_workers: true } => {
+                crate::agent_manager::entrusted(&state.store, agent, to).await
+            }
+            _ => Ok(manager_of(&state.store, to).await?.as_ref() == Some(agent)),
+        }
+    }
+}
+
 async fn tell(
     state: &ServiceState,
     agent: &AgentIdV1,
     to: &AgentIdV1,
     key: &str,
     text: &str,
-    own_turn: bool,
+    recipient: Recipient,
 ) -> Result<bool, BackendDispatchError> {
     // Recheck each relationship at dispatch. A reporter may have moved
     // while the new Run started. Never redirect unrelated work.
-    if manager_of(&state.store, to).await?.as_ref() != Some(agent) {
+    if !recipient.allowed(state, agent, to).await? {
         return Ok(false);
     }
     let target = ChildParent::Agent {
@@ -118,10 +142,9 @@ async fn tell(
         title: format!("Work from {agent}"),
         markdown: format!("[From agent {agent}. No approvals transfer.]\n{text}"),
         from: None,
-        hearing: if own_turn {
-            Hearing::NextTurn
-        } else {
-            Hearing::OwnTurn
+        hearing: match recipient {
+            Recipient::Reuse { .. } => Hearing::NextTurn,
+            Recipient::Reporter => Hearing::OwnTurn,
         },
         chat_notice: None,
     };
@@ -160,8 +183,9 @@ pub(crate) async fn prepare_queued(
     key: &str,
     brief: &str,
     reporters: &[AgentIdV1],
+    workers: &[AgentIdV1],
 ) -> Result<Option<dure_app::QueuedHandOffV1>, BackendDispatchError> {
-    if reporters.len() > 32 {
+    if reporters.len() > 32 || workers.len() > 32 {
         return Err(invalid());
     }
     let pending = state
@@ -170,7 +194,7 @@ pub(crate) async fn prepare_queued(
         .await
         .map_err(store_error)?;
     if !pending {
-        if !reporters.is_empty() {
+        if !reporters.is_empty() || !workers.is_empty() {
             return Err(invalid());
         }
         return Ok(None);
@@ -185,10 +209,20 @@ pub(crate) async fn prepare_queued(
         }
         unique.insert(report.clone());
     }
+    for worker in workers {
+        if crate::agent_manager::receiving(&state.store, worker)
+            .await?
+            .as_ref()
+            != Some(caller)
+        {
+            return Err(invalid());
+        }
+    }
     Ok(Some(dure_app::QueuedHandOffV1 {
         caller_agent_id: caller.clone(),
         summary: summary.to_owned(),
         reporters: unique.into_iter().collect(),
+        workers: workers.iter().cloned().collect(),
     }))
 }
 
@@ -201,7 +235,8 @@ pub(crate) async fn complete_for_recipient(
     to: &AgentIdV1,
     summary: &str,
     mut pending: BTreeSet<AgentIdV1>,
-) -> Result<(bool, BTreeSet<AgentIdV1>), BackendDispatchError> {
+    workers: HandOffWorkers<'_>,
+) -> Result<Value, BackendDispatchError> {
     let won = state
         .store
         .complete_hand_off(
@@ -222,7 +257,7 @@ pub(crate) async fn complete_for_recipient(
                 "Send future reports on this work to {to} with `dure send {to}`. Other work stays with {agent}.\n{summary}"
             );
             if matches!(
-                tell(state, agent, &reporter, key, &note, false).await,
+                tell(state, agent, &reporter, key, &note, Recipient::Reporter).await,
                 Ok(true)
             ) {
                 pending.remove(&reporter);
@@ -236,7 +271,11 @@ pub(crate) async fn complete_for_recipient(
                 .map_err(store_error)?;
         }
     }
-    Ok((won, pending))
+    // After a restart the recipient can be known while some workers
+    // still lack receipts. Each move records its own receipt atomically.
+    let mut answer = json!({"state":"handed","agentId":to,"pending":ids(&pending),"replay":!won});
+    crate::agent_manager::hand_off_workers(state, agent, key, to, workers, &mut answer).await?;
+    Ok(answer)
 }
 
 pub(crate) async fn apply(
@@ -249,6 +288,10 @@ pub(crate) async fn apply(
     };
     if r.schema_version != 1
         || r.brief.len() > 16 * 1024
+        || body
+            .get("workers")
+            .and_then(Value::as_array)
+            .is_some_and(|workers| workers.len() > 32)
         || r.reporters.len() > 32
         || !crate::valid_token(&r.retry_key)
         || r.finish.as_ref().is_some_and(|k| !crate::valid_token(k))
@@ -258,7 +301,12 @@ pub(crate) async fn apply(
     {
         return Err(invalid());
     }
-    let agent = r.caller.agent(state).await.ok_or_else(invalid)?;
+    let agent = if r.workers.is_empty() {
+        r.caller.agent(state).await
+    } else {
+        crate::agent_manager::caller(state, Some(&r.caller)).await?
+    }
+    .ok_or_else(invalid)?;
     let AgentRuntimeObservedV1::Stable { selection, .. } = read_from(&state.store, &agent).await?
     else {
         return Ok(json!({"state":"unavailable"}));
@@ -268,8 +316,14 @@ pub(crate) async fn apply(
     }
     let now = now_ms().map_err(|_| "backend_clock_invalid")?;
     let (conversation, episode) = current(state, &agent, now).await?;
-    let fingerprint =
-        hash(&serde_json::to_vec(&(&r.brief, &r.issue, &r.reporters)).map_err(|_| invalid())?);
+    let fingerprint = hash(
+        &if r.workers.is_empty() {
+            serde_json::to_vec(&(&r.brief, &r.issue, &r.reporters))
+        } else {
+            serde_json::to_vec(&(&r.brief, &r.issue, &r.reporters, &r.workers))
+        }
+        .map_err(|_| invalid())?,
+    );
     let scope = episode.map_or_else(
         || format!("run:{}", r.retry_key),
         |start| format!("episode:{conversation}:{start}"),
@@ -277,12 +331,25 @@ pub(crate) async fn apply(
     let key = format!("split-{}", hash(format!("{agent}:{scope}").as_bytes()));
     let key = r.finish.as_deref().unwrap_or(&key);
     for report in &r.reporters {
-        if manager_of(&state.store, report).await?.as_ref() != Some(&agent) {
+        if manager_of(&state.store, report).await?.as_ref() != Some(&agent)
+            && !(r.workers.contains(report)
+                && state
+                    .store
+                    .hand_off_workers(&agent, key)
+                    .await
+                    .map_err(store_error)?
+                    .contains(report))
+        {
             return Ok(json!({"state":"unrelated","agentId":report}));
         }
     }
+    let reuse = Recipient::Reuse {
+        with_workers: !r.workers.is_empty(),
+    };
     if let Some(to) = &r.reuse {
-        if r.reporters.contains(to) || manager_of(&state.store, to).await?.as_ref() != Some(&agent)
+        if r.workers.contains(to)
+            || r.reporters.contains(to)
+            || !reuse.allowed(state, &agent, to).await?
         {
             return Ok(json!({"state":"unrelated","agentId":to}));
         }
@@ -323,10 +390,20 @@ pub(crate) async fn apply(
     let same = row.fingerprint == fingerprint;
     if let Some(id) = row.recipient {
         let id = AgentIdV1::new(id).map_err(|_| invalid())?;
-        return Ok(
-            json!({"state":if same{"handed"}else{"already"},"agentId":id,"name":name(state,&id).await?,
-            "pending":row.reporters_pending.unwrap_or_default(),"replay":true}),
-        );
+        let mut answer = json!({"state":if same{"handed"}else{"already"},"agentId":id,"name":name(state,&id).await?,
+            "pending":row.reporters_pending.unwrap_or_default(),"replay":true});
+        if same {
+            crate::agent_manager::hand_off_workers(
+                state,
+                &agent,
+                key,
+                &id,
+                HandOffWorkers::Direct(&r.workers),
+                &mut answer,
+            )
+            .await?;
+        }
+        return Ok(answer);
     }
     if !same {
         return Ok(json!({"state":"pending","key":key}));
@@ -336,7 +413,7 @@ pub(crate) async fn apply(
         if !row.fresh
             || r.finish.is_some()
             || !matches!(
-                tell(state, &agent, &id, key, &r.brief, true).await,
+                tell(state, &agent, &id, key, &r.brief, reuse).await,
                 Ok(true)
             )
         {
@@ -350,11 +427,18 @@ pub(crate) async fn apply(
             json!({"state":if r.finish.is_none() && !r.claimed && r.reuse.is_none() {"start"}else{"pending"},"key":key}),
         );
     };
-    let (won, pending) =
-        complete_for_recipient(state, &agent, key, &to, summary, r.reporters).await?;
-    Ok(
-        json!({"state":"handed","agentId":to,"name":name(state,&to).await?,"pending":ids(&pending),"replay":!won}),
+    let mut answer = complete_for_recipient(
+        state,
+        &agent,
+        key,
+        &to,
+        summary,
+        r.reporters,
+        HandOffWorkers::Direct(&r.workers),
     )
+    .await?;
+    answer["name"] = json!(name(state, &to).await?);
+    Ok(answer)
 }
 
 /// The newest confirmed handoff has the same lifetime as the load figures.
@@ -364,17 +448,13 @@ pub(super) async fn show(
     now: i64,
     answer: &mut Value,
 ) -> Result<(), BackendDispatchError> {
-    let Some((to, work, at)) = state
-        .store
-        .recent_hand_off(id, now - WINDOW)
-        .await
-        .map_err(store_error)?
-    else {
+    let Some((to, hand, until)) = recent(state, id, now).await? else {
         return Ok(());
     };
-    let to = AgentIdV1::new(to).map_err(|_| invalid())?;
-    let until = at + WINDOW;
-    let value = json!({"agentId":to,"work":work,"name":name(state,&to).await?});
+    let mut value = json!({"agentId":to,"work":hand.work,"name":hand.name});
+    if let Some(workers) = hand.workers {
+        value["workers"] = json!(workers);
+    }
     if answer.get("load").is_none() {
         answer["load"] = json!({"todayCompactionCount":0,"todayHeldUpSeconds":0,"heldUpSeconds":0,"untilMs":until});
     }
@@ -384,4 +464,148 @@ pub(super) async fn show(
     }
     load["handOff"] = value;
     Ok(())
+}
+
+pub(super) async fn recent(
+    state: &ServiceState,
+    id: &AgentIdV1,
+    now: i64,
+) -> Result<Option<(AgentIdV1, dure_hub_protocol::agent_context::HandOff, i64)>, BackendDispatchError>
+{
+    let Some((to, work, at, workers)) = state
+        .store
+        .recent_hand_off(id, now - WINDOW)
+        .await
+        .map_err(store_error)?
+    else {
+        return Ok(None);
+    };
+    let to = AgentIdV1::new(to).map_err(|_| invalid())?;
+    let hand = dure_hub_protocol::agent_context::HandOff {
+        name: name(state, &to).await?,
+        work: first_sentence(&work).to_owned(),
+        workers: (workers > 0).then_some(workers),
+    };
+    Ok(Some((to, hand, at + WINDOW)))
+}
+
+/// Shorten on read so previously stored first lines look the same on both clients.
+fn first_sentence(work: &str) -> &str {
+    let line = work.split(['\r', '\n']).next().unwrap_or_default();
+    for (at, mark) in line.match_indices(['.', '!', '?', '。', '！', '？']) {
+        let end = at + mark.len();
+        // Interior dots in versions and file names have no following space.
+        if !line[end..].starts_with(char::is_whitespace) {
+            continue;
+        }
+        if mark == "." {
+            let before = &line[..at];
+            let word = before
+                .rsplit(char::is_whitespace)
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches(['(', '[', '"']);
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            if ["e.g", "i.e", "etc", "vs", "approx", "cf"]
+                .iter()
+                .any(|abbr| word.eq_ignore_ascii_case(abbr))
+                || (word.eq_ignore_ascii_case("no")
+                    && line[end..]
+                        .trim_start()
+                        .starts_with(|c: char| c.is_ascii_digit()))
+                || word.rsplit_once('#').is_some_and(|(_, id)| digits(id))
+                || digits(before.trim_start())
+            {
+                continue;
+            }
+        }
+        return &line[..end];
+    }
+    line
+}
+
+#[tokio::test]
+async fn desktop_and_phone_quote_the_first_sentence_of_stored_hand_offs() {
+    let (_root, state, _, _) = crate::service_fixture::fixture(vec![]).await;
+    let now = now_ms().unwrap();
+    let to = AgentIdV1::new("sam").unwrap();
+    let cases = [
+        ("Review the tests. Then run them.", "Review the tests."),
+        ("Try again! Then stop.", "Try again!"),
+        ("Is it ready? Check twice.", "Is it ready?"),
+        (
+            "테스트를 확인하세요. 결과를 알려 주세요.",
+            "테스트를 확인하세요.",
+        ),
+        ("确认。 继续。", "确认。"),
+        ("注意！ 続けて。", "注意！"),
+        ("完了？ 次へ。", "完了？"),
+        ("Use e.g. Rust. Next.", "Use e.g. Rust."),
+        ("Test i.e. verify it. Next.", "Test i.e. verify it."),
+        ("Compare A vs. B. Then stop.", "Compare A vs. B."),
+        (
+            "Wait approx. ten minutes. Next.",
+            "Wait approx. ten minutes.",
+        ),
+        ("See cf. section 3. Next.", "See cf. section 3."),
+        ("Fix issue no. 12 today. Next.", "Fix issue no. 12 today."),
+        ("The answer is no. Then stop.", "The answer is no."),
+        (
+            "Fix typos etc. before release. Next.",
+            "Fix typos etc. before release.",
+        ),
+        ("Check v1.2 now. Next.", "Check v1.2 now."),
+        (
+            "Check #12. before #13. today. Next.",
+            "Check #12. before #13. today.",
+        ),
+        ("Edit src/foo.test.ts. Next.", "Edit src/foo.test.ts."),
+        ("1. Check the change. Next.", "1. Check the change."),
+        ("First line\r\nSecond line.", "First line"),
+        ("No sentence ending", "No sentence ending"),
+    ];
+    let mut quotes = Vec::new();
+    for (index, (brief, _)) in cases.iter().enumerate() {
+        let id = AgentIdV1::new(format!("parent-{index}")).unwrap();
+        let request = HandOffRequest {
+            key: "key",
+            fingerprint: "brief",
+            conversation: "chat",
+            episode: None,
+            lookup_only: false,
+            reuse: None,
+            now,
+        };
+        state
+            .store
+            .reserve_hand_off(&id, request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            state
+                .store
+                .complete_hand_off(&id, "key", &to, brief, "[]", now)
+                .await
+                .unwrap()
+        );
+
+        let mut desktop = json!({});
+        show(&state, &id, now, &mut desktop).await.unwrap();
+        let (phone, _) = super::phone::reading(&state, &id).await.unwrap();
+        let work = phone.unwrap().hand_off.unwrap().work;
+        assert_eq!(desktop["load"]["handOff"]["work"], work);
+        assert_eq!(
+            state
+                .store
+                .recent_hand_off(&id, 0)
+                .await
+                .unwrap()
+                .unwrap()
+                .1,
+            *brief
+        );
+        quotes.push(work);
+    }
+    assert_eq!(quotes, cases.map(|(_, expected)| expected));
 }

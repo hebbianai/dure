@@ -8,6 +8,7 @@ import type { DictationProvider, DictationStatus } from "@/lib/dictation/dictati
 import { withDictation } from "@/lib/dictation/dictationText";
 import { currentLang, setLang, t } from "@/lib/i18n";
 import { dismissToast, subscribeToast, type ToastItem } from "@/lib/toast";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 
 const MODEL_BYTES = 547 * 1024 * 1024;
 
@@ -84,6 +85,15 @@ function Composer({
 }
 
 const button = () => document.querySelector<HTMLButtonElement>('[data-slot="chat-composer-dictation"]');
+const mouse = { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1 };
+function mouseButton() {
+	const mic = button()!;
+	mic.setPointerCapture = vi.fn();
+	const hit = vi.fn<() => Element>(() => mic);
+	Object.defineProperty(document, "elementFromPoint", { configurable: true, value: hit });
+	onTestFinished(() => { Reflect.deleteProperty(document, "elementFromPoint"); });
+	return { mic, hit };
+}
 /** A named button that is off keeps its tooltip, so it says so through ARIA. */
 const off = () => button()?.getAttribute("aria-disabled") === "true";
 const line = () => document.querySelector('[data-slot="chat-composer-dictation-line"]')?.textContent;
@@ -143,6 +153,120 @@ describe("composer dictation", () => {
 		await press();
 		expect(calls).toEqual(["start"]);
 		expect(line()).toBe(t("agents.chat.dictation.listening"));
+	});
+
+	it("starts before release, consumes that click and lets the next click stop immediately", async () => {
+		const { provider, calls } = fakeProvider();
+		render(<Composer provider={provider} />);
+		const { mic } = mouseButton();
+		fireEvent.pointerDown(mic, mouse);
+		expect(calls).toEqual(["start"]);
+		expect(mic.getAttribute("aria-pressed")).toBe("true");
+		await wait(0);
+		expect(line()).toBe(t("agents.chat.dictation.listening"));
+		fireEvent.pointerUp(mic, mouse);
+		fireEvent.lostPointerCapture(mic, mouse);
+		fireEvent.click(mic, { detail: 1 });
+		await wait(0);
+		fireEvent.pointerDown(mic, mouse);
+		fireEvent.pointerUp(mic, mouse);
+		expect(calls).toEqual(["start"]);
+		fireEvent.click(mic, { detail: 2 });
+		await wait(0);
+		expect(calls).toEqual(["start", "finish"]);
+	});
+
+	it.each(["drag off and back", "outside release", "pointercancel", "lost capture", "blur", "hidden"])(
+		"discards the press on %s, even if the browser sends a click",
+		async (reason) => {
+			const { provider, state, calls } = fakeProvider();
+			render(<Composer provider={provider} />);
+			const { mic, hit } = mouseButton();
+			fireEvent.pointerDown(mic, mouse);
+			await wait(0);
+			state.status = { ...state.status, ended: "gone" };
+			await wait(150);
+			if (reason === "drag off and back") {
+				hit.mockReturnValueOnce(document.body);
+				fireEvent.pointerMove(mic, mouse);
+			}
+			if (reason === "outside release") hit.mockReturnValueOnce(document.body);
+			if (reason === "pointercancel") fireEvent.pointerCancel(mic, mouse);
+			if (reason === "lost capture") fireEvent.lostPointerCapture(mic, mouse);
+			if (reason === "blur") fireEvent(window, new Event("blur"));
+			if (reason === "hidden") fireEvent(document, new Event("visibilitychange"));
+			fireEvent.pointerUp(mic, mouse);
+			fireEvent.click(mic, { detail: 1 });
+			await wait(0);
+			expect(calls).toEqual(["start", "cancel"]);
+			expect(state.status.recording).toBeNull();
+			expect(mic.getAttribute("aria-pressed")).toBe("false");
+			expect(screen.getByTestId("draft").textContent).toBe("fix this");
+			expect(toasts).toEqual([]);
+			await press();
+			expect(calls).toEqual(["start", "cancel", "start"]);
+		},
+	);
+
+	it("keeps the download question behind a completed press", async () => {
+		const { provider, calls } = fakeProvider({ model: "missing" });
+		render(<Composer provider={provider} />);
+		const { mic } = mouseButton();
+		fireEvent.pointerDown(mic, mouse);
+		await wait(0);
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		fireEvent.pointerCancel(mic, mouse);
+		await wait(0);
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		fireEvent.pointerDown(mic, mouse);
+		fireEvent.pointerUp(mic, mouse);
+		await wait(0);
+		expect(screen.getByRole("alertdialog")).toBeTruthy();
+		expect(calls).toEqual(["cancel"]);
+	});
+
+	it("closes a cancelled opening again if the provider starts late", async () => {
+		const { provider, state, calls } = fakeProvider();
+		let ready = () => {};
+		const pending = new Promise<void>((resolve) => { ready = resolve; });
+		const start = provider.start;
+		provider.start = async (turn) => {
+			await pending;
+			await start(turn);
+		};
+		render(<Composer provider={provider} />);
+		const { mic } = mouseButton();
+		fireEvent.pointerDown(mic, mouse);
+		fireEvent.pointerCancel(mic, mouse);
+		await wait(0);
+		expect(calls).toEqual(["cancel"]);
+		ready();
+		await wait(0);
+		expect(calls).toEqual(["cancel", "start", "cancel"]);
+		expect(state.status.recording).toBeNull();
+		expect(toasts).toEqual([]);
+	});
+
+	it("keeps a possible permission prompt and non-mouse activation on click", async () => {
+		const { provider, calls } = fakeProvider();
+		const view = render(<Composer provider={{ ...provider, mayPrompt: true }} />);
+		const { mic } = mouseButton();
+		fireEvent.pointerDown(mic, mouse);
+		expect(calls).toEqual([]);
+		await press();
+		expect(calls).toEqual(["start"]);
+		await press();
+		view.rerender(<Composer provider={provider} />);
+		setDesktopPlatform("macos");
+		fireEvent.pointerDown(mic, { ...mouse, ctrlKey: true });
+		fireEvent.click(mic, { detail: 1, ctrlKey: true });
+		for (const pointer of [{ button: 2 }, { isPrimary: false }, { pointerType: "pen" }, { pointerType: "touch" }]) {
+			fireEvent.pointerDown(mic, { ...mouse, ...pointer });
+		}
+		expect(calls).toEqual(["start", "finish"]);
+		fireEvent.click(mic, { detail: 1 });
+		await wait(0);
+		expect(calls).toEqual(["start", "finish", "start"]);
 	});
 
 	it("shows how loud the microphone is while it listens", async () => {

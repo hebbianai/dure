@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 import { ShortcutsPage } from "@/components/settings/ShortcutsPage";
-import { setLang } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 
@@ -86,6 +86,16 @@ describe("ShortcutsPage", () => {
 		});
 		expect(screen.getByText("명령 팔레트")).toBeTruthy();
 		expect(screen.queryByText("설정 열기")).toBeNull();
+	});
+
+	it("records the key's letter when macOS types another character with ⌥", () => {
+		setDesktopPlatform("macos");
+		render(<ShortcutsPage />);
+		const row = screen.getByText(t("settings.shortcuts.cmd.pinpointBrowser")).closest(".border-b") as HTMLElement;
+		fireEvent.click(within(row).getAllByRole("button")[0]);
+		fireEvent.keyDown(window, { key: "˚", code: "KeyK", altKey: true });
+		expect(useStore.getState().shortcutOverrides["pinpoint-browser"]).toEqual({ mod: false, shift: false, alt: true, key: "k" });
+		expect(Array.from(row.querySelectorAll("kbd"), (cap) => cap.textContent)).toEqual(["⌥", "K"]);
 	});
 
 	it("shows Ctrl, Shift and Alt on Linux and Windows, and macOS glyphs on macOS", () => {

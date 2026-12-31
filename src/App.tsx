@@ -71,6 +71,7 @@ import { preloadTerminalFont } from "@/lib/terminal/renderer/terminalFontPreload
 import { useRootDarkClass } from "@/lib/theme/themePreference";
 import { startUpdateNoticeRuntime } from "@/lib/updates/updateRuntime";
 import { useAppLanguage } from "@/components/settings/useAppLanguage";
+import { useDefaultProviderUpgrade } from "@/components/settings/useDefaultProviderUpgrade";
 import { useProviderLaunchDefaultsProjection } from "@/components/settings/useProviderLaunchDefaultsProjection";
 import { cn } from "@/lib/utils";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
@@ -108,6 +109,7 @@ import { useFleetHmuxCurrency } from "@/components/hub/useFleetHmuxCurrency";
 import { useHubResume } from "@/components/hub/useHubResume";
 import { useHubLaunchOffer } from "@/components/hub/useHubLaunchOffer";
 import { useHubStartAgent } from "@/components/hub/useHubStartAgent";
+import { useHubProviderMove } from "@/components/hub/useHubProviderMove";
 import { useHubSessionAccount } from "@/components/hub/useHubSessionAccount";
 import { useHubAgentRemove } from "@/components/hub/useHubAgentRemove";
 import { useHubAgentSetting } from "@/components/hub/useHubAgentSetting";
@@ -189,9 +191,11 @@ export default function App() {
   usePreviousBackend();
   useProviderLaunchDefaultsProjection();
   useSelectedAccountPublication();
+  useDefaultProviderUpgrade(isMainWindow());
   useHubLaunchOffer(hubPublishLaunchOffer);
   useHubStartAgent();
   useHubSessionAccount();
+  useHubProviderMove();
   useHubAgentSetting();
   useHubAgentRemove();
   useFleetHmuxCurrency();

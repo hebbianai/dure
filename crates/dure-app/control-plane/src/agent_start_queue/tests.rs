@@ -1212,7 +1212,7 @@ async fn auto_start_skips_sign_in_checks_without_room_and_caches_for_a_minute() 
 }
 
 #[tokio::test]
-async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure() {
+async fn auto_provider_checking_rechecks_before_launch_and_starts_once() {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -1269,7 +1269,13 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
             } else {
                 None
             };
-            Box::pin(async move { answer })
+            Box::pin(async move {
+                if answer.is_none() && provider_id.as_str() == "claude" {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    return Some(true);
+                }
+                answer
+            })
         }
     }
 
@@ -1280,9 +1286,9 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
 
     // Suggestion pre-check (`check_auto_room`) reuses the fresh Claude usage reading (#4845)
     // without calling `login_signed_in`, while `execute_queued_start` (`prepare`) probes it:
-    // Call 1 (tick 1 start prepare): claude unconfirmed (timed out) -> agent_spawn_no_provider_room
+    // Call 1 (tick 1 start prepare): claude unconfirmed (timed out) -> agent_spawn_provider_checking
     //   without nextRoomAtMs (both codex and claude unconfirmed).
-    // Call 2 (later tick after 1-minute cache expires): claude confirmed -> starts by itself.
+    // Call 2 (later tick after the brief recheck delay): claude confirmed -> starts by itself.
     let answers = VecDeque::from([None, Some(true)]);
     state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
         root.path().to_path_buf(),
@@ -1327,7 +1333,7 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
     let queue_id =
         dure_app::QueueItemIdV1::new(enqueued["item"]["queueId"].as_str().unwrap()).unwrap();
 
-    // Free room; tick 1 hits agent_spawn_no_provider_room without nextRoomAtMs during start.
+    // Free room; tick 1 hits agent_spawn_provider_checking without nextRoomAtMs during start.
     set_working_terminals(&state, BTreeSet::new());
     agent_start_queue::tick(&state, now).await.unwrap();
     assert_eq!(launcher.requests().len(), 0);
@@ -1341,7 +1347,7 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
     assert_eq!(
         record.wait_reason,
         Some(dure_app::QueuedStartWaitReasonV1::StartBlocked {
-            code: "agent_spawn_no_provider_room".into(),
+            code: "agent_spawn_provider_checking".into(),
             from_launch: false,
         })
     );
@@ -1353,11 +1359,13 @@ async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure(
             .is_held_launch_failure(now)
     );
 
-    // Within the 1-minute cache, a tick stays quiet; past 1 minute it re-checks and starts by itself.
-    agent_start_queue::tick(&state, now + 10_000).await.unwrap();
+    // A tick during the delay stays quiet. The next one rechecks the same request.
+    agent_start_queue::tick(&state, now + 1_000).await.unwrap();
     assert_eq!(launcher.requests().len(), 0);
 
-    agent_start_queue::tick(&state, now + 61_000).await.unwrap();
+    agent_start_queue::tick(&state, now + 15_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    agent_start_queue::tick(&state, now + 30_000).await.unwrap();
     assert_eq!(launcher.requests().len(), 1);
     let after = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
         .await
@@ -3266,10 +3274,20 @@ async fn memory_guard_names_up_to_three_resting_direct_reports_without_waking_th
 
 #[tokio::test]
 async fn memory_guard_queues_hand_off_and_completes_it_automatically_when_memory_clears() {
+    queued_hand_off(false).await;
+}
+
+#[tokio::test]
+async fn queued_hand_off_moves_two_workers_once_even_on_recovered_completion() {
+    queued_hand_off(true).await;
+}
+
+async fn queued_hand_off(with_workers: bool) {
     use dure_app::AGENT_START_QUEUE_MEMORY_GUARD_CAPABILITY as MEMORY_GUARD_CAP;
 
     const GIB: u64 = 1024 * 1024 * 1024;
-    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed; 3]).await;
+    let (root, state, launcher, _) =
+        queue_backend(vec![LaunchOutcome::Succeed; 3 + usize::from(with_workers)]).await;
     let authority = BackendRequestAuthority {
         backend_id: state.descriptor.backend_id.clone(),
         generation: state.descriptor.generation.clone(),
@@ -3292,35 +3310,46 @@ async fn memory_guard_queues_hand_off_and_completes_it_automatically_when_memory
     .unwrap();
     let caller =
         AgentIdV1::new(caller_res["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap();
-    let reporter_res = crate::agent_start::start(
-        &state,
-        &authority,
-        crate::agent_start::Source::DesktopOrCli,
-        &json!({
-            "schemaVersion": 1,
-            "idempotencyKey": "handoff-reporter",
-            "note": "Report progress",
-            "name": "reporter",
-            "providerId": "codex",
-            "place": { "kind": "no_project" },
-            "permissionOverride": "require_approvals",
-            "parentAgent": { "agentId": caller.as_str() },
-            "startedByAgent": true,
-        }),
-    )
-    .await
-    .unwrap();
-    let reporter =
-        AgentIdV1::new(reporter_res["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap();
+    let start_reporter = async |name: &'static str| {
+        let reporter_res = crate::agent_start::start(
+            &state,
+            &authority,
+            crate::agent_start::Source::DesktopOrCli,
+            &json!({
+                "schemaVersion": 1,
+                "idempotencyKey": name,
+                "note": "Report progress",
+                "name": name,
+                "providerId": "codex",
+                "place": { "kind": "no_project" },
+                "permissionOverride": "require_approvals",
+                "parentAgent": { "agentId": caller.as_str() },
+                "startedByAgent": true,
+            }),
+        )
+        .await
+        .unwrap();
+        AgentIdV1::new(reporter_res["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap()
+    };
+    let reporter = start_reporter("reporter").await;
+    let mut workers = Vec::new();
+    if with_workers {
+        workers.extend([reporter.clone(), start_reporter("worker").await]);
+        workers.sort();
+    }
+    let before = 2 + usize::from(with_workers);
 
     let brief = "Take over invoice tests\nCheck currency rounding too";
-    let hand_off_req = json!({
+    let mut hand_off_req = json!({
         "schemaVersion": 1,
         "caller": { "agentId": caller.as_str() },
         "retryKey": "ho-1",
         "reporters": [reporter.as_str()],
         "brief": brief,
     });
+    if with_workers {
+        hand_off_req["workers"] = json!(workers);
+    }
     let reserved = crate::agent_compaction::hand_off::apply(&state, &hand_off_req)
         .await
         .unwrap();
@@ -3336,33 +3365,58 @@ async fn memory_guard_queues_hand_off_and_completes_it_automatically_when_memory
         }),
     );
 
-    let queued = call_with_caps(
-        &state,
-        ENQUEUE_OPERATION,
-        json!({
+    let mut body = json!({
+        "schemaVersion": 1,
+        "idempotencyKey": key,
+        "onlyWhenMemoryShort": true,
+        "callerClaim": { "agentId": caller.as_str() },
+        "handOffReporters": [reporter.as_str()],
+        "start": {
             "schemaVersion": 1,
             "idempotencyKey": key,
-            "onlyWhenMemoryShort": true,
-            "callerClaim": { "agentId": caller.as_str() },
-            "handOffReporters": [reporter.as_str()],
-            "start": {
-                "schemaVersion": 1,
-                "idempotencyKey": key,
-                "note": brief,
-                "place": { "kind": "no_project" },
-                "providerId": "codex",
-                "permissionOverride": "require_approvals",
-                "parentAgent": { "agentId": caller.as_str() },
-                "startedByAgent": true,
-            },
-        }),
-        vec![CAPABILITY.into(), MEMORY_GUARD_CAP.into()],
-    )
-    .await
-    .unwrap();
+            "note": brief,
+            "place": { "kind": "no_project" },
+            "providerId": "codex",
+            "permissionOverride": "require_approvals",
+            "parentAgent": { "agentId": caller.as_str() },
+            "startedByAgent": true,
+        },
+    });
+    let mut caps = vec![CAPABILITY.into(), MEMORY_GUARD_CAP.into()];
+    if with_workers {
+        body["handOffWorkers"] = json!(workers);
+        caps.push("agent_manager.notices.v1".into());
+    }
+    let queued = call_with_caps(&state, ENQUEUE_OPERATION, body.clone(), caps.clone())
+        .await
+        .unwrap();
     assert_eq!(queued["queued"], true);
     assert_eq!(queued["item"]["position"], 1);
-    assert_eq!(launcher.requests().len(), 2);
+    assert_eq!(launcher.requests().len(), before);
+    let again = call_with_caps(&state, ENQUEUE_OPERATION, body, caps)
+        .await
+        .unwrap();
+    assert_eq!(queued["item"]["queueId"], again["item"]["queueId"]);
+    let queue_id = dure_app::queue_id_for_key(&authority.backend_id, &key).unwrap();
+    let stored = state
+        .store
+        .queued_agent_start(&queue_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let hand = stored
+        .as_ready()
+        .unwrap()
+        .request
+        .hand_off
+        .as_ref()
+        .unwrap();
+    let mut expected = json!({"callerAgentId":caller, "summary":"Take over invoice tests", "reporters":[reporter]});
+    if with_workers {
+        expected["workers"] = json!(workers);
+    }
+    assert_eq!(serde_json::to_value(hand).unwrap(), expected);
+    assert!(state.store.notice_parents().await.unwrap().is_empty());
 
     // Repeating the same hand-off while queued yields the same key & place.
     let reserved_again = crate::agent_compaction::hand_off::apply(&state, &hand_off_req)
@@ -3370,6 +3424,26 @@ async fn memory_guard_queues_hand_off_and_completes_it_automatically_when_memory
         .unwrap();
     assert_eq!(reserved_again["state"], "start");
     assert_eq!(reserved_again["key"], key);
+
+    // Interrupt queue deletion after both moves commit. Recovery must
+    // replay the launch receipt without reapplying either move.
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        root.path().join("domain.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    if with_workers {
+        sqlx::query(
+            "CREATE TRIGGER interrupt_finish BEFORE DELETE ON agent_start_queue
+            WHEN (SELECT json_array_length(workers_json) FROM agent_hand_offs
+                  WHERE request_key = OLD.idempotency_key) = 2
+            BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
 
     // Memory clears -> queue launches the child and completes the hand-off automatically.
     set_memory(
@@ -3382,11 +3456,58 @@ async fn memory_guard_queues_hand_off_and_completes_it_automatically_when_memory
     );
     let now = now_ms().unwrap();
     agent_start_queue::tick(&state, now).await.unwrap();
-    assert_eq!(launcher.requests().len(), 3);
+    assert_eq!(launcher.requests().len(), before + 1);
 
     let recent = state.store.recent_hand_off(&caller, 0).await.unwrap();
-    let (recipient, summary, _) = recent.expect("queued hand-off must complete on launch");
+    let (recipient, summary, _, count) = recent.expect("queued hand-off must complete on launch");
     assert_eq!(summary, "Take over invoice tests");
+
+    assert_eq!(count, workers.len() as i64);
+    let to = AgentIdV1::new(&recipient).unwrap();
+    let routes = state.store.notice_parents().await.unwrap();
+    for worker in &workers {
+        assert_eq!(routes.get(worker), Some(&to));
+    }
+    if with_workers {
+        // A recovered completion must respect a subsequent move by the person.
+        crate::agent_manager::choose(&state,&json!({
+            "schemaVersion":1,"caller":null,"agentIds":[reporter],"managerChoice":{"runParent":true}
+        })).await.unwrap();
+        assert!(
+            state
+                .store
+                .queued_agent_start(&queue_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        sqlx::query("DROP TRIGGER interrupt_finish")
+            .execute(&pool)
+            .await
+            .unwrap();
+        agent_start_queue::tick(&state, now + 1).await.unwrap();
+        assert_eq!(launcher.requests().len(), before + 1);
+        assert!(
+            state
+                .store
+                .queued_agent_start(&queue_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            state.store.hand_off_workers(&caller, &key).await.unwrap(),
+            workers
+        );
+        assert!(
+            !state
+                .store
+                .notice_parents()
+                .await
+                .unwrap()
+                .contains_key(&reporter)
+        );
+    }
 
     let replayed = crate::agent_compaction::hand_off::apply(&state, &hand_off_req)
         .await
@@ -3395,6 +3516,8 @@ async fn memory_guard_queues_hand_off_and_completes_it_automatically_when_memory
     assert_eq!(replayed["agentId"], recipient);
     assert_eq!(replayed["replay"], true);
 }
+
+mod hand_off;
 
 #[tokio::test]
 async fn scheduled_run_waits_for_short_memory_while_manual_run_now_starts_immediately() {

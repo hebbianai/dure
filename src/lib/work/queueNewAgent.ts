@@ -28,7 +28,7 @@ export async function queueNewAgent(
 	// `accountChoice` when the execution profile is provider-default or carries
 	// a concrete `credential_generation`.
 	const includeAccountChoice =
-		Boolean(request.accountChoice) &&
+		!request.autoProvider && Boolean(request.accountChoice) &&
 		(profile?.kind !== "credential_reference" ||
 			Boolean(profile.credential_generation));
 	const start: Record<string, unknown> = {

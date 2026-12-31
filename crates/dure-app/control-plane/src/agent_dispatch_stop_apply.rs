@@ -212,7 +212,7 @@ pub(super) async fn apply(
         {
             return Err(conflict("agent_dispatch_stop_conflict"));
         }
-        manager_guard = Some(state.agent_manager_lock.lock().await);
+        manager_guard = Some(state.agent_manager_lock.write().await);
         let operation = &current.plan().spawn().operation_id;
         let cursor = crate::schedule_runtime::cleanup::confirm(state, operation, revision).await;
         cursor.ok_or_else(|| conflict("agent_dispatch_stop_conflict"))?

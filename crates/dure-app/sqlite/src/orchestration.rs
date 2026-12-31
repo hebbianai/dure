@@ -1,3 +1,4 @@
+pub(crate) mod child_transfers;
 mod create_run;
 pub(crate) mod deadlines;
 pub(crate) mod message_progress;
@@ -504,12 +505,18 @@ impl WorkflowInteractionStore {
             Ok(connection)
         })
         .await
-        .map_err(|error| match error {
-            DomainStoreErrorV1::Busy { .. } => StoreError::Unavailable {
-                code: "adapter_busy",
-            },
-            _ => unavailable(),
-        })
+        .map_err(store_error_from_domain)
+    }
+
+    /// A pooled connection inside a read-only `BEGIN` transaction, preserving
+    /// `adapter_busy` when SQLite reports a lock busy error.
+    async fn begin_read(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
+        let mut connection = self.pool.acquire().await.map_err(sqlx_read_error)?;
+        sqlx::query("BEGIN")
+            .execute(&mut *connection)
+            .await
+            .map_err(sqlx_read_error)?;
+        Ok(connection)
     }
 
     async fn mutate<T>(
@@ -549,11 +556,7 @@ impl WorkflowInteractionStore {
         scope: Scope<'_>,
         transition: impl Fn(&mut StoreState) -> Result<(T, bool), StoreError>,
     ) -> Result<T, StoreError> {
-        let mut connection = self.pool.acquire().await.map_err(|_| unavailable())?;
-        sqlx::query("BEGIN")
-            .execute(&mut *connection)
-            .await
-            .map_err(|_| unavailable())?;
+        let mut connection = self.begin_read().await?;
         let outcome = async {
             let mut snapshot = load_state(&mut connection, authority, scope).await?;
             transition(&mut snapshot.state)
@@ -573,11 +576,7 @@ impl WorkflowInteractionStore {
         scope: Scope<'_>,
         query: impl FnOnce(&StoreState) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        let mut connection = self.pool.acquire().await.map_err(|_| unavailable())?;
-        sqlx::query("BEGIN")
-            .execute(&mut *connection)
-            .await
-            .map_err(|_| unavailable())?;
+        let mut connection = self.begin_read().await?;
         let outcome = async {
             let snapshot = load_state(&mut connection, authority, scope).await?;
             query(&snapshot.state)
@@ -3418,7 +3417,7 @@ pub(crate) async fn load_state(
     .bind(&key)
     .fetch_optional(&mut *connection)
     .await
-    .map_err(|_| unavailable())?;
+    .map_err(sqlx_read_error)?;
     let state = StoreState {
         dispatches,
         interactions,
@@ -3922,6 +3921,19 @@ fn invalid(field: &'static str, reason: impl Into<String>) -> DomainStoreErrorV1
         field,
         reason: reason.into(),
     }
+}
+
+fn store_error_from_domain(error: DomainStoreErrorV1) -> StoreError {
+    match error {
+        DomainStoreErrorV1::Busy { .. } => StoreError::Unavailable {
+            code: "adapter_busy",
+        },
+        _ => unavailable(),
+    }
+}
+
+fn sqlx_read_error(error: sqlx::Error) -> StoreError {
+    store_error_from_domain(map_sqlx("orchestration_interaction_read", error))
 }
 
 fn unavailable() -> StoreError {

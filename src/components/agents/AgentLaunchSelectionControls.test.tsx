@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
+import { launchPill, launchRow, openLaunchRow, closeLaunchMenu } from "@/test/launchMenu";
 import { codexModelCatalog, claudeModelCatalog } from "@/test/providerModelCatalogFixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chooseSelectValue, openSelect } from "@/test/select";
 import {
 	AgentLaunchSelectionSurfaceControls,
 	useAgentLaunchSelectionOwner,
@@ -37,6 +37,50 @@ vi.mock("@/components/agents/useSignInDialog", () => ({
 }));
 
 
+// The owner's pills as a window that doesn't lock them sees them: one
+// that predates `busy`, or a menu already open when the pane got busy.
+function Unlocked({ launch, busy, published }: {
+	launch: AgentRuntimeLaunchSelectionView;
+	busy: boolean;
+	published: AgentLaunchSelectionPresentationV1[];
+}) {
+	const surface = useAgentLaunchSelectionOwner({
+		runtime: "terminal", provider: "codex", launch, catalog: codexModelCatalog, busy,
+	});
+	if (!surface) return null;
+	published.push(surface.presentation);
+	return <AgentLaunchSelectionSurfaceControls surface={surface} busy={false} />;
+}
+
+function Owner({ turnRunning, takesNextTurn, published }: {
+	turnRunning: boolean;
+	takesNextTurn: boolean;
+	published: AgentLaunchSelectionPresentationV1[];
+}) {
+	const surface = useAgentLaunchSelectionOwner({
+		runtime: "chat",
+		provider: "codex",
+		launch: launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" }),
+		catalog: codexModelCatalog,
+		busy: false,
+		turnRunning,
+		turnSettings: takesNextTurn ? { model: "gpt-5.6-sol", effort: "high" } : null,
+	});
+	if (surface) published.push(surface.presentation);
+	return null;
+}
+
+function Toolbar({ launch, catalog }: {
+	launch: AgentRuntimeLaunchSelectionView;
+	catalog?: typeof codexModelCatalog;
+}) {
+	const presentation = useAgentLaunchControlsPresentation(launch);
+	return (
+		<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch}
+			catalog={catalog} busy={false} presentation={presentation} />
+	);
+}
+
 describe("AgentLaunchSelectionControls", () => {
 	afterEach(() => {
 		cleanup();
@@ -53,7 +97,8 @@ describe("AgentLaunchSelectionControls", () => {
 			antigravityLogins: [servedLogin("acc-work", {
 				capturedAt: now,
 				groupWindows: [{ group: "Gemini Models", window: "5h",
-					usedPercent: 100, resetsAt: now + 2 * 3600 + 600 }],
+					usedPercent: 100, resetsAt: now + 2 * 3600 + 600 },
+					{ group: "Other Models", window: "5h", usedPercent: 27, resetsAt: now + 3600 }],
 			})],
 		});
 		const account = { id: "acc-work", name: "work", provider: "antigravity" as const, dir: "/fixture/antigravity-work" };
@@ -62,18 +107,25 @@ describe("AgentLaunchSelectionControls", () => {
 				runtime="terminal"
 				provider="antigravity"
 				launch={launchView({ loaded: true, model: "gemini-4-neon" })}
+				catalog={["gemini-4-neon", "other-4"].map((value) => ({
+					value, displayName: value, supportsEffort: false, supportedEffortLevels: [],
+				}))}
 				account={account}
 				busy={false}
 			/>,
 		);
-		const pill = await screen.findByRole("combobox", { name: /Gemini Models/ });
+		await waitFor(() => expect(launchPill().textContent).toMatch(/Gemini Models/));
+		const pill = launchRow(/Gemini Models/);
 		expect(pill.getAttribute("aria-label")).toMatch(/work.*Gemini Models.*2.*10/);
-		openSelect(pill);
+		openLaunchRow(pill);
 		// The menu's first row, above any long list of models.
 		const note = await screen.findByRole("note");
 		expect(note.textContent).toMatch(/Gemini Models/);
-		const options = screen.getAllByRole("option");
+		const options = screen.getAllByRole("menuitemradio");
 		expect(note.compareDocumentPosition(options[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(screen.getByRole("menuitemradio", { name: /gemini-4-neon/ }).getAttribute("aria-disabled")).toBe("true");
+		expect(screen.getByRole("menuitemradio", { name: /other-4/ }).getAttribute("aria-disabled")).toBeNull();
+		expect(screen.getByText(/73%/)).toBeTruthy();
 	});
 
 	it("reads no usage for the person's own login, a launch back to Auto, or a provider without quota groups", async () => {
@@ -108,8 +160,8 @@ describe("AgentLaunchSelectionControls", () => {
 			render(<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy={false} />);
 			const definitions = paneActionSnapshot(launch.paneId as string)?.actionDefinitions;
 			expect(definitions?.["settings.effort"].current).toEqual({ value: "high", selectionRevision: 3, conversationId: "original" });
-			openSelect(screen.getByRole("combobox", { name: t("agents.chat.effortLabel") }));
-			fireEvent.click(screen.getByRole("option", { name: "Max" }));
+			openLaunchRow(t("work.launch.effortLabel"));
+			fireEvent.click(screen.getByRole("menuitemradio", { name: t("work.launch.effort.max") }));
 			await act(async () => {
 				expect(await invokePaneAction(launch.paneId as string, "settings.effort", { value: "max", expectedSourceRevision: 3, expectedConversationId: "original" })).toMatchObject({ result: receipt });
 			});
@@ -122,31 +174,25 @@ describe("AgentLaunchSelectionControls", () => {
 	});
 	it("offers only supported permissions for a Pi pane", () => {
 		render(<AgentLaunchSelectionControls runtime="chat" provider="pi" launch={launchView({ loaded: true })} busy={false} />);
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.permissionLabel") }));
-		expect(screen.getByRole("option", { name: t("agents.chat.permissionDefault") })).toBeTruthy();
-		expect(screen.queryByRole("option", { name: t("agents.chat.permissionAutoEdit") })).toBeNull();
-		expect(screen.queryByRole("option", { name: t("agents.chat.permissionSkip") })).toBeNull();
+		openLaunchRow(t("agents.chat.permissionLabel"));
+		expect(screen.getByRole("menuitemradio", { name: t("agents.chat.permissionDefault") })).toBeTruthy();
+		expect(screen.queryByRole("menuitemradio", { name: t("agents.chat.permissionAutoEdit") })).toBeNull();
+		expect(screen.queryByRole("menuitemradio", { name: t("agents.chat.permissionSkip") })).toBeNull();
 	});
 
-	it("shows Model and Effort in Basic, and a pill the person hides stays hidden", async () => {
+	it("shows Model, Effort and Permissions, and a pill the person hides stays hidden", async () => {
 		const previousPrefs = useStore.getState().uiPrefs;
 		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" });
-		function Toolbar() {
-			const presentation = useAgentLaunchControlsPresentation(launch);
-			return (
-				<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch}
-					catalog={codexModelCatalog} busy={false} presentation={presentation} />
-			);
-		}
-		const pill = (key: string) => screen.queryByRole("combobox", { name: t(key) });
+		const pill = (key: string) => screen.queryByRole("menuitem", { name: t(key) });
 		try {
 			useStore.setState({
-				uiPrefs: { ...previousPrefs, interfaceMode: "basic", hiddenToolbarControls: [] },
+				uiPrefs: { ...previousPrefs, hiddenToolbarControls: [] },
 			});
-			render(<Toolbar />);
+			render(<Toolbar launch={launch} catalog={codexModelCatalog} />);
+			fireEvent.keyDown(launchPill(), { key: "Enter" });
 			expect(pill("agents.chat.modelLabel")).toBeTruthy();
-			expect(pill("agents.chat.effortLabel")).toBeTruthy();
-			expect(pill("agents.chat.permissionLabel")).toBeNull();
+			expect(pill("work.launch.effortLabel")).toBeTruthy();
+			expect(pill("agents.chat.permissionLabel")).toBeTruthy();
 
 			fireEvent.contextMenu(pill("agents.chat.modelLabel") as HTMLElement);
 			fireEvent.click(screen.getByRole("menuitem", {
@@ -154,10 +200,12 @@ describe("AgentLaunchSelectionControls", () => {
 			}));
 			await waitFor(() => expect(pill("agents.chat.modelLabel")).toBeNull());
 			expect(useStore.getState().uiPrefs.hiddenToolbarControls).toEqual(["launch-model"]);
-			expect(pill("agents.chat.effortLabel")).toBeTruthy();
-			act(() => useStore.setState((state) => ({
-				uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" },
-			})));
+			expect(pill("work.launch.effortLabel")).toBeTruthy();
+			fireEvent.contextMenu(pill("agents.chat.permissionLabel") as HTMLElement);
+			fireEvent.click(screen.getByRole("menuitem", {
+				name: t("panels.agent.toolbar.hideControl", { label: t("agents.chat.permissionLabel") }),
+			}));
+			await waitFor(() => expect(pill("agents.chat.permissionLabel")).toBeNull());
 			expect(pill("agents.chat.modelLabel")).toBeNull();
 		} finally {
 			cleanup();
@@ -165,39 +213,19 @@ describe("AgentLaunchSelectionControls", () => {
 		}
 	});
 
-	it("keeps loaded Skip approvals hidden in Basic without changing permissions", () => {
+	it("reveals hidden Skip approvals without changing permissions", () => {
 		const previousPrefs = useStore.getState().uiPrefs;
 		const launch = launchView({
 			loaded: true,
 			permissionMode: "skip_permissions",
 		});
-		function Toolbar() {
-			const presentation = useAgentLaunchControlsPresentation(launch);
-			return (
-				<AgentLaunchSelectionControls
-					runtime="chat"
-					provider="codex"
-					launch={launch}
-					busy={false}
-					presentation={presentation}
-				/>
-			);
-		}
 		try {
 			useStore.setState({
-				uiPrefs: { ...previousPrefs, interfaceMode: "basic" },
+				uiPrefs: { ...previousPrefs, hiddenToolbarControls: ["launch-permissions"] },
 			});
-			render(<Toolbar />);
+			render(<Toolbar launch={launch} />);
 			const permissionButton = { name: t("agents.chat.permissionLabel") };
-			expect(screen.queryByRole("combobox", permissionButton)).toBeNull();
-			act(() => useStore.setState({
-				uiPrefs: { ...previousPrefs, interfaceMode: "pro" },
-			}));
-			expect(screen.getByRole("combobox", permissionButton)).toBeTruthy();
-			act(() => useStore.setState({
-				uiPrefs: { ...previousPrefs, interfaceMode: "basic" },
-			}));
-			expect(screen.queryByRole("combobox", permissionButton)).toBeNull();
+			expect(launchRow(permissionButton.name)).toBeTruthy();
 			expect(launch.permissionMode).toBe("skip_permissions");
 			expect(launch.switchSelection).not.toHaveBeenCalled();
 		} finally {
@@ -214,13 +242,13 @@ describe("AgentLaunchSelectionControls", () => {
 		render(<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launchView()}
 			busy={false} {...{ catalogSource: { key: "codex:default", load } }} />);
 		expect(load).not.toHaveBeenCalled();
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+		openLaunchRow(t("agents.chat.modelLabel"));
 		await waitFor(() => expect(screen.queryByText("Provider Next")).not.toBeNull());
 		expect(screen.queryByText("GPT-5.6 Sol")).toBeNull();
-		fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+		fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
 		load.mockResolvedValue({ models: [{ value: "gpt-later", displayName: "Provider Later",
 			supportsEffort: false, supportedEffortLevels: [] }] });
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+		openLaunchRow(t("agents.chat.modelLabel"));
 		await waitFor(() => expect(screen.queryByText("Provider Later")).not.toBeNull());
 		expect(screen.queryByText("Provider Next")).toBeNull();
 	});
@@ -241,20 +269,20 @@ describe("AgentLaunchSelectionControls", () => {
 		try {
 			render(<AgentLaunchSelectionControls runtime="chat" provider="claude" launch={launch}
 				busy={false} catalogSource={{ key: "claude:chat", load: async () => catalog }} />);
-			openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
-			const fable = await screen.findByRole("option", { name: /Fable/ });
+			openLaunchRow(t("agents.chat.modelLabel"));
+			const fable = await screen.findByRole("menuitemradio", { name: /Fable/ });
 			expect(fable.getAttribute("aria-disabled")).toBe("true");
 			expect(fable.textContent).toBe(`Fable${t("agents.catalog.modelNeedsNewerRuntime", {
 				program: "Claude Code", needed: "2.1.290",
 			})}`);
-			expect(screen.getByRole("option", { name: "Haiku" }).getAttribute("aria-disabled")).toBeNull();
+			expect(screen.getByRole("menuitemradio", { name: "Haiku" }).getAttribute("aria-disabled")).toBeNull();
 			fireEvent.click(fable);
 			expect(switchSelection).not.toHaveBeenCalled();
 			// One footer names what this Chat runs and offers the Dure update that brings a newer one.
 			expect(screen.getByText(t("agents.catalog.chatRuntimeVersion", {
 				program: "Claude Code", running: "2.1.234",
 			}))).toBeTruthy();
-			fireEvent.click(screen.getByRole("option", { name: t("settings.general.appUpdates.check") }));
+			fireEvent.click(screen.getByRole("menuitem", { name: t("settings.general.appUpdates.check") }));
 			await waitFor(() => expect(checkForAppUpdatesInSettings).toHaveBeenCalledOnce());
 			expect(switchSelection).not.toHaveBeenCalled();
 			const values = paneActionSnapshot("agent:chat-runtime")?.actionDefinitions?.["settings.model"]
@@ -270,10 +298,10 @@ describe("AgentLaunchSelectionControls", () => {
 		};
 		render(<AgentLaunchSelectionControls runtime="terminal" provider="claude" launch={launchView({ loaded: true })}
 			busy={false} catalogSource={{ key: "claude:terminal", load: async () => catalog }} />);
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
-		const fable = await screen.findByRole("option", { name: "Fable" });
+		openLaunchRow(t("agents.chat.modelLabel"));
+		const fable = await screen.findByRole("menuitemradio", { name: "Fable" });
 		expect(fable.getAttribute("aria-disabled")).toBeNull();
-		expect(screen.queryByRole("option", { name: t("settings.general.appUpdates.check") })).toBeNull();
+		expect(screen.queryByRole("menuitem", { name: t("settings.general.appUpdates.check") })).toBeNull();
 	});
 
 	it("derives an unloaded model change from the exact action-time source", () => {
@@ -291,13 +319,12 @@ describe("AgentLaunchSelectionControls", () => {
 				busy={false}
 			/>,
 		);
-		const modelTrigger = screen.getByRole("combobox", {
-			name: t("agents.chat.modelLabel"),
-		});
+		const modelTrigger = launchPill();
 		expect(screen.queryByText("GPT-5.6 Sol")).toBeNull();
 		// Nothing known yet: the pill reads as its label, not a bare dash.
 		expect(screen.getByText(t("agents.chat.modelLabel"))).toBeTruthy();
-		openSelect(modelTrigger);
+		expect(modelTrigger.textContent).toBe(t("agents.chat.modelLabel"));
+		openLaunchRow(t("agents.chat.modelLabel"));
 		fireEvent.click(screen.getByText("GPT-5.6 Luna"));
 
 		const update = vi.mocked(launch.switchSelection).mock.calls[0]?.[0];
@@ -332,7 +359,7 @@ describe("AgentLaunchSelectionControls", () => {
 			/>,
 		);
 
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+		openLaunchRow(t("agents.chat.modelLabel"));
 		fireEvent.click(screen.getByText(t("agents.quickDispatch.autoModel")));
 
 		const update = vi.mocked(launch.switchSelection).mock.calls[0]?.[0];
@@ -380,30 +407,25 @@ describe("AgentLaunchSelectionControls", () => {
 			/>,
 		);
 		const waiting = t("agents.runtime.fromNextTurn");
+		expect(screen.getByRole("status").textContent).toBe(waiting);
 		// The runtime still runs Low: High waits for the next turn.
-		const effort = screen.getByRole("combobox", {
-			name: `${t("agents.chat.effortLabel")}: ${waiting}`,
-		});
-		const model = screen.getByRole("combobox", { name: t("agents.chat.modelLabel") });
-		const permission = screen.getByRole("combobox", {
-			name: t("agents.chat.permissionLabel"),
-		});
-		expect([effort, model, permission].map((pill) => pill.hasAttribute("disabled")))
+		const effort = launchRow(`${t("work.launch.effortLabel")}: ${waiting}`);
+		const model = launchRow(t("agents.chat.modelLabel"));
+		const permission = launchRow(t("agents.chat.permissionLabel"));
+		expect([effort, model, permission].map((pill) => pill.hasAttribute("data-disabled")))
 			.toEqual([false, false, true]);
 
 		// The composer says so beside the pills, and the menu as its first row.
-		expect(screen.getByRole("status").textContent).toBe(waiting);
-		openSelect(effort);
+		openLaunchRow(effort);
 		// The open menu hides the rest from assistive tech: this is its row.
-		const listbox = screen.getByRole("listbox");
-		expect(listbox.contains(screen.getByRole("status"))).toBe(true);
-		expect(screen.getByRole("status").textContent).toBe(waiting);
-		const auto = screen.getByRole("option", {
+		const listbox = screen.getByRole("menu");
+		expect(listbox.querySelector('[role="status"]')?.textContent).toBe(waiting);
+		const auto = screen.getByRole("menuitemradio", {
 			name: new RegExp(t("agents.quickDispatch.autoEffort")),
 		});
 		expect(auto.getAttribute("aria-disabled")).toBe("true");
 		expect(auto.textContent).toContain(t("agents.runtime.restartsAfterTurn"));
-		fireEvent.click(screen.getByRole("option", { name: "Medium" }));
+		fireEvent.click(screen.getByRole("menuitemradio", { name: t("work.launch.effort.medium") }));
 		expect(vi.mocked(launch.switchSelection).mock.calls[0]?.[2]).toEqual({
 			inPlace: true,
 		});
@@ -435,20 +457,15 @@ describe("AgentLaunchSelectionControls", () => {
 		// The running turn started with High: it waits on this turn's end.
 		const thisTurn = t("agents.runtime.fromThisTurn");
 		expect(
-			screen.getByRole("combobox", {
-				name: `${t("agents.chat.effortLabel")}: ${thisTurn}`,
-			}),
+			launchRow(`${t("work.launch.effortLabel")}: ${thisTurn}`),
 		).toBeTruthy();
+		closeLaunchMenu();
 		expect(screen.getByRole("status").textContent).toBe(thisTurn);
 
 		// Its end says the runtime ran Low: the pick didn't take.
 		rerender(controls({ ended: true }));
 		const notTaken = t("agents.runtime.pickNotTaken");
-		openSelect(
-			screen.getByRole("combobox", {
-				name: `${t("agents.chat.effortLabel")}: ${notTaken}`,
-			}),
-		);
+		openLaunchRow(`${t("work.launch.effortLabel")}: ${notTaken}`);
 		expect(screen.getByRole("note").textContent).toBe(notTaken);
 	});
 
@@ -463,16 +480,16 @@ describe("AgentLaunchSelectionControls", () => {
 			});
 		/** The open menu's rows, by option value or as its note rows. */
 		const menu = (label: string) => {
-			openSelect(screen.getByRole("combobox", { name: label }));
-			const listbox = screen.getByRole("listbox");
+			openLaunchRow(label);
+			const listbox = screen.getByRole("menu");
 			const rows = Object.fromEntries(
 				screen
-					.getAllByRole("option")
+					.getAllByRole("menuitemradio")
 					.map((option) => [option.dataset.value ?? "", option.textContent]),
 			);
 			const titles = Object.fromEntries(
 				screen
-					.getAllByRole("option")
+					.getAllByRole("menuitemradio")
 					.map((option) => [option.dataset.value ?? "", option.getAttribute("title")]),
 			);
 			const notes = [...listbox.querySelectorAll("p")].map((row) => row.textContent);
@@ -502,7 +519,7 @@ describe("AgentLaunchSelectionControls", () => {
 			"gpt-5.6-sol": "GPT-5.6 Sol",
 			"gpt-5.6-luna": `GPT-5.6 Luna${restarts}`,
 		});
-		const effort = menu(t("agents.chat.effortLabel"));
+		const effort = menu(t("work.launch.effortLabel"));
 		expect(effort.notes).toEqual([next]);
 		// Luna's reason can't be seen, so its tooltip says it; Auto's can.
 		expect(model.titles).toEqual({
@@ -531,7 +548,7 @@ describe("AgentLaunchSelectionControls", () => {
 		);
 		for (const label of [
 			"agents.chat.modelLabel",
-			"agents.chat.effortLabel",
+			"work.launch.effortLabel",
 			"agents.chat.permissionLabel",
 		] as const) {
 			const { rows, notes } = menu(t(label));
@@ -577,27 +594,23 @@ describe("AgentLaunchSelectionControls", () => {
 		);
 		const { rerender } = render(controls(false));
 		const waiting = t("agents.runtime.fromNextTurn");
-		openSelect(
-			screen.getByRole("combobox", {
-				name: `${t("agents.chat.effortLabel")}: ${waiting}`,
-			}),
-		);
+		openLaunchRow(`${t("work.launch.effortLabel")}: ${waiting}`);
 		expect(
-			[...screen.getByRole("listbox").querySelectorAll("p")].map((row) => row.textContent),
+			[...screen.getByRole("menu").querySelectorAll("p")].map((row) => row.textContent),
 		).toEqual([waiting]);
-		fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+		fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
 
 		// During a turn, a pick that would restart waits, with why, unmarked.
 		rerender(controls(true));
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
-		const listbox = screen.getByRole("listbox");
+		openLaunchRow(t("agents.chat.modelLabel"));
+		const listbox = screen.getByRole("menu");
 		expect([...listbox.querySelectorAll("p")].map((row) => row.textContent)).toEqual([
 			t("agents.runtime.pickAppliesNextTurn"),
 		]);
-		const luna = screen.getByRole("option", { name: /GPT-5.6 Luna/ });
+		const luna = screen.getByRole("menuitemradio", { name: /GPT-5.6 Luna/ });
 		expect(luna.getAttribute("aria-disabled")).toBe("true");
 		expect(luna.textContent).toContain(t("agents.runtime.restartsAfterTurn"));
-		expect(luna.querySelector('[data-slot="select-item-trailing"]')).toBeNull();
+		expect(luna.textContent).toBe(`GPT-5.6 Luna${t("agents.runtime.restartsAfterTurn")}`);
 	});
 
 	it("keeps every pill for after the turn on a runtime that takes none in place", () => {
@@ -611,10 +624,9 @@ describe("AgentLaunchSelectionControls", () => {
 				turnRunning
 			/>,
 		);
-		for (const name of ["agents.chat.modelLabel", "agents.chat.effortLabel"] as const) {
-			expect(screen.getByRole("combobox", { name: t(name) }).hasAttribute("disabled"))
-				.toBe(true);
-		}
+		expect(launchPill().hasAttribute("disabled")).toBe(true);
+		fireEvent.keyDown(launchPill(), { key: "Enter" });
+		expect(screen.queryByRole("menu")).toBeNull();
 	});
 
 	it("keeps a Claude Chat's model and effort unlocked during a turn, says next step, and confirms aliases and ultracode (#2718)", () => {
@@ -665,27 +677,24 @@ describe("AgentLaunchSelectionControls", () => {
 				inSession: true,
 			}),
 		);
-		const modelPill = screen.getByRole("combobox", { name: t("agents.chat.modelLabel") });
-		const effortPill = screen.getByRole("combobox", { name: t("agents.chat.effortLabel") });
-		const permissionPill = screen.getByRole("combobox", {
-			name: t("agents.chat.permissionLabel"),
-		});
-		expect([modelPill, effortPill, permissionPill].map((pill) => pill.hasAttribute("disabled")))
+		const modelPill = launchRow(t("agents.chat.modelLabel"));
+		const effortPill = launchRow(t("work.launch.effortLabel"));
+		const permissionPill = launchRow(t("agents.chat.permissionLabel"));
+		expect([modelPill, effortPill, permissionPill].map((pill) => pill.hasAttribute("data-disabled")))
 			.toEqual([false, false, true]);
 		expect(screen.queryByRole("status")).toBeNull();
 
-		openSelect(modelPill);
-		const listbox = screen.getByRole("listbox");
+		openLaunchRow(modelPill);
+		const listbox = screen.getByRole("menu");
 		expect([...listbox.querySelectorAll("p")].map((row) => row.textContent)).toEqual([
 			t("agents.runtime.pickAppliesNextStep"),
 		]);
-		fireEvent.click(screen.getByRole("option", { name: "Sonnet" }));
+		fireEvent.click(screen.getByRole("menuitemradio", { name: "Sonnet" }));
 		expect(vi.mocked(launch.switchSelection).mock.calls[0]?.[2]).toEqual({
 			inPlace: true,
 		});
 
-		// 2. Mid-turn unconfirmed pick says "From the next step" when wide and
-		// names the pick ("Opus from the next step") when pills fold in a narrow pane.
+		// The wrapping pill keeps the values visible alongside the waiting note.
 		rerender(
 			renderClaude(true, {
 				model: "claude-sonnet-5-6",
@@ -695,19 +704,11 @@ describe("AgentLaunchSelectionControls", () => {
 		);
 		const nextStep = t("agents.runtime.fromNextStep");
 		expect(
-			screen.getByRole("combobox", {
-				name: `${t("agents.chat.modelLabel")}: ${nextStep}`,
-			}),
+			launchRow(`${t("agents.chat.modelLabel")}: ${nextStep}`),
 		).toBeTruthy();
-		const statusSpans = [...screen.getByRole("status").querySelectorAll("span")];
-		expect(statusSpans.map((span) => span.textContent)).toEqual([
-			nextStep,
-			t("agents.runtime.namedFromNextStep", { pick: "Opus" }),
-		]);
-		expect(statusSpans[0]?.className).toContain("@max-sm/chat:hidden");
-		expect(statusSpans[1]?.className).toContain("@max-sm/chat:inline");
-
-		// Effort-only waiting names the effort pick at the effort pill's fold step.
+		closeLaunchMenu();
+		expect(launchPill().textContent).toContain("Opus");
+		expect(screen.getByRole("status").textContent).toBe(nextStep);
 		rerender(
 			renderClaude(true, {
 				model: "claude-opus-5-6",
@@ -715,15 +716,8 @@ describe("AgentLaunchSelectionControls", () => {
 				inSession: true,
 			}),
 		);
-		const effortStatusSpans = [...screen.getByRole("status").querySelectorAll("span")];
-		expect(effortStatusSpans.map((span) => span.textContent)).toEqual([
-			nextStep,
-			t("agents.runtime.namedFromNextStep", { pick: "Ultracode" }),
-		]);
-		expect(effortStatusSpans[0]?.className).toContain("@max-md/chat:hidden");
-		expect(effortStatusSpans[1]?.className).toContain("@max-md/chat:inline");
-
-		// Both model and effort waiting steps from wide -> effort folded -> both folded.
+		expect(launchPill().textContent).toContain("Ultracode");
+		expect(screen.getByRole("status").textContent).toBe(nextStep);
 		rerender(
 			renderClaude(true, {
 				model: "claude-sonnet-5-6",
@@ -731,18 +725,9 @@ describe("AgentLaunchSelectionControls", () => {
 				inSession: true,
 			}),
 		);
-		const bothStatusSpans = [...screen.getByRole("status").querySelectorAll("span")];
-		expect(bothStatusSpans.map((span) => span.textContent)).toEqual([
-			nextStep,
-			t("agents.runtime.namedFromNextStep", { pick: "Ultracode" }),
-			t("agents.runtime.namedFromNextStep", { pick: "Opus · Ultracode" }),
-		]);
-		expect(bothStatusSpans[0]?.className).toContain("@max-md/chat:hidden");
-		expect(bothStatusSpans[1]?.className).toContain("@max-md/chat:inline");
-		expect(bothStatusSpans[1]?.className).toContain("@max-sm/chat:hidden");
-		expect(bothStatusSpans[2]?.className).toContain("@max-sm/chat:inline");
+		expect(launchPill().textContent).toBe(`Opus Ultracode ${nextStep}`);
+		expect(screen.getByRole("status").textContent).toBe(nextStep);
 
-		// 3. Once the turn ends without confirming, it falls back to "From the next turn".
 		rerender(
 			renderClaude(false, {
 				model: "claude-sonnet-5-6",
@@ -804,8 +789,8 @@ describe("AgentLaunchSelectionControls", () => {
 			/>,
 		);
 		// Open the model menu so `discovered.catalog` loads a different `resolvedModel`.
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
-		await screen.findByRole("option", { name: "Installed Opus" });
+		openLaunchRow(t("agents.chat.modelLabel"));
+		await screen.findByRole("menuitemradio", { name: "Installed Opus" });
 		// Confirmation must still consult the pinned session catalog and stay confirmed.
 		expect(screen.queryByRole("status")).toBeNull();
 	});
@@ -827,7 +812,7 @@ describe("AgentLaunchSelectionControls", () => {
 			/>,
 		);
 
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.effortLabel") }));
+		openLaunchRow(t("work.launch.effortLabel"));
 		fireEvent.click(screen.getByText(t("agents.quickDispatch.autoEffort")));
 
 		const update = vi.mocked(launch.switchSelection).mock.calls[0]?.[0];
@@ -862,9 +847,9 @@ describe("AgentLaunchSelectionControls", () => {
 			/>,
 		);
 
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+		openLaunchRow(t("agents.chat.modelLabel"));
 		fireEvent.click(
-			screen.getByRole("option", { name: "GPT-5.6 Sol" }),
+			screen.getByRole("menuitemradio", { name: "GPT-5.6 Sol" }),
 		);
 
 		expect(launch.switchSelection).not.toHaveBeenCalled();
@@ -895,25 +880,16 @@ describe("AgentLaunchSelectionControls", () => {
 
 	it("says a pick it refused for being busy wasn't made, wherever its pills were open (#2718)", async () => {
 		const published: AgentLaunchSelectionPresentationV1[] = [];
-		// The owner's pills as a window that doesn't lock them sees them: one
-		// that predates `busy`, or a menu already open when the pane got busy.
-		function Unlocked({ launch, busy }: { launch: AgentRuntimeLaunchSelectionView; busy: boolean }) {
-			const surface = useAgentLaunchSelectionOwner({
-				runtime: "terminal", provider: "codex", launch, catalog: codexModelCatalog, busy,
-			});
-			if (!surface) return null;
-			published.push(surface.presentation);
-			return <AgentLaunchSelectionSurfaceControls surface={surface} busy={false} />;
-		}
 		const latest = () => published[published.length - 1];
 		const switchSelection = vi.fn(async () => ({ outcome: "applied" as const }));
 		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high", selectionRevision: 1, switchSelection });
-		const { rerender } = render(<Unlocked launch={launch} busy />);
+		const { rerender } = render(<Unlocked published={published} launch={launch} busy />);
 		expect(latest()?.busy).toBe(true);
-		const effort = () => screen.getByRole("combobox", { name: t("agents.chat.effortLabel") });
+		const effort = () => launchRow(t("work.launch.effortLabel"));
 		const refusal = () => screen.queryByTitle(t("agents.runtime.busyRefusedDetail"));
 		const pickMax = async () => {
-			chooseSelectValue(effort(), "max");
+			openLaunchRow(effort());
+			fireEvent.click(screen.getByRole("menuitemradio", { name: t("work.launch.effort.max") }));
 			await act(async () => {});
 		};
 
@@ -933,7 +909,7 @@ describe("AgentLaunchSelectionControls", () => {
 		// It stays until the next command, which runs once the pane is free.
 		await pickMax();
 		expect(refusal()).not.toBeNull();
-		rerender(<Unlocked launch={launch} busy={false} />);
+		rerender(<Unlocked published={published} launch={launch} busy={false} />);
 		expect(latest()).not.toHaveProperty("busy");
 		expect(refusal()).not.toBeNull();
 		await pickMax();
@@ -942,52 +918,39 @@ describe("AgentLaunchSelectionControls", () => {
 
 		// A switch that lands from anywhere, such as `dure client pane act`,
 		// ends it: it was about the selection before.
-		rerender(<Unlocked launch={launch} busy />);
+		rerender(<Unlocked published={published} launch={launch} busy />);
 		await pickMax();
 		expect(refusal()).not.toBeNull();
-		rerender(<Unlocked launch={{ ...launch, selectionRevision: 2 }} busy />);
+		rerender(<Unlocked published={published} launch={{ ...launch, selectionRevision: 2 }} busy />);
 		expect(refusal()).toBeNull();
 
 		// So does a launch error, which doesn't give the place back to it.
 		const moved = { ...launch, selectionRevision: 2 };
 		await pickMax();
 		expect(refusal()).not.toBeNull();
-		rerender(<Unlocked launch={{ ...moved, error: "backend refused" }} busy />);
+		rerender(<Unlocked published={published} launch={{ ...moved, error: "backend refused" }} busy />);
 		expect(refusal()).toBeNull();
 		expect(screen.getByTitle("backend refused")).toBeTruthy();
-		rerender(<Unlocked launch={moved} busy />);
+		rerender(<Unlocked published={published} launch={moved} busy />);
 		expect(refusal()).toBeNull();
 
 		// And one refused for another runtime of the Agent isn't this one's.
 		await pickMax();
 		expect(refusal()).not.toBeNull();
-		rerender(<Unlocked launch={{ ...moved, ownerKey: "fixture-runtime-2" }} busy />);
+		rerender(<Unlocked published={published} launch={{ ...moved, ownerKey: "fixture-runtime-2" }} busy />);
 		expect(refusal()).toBeNull();
 	});
 
 	it("publishes a turn that holds the picks as busy, so the pills that follow lock too (#2718)", () => {
 		const published: AgentLaunchSelectionPresentationV1[] = [];
-		function Owner({ turnRunning, takesNextTurn }: { turnRunning: boolean; takesNextTurn: boolean }) {
-			const surface = useAgentLaunchSelectionOwner({
-				runtime: "chat",
-				provider: "codex",
-				launch: launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" }),
-				catalog: codexModelCatalog,
-				busy: false,
-				turnRunning,
-				turnSettings: takesNextTurn ? { model: "gpt-5.6-sol", effort: "high" } : null,
-			});
-			if (surface) published.push(surface.presentation);
-			return null;
-		}
 		const latest = () => published[published.length - 1];
-		const { rerender } = render(<Owner turnRunning={false} takesNextTurn={false} />);
+		const { rerender } = render(<Owner published={published} turnRunning={false} takesNextTurn={false} />);
 		expect(latest()).not.toHaveProperty("busy");
 		// A runtime that restarts for any pick takes none while a turn runs.
-		rerender(<Owner turnRunning takesNextTurn={false} />);
+		rerender(<Owner published={published} turnRunning takesNextTurn={false} />);
 		expect(latest()?.busy).toBe(true);
 		// One that takes a pick from its next turn takes it during the turn.
-		rerender(<Owner turnRunning takesNextTurn />);
+		rerender(<Owner published={published} turnRunning takesNextTurn />);
 		expect(latest()).not.toHaveProperty("busy");
 	});
 
@@ -996,13 +959,13 @@ describe("AgentLaunchSelectionControls", () => {
 		const { rerender } = render(
 			<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy={false} />,
 		);
-		for (const label of ["agents.chat.modelLabel", "agents.chat.effortLabel", "agents.chat.permissionLabel"]) {
-			openSelect(screen.getByRole("combobox", { name: t(label) }));
-			expect(screen.queryAllByRole("option").length).toBeGreaterThan(0);
+		for (const label of ["agents.chat.modelLabel", "work.launch.effortLabel", "agents.chat.permissionLabel"]) {
+			openLaunchRow(t(label));
+			expect(screen.queryAllByRole("menuitemradio").length).toBeGreaterThan(0);
 			rerender(
 				<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy />,
 			);
-			expect(screen.queryAllByRole("option")).toHaveLength(0);
+			expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
 			rerender(
 				<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch} catalog={codexModelCatalog} busy={false} />,
 			);
@@ -1027,8 +990,9 @@ describe("AgentLaunchSelectionControls", () => {
 			screen.getByText(t("agents.runtime.launchSelectionUnavailable")),
 		).toBeTruthy();
 		expect(
-			screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
+			launchRow(t("agents.chat.modelLabel")),
 		).toBeTruthy();
+		closeLaunchMenu();
 		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
 
 		expect(retryHydration).toHaveBeenCalledOnce();
@@ -1062,28 +1026,21 @@ describe("AgentLaunchSelectionControls", () => {
 				busy={false}
 			/>,
 		);
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+		openLaunchRow(t("agents.chat.modelLabel"));
 		expect(
 			await screen.findByText(
-				t("agents.catalog.versionUnsupported", { provider: "Grok Build" }),
+				t("work.launch.catalogVersion", { provider: "Grok Build" }),
 			),
 		).toBeTruthy();
-		fireEvent.click(
-			screen.getByRole("option", { name: t("agents.catalog.enterModelName") }),
-		);
-
-		const input = await screen.findByRole("textbox", {
-			name: t("agents.catalog.customModelTitle"),
-		});
+		const input = screen.getByRole("searchbox");
 		fireEvent.change(input, { target: { value: "bad model!" } });
-		fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
 		expect(
 			screen.getByText(t("agents.catalog.customModelInvalid")),
 		).toBeTruthy();
 		expect(switchSelection).not.toHaveBeenCalled();
 
 		fireEvent.change(input, { target: { value: "  grok-4.5  " } });
-		fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
+		fireEvent.click(screen.getByRole("menuitemradio", { name: t("work.launch.useModel", { model: "grok-4.5" }) }));
 		await waitFor(() => expect(switchSelection).toHaveBeenCalledOnce());
 		const [update] = vi.mocked(launch.switchSelection).mock.calls[0];
 		expect(
@@ -1113,17 +1070,17 @@ describe("AgentLaunchSelectionControls", () => {
 				busy={false}
 			/>,
 		);
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+		openLaunchRow(t("agents.chat.modelLabel"));
 		expect(
-			await screen.findByText(t("agents.catalog.notSignedIn")),
+			await screen.findByText(t("agents.catalog.signInToProvider", { provider: "Grok Build" })),
 		).toBeTruthy();
 		expect(
-			screen.queryByRole("option", {
-				name: t("agents.catalog.enterModelName"),
+			screen.queryByRole("menuitemradio", {
+				name: /Use /,
 			}),
 		).toBeNull();
 		fireEvent.click(
-			screen.getByRole("option", {
+			screen.getByRole("menuitem", {
 				name: t("agents.catalog.signInToProvider", { provider: "Grok Build" }),
 			}),
 		);

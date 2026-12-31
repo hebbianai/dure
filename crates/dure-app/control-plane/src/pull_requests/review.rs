@@ -462,12 +462,26 @@ async fn related(
         return Err("This reader is no longer here.".into());
     }
     let (a, r) = names(state, author, reader).await?;
+    let routes = state.store.notice_parents().await.map_err(failed)?;
     for (child, other, from, to) in [(reader, author, &a, &r), (author, reader, &r, &a)] {
-        let mut at = child.clone();
+        let mut pending = vec![(child.clone(), false)];
         let mut seen = BTreeSet::new();
-        loop {
-            if seen.len() >= 256 || !seen.insert(at.clone()) {
+        while let Some((at, moved)) = pending.pop() {
+            if !seen.insert(at.clone()) {
+                continue;
+            }
+            if seen.len() > 256 {
                 return Err(failed(()));
+            }
+            if &at == other {
+                return Ok(Some(if moved {
+                    format!("{to} reports to {from}, so {r} can't answer for PR #{n}.")
+                } else {
+                    format!("{from} started {to}, so {r} can't answer for PR #{n}.")
+                }));
+            }
+            if let Some(parent) = routes.get(&at) {
+                pending.push((parent.clone(), true));
             }
             let links = run_parents(&state.store, [at.clone()])
                 .await
@@ -475,7 +489,7 @@ async fn related(
             if !links.unread.is_empty() {
                 return Err("Dure can't tell who started these agents.".into());
             }
-            at = match links.parents.into_iter().next().map(|(_, p)| p) {
+            let original = match links.parents.into_iter().next().map(|(_, p)| p) {
                 Some(RunParent::Agent(id) | RunParent::Session { lead: Some(id), .. }) => id,
                 Some(RunParent::Session {
                     session,
@@ -492,18 +506,14 @@ async fn related(
                         return Err("Dure can't tell who started these agents.".into());
                     }
                     first_was_a_persons(state, &at).await?;
-                    break;
+                    continue;
                 }
                 None => {
                     first_was_a_persons(state, &at).await?;
-                    break;
+                    continue;
                 }
             };
-            if &at == other {
-                return Ok(Some(format!(
-                    "{from} started {to}, so {r} can't answer for PR #{n}."
-                )));
-            }
+            pending.push((original, moved));
         }
     }
     Ok(None)

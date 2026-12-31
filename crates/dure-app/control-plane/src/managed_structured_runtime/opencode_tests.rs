@@ -348,7 +348,22 @@ fn live_opencode_opens_a_long_terminal_conversation_in_chat() {
             .map(|index| format!("Terminal prompt {index}"))
             .collect();
         assert_eq!(shown, all, "every prompt once, in order");
-        assert!(binding.history_complete);
+        timeout(Duration::from_secs(120), async {
+            loop {
+                let current = service
+                    .binding(&binding.interaction_session_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(binding.same_runtime_authority(&current));
+                if current.history_complete {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the imported history settles on this runtime");
         let bridge = bridge(&manager, &binding).await;
 
         let intent = turn_intent(

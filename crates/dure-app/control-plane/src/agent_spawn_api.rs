@@ -99,10 +99,16 @@ pub(crate) async fn run_page(
     after: Option<&OperationIdV1>,
     listing: AgentSpawnListing<'_>,
 ) -> Result<(Vec<AgentSpawnJournalReceiptV1>, Option<OperationIdV1>), String> {
-    let mut receipts = store
+    let receipts = store
         .list_agent_spawn_receipts(after, listing)
         .await
         .map_err(store_error)?;
+    Ok(page(receipts))
+}
+
+pub(crate) fn page(
+    mut receipts: Vec<AgentSpawnJournalReceiptV1>,
+) -> (Vec<AgentSpawnJournalReceiptV1>, Option<OperationIdV1>) {
     let more = receipts.len() > 64;
     receipts.truncate(64);
     let next_cursor = if more {
@@ -110,7 +116,7 @@ pub(crate) async fn run_page(
     } else {
         None
     };
-    Ok((receipts, next_cursor))
+    (receipts, next_cursor)
 }
 
 /// A Run record as a listing shows it.
@@ -175,6 +181,7 @@ struct PreviewInput<'a> {
     worktree_base_reconciliation: WorktreeBaseReconciliation,
     recorded_at_ms: i64,
     start: Option<StartIdentity<'a>>,
+    work: Option<&'a dure_app::WorkLevelStartV1>,
     start_folder: Option<&'a str>,
 }
 
@@ -264,6 +271,7 @@ pub(crate) async fn preview_with_start_folder(
             worktree_base_reconciliation: WorktreeBaseReconciliation::Exact,
             recorded_at_ms,
             start: None,
+            work: None,
             start_folder,
         },
     )
@@ -290,6 +298,7 @@ pub(crate) async fn preview_with_service_resolved_base(
             worktree_base_reconciliation: WorktreeBaseReconciliation::ServiceResolved,
             recorded_at_ms,
             start: None,
+            work: None,
             start_folder: None,
         },
     )
@@ -305,9 +314,9 @@ pub(crate) async fn preview_for_start(
     project: ProjectProjection,
     request: AgentSpawnPreviewIntentV1,
     recorded_at_ms: i64,
-    identity: (StartIdentity<'_>, bool),
+    identity: (StartIdentity<'_>, bool, Option<&dure_app::WorkLevelStartV1>),
 ) -> Result<AgentSpawnJournalReceiptV1, String> {
-    let (start, service_resolved_base) = identity;
+    let (start, service_resolved_base, work) = identity;
     preview_inner(
         store,
         agent_providers,
@@ -318,6 +327,7 @@ pub(crate) async fn preview_for_start(
             request,
             recorded_at_ms,
             start: Some(start),
+            work,
             worktree_base_reconciliation: if service_resolved_base {
                 WorktreeBaseReconciliation::ServiceResolved
             } else {
@@ -342,6 +352,7 @@ async fn preview_inner(
         worktree_base_reconciliation,
         recorded_at_ms,
         start,
+        work,
         start_folder,
     } = input;
     let authority = spawn_authority(backend_id, backend_generation, project)?;
@@ -402,12 +413,15 @@ async fn preview_inner(
     // rejection the store reports carries only the static spawn code.
     let mut provider_failure = None;
     let appended = store
-        .append_agent_spawn_plan_resolving_provider_defaults_with_start_folder(
+        .append_agent_spawn_plan_with_options(
             draft,
             event_id,
             recorded_at_ms,
             start.is_some_and(|start| start.started_by_agent),
-            start_folder,
+            dure_app_sqlite::AgentSpawnOptions {
+                start_folder,
+                work_level: work,
+            },
             |plan| {
                 let plan = if plan.request.permission_mode
                     == ProviderPermissionModeV1::SkipPermissions

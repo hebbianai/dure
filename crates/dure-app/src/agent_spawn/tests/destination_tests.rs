@@ -19,11 +19,12 @@ fn explicit_destination_binds_the_plan_without_changing_legacy_wire_or_token() {
         legacy
     );
 
+    let drive = if cfg!(windows) { "C:" } else { "" };
     let mut selected = draft();
     if let AgentSpawnWorktreePolicyV1::Dedicated { checkout_path, .. } =
         &mut selected.request.worktree
     {
-        *checkout_path = Some("/selected/work/codex-1".into());
+        *checkout_path = Some(format!("{drive}/selected/work/codex-1"));
     }
     let selected = create_agent_spawn_plan_v1(selected).unwrap();
     assert_ne!(selected.plan_token, legacy.plan_token);
@@ -32,7 +33,7 @@ fn explicit_destination_binds_the_plan_without_changing_legacy_wire_or_token() {
         serde_json::from_value::<AgentSpawnPlanV1>(document.clone()).unwrap(),
         selected
     );
-    document["request"]["worktree"]["checkout_path"] = json!("/another/codex-1");
+    document["request"]["worktree"]["checkout_path"] = json!(format!("{drive}/another/codex-1"));
     assert!(serde_json::from_value::<AgentSpawnPlanV1>(document).is_err());
 }
 

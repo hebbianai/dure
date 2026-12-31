@@ -201,6 +201,15 @@ describe("workStartQueue domain helpers", () => {
 		expect(canStartQueuedItemNow(summary({ unreadable: true }))).toBe(false);
 	});
 
+	it("points an unnamed automatic model back to the list for its kind", () => {
+		const reason = { kind: "model_unavailable", providerId: "auto", model: null, fromLaunch: false } as const;
+		expect(formatQueueWaitReason(reason, 0)).toBe(
+			"No model for this kind of work is available. Change the list in Settings, or take this out of line.",
+		);
+		expect(formatQueueWaitReason({ ...reason, providerId: "codex" }, 0)).toBe("The chosen model isn't available. Choose another model.");
+		expect(formatQueueWaitReason({ ...reason, model: "River" }, 0)).toBe("The model River isn't available. Choose another model.");
+	});
+
 	it("identifies single-field recovery kinds", () => {
 		expect(
 			queueRecoveryKind({
@@ -300,6 +309,11 @@ describe("workStartQueue domain helpers", () => {
 			"Claude Code doesn't trust this folder yet. Start now asks you.",
 		);
 
+		const checking = { kind: "start_blocked", code: "agent_spawn_provider_checking", fromLaunch: false } as const;
+		expect(formatQueueWaitReason(checking, nowMs, "en")).toBe("Waits while Dure checks accounts.");
+		for (const canStartNow of [true, false])
+			expect(canStartQueuedItemNow(summary({ waitReason: checking, canStartNow }))).toBe(canStartNow);
+
 		const notInstalledOnServer = formatQueueWaitReason(
 			{
 				kind: "start_blocked",
@@ -349,6 +363,10 @@ describe("workStartQueue domain helpers", () => {
 			noRecovery: true,
 			ephemeral: false,
 		};
+
+		const kind = { ...restore, start: { ...restore.start, workLevel: { kind: "easy" } } };
+		expect(patchQueuedStartRestore(kind, { kind: "model", model: "one" }, "named").start.workLevel).toBeUndefined();
+		expect(patchQueuedStartRestore(kind, { kind: "undo" }, "undo").start.workLevel).toEqual({ kind: "easy" });
 
 		const accountPatched = patchQueuedStartRestore(
 			restore,

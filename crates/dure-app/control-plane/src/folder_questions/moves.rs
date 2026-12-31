@@ -92,7 +92,7 @@ impl WaitingMove {
         }
         let agent_id = &self.body.agent_id;
         // Without its account there is no move left to ask about.
-        if account(state, self).await?.is_none() {
+        if registered(state, self).await?.is_none() {
             return Ok(false);
         }
         let observed = read_locked(state, agent_id).await?;
@@ -267,7 +267,9 @@ pub(crate) async fn admit(
              agent goes on with {name}. Until then it stays as it is.",
             place.folder
         ),
-    );
+    )
+    // Where it is asked: a phone brings that question into view.
+    .with_details(json!({ "operationId": row_of(agent_id)? }));
     // Recovery, which goes through the accounts it may use, asks about the
     // first, and never in place of what the person asked for.
     let asks = match (&recovery, waiting(state, agent_id).await?) {
@@ -397,7 +399,7 @@ pub(super) async fn question(
     let Some(agent) = state.store.agent(agent_id).await.map_err(store_error)? else {
         return Ok(None);
     };
-    let Some(account) = account(state, &waiting).await? else {
+    let Some(account) = account(state, &waiting, &row.folder).await? else {
         return Ok(None);
     };
     Ok(Some(json!({
@@ -416,9 +418,34 @@ pub(super) async fn question(
     })))
 }
 
+/// The account the answer for `folder` counts for, or none for the person's own
+/// login. No answer where the target account is no longer registered.
+async fn account(
+    state: &ServiceState,
+    waiting: &WaitingMove,
+    folder: &str,
+) -> Result<Option<Option<String>>, String> {
+    let (Some(name), Some(provider), Some(login)) = (
+        registered(state, waiting).await?,
+        waiting.provider(),
+        &waiting.body.target_execution_profile,
+    ) else {
+        return Ok(None);
+    };
+    let Some(name) = name else {
+        return Ok(Some(None));
+    };
+    let profiles = &state.credential_profiles;
+    Ok(Some(
+        profiles
+            .folder_trust_account(provider, login, &name, folder)
+            .await,
+    ))
+}
+
 /// The target account's folder, or none for the person's own login. No answer
 /// where the account is registered no longer, or is another by now.
-async fn account(
+async fn registered(
     state: &ServiceState,
     waiting: &WaitingMove,
 ) -> Result<Option<Option<String>>, String> {
@@ -464,7 +491,8 @@ pub(super) async fn asked(
     let Some(provider) = waiting.provider() else {
         return Ok(None);
     };
-    Ok(account(state, &waiting).await?.map(|account| Asked {
+    let account = account(state, &waiting, &row.folder).await?;
+    Ok(account.map(|account| Asked {
         folder: row.folder.clone(),
         provider: provider.as_str().into(),
         account,

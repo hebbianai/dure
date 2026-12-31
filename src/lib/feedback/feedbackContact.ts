@@ -7,6 +7,8 @@
 // single opaque string with no session/layout relationship, so it needs
 // neither the big persisted store's multi-window write coordination nor its
 // versioned migrations.
+import { clientStorage } from "@/lib/persistence/clientStorage";
+
 const CONTACT_STORAGE_KEY = "agent-ide-feedback-contact-v1";
 
 /** Read and write failures (private browsing, storage disabled or full) are
@@ -14,7 +16,7 @@ const CONTACT_STORAGE_KEY = "agent-ide-feedback-contact-v1";
  *  with an empty contact field, never that sending is blocked. */
 export function readRememberedFeedbackContact(): string {
 	try {
-		return window.localStorage.getItem(CONTACT_STORAGE_KEY) ?? "";
+		return clientStorage.getItem(CONTACT_STORAGE_KEY) ?? "";
 	} catch {
 		return "";
 	}
@@ -22,7 +24,7 @@ export function readRememberedFeedbackContact(): string {
 
 export function rememberFeedbackContact(value: string): void {
 	try {
-		window.localStorage.setItem(CONTACT_STORAGE_KEY, value);
+		clientStorage.setItem(CONTACT_STORAGE_KEY, value);
 	} catch {
 		// Best effort only — see the function comment above.
 	}

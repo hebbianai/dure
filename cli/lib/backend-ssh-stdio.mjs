@@ -4,9 +4,12 @@ import { isReadable } from "node:stream";
 
 export { exchangeCommandStdio as exchangeSshStdio };
 
-const LOGIN_DENIED = [
-  Buffer.from("Permission denied ("),
-  Buffer.from("Too many authentication failures"),
+// What ssh says when it ends before the server's command starts: the server
+// took none of the keys offered, or showed none of the keys the profile pins.
+const REFUSALS = [
+  ["loginDenied", Buffer.from("Permission denied (")],
+  ["loginDenied", Buffer.from("Too many authentication failures")],
+  ["serverKeyRefused", Buffer.from("Host key verification failed.")],
 ];
 
 /** Local gateways and SSH share the same bounded, cancellable child.
@@ -30,8 +33,8 @@ export function exchangeCommandStdio(
     let failure;
     let stdoutSize = 0;
     let stderrSize = 0;
-    const matched = LOGIN_DENIED.map(() => 0);
-    let loginDenied = false;
+    const matched = REFUSALS.map(() => 0);
+    let refused;
     const stdout = [];
     const sensitive = clearResponse ? Buffer.alloc(maxResponseBytes) : null;
     const stop = (kind) => {
@@ -56,7 +59,7 @@ export function exchangeCommandStdio(
       resolve({
         kind: failure ?? (code === 0 ? "success" : "nonzero"),
         ...(failure ? {} : { code, signal: closeSignal }),
-        ...(!failure && code === 255 && loginDenied && { loginDenied: true }),
+        ...(!failure && code === 255 && refused && { [refused]: true }),
         stdout: sensitive?.subarray(0, stdoutSize) ?? Buffer.concat(stdout),
       });
     };
@@ -86,15 +89,15 @@ export function exchangeCommandStdio(
         stderrSize += chunk.byteLength;
         if (stderrSize > maxResponseBytes) return stop("output_limit");
         // Keep only the length of each matched prefix across reads.
-        if (loginDenied) return;
-        loginDenied = LOGIN_DENIED.some((phrase, index) => {
+        if (refused) return;
+        refused = REFUSALS.find(([, phrase], index) => {
           for (const byte of chunk) {
             const prefix = matched[index];
             matched[index] = byte === phrase[prefix] ? prefix + 1 : Number(byte === phrase[0]);
             if (matched[index] === phrase.length) return true;
           }
           return false;
-        });
+        })?.[0];
       });
       child.once("error", () => stop("unavailable"));
       child.once("close", finish);

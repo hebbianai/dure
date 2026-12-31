@@ -8,7 +8,6 @@ export const spaces: Record<string, string> = {
 	"spaces.projectInfo.sshHost": "Hôte SSH",
 	"spaces.locations.removeConfirm": "Supprimer le projet « {name} » de la liste ?",
 	"spaces.locations.openFolderFailed": "Impossible d'ouvrir '{path}' : {e}",
-	"spaces.managed.keepsRunning": "La session continue à s’exécuter lorsque vous fermez ou redémarrez Dure.",
 	"spaces.locations.addSshHost": "Ajouter un hôte SSH…",
 	"spaces.managed.convertPartialFailure": "{converted} sessions ont été converties en session gérée et {failed} sont restées inchangées. Première erreur : {error}",
 	"spaces.desktop.moveTo": "Déplacer vers {name}",

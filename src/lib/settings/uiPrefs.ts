@@ -19,13 +19,8 @@ export interface UiPrefs {
   automationLayouts?: import("@/lib/automations/graphPresentation").GraphLayouts;
   /** Saved text presets, shared by pane menus through the existing preference store. */
   quickCommands?: QuickCommand[];
-  /** Stored interface-mode preference. The effective build-constrained mode
-   *  is resolved only by lib/workspace/pane/interfaceMode.ts. */
-  interfaceMode?: "basic" | "pro";
-  /** Pro terminal presentation; native input and runtime remain available. */
   agentFinalResponseOnly: boolean;
-  /** 툴바 우클릭 "숨기기"가 쌓는 컨트롤별 오버라이드 — 모드 베이스라인 위에
-   *  얹히고, 복원은 항목 삭제다. 알 수 없는 id는 무해하게 무시된다. */
+  /** The toolbar controls hidden by hand. Unknown IDs are inert. */
   hiddenToolbarControls?: string[];
   /** Views the person pinned onto or hid from the rail (#4620).
    *  Read through lib/sidebar/railViews. */
@@ -38,11 +33,10 @@ export interface UiPrefs {
   /** 다크/라이트 각각에 적용할 컬러 스킴 id (lib/theme/themeRegistry).
    *  미지정 또는 모르는 id는 기본 룩(스킴 주입 없음). */
   themeScheme?: { dark?: string; light?: string };
-  /** Which agent a new-agent surface pre-selects. Unset means Auto (the
-   *  first available provider). Resolved only by lib/agents/defaultProvider.ts,
-   *  which ignores a stored value that is no longer installed. */
+  /** Unset means Auto on capable targets. Older targets keep the
+   *  first available provider. */
   defaultProvider?: Provider;
-  /** New Agent panes only, in both interface modes. Chat falls back to
+  /** New Agent panes only. Chat falls back to
    *  Terminal where the launch has no structured runtime. */
   defaultAgentPane: "terminal" | "chat";
   /** 터미널 고정폭 글꼴군 ("" = 기본 스택) */
@@ -59,6 +53,9 @@ export interface UiPrefs {
   onboardingDismissed: boolean;
   /** First-start cards already seen or skipped, kept after their work is removed. */
   firstStartHintsSeen?: import("@/lib/onboarding/firstStartHistory").FirstStartHint[];
+  /** Whether the one-time macOS Local Network notice has been answered
+   *  ("Continue" or "Not now"), or triggered from Settings (#4060). */
+  localNetworkNoticeAnswered?: boolean;
   /** What the "agents still run an older Dure" card offered on each backend
    *  when the person answered "Not now". The card comes back once a backend
    *  offers a newer release. */
@@ -123,9 +120,6 @@ export interface UiPrefs {
 }
 
 export const DEFAULT_UI_PREFS: UiPrefs = {
-  // New preferences begin in Basic. Existing bytes are preserved verbatim;
-  // production availability is enforced by the effective-mode resolver.
-  interfaceMode: "basic",
   agentFinalResponseOnly: false,
   // Explicit pin/hide marks start empty on a fresh install (#4620).
   railViews: {},
@@ -172,7 +166,6 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
 export const UI_PREFS_KEYS = [
   "automationLayouts",
   "quickCommands",
-  "interfaceMode",
   "agentFinalResponseOnly",
   "hiddenToolbarControls",
   "railViews",
@@ -185,6 +178,7 @@ export const UI_PREFS_KEYS = [
   "shortcutTerminalFirst",
   "onboardingDismissed",
   "firstStartHintsSeen",
+  "localNetworkNoticeAnswered",
   "agentUpdateNotNow",
   "agentUpdateAutomatic",
   "appUpdateBeta",

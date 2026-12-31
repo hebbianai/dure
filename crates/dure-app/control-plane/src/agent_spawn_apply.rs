@@ -2281,6 +2281,21 @@ fn delivery_evidence_id(evidence: &dure_app::WorkflowPromptDeliveryEvidenceV1) -
     format!("delivery-{}", &digest[..32])
 }
 
+/// A failure's detail can quote what a program printed, so it is masked like
+/// Claude's exit lines. One without anything to mask stays as it is. What
+/// stands in for a masked part can be longer, so the line is bounded again.
+fn masked(mut body: AgentSpawnJournalEventBodyV1) -> AgentSpawnJournalEventBodyV1 {
+    if let AgentSpawnJournalEventBodyV1::StageFailed { error_detail, .. } = &mut body
+        && let Some(detail) = error_detail
+    {
+        let read = dure_team::redact::redact(detail);
+        if !read.found.is_empty() {
+            *error_detail = crate::workspace_git::bounded_detail(&read.text);
+        }
+    }
+    body
+}
+
 pub(crate) async fn append(
     store: &SqliteDomainStore,
     receipt: &AgentSpawnJournalReceiptV1,
@@ -2299,7 +2314,7 @@ pub(crate) async fn append(
             operation_id: receipt.operation_id.clone(),
             sequence,
             plan_token: receipt.plan.plan_token.clone(),
-            body,
+            body: masked(body),
             recorded_at_ms,
         })
         .await

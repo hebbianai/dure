@@ -1532,7 +1532,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dure"
-version = "0.3.108"
+version = "0.3.138"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -1674,10 +1674,12 @@ name = "dure-backend-client"
 version = "0.1.0"
 dependencies = [
  "core-foundation",
+ "dunce",
  "dure-app-protocol",
  "dure-code-signature",
  "dure-private-files",
  "getrandom 0.4.3",
+ "hebbian-bounded-process",
  "hmux-client",
  "hmux-local-platform",
  "libc",

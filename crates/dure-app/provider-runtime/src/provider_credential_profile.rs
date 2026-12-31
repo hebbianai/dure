@@ -14,6 +14,7 @@ use dure_app::{
     ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
     provider_credential_environment_policy_v1,
 };
+use dure_provider_profile::login_evidence::ModelOwner;
 use hmux_client::ProviderStateEnvironment;
 use serde::Deserialize;
 
@@ -40,7 +41,7 @@ use crate::provider_login_observation::{
     keychain_item_written_at_ms,
 };
 use crate::provider_sign_in::ProviderSignIns;
-use dure_provider_profile::claude_login::{self, StoredCredential};
+use dure_provider_profile::claude_login::{self, StoredCredential, ask_claude_auth_status_detail};
 use marker::{
     new_credential_generation, observe_profile_directory, publish_profile_generation,
     read_profile_generation, read_published_profile_generation, renew_profile_generation,
@@ -783,43 +784,6 @@ async fn ask_claude_auth_status(
         .map(ClaudeAuthStatus::is_signed_in)
 }
 
-async fn ask_claude_auth_status_detail(
-    executable: &Path,
-    ambient: Vec<(std::ffi::OsString, std::ffi::OsString)>,
-    environment: &ProviderStateEnvironment,
-    observed_at_ms: i64,
-) -> Option<ClaudeAuthStatus> {
-    use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
-    let mut command = CommandSpec::new(executable);
-    command
-        .args(["auth", "status", "--json"])
-        .clear_env()
-        .on_output_limit(OutputLimitAction::TerminateProcessTree);
-    for (name, value) in ambient {
-        if name.to_str().is_none_or(|name| {
-            !environment.removals().contains(name) && !environment.values().contains_key(name)
-        }) {
-            command.env(name, value);
-        }
-    }
-    for (name, value) in environment.values() {
-        command.env(name, value);
-    }
-    let output = run_async(
-        &command,
-        std::time::Duration::from_secs(10),
-        64 * 1024,
-        tokio::time::sleep,
-    )
-    .await
-    .ok()?;
-    // Claude Code exits 1 when it is not logged in.
-    if !output.status.success() && output.status.code() != Some(1) {
-        return None;
-    }
-    crate::provider_login_observation::claude_auth_status_detail(&output.stdout, observed_at_ms)
-}
-
 /// Durable backend registration identity for a provider that the native
 /// session adapter has already launched. Unlike
 /// `ResolvedProviderCredentialProfileV1`, this does not re-open credential
@@ -1283,6 +1247,7 @@ where
                     provider: provider.clone(),
                     profile: profile.clone(),
                     account: seen.account.clone(),
+                    model_owner: seen.group_identity.clone().map(ModelOwner::AccountGroup),
                     paid: seen.pay_by_use,
                     written: sign_in.written_at_ms,
                 },
@@ -2276,6 +2241,34 @@ where
         settled
     }
 
+    /// The account a question about `folder` names for the login `account` of
+    /// `execution_profile`, or none where the answer counts for every account.
+    /// Where the person's own login trusts the folder already, only a login that
+    /// doesn't follow it needs an answer of its own.
+    pub async fn folder_trust_account(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        account: &str,
+        folder: &str,
+    ) -> Option<String> {
+        let provider = provider_id.as_str().to_owned();
+        let asked = PathBuf::from(folder);
+        let shared = self.in_trust_homes(move |_, home| {
+            Ok(dure_provider_profile::shared_trust(home, &provider, &asked))
+        });
+        let reaches = match shared.await {
+            Ok(Some(true)) => {
+                self.workspace_trusted(provider_id, execution_profile, Path::new(folder))
+                    .await
+                    == Ok(true)
+            }
+            Ok(Some(false)) => true,
+            Ok(None) | Err(_) => false,
+        };
+        (!reaches).then(|| account.to_owned())
+    }
+
     /// Runs `change` with Dure's home and the person's, away from the runtime:
     /// it may wait for another agent's write to the same record. Says whether
     /// it worked; without a home there is nothing to change.
@@ -2708,13 +2701,13 @@ where
         }))
     }
 
-    /// Observe the same credential stores as the account listing. Only
-    /// their presence and write times can enter the suggestion cache.
+    /// Match the usage reader's set of managed login files by name. A
+    /// renewal may rewrite the same files. Never read their contents.
     pub async fn suggestion_stamp(
         &self,
         provider: &ProviderIdV1,
         profile: &AgentExecutionProfileV1,
-    ) -> Result<StoredLoginV1, ProviderCredentialProfileErrorV1> {
+    ) -> Result<(StoredLoginV1, Option<ModelOwner>), ProviderCredentialProfileErrorV1> {
         let resolved = self.inspect_launch_profile(provider, profile).await?;
         if let (Some(invocation), Some(login)) = (
             dure_app::provider_account_invocation_v1(provider.as_str()),
@@ -2723,20 +2716,31 @@ where
             let files = invocation
                 .login_files(login.directory())
                 .map_err(|_| ProviderCredentialProfileErrorV1::StaleGeneration)?;
-            return Ok(StoredLoginV1 {
-                present: invocation.holds_login(login.directory()).ok(),
+            let stored = StoredLoginV1 {
+                present: Some(invocation.has_login_files(&files)),
                 written_at_ms: files
                     .iter()
                     .filter_map(|path| file_written_at_ms(path))
                     .max(),
                 covers_every_store: true,
+            };
+            let owner = (stored.present == Some(true)).then(|| {
+                ModelOwner::ManagedFiles(
+                    files
+                        .iter()
+                        .filter_map(|path| path.file_name().map(Into::into))
+                        .collect(),
+                )
             });
+            return Ok((stored, owner));
         }
         let environment = native_provider_state_environment(provider, resolved.as_ref())?;
-        Ok(self
-            .launch_preparer
-            .stored_login(provider, &environment)
-            .await)
+        Ok((
+            self.launch_preparer
+                .stored_login(provider, &environment)
+                .await,
+            None,
+        ))
     }
 
     /// Check the launch environment without preparing or copying any profile.

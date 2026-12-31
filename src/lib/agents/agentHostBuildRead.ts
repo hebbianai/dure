@@ -61,8 +61,16 @@ function hostBuild(row: Record<string, unknown>): AgentHostBuild {
 	if (row.health === "healthy") {
 		const id = row.host_build_version;
 		const release = typeof id === "string" ? buildRelease(id) : undefined;
+		const hostLaunchMode =
+			row.hostLaunchMode === "launchd_starter"
+				? ("launchd_starter" as const)
+				: undefined;
 		return isBackendReleaseVersion(release)
-			? { kind: "running", release }
+			? {
+					kind: "running",
+					release,
+					...(hostLaunchMode === undefined ? {} : { hostLaunchMode }),
+				}
 			: UNRELEASED;
 	}
 	return typeof row.health === "string" && ENDED.has(row.health)

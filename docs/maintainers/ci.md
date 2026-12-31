@@ -101,11 +101,18 @@ list to edit. When a slice gets slow, give its set one more in the job's matrix.
 The checkout's path is compiled into the programs, so these jobs run on hosted
 machines in the merge queue too.
 
-To run one slice yourself:
+The control plane library runs in two sets. Only whole modules in
+[`workflow_tests.rs`](../../crates/dure-app/control-plane/src/workflow_tests.rs)
+choose a build. The `service` set also runs every test shared by both builds,
+including new modules without a feature. The 18 MiB check counts the larger
+build, including all shared fixtures. Plain `cargo test` still builds both
+sets in one program.
+
+To run the workflow set locally, use
 
 ```sh
-node scripts/app-core-tests.mjs build library
-node scripts/app-core-tests.mjs run library 1/2
+node scripts/app-core-tests.mjs build workflow
+node scripts/app-core-tests.mjs run workflow 1/1
 ```
 
 ## The required result
@@ -181,14 +188,17 @@ They build only its unit tests: Cargo compiles the whole app once more for an
 integration test, an example or the program, so a new desktop test belongs in
 `src-tauri/src`. `Rust lints on Linux` compiles and lints everything else, for
 Linux and for macOS, and `pnpm verify:push:desktop`, which the nightly full
-verification runs, builds and links it on a Mac. CI builds the app's tests without debug info;
+verification runs, builds and links it on a Mac. The job builds the tests
+(`desktop:verify:ci:compile`) before it runs them (`desktop:verify:ci`), and the run
+has a 10-minute limit of its own, so a test that hangs fails in minutes.
+CI builds the app's tests without debug info;
 a failing test still names its file and line. For a backtrace with
 line numbers in the app's own code, run the test on a Mac:
 `pnpm hmux:runtime:stage:dev`, then
 `RUST_BACKTRACE=1 cargo test --manifest-path src-tauri/Cargo.toml --package dure <test>`.
-In CI, dispatch the workflow on a branch whose `desktop:verify:ci` drops
-`--config profile.test.debug=false` and sets `RUST_BACKTRACE=1`,
-which no job sets. These jobs use hosted runners with read-only repository permissions; they do
+In CI, dispatch the workflow on a branch whose `desktop:verify:ci` and
+`desktop:verify:ci:compile` drop `--config profile.test.debug=false`, and whose
+`desktop:verify:ci` sets `RUST_BACKTRACE=1`, which no job sets. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native
 desktop/mobile packaging and device acceptance remain separate checks.
 Pull requests that change the Linux packaging path, or the fake provider its
@@ -223,11 +233,12 @@ off](ci-switches.md) without a merge.
 
 ## Backend tests on Windows
 
-[backend-on-windows.yml](../../.github/workflows/backend-on-windows.yml) runs the
-control plane's own tests on Windows every night, on four machines for about half
-an hour each. A change waits for none of them; a red night opens an issue. To check
-a branch, dispatch the workflow on it. On a Windows computer the same tests are
-`pnpm app:windows:test --lib --bins` and
+[backend-on-windows.yml](../../.github/workflows/backend-on-windows.yml) runs, on
+Windows every night, the tests of the control plane, of the crates that start
+providers and keep their accounts, and of the contracts they share (`dure-app`):
+on four machines for about half an hour each. A change waits for none of them; a
+red night opens an issue. To check a branch, dispatch the workflow on it. On a
+Windows computer the same tests are `pnpm app:windows:test --lib --bins` and
 `pnpm app:windows:test --cargo-profile dev --test *`. A test that can't pass on
 Windows yet is ignored there with its reason:
 `#[cfg_attr(windows, ignore = "… yet (#1954)")]`.
@@ -267,8 +278,10 @@ smoke, and those tests and lint.
 [Windows release build](../../.github/workflows/windows-release.yml) runs the same
 build and smokes for every release once its Release run has succeeded, from the
 release's own commit. The release doesn't wait for it, and it takes no Mac: the
-checkout helpers come from the release's Linux supply, and the terminal core
-proof from the newest nightly Windows build with the same recipe. It publishes
+programs for SSH hosts come from the release's Linux supply, and the terminal core
+proof from the newest nightly Windows build with the same recipe. The app lists
+those programs and downloads them from the release, as on macOS and Linux; a
+nightly build has no list, so it can't set up a terminal on a new host. It publishes
 nothing; its installer is unsigned and kept for 3 days. A failure opens an issue.
 A release run that made a draft of a branch, which is never published, gets no
 build.

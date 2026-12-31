@@ -44,8 +44,6 @@ export interface AppCommandContext {
 	readonly hasNextUp: boolean;
 	/** Pinpointing Dure's own UI needs source locations only dev builds carry. */
 	readonly devBuild: boolean;
-	/** Basic mode folds Pinpoint away, its shortcut included. */
-	readonly proInterface: boolean;
 	/** The views this window can open, on the rail or not, in its order
 	 * (lib/sidebar/railViews), then the plugin views the person can see. */
 	readonly views: readonly AppCommandView[];
@@ -144,7 +142,6 @@ const SHORTCUT_COMMANDS = {
 	},
 	"pinpoint-browser": {
 		keywords: ["design", "inspect", "element", "browser"],
-		applies: (context) => context.proInterface,
 	},
 	"send-feedback": { keywords: ["bug", "report", "idea", "issue"] },
 	"term-copy": { keywords: ["clipboard"], unavailable: KEYBOARD_ONLY },

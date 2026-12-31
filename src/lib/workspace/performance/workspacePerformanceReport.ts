@@ -16,12 +16,7 @@ import type {
 } from "@/lib/workspace/performance/workspacePerformanceTypes";
 import { summarizeTerminalInputPerformance } from "./terminalInputPerformanceReport";
 
-export type { LatencyStats } from "@/lib/workspace/performance/latencyStats";
-export type {
-  PaneOpenStats,
-  WorkspaceJourneyStats,
-  WorkspacePerformanceReport,
-} from "@/lib/workspace/performance/workspacePerformanceReportTypes";
+export type { WorkspacePerformanceReport } from "@/lib/workspace/performance/workspacePerformanceReportTypes";
 
 function measuredInterval(
   startedMs: number | null,

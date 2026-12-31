@@ -760,3 +760,55 @@ async fn rebuilt_history_restores_recorded_child_notice_without_matching_text() 
         }
     ));
 }
+
+pub(super) async fn spawn_worker(store: &SqliteDomainStore, run: &str, session_only: bool) {
+    use crate::agent_spawn_tests::{planned, spawn_draft};
+    use dure_app::{
+        AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1, create_agent_spawn_plan_v1,
+    };
+    let mut draft = spawn_draft(
+        run,
+        run,
+        false,
+        &format!("agent-{run}"),
+        AgentSpawnWorktreePolicyV1::ProjectRoot,
+    );
+    if session_only {
+        draft.request.parent = Some(dure_app::AgentSpawnParentV1 {
+            session_id: "old-session".into(),
+            workspace_id: "old-workspace".into(),
+        });
+    } else {
+        draft.request.parent_agent = Some(dure_app::AgentSpawnParentAgentV1 {
+            agent_id: interaction_binding().agent_id,
+        });
+    }
+    let plan = create_agent_spawn_plan_v1(draft).unwrap();
+    store
+        .append_agent_spawn_event(&planned(&plan))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_session_without_a_single_lead_keeps_its_chat_notice() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("session-only.sqlite")).await;
+    spawn_worker(&store, "work-5", true).await;
+    let mut part = notice("work-5", Some("accepted"));
+    part.hear_pending();
+    store
+        .put_child_result_notices(std::slice::from_ref(&part))
+        .await
+        .unwrap();
+    let waiting = store
+        .unhear_child_result_notices(
+            &part.interaction_session_id,
+            &[AgentClientMessageIdV1::new("accepted").unwrap()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].pending.is_some());
+    assert!(store.waiting_child_results().await.unwrap().is_empty());
+}

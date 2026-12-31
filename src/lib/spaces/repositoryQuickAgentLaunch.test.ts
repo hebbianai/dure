@@ -46,18 +46,18 @@ describe("repositoryQuickAgentPolicy", () => {
 			setupCommand: null,
 		});
 		expect(policy).not.toHaveProperty("account");
-		// Pro mode passes no preference — the provider default must stay
+		// Without a preference the provider default must stay
 		// untouched, so the key is absent rather than undefined-on-the-wire.
 		expect(policy).not.toHaveProperty("interactionPreference");
 		// The canonical runner accepts it — quick-add never needs its own spawn.
 		expect(supportsCanonicalAddAgentRun(policy)).toBe(true);
 	});
 
-	it("forwards the basic-mode PTY pin into the canonical policy", () => {
+	it("forwards the Terminal preference into the canonical policy", () => {
 		const policy = repositoryQuickAgentPolicy({
 			project: LOCAL,
 			provider: "claude",
-			actionId: "quick-add-basic-1",
+			actionId: "quick-add-terminal-1",
 			agentName: "claude-2",
 			accounts: [],
 			interactionPreference: "native_cli",

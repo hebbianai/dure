@@ -210,6 +210,9 @@ pub struct LoginRenewalV1 {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginUsageV1 {
+    /// Host-only evidence. Neither the CLI nor a client receives the history.
+    #[serde(skip)]
+    pub pace: crate::usage_check::UsageComparison,
     /// When the reading behind the 5-hour and weekly windows was captured.
     pub captured_at_ms: Option<i64>,
     /// Which reading that is; left out when there is none.
@@ -899,6 +902,7 @@ fn claude_check(
     LoginUsageV1 {
         captured_at_ms: Some(captured_at_ms),
         source: Some(UsageSourceV1::Check),
+        pace: crate::usage_check::UsageComparison::from_value(&snapshot["pace"]),
         five_hour: fuller(of_kind("fiveHour").map(|(_, current)| current)),
         weekly: fuller(of_kind("weekly").map(|(_, current)| current)),
         model_weekly: of_kind("modelWeekly")
@@ -1013,6 +1017,11 @@ fn codex_check(
         usage: LoginUsageV1 {
             captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
             source: snapshot.map(|_| UsageSourceV1::Check),
+            pace: snapshot
+                .map(|(_, snapshot)| {
+                    crate::usage_check::UsageComparison::from_value(&snapshot["pace"])
+                })
+                .unwrap_or_default(),
             five_hour,
             weekly,
             separate_limits,
@@ -1116,6 +1125,11 @@ fn antigravity_check(
         usage: LoginUsageV1 {
             captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
             source: snapshot.map(|_| UsageSourceV1::Check),
+            pace: snapshot
+                .map(|(_, snapshot)| {
+                    crate::usage_check::UsageComparison::from_value(&snapshot["pace"])
+                })
+                .unwrap_or_default(),
             group_windows,
             quota_groups,
             last_check: usage_check(attempt),

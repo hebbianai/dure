@@ -7,7 +7,7 @@ import {
 	type DesktopPlatform,
 	detectDesktopPlatform,
 } from "@/lib/workspace/desktop/desktopPlatform";
-import type { InterfaceMode } from "@/lib/workspace/pane/interfaceMode";
+import type { Provider } from "../../../cli/lib/contracts/provider-catalog.mjs";
 
 export { ACTIVE_PROVIDER_IDS, PROVIDERS, PROVIDER_IDS };
 export {
@@ -17,21 +17,24 @@ export {
 	scheduledShutdownProvider,
 } from "../../../cli/lib/contracts/provider-catalog.mjs";
 
-/** Providers whose turn end reaches Dure only through the lifecycle plugin
- * that Dure's POSIX launcher installs. On Windows they would never leave
- * "working", so Basic doesn't offer them there; Pro still does. */
-const BASIC_NEEDS_POSIX_LAUNCHER: ReadonlySet<string> = new Set(["antigravity"]);
+/** Preserve catalog order within each group, regardless of probe order. */
+export function orderedProviders(installed: readonly Provider[]): Provider[] {
+	const rank = (id: Provider) =>
+		PROVIDERS[id].featured ? 0 : installed.includes(id) ? 1 : 2;
+	return [...ACTIVE_PROVIDER_IDS].sort((a, b) => rank(a) - rank(b));
+}
 
-/** Rollout visibility is independent of installation and runtime capabilities. */
-export function providersForInterfaceMode(
-	mode: InterfaceMode,
-	platform: DesktopPlatform = detectDesktopPlatform(),
+/** The desktop's platform says nothing about a remote launcher. */
+export function launchPlatform(remote: boolean): DesktopPlatform {
+	return remote ? "unknown" : detectDesktopPlatform();
+}
+
+export function canLaunchProvider(
+	provider: Provider,
+	platform: DesktopPlatform | undefined,
 ) {
-	return ACTIVE_PROVIDER_IDS.filter(
-		(id) =>
-			mode === "pro" ||
-			(PROVIDERS[id].basic === true &&
-				!(platform === "windows" && BASIC_NEEDS_POSIX_LAUNCHER.has(id))),
+	return (
+		platform !== "windows" || !PROVIDERS[provider].turnEndRequiresPosixPlugin
 	);
 }
 

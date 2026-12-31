@@ -102,7 +102,7 @@ function referencePath(references, reference, kind) {
 
 /** Profile `profileId`'s pinned host keys at `path`, refused with its own
  * code where they are gone or pin no key. */
-function pinnedKnownHosts(profileId, path) {
+function pinnedKnownHosts(profileId, path, environment) {
   return selectPinnedKnownHosts(path, () => {
     throw new BackendTransportError("backend_transport_host_key_not_pinned", {
       details: {
@@ -111,13 +111,14 @@ function pinnedKnownHosts(profileId, path) {
           `\`dure profiles add ${profileId} --host <SSH host ID>\``,
       },
     });
-  });
+  }, environment);
 }
 
 function resolveCatalogReferences({ auth, profileId, trust }, environment) {
   const source = readBackendSshCatalog(
     catalogPath(environment),
     MAX_BACKEND_SSH_REFERENCES_BYTES,
+    environment,
   );
   if (source === null) return null;
   const references = parseBackendSshReferenceCatalog(source);
@@ -165,12 +166,12 @@ export function resolveBackendSshReferencesFromEnvironment(
   }
   const paths = ssh ?? resolveCatalogReferences({ auth, profileId, trust }, environment)
     ?? resolveCompatibilityReferences(profileId, environment);
-  const material = { knownHostsFile: pinnedKnownHosts(profileId, paths.knownHostsFile) };
+  const material = { knownHostsFile: pinnedKnownHosts(profileId, paths.knownHostsFile, environment) };
   if (auth.kind === "identity_file") material.identityFile = selectBackendSshMaterial(paths.identityFile);
   const { sshConfigAlias } = paths;
   const route = sshConfigAlias && Object.freeze({ sshConfigAlias });
   return Object.freeze({
-    pin: () => pinBackendSshMaterial(material),
+    pin: () => pinBackendSshMaterial(material, environment),
     hostKeys: () => material.knownHostsFile.hostKeys,
     // Only saved profiles have a Host link to refresh. Read it on refusal.
     hostLink: (id) => backendHostLinksOrNone({ environment }).get(id),

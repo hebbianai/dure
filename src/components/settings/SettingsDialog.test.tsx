@@ -13,6 +13,7 @@ import { ServerPhones } from "./ServerPhones";
 import { onOpenSettings, openSettingsPage } from "@/lib/settings/settingsBus";
 import { resetPluginViewCatalogForTests } from "@/components/plugins/usePluginViewCatalog";
 import type { PageId } from "./settingsNav";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useStore } from "@/store";
 import * as projects from "@/lib/ipc/dureProjects";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -22,6 +23,14 @@ const reads = vi.hoisted(()=>({
   trust:vi.fn(),
   home:vi.fn(async()=>({appRoot:"/demo"})),
   plugins:vi.fn(async()=>({schema_version:2 as const,outcomes:[]})),
+}));
+vi.mock("@/lib/ipc/dureWorkspaceEnvironment", async original => ({
+  ...await original<typeof import("@/lib/ipc/dureWorkspaceEnvironment")>(),
+  listEnvironments: async () => ({
+    authority: "local",
+    resumeAvailable: true,
+    environments: [{ id: "cedar", name: "Cedar", status: "suspended", canSuspend: true, connection: {} }],
+  }),
 }));
 vi.mock("@/lib/ipc/hmux",async original=>({...await original<typeof import("@/lib/ipc/hmux")>(),appHomeInfo:reads.home}));
 vi.mock("@/lib/ipc/plugins",async original=>({...await original<typeof import("@/lib/ipc/plugins")>(),durePluginCatalogV2:reads.plugins}));
@@ -210,7 +219,7 @@ describe("SettingsDialog", () => {
     expect(installed()).toBeNull();
   });
 
-  it("finds folded settings from Basic and opens the matching section only on Enter", () => {
+  it("finds folded settings and opens the matching section only on Enter", () => {
     render(<SettingsDialog onClose={vi.fn()} />);
     const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
     expect(screen.getByRole("tab", { name: t("settings.nav.phone") })).toBeTruthy();
@@ -238,32 +247,44 @@ describe("SettingsDialog", () => {
     expect(document.activeElement?.getAttribute("data-setting")).toBe("세션과 터미널");
   });
 
-  it("explains a Beta-only match without changing the user's mode", () => {
-    render(<SettingsDialog onClose={vi.fn()} />);
-    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
-    const label = t("settings.terminal.finalResponseOnly.title");
-    fireEvent.change(input, { target: { value: label } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(screen.getByText(t("settings.nav.beta", { label }))).toBeTruthy();
-    const title = t("settings.general.interfaceMode.title");
-    fireEvent.click(screen.getByRole("button", { name: title }));
-    expect(document.activeElement?.getAttribute("data-setting")).toBe(title);
-    expect(useStore.getState().uiPrefs.interfaceMode).not.toBe("pro");
-  });
-
-  it.each([
-    "automations.title",
-    "settings.shortcuts.group.pinpoint",
-    "environments.title",
-  ])("shows the Beta notice when searching %s in Basic mode", (key) => {
+  it.each(["settings.terminal.finalResponseOnly.title", "settings.appearance.resourceMonitor.title",
+    "settings.shortcuts.cmd.pinpointBrowser", "settings.shortcuts.cmd.pinpointSelf",
+  ])("focuses %s directly from search", (key) => {
     render(<SettingsDialog onClose={vi.fn()} />);
     const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
     const label = t(key);
     fireEvent.change(input, { target: { value: label } });
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(screen.getByText(t("settings.nav.beta", { label }))).toBeTruthy();
-    expect(screen.getByRole("button", { name: t("settings.general.interfaceMode.title") })).toBeTruthy();
-    expect(useStore.getState().uiPrefs.interfaceMode).not.toBe("pro");
+    expect(document.activeElement?.getAttribute("data-setting")).toBe(label);
+  });
+
+  it.each(["Interface mode", "인터페이스 모드"])("takes a search for %s to Appearance and language", (label) => {
+    render(<SettingsDialog onClose={vi.fn()} initialPage="terminal" />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    fireEvent.change(input, { target: { value: label } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByRole("tab", { name: t("settings.nav.appearance"), selected: true })).toBeTruthy();
+    expect(screen.queryByText(label)).toBeNull();
+  });
+
+  it("focuses Resume when the VM list arrives after the search selection", async () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    const label = t("environments.resume");
+    fireEvent.change(input, { target: { value: label } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    const resume = await screen.findByRole("button", { name: label });
+    expect(document.activeElement === resume).toBe(true);
+  });
+
+  it("opens Automations directly from Settings search", () => {
+    const close = vi.fn();
+    render(<SettingsDialog onClose={close} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    fireEvent.change(input, { target: { value: t("automations.title") } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(close).toHaveBeenCalledOnce();
+    expect(useWindowSidebarStore.getState().tab).toBe("automations");
   });
 
   it("keeps the close control in a fixed header above the scrolling page", () => {
@@ -335,40 +356,26 @@ describe("SettingsDialog", () => {
     expect(screen.getAllByRole("switch")).toEqual([screen.getByRole("switch", { name: t("team.space.title") })]);
   });
 
-  it("lists Phone in Basic and finds pairing under the former Mobile name", () => {
-    const held = useStore.getState().uiPrefs;
-    try {
-      useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" } }));
-      render(<SettingsDialog onClose={vi.fn()} />);
-      const mobile = t("settings.mobilePairing.title");
-      expect(screen.getByRole("tab", { name: t("settings.nav.phone") })).toBeTruthy();
-      expect(screen.getByRole("tab", { name: t("settings.nav.terminal") })).toBeTruthy();
-      fireEvent.change(screen.getByPlaceholderText(t("settings.dialog.search.placeholder")), {
-        target: { value: mobile },
-      });
-      expect(screen.queryByText("Mobile page body")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: mobile }));
-      expect(screen.getByText("Mobile page body")).toBeTruthy();
-    } finally {
-      useStore.setState({ uiPrefs: held });
-    }
+  it("lists Phone and finds pairing under the former Mobile name", () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const mobile = t("settings.mobilePairing.title");
+    expect(screen.getByRole("tab", { name: t("settings.nav.phone") })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: t("settings.nav.terminal") })).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText(t("settings.dialog.search.placeholder")), {
+      target: { value: mobile },
+    });
+    expect(screen.queryByText("Mobile page body")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: mobile }));
+    expect(screen.getByText("Mobile page body")).toBeTruthy();
   });
 
-  it("lists Workspaces wherever team chat is offered, on or off, in Basic too", () => {
+  it("lists Workspaces wherever team chat is offered, on or off", () => {
     const listed = () => screen.queryByRole("tab", { name: t("team.flows.settings.title") });
-    const held = useStore.getState().uiPrefs;
-    try {
-      for (const interfaceMode of ["basic", "pro"] as const) {
-        useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, interfaceMode } }));
-        for (const link of [false, true]) {
-          space.says = { offered: true, link, hosted: 0 };
-          render(<SettingsDialog onClose={vi.fn()} />);
-          expect(listed()).toBeTruthy();
-          cleanup();
-        }
-      }
-    } finally {
-      useStore.setState({ uiPrefs: held });
+    for (const link of [false, true]) {
+      space.says = { offered: true, link, hosted: 0 };
+      render(<SettingsDialog onClose={vi.fn()} />);
+      expect(listed()).toBeTruthy();
+      cleanup();
     }
   });
 
@@ -393,41 +400,29 @@ describe("SettingsDialog", () => {
     expect(screen.getByText("Mobile page body")).toBeTruthy();
   });
 
-  it("opens Automatic account recovery inside Accounts in Basic mode and forwards server/provider deep links", async () => {
-    const held = useStore.getState().uiPrefs;
-    try {
-      useStore.setState((state) => ({
-        uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" },
-      }));
-      render(
-        <SettingsDialog
-          onClose={vi.fn()}
-          initialPage="accounts"
-          initialServer="work-server"
-          initialProvider="codex"
-        />,
-      );
-      await waitFor(()=>expect(rule()?.textContent).toContain("work-server"));
-      expect(providerRow("codex").contains(rule())).toBe(true);
-      cleanup();
+  it("opens Automatic account recovery inside Accounts and forwards server/provider deep links", async () => {
+    render(
+      <SettingsDialog
+        onClose={vi.fn()}
+        initialPage="accounts"
+        initialServer="work-server"
+        initialProvider="codex"
+      />,
+    );
+    await waitFor(()=>expect(rule()?.textContent).toContain("work-server"));
+    expect(providerRow("codex").contains(rule())).toBe(true);
+    cleanup();
 
-      render(<SettingsDialog onClose={vi.fn()} />);
-      const input = screen.getByPlaceholderText(
-        t("settings.dialog.search.placeholder"),
-      );
-      fireEvent.change(input, {
-        target: { value: t("settings.recovery.title") },
-      });
-      fireEvent.keyDown(input, { key: "Enter" });
-      await waitFor(()=>expect(rule()?.contains(document.activeElement)).toBe(true));
-      expect(
-        screen.queryByText(
-          t("settings.nav.beta", { label: t("settings.recovery.title") }),
-        ),
-      ).toBeNull();
-    } finally {
-      useStore.setState({ uiPrefs: held });
-    }
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(
+      t("settings.dialog.search.placeholder"),
+    );
+    fireEvent.change(input, {
+      target: { value: t("settings.recovery.title") },
+    });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(()=>expect(rule()?.contains(document.activeElement)).toBe(true));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("shows registered SSH hosts on Servers even when Backends is hidden", () => {

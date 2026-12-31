@@ -29,25 +29,50 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires installed authenticated provider CLIs; initialization only, no prompts"]
     async fn live_provider_catalogs() {
-        for provider in ["codex", "claude"] {
-            let catalog = read(
-                json!({"schemaVersion": 1, "providerId": provider}),
-                &StructuredProviderRuntimeRegistry::default(),
+        use std::collections::BTreeMap;
+
+        use dure_app::{ProviderIdV1, WorkLevelV1::*, WorkLevelsV1};
+
+        use super::work::{choices, suggested_services};
+        use crate::provider_executable::provider_executable_missing;
+
+        let mut entries: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for level in [Hard, Medium, Easy] {
+            for service in suggested_services(level) {
+                entries.entry(service).or_default().push(level);
+            }
+        }
+        assert!(!entries.is_empty());
+        let runtimes = StructuredProviderRuntimeRegistry::default();
+        let mut missing = Vec::new();
+        for (service, levels) in entries {
+            let provider = ProviderIdV1::new(service).unwrap();
+            let catalog = match read(
+                json!({"schemaVersion": 1, "providerId": service}),
+                &runtimes,
             )
             .await
-            .unwrap();
-            let models = catalog["models"].as_array().unwrap();
-            assert!(!models.is_empty(), "{provider}");
-            eprintln!(
-                "{provider} catalog: {}",
-                serde_json::to_string(
-                    &models
-                        .iter()
-                        .map(|model| model["value"].as_str().unwrap_or_default())
-                        .collect::<Vec<_>>()
-                )
-                .unwrap()
-            );
+            {
+                Ok(catalog) => catalog,
+                Err(error) if service == "grok" && provider_executable_missing(&error) => {
+                    eprintln!("grok not installed, recommendations unverified");
+                    continue;
+                }
+                Err(error) => panic!("could not read {service} catalog: {}", error.code),
+            };
+            for level in levels {
+                for (runtime, chat) in [("Chat", true), ("Terminal", false)] {
+                    if choices(&WorkLevelsV1::empty(), level, &provider, &catalog, chat).len() != 1
+                    {
+                        missing.push(format!("{service} {level:?} ({runtime})"));
+                    }
+                }
+            }
         }
+        assert!(
+            missing.is_empty(),
+            "missing work model or required effort for {}",
+            missing.join(", ")
+        );
     }
 }

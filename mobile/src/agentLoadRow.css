@@ -22,6 +22,15 @@
   margin: 0;
 }
 
+/* The work is the brief's first line, which can be a whole paragraph. */
+.agent-load .agent-load-handed {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
 .agent-load p:lang(ko),
 .agent-load-sheet .sheet__note:lang(ko) {
   line-height: 1.5;

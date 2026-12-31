@@ -160,6 +160,19 @@ describe("installBootSplash", () => {
 	it("reads the theme defensively from the persisted store shape", () => {
 		expect(savedThemePreference(memoryStorage("light"))).toBe("light");
 		expect(
+			savedThemePreference({
+				getItem: (key) => (key === "dure-boot-theme" ? "light" : null),
+			}),
+		).toBe("light");
+		expect(
+			savedThemePreference({
+				getItem: (key) =>
+					key === "dure-boot-theme"
+						? "system"
+						: JSON.stringify({ state: { uiPrefs: { theme: "dark" } } }),
+			}),
+		).toBe("system");
+		expect(
 			savedThemePreference({ getItem: () => "{not json" }),
 		).toBeUndefined();
 		expect(

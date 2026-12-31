@@ -459,7 +459,7 @@ export interface TeamMessage {
 	/** A personal page's projection of the backend's existing receipts. */
 	/** Work alone adds the last two for an agent that never started: the
 	 * message waits for another try, or nothing is left to say of it. */
-	receipt?: "sent" | "read" | "answered" | "waits" | "none";
+	receipt?: "sent" | "inSession" | "read" | "answered" | "waits" | "none";
 	createdAtMs: number;
 	editedAtMs?: number;
 	deletedAtMs?: number;
@@ -703,7 +703,7 @@ export interface TeamChannelsActions {
 	/** The view shows this conversation, or one thread of it: a source that
 	 * reads from a host reads it now and keeps it current until the returned
 	 * cleanup runs. */
-	show(conversation: ConversationKey, threadRoot?: number): (() => void) | void;
+	show(conversation: ConversationKey, threadRoot?: number): (() => void) | undefined;
 	/** Reads the displayed page again while a delivery wait line is visible. */
 	refreshMessages?(conversation: ConversationKey, threadRoot?: number): Promise<unknown>;
 	/** Lists more of the conversation's members, while `moreMembers` says

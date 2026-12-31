@@ -131,6 +131,11 @@ const OWN_LOGIN_EFFECTS: Readonly<Record<string, string>> = {
 	codex: "home.folderAsk.effectCodexOwnLogin",
 };
 
+/** The person's own login, with the accounts that take their trust from it. */
+const OWN_LOGINS: Readonly<Record<string, string>> = {
+	codex: "home.folderAsk.codexOwnLogin",
+};
+
 function trustEffect(
 	{ provider_id, account }: HubFolderQuestion,
 	provider: string,
@@ -205,7 +210,9 @@ export function renderFolderCard(
 			element(
 				"p",
 				"folder-ask__line",
-				account ? t("home.folderAsk.account", { account }) : t("home.folderAsk.ownLogin"),
+				account
+					? t("home.folderAsk.account", { account })
+					: t(OWN_LOGINS[question.provider_id] ?? "home.folderAsk.ownLogin"),
 			),
 		);
 	}

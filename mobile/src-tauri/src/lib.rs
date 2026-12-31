@@ -1743,6 +1743,8 @@ async fn hub_create_folder(
 #[derive(Debug, Serialize)]
 pub struct SessionAccountOutcome {
     pub outcome: dure_hub_protocol::session_account::SessionAccountOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub accounts: Vec<dure_hub_protocol::session_account::SessionAccountChoice>,
     pub detail: Option<String>,
     pub code: Option<String>,
@@ -1752,6 +1754,7 @@ impl From<dure_hub_protocol::session_account::HubSessionAccountResult> for Sessi
     fn from(result: dure_hub_protocol::session_account::HubSessionAccountResult) -> Self {
         Self {
             outcome: result.outcome,
+            session_id: result.session_id,
             accounts: result.accounts,
             detail: result.detail,
             code: result.code,
@@ -1838,6 +1841,95 @@ async fn hub_switch_session_account(
         },
     )
     .await
+}
+
+/// What the phone asks about another provider for an agent (#2857): the read, a
+/// confirmed move, or the Cancel of exactly the move that waits. No permission
+/// mode and no consent: the computer decides those as it does for itself.
+#[derive(serde::Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum ProviderMoveInput {
+    Read {
+        session_id: String,
+    },
+    Move {
+        session_id: String,
+        action_id: String,
+        agent_id: String,
+        from_provider: String,
+        to_provider: String,
+        account_id: Option<String>,
+    },
+    Cancel {
+        session_id: String,
+        action_id: String,
+        agent_id: String,
+        change_id: String,
+    },
+}
+
+impl From<ProviderMoveInput> for dure_hub_protocol::hello::HubRequest {
+    fn from(input: ProviderMoveInput) -> Self {
+        match input {
+            ProviderMoveInput::Read { session_id } => Self::ProviderMovesV1 { session_id },
+            ProviderMoveInput::Move {
+                session_id,
+                action_id,
+                agent_id,
+                from_provider,
+                to_provider,
+                account_id,
+            } => Self::MoveToProviderV1 {
+                session_id,
+                action_id,
+                agent_id,
+                from_provider,
+                to_provider,
+                account_id,
+            },
+            ProviderMoveInput::Cancel {
+                session_id,
+                action_id,
+                agent_id,
+                change_id,
+            } => Self::CancelProviderMoveV1 {
+                session_id,
+                action_id,
+                agent_id,
+                change_id,
+            },
+        }
+    }
+}
+
+/// The computer's answer goes to the screen as it came: a refusal is a result.
+#[tauri::command]
+async fn hub_provider_move(
+    app: AppHandle,
+    id: String,
+    input: ProviderMoveInput,
+) -> Result<dure_hub_protocol::provider_move::HubProviderMoveResult, CommandError> {
+    let entry = hub_target(&app, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let relay = match (&entry.relay_endpoint, &entry.server_id) {
+            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
+            _ => None,
+        };
+        hub_client::send_provider_move(relay, &entry.fingerprint, &entry.token, input.into())
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "hub_join".to_string(),
+        message: error.to_string(),
+    })?
+    .map_err(|error| CommandError {
+        code: error.code().to_string(),
+        message: error.to_string(),
+    })
 }
 
 /// The computer's answer to a read mark. A refusal is a result, not an
@@ -3778,6 +3870,7 @@ pub fn run() {
             hub_create_folder,
             hub_session_accounts,
             hub_switch_session_account,
+            hub_provider_move,
             hub_set_agent_setting,
             hub_remove_agent,
             hub_mark_agent_read,
@@ -3854,6 +3947,50 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The screen's three questions about another provider reach the computer
+    /// as its own requests, a default login as an absent one (#2857).
+    #[test]
+    fn the_screens_provider_move_becomes_the_computers_request() {
+        use dure_hub_protocol::hello::HubRequest;
+        let asked = |input: serde_json::Value| {
+            HubRequest::from(serde_json::from_value::<ProviderMoveInput>(input).unwrap())
+        };
+        let session_id = "session-1".to_string();
+        assert_eq!(
+            asked(serde_json::json!({ "kind": "read", "sessionId": session_id })),
+            HubRequest::ProviderMovesV1 {
+                session_id: session_id.clone()
+            }
+        );
+        assert_eq!(
+            asked(serde_json::json!({
+                "kind": "move", "sessionId": session_id, "actionId": "press-1",
+                "agentId": "agent-1", "fromProvider": "claude", "toProvider": "codex",
+                "accountId": null,
+            })),
+            HubRequest::MoveToProviderV1 {
+                session_id: session_id.clone(),
+                action_id: "press-1".into(),
+                agent_id: "agent-1".into(),
+                from_provider: "claude".into(),
+                to_provider: "codex".into(),
+                account_id: None,
+            }
+        );
+        assert_eq!(
+            asked(serde_json::json!({
+                "kind": "cancel", "sessionId": session_id, "actionId": "press-2",
+                "agentId": "agent-1", "changeId": "change-1",
+            })),
+            HubRequest::CancelProviderMoveV1 {
+                session_id,
+                action_id: "press-2".into(),
+                agent_id: "agent-1".into(),
+                change_id: "change-1".into(),
+            }
+        );
+    }
 
     /// A key the phone's secure store does not keep reaches the screen the
     /// same from offline pairing as from online pairing: the store's code
@@ -4417,7 +4554,7 @@ mod tests {
             AccountUsage, HubSessionAccountResult, SeparateLimitUsage, SessionAccountChoice,
             SessionAccountOutcome as Outcome, UsageWindow,
         };
-        let outcome: SessionAccountOutcome = HubSessionAccountResult::answered(
+        let mut result = HubSessionAccountResult::answered(
             Outcome::InProgress,
             vec![
                 SessionAccountChoice {
@@ -4458,10 +4595,15 @@ mod tests {
                     outside_project_confirm: None,
                 },
             ],
-        )
-        .into();
+        );
+        let older = serde_json::to_value(SessionAccountOutcome::from(result.clone())).unwrap();
+        assert!(older.get("session_id").is_none());
+        result.session_id = Some("session-2".into());
+        let outcome = SessionAccountOutcome::from(result);
         let value = serde_json::to_value(outcome).expect("serializes");
         assert_eq!(value["outcome"], "in_progress");
+        assert_eq!(value["session_id"], "session-2");
+        assert_eq!(value["accounts"], older["accounts"]);
         assert_eq!(
             value["accounts"][0],
             serde_json::json!({ "current": false, "pending": false })

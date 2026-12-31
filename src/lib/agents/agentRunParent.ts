@@ -95,6 +95,7 @@ export function parseAgentRunParentV1(
 /** What lead resolution reads of an Agent. Structural, so `@/types` can name
  * `AgentRunParentV1` without this module depending back on it. */
 export interface RunParentedAgent {
+	readonly noticeParentId?: string;
 	readonly id: string;
 	readonly runParent?: AgentRunParentV1;
 	readonly runtimeBinding?: AgentRunParentSessionV1;

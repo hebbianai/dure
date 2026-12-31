@@ -331,10 +331,18 @@ export function releaseCiEvidence({ gh, api, repository, checksReach, checkFiles
   // first-parent commits newest first, that betaCi admits, each against the
   // tag `since(sha)` names. A Beta never waits for a commit that isn't checked
   // yet, or whose check failed: it builds the one below it that is. `log`
-  // hears why each commit above it was passed over.
-  function newestBetaSource(history, { since = () => undefined, log = () => {} } = {}) {
+  // hears why each commit above it was passed over. `released(sha)` names the
+  // release that already has a commit: the walk ends there, as neither it nor
+  // a commit below it brings anything new (v0.3.127 rebuilt v0.3.126's source).
+  function newestBetaSource(history, { since = () => undefined, log = () => {}, released = () => undefined } = {}) {
     let newest;
     for (const sha of history) {
+      const release = released(sha);
+      if (release)
+        throw new Error(
+          `release_beta_source_required: ${release} already has ${sha}, the newest commit a Beta could build; ` +
+            `nothing above it on main has the check a Beta needs yet; ${newest ?? "main has nothing after it"}`,
+        );
       try {
         betaCi(sha, { since: since(sha) });
         return sha;

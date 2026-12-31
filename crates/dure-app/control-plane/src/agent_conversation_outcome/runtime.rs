@@ -6,6 +6,7 @@ use dure_app::{
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 use super::{ConversationOutcome, OUTCOME_TAIL_ROWS, latest_turn_completed, read_tail};
 use crate::ServiceState;
@@ -42,6 +43,44 @@ impl ChatRuntime {
         matches!(self, Self::Dormant { after_failure: Some(failure), .. }
             if failure.reason.is_some_and(is_limit))
     }
+}
+
+/// A snapshot already has a page of bindings. A rest from that exact
+/// binding answers the runtime question for it. All other Chats (including
+/// a changed binding or an unreadable journal) take the usual individual read.
+pub(crate) async fn resting_chats(
+    store: &SqliteDomainStore,
+    page: &[AgentInteractionBindingV1],
+) -> BTreeMap<AgentIdV1, ChatRuntime> {
+    let bindings: BTreeMap<_, _> = page.iter().map(|b| (&b.agent_id, b)).collect();
+    let ids: Vec<_> = bindings.keys().copied().collect();
+    let mut chats = BTreeMap::new();
+    if ids.is_empty() {
+        return chats;
+    }
+    let rests = store
+        .resting_agent_transitions(Some(&ids), |_| {})
+        .await
+        .unwrap_or_default();
+    for (transition, _) in rests {
+        let after_failure = transition.resting_failure();
+        let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
+            transition.intent.source_authority
+        else {
+            continue;
+        };
+        if bindings.get(&binding.agent_id).copied() == Some(&binding) {
+            chats.insert(
+                binding.agent_id.clone(),
+                ChatRuntime::Dormant {
+                    binding,
+                    resting_since_ms: Some(transition.updated_at_ms),
+                    after_failure,
+                },
+            );
+        }
+    }
+    chats
 }
 
 /// The chat runtime the Agent is on, or `None` while it runs in a terminal

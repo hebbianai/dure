@@ -106,6 +106,14 @@ const READS: &[(&str, Read)] = &[
         read::<AgentExecutionProfileV1>,
     ),
     (
+        "child_result_terminal_deliveries.part_json",
+        read::<crate::orchestration::child_transfers::TerminalPart>,
+    ),
+    (
+        "agent_hand_offs.workers_json",
+        read::<Vec<dure_app::AgentIdV1>>,
+    ),
+    (
         "agent_manager_choices.record_json",
         read::<AgentManagerChoiceRecordV1>,
     ),
@@ -307,9 +315,14 @@ const READS: &[(&str, Read)] = &[
         read::<Value>,
     ),
     ("work_claims.record_json", read::<WorkClaimRecordV1>),
+    ("work_levels.document_json", read::<dure_app::WorkLevelsV1>),
     (
         "work_claims.other_issues_json",
         read::<crate::work_claims::OtherIssues>,
+    ),
+    (
+        "agent_spawn_work_levels.selection_json",
+        read::<dure_app::WorkLevelStartV1>,
     ),
     (
         "workflow_definition_receipts.result_json",

@@ -112,6 +112,16 @@ function computer(first: { on: boolean; joined?: boolean; hosts?: boolean }) {
 	return state;
 }
 
+function Window({ useChannelsTabShown, tabs, children }: {
+	useChannelsTabShown: () => boolean;
+	tabs: boolean[];
+	children: React.ReactNode;
+}) {
+	const shown = useChannelsTabShown();
+	tabs.push(shown);
+	return shown ? children : null;
+}
+
 /** The window as App.tsx puts it together: the Channels tab where it shows,
  * and Settings → Workspaces in its dialog. */
 async function open({ settings = false, channels = false }: { settings?: boolean; channels?: boolean }) {
@@ -124,19 +134,16 @@ async function open({ settings = false, channels = false }: { settings?: boolean
 	useWindowSidebarStore.getState().setTab(channels ? "channels" : "spaces");
 	const closed = vi.fn();
 	const tabs: boolean[] = [];
-	function Window() {
-		const shown = useChannelsTabShown();
-		tabs.push(shown);
-		return shown && channels ? (
-			<>
-				<TeamChannelsSidebar />
-				<TeamChannelsMainArea />
-			</>
-		) : null;
-	}
 	render(
 		<TeamSpaceRoot>
-			<Window />
+			<Window useChannelsTabShown={useChannelsTabShown} tabs={tabs}>
+				{channels ? (
+					<>
+						<TeamChannelsSidebar />
+						<TeamChannelsMainArea />
+					</>
+				) : null}
+			</Window>
 			{settings && (
 				<Dialog open onOpenChange={(next) => !next && closed()}>
 					<DialogContent>

@@ -217,13 +217,11 @@ function TreeNode({
           and the chevron stays muted because a control is looked for rather
           than noticed. */}
       {entry.isDir ? (
-        <>
-          {open ? (
-            <FolderOpen className="size-3.5 shrink-0 text-sidebar-foreground/70" />
-          ) : (
-            <Folder className="size-3.5 shrink-0 text-sidebar-foreground/70" />
-          )}
-        </>
+        open ? (
+          <FolderOpen className="size-3.5 shrink-0 text-sidebar-foreground/70" />
+        ) : (
+          <Folder className="size-3.5 shrink-0 text-sidebar-foreground/70" />
+        )
       ) : (
         <FileGlyph />
       )}

@@ -5,7 +5,7 @@ import {
 	defaultPositions,
 	dependencyEdges,
 	removeNode,
-	shutdownProvider,
+	unavailableProvider,
 	updateInput,
 	updateNode,
 } from "./graphEditing";
@@ -27,12 +27,21 @@ describe("graph editing", () => {
 	it("finds a shutdown provider in a saved agent step without changing the graph", () => {
 		const { definition } = template();
 		const review = definition.nodes[1];
-		expect(shutdownProvider(definition)).toBeUndefined();
+		expect(unavailableProvider(definition, "linux")).toBeUndefined();
 		review.inputs.providerId = { kind: "literal", value: "codebuff" };
-		expect(shutdownProvider(definition)).toBe("codebuff");
+		expect(unavailableProvider(definition, "linux")).toBe("codebuff");
 		expect(review.inputs.providerId.value).toBe("codebuff");
 		review.inputs.providerId = { kind: "literal", value: "codex" };
-		expect(shutdownProvider(definition)).toBeUndefined();
+		expect(unavailableProvider(definition, "linux")).toBeUndefined();
+	});
+
+	it("checks a saved provider against the launcher without rewriting the step", () => {
+		const { definition } = template();
+		const step = definition.nodes[1];
+		step.inputs.providerId = { kind: "literal", value: "antigravity" };
+		expect(unavailableProvider(definition, "windows")).toBe("antigravity");
+		expect(unavailableProvider(definition, "unknown")).toBeUndefined();
+		expect(step.inputs.providerId.value).toBe("antigravity");
 	});
 
 	it("keeps the selected bypass when another step supplies the provider", () => {

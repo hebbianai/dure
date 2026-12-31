@@ -407,6 +407,13 @@ pub(crate) async fn proxy_command_for(
     else {
         return Ok(None);
     };
+    // Hmux's route command runs only on Unix.
+    if cfg!(windows) {
+        return Err(DureBackendTransportError::new(
+            "backend_transport_ssh_route_unsupported",
+            "Dure on Windows can't follow an SSH config alias yet; save this Host with the server's own address",
+        ));
+    }
     let hmux = require_route_command(hmux, deadline).await?;
     RouteCommand {
         hmux: &hmux,

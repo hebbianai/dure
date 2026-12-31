@@ -46,7 +46,7 @@ pub(crate) const CHILDREN_OF_SESSION: &str = concat!(
     plan_field!("request.parent.sessionId"),
     " = ?2 AND ",
     plan_field!("request.parent.workspaceId"),
-    " = ?3 AND operation_id > ?1 ORDER BY operation_id LIMIT 65"
+    " = ?3 AND NOT EXISTS (SELECT 1 FROM agent_notice_parents WHERE active = 1 AND agent_id = planned_agent_id) AND operation_id > ?1 ORDER BY operation_id LIMIT 65"
 );
 
 /// The second half starts from the Sessions this Agent ran in, and takes a Run
@@ -58,11 +58,11 @@ macro_rules! children {
     ($agent:literal) => {
         concat!(
             "SELECT operation_id FROM ( \
-        SELECT operation_id FROM agent_spawn_receipts WHERE ",
+        SELECT operation_id, planned_agent_id FROM agent_spawn_receipts WHERE ",
             plan_field!("request.parentAgent.agentId"),
             " = ",
             $agent,
-            " UNION SELECT operation_id FROM agent_runtime_session_history AS mine \
+            " UNION SELECT operation_id, planned_agent_id FROM agent_runtime_session_history AS mine \
         CROSS JOIN agent_spawn_receipts INDEXED BY agent_spawn_receipts_by_parent_session \
         WHERE mine.agent_id = ",
             $agent,
@@ -86,9 +86,16 @@ macro_rules! children {
     };
 }
 
-pub(crate) const CHILDREN_OF_AGENT: &str = concat!(
+pub(crate) const STARTED_BY_AGENT: &str = concat!(
     children!("?2"),
     " WHERE operation_id > ?1 ORDER BY operation_id LIMIT 65"
+);
+pub(crate) const CHILDREN_OF_AGENT: &str = concat!(
+    children!("?2"),
+    " WHERE operation_id > ?1 AND NOT EXISTS (SELECT 1 FROM agent_notice_parents WHERE active = 1 AND agent_id = planned_agent_id)
+      UNION SELECT operation_id FROM agent_notice_parents AS moved
+      CROSS JOIN agent_spawn_receipts ON planned_agent_id = moved.agent_id
+      WHERE moved.active = 1 AND moved.parent_id = ?2 AND operation_id > ?1 ORDER BY operation_id LIMIT 65"
 );
 pub(crate) const CLAIM_CHILDREN: &str = children!("e.agent_id");
 
@@ -120,6 +127,9 @@ pub(crate) async fn page_on(
             .bind(after)
             .bind(session_id.as_str())
             .bind(workspace_id.as_str()),
+        AgentSpawnListing::StartedByAgent(agent_id) => sqlx::query_scalar(STARTED_BY_AGENT)
+            .bind(after)
+            .bind(agent_id.as_str()),
         AgentSpawnListing::ChildrenOfAgent(agent_id) => sqlx::query_scalar(CHILDREN_OF_AGENT)
             .bind(after)
             .bind(agent_id.as_str()),

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import type { QuickMessageState, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
@@ -210,16 +210,11 @@ describe("a Send that waits for a file or a picture is a Send on its way (#3098)
 	 * box: as the box tells it, in the order a browser runs things, where
 	 * the end of a picture's taking is told before the Send it held goes. */
 	async function windowInFront() {
-		let hook: ReturnType<typeof useQuickMessageWindow> | undefined;
-		function Window() {
-			hook = useQuickMessageWindow("box-1");
-			return null;
-		}
-		render(<Window />);
+		const { result } = renderHook(() => useQuickMessageWindow("box-1"));
 		await settleQuickWindow();
 		await answerQuickWindow(state());
 		await focusQuickWindow(true);
-		return () => hook as ReturnType<typeof useQuickMessageWindow>;
+		return () => result.current;
 	}
 
 	it("does not close under it when the picture is in and the focus is lost, and closes once that Send will not go", async () => {

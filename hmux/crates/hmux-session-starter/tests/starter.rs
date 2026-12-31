@@ -8,6 +8,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hmux_session_starter::caller::no_other_process_counted;
@@ -20,6 +21,26 @@ const MODE: &str = "HMUX_SESSION_STARTER_TEST_MODE";
 
 fn soon() -> Instant {
     Instant::now() + Duration::from_secs(20)
+}
+
+/// Making a socket pair and starting a program take turns. macOS marks a new
+/// socket close-on-exec only after making it, so a program that another test
+/// starts in between keeps this test's end open, and a close that the test
+/// waits for comes only when that program ends.
+static TURNS: Mutex<()> = Mutex::new(());
+
+fn turn() -> MutexGuard<'static, ()> {
+    TURNS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn pair() -> (UnixStream, UnixStream) {
+    let _turn = turn();
+    UnixStream::pair().unwrap()
+}
+
+fn spawn(command: &mut Command) -> Child {
+    let _turn = turn();
+    command.spawn().unwrap()
 }
 
 /// Not a test of its own: the starter of the tests below.
@@ -168,6 +189,7 @@ fn spawn_disclaimed_program(
             std::ptr::from_ref(&actions)
         };
         let mut pid: libc::pid_t = 0;
+        let spawning = turn();
         let code = libc::posix_spawn(
             &mut pid,
             path.as_ptr(),
@@ -176,6 +198,7 @@ fn spawn_disclaimed_program(
             argv.as_ptr(),
             envp.as_ptr(),
         );
+        drop(spawning);
         if !dup2_fds.is_empty() {
             libc::posix_spawn_file_actions_destroy(&mut actions);
         }
@@ -202,14 +225,14 @@ fn wait_pid(pid: libc::pid_t) -> libc::c_int {
 }
 
 fn started_starter(desk: &Desk, dure: u32) -> Child {
-    Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "starter", "--nocapture"])
-        .env(SERVICE, desk.name())
-        .env(DURE, dure.to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap()
+    spawn(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "starter", "--nocapture"])
+            .env(SERVICE, desk.name())
+            .env(DURE, dure.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null()),
+    )
 }
 
 /// No launchd job has this name, so the starter's last step finds nothing.
@@ -233,8 +256,8 @@ fn shell(script: &str) -> Order {
 fn it_starts_what_the_order_says_and_reports_the_end() {
     let desk = Desk::open().unwrap();
     let mut starter = started_starter(&desk, std::process::id());
-    let (input, mut into_input) = UnixStream::pair().unwrap();
-    let (mut from_output, output) = UnixStream::pair().unwrap();
+    let (input, mut into_input) = pair();
+    let (mut from_output, output) = pair();
     let errors = std::fs::File::open("/dev/null").unwrap();
     let order = shell(
         "read line; echo \"$line|$GIVEN|${HOME-none}|$(pwd)|$(umask)|$(ulimit -n)|$(ps -o pgid= -p $$ | tr -d ' ')\"; exit 73",
@@ -287,7 +310,7 @@ fn it_starts_nothing_for_another_program() {
     let desk = Desk::open().unwrap();
     // This starter serves launchd only.
     let mut starter = started_starter(&desk, 1);
-    let (mut from_output, output) = UnixStream::pair().unwrap();
+    let (mut from_output, output) = pair();
     let null = std::fs::File::open("/dev/null").unwrap();
     let pid = starter.id();
     let files = [null.as_fd(), output.as_fd(), null.as_fd()];
@@ -313,7 +336,7 @@ fn a_disclaimed_starter_begins_clean_and_serves_an_order() {
         (SERVICE, desk.name().into()),
         (DURE, std::process::id().to_string()),
     ]);
-    let (mut from_output, output) = UnixStream::pair().unwrap();
+    let (mut from_output, output) = pair();
     let null = std::fs::File::open("/dev/null").unwrap();
     let files = [null.as_fd(), output.as_fd(), null.as_fd()];
     let token = desk
@@ -348,19 +371,21 @@ fn a_starter_with_another_process_counted_to_it_refuses() {
             "{mode}: child exited with status {status}"
         );
     }
-    let plain = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "starter", "--nocapture"])
-        .env(MODE, "plain")
-        .status()
-        .unwrap();
+    let plain = spawn(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "starter", "--nocapture"])
+            .env(MODE, "plain"),
+    )
+    .wait()
+    .unwrap();
     assert!(plain.success());
 }
 
 #[test]
 fn an_inherited_file_is_closed_before_the_starter_asks() {
     let desk = Desk::open().unwrap();
-    let (extra_read, extra_write) = UnixStream::pair().unwrap();
-    let (out_read, out_write) = UnixStream::pair().unwrap();
+    let (extra_read, extra_write) = pair();
+    let (out_read, out_write) = pair();
     extra_read.set_nonblocking(true).unwrap();
     out_read.set_nonblocking(true).unwrap();
     let inherited_fd = if extra_write.as_raw_fd() == 100 {
@@ -401,10 +426,12 @@ fn an_inherited_file_is_closed_before_the_starter_asks() {
         "starter exited with status {status}"
     );
 
-    let stdio = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "starter", "--nocapture", "--test-threads=1"])
-        .env(MODE, "null-stdio")
-        .status()
-        .unwrap();
+    let stdio = spawn(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "starter", "--nocapture", "--test-threads=1"])
+            .env(MODE, "null-stdio"),
+    )
+    .wait()
+    .unwrap();
     assert!(stdio.success());
 }

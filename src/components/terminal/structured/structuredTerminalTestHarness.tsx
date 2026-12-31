@@ -187,27 +187,27 @@ export function toastMockFactory() {
 	};
 }
 
+const TerminalViewChrome = ({
+	containerRef,
+	containerClassName,
+	children,
+}: {
+	containerRef: RefObject<HTMLDivElement | null>;
+	containerClassName?: string;
+	children: ReactNode;
+}) => (
+	<div
+		ref={containerRef}
+		data-testid="structured-host"
+		className={containerClassName}
+	>
+		{children}
+	</div>
+);
+
 /** Factory body for vi.mock("@/components/terminal/TerminalViewChrome"). */
 export function terminalViewChromeMockFactory() {
-	return {
-		TerminalViewChrome: ({
-			containerRef,
-			containerClassName,
-			children,
-		}: {
-			containerRef: RefObject<HTMLDivElement | null>;
-			containerClassName?: string;
-			children: ReactNode;
-		}) => (
-			<div
-				ref={containerRef}
-				data-testid="structured-host"
-				className={containerClassName}
-			>
-				{children}
-			</div>
-		),
-	};
+	return { TerminalViewChrome };
 }
 
 /** Factory body for vi.mock("./TerminalCanvasRenderer"). */
@@ -220,7 +220,7 @@ export function terminalCanvasRendererMockFactory() {
 	};
 }
 
-export async function adaptPulledAttach(request: { observerId: string }) {
+async function adaptPulledAttach(request: { observerId: string }) {
 	let deliveredBeforeReceipt = 0;
 	let receiptResolved = false;
 	const receipt = await mocks.attach({
@@ -257,7 +257,7 @@ export async function adaptPulledAttach(request: { observerId: string }) {
 	return { ...receipt, initialDeliveryRecordCount };
 }
 
-export function deliverPulledRecord(
+function deliverPulledRecord(
 	observerId: string,
 	record: ArrayBuffer,
 ): void {
@@ -271,7 +271,7 @@ export function deliverPulledRecord(
 	mocks.pullRecords.set(observerId, queued);
 }
 
-export function nextPulledRecord(observerId: string): Promise<ArrayBuffer> {
+function nextPulledRecord(observerId: string): Promise<ArrayBuffer> {
 	const queued = mocks.pullRecords.get(observerId);
 	const record = queued?.shift();
 	if (record) return Promise.resolve(record);
@@ -282,7 +282,7 @@ export function nextPulledRecord(observerId: string): Promise<ArrayBuffer> {
 	});
 }
 
-export function retirePulledRecords(observerId: string): void {
+function retirePulledRecords(observerId: string): void {
 	const waiters = mocks.pullWaiters.get(observerId) ?? [];
 	for (const waiter of waiters) waiter.reject(new Error("pull retired"));
 	mocks.pullWaiters.delete(observerId);
@@ -430,7 +430,7 @@ export function semanticResizeCalls(): Array<{
 	});
 }
 
-export interface StructuredAttachRequest {
+interface StructuredAttachRequest {
 	readonly sessionId?: string;
 	onRecord(record: ArrayBuffer): void;
 }

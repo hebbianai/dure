@@ -310,17 +310,6 @@ pub async fn design_mode_screenshot<R: Runtime>(
     Ok(cropped.to_string_lossy().to_string())
 }
 
-/// 창을 닫는다. 없으면 조용히 성공 — 사용자가 이미 닫은 경우다.
-#[tauri::command]
-pub fn design_mode_close_browser<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window(DESIGN_MODE_WINDOW_LABEL) {
-        window
-            .destroy()
-            .map_err(|error| format!("destroy_failed: {error}"))?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{join_chunks, parse_hash_chunk, percent_decode, validate_target};

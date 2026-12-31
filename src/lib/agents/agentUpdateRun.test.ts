@@ -10,17 +10,18 @@ import {
 	startAgainText,
 } from "@/lib/agents/agentUpdateAsk";
 import {
-	AGENT_UPDATE_CHECK_MS,
 	AGENT_UPDATE_ASK_MS,
+	AGENT_UPDATE_CHECK_MS,
+	AGENT_UPDATE_RETRY_MAX_MS,
 	AGENT_UPDATE_RETRY_MS,
 	type AgentUpdateDependencies,
 	addAgentUpdate,
-	cancelAgentRestart,
+	agentUpdateRowInHand,
 	askAgentsToFinish,
+	cancelAgentRestart,
 	getAgentUpdateRun,
 	goOnWithoutAgent,
 	hideAgentUpdateProgress,
-	agentUpdateRowInHand,
 	isAgentUpdateRunning,
 	openAgentUpdate,
 	resetAgentUpdateRunForTest,
@@ -288,6 +289,83 @@ describe("the Update agents run", () => {
 		backend.hostReport();
 		await settled();
 		expect(backend.calls).toEqual(["a", "a"]);
+		expect(states()).toEqual({ a: "updated" });
+	});
+
+	it("backs off repeated unnamed refusals up to the cap and starts fresh when the Host moves on", async () => {
+		const UNNAMED: AgentUpdateRowState = {
+			kind: "waiting",
+			reason: null,
+			message: "The session changed.",
+		};
+		const backend = fakeBackend({
+			a: [
+				UNNAMED,
+				UNNAMED,
+				UNNAMED,
+				UNNAMED,
+				UNNAMED,
+				UNNAMED,
+				UNNAMED,
+				UNNAMED,
+				UNNAMED,
+				UNNAMED,
+				UNNAMED,
+				WORKING,
+				UNNAMED,
+				{ kind: "updated" },
+			],
+		});
+		backend.hosts.a = { session: "session-a", revision: "1", resting: READY };
+		startAgentUpdate([candidate("a")], backend.deps);
+		await settled();
+		expect(backend.calls).toEqual(["a"]);
+		expect(states()).toEqual({ a: "waiting" });
+
+		// Exponential backoff: 1m, 2m, 4m, 8m, 16m, 32m, 64m, 128m, then 4h cap.
+		for (const waitMs of [
+			AGENT_UPDATE_RETRY_MS,
+			AGENT_UPDATE_RETRY_MS * 2,
+			AGENT_UPDATE_RETRY_MS * 4,
+			AGENT_UPDATE_RETRY_MS * 8,
+			AGENT_UPDATE_RETRY_MS * 16,
+			AGENT_UPDATE_RETRY_MS * 32,
+			AGENT_UPDATE_RETRY_MS * 64,
+			AGENT_UPDATE_RETRY_MS * 128,
+			AGENT_UPDATE_RETRY_MAX_MS,
+		]) {
+			const before = backend.calls.length;
+			backend.advance(waitMs - 1);
+			backend.tick();
+			await settled();
+			expect(backend.calls).toHaveLength(before);
+			backend.advance(1);
+			backend.tick();
+			await settled();
+			expect(backend.calls).toHaveLength(before + 1);
+		}
+
+		// A new turn moves the Host revision on, retries immediately, and resets
+		// backoff back to 1 minute on another unnamed refusal.
+		backend.hosts.a = { session: "session-a", revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+		expect(backend.calls).toHaveLength(11);
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.tick();
+		await settled();
+		expect(backend.calls).toHaveLength(12);
+
+		// A named wait reason intervening resets unnamed refusal backoff, and a
+		// session change with the same revision retries immediately.
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.tick();
+		await settled();
+		expect(backend.calls).toHaveLength(13);
+		backend.hosts.a = { session: "session-a2", revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+		expect(backend.calls).toHaveLength(14);
 		expect(states()).toEqual({ a: "updated" });
 	});
 

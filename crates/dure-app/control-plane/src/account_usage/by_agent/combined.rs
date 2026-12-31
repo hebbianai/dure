@@ -60,7 +60,7 @@ impl<'a> Combined<'a> {
         true
     }
 
-    pub(super) fn finish(self) -> Value {
+    pub(super) fn finish(self, mut details: super::compactions::Details<'a>) -> Value {
         let mut model_tokens: BTreeMap<_, u64> = BTreeMap::new();
         for agent in self.agents.values() {
             for (key, (total, _)) in &agent.models {
@@ -77,6 +77,11 @@ impl<'a> Combined<'a> {
                 line["model"] = json!(key.1);
                 line["breakdown"] = json!(parts);
                 line["modelTokens"] = json!(key.1.map(|_| model_tokens[&key]));
+                if let (Some(agent_id), Some(model)) = (id, key.1)
+                    && let Some(samples) = details.remove(&(agent_id, key.0, model))
+                {
+                    line["compaction"] = samples.summary();
+                }
                 models.push(line);
             }
             rows.push(json!({

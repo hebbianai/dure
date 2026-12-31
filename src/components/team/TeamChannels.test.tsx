@@ -726,6 +726,46 @@ describe("TeamMessageRow", () => {
 	});
 });
 
+function HostHolder({ given, initial }: { given: TeamChannelsActions; initial: TeamChannelsSnapshot }) {
+	const [shown, setShown] = useState(initial);
+	vi.mocked(given.writeAnyway).mockImplementation((conversation) =>
+		setShown((before) => ({
+			...before,
+			conversations: new Map([
+				[
+					"o",
+					(before.conversations.get("o") ?? []).map((each) =>
+						each.key === conversation ? { ...each, placeNotice: "told" as const } : each,
+					),
+				],
+			]),
+		})),
+	);
+	return (
+		<TeamChannelsProvider source={{ snapshot: shown, actions: given }}>
+			<TeamChannelsMain />
+		</TeamChannelsProvider>
+	);
+}
+
+function MemoryHolder() {
+	const viewer = snapshot();
+	const [shown, setShown] = useState<TeamChannelsSnapshot>({
+		...viewer,
+		organizations: [{ ...viewer.organizations[0], memoryBroken: { prompt: false } }],
+	});
+	const given = actions();
+	given.resetMemory = vi.fn(async (): Promise<TeamOutcome> => {
+		setShown((before) => ({ ...before, organizations: viewer.organizations }));
+		return TAKEN;
+	});
+	return (
+		<TeamChannelsProvider source={{ snapshot: shown, actions: given }}>
+			<TeamChannelsMain />
+		</TeamChannelsProvider>
+	);
+}
+
 describe("the Channels view", () => {
 	beforeEach(() => {
 		useChannelsView.setState(useChannelsView.getInitialState(), true);
@@ -1103,34 +1143,14 @@ describe("the Channels view", () => {
 		missing?: TeamChannelsSnapshot["missing"];
 	}) {
 		const given = actions();
-		function Holder() {
-			const viewer = snapshot();
-			const [shown, setShown] = useState<TeamChannelsSnapshot>({
-				...viewer,
-				organizations: [{ ...viewer.organizations[0], ...organization, ...(owner ? { owner } : {}) }],
-				conversations: new Map([["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, ...listed }))]]),
-				...(missing ? { missing } : {}),
-			});
-			vi.mocked(given.writeAnyway).mockImplementation((conversation) =>
-				setShown((before) => ({
-					...before,
-					conversations: new Map([
-						[
-							"o",
-							(before.conversations.get("o") ?? []).map((each) =>
-								each.key === conversation ? { ...each, placeNotice: "told" as const } : each,
-							),
-						],
-					]),
-				})),
-			);
-			return (
-				<TeamChannelsProvider source={{ snapshot: shown, actions: given }}>
-					<TeamChannelsMain />
-				</TeamChannelsProvider>
-			);
-		}
-		render(<Holder />);
+		const viewer = snapshot();
+		const initial: TeamChannelsSnapshot = {
+			...viewer,
+			organizations: [{ ...viewer.organizations[0], ...organization, ...(owner ? { owner } : {}) }],
+			conversations: new Map([["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, ...listed }))]]),
+			...(missing ? { missing } : {}),
+		};
+		render(<HostHolder given={given} initial={initial} />);
 		return given;
 	}
 	const said = () => screen.queryAllByRole("status").map((each) => each.textContent?.replace(t("team.host.writeAnyway"), ""));
@@ -1385,24 +1405,7 @@ describe("the Channels view", () => {
 	});
 
 	it("keeps the draft in the composer when the record is reset", async () => {
-		function Holder() {
-			const viewer = snapshot();
-			const [shown, setShown] = useState<TeamChannelsSnapshot>({
-				...viewer,
-				organizations: [{ ...viewer.organizations[0], memoryBroken: { prompt: false } }],
-			});
-			const given = actions();
-			given.resetMemory = vi.fn(async (): Promise<TeamOutcome> => {
-				setShown((before) => ({ ...before, organizations: viewer.organizations }));
-				return TAKEN;
-			});
-			return (
-				<TeamChannelsProvider source={{ snapshot: shown, actions: given }}>
-					<TeamChannelsMain />
-				</TeamChannelsProvider>
-			);
-		}
-		render(<Holder />);
+		render(<MemoryHolder />);
 		const composer = t("team.composer.placeholder", { name: "#design" });
 		const draft = screen.getByRole("textbox", { name: composer }) as HTMLTextAreaElement;
 		fireEvent.change(draft, { target: { value: "half a thought" } });

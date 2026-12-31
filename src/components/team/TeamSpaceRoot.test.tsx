@@ -16,8 +16,44 @@ afterEach(cleanup);
  * workspace (#2651). */
 const OLD_BACKEND = { code: "team_hosting_failed", because: "update" };
 
-function Shown() {
-	return <p>{useChannelsTabShown() ? "channels shown" : "no channels"}</p>;
+function Shown({ useShown = useChannelsTabShown }: { useShown?: () => boolean }) {
+	return <p>{useShown() ? "channels shown" : "no channels"}</p>;
+}
+
+function ChannelsSource({ useShown, useOptionalTeamChannels }: {
+	useShown: () => boolean;
+	useOptionalTeamChannels: typeof import("@/components/team/TeamChannelsContext").useOptionalTeamChannels;
+}) {
+	return (
+		<p>
+			{useShown() ? "channels shown" : "no channels"}:{useOptionalTeamChannels() ? "source" : "none"}
+		</p>
+	);
+}
+
+function Organizations({ useShown, useOptionalTeamChannels }: {
+	useShown: () => boolean;
+	useOptionalTeamChannels: typeof import("@/components/team/TeamChannelsContext").useOptionalTeamChannels;
+}) {
+	const organizations = useOptionalTeamChannels()?.snapshot.organizations ?? [];
+	return (
+		<p>
+			{useShown() ? "channels shown" : "no channels"}:{organizations.map((each) => each.id).join()}
+		</p>
+	);
+}
+
+function Workspaces({ useShown, useOptionalTeamFlows }: {
+	useShown: () => boolean;
+	useOptionalTeamFlows: typeof import("@/components/team/flows/TeamFlowsContext").useOptionalTeamFlows;
+}) {
+	const flows = useOptionalTeamFlows();
+	return (
+		<p>
+			{useShown() ? "channels shown" : "no channels"}:{flows?.snapshot.workspaces.map((each) => each.name).join()}:
+			{flows?.snapshot.hosted.map((each) => each.name).join()}
+		</p>
+	);
 }
 
 describe("the team space root", () => {
@@ -62,12 +98,9 @@ describe("the team space root", () => {
 				}
 				return undefined;
 			});
-			function Probe() {
-				return <p>{shown() ? "channels shown" : "no channels"}</p>;
-			}
 			render(
 				<Fresh>
-					<Probe />
+					<Shown useShown={shown} />
 				</Fresh>,
 			);
 			await vi.advanceTimersByTimeAsync(0);
@@ -103,12 +136,9 @@ describe("the team space root", () => {
 				// first read never settles.
 				return reads === 1 ? new Promise(() => {}) : Promise.resolve({ link: true, hosted: 1 });
 			});
-			function Probe() {
-				return <p>{shown() ? "channels shown" : "no channels"}</p>;
-			}
 			render(
 				<Fresh>
-					<Probe />
+					<Shown useShown={shown} />
 				</Fresh>,
 			);
 			await vi.advanceTimersByTimeAsync(0);
@@ -148,18 +178,9 @@ describe("the team space root", () => {
 					return undefined;
 			}
 		});
-		function Probe() {
-			const flows = useOptionalTeamFlows();
-			return (
-				<p>
-					{shown() ? "channels shown" : "no channels"}:{flows?.snapshot.workspaces.map((each) => each.name).join()}:
-					{flows?.snapshot.hosted.map((each) => each.name).join()}
-				</p>
-			);
-		}
 		render(
 			<Fresh>
-				<Probe />
+				<Workspaces useShown={shown} useOptionalTeamFlows={useOptionalTeamFlows} />
 			</Fresh>,
 		);
 		await vi.waitFor(() => expect(screen.getByText("channels shown:Harbor:Cove")).toBeTruthy());
@@ -266,18 +287,10 @@ describe("the team space root", () => {
 		const setBadge = vi.fn(async (_count: number | undefined) => {});
 		const stopBadge = installAppIconBadge({ platform: "macos", setBadge });
 		sidebar.getState().setTab("channels");
-		function Probe() {
-			const organizations = useOptionalTeamChannels()?.snapshot.organizations ?? [];
-			return (
-				<p>
-					{shown() ? "channels shown" : "no channels"}:{organizations.map((each) => each.id).join()}
-				</p>
-			);
-		}
 		try {
 			render(
 				<Fresh>
-					<Probe />
+					<Organizations useShown={shown} useOptionalTeamChannels={useOptionalTeamChannels} />
 				</Fresh>,
 			);
 			await vi.waitFor(() => expect(useTeamUnread.getState().agents).toBe(2));
@@ -394,16 +407,9 @@ describe("the team space root", () => {
 			throw { code: "team_unreachable" };
 		});
 		sidebar.getState().setTab("channels");
-		function Probe() {
-			return (
-				<p>
-					{shown() ? "channels shown" : "no channels"}:{useOptionalTeamChannels() ? "source" : "none"}
-				</p>
-			);
-		}
 		render(
 			<Fresh>
-				<Probe />
+				<ChannelsSource useShown={shown} useOptionalTeamChannels={useOptionalTeamChannels} />
 			</Fresh>,
 		);
 		await vi.waitFor(() =>

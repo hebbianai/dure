@@ -408,7 +408,7 @@ pub use prompt_take_up::waiting_prompts;
 mod failed_turn_resend;
 pub use failed_turn_resend::{
     cut_turn_only_messages, cut_turn_unread_messages, failed_turn_only_message,
-    provider_process_exited,
+    provider_process_exited, stopped_turn_unread_messages,
 };
 
 mod input_shown_once;
@@ -1872,6 +1872,9 @@ pub struct AgentTurnAdmission {
     pub rows: Vec<AgentTimelineItemBodyV1>,
 }
 
+/// A live subscriber can follow a large history check after provider attachment.
+pub type AgentHistorySettled = Box<dyn FnOnce(AgentTimelineCursorV1) + Send>;
+
 pub trait AgentTimelineStore: Send + Sync {
     /// The handovers no provider has read yet, newest first: of moves that left
     /// the Agent at rest ([`crate::AgentNoticeV1::hands_over_at_rest`]), and
@@ -1929,6 +1932,16 @@ pub trait AgentTimelineStore: Send + Sync {
     fn apply_agent_provider_event<'a>(
         &'a self,
         event: &'a AgentProviderEventCommitV1,
+    ) -> DomainStoreFuture<'a, AgentTimelineCommitReceiptV1> {
+        self.apply_agent_provider_event_observed(event, None)
+    }
+
+    /// With a listener, a long check may finish after the commit. History
+    /// keeps its last verified value. Notify when automatic work can resume.
+    fn apply_agent_provider_event_observed<'a>(
+        &'a self,
+        event: &'a AgentProviderEventCommitV1,
+        settled: Option<AgentHistorySettled>,
     ) -> DomainStoreFuture<'a, AgentTimelineCommitReceiptV1>;
 
     fn record_agent_provider_gap<'a>(

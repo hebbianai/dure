@@ -1,5 +1,5 @@
 import {
-  ACTIVATE_COMMAND,
+  activateLoop,
   BOOT_SERVICE_SCRIPT,
   bootServiceDependency,
 } from "./backend-boot-service.mjs";
@@ -58,11 +58,8 @@ mkdir -p "$HOME/.cache"
 exec 9>"${HOST_LOCK}"
 flock -w ${waitSeconds} 9 || exit 1`;
 }
-/** How often the activate step asks again while the backend answers
- * `recovering`, and how long it rests in between: a staged backend that is
- * still migrating the store answers later than activate waits (#1751). */
+/** How often the install asks again while the backend answers `recovering`. */
 const ACTIVATE_TRIES = 10;
-const ACTIVATE_REST_SECONDS = 3;
 const RELEASE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const MAX_TEXT_CHARS = 800;
 /** Host words quoted after our own sentence, which must not be cut off. */
@@ -311,15 +308,16 @@ const UNPACKED_STEPS = Object.freeze([
     ],
   },
   {
-    // Only the last answer is printed, so the step reads as one activation.
     // A run the client allowed to downgrade lets it replace a newer release.
     name: "activate",
     rollsBack: true,
     commands: [
-      "tries=0",
-      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json\${3:+ --allow-downgrade}" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS} 9>&-; continue;; esac; fi; break; done`,
-      'printf %s "$answer"',
-      "echo",
+      activateLoop({
+        shell: '"${SHELL:-/bin/sh}"',
+        args: " --json${3:+ --allow-downgrade}",
+        tries: ACTIVATE_TRIES,
+        closeLock: true,
+      }),
       '[ "$status" -eq 0 ]',
     ],
   },
@@ -356,9 +354,10 @@ const INSTALL_STEPS = Object.freeze([
  * can't keep or can't digest fails the step: a copy sent from the client would
  * need the same room and the same host.
  *
- * The client says nothing until it is asked, so while curl runs a second
- * process reads its end of stdin: it wakes only when the client is gone, and
- * ends curl, and with it the step. It is ended before the step reports, so the
+ * The client says nothing but empty lines until it is asked
+ * (`keepAnswersComing`), so while curl runs a second process reads its end of
+ * stdin: it gets past them only when the client is gone, and ends curl, and
+ * with it the step. It is ended before the step reports, so the
  * answer is left for `approve`. Both are ended with KILL, which a process that
  * has only just started can't miss. The step runs in a subshell without the
  * lock's descriptor, so the lock is the script's own and goes with it.
@@ -375,7 +374,7 @@ const DOWNLOAD_STEPS = Object.freeze([
       'failed() { echo "$1"; exit 1; }',
       'for program in curl sha256sum b2sum od head; do command -v "$program" >/dev/null || cannot "it has no $program"; done',
       `{ curl -q --silent --show-error --fail --location --max-redirs 5 --proto "=https" --proto-redir "=https" --connect-timeout 15 --speed-limit 10000 --speed-time 30 --max-time ${HOST_DOWNLOAD_SECONDS} --url "$4" </dev/null 2>"$staging/said" 3<&- & curl=$!`,
-      '{ read -r gone || :; kill -9 "$curl"; } <&3 >/dev/null & watch=$!',
+      '{ while read -r gone; do :; done; kill -9 "$curl"; } <&3 >/dev/null & watch=$!',
       "ended=0",
       'wait "$curl" || ended=$?',
       'kill -9 "$watch" || :',
@@ -397,7 +396,7 @@ const DOWNLOAD_STEPS = Object.freeze([
   {
     name: "approve",
     rollsBack: false,
-    commands: ["read -r answer", '[ "$answer" = "$1" ]'],
+    commands: ['while read -r answer && [ -z "$answer" ]; do :; done', '[ "$answer" = "$1" ]'],
   },
   {
     name: "extract",

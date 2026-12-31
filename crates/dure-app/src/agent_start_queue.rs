@@ -1,6 +1,7 @@
 mod engine;
 pub use engine::*;
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -13,6 +14,7 @@ use crate::{
 };
 
 pub const AGENT_START_QUEUE_SCHEMA_VERSION_V1: u16 = 1;
+pub const PROVIDER_CHECKING_CODE: &str = "agent_spawn_provider_checking";
 pub const MAX_QUEUED_AGENT_STARTS: usize = 128;
 pub const MAX_WORKING_AGENTS_LIMIT: u32 = 32;
 pub const UNREADABLE_QUEUED_ROW_CODE: &str = "agent_start_queue_unreadable_row";
@@ -185,7 +187,13 @@ impl QueuedStartWaitReasonV1 {
             } => *from_launch,
             Self::StartBlocked {
                 code, from_launch, ..
-            } => *from_launch || code == "not_installed" || code == "agent_spawn_no_provider_room",
+            } => {
+                *from_launch
+                    || matches!(
+                        code.as_str(),
+                        "not_installed" | "agent_spawn_no_provider_room" | PROVIDER_CHECKING_CODE
+                    )
+            }
             other => other.is_from_launch(),
         }
     }
@@ -204,6 +212,8 @@ pub struct QueuedHandOffV1 {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reporters: Vec<AgentIdV1>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub workers: BTreeSet<AgentIdV1>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -544,7 +554,9 @@ pub fn classify_queued_start_error(
     is_login_failure: bool,
     folder_declined_code: &str,
 ) -> QueuedStartWaitReasonV1 {
-    if code == "agent_spawn_no_provider_room" {
+    if code == "agent_spawn_no_provider_room"
+        || (provider_id == "auto" && code == PROVIDER_CHECKING_CODE)
+    {
         return parse_auto_room_error(code.to_owned(), details, model);
     }
     if is_login_failure

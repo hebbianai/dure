@@ -1,3 +1,5 @@
+import { allFullUntil, providerCheckIncomplete } from "./contracts/launch-provider.mjs";
+import { limitResetTime } from "./usage-pace.mjs";
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
 import { accountRefusal } from "./spawn-credential-refusal.mjs";
 import { GIT_FOR_WINDOWS_MISSING } from "./backend-transport-error.mjs";
@@ -25,6 +27,37 @@ const PROVIDER_PREFLIGHT_UNNAMED =
 
 /** A backend failure's detail with the reviewed guidance for this request. */
 export function spawnFailureDetail(detail, request, profile, { explicitAccount = false } = {}) {
+  if (providerCheckIncomplete(detail.remoteCode)) {
+    detail.message = "Dure couldn't finish checking accounts. Try again, or choose an agent and account with --provider and --account.";
+  }
+  if (detail.remoteCode === "agent_spawn_no_provider_room") {
+    const reasons = {
+      unknown: "usage unavailable", paid: "paid by use", unconfirmed: "couldn’t confirm login",
+      not_installed: "not installed", signed_out: "signed out", unsupported: "unsupported settings",
+      first_setup_open: "first setup isn't finished", not_allowed: "not allowed for automatic starts",
+    };
+    const now = Date.now();
+    const reset = allFullUntil(detail, now);
+    const rows = (detail.logins ?? []).map(({ providerId, executionProfile, accountName, reason, limit }) => {
+      const account = accountName || executionProfile.reference_id || "default account";
+      const why = reason === "limit" ? limit?.resetsAtMs > now ? `full until ${limitResetTime(limit.resetsAtMs)}` : "full"
+        : Object.hasOwn(reasons, reason) ? reasons[reason] : "unavailable";
+      return `${providerId} (${account}) — ${why}`;
+    });
+    for (const { providerId, reason } of detail.services ?? []) {
+      const why = reason === "not_listed" ? "not listed for this kind of work"
+        : reason === "unconfirmed" ? "couldn’t confirm sign-in" : "not available";
+      rows.push(`${providerId} — ${why}`);
+    }
+    const byKind = detail.services !== undefined || request?.workLevel !== undefined;
+    const heading = byKind
+      ? reset ? `No account has room until ${limitResetTime(reset)}, so nothing started.`
+        : "No account is known to have room, so nothing started. Change the kind or choose a provider and account manually."
+      : reset ? `No account has room until ${limitResetTime(reset)}, so Auto started nothing.`
+        : "No account is known to have room, so Auto started nothing. Choose a provider and account.";
+    detail.message = [heading, ...rows].join("\n");
+    detail.disposition = "terminal";
+  }
   if (detail.remoteCode === "cloud_cli_missing" || detail.remoteCode === "cloud_cli_old") {
     const action = detail.remoteCode === "cloud_cli_missing" ? "Install" : "Update to";
     detail.message = `${action} Codex CLI 0.179.0 or later on the execution host to run on Codex Cloud.`;

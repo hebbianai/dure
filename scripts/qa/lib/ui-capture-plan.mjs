@@ -128,6 +128,23 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "pane-restart": {
+    page: "scripts/qa/one-interface.fixture.html",
+    viewport: { width: 920, height: 800 },
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["rest", "working", "ssh", "turn", "background", "older", "terminal"].map((state) => "restart-" + state + "-" + lang)),
+    about: "Restart choices in an agent or terminal pane",
+  },
+  "one-interface": {
+    page: "scripts/qa/one-interface.fixture.html",
+    viewport: { width: 1480, height: 940 },
+    viewportForScene: (scene) => /^(menu|narrow)-/.test(scene) ? { width: 900, height: 600 } : undefined,
+    scenes: ["en", "ko"].flatMap((lang) => [
+      "toolbar", "narrow", "menu", "new", "other", "windows", "title", "more", "schedule",
+      "environment", "terminal", "appearance", "general", "goal", "empty-goal", "goal-menu", "work-goal-menu",
+    ].map((scene) => scene + "-" + lang)),
+    about: "Agent and Work actions, launches, automations and settings",
+  },
   ...Object.fromEntries([960, 360].map((width) => [`gemini-extension-${width}`, {
     page: "scripts/qa/gemini-extension.fixture.html",
     scenes: ["en", "ko"].flatMap((lang) =>
@@ -149,6 +166,18 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     ...accountsSetup,
     scenes: ["en", "ko", "fr"],
     viewport: { width: 320, height: 680 },
+  },
+  "usage-account-menu": {
+    page: "scripts/qa/usage-account-menu.fixture.html",
+    viewport: { width: 420, height: 640 },
+    scenes: ["popover-en", "popover-ko", "open-en", "open-ko"],
+    about: "Desktop title-bar provider usage popover and account menu with local scope note, same-email workspaces, active alias, unknown identity, full limit warning, Other logins heading and signed-out sign-in row",
+  },
+  "usage-account-menu-narrow": {
+    page: "scripts/qa/usage-account-menu.fixture.html",
+    viewport: { width: 320, height: 680 },
+    scenes: ["open-en", "open-ko"],
+    about: "Desktop title-bar provider usage account menu in a narrow layout",
   },
   mail: {
     page: "scripts/qa/mail.fixture.html",
@@ -217,7 +246,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
-    scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "waits", "waits-narrow",
+    scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "cloud-refused", "cloud-refused-long-ko", "waits", "waits-narrow",
       "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko",
       "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko",
       "always-off", "always-off-ko", "always-off-narrow", "always-off-narrow-ko", "always-on", "always-on-narrow-ko"],
@@ -228,6 +257,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1100, height: 760 },
     scenes: ["server-fallback", "server-default-bypass", "server-override", "server-permissions-menu"],
     about: "Work New targeting a remote server backend: effective approval mode and origin in the run summary (fallback, saved bypass default, per-run override) and Permissions submenu",
+  },
+  "launch-menu": {
+    page: "scripts/qa/launch-menu.fixture.html",
+    viewport: { width: 900, height: 680 },
+    scenes: ["hard", "auto", "medium", "named", "running", "overrides", "limit", "refusal", "missing-model", "settings", "settings-server", "settings-offline",
+      "settings-waiting", "settings-unconfirmed", "settings-failed", "settings-both", "unavailable", "quota"]
+      .flatMap((state) => [state, state + "-ko"]),
+    about: "Launch choices in the composer and Settings, in English and Korean",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
@@ -264,8 +301,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/backend-host-setup.fixture.html",
     viewport: { width: 780, height: 560 },
     scenes: ["en", "ko"].flatMap((lang) =>
-      ["pro-one", "pro-many", "basic-one", "basic-many"].map((state) => `setup-paused-${state}-${lang}`)),
-    about: "Settings → Servers after setup finds schedules paused by a removal, in Beta and Basic",
+      ["one", "many"].map((state) => `setup-paused-${state}-${lang}`)),
+    about: "Settings → Servers after setup finds schedules paused by a removal",
   },
   "backend-login-denied": {
     page: "scripts/qa/backend-host-setup.fixture.html",
@@ -657,7 +694,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "macos-perms": {
     page: "scripts/qa/macos-perms.fixture.html",
-    viewport: { width: 760, height: 860 },
+    viewport: { width: 760, height: 960 },
     scenes: [
       "v26-not-allowed",
       "v27-not-allowed",
@@ -665,8 +702,10 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "v273-allowed",
       "v273-not-allowed-ko",
       "v273-allowed-ko",
+      "local-network-notice-ask",
+      "local-network-notice-blocked",
     ],
-    about: "Settings › macOS permissions on macOS 26, 27.0 and 27.3 before and after allowing",
+    about: "Settings › macOS permissions on macOS 26, 27.0 and 27.3 and the one-time macOS Local Network notice",
   },
   "macos-perms-narrow": {
     page: "scripts/qa/macos-perms.fixture.html",
@@ -679,6 +718,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 760 },
     scenes: ["none", "one", "three", "open", "answered", "three-ko", "answered-ko"],
     about: "A picture an agent sent again because it changed: sent once, with one and with two earlier versions folded, both open, and one the person answered, which stays with a line to the newer one",
+  },
+  "usage-by-agent": {
+    page: "scripts/qa/usage-by-agent.fixture.html",
+    viewport: { width: 780, height: 920 },
+    scenes: ["full-en", "full-ko", "partial-prior-en", "partial-prior-ko", "older-host-en", "older-host-ko"],
+    about: "Settings › Stats and usage › Usage by agent with own/fork/unknown split, model and login detail, incomplete prior span, and older-host fallback in English and Korean",
   },
 });
 

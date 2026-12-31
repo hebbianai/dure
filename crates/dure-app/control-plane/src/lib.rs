@@ -1,6 +1,15 @@
 // Nobody reads the backend's error output on a normal start. What it has to say
 // is an event in its log (`backend_log/event.rs`).
 #![cfg_attr(not(test), deny(clippy::print_stderr))]
+// A partial library test build keeps fixtures that only the other part uses.
+#![cfg_attr(
+    all(
+        test,
+        any(feature = "test-service", feature = "test-workflow"),
+        not(all(feature = "test-service", feature = "test-workflow"))
+    ),
+    allow(dead_code, unused_imports)
+)]
 
 // The control plane trusts owner-only Unix sockets, files and process groups
 // throughout. A port to another platform belongs behind the existing
@@ -87,6 +96,7 @@ pub mod claude_process_relay;
 #[cfg(windows)]
 pub mod cli_command;
 mod conversation_folder;
+mod deadline_operation;
 mod dispatch_deadlines;
 mod first_prompt;
 mod folder_questions;
@@ -166,6 +176,7 @@ mod capability_wire;
 mod client_link;
 mod client_outbox;
 mod conversation_storage;
+mod macos_local_network;
 mod project_accounts;
 mod replacement;
 mod service_lifecycle;
@@ -180,6 +191,7 @@ mod structured_provider_composition;
 mod team;
 mod timeline_turns;
 mod work_claim;
+mod work_levels;
 
 #[cfg(all(test, unix))]
 use dure_provider_runtime::managed_create_recovery_test_support;
@@ -850,6 +862,7 @@ struct ServiceState {
     /// What the Host pass read of the terminal children whose inspections
     /// child-result delivery keeps.
     child_hosts: Arc<child_result_delivery::ChildHosts>,
+    child_result_retries: child_result_notices::Retries,
     wake_watch: Arc<interaction_wake::QueuedWakeWatch>,
     /// The Agents that keep a change for their rest (#3902).
     at_rest: Arc<agent_runtime_at_rest::AtRestWatch>,
@@ -888,7 +901,7 @@ struct ServiceState {
     project_catalog_lock: Mutex<()>,
     workflow_lock: Mutex<()>,
     /// Serializes `agent_manager.choose`, so crossing moves can't store a loop.
-    agent_manager_lock: Mutex<()>,
+    agent_manager_lock: tokio::sync::RwLock<()>,
     request_slots: Arc<Semaphore>,
     /// For requests to stop: work that never ends may hold every other slot.
     stop_slots: Arc<Semaphore>,
@@ -1011,7 +1024,11 @@ impl ServiceState {
     ) -> Result<OwnedSemaphorePermit, BackendDispatchError> {
         if !matches!(
             operation,
-            "backend.ping" | "backend.release" | "backend.scope" | "backend.shutdown"
+            "backend.ping"
+                | "backend.release"
+                | "backend.scope"
+                | "backend.shutdown"
+                | macos_local_network::STATUS_OPERATION
         ) && !dure_app::is_durable_agent_observation(operation)
             && !self.is_mutation_authority()
         {
@@ -2044,6 +2061,7 @@ async fn list_sessions(state: &ServiceState, body: SessionsListBody) -> Result<V
     }
     let mut sessions = catalog.sessions;
     session_chat_runtime::attach(state, &mut sessions).await;
+    macos_local_network::attach_host_launch_mode(&mut sessions).await;
     let mut response = json!({
         "schemaVersion": 1,
         "complete": true,
@@ -3366,7 +3384,7 @@ async fn complete_delegate_once(
         .map_err(workflow_store_error)?;
     if current.status == WorkflowDispatchStateV1::Completed {
         if current.result.as_deref() != Some(result_markdown.as_str()) {
-            return Err(BackendDispatchError::from(
+            return Err(BackendDispatchError::terminal(
                 "orchestration_idempotency_conflict",
             ));
         }
@@ -4111,7 +4129,10 @@ fn capability(prefix: &str) -> Result<CapabilityRef, BackendDispatchError> {
 }
 
 fn orchestration_service_error(error: ServiceError) -> BackendDispatchError {
-    let disposition = if matches!(&error, ServiceError::Invalid { .. }) {
+    let disposition = if matches!(
+        &error,
+        ServiceError::Invalid { .. } | ServiceError::IdempotencyConflict
+    ) {
         BackendFailureDispositionV1::Terminal
     } else {
         BackendFailureDispositionV1::RetrySame
@@ -4154,6 +4175,14 @@ fn orchestration_service_error(error: ServiceError) -> BackendDispatchError {
 }
 
 fn orchestration_store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
+    let disposition = if matches!(
+        &error,
+        DomainStoreErrorV1::InvalidRecord { .. } | DomainStoreErrorV1::IdempotencyConflict { .. }
+    ) {
+        BackendFailureDispositionV1::Terminal
+    } else {
+        BackendFailureDispositionV1::RetrySame
+    };
     let (code, details) = match error {
         DomainStoreErrorV1::InvalidRecord { field, .. } => (
             "orchestration_request_invalid",
@@ -4164,13 +4193,17 @@ fn orchestration_store_error(error: DomainStoreErrorV1) -> BackendDispatchError 
         DomainStoreErrorV1::IdempotencyConflict { .. } => {
             ("orchestration_idempotency_conflict", None)
         }
+        DomainStoreErrorV1::Busy { .. } => (
+            "orchestration_store_unavailable",
+            Some(json!({ "reasonCode": "adapter_busy" })),
+        ),
         _ => ("orchestration_store_unavailable", None),
     };
     BackendDispatchError {
         code: code.into(),
         message: "orchestration store rejected the operation".into(),
         details,
-        disposition: BackendFailureDispositionV1::RetrySame,
+        disposition,
     }
 }
 
@@ -4337,7 +4370,9 @@ fn interaction_read_error(error: ServiceError) -> BackendDispatchError {
 
 fn exact_decision_error(error: ServiceError) -> BackendDispatchError {
     let disposition = match &error {
-        ServiceError::Invalid { .. } => BackendFailureDispositionV1::Terminal,
+        ServiceError::Invalid { .. } | ServiceError::IdempotencyConflict => {
+            BackendFailureDispositionV1::Terminal
+        }
         ServiceError::StorageUnavailable { .. } | ServiceError::StorageCorrupt { .. } => {
             BackendFailureDispositionV1::RetrySame
         }
@@ -4625,6 +4660,14 @@ pub(crate) async fn dispatch_authorized(
             }
             Ok(json!({ "schemaVersion": 1, "scopeId": state.scope_id }))
         }
+        macos_local_network::STATUS_OPERATION => {
+            macos_local_network::status(&request.expected.required_capabilities, &request.body)
+                .await
+        }
+        macos_local_network::REQUEST_OPERATION => {
+            macos_local_network::request(&request.expected.required_capabilities, &request.body)
+                .await
+        }
         "backend.shutdown" => {
             let body: BackendShutdownBody = serde_json::from_value(request.body.clone())
                 .map_err(|_| "backend_shutdown_invalid".to_string())?;
@@ -4839,6 +4882,9 @@ pub(crate) async fn dispatch_authorized(
             boxed_operation(|| show_agent_spawn(state, body))
                 .await
                 .map_err(Into::into)
+        }
+        work_levels::GET | work_levels::PUT => {
+            boxed_operation(|| work_levels::dispatch(state, request)).await
         }
         "provider_launch_defaults.get"
         | "provider_launch_defaults.put"
@@ -5315,7 +5361,7 @@ fn execution_result(
 
 pub(crate) fn log_request_deadline_exceeded(operation: &str, elapsed: Duration) {
     backend_log::record(backend_log::event::request_deadline_exceeded(
-        backend_log::event::BackendOperation::of(operation),
+        deadline_operation::named(operation),
         elapsed,
         backend_log::event::RequestDeadlineCode::BackendRequestDeadlineExceeded,
     ));

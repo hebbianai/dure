@@ -30,6 +30,7 @@ use dure_phone_hub::file_diff::PendingFileDiff;
 use dure_phone_hub::git_status::PendingGitStatus;
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
 use dure_phone_hub::pairing_codes::{Withdrawal, CODE_LIFETIME};
+use dure_phone_hub::provider_move::PendingProviderMove;
 use dure_phone_hub::push::ServiceInUse;
 use dure_phone_hub::screen_link::desktop::DesktopScreen;
 use dure_phone_hub::session_account::PendingSessionAccount;
@@ -56,6 +57,8 @@ pub struct HubState {
     /// Account reads and switches waiting for the screen. Their own namespace,
     /// like every other kind (`roundtrip.rs`).
     pub pending_account: Arc<PendingSessionAccount>,
+    /// Moves to another provider waiting for the screen (#2857).
+    pub pending_provider_move: Arc<PendingProviderMove>,
     /// Agent settings waiting for the screen to apply them.
     pub pending_agent_setting: Arc<PendingAgentSetting>,
     /// Agent removals waiting for the screen to apply them.
@@ -771,6 +774,7 @@ mod tests {
     fn the_account_reply_survives_the_window_boundary() {
         let reply: HubSessionAccountReply = serde_json::from_value(serde_json::json!({
             "outcome": "scheduled",
+            "sessionId": "session-2",
             "accounts": [
                 { "accountId": null, "current": false, "pending": false },
                 {
@@ -792,6 +796,7 @@ mod tests {
         .expect("the bridge's reply deserializes");
         let result = reply.into_result();
         assert_eq!(result.outcome, SessionAccountOutcome::Scheduled);
+        assert_eq!(result.session_id.as_deref(), Some("session-2"));
         assert_eq!(result.accounts[0].account_id, None);
         let work = result.accounts[1].usage.as_ref().expect("usage");
         assert_eq!(work.used_percent, 100);
@@ -852,6 +857,7 @@ mod tests {
     fn an_account_refusal_keeps_its_code_and_drops_any_accounts() {
         let reply: HubSessionAccountReply = serde_json::from_value(serde_json::json!({
             "outcome": "refused",
+            "sessionId": "session-2",
             "accounts": [{ "accountId": "account-work", "label": "Work" }],
             "detail": "That account is no longer registered on this computer.",
             "code": "account_missing",
@@ -859,6 +865,7 @@ mod tests {
         .expect("reads");
         let result = reply.into_result();
         assert_eq!(result.outcome, SessionAccountOutcome::Refused);
+        assert_eq!(result.session_id, None);
         assert_eq!(result.code.as_deref(), Some("account_missing"));
         assert!(result.accounts.is_empty());
     }
@@ -1469,6 +1476,19 @@ pub fn hub_session_account_result(
         .settle(&request_id, result.into_result())
 }
 
+/// The screen's answer to a phone that lets an agent go on with another
+/// provider, in the phone's own document: the window leaves its version to this
+/// build. An unknown `request_id` returns false, as for
+/// [`hub_session_account_result`].
+#[tauri::command]
+pub fn hub_provider_move_result(
+    state: tauri::State<'_, HubState>,
+    request_id: String,
+    result: dure_hub_protocol::provider_move::HubProviderMoveResult,
+) -> bool {
+    state.pending_provider_move.settle(&request_id, result)
+}
+
 /// The screen's answer to a phone's agent setting. An unknown `request_id`
 /// returns false, as for [`hub_session_account_result`].
 #[tauri::command]
@@ -1552,6 +1572,7 @@ impl HubAgentSettingReply {
 #[serde(rename_all = "camelCase")]
 pub struct HubSessionAccountReply {
     outcome: SessionAccountOutcome,
+    session_id: Option<String>,
     #[serde(default)]
     accounts: Vec<HubSessionAccountChoiceReply>,
     #[serde(default)]
@@ -1718,6 +1739,7 @@ impl HubSessionAccountReply {
             })
             .collect();
         let mut result = HubSessionAccountResult::answered(self.outcome, accounts);
+        result.session_id = reply_text(self.session_id);
         result.detail = self.detail;
         result.code = self.code;
         result

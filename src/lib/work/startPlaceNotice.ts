@@ -3,6 +3,7 @@ import { listOf, sentences, t } from "@/lib/i18n";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { timeUntil } from "@/lib/ui/moment";
 import type { AccountProfile, Provider } from "@/types";
+import { launchProviderNote, type LaunchProviderNotice } from "./launchProviderNotice";
 import { cloudProvider } from "./cloudPlace";
 import {
 	launchAccountName,
@@ -31,12 +32,14 @@ export interface StartPlaceNotice {
 }
 
 interface StartNotices {
+	providerNotice?: LaunchProviderNotice;
 	accountNotice?: LaunchAccountNotice;
 	placeNotice?: StartPlaceNotice;
 }
 
 /** When a week named in the start's line ends, if it names one. */
-export function startNoteReset({ accountNotice, placeNotice }: StartNotices): number | undefined {
+export function startNoteReset({ accountNotice, placeNotice, providerNotice }: StartNotices): number | undefined {
+	if (providerNotice) return providerNotice.notice.resetsAtMs ?? undefined;
 	if (accountNotice) return launchAccountReset(accountNotice);
 	return placeNotice?.place.kind === "cloud" ? placeNotice.place.resetsAtMs : undefined;
 }
@@ -54,10 +57,11 @@ export function offerStands(
 
 /** The one line about everything Dure chose for a start. */
 export function startNote(
-	{ accountNotice, placeNotice }: StartNotices,
+	{ accountNotice, placeNotice, providerNotice }: StartNotices,
 	replied: boolean,
 	expired: boolean,
 ): StartNote | undefined {
+	if (providerNotice) return launchProviderNote(providerNotice, expired);
 	const account = accountNotice && launchAccountNote(accountNotice, replied, expired);
 	if (!placeNotice) return account;
 	const { place, provider } = placeNotice;
@@ -173,6 +177,7 @@ function whyHere(why: StartPlaceWhy, { provider, elsewhere }: StartPlaceNotice, 
 		case "unused":
 			return t("work.place.why.unused", { cloud });
 		case "refused":
+			if (why.code === "cloud_start_refused") return cloudProvider(provider)?.failure(why.code, why.detail);
 			if (why.code === "cloud_task_limit") return t("work.cloud.taskLimit");
 			if (why.code === "cloud_usage_limit")
 				return elsewhere === undefined

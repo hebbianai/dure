@@ -56,6 +56,15 @@ async function run(answers, { results = [], flags = [], status, removed = { ok: 
 const line = ({ placeChoice }) => placeLine(placeChoice, { receipt: { plan: { request: { executionProfile: work } } } });
 
 describe("a cloud start that Dure chose and the cloud refused", () => {
+  it("quotes the last line and goes on here even when another login has room", async () => {
+    const answer = refused("cloud_start_refused");
+    Object.assign(answer.refused, { detail: "No workers", alternative: "spare" });
+    const { starts, steps } = await run([cloud, answer], { results: [failed("cloud_start_refused"), ok] });
+    expect(steps).toEqual(["ask", "start", "ask", "remove agent-cloud", "ask", "start"]);
+    expect(starts[1].worktree.kind).toBe("project_root");
+    expect(line(starts[1])).toBe("Dure chose this computer: Codex Cloud didn't start this task. Codex said: “No workers”");
+  });
+
   it("goes on here as one new agent, after the refused one ended", async () => {
     const { result, starts, steps } = await run([cloud, refused()], { results: [failed("cloud_usage_limit"), ok] });
     expect(result).toBe(ok);

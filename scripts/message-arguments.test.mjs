@@ -71,7 +71,7 @@ describe("message options at the CLI boundary", () => {
     for (const form of [usage, SPAWN_USAGE].join("\n").split(/\n\s*(?=dure (?:run|spawn)\b)/)) {
       const [, command, action] = form.match(/dure (run|spawn)(?: (preview|apply|status))?/);
       for (const flag of form.match(/(?<![\w-])--?[a-z][\w-]*/g) ?? []) {
-        const args = [...(action ? [action] : []), ...(flag === "--reporter" ? ["--hand-off"] : []),
+        const args = [...(action ? [action] : []), ...(["--reporter", "--with"].includes(flag) ? ["--hand-off"] : []),
           flag, flag === "--issue" ? "123" : "value"];
         const result = parseLaunchArgs(command, args);
         if (flag === "--help" || flag === "-h") {
@@ -95,6 +95,13 @@ describe("message options at the CLI boundary", () => {
     for (const flag of new Set([...shared, ...Object.keys(options)])) {
       const value = flag === "--issue" ? "123" : "value";
       const context = command === "run" && flag === "--reporter" ? ["--hand-off"] : prefix;
+      if (command === "run" && flag === "--with") {
+        const args = ["--hand-off", "brief", flag];
+        expect(parseLaunchArgs(command, [...args, value, "tail"]).opts)
+          .toMatchObject({ rest: ["brief"], workers: [value, "tail"] });
+        expect(parseLaunchArgs(command, [...args, "--foreign"]).error).toContain("--with CHILD");
+        continue;
+      }
       const result = parseLaunchArgs(command, [...context, flag, value, "tail"]);
       if (flag === "--help" || flag === "-h") {
         expect(result.help, flag).toBe(true);

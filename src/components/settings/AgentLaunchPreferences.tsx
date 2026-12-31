@@ -1,5 +1,6 @@
 import { useLaunchPermissions } from "./useProviderLaunchDefaultsProjection";
 import { commandApprovalHint, supportsSkipPermissions } from "@/lib/agents/providerPermissions";
+import { X } from "lucide-react";
 import { useState } from "react";
 import { Disclosure } from "@/components/ui/disclosure";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -28,8 +29,8 @@ export function AgentLaunchPreferences({ className, disabled = false }: { classN
 	);
 }
 
-export function DefaultProvider() {
-	const { availableProviders, defaultProvider, setDefaultProvider } = useAgentLaunchPreferences();
+export function DefaultProvider({ showUpgrade = false }: { showUpgrade?: boolean }) {
+	const { availableProviders, defaultProvider, setDefaultProvider, moved, dismissUpgrade } = useAgentLaunchPreferences();
 	return (
 		<div className="flex flex-col gap-2">
 			<SettingRow title={t("settings.general.defaultProvider.title")} />
@@ -46,6 +47,17 @@ export function DefaultProvider() {
 					})),
 				]}
 			/>
+			{!defaultProvider && (
+				<p className="text-sm text-muted-foreground">{t("settings.general.defaultProvider.desc")}</p>
+			)}
+			{showUpgrade && moved && defaultProvider && PROVIDERS[defaultProvider] && (
+				<div className="flex items-center gap-2 text-sm text-muted-foreground">
+					<span>{t("settings.general.defaultProvider.moved", { label: PROVIDERS[defaultProvider].label })}</span>
+					<Button type="button" size="icon" variant="ghost" aria-label={t("common.close")} onClick={dismissUpgrade}>
+						<X className="size-3.5" />
+					</Button>
+				</div>
+			)}
 		</div>
 	);
 }

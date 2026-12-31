@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
 import {
+	type DureBackendProfileSummary,
 	listDureBackendProfilesIfAny,
 	resolveSshHostDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackendProfiles";
@@ -30,6 +31,8 @@ export interface HostBackend {
 	/** An SSH Host's backend profile, when the Host has one that answers:
 	 * new agents there start on its own logins (#1432). */
 	readonly profileId?: string;
+	/** From the same catalog that resolved this route. */
+	readonly profile?: DureBackendProfileSummary;
 	readonly row?: BackendHostRow;
 	readonly run?: BackendActionRun;
 }
@@ -114,6 +117,9 @@ export function useHostBackend(hostId: string | null): HostBackend {
 		known: true,
 		runs: answer.runs,
 		profileId: answer.profileId,
+		profile: answer.catalog.kind === "read"
+			? answer.catalog.profiles.find((entry) => entry.id === answer.profileId)
+			: undefined,
 		retry,
 		row,
 		run,

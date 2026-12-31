@@ -42,7 +42,6 @@ import {
 import { runOnboardingAction } from "./onboarding-actions.mjs";
 import { runSpacesPaneMoveAction } from "./spaces-pane-move-actions.mjs";
 import { runSessionRecoveryAction } from "./session-recovery-actions.mjs";
-import { captureInterfacePreferences } from "./interface-preferences.mjs";
 import { runClientLifecycleAction } from "./client-lifecycle-actions.mjs";
 import { runClipboardImagePasteAction } from "./clipboard-image-paste-actions.mjs";
 import { runHeadlessSpawnAction } from "./headless-spawn-actions.mjs";
@@ -217,7 +216,7 @@ async function applyFixture(page, scenario, pageErrors) {
     window.__DURE_CAPTURE_STORES__ = { useAgentAttention };
   ` });
   await page.waitForFunction(() => Boolean(window.__DURE_CAPTURE_STORES__));
-  await page.evaluate(({ captureScenario, interfacePreferences }) => {
+  await page.evaluate((captureScenario) => {
     const { useAgentAttention } = window.__DURE_CAPTURE_STORES__;
     const store = window.__DURE_STORE__;
     const current = store.getState();
@@ -237,7 +236,6 @@ async function applyFixture(page, scenario, pageErrors) {
       terminalFontSize: captureScenario.terminalFontSize ?? 11.5,
       uiPrefs: {
         ...current.uiPrefs,
-        ...interfacePreferences,
         theme: "dark",
         onboardingDismissed: fixture.onboardingDismissed ?? true,
         hiddenUsageProviders: ["claude", "codex"],
@@ -262,10 +260,7 @@ async function applyFixture(page, scenario, pageErrors) {
       captureScenario.schemaVersion,
     );
     document.documentElement.style.backgroundColor = "#0b0e14";
-  }, {
-    captureScenario: scenario,
-    interfacePreferences: captureInterfacePreferences(scenario),
-  });
+  }, scenario);
   try {
     await page.waitForFunction(
       (desktopId) =>

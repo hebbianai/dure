@@ -5,6 +5,7 @@ import {
 	modelRuntimeShortfall,
 	modelRuntimeShortfallText,
 } from "@/lib/agents/providerModelRequirements";
+import { parseWorkLevelCatalog, type WorkLevelCatalog } from "./workLevelSuggestions";
 import { t } from "@/lib/i18n";
 import { dureBackendRefused } from "@/lib/ipc/dureBackend";
 import { PROVIDERS, type Provider } from "@/types";
@@ -95,6 +96,7 @@ export function catalogAllowsSignIn(
 /** One backend's answer to `provider_catalog.read`. */
 export interface ObservedProviderCatalogV1 {
 	readonly models: readonly ObservedProviderModelV1[];
+	readonly workLevels?: WorkLevelCatalog;
 	/** The provider-program version the backend's Chat runtime runs, when it
 	 * pins one apart from the installed CLI that reported `models`. */
 	readonly chatRuntimeVersion?: string;
@@ -106,9 +108,8 @@ export function parseProviderCatalog(
 	const models = parseProviderModels(result.models);
 	if (!models) return null;
 	const chatRuntimeVersion = exactRuntimeVersion(result.chatRuntimeVersion);
-	return chatRuntimeVersion === undefined
-		? { models }
-		: { models, chatRuntimeVersion };
+	const workLevels = parseWorkLevelCatalog(result.workLevels);
+	return { models, ...(chatRuntimeVersion && { chatRuntimeVersion }), ...(workLevels && { workLevels }) };
 }
 
 export function parseProviderModels(
@@ -204,17 +205,16 @@ export interface ObservedProviderModelV1 {
 	readonly minimumRuntimeVersion?: string;
 }
 
-const EFFORT_LABELS: Readonly<Record<string, string>> = {
-	low: "Low",
-	medium: "Medium",
-	high: "High",
-	xhigh: "XHigh",
-	max: "Max",
-	ultra: "Ultra",
-};
-
-function effortLabel(value: string): string {
-	return EFFORT_LABELS[value] ?? value.charAt(0).toUpperCase() + value.slice(1);
+export function effortLabel(value: string): string {
+	switch (value) {
+		case "low": return t("work.launch.effort.low");
+		case "medium": return t("work.launch.effort.medium");
+		case "high": return t("work.launch.effort.high");
+		case "xhigh": return t("work.launch.effort.xhigh");
+		case "max": return t("work.launch.effort.max");
+		case "ultra": return t("work.launch.effort.ultra");
+		default: return value.charAt(0).toUpperCase() + value.slice(1);
+	}
 }
 
 /** A model menu: its options and, when one can't be chosen, the footer that

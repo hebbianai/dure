@@ -1,3 +1,4 @@
+import { PROVIDER_CHECKING } from "../../../cli/lib/contracts/launch-provider.mjs";
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { LaunchPermissionSelection } from "@/lib/agents/providerPermissions";
 import { currentLang, t } from "@/lib/i18n";
@@ -155,6 +156,7 @@ export function canStartQueuedItemNow(
 				item.canStartNow &&
 				(reason.fromLaunch ||
 					reason.code === "not_installed" ||
+					reason.code === PROVIDER_CHECKING ||
 					reason.code === "agent_spawn_no_provider_room")
 			);
 		case "sign_in_required":
@@ -180,6 +182,7 @@ export function queueRecoveryKind(
 
 export function queueProviderLabel(providerId: string | null): string | null {
 	if (!providerId) return null;
+	if (providerId === "auto") return t("settings.general.defaultProvider.auto");
 	if (providerId in PROVIDERS) {
 		return PROVIDERS[providerId as Provider].label;
 	}
@@ -266,6 +269,7 @@ export function formatQueueWaitReason(
 		case "permission_removed":
 			return t("work.queue.reason.permissionRemoved");
 		case "model_unavailable":
+			if (reason.providerId === "auto" && !reason.model) return t("work.queue.reason.kindNoModel");
 			return reason.model
 				? t("work.queue.reason.modelUnavailableNamed", {
 						model: reason.model,
@@ -279,6 +283,7 @@ export function formatQueueWaitReason(
 				? t("work.queue.reason.folderMissingOnServer", { server })
 				: t("work.queue.reason.folderMissing");
 		case "start_blocked":
+			if (reason.code === PROVIDER_CHECKING) return t("work.queue.reason.checkingAccounts");
 			if (reason.code === "agent_start_queue_unreadable_row") {
 				return t("work.queue.reason.unreadable");
 			}
@@ -321,6 +326,7 @@ export function patchQueuedStartRestore(
 			break;
 		case "model":
 			if (patch.model) {
+				delete nextStart.workLevel;
 				nextStart.model = patch.model;
 			} else {
 				delete nextStart.model;

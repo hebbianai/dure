@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { launchPill, openLaunchRow } from "@/test/launchMenu";
 import {
 	act,
 	cleanup,
@@ -13,6 +14,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import * as ended from "@/components/work/useWorkEndedRecovery";
 import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
 import { OpenWorkAccount } from "@/components/work/useWorkTurnRecovery";
+import { withAgentPinned } from "@/lib/agents/agentPin";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentChatDraftKey } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -22,6 +24,8 @@ import { currentLang, setLang, t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { writeFirstPlace } from "@/lib/work/sendWriteFirst";
 import { useStore } from "@/store";
 import { applyingRestartFixture } from "@/test/managedRehostFixtures";
@@ -34,7 +38,6 @@ import {
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { claudeModelCatalog } from "@/test/providerModelCatalogFixtures";
-import { chooseSelectValue, openSelect } from "@/test/select";
 
 const mocks = vi.hoisted(() => ({
 	chatSession: vi.fn<() => AgentChatSessionView>(),
@@ -70,6 +73,11 @@ vi.mock("@/lib/ipc/conversations", () => ({
 		mocks.readTranscript(...args),
 	followProviderConversationTranscript: (...args: unknown[]) =>
 		mocks.followTranscript(...args),
+	readAgentBackgroundWork: async () => ({
+		items: [],
+		counts: { subagents: 0, workflows: 0, shells: 0, monitors: 0 },
+		truncated: false,
+	}),
 }));
 
 vi.mock("@/lib/agents/agentRuntimeProjectionInspection", () => ({
@@ -387,6 +395,21 @@ describe("WorkConversation", () => {
 			expect(screen.getByRole("button", { name: t("terminal.recovery.resume") })).toBeTruthy();
 		});
 
+		it("keeps a resting terminal's transcript and draft on row reentry until wake", async () => {
+			useStore.setState({ sessionAgentRuntimeState: {} });
+			useAgentAttention.setState({ displayStates: { "native-claude": "exited" }, restingSince: { "native-claude": 5 } });
+			const column = <TooltipProvider><WorkDirectConversation row={{
+				key: "local\nnative-claude", waits: false,
+				agent: { id: nativeClaude.id, app: nativeClaude, profile: "local", managed: false, leads: false, needsPerson: false, session: "live" },
+			}} /></TooltipProvider>;
+			const view = render(column);
+			fireEvent.change(await screen.findByPlaceholderText(placeholder), { target: { value: "Continue later" } });
+			view.unmount();
+			render(column);
+			expect(await screen.findByText("Running auth tests now.")).toBeTruthy();
+			expect(await wake()).toHaveProperty("value", "Continue later");
+		});
+
 		it("moves unfinished words and files once into the live composer on wake", async () => {
 			show();
 			const first = await screen.findByPlaceholderText(placeholder);
@@ -495,6 +518,66 @@ describe("WorkConversation", () => {
 		act(() => useAgentAttention.setState({ displayStates: { chatty: "working" }, restingSince: {} }));
 		expect(input()).toBeTruthy();
 		expect(screen.queryByText(/Codebuff/)).toBeNull();
+	});
+
+	it("starts a direct message with a running Chat without sending its provider draft", async ({ onTestFinished }) => {
+		const pins = useStore.getState().pinnedPanes;
+		const columns = useWorkConversationStore.getState();
+		const side = useWorkSideStore.getState();
+		onTestFinished(() => {
+			useStore.setState({ pinnedPanes: pins });
+			useWorkConversationStore.setState(columns);
+			useWorkSideStore.setState(side);
+		});
+		const running = chattySession();
+		running.send = vi.fn();
+		mocks.chatSession.mockReturnValue(running);
+		const list = directConversations();
+		const open = vi.spyOn(list, "openWith").mockResolvedValue({ conversation: "dm", principal: "prn-chatty" });
+		const command = vi.fn().mockResolvedValue({ answer: "posted", with: { seq: 1 } });
+		vi.spyOn(list, "workspaceOf").mockReturnValue({
+			organization: "org-test", client: { command },
+		} as unknown as ReturnType<typeof list.workspaceOf>);
+		const pinnedPanes = withAgentPinned({}, "local", chatty.id, true);
+		useStore.setState({ pinnedPanes });
+		useAgentAttention.setState({ displayStates: { chatty: "working" } });
+		const column = (profile: string, app: typeof chatty = {
+			...chatty, interactionProfile: { ...chatty.interactionProfile!, backendProfileId: profile },
+		}) => {
+			return <TooltipProvider><WorkDirectConversation row={{
+				key: `${profile}\n${app.id}`, waits: false,
+				agent: { id: app.id, app, profile, managed: false, leads: false, needsPerson: false, session: "live" },
+			}} /></TooltipProvider>;
+		};
+		const view = render(column("local"));
+		const prompt = screen.getByRole("textbox", { name: t("agents.chat.composerLabel") });
+		fireEvent.change(prompt, { target: { value: "Provider draft" } });
+		fireEvent.click(screen.getByRole("button", { name: t("team.sidebar.startDirectMessage") }));
+		const message = () => screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent chatty" }));
+		expect(message()).toHaveProperty("value", "");
+		expect(document.activeElement).toBe(message());
+		fireEvent.change(message(), { target: { value: "Check the examples" } });
+		view.rerender(column("server-1"));
+		fireEvent.click(screen.getByRole("button", { name: t("team.sidebar.startDirectMessage") }));
+		expect(message()).toHaveProperty("value", "");
+		view.rerender(column("local"));
+		expect(message()).toHaveProperty("value", "Check the examples");
+		// A session change must not hand this draft to the native prompt on wake.
+		view.rerender(column("local", { ...nativeClaude, id: chatty.id, displayName: chatty.displayName }));
+		expect(message()).toHaveProperty("value", "Check the examples");
+		view.rerender(column("local"));
+		fireEvent.click(screen.getByRole("button", { name: t("work.conversation.showWork") }));
+		expect(screen.getByRole("textbox", { name: t("work.side.work.composerLabel") })).toHaveProperty("value", "Provider draft");
+		expect(open).not.toHaveBeenCalled();
+		expect(command).not.toHaveBeenCalled();
+		await act(async () => { fireEvent.submit(message().closest("form")!); });
+		expect(open).toHaveBeenCalledExactlyOnceWith("local", chatty.id);
+		expect(command).toHaveBeenCalledExactlyOnceWith("org-test", expect.objectContaining({
+			do: "post", conversation: "dm", body: "Check the examples",
+		}));
+		expect(running.send).not.toHaveBeenCalled();
+		expect(useStore.getState().pinnedPanes).toEqual(pinnedPanes);
+		expect(useStore.getState().agents[0].interactionProfile).toEqual(chatty.interactionProfile);
 	});
 
 	it("keeps a resting Chat child's own timeline and composer in the main column", () => {
@@ -638,10 +721,8 @@ describe("WorkConversation", () => {
 			</TooltipProvider>,
 		);
 		expect(await screen.findByText("Running auth tests now.")).toBeTruthy();
-		const effort = await waitFor(() => {
-			const pill = screen.getByRole("combobox", {
-				name: t("agents.chat.effortLabel"),
-			});
+		await waitFor(() => {
+			const pill = launchPill();
 			expect(pill.textContent).toMatch(/high/i);
 			return pill;
 		});
@@ -650,17 +731,17 @@ describe("WorkConversation", () => {
 			backendProfileId: "local",
 		});
 
-		openSelect(effort);
+		openLaunchRow(t("work.launch.effortLabel"));
 		expect(await screen.findByText(t("agents.runtime.pickRestarts"))).toBeTruthy();
 		expect(mocks.changeSettings).not.toHaveBeenCalled();
 		await waitFor(() =>
 			expect(
 				screen
-					.getAllByRole("option")
+					.getAllByRole("menuitemradio")
 					.some((option) => option.dataset.value === "max"),
 			).toBe(true),
 		);
-		chooseSelectValue(effort, "max");
+		fireEvent.click(screen.getAllByRole("menuitemradio").find((item) => item.dataset.value === "max")!);
 		await waitFor(() => expect(mocks.changeSettings).toHaveBeenCalledOnce());
 		const [request] = mocks.changeSettings.mock.calls[0];
 		expect(request).toMatchObject({

@@ -95,6 +95,7 @@ const APP_CORE_TEST_SOURCES_IN_DESKTOP = new Set([
 const APP_CORE_TEST_RUNNER_PATHS = new Set([
   "scripts/app-core-tests.mjs",
   "scripts/lib/cargo-tests.mjs",
+  "scripts/lib/control-plane-tests.mjs",
 ]);
 // The desktop ships this hook, and the tests of the Hmux runtime and of the
 // app core run it.

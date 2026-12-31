@@ -57,6 +57,6 @@ gh issue view 123 --json title,body,comments
 
 连接范围限定为项目在 `github.com` 上的 `origin`。`--repo` 只能指定同一仓库。可用 `--state`、`--label`、`--assignee` 和 `--author` 过滤。`--search` 只接受不含高级限定符或布尔运算符的普通文本。列表最多 100 条，大响应需要用 `--json` 缩小范围。此连接不支持认证命令、写操作、其他仓库、`--web`、模板和 `--jq`。查询出现认证错误时，请在桌面执行 `gh auth login`。
 
-保持桌面应用连接。断开或桌面重启后，在 Dure 中刷新智能体以恢复连接。已有智能体也需要刷新才能获得新的命令环境。此集成不涵盖 GitHub Enterprise 或直接在 Dure 之外启动的智能体。
+保持桌面应用连接。断开或桌面重启后，在智能体的窗格菜单中选择 **重启**，以恢复连接并加载新的命令环境。如果智能体正在工作，选择 **本回合结束后重启**，让它完成当前回合。此集成不涵盖 GitHub Enterprise 或直接在 Dure 之外启动的智能体。
 
 本地 issue 和 pull request 工作请参阅 [GitHub 侧栏指南](/cn/github-workflows)。

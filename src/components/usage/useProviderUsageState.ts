@@ -12,6 +12,7 @@ import {
 	usageSurface,
 } from "@/lib/usage/providerUsageView";
 import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
+import { resolveSelectedProviderAccount } from "@/lib/usage/usageAccountMenuModel";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
@@ -37,7 +38,7 @@ function useWorkingAgentCount(provider: Provider) {
 export function useActiveAccount(provider: Provider) {
 	const activeId = useStore((s) => s.activeAccounts[provider]);
 	const accounts = useStore((s) => s.accounts);
-	return accounts.find((a) => a.provider === provider && a.id === activeId);
+	return resolveSelectedProviderAccount(accounts, provider, activeId);
 }
 
 /** The usage reports a provider's surfaces are drawn from. */

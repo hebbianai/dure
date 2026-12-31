@@ -39,7 +39,6 @@ import { desktopStripTabs } from "@/lib/workspace/desktop/desktopTabOrder";
 import { openBrowserPanelOnDesktop } from "@/lib/workspace/dock/openBrowserPanel";
 import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { openMobileSimulatorPanelOnDesktop } from "@/lib/workspace/dock/openMobileSimulatorPanel";
-import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import {
 	balanceActiveSpacePanes,
 	canBalanceActiveSpacePanes,
@@ -64,8 +63,7 @@ export function readAppCommandContext({
 }): AppCommandContext {
 	const state = useStore.getState();
 	const lang = resolveLang(state.language);
-	const mode = resolveEffectiveInterfaceMode(state.uiPrefs?.interfaceMode).mode;
-	const host = { mode, teamSpace, mainWindow: isMainWindow() };
+	const host = { teamSpace, mainWindow: isMainWindow() };
 	const sidebar = useWindowSidebarStore.getState();
 	return {
 		spaces: desktopStripTabs(
@@ -79,7 +77,6 @@ export function readAppCommandContext({
 		canUndoPaneMove: canUndoActivePaneMove(),
 		hasNextUp: hasNextUp(),
 		devBuild: import.meta.env.DEV,
-		proInterface: mode === "pro",
 		views: [
 			...RAIL_VIEWS.filter((view) => railViewAvailable(view, host)).map(
 				(view) => ({ key: view.id, name: view.label(), keywords: view.keywords }),

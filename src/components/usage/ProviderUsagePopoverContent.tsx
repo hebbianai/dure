@@ -17,6 +17,7 @@ import {
 	UsageDivider,
 } from "@/components/usage/ProviderUsageReadout";
 import { useOnShown } from "@/components/usage/useOnShown";
+import { useActiveAccount } from "@/components/usage/useProviderUsageState";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { supportsAccounts } from "@/lib/agents/providers";
 import { keepsToSystemLogin } from "@/lib/agents/windowsLimits";
@@ -24,7 +25,6 @@ import { t } from "@/lib/i18n";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import type { ProviderUsageView } from "@/lib/usage/providerUsageView";
 import { isUsageScope } from "@/lib/usage/usageScope";
-import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
 export type { UsagePopoverAccount } from "@/components/usage/UsageAccountMenu";
@@ -61,11 +61,7 @@ export function ProviderUsagePopoverContent({
 	refresh?: UsageRefreshAction;
 	onAddAccount: () => void;
 }) {
-	const accounts = useStore((state) => state.accounts);
-	const activeId = useStore((state) => state.activeAccounts[provider]);
-	const active = accounts.find(
-		(account) => account.provider === provider && account.id === activeId,
-	);
+	const active = useActiveAccount(provider);
 	const identity = useLoginIdentity(provider, active?.dir);
 	// The account menu stays above the card's actions and scrolls there.
 	const [menuBoundary, setMenuBoundary] = useState<HTMLDivElement | null>(null);
@@ -107,6 +103,7 @@ export function ProviderUsagePopoverContent({
 						provider={provider}
 						title={title}
 						activeLabel={identity?.email ?? active?.name ?? t("agents.account.defaultCli")}
+						showScope={supportsAccounts(provider)}
 						accountLimit={accountLimit}
 						menuBoundary={menuBoundary}
 					/>

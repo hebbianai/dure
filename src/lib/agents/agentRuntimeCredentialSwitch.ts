@@ -112,7 +112,7 @@ export function createAgentRuntimeCredentialPreparation(
  * the backend's registry, read on the exact route, names its current
  * credential generation. Nothing is copied to the host and nothing is
  * registered; an ID that backend no longer lists is unavailable. */
-function createRegisteredLoginPreparation({
+export function createRegisteredLoginPreparation({
 	provider,
 	backendProfileId,
 	targetCredentialId,

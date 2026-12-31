@@ -45,6 +45,8 @@ export interface Dictation {
 	/** Starts dictating, or stops and hands over what was said. A microphone
 	 * that is still opening it closes. */
 	toggle(): void;
+	/** Start now, discarding this turn unless the mouse releases inside. */
+	startOnPress?(releasedInside: Promise<boolean>): void;
 	/** Fetches the model the person was asked about. */
 	download(): void;
 	/** Leaves the question unanswered, or throws the recording away, also while
@@ -67,6 +69,7 @@ export function useDictation({
 	provider?: DictationProvider;
 }): Dictation {
 	const [phase, setPhase] = useState<DictationPhase>("idle");
+	const [pressing, setPressing] = useState(false);
 	const [status, setStatus] = useState<DictationStatus | null>(null);
 	const [held, setHeld] = useState<string>();
 	const [slow, setSlow] = useState(false);
@@ -108,6 +111,7 @@ export function useDictation({
 		if (!open) return;
 		turn.current = 0;
 		moving.current = null;
+		setPressing(false);
 		setPhase("idle");
 		void provider.cancel(open).catch(() => undefined);
 	}, [provider]);
@@ -171,14 +175,22 @@ export function useDictation({
 		[provider, failed],
 	);
 
-	const toggle = useCallback(() => {
-		if (current.current === "opening") return release();
+	const toggle = useCallback((press?: Promise<boolean>) => {
+		if (current.current === "opening" || pressing) return release();
 		run(async () => {
 			if (current.current === "listening") return finish(null);
 			if (current.current !== "idle") return;
 			if (gone.current || !seen.current) return;
 			const opening = newTurn();
 			turn.current = opening;
+			if (press) {
+				setPressing(true);
+				void press.then((inside) => {
+					if (turn.current !== opening) return;
+					if (inside) setPressing(false);
+					else release();
+				});
+			}
 			setStatus(null);
 			setPhase("opening");
 			try {
@@ -186,8 +198,10 @@ export function useDictation({
 				// status round trip here would cost the beginning of the recording.
 				await provider.start(opening);
 			} catch (error) {
-				if (error !== "model_missing") throw error;
+				// A drag off should leave neither a question nor an error.
+				if (press) await press;
 				if (turn.current !== opening) return;
+				if (error !== "model_missing") throw error;
 				const read = await provider.status();
 				if (turn.current !== opening) return;
 				turn.current = 0;
@@ -199,7 +213,7 @@ export function useDictation({
 			// Released meanwhile, and perhaps before the app had heard of it.
 			else await provider.cancel(opening);
 		});
-	}, [provider, run, finish, release]);
+	}, [provider, run, finish, release, pressing]);
 
 	useLayoutEffect(() => {
 		if (held === undefined || locked) return;
@@ -276,6 +290,9 @@ export function useDictation({
 	}
 
 	useEffect(() => {
+		// Show Listening immediately, but don't preview or finish a turn
+		// the person can still discard by dragging off the button.
+		if (pressing) return;
 		const followReading = phase === "reading" && slow && provider.chooseFasterModel && !changing;
 		if (phase !== "downloading" && phase !== "listening" && !followReading) return;
 		let live = true;
@@ -329,7 +346,7 @@ export function useDictation({
 			live = false;
 			clearInterval(timer);
 		};
-	}, [phase, provider, failed, run, finish, slow, changing]);
+	}, [phase, provider, failed, run, finish, slow, changing, pressing]);
 
 	// A composer that goes away while it listens leaves no microphone open.
 	useEffect(() => {
@@ -347,7 +364,12 @@ export function useDictation({
 	const canToggle = available && (open || (!locked && phase === "idle" && held === undefined));
 	return {
 		available, canToggle, phase: held !== undefined ? "reading" : phase,
-		open, cancellable, slow, status, toggle, download, cancel,
+		open, cancellable, slow, status, toggle: () => toggle(), download, cancel,
+		// Read mayPrompt at press time. A successful start in another
+		// composer can clear it without re-rendering this one.
+		get startOnPress() {
+			return canToggle && !open && !provider.mayPrompt ? toggle : undefined;
+		},
 		chooseFasterModel: faster && select ? chooseFasterModel : undefined,
 		selectedFasterModel,
 		fasterError: faster && !changing && fasterError ? dictationModelSettingError(fasterError) : undefined,

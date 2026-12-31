@@ -11,7 +11,7 @@ import {
 	type DurableStateConvergence,
 } from "@/lib/persistence/durableWriteCoordinator";
 import { agentPinKey, pinnedAgents } from "@/lib/agents/agentPin";
-import { FIRST_START_HINTS, seenFirstStartHints } from "@/lib/onboarding/firstStartHistory";
+import { keepChosenDefaultProvider, keepSeenHints } from "@/lib/persistence/persistedUiPrefsConvergence";
 import type { PersistedAppState } from "@/lib/persistence/persistedAppState";
 import {
 	type PaneLayoutConvergenceContext,
@@ -65,16 +65,6 @@ const convergeNotifyPrefs: DurableFieldConvergence<NotifyPrefs> = (base, local, 
 		normalizedCommandMessagesOff(remote?.commandMessagesOff),
 	);
 	return { ...merged, commandMessagesOff: off === DURABLE_FIELD_MISSING ? [] : off };
-};
-
-/** A concurrent preference write cannot bring a retired invitation back. */
-const convergeUiPrefs: DurableFieldConvergence<PersistedAppState["uiPrefs"]> = (base, local, remote) => {
-	const merged = recordPolicy<PersistedAppState["uiPrefs"]>()(base, local, remote);
-	if (merged === DURABLE_FIELD_MISSING) return merged;
-	const present = [base, local, remote].filter((value): value is PersistedAppState["uiPrefs"] => typeof value !== "symbol");
-	if (!present.some((value) => value.firstStartHintsSeen !== undefined)) return merged;
-	const seen = new Set(present.flatMap(seenFirstStartHints));
-	return { ...merged, firstStartHintsSeen: FIRST_START_HINTS.filter((id) => seen.has(id)) };
 };
 
 function panelIds(layout: unknown): Set<string> | undefined {
@@ -821,7 +811,8 @@ const policies = {
 	fileTreeSelected: recordPolicy<PersistedAppState["fileTreeSelected"]>(),
 	terminalFontSize: convergeDurableCas,
 	terminalPrefs: recordPolicy<PersistedAppState["terminalPrefs"]>(),
-	uiPrefs: convergeUiPrefs,
+	uiPrefs: keepSeenHints(recordPolicy<PersistedAppState["uiPrefs"]>()),
+	defaultProviderUpgrade: convergeDurableCas,
 	notifyPrefs: convergeNotifyPrefs,
 	accounts: idEntityPolicy<PersistedAppState["accounts"][number]>(),
 	activeAccounts: recordPolicy<PersistedAppState["activeAccounts"]>(),
@@ -869,8 +860,10 @@ export const convergePersistedAppState: DurableStateConvergence<
 		agentConvergence.agents,
 		referenceConvergence.sshHosts,
 	);
+	const fields = convergeIndependentPersistedAppFields(base, local, remote);
+	keepChosenDefaultProvider(fields, base, local, remote);
 	return {
-		...convergeIndependentPersistedAppFields(base, local, remote),
+		...fields,
 		projects: referenceConvergence.projects,
 		pinnedProjects: convergeProtectedProjectPins(
 			base,

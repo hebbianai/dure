@@ -251,6 +251,13 @@ impl Listed {
         .unwrap();
     }
 
+    async fn timeline(&self) -> Value {
+        personal::query(&self.chat.state, None, &personal::latest(&self.dm))
+            .await
+            .unwrap()["answer"]["with"]
+            .clone()
+    }
+
     async fn row(&self) -> Value {
         let list = crate::workflow_tests::kept_notice_tests::recent(&self.chat.state).await;
         list["items"][0].clone()
@@ -314,6 +321,172 @@ impl Listed {
     /// The number of the conversation's newest message.
     async fn newest(&self) -> u64 {
         self.row().await["newest"]["seq"].as_u64().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn work_confirms_each_live_input_without_reading_or_replaying_the_queue() {
+    let mut listed = Listed::working().await;
+    let chat = &mut listed.chat;
+    let before = chat.conversation.message(
+        "other",
+        AgentTimelineMessageRoleV1::Assistant,
+        "Unrelated work",
+    );
+    chat.conversation.commit(&chat.state, vec![before]).await;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    for index in 1..=6 {
+        listed.write(&format!("question-{index}")).await;
+    }
+    listed
+        .chat
+        .provider
+        .lacks_steering
+        .store(true, Ordering::SeqCst);
+    listed.write("queued").await;
+    let page = listed.timeline().await;
+    assert_eq!(
+        page["messages"][6]["notDelivered"][0]["limit"],
+        "agent.step"
+    );
+    assert_eq!(page["receipts"][6], json!({"seq": 7, "status": "sent"}));
+    assert!(page.get("progress").is_none());
+    for seq in 1..=6 {
+        assert_eq!(
+            page["receipts"][seq - 1],
+            json!({"seq": seq, "status": "sent", "inSession": true})
+        );
+    }
+    assert_eq!(listed.timeline().await["receipts"], page["receipts"]);
+    let chat = &mut listed.chat;
+    for step in 0..=crate::agent_conversation_outcome::OUTCOME_TAIL_ROWS {
+        let update = chat.conversation.message(
+            &format!("update-{step}"),
+            AgentTimelineMessageRoleV1::Assistant,
+            "Private session note",
+        );
+        chat.conversation.commit(&chat.state, vec![update]).await;
+    }
+    let page = listed.timeline().await;
+    assert!(page["progress"]["activityAtMs"].is_i64());
+    assert!(page["progress"].get("summary").is_none());
+    for seq in 1..=6 {
+        assert_eq!(
+            page["receipts"][seq - 1],
+            json!({"seq": seq, "status": "read"})
+        );
+    }
+    assert_eq!(page["receipts"][6], json!({"seq": 7, "status": "sent"}));
+    assert_eq!(
+        listed
+            .opened
+            .reply_status(listed.dm.clone())
+            .await
+            .unwrap()
+            .unwrap()
+            .read,
+        0
+    );
+    assert_eq!(listed.chat.provider.heard().len(), 6);
+    assert_eq!(listed.chat.queue().await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_unreadable_input_or_retraction_omits_only_its_own_receipt() {
+    use crate::phone_hub::personal_route::mention_ids;
+    for retract in [false, true] {
+        let listed = Listed::working().await;
+        let chat = &listed.chat;
+        chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+        listed.write("first").await;
+        if retract {
+            listed.delete(1).await;
+        }
+        listed.write("second").await;
+        let delivery = listed
+            .opened
+            .message_deliveries(listed.dm.clone(), vec![1])
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|d| d.retracted() == retract)
+            .unwrap();
+        let ids = mention_ids(&listed.opened.organization, &delivery.id);
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(chat.state.store.database_path()),
+        )
+        .await
+        .unwrap();
+        let changed = sqlx::query(
+            "UPDATE agent_turn_effects SET intent_json = '{}'
+             WHERE interaction_session_id = ?1 AND client_message_id = ?2",
+        )
+        .bind(chat.conversation.binding.interaction_session_id.as_str())
+        .bind(ids.input_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+        pool.close().await;
+        let page = listed.timeline().await;
+        assert_eq!(
+            page["receipts"],
+            json!([
+                {"seq": 2, "status": "sent", "inSession": true}
+            ]),
+            "{page}"
+        );
+        if retract {
+            assert_eq!(page["agentDeliveries"][0]["retractionTaken"], false);
+        }
+    }
+}
+
+#[tokio::test]
+async fn work_drops_live_confirmation_on_edit_cancellation_or_runtime_change() {
+    for ending in ["edit", "cancel", "replace"] {
+        let mut listed = Listed::working().await;
+        listed
+            .chat
+            .provider
+            .lacks_steering
+            .store(false, Ordering::SeqCst);
+        listed.write("first").await;
+        assert_eq!(listed.timeline().await["receipts"][0]["inSession"], true);
+        let chat = &mut listed.chat;
+        match ending {
+            "edit" => {
+                let edit = dure_team::host::Command::Edit {
+                    conversation: listed.dm.clone(),
+                    seq: 1,
+                    body: "Changed words".into(),
+                    signed: None,
+                };
+                personal::command(&chat.state, None, &edit).await.unwrap();
+            }
+            "cancel" => {
+                let stop = chat
+                    .conversation
+                    .lifecycle("stop", AgentTimelineLifecycleStateV1::TurnCanceled);
+                chat.conversation.commit(&chat.state, vec![stop]).await;
+            }
+            _ => {
+                replace_runtime(
+                    &chat.state,
+                    &chat.conversation.binding,
+                    chat.provider.clone(),
+                )
+                .await
+            }
+        }
+        let page = listed.timeline().await;
+        assert_eq!(
+            page["receipts"][0],
+            json!({"seq": 1, "status": "sent"}),
+            "{ending}"
+        );
+        assert!(page.get("progress").is_none(), "{ending}");
+        assert_eq!(listed.chat.provider.heard().len(), 1);
     }
 }
 

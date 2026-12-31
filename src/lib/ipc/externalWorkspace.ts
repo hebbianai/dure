@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export type ExternalOpenTargetGroup = "finder" | "editor" | "terminal";
-export type ExternalOpenTargetCapability = "directory" | "project";
+type ExternalOpenTargetCapability = "directory" | "project";
 
 export interface ExternalOpenTarget {
 	id: string;

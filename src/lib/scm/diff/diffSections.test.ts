@@ -89,7 +89,7 @@ const SAMPLE = [
   "+y",
 ].join("\n");
 
-describe("splitDiffSections", () => {
+describe("splitDiffSections file paths for additions, deletions and renames", () => {
   it("splits a multi-file diff into sections keyed by new path", () => {
     const sections = splitDiffSections(SAMPLE);
     expect(sections.map((s) => s.file)).toEqual([

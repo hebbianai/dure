@@ -23,7 +23,7 @@ import {
   selectPluginSidebarContainer,
 } from "@/lib/plugins/pluginSidebarSelection";
 import { SIDEBAR_RAIL_WIDTH } from "@/lib/sidebar/windowSidebarState";
-import { useEffectiveSidebarTab } from "@/components/workspace/useInterfaceMode";
+import { useEffectiveSidebarTab } from "@/components/sidebar/useEffectiveSidebarTab";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 
 const LazyPluginSidebarContent = lazy(() =>
@@ -65,7 +65,6 @@ function SidebarSurfaceFallback() {
 export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
   const toggleSidebar = useWindowSidebarStore((state) => state.toggle);
   const sidebarOpen = useWindowSidebarStore((state) => state.open);
-  // Basic-mode downgrade shared with the rail — chip and panel agree.
   const sidebarTab = useEffectiveSidebarTab();
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 설정 청크 유휴 프리로드 — fallback 없는 lazy 모달이 첫 클릭에도 즉시 뜬다.

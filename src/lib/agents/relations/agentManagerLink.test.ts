@@ -3,6 +3,7 @@ import {
 	type AgentManagerLinkV1,
 	withReportedAgentManagerLinks,
 } from "@/lib/agents/relations/agentManagerLink";
+import { runReportsToOf } from "@/lib/agents/relations/agentRelationFacts";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
 
@@ -10,6 +11,15 @@ describe("withReportedAgentManagerLinks", () => {
 	const session = { sessionId: "s-1", workspaceId: "ws" };
 	const agent = (id: string, extra: Partial<Agent> = {}) =>
 		({ ...managedAgentFixture({ id }), ...extra }) as Agent;
+
+	it("gives the current lead time to answer and clears the override on return", () => {
+		const worker = agent("worker", {runParent:{agentId:"first"},managerChoice:{agentId:"listed"}});
+		expect(runReportsToOf([worker])(worker)).toBe("first");
+		const [moved] = withReportedAgentManagerLinks([worker],new Map([["worker",{noticeParentId:"second"}]]));
+		expect(runReportsToOf([moved])(moved)).toBe("second");
+		const [back] = withReportedAgentManagerLinks([moved],new Map([["worker",{leadNotTold:false}]]));
+		expect(runReportsToOf([back])(back)).toBe("first");
+	});
 
 	it("rewrites only the Agents whose reported facts change", () => {
 		const unchanged = agent("work-1", {

@@ -1210,6 +1210,7 @@ impl crate::workflow_launch::CredentialAwareWorkflowSessionLauncher for Response
 #[derive(Clone)]
 struct FixtureFailureLauncher {
     calls: Arc<AtomicUsize>,
+    detail: Option<String>,
 }
 
 impl crate::workflow_launch::CredentialAwareWorkflowSessionLauncher for FixtureFailureLauncher {
@@ -1220,9 +1221,14 @@ impl crate::workflow_launch::CredentialAwareWorkflowSessionLauncher for FixtureF
         _presentation_predecessor: Option<hmux_client::PresentationCheckpointPredecessor>,
     ) -> WorkflowSessionLaunchFutureV1 {
         let calls = Arc::clone(&self.calls);
+        let detail = self.detail.clone();
         Box::pin(async move {
             calls.fetch_add(1, Ordering::SeqCst);
-            Err(WorkflowSessionLaunchFailureV1::new("fixture_runtime_unavailable").unwrap())
+            Err(
+                WorkflowSessionLaunchFailureV1::new("fixture_runtime_unavailable")
+                    .unwrap()
+                    .with_detail(detail),
+            )
         })
     }
 }
@@ -2251,6 +2257,7 @@ async fn runtime_launch_failure_is_journaled_before_client_retry() {
     let prompt_calls = Arc::new(AtomicUsize::new(0));
     let launcher = FixtureFailureLauncher {
         calls: Arc::clone(&launch_calls),
+        detail: Some("the helper  stopped".into()),
     };
     let prompt_deliverer = FixturePromptDeliverer {
         calls: Arc::clone(&prompt_calls),
@@ -2278,8 +2285,9 @@ async fn runtime_launch_failure_is_journaled_before_client_retry() {
             stage: AgentSpawnStageV1::RuntimeLaunch,
             failed_attempt: 1,
             ref error_code,
+            error_detail: Some(ref detail),
             ..
-        } if error_code == "fixture_runtime_unavailable"
+        } if error_code == "fixture_runtime_unavailable" && detail == "the helper  stopped"
     ));
     assert_eq!(launch_calls.load(Ordering::SeqCst), 1);
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 0);
@@ -2291,6 +2299,50 @@ async fn runtime_launch_failure_is_journaled_before_client_retry() {
             .unwrap(),
         failed
     );
+}
+
+#[tokio::test]
+async fn a_start_failures_detail_is_masked_and_still_fits_the_receipt() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let planned = planned_prompt_spawn(&store).await;
+    let body = apply_body(&planned, "private prompt");
+    let key = ["sk-", "a1B2c3D4e5F6g7H8i9J0k1L2"].concat();
+    let quoted = format!("refused {key} {}", "https://me:pw@example.com ".repeat(3));
+    // As long as a receipt allows. The masked line is longer.
+    let detail = format!("{quoted}{}", "x".repeat(1024 - quoted.len()));
+    let launcher = FixtureFailureLauncher {
+        calls: Arc::default(),
+        detail: Some(detail),
+    };
+    let failed = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(execution(
+            &launcher,
+            &FixturePromptDeliverer {
+                calls: Arc::default(),
+                uncertain: false,
+            },
+            &FixturePromptActivityObserver::observed(),
+        )),
+    )
+    .await
+    .unwrap();
+
+    let AgentSpawnRecoveryDirectiveV1::RetryRequired {
+        error_detail: Some(kept),
+        ..
+    } = &failed.recovery
+    else {
+        panic!("{failed:?}")
+    };
+    assert!(kept.starts_with("refused [redacted] "), "{kept}");
+    assert!(!kept.contains(":pw@") && kept.contains("example.com"));
+    assert_eq!(kept.len(), 1024);
 }
 
 /// The Host started the provider with the prompt, then the Agent binding could

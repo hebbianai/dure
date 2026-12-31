@@ -5,6 +5,7 @@
 // out of storage. It carries the repository's coordinates (path, kind, host),
 // from which the window rebuilds the project.
 import type { Project } from "@/types";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import type { RepositoryLocation } from "@/lib/scm/repositoryLocation";
 import { openSourceControlWindow } from "@/lib/workspace/window/windows";
 
@@ -30,7 +31,7 @@ const OPENING_MS = 30_000;
 
 function publishScmDetail(request: Omit<ScmDetailRequest, "at">) {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ ...request, at: Date.now() }));
+    clientStorage.setItem(KEY, JSON.stringify({ ...request, at: Date.now() }));
   } catch {
     // storage 불가 환경(테스트 등)에서는 조용히 무시 — 창은 수동 탐색 가능
   }
@@ -63,8 +64,8 @@ function parse(raw: string | null): ScmDetailRequest | null {
  *  The request is taken out of storage, so a window opened afterwards starts
  *  without it, and so does this one when its page loads again. */
 export function consumeFreshScmDetail(): ScmDetailRequest | null {
-  const request = parse(localStorage.getItem(KEY));
-  localStorage.removeItem(KEY);
+  const request = parse(clientStorage.getItem(KEY));
+  clientStorage.removeItem(KEY);
   if (!request || performance.timeOrigin - request.at > OPENING_MS) return null;
   return request;
 }
@@ -77,7 +78,7 @@ export function onScmDetail(callback: (request: ScmDetailRequest) => void): () =
     if (event.key !== KEY) return;
     const request = parse(event.newValue);
     if (!request) return;
-    if (localStorage.getItem(KEY) === event.newValue) localStorage.removeItem(KEY);
+    if (clientStorage.getItem(KEY) === event.newValue) clientStorage.removeItem(KEY);
     callback(request);
   };
   window.addEventListener("storage", listener);

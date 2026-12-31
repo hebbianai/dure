@@ -5,7 +5,8 @@ import { t } from "@/lib/i18n";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import { backendProfileDeclares, listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import { reportsQuotaGroups } from "@/lib/usage/quotaGroup";
-import type { Provider } from "@/types";
+import type { Agent, Provider } from "@/types";
+import { AGENT_RUNTIME_MOVE_WHEN_IDLE_CAPABILITY } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 /** The provider an agent on `provider` can go on with, as the same agent
  * (#2857), in the view it has: another provider that takes a moved agent there.
@@ -88,6 +89,25 @@ export async function backendMovesAgent(
 	atRest = false,
 ): Promise<boolean | undefined> {
 	return backendDeclares(profileId, moveCapabilities(target, terminal, atRest));
+}
+
+/** The provider a phone may let `agent` go on with: only where the agent's
+ * backend, among the `profiles` this window knows, moves it at rest in the view
+ * it has and keeps a move until its turn ends, since a phone never stops work. */
+export function phoneProviderMoveTarget(
+	agent: Pick<Agent, "provider" | "interactionProfile" | "runtimeBinding">,
+	profileId: string | undefined,
+	profiles: Parameters<typeof backendProfileDeclares>[1],
+): Provider | undefined {
+	const terminal = agent.runtimeBinding?.runtime === "hmux_managed_v1";
+	if (!terminal && agent.interactionProfile?.kind !== "structured_protocol") return undefined;
+	const target = providerMoveTarget(agent.provider, "default", terminal);
+	if (!target || profileId === undefined) return undefined;
+	return [...moveCapabilities(target, terminal, true), AGENT_RUNTIME_MOVE_WHEN_IDLE_CAPABILITY].every((capability) =>
+		backendProfileDeclares(profileId, profiles, capability),
+	)
+		? target
+		: undefined;
 }
 
 /** Whether `profileId`'s backend declares all of `capabilities`; undefined

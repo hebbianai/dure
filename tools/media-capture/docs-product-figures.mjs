@@ -27,7 +27,6 @@ function fixtureFor(scene) {
   const scenario = JSON.parse(JSON.stringify(scenarioById(source)).replaceAll("/workspace/dure", "/workspace/launchpad"));
   scenario.captureStage = { schemaVersion: 1, mode: "full-frame" };
   scenario.viewport = viewport;
-  scenario.interfaceMode = scene === "settings" ? "basic" : "pro";
   scenario.terminalFontSize = 12;
   if (["workspace", "arrangement"].includes(scene)) {
     scenario.liveTerminalSize = { columns: 40, rows: 18 };

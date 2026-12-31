@@ -57,7 +57,6 @@ export function AutomationsPane() {
 		notes,
 		loading,
 		error,
-		pro,
 		refresh,
 	} = useAutomations();
 	const [editing, setEditing] = useState<AutomationEditing>();
@@ -173,7 +172,6 @@ export function AutomationsPane() {
 					authority={editing.authority}
 					schedule={editing.schedule}
 					note={notes.get(editing.schedule.scheduleId)}
-					pro={pro}
 					onSaved={refresh}
 					onClose={() => setEditing(undefined)}
 				/>
@@ -185,7 +183,6 @@ export function AutomationsPane() {
 						scheduleClient={client}
 						authority={editing.authority}
 						workflowId={editing.workflowId}
-						pro={pro}
 						onSaved={refresh}
 						onClose={() => setEditing(undefined)}
 					/>

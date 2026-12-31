@@ -85,6 +85,7 @@ export type PersistedAppState = {
   terminalFontSize: number;
   terminalPrefs: TerminalPrefs;
   uiPrefs: UiPrefs;
+  defaultProviderUpgrade?: "pending" | "moved";
   notifyPrefs: NotifyPrefs;
   projects: Project[];
   pinnedProjects: string[];
@@ -119,6 +120,7 @@ export function persistedSlice(
     terminalFontSize: state.terminalFontSize,
     terminalPrefs: state.terminalPrefs,
     uiPrefs: state.uiPrefs,
+    ...(state.defaultProviderUpgrade ? { defaultProviderUpgrade: state.defaultProviderUpgrade } : {}),
     notifyPrefs: state.notifyPrefs,
     projects: state.projects,
     pinnedProjects: state.pinnedProjects,
@@ -244,6 +246,8 @@ function providerBooleanRecord(
   ) as Partial<Record<Provider, boolean>>;
 }
 
+const LEGACY_MODE_KEY = "interfaceMode";
+
 function normalizeCanonicalPersistedState(
   value: unknown,
 ): HydratedPersistedAppState {
@@ -271,11 +275,13 @@ function normalizeCanonicalPersistedState(
   );
   uiPrefs.railViewsVersion = RAIL_VIEWS_EXPLICIT_VERSION;
   // Preferences of features that are gone.
+  delete uiPrefs[LEGACY_MODE_KEY];
   delete uiPrefs.surfaceOpacity;
   delete uiPrefs.slackTeamProfileId;
   const agentUpdateNotNow = normalizeAgentUpdateNotNow(uiPrefs.agentUpdateNotNow);
   if (agentUpdateNotNow) uiPrefs.agentUpdateNotNow = agentUpdateNotNow;
   else delete uiPrefs.agentUpdateNotNow;
+  if (typeof uiPrefs.localNetworkNoticeAnswered !== "boolean") delete uiPrefs.localNetworkNoticeAnswered;
   if (typeof uiPrefs.agentUpdateAutomatic !== "boolean") delete uiPrefs.agentUpdateAutomatic;
   if (typeof uiPrefs.appUpdateBeta !== "boolean") delete uiPrefs.appUpdateBeta;
   const reminder = normalizeAppUpdateReminder(uiPrefs.appUpdateReminder);
@@ -307,6 +313,7 @@ function normalizeCanonicalPersistedState(
   const sshHosts = Array.isArray(raw.sshHosts)
     ? (raw.sshHosts as SshHostConfig[]).map(normalizeSshHostCredential)
     : [];
+  const choice = uiPrefs.defaultProvider;
   const legacySkipPermissions = owns(raw, "skipPermissions")
     ? providerBooleanRecord(raw.skipPermissions)
     : undefined;
@@ -334,6 +341,11 @@ function normalizeCanonicalPersistedState(
       : DEFAULT_TERMINAL_FONT_SIZE,
     terminalPrefs: normalizeTerminalPrefs(raw.terminalPrefs),
     uiPrefs: { ...DEFAULT_UI_PREFS, ...uiPrefs } as UiPrefs,
+    defaultProviderUpgrade: raw.defaultProviderUpgrade === "pending" && choice === undefined
+      ? "pending"
+      : raw.defaultProviderUpgrade === "moved" && typeof choice === "string" && owns(PROVIDERS, choice)
+        ? "moved"
+        : undefined,
     notifyPrefs: normalizedNotifyPrefs(recordValue(raw.notifyPrefs)),
     projects,
     pinnedProjects: Array.isArray(raw.pinnedProjects)
@@ -361,10 +373,6 @@ export function migratePersistedState(
   value: unknown,
   fromVersion: number,
 ): HydratedPersistedAppState {
-  // Interface mode deliberately has no migration writer. Existing mode bytes
-  // stay intact, including `pro` values already stamped by the former v8
-  // migration. Their origin is now ambiguous, so a later selectable release
-  // may reopen Pro; adding provenance as a second preference is out of scope.
   const wired = migrateWiredUiDefaults(value, fromVersion);
   const sized = migrateSplitterSize(wired, fromVersion);
   const paned = migrateDefaultAgentPane(sized, fromVersion);
@@ -382,6 +390,10 @@ export function migratePersistedState(
       });
     }
   }
+  // v12 changed Auto. Keep the old choice until the local login list is complete.
+  // New installations never run this migration.
+  if (fromVersion < 12 && recordValue(raw.uiPrefs).defaultProvider === undefined)
+    raw.defaultProviderUpgrade = "pending";
   return normalizeCanonicalPersistedState(raw);
 }
 
@@ -442,7 +454,7 @@ function migrateDefaultAgentPane(value: unknown, fromVersion: number): unknown {
   if (fromVersion >= 11) return value;
   const raw = recordValue(value);
   const uiPrefs = recordValue(raw.uiPrefs);
-  if (uiPrefs.defaultAgentPane !== "terminal" || uiPrefs.interfaceMode === "pro") return value;
+  if (uiPrefs.defaultAgentPane !== "terminal" || uiPrefs[LEGACY_MODE_KEY] === "pro") return value;
   return {
     ...raw,
     uiPrefs: { ...uiPrefs, defaultAgentPane: DEFAULT_UI_PREFS.defaultAgentPane },
