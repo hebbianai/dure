@@ -1,0 +1,7 @@
+# The root is a project of its own. Without this file `pnpm -r`, which Dependabot
+# uses, also goes through every package.json below it, and there the root's
+# patchedDependencies have no package to apply to (#5485).
+# pnpm looks for this file upwards, so every folder below with its own
+# pnpm-lock.yaml needs one too. Otherwise an install there installs the root.
+packages:
+  - .
