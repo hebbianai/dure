@@ -46,7 +46,8 @@ fn timestamp(value: &Value) -> Option<i64> {
     )
 }
 
-fn stop(provider: &str, value: &Value) -> Option<Stop> {
+/// Decode a completed boundary. A Codex marker has no observed wait duration.
+pub fn stop(provider: &str, value: &Value) -> Option<Stop> {
     if provider == "codex" && value.get("type")? == "compacted" {
         // Adjacent timestamps include work. Only the boundary is known.
         let end = timestamp(value)?;
