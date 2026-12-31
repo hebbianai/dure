@@ -94,9 +94,13 @@ fn visible(text: &str) -> String {
     let emoji = |ch: char| !ch.is_ascii() && PICTOGRAPH.is_match(ch.encode_utf8(&mut [0; 4]));
     let mut shown = String::new();
     let mut chars = text.chars().peekable();
+    let mut previous = None;
     let mut after_emoji = false;
     while let Some(ch) = chars.next() {
-        let variation = ch == '\u{fe0f}' && after_emoji;
+        let variation = ch == '\u{fe0f}'
+            && (previous.is_some_and(emoji)
+                || (matches!(previous, Some('0'..='9' | '#' | '*'))
+                    && chars.peek() == Some(&'\u{20e3}')));
         let hidden = matches!(ch, '\u{034f}' | '\u{180b}'..='\u{180d}' | '\u{180f}'
             | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
         if hidden && !variation {
@@ -109,7 +113,8 @@ fn visible(text: &str) -> String {
         } else {
             shown.extend(ch.escape_debug());
         }
-        after_emoji = emoji(ch);
+        after_emoji = emoji(ch) || (variation && after_emoji);
+        previous = Some(ch);
     }
     shown
 }
@@ -456,25 +461,25 @@ async fn watch(app: AppHandle, ticket: String) {
     }
 }
 
-pub(super) fn result(app: &AppHandle, query: &Query, caller: &Caller, ticket: &str) -> Answer {
-    access(
-        app,
-        || {},
-        |book| {
-            update(app, |requests| {
-                let card = requests
-                    .cards
-                    .iter_mut()
-                    .find(|c| c.ticket == ticket)
-                    .ok_or("unavailable")?;
-                if !card.proposal.current(book) {
-                    card.withdraw();
-                }
-                Ok(card.collect(caller, &query.project, &query.connection_id))
-            })
-        },
-    )
-    .unwrap_or(Answer::Uncertain)
+// This runs inline on the relay. Never wait on the credential store or
+// leave a worker that can take the single-use answer after a busy reply.
+pub(super) fn result(state: &Mail, query: &Query, caller: &Caller, ticket: &str) -> Answer {
+    let Ok(owner) = state.owner.try_lock() else {
+        return Answer::Retry;
+    };
+    let Some(owner) = owner.as_ref() else {
+        return Answer::Uncertain;
+    };
+    let Ok(mut requests) = state.requests.try_lock() else {
+        return Answer::Retry;
+    };
+    let Some(card) = requests.cards.iter_mut().find(|c| c.ticket == ticket) else {
+        return Answer::Uncertain;
+    };
+    if !card.proposal.current(&owner.accounts) {
+        card.withdraw();
+    }
+    card.collect(caller, &query.project, &query.connection_id)
 }
 
 impl Proposal {
@@ -507,6 +512,26 @@ impl Proposal {
     }
 
     fn send(&self, app: &AppHandle) -> Option<Answer> {
+        let answer = self.attempt(app)?;
+        if matches!(answer, Answer::Reconnect) {
+            // Show Sign in again in Settings immediately. As on a read, let
+            // the relay return the reason before it drops the old grant.
+            return Some(access(app, || {}, |book| self.expire(book)).unwrap_or(Answer::Changed));
+        }
+        Some(answer)
+    }
+
+    fn expire(&self, book: &mut super::Accounts<impl super::accounts::Vault>) -> Result<Answer> {
+        super::finish(
+            book,
+            &self.connection,
+            self.revision,
+            true,
+            Err(oauth::Error::Reconnect),
+        )
+    }
+
+    fn attempt(&self, app: &AppHandle) -> Option<Answer> {
         let deadline = Instant::now() + Duration::from_secs(20);
         let token = match super::write_token(
             app,
@@ -576,8 +601,10 @@ impl Proposal {
     ) -> Answer {
         match response {
             Ok(answer) if current && sent => answer,
-            // A failed refresh stopped before write(). An unauthorized
-            // resource response here never invites another attempt.
+            // Local expiry or a rejected sign-in during tool discovery
+            // means no call went out. Never invite a repeat after handoff.
+            Err(oauth::Error::SignIn) => Answer::Reconnect,
+            Err(oauth::Error::Reconnect) if !sent => Answer::Reconnect,
             Err(oauth::Error::Forbidden | oauth::Error::Reconnect) => Answer::NoAccess,
             _ if sent => Answer::Uncertain,
             _ => Answer::Changed,
@@ -650,7 +677,7 @@ pub(crate) async fn app_write_answer(
 
 async fn notice(app: AppHandle, check: relay::Check, id: String, proposal: Arc<Proposal>) {
     // Retry only the idempotent inbox notice, never the service call.
-    for delay in [0, 1, 3, 10, 30] {
+    for delay in [0, 1, 3, 10, 30].into_iter().chain(std::iter::repeat(60)) {
         tokio::time::sleep(Duration::from_secs(delay)).await;
         if update(&app, |requests| {
             Ok(requests
@@ -716,7 +743,7 @@ mod tests {
 
     #[test]
     fn combining_marks_are_readable_but_hidden_direction_changes_are_visible() {
-        let text = "สวัสดี नमस्ते 👩‍💻 ❤️";
+        let text = "สวัสดี नमस्ते 👩‍💻 ❤️ ❤️‍🔥 🏳️‍🌈 1️⃣";
         assert_eq!(visible(text), text);
         for ch in [
             '\u{34f}',
@@ -852,6 +879,38 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_lookup_leaves_the_single_use_answer_alone() {
+        let state = Mail::default();
+        let p = proposal();
+        let ticket = {
+            let mut requests = state.requests.lock().unwrap();
+            let ticket = requests.insert(proposal()).unwrap();
+            requests.cards[0].finish(Answer::ToolResult(CustomToolResultV1 {
+                text: "saved".into(),
+            }));
+            ticket
+        };
+        let query = Query {
+            connection_id: p.connection.clone(),
+            project: p.project.clone(),
+            action: Action::FinishWrite {
+                caller: p.caller.clone(),
+                ticket: ticket.clone(),
+            },
+        };
+        let locked = state.owner.lock().unwrap();
+        assert!(matches!(
+            result(&state, &query, &p.caller, &ticket),
+            Answer::Retry
+        ));
+        drop(locked);
+        let mut requests = state.requests.lock().unwrap();
+        assert!(
+            matches!(requests.cards[0].collect(&p.caller, &p.project, &p.connection), Answer::ToolResult(value) if value.text == "saved")
+        );
+    }
+
+    #[test]
     fn a_full_answer_history_still_admits_another_agent() {
         let mut requests = Requests::default();
         for _ in 0..2 * MAX_REQUESTS {
@@ -898,6 +957,37 @@ mod tests {
                 Answer::Changed
             ));
         }
+    }
+
+    #[test]
+    fn expiry_after_waiting_enables_sign_in_and_leaves_the_ticket_readable() {
+        let mut p = proposal();
+        let (mut book, id) =
+            super::super::accounts::tests::custom_book(&p.address, p.project.clone());
+        p.connection = id.clone();
+        p.revision = book.find(&id).unwrap().revision;
+        let mut requests = Requests::default();
+        let _registration = requests.register(true);
+        requests.insert(p).unwrap();
+        let card = &mut requests.cards[0];
+        let p = card.press(true).unwrap().unwrap();
+        let answer = p.expire(&mut book).unwrap();
+        assert!(book.find(&id).unwrap().needs_sign_in);
+        assert!(!p.current(&book));
+        card.finish(answer);
+        card.withdraw();
+        assert!(matches!(
+            card.collect(&p.caller, &p.project, &id),
+            Answer::Reconnect
+        ));
+        assert!(matches!(
+            Proposal::outcome(Err(oauth::Error::Reconnect), false, true),
+            Answer::Reconnect
+        ));
+        assert!(matches!(
+            Proposal::outcome(Err(oauth::Error::SignIn), true, true),
+            Answer::Reconnect
+        ));
     }
 
     #[test]

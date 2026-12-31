@@ -222,7 +222,7 @@ fn read(
     live: &std::sync::Weak<writes::Relay>,
 ) -> Answer {
     if let Action::FinishWrite { caller, ticket } = &query.action {
-        return writes::result(app, &query, caller, ticket);
+        return writes::result(&app.state::<Mail>(), &query, caller, ticket);
     }
     let mut marks = None;
     let id = &query.connection_id;

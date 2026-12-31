@@ -556,7 +556,12 @@ pub(super) async fn dispatch(
     }
     // An expired sign-in removes the registration immediately. Report only
     // the refusal, without any account label or service data.
-    if name == REQUEST_WRITE && matches!(answer, Answer::Reconnect) {
+    if matches!(name, REQUEST_WRITE | FINISH_WRITE) && matches!(answer, Answer::Reconnect) {
+        if !state.is_mutation_authority()
+            || caller(state, peer, &body.session).await != Some(before)
+        {
+            return Err(lost());
+        }
         return Ok(json!({"schemaVersion":1,"connectionId":id,"status":"reconnect"}));
     }
     if caller(state, peer, &body.session).await != Some(before)

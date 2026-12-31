@@ -532,6 +532,9 @@ describe("connected apps over the MCP bridge", () => {
       await expect(execute("result", { ticket })).rejects.toThrow("Do not retry");
       expect(respond.mock.calls.filter(([r]) => r.operation === "apps.request_write")).toHaveLength(1);
       reply = { status: "reconnect", account: undefined };
+      expect(await execute("result", { ticket })).toEqual({
+        connectionId, status: "reconnect", guidance: expect.stringContaining("Nothing was sent"),
+      });
       expect(await execute("request", args)).toEqual({
         connectionId, status: "reconnect", guidance: expect.stringContaining("Reconnect in Apps"),
       });

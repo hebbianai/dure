@@ -397,7 +397,7 @@ fn expired_sign_in_stops_before_contacting_the_service() {
         Instant::now() + Duration::from_secs(5),
         || true,
     );
-    assert!(matches!(response, Err(Error::Reconnect)));
+    assert!(matches!(response, Err(Error::SignIn)));
 }
 
 fn send_tool() -> dure_app::app_sign_in::relay::CustomToolV1 {

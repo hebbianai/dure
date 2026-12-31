@@ -333,7 +333,8 @@ pub(in crate::mail) fn write(
     let check_sign_in = || {
         let at = now()?;
         if saved.expires_at.is_some_and(|end| at >= end) {
-            return Err(Error::Reconnect);
+            // Distinct from a 401 returned by tools/call after handoff.
+            return Err(Error::SignIn);
         }
         Ok(())
     };

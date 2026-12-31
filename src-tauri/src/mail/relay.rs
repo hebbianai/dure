@@ -372,6 +372,14 @@ where
                 .or_insert_with(|| Arc::new(Semaphore::new(1))),
         );
         let reply = match slot.try_acquire_owned() {
+            Ok(_permit)
+                if matches!(
+                    query.action,
+                    dure_app::app_sign_in::relay::ActionV1::FinishWrite { .. }
+                ) =>
+            {
+                reader(query, deadline.into_std())
+            }
             Ok(permit) => {
                 let run = reader.clone();
                 let handle = spawn_blocking(move || {
@@ -388,7 +396,7 @@ where
         if !verify(stream.get_ref()) {
             return None;
         }
-        let expired = asking && matches!(reply, Answer::Reconnect);
+        let expired = matches!(reply, Answer::Reconnect);
         send_reply(stream.get_mut(), compatible(reply, asking, updates)).await?;
         if expired {
             return None;
