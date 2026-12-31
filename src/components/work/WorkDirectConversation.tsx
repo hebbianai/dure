@@ -6,11 +6,9 @@ import { useClockValue } from "@/components/spaces/useNowTick";
 import { offerStands, startNote, startNoteReset } from "@/lib/work/startPlaceNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
-import { MessageSquarePlus, PanelRight, ScrollText, SquareChevronRight, SquareTerminal, X } from "lucide-react";
 import {
 	createContext,
 	type ReactNode,
-	type RefObject,
 	useCallback,
 	useContext,
 	useEffect,
@@ -24,7 +22,6 @@ import {
 import { flushSync } from "react-dom";
 import { KeptClear } from "@/components/agents/chat/ChatComposerShell";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
-import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { useAgentRevealTargets } from "@/components/agents/useNextUp";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
@@ -38,12 +35,10 @@ import {
 import { TeamAgentNow } from "@/components/team/TeamAgentNow";
 import { TeamAttachmentPreviewProvider } from "@/components/team/TeamAttachments";
 import { TeamComposer } from "@/components/team/TeamComposer";
-import { TeamDecidedCount, TeamDecisionsProvider } from "@/components/team/TeamDecisions";
+import { TeamDecisionsProvider } from "@/components/team/TeamDecisions";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
-import { IconButton } from "@/components/ui/icon-button";
-import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { WorkGiveSecret } from "@/components/work/WorkGiveSecret";
 import { partyAgentId } from "@/lib/work/conversationList";
@@ -52,10 +47,9 @@ import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
+import { WorkConversationHead } from "@/components/work/WorkConversationHead";
 import { WorkFirstBox, WorkConversationAway, WorkConversationEmpty, WorkConversationWait } from "@/components/work/WorkConversationWait";
-import { WorkScheduleNotice } from "@/components/work/WorkScheduleNotice";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
-import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { useWorkAnswerAsked } from "@/components/work/useWorkAnswerAsked";
 import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkSide";
@@ -67,9 +61,7 @@ import { WorkFirstDraftLeftover, WorkWriteFirst } from "@/components/work/WorkWr
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
 import { useWorkPersonalShell } from "@/components/work/useWorkSideTerminal";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
-import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import {
-	useAgentProjectName,
 	useBackendAgents,
 	useRowName,
 	type WorkRow,
@@ -419,7 +411,6 @@ function AgentWork({ row, agent, name, startMessage }: {
 		showTerminal && terminalOpen && readable
 			? () => setColumnTerminal(row.key, undefined)
 			: undefined;
-	const headRef = useRef<HTMLElement>(null);
 	const agentIds = useMemo(() => [agent.id], [agent.id]);
 	const target = useAgentRevealTargets(agentIds).get(agent.id);
 	const pane = target?.kind === "pane" ? target : undefined;
@@ -438,7 +429,6 @@ function AgentWork({ row, agent, name, startMessage }: {
 				<WorkConversationHead
 					row={row}
 					name={name}
-					headRef={headRef}
 					onOpenAbout={() => openSideTab(row.key, "about")}
 					onOpenTeam={() => openSideTab(row.key, "team")}
 					onOpenTerminal={showTerminal}
@@ -478,149 +468,6 @@ function AgentWork({ row, agent, name, startMessage }: {
 			)}
 		</WorkConversationArea>
 	);
-}
-
-/** One line: who, in which project, how many of its team work, and the way
- * to its work. With others open beside it, the way to its work is its icon
- * alone, and it closes. */
-function WorkConversationHead({
-	row,
-	name,
-	decided,
-	headRef,
-	onOpenAbout,
-	onOpenTeam,
-	onOpenTerminal,
-	terminalShown,
-	onHideTerminal,
-	onShowConversation,
-	onOpenShell,
-	onShowWork,
-	onStartMessage,
-}: {
-	row: WorkRow;
-	name: string;
-	/** The project its newest question was asked for: how many decisions
-	 * stand for it follows the project's name, and opens them. */
-	decided?: string;
-	headRef: RefObject<HTMLElement | null>;
-	onOpenAbout?: () => void;
-	onOpenTeam?: () => void;
-	/** Shows the agent's own terminal; absent for a Chat agent. */
-	onOpenTerminal?: () => void;
-	/** That terminal shows beside the conversation: the button is pressed, and
-	 * another press puts the side back. */
-	terminalShown?: boolean;
-	onHideTerminal?: () => void;
-	/** Goes back from the agent's terminal, while it stands in the
-	 * conversation's place. */
-	onShowConversation?: () => void;
-	/** Opens the person's own shell in the agent's folder. */
-	onOpenShell?: () => void;
-	onShowWork?: () => void;
-	onStartMessage?: () => void;
-}) {
-	const agent = row.agent?.app;
-	const project = useAgentProjectName(agent);
-	const close = useWorkColumnClose();
-	const working = useAgentManagedSummary(agent?.id ?? "")?.working ?? 0;
-	// One button for the terminal; the shell takes its place only for an agent
-	// that has none, and is in the title's menu for every other.
-	const terminal = onShowConversation
-		? {
-				slot: "work-show-conversation",
-				label: t("agents.nativeChat.conversation"),
-				Icon: ScrollText,
-				run: onShowConversation,
-			}
-		: onOpenTerminal
-			? {
-					slot: "work-open-terminal",
-					label: t("work.conversation.openTerminal"),
-					Icon: SquareTerminal,
-					pressed: terminalShown,
-					run: terminalShown && onHideTerminal ? onHideTerminal : onOpenTerminal,
-				}
-			: onOpenShell && {
-					slot: "work-open-shell",
-					label: t("work.side.terminal.open"),
-					Icon: SquareChevronRight,
-					run: onOpenShell,
-				};
-	const hasActions = working > 0 || terminal || onShowWork || onStartMessage;
-	const header = (
-		<header
-			ref={headRef}
-			className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline px-2"
-		>
-			<WorkConversationTitle
-				row={row}
-				name={name}
-				onOpenAbout={onOpenAbout}
-				onOpenPane={agent ? () => revealAgent(agent.id) : undefined}
-				onOpenTerminal={onOpenTerminal}
-				onOpenShell={onOpenShell}
-			/>
-			{project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>}
-			{decided && <TeamDecidedCount project={decided} />}
-			{hasActions && (
-				<div className="ml-auto flex shrink-0 items-center gap-2">
-					{working > 0 && onOpenTeam && (
-						<button
-							type="button"
-							onClick={onOpenTeam}
-							className="cursor-pointer rounded-sm px-1.5 py-0.5 text-meta font-medium text-status-run tabular-nums transition-opacity outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50"
-						>
-							{t("agents.row.managedWorking", { n: working })}
-						</button>
-					)}
-					{terminal && (
-						<ToolbarControl
-							data-slot={terminal.slot}
-							label={terminal.label}
-							icon={<terminal.Icon aria-hidden="true" className="size-3.5" />}
-							reveal={0}
-							aria-pressed={"pressed" in terminal ? terminal.pressed : undefined}
-							className="text-meta aria-pressed:bg-glass-tint-selected aria-pressed:text-foreground"
-							onClick={terminal.run}
-						>
-							{terminal.label}
-						</ToolbarControl>
-					)}
-					{onStartMessage && (
-						<ToolbarControl
-							label={t("team.sidebar.startDirectMessage")}
-							icon={<MessageSquarePlus aria-hidden="true" className="size-3.5" />}
-							className="text-meta"
-							onClick={onStartMessage}
-						>
-							{t("team.sidebar.startDirectMessage")}
-						</ToolbarControl>
-					)}
-					{onShowWork && (
-						<ToolbarControl
-							data-slot="work-show-work"
-							label={t("work.conversation.showWork")}
-							icon={<PanelRight aria-hidden="true" className="size-3.5" />}
-							status={t("work.conversation.showWork")}
-							className="text-meta"
-							onClick={onShowWork}
-						/>
-					)}
-				</div>
-			)}
-			{close && (
-				<IconButton
-					title={t("common.close")}
-					className={hasActions ? "-ml-1.5 shrink-0" : "ml-auto shrink-0"}
-					onClick={close}
-				>
-					<X />
-				</IconButton>
-			)}
-		</header>
-	);
-	return <>{header}<WorkScheduleNotice agent={agent} name={name} /></>;
 }
 
 /** Reads the workspace of the conversation shown from the start again, when
