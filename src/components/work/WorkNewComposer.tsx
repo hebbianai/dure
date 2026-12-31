@@ -54,7 +54,7 @@ import {
 	useComposerDrafts,
 } from "@/lib/team/composerDrafts";
 import { conversationKey } from "@/lib/team/teamModel";
-import { NEW_AGENT_DRAFT, appendNewAgentDraft, launchIntent } from "@/lib/work/newAgentDraft";
+import { NEW_AGENT_DRAFT, appendNewAgentDraft, launchIntent, type NewAgentChoices } from "@/lib/work/newAgentDraft";
 import { useWorkNewTerminal } from "./useWorkNewTerminal";
 import { usesIsolatedWorktree } from "@/lib/work/newAgentCheckout";
 import { WorkNewFolderMenu } from "./WorkNewFolderMenu";
@@ -66,7 +66,7 @@ import {
 } from "@/lib/work/startNewAgent";
 import { startFailureDetails } from "@/lib/agents/startStepFailure";
 import { useWorkNewQueueAction, type WorkNewQueueProps } from "./WorkNewQueueAction";
-import { workNewLaunchErrorText } from "./workNewLaunchError";
+import { staleWorkPreview, workNewLaunchErrorText } from "./workNewLaunchError";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { MAX_AGENT_DISPLAY_NAME_LENGTH } from "@/lib/agents/agentDisplayName";
 import { useNewAgentName } from "./useNewAgentName";
@@ -323,13 +323,25 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		: state.attempt
 			? Boolean(state.backendSetup)
 			: (!unfinished && state.auto?.missing && !state.auto.retryProfile) || kindWaiting || Boolean(refusal) || unavailable || (state.auto?.pending && !state.auto.enabled && !state.auto.checkingProfile));
+	function reportFailure(cause: unknown, request?: NewAgentChoices, refused = true) {
+		setCause(cause);
+		setFailedFor(request);
+		if (!request) {
+			setInstalled(undefined);
+			setError(undefined);
+			return;
+		}
+		const changed = refused && request.workLevel ? staleWorkPreview(cause, request.workLevel.kind) : undefined;
+		if (changed) state.auto.refreshPreview();
+		setError(changed ?? workNewLaunchErrorText(cause, hostName));
+	}
 	const queueAction = useWorkNewQueueAction(state, {
-		hostName, queue, queueSupported, onQueued, pickingFolderRef, mountedRef, inputRef: input,
+		queue, queueSupported, onQueued, pickingFolderRef, mountedRef, inputRef: input,
 		hide: Boolean(unsupported || cloud || terminal.waiting),
 		disabled: Boolean((state.choices.workLevel ? state.auto?.pending || !state.auto?.levels || (kindWaiting && !refusal) : state.auto?.missing) || state.auto?.retryProfile || (state.auto?.pending && !state.auto.enabled) || problem || attachments.pending || folderOpen || pickingFolder),
 		hasDraftContent: Boolean(shown.body.trim() || shown.files.length),
 		sending: draft.sending,
-		onFailure: (cause, failedFor, message) => { setCause(cause); setFailedFor(failedFor && { ...state.choices, ...failedFor }); setError(message); if (cause === undefined) setInstalled(undefined); },
+		onFailure: reportFailure,
 	});
 	const composerLocked = attachments.waitingForProfile || draft.sending || queueAction.queueing || Boolean(state.attempt);
 	useAreaFileDrops((files) => {
@@ -402,9 +414,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 			}
 			const unwrapped =
 				cause instanceof NewAgentNotStarted ? cause.cause : cause;
-			setCause(unwrapped);
-			setFailedFor(attempt);
-			setError(workNewLaunchErrorText(unwrapped, hostName));
+			reportFailure(unwrapped, attempt, cause instanceof NewAgentNotStarted);
 			changeDraft({ sending: false });
 		} finally {
 			setChecking(false);

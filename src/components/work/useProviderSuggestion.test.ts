@@ -29,7 +29,7 @@ afterEach(cleanup);
 
 it("previews the pins together on the selected host and separates direct and queued capability", async () => {
 	const workLevel = { kind: "hard", providerId: "codex", executionProfile: { kind: "provider_default" } } as const;
-	const selected = { ...choice, hostId: "remote", projectId: "project", autoProvider: true, workLevel,
+	const selected = { ...choice, hostId: "remote", projectId: "project", autoProvider: true, workLevel: { ...workLevel, levelRevision: 3 },
 		interactionPreference: "native_cli" as const, effort: "high" };
 	const host = testDureBackendProfile("studio", "ssh", { offersProviderChoice: true, offersWorkLevelChoice: true });
 	const remote = testDureBackendRouteAuthority("desk", "3", "studio");
@@ -136,7 +136,7 @@ it("asks once on closing setup and never replays an old refusal", async () => {
 	api.suggest.mockRejectedValueOnce(new Error("setup")).mockResolvedValueOnce({ provider: "antigravity" });
 	const { result } = renderHook(() => useProviderSuggestion(true, "local", choice, true));
 	await waitFor(() => expect(result.current.error).toBeDefined());
-	act(() => result.current.afterSetup());
+	act(() => result.current.refreshPreview());
 	await waitFor(() => expect(result.current.pick).toEqual({ provider: "antigravity" }));
 	expect(result.current.error).toBeUndefined();
 	expect(api.suggest).toHaveBeenCalledTimes(2);

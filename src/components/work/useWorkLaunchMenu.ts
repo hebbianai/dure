@@ -7,6 +7,7 @@ import { t } from "@/lib/i18n";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { autoPermission } from "@/lib/work/newAgentProvider";
+import { readProviderPreview } from "@/lib/work/providerPreview";
 import { refusedProviderChoice } from "@/lib/work/providerRefusal";
 import type { useWorkNew } from "./useWorkNew";
 
@@ -24,7 +25,6 @@ export function useWorkLaunchMenu(state: ReturnType<typeof useWorkNew>) {
 	const scope = auto?.levels && profile ? JSON.stringify([profile, hostId, projectId, interactionPreference, route, visit]) : undefined;
 	const key = scope && JSON.stringify([scope, permission]);
 	const [target, setTarget] = useState<{ key: string; authority: DureBackendRouteAuthorityV1 }>();
-	const [answers, setAnswers] = useState<{ key: string; levels: Partial<Record<WorkLevel, Answer>> }>();
 	const authority = scope && target?.key === scope ? target.authority : undefined;
 	const discover = field === "work" || field === "model" || field === "effort";
 	useEffect(() => {
@@ -40,23 +40,40 @@ export function useWorkLaunchMenu(state: ReturnType<typeof useWorkNew>) {
 		return () => { live = false; };
 	}, [hostId, scope, profile, discover, route]);
 	const entries = useLaunchCatalogs(authority, 0);
-	const ask = field === "work";
+	return {
+		entries, key, authority, onFieldOpen: setField,
+		close() { setField(undefined); setVisit((n) => n + 1); },
+	};
+}
+
+/** Mount only inside the work submenu, so Back also cancels pending reads. */
+export function useWorkLevelPreviews(
+	{ key, authority, entries }: ReturnType<typeof useWorkLaunchMenu>,
+	{ permission, projectId, interactionPreference }: ReturnType<typeof useWorkNew>["choices"],
+) {
+	const [answers, setAnswers] = useState<{ key: string; levels: Partial<Record<WorkLevel, Answer>> }>();
 	useEffect(() => {
-		if (!key || !authority || !ask) return;
-		let live = true;
+		if (!key || !authority) return;
+		const controller = new AbortController();
+		const { signal } = controller;
 		const levels: Partial<Record<WorkLevel, Answer>> = {};
 		const client = createAgentStartClient();
 		for (const kind of workLevels) {
-			void client.suggestWorkLevel({
-				workLevel: { kind }, permissionOverride: autoPermission(permission), projectId: projectId ?? undefined, interactionPreference,
-			}, authority).then((pick) => ({ pick }), (error: unknown) => ({ error })).then((answer) => {
-				if (!live) return;
+			const show = (answer: Answer) => {
+				if (signal.aborted) return;
 				levels[kind] = answer;
 				setAnswers({ key, levels: { ...levels } });
-			});
+			};
+			void readProviderPreview(signal, authority.target.source === "local", async () => {
+				const pick = await client.suggestWorkLevel({
+					workLevel: { kind }, permissionOverride: autoPermission(permission), projectId: projectId ?? undefined, interactionPreference,
+				}, authority);
+				show({ pick });
+				return undefined;
+			}, (error) => show({ error }));
 		}
-		return () => { live = false; };
-	}, [key, authority, ask, permission, projectId, interactionPreference]);
+		return () => controller.abort();
+	}, [key, authority, permission, projectId, interactionPreference]);
 	function preview(kind: WorkLevel) {
 		const answer = key && answers?.key === key ? answers.levels[kind] : undefined;
 		if (!answer) return { label: t("common.checking") };
@@ -69,9 +86,5 @@ export function useWorkLaunchMenu(state: ReturnType<typeof useWorkNew>) {
 			?.catalog?.models.find((m) => m.value === model)?.displayName;
 		return { label: [label ?? model, effort && effortLabel(effort)].filter(Boolean).join(" ") };
 	}
-	return {
-		entries, onFieldOpen: setField,
-		close() { setField(undefined); setVisit((n) => n + 1); },
-		previews: { hard: preview("hard"), medium: preview("medium"), easy: preview("easy") },
-	};
+	return { hard: preview("hard"), medium: preview("medium"), easy: preview("easy") };
 }

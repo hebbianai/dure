@@ -14,7 +14,7 @@ import { catalogUsageGroups, launchCatalogGroups } from "@/lib/agents/launchCata
 import { type LaunchModelGroup, selectedGroupUsage, workLabel } from "@/lib/agents/launchMenu";
 import { catalogEffortOptions, effortLabel } from "@/lib/agents/providerModels";
 import type { ProviderRefusalView } from "@/lib/work/providerRefusal";
-import { useWorkLaunchMenu } from "./useWorkLaunchMenu";
+import { useWorkLaunchMenu, useWorkLevelPreviews } from "./useWorkLaunchMenu";
 import { useLaunchCatalogSignIn } from "@/components/agents/useLaunchCatalogSignIn";
 import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
@@ -53,6 +53,14 @@ import type { useWorkNew } from "./useWorkNew";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 
 type NewState = ReturnType<typeof useWorkNew>;
+
+function WorkLevelOptions({ commands, state }: { commands: ReturnType<typeof useWorkLaunchMenu>; state: NewState }) {
+	const { choices, change } = state;
+	const previews = useWorkLevelPreviews(commands, choices);
+	return <LaunchWorkOptions level={choices.workLevel?.kind ?? null} previews={previews}
+		onSelect={(level) => level ? change({ workLevel: { kind: level } })
+			: change({ autoProvider: false, provider: choices.provider, model: null, effort: null })} />;
+}
 
 /** The existing launch catalog and login choices, arranged in one menu. */
 export function WorkNewRunLine({
@@ -121,7 +129,7 @@ export function WorkNewRunLine({
 	const host =
 		hosts.find((host) => host.id === choices.hostId)?.name ??
 		t("common.backend.thisComputer");
-	const other = useLaunchCatalogSignIn(commands.entries, host, () => state.auto.afterSetup());
+	const other = useLaunchCatalogSignIn(commands.entries, host, () => state.auto.refreshPreview());
 	const signIn = useBackendSignIn({
 		provider: choices.provider,
 		backend:
@@ -459,9 +467,7 @@ export function WorkNewRunLine({
 				rows={{
 					work: auto?.levels && !pickDuringCheck ? {
 						value: workLabel(kind ?? null),
-						content: <LaunchWorkOptions level={kind ?? null} previews={commands.previews}
-							onSelect={(level) => level ? change({ workLevel: { kind: level } })
-								: change({ autoProvider: false, provider: choices.provider, model: null, effort: null })} />,
+						content: <WorkLevelOptions commands={commands} state={state} />,
 					} : undefined,
 					model: { value: automatic && !kind ? t("settings.general.defaultProvider.auto") : currentModel, content: modelContent },
 					effort: !pickDuringCheck && !choices.cloud && (kind || levelEfforts.length > 0 || choices.effort) ? {

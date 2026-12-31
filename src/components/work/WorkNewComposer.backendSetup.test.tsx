@@ -7,7 +7,7 @@ import {
 	screen,
 	within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { setLang, t } from "@/lib/i18n";
 import {
 	type BackendActionOutcome,
@@ -15,7 +15,10 @@ import {
 	setupDureBackend,
 } from "@/lib/ipc/dureBackendActions";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
-import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
+import { DureBackendRequestError, resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
+import * as startClient from "@/lib/ipc/dureAgentStart";
+import * as projectBackend from "@/lib/agents/projectBackend";
 import { readProviderCatalog } from "@/lib/ipc/providerCatalog";
 import {
 	startBackendSetup,
@@ -28,7 +31,7 @@ import {
 	NEW_AGENT_DRAFT,
 	type NewAgentChoices,
 } from "@/lib/work/newAgentDraft";
-import { NewAgentNotStarted } from "@/lib/work/startNewAgent";
+import { NewAgentNotStarted, prepareNewAgentStart } from "@/lib/work/startNewAgent";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useStore } from "@/store";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
@@ -176,6 +179,86 @@ beforeEach(() => {
 	useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => note);
 });
 afterEach(cleanup);
+
+it.each([
+	["Send", "list"], ["Send", "generation"], ["queue", "list"], ["queue", "generation"],
+] as const)("refreshes a refused %s after a changed %s and waits for another press", async (action, changed) => {
+	onTestFinished(() => { vi.restoreAllMocks(); });
+	read.mockResolvedValue([{ ...profile, offersProviderChoice: true, offersWorkLevelChoice: true, offersQueuedWorkLevelChoice: true }]);
+	const first = testDureBackendRouteAuthority("build", "generation", profile.id);
+	const second = changed === "generation" ? testDureBackendRouteAuthority("build", "next", profile.id) : first;
+	const resolve = vi.spyOn(projectBackend, "resolveProjectBackend").mockResolvedValue(first);
+	const pick = (model: string, levelRevision: number) => ({
+		provider: "codex", profile: { kind: "provider_default" }, model, levelRevision, effort: "high",
+		notice: { reason: "room", window: "weekly", leftPercent: 55 },
+	});
+	const updated = deferred<ReturnType<typeof pick>>();
+	const suggest = vi.fn().mockResolvedValueOnce(pick("River", 4)).mockReturnValue(updated.promise);
+	vi.spyOn(startClient, "createAgentStartClient").mockReturnValue({ ...startClient.createAgentStartClient(), suggestWorkLevel: suggest });
+	const workLevel = { kind: "hard" } as const;
+	useWorkNewStore.setState({ choices: { ...choices, reportsTo: null, autoProvider: true, workLevel, model: null } });
+	const queue = vi.fn();
+	const sendNow = action === "Send";
+	const requested = sendNow ? launch : queue;
+	requested.mockImplementationOnce(async (request) => {
+		resolve.mockResolvedValue(second);
+		try {
+			if (changed === "generation") await prepareNewAgentStart(request);
+			else if (sendNow) throw new DureAgentRunError("agent_spawn_revision_conflict", "Conflict");
+			else throw new DureBackendRequestError("agent_spawn_revision_conflict", "Conflict",
+				{ kind: "operation", disposition: "terminal" });
+		} catch (error) {
+			throw sendNow ? new NewAgentNotStarted(error) : error;
+		}
+		throw new Error("Expected the old backend generation to be rejected");
+	}).mockRejectedValueOnce(new Error("Another refusal"));
+	render(<WorkNewComposer launch={launch} queue={queue} queueSupported />);
+	await act(async () => {});
+	const press = () => sendNow ? send() : button(t("work.new.startWhenRoom"));
+	expect(button(t("work.new.runSettings")).textContent).toContain("River");
+	await act(async () => void fireEvent.click(press()));
+	expect(requested.mock.calls[0]?.[0]).toMatchObject({
+		workLevel: { ...workLevel, levelRevision: 4 }, workLevelRoute: first, effort: "high",
+	});
+	expect(suggest).toHaveBeenCalledTimes(2);
+	expect(suggest.mock.lastCall?.[1]).toEqual(second);
+	expect(box().value).toBe(note.body);
+	if (changed === "list") expect(document.body.textContent).toContain("The list for Hard changed. Check the new choice and try again.");
+	await act(async () => void fireEvent.click(press()));
+	expect(requested).toHaveBeenCalledOnce();
+	await act(async () => updated.resolve(pick("Stone", 5)));
+	expect(button(t("work.new.runSettings")).textContent).toContain("Stone");
+	expect(requested).toHaveBeenCalledOnce();
+	await act(async () => void fireEvent.click(press()));
+	expect(requested).toHaveBeenCalledTimes(2);
+	expect(requested.mock.calls[1][0]).toMatchObject({
+		workLevel: { ...workLevel, levelRevision: 5 }, workLevelRoute: second, effort: "high", body: note.body,
+	});
+	expect(sendNow ? queue : launch).not.toHaveBeenCalled();
+});
+
+it("keeps the chosen permission in New after queuing a kind and clears the one-start pins", async () => {
+	onTestFinished(() => { vi.restoreAllMocks(); });
+	read.mockResolvedValue([{ ...profile, offersProviderChoice: true, offersWorkLevelChoice: true, offersQueuedWorkLevelChoice: true }]);
+	vi.spyOn(projectBackend, "resolveProjectBackend").mockResolvedValue(testDureBackendRouteAuthority("build", "generation", profile.id));
+	vi.spyOn(startClient, "createAgentStartClient").mockReturnValue({
+		...startClient.createAgentStartClient(),
+		suggestWorkLevel: vi.fn().mockResolvedValue({ provider: "codex", model: "River", effort: "high", levelRevision: 4,
+			profile: { kind: "provider_default" }, notice: { reason: "only_login" } }),
+		suggestProvider: vi.fn().mockResolvedValue({ provider: "codex", profile: { kind: "provider_default" }, notice: { reason: "only_login" } }),
+	});
+	useWorkNewStore.setState({ choices: { ...choices, permission: "auto_edit", reportsTo: null, autoProvider: true, model: null,
+		workLevel: { kind: "hard", providerId: "codex", executionProfile: { kind: "provider_default" } },
+	} });
+	const queue = vi.fn().mockResolvedValue({ profileId: profile.id, outcome: { kind: "already_started" } });
+	render(<WorkNewComposer launch={launch} queue={queue} queueSupported />);
+	await act(async () => {});
+	await act(async () => void fireEvent.click(button(t("work.new.startWhenRoom"))));
+	expect(queue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ permission: "auto_edit", effort: "high" }));
+	expect(useWorkNewStore.getState().choices).toMatchObject({
+		permission: "auto_edit", autoProvider: true, workLevel: undefined, workLevelRoute: undefined, effort: null,
+	});
+});
 
 async function show() {
 	const view = render(<WorkNewComposer launch={launch} />);

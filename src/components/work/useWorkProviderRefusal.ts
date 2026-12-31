@@ -36,7 +36,7 @@ export function useWorkProviderRefusal(
 			onClosed: () => {
 				setCause(undefined);
 				setError(undefined);
-				state.auto.afterSetup();
+				state.auto.refreshPreview();
 			},
 		} : undefined;
 	return { refusal, refusedStart, localSetup, unfinished: unfinished && sameStart };

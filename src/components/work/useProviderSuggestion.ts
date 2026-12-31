@@ -1,35 +1,18 @@
 import { useDureBackendAnsweredSince } from "@/lib/ipc/dureBackendAnswers";
-import { BACKEND_WAIT_MS, backendRequestWait } from "@/lib/ipc/dureBackend";
 import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
-import { onLocalBackendUp, usePreviousBackendStore } from "@/lib/platform/previousBackend";
-import { providerCheckIncomplete } from "../../../cli/lib/contracts/launch-provider.mjs";
+import { readProviderPreview } from "@/lib/work/providerPreview";
 import { useEffect, useRef, useState } from "react";
 import { resolveProjectBackend } from "@/lib/agents/projectBackend";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import { listDureBackendProfiles, type DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import { autoPermission } from "@/lib/work/newAgentProvider";
 import { refusedProviderChoice } from "@/lib/work/providerRefusal";
-import type { NewAgentChoices } from "@/lib/work/newAgentDraft";
+import { type NewAgentChoices, workLevelPins } from "@/lib/work/newAgentDraft";
 
 type Suggestion = Awaited<ReturnType<ReturnType<typeof createAgentStartClient>["suggestProvider"]>>;
 
 type LevelSuggestion = Awaited<ReturnType<ReturnType<typeof createAgentStartClient>["suggestWorkLevel"]>>;
 type Route = NonNullable<Awaited<ReturnType<typeof resolveProjectBackend>>>;
-
-/** Only the read-only preview has this cadence. Send owns its own deadline. */
-function waitForPreview(signal: AbortSignal, local: boolean) {
-	return new Promise<void>((resolve) => {
-		const timer = setTimeout(done, 1000);
-		const unsubscribe = local ? onLocalBackendUp(done) : undefined;
-		signal.addEventListener("abort", done, { once: true });
-		function done() {
-			clearTimeout(timer);
-			unsubscribe?.();
-			signal.removeEventListener("abort", done);
-			resolve();
-		}
-	});
-}
 
 /** One question per choice of target and permissions, independent of the
  * draft text. A late answer cannot replace a manual pick or another host. */
@@ -45,7 +28,9 @@ export function useProviderSuggestion(
 	const project = choices.projectId ?? undefined;
 	const interaction = choices.interactionPreference;
 	const permission = autoPermission(choices.permission);
-	const level = choices.workLevel;
+	// A restored attempt can still carry the old list revision. Only the
+	// person's explicit pins belong to the next read.
+	const level = workLevelPins(choices.workLevel);
 	const effort = level ? choices.effort ?? undefined : undefined;
 	const target = open && !choices.cloud && !choices.cloudIfPossible && (!choices.reportsTo || level) && profile ? profile : undefined;
 	const [answer, setAnswer] = useState<{ key: string; pick?: Suggestion | LevelSuggestion; route?: Route; error?: unknown; wrongRoute?: boolean }>();
@@ -78,9 +63,9 @@ export function useProviderSuggestion(
 	const levels = supported && entry?.offersWorkLevelChoice === true;
 	const queuedLevels = levels && entry?.offersQueuedWorkLevelChoice === true;
 	const enabled = supported && wantAuto && (!level || levels);
-	const [setupRevision, setSetupRevision] = useState(0);
+	const [previewRevision, setPreviewRevision] = useState(0);
 	const paused = useRef<string | undefined>(undefined);
-	const key = enabled ? JSON.stringify([host, target, project, permission, interaction, setupRevision, level, effort]) : undefined;
+	const key = enabled ? JSON.stringify([host, target, project, permission, interaction, previewRevision, level, effort]) : undefined;
 	useEffect(() => {
 		// Send takes over. Its answer, including a refusal, belongs to this
 		// intent. Releasing the draft must not start a new round of reads.
@@ -101,51 +86,33 @@ export function useProviderSuggestion(
 			await previous;
 			if (signal.aborted) return;
 			let partialOn: Route | undefined;
-			let silentSince = Date.now();
-			while (!signal.aborted) {
-				let askedOn: Route | undefined;
-				try {
-					const route = await resolveProjectBackend(host ? { kind: "ssh", sshHostId: host } : { kind: "local" });
-					if (signal.aborted) return;
-					if (!route || route.profileId !== target) {
-						setAnswer({ key, wrongRoute: true });
-						return;
-					}
-					if (partialOn && !sameDureBackendRouteAuthority(partialOn, route)) {
-						setAnswer({ key, wrongRoute: true });
-						return;
-					}
-					askedOn = route;
-					const client = createAgentStartClient();
-					const pick = level
-						? await client.suggestWorkLevel({
-							workLevel: level, effort, projectId: project, permissionOverride: permission, interactionPreference: interaction,
-						}, route)
-						: await client.suggestProvider(permission, route, project, interaction);
-					if (signal.aborted) return;
-					setAnswer({ key, pick, route });
-					if (partialOn || !pick.notice?.leftOut?.length) return;
-					partialOn = route;
-				} catch (error) {
-					if (signal.aborted) return;
-					const code = error instanceof Error && "code" in error ? error.code : undefined;
-					const checking = providerCheckIncomplete(code);
-					const wait = backendRequestWait(code);
-					const { start, updatingData } = usePreviousBackendStore.getState().shown;
-					const startup = !host && (start === "starting" || updatingData) && wait === "unreachable";
-					// A partial result is usable now. One follow-up can improve it,
-					// but repeated checking or silence must not replace it with an error.
-					if (partialOn && (checking || wait)) return;
-					// An explicit checking response proves the host is answering.
-					// An unanswered transport gets only the normal Work wait window.
-					if (checking) silentSince = Date.now();
-					else if ((!startup && wait !== "waiting") || Date.now() - silentSince >= BACKEND_WAIT_MS) {
-						setAnswer({ route: askedOn, key, error });
-						return;
-					}
+			let askedOn: Route | undefined;
+			await readProviderPreview(signal, !host, async () => {
+				askedOn = undefined;
+				const route = await resolveProjectBackend(host ? { kind: "ssh", sshHostId: host } : { kind: "local" });
+				if (signal.aborted) return;
+				if (!route || route.profileId !== target) {
+					setAnswer({ key, wrongRoute: true });
+					return;
 				}
-				await waitForPreview(signal, !host);
-			}
+				if (partialOn && !sameDureBackendRouteAuthority(partialOn, route)) {
+					setAnswer({ key, wrongRoute: true });
+					return;
+				}
+				askedOn = route;
+				const client = createAgentStartClient();
+				const pick = level
+					? await client.suggestWorkLevel({
+						workLevel: level, effort, projectId: project, permissionOverride: permission, interactionPreference: interaction,
+					}, route)
+					: await client.suggestProvider(permission, route, project, interaction);
+				if (signal.aborted) return;
+				setAnswer({ key, pick, route });
+				if (pick.notice?.leftOut?.length) {
+					partialOn = route;
+					return "partial";
+				}
+			}, (error) => setAnswer({ route: askedOn, key, error }));
 		})();
 		return () => controller.abort();
 	}, [key, target, host, project, permission, interaction, preparing]);
@@ -164,7 +131,7 @@ export function useProviderSuggestion(
 		...(retryProfile ? { retryProfile } : {}),
 		...(checkingProfile ? { checkingProfile: true } : {}),
 		...(current?.older ? { older: true } : {}),
-		afterSetup: () => setSetupRevision((value) => value + 1),
+		refreshPreview: () => setPreviewRevision((value) => value + 1),
 		enabled,
 		pending,
 		missing: unavailable || !!latest?.wrongRoute || !!refusedProviderChoice(latest?.error),

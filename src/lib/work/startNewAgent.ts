@@ -117,7 +117,8 @@ export async function prepareNewAgentStart(
 	);
 	if (!route) throw new Error(t("work.new.backendRequired"));
 	if (request.workLevelRoute && !sameDureBackendRouteAuthority(request.workLevelRoute, route))
-		throw new Error(t("ipc.dureBackend.generationChanged"));
+		throw new DureBackendRequestError("backend_transport_authority_changed",
+			t("ipc.dureBackend.generationChanged"), { kind: "authority_changed" });
 	const project = state.projects.find(
 		(project) => project.id === request.projectId,
 	);

@@ -17,7 +17,12 @@ import type { useWorkNew } from "./useWorkNew";
 import { useStore } from "@/store";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { effortLabel } from "@/lib/agents/providerModels";
-import { closeLaunchMenu } from "@/test/launchMenu";
+import { closeLaunchMenu, openLaunchRow } from "@/test/launchMenu";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { momentLabel } from "@/lib/ui/moment";
+import * as startClient from "@/lib/ipc/dureAgentStart";
+import * as catalogs from "@/components/agents/useLaunchCatalogs";
 import { WorkNewFolderMenu } from "./WorkNewFolderMenu";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 
@@ -494,7 +499,7 @@ describe("signing in on a server (#3940)", () => {
 it("offers Auto first only with support and uses the target preview", async () => {
 	const shown = newState(false, { kind: "own" });
 	shown.auto = {
-		afterSetup: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, enabled: true, supported: true, missing: false, pending: false, error: undefined,
+		refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, enabled: true, supported: true, missing: false, pending: false, error: undefined,
 		pick: { provider: "codex", profile: { kind: "provider_default" },
 			notice: { reason: "room", window: "weekly", leftPercent: 77 } },
 	};
@@ -510,12 +515,82 @@ it("offers Auto first only with support and uses the target preview", async () =
 	expect(item(t("work.new.account"))).toBeNull();
 });
 
+describe("work previews in the open menu", () => {
+	const suggest = vi.fn();
+	const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+	const row = (name: string) => screen.getByRole("menuitemradio", { name }).textContent;
+	const checking = Object.assign(new Error("Checking"), { code: "agent_spawn_provider_checking" });
+	beforeEach(() => {
+		vi.useFakeTimers();
+		suggest.mockReset();
+		const client = startClient.createAgentStartClient();
+		vi.spyOn(startClient, "createAgentStartClient").mockReturnValue({ ...client, suggestWorkLevel: suggest });
+		vi.spyOn(catalogs, "useLaunchCatalogs").mockReturnValue([]);
+	});
+	afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+	function open() {
+		const shown = newState(false, { kind: "own" });
+		shown.auto = {
+			refreshPreview: vi.fn(), levels: true, queuedLevels: true, levelPick: undefined,
+			route: testDureBackendRouteAuthority("desk", "one"),
+			enabled: true, supported: true, missing: false, pending: false, pick: undefined, error: undefined,
+		};
+		const view = render(<WorkNewRunLine state={shown} disabled={false} />);
+		openLaunchRow(t("work.launch.work"));
+		return { shown, view };
+	}
+
+	it.each(["agent_spawn_provider_checking", "backend_transport_timeout"])(
+		"retries only the waiting row across two %s replies", async (code) => {
+			const reset = Date.now() + 3_600_000;
+			const full = new DureBackendRequestError("agent_spawn_no_provider_room", "No room",
+				{ kind: "operation", disposition: "terminal" }, { nextRoomAtMs: reset, logins: [{
+					providerId: "codex", executionProfile: { kind: "provider_default" },
+					reason: "limit", limit: { window: "weekly", resetsAtMs: reset },
+				}] });
+			let waits = 0;
+			suggest.mockImplementation(async ({ workLevel: { kind } }) => {
+				if (kind === "easy") throw full;
+				if (kind === "medium") return { model: "Stone", notice: { leftOut: [{}] } };
+				if (++waits <= 2) throw Object.assign(new Error("Waiting"), { code });
+				return { model: "River" };
+			});
+			open();
+			await tick(1000);
+			expect(row(t("work.launch.hard"))).toContain(t("common.checking"));
+			expect(row(t("work.launch.medium"))).toContain("Stone");
+			expect(row(t("work.launch.easy"))).toContain(t("work.launch.noRoomUntil", { time: momentLabel(reset, Date.now()) }));
+			await tick(1000);
+			expect(row(t("work.launch.hard"))).toContain("River");
+			await tick(10_000);
+			expect(suggest).toHaveBeenCalledTimes(5);
+			expect(suggest.mock.calls.slice(3)).toEqual([suggest.mock.calls[0], suggest.mock.calls[0]]);
+		},
+	);
+
+	it.each(["back", "close", "host"])("cancels waiting rows on %s", async (exit) => {
+		suggest.mockRejectedValue(checking);
+		const { shown, view } = open();
+		await tick(400);
+		expect(suggest).toHaveBeenCalledTimes(3);
+		if (exit === "host") {
+			view.rerender(<WorkNewRunLine disabled={false} state={{
+				...shown, choices: { ...shown.choices, hostId: "remote" }, profile: "remote",
+				auto: { ...shown.auto, route: testDureBackendRouteAuthority("studio", "two", "remote") },
+			}} />);
+		} else if (exit === "close") closeLaunchMenu();
+		else fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+		await tick(4000);
+		expect(suggest.mock.calls.filter(([, route]) => route.profileId === "local")).toHaveLength(3);
+	});
+});
+
 it("pins a registered account and keeps the effort on the same kind for this run", () => {
 	const shown = newState(false, { kind: "own" });
 	shown.choices.workLevel = { kind: "hard" };
 	shown.choices.effort = "high";
 	shown.auto = {
-		afterSetup: vi.fn(), levels: true, queuedLevels: false, levelPick: undefined, route: undefined,
+		refreshPreview: vi.fn(), levels: true, queuedLevels: false, levelPick: undefined, route: undefined,
 		enabled: true, supported: true, missing: false, pending: true, pick: undefined, error: undefined,
 	};
 	shown.accountChoices = [{ id: "home", name: "Home" }, { id: "other", name: "Other login" }];
@@ -538,7 +613,7 @@ it("hides a draft's kind and pinned account on a computer without level support"
 	const shown = newState(false, { kind: "own" });
 	shown.choices.workLevel = { kind: "hard", providerId: "codex", executionProfile: { kind: "provider_default" } };
 	shown.auto = {
-		afterSetup: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined,
+		refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined,
 		enabled: false, supported: true, missing: true, pending: false, pick: undefined, error: undefined,
 	};
 	render(<WorkNewRunLine state={shown} disabled={false} />);
@@ -552,7 +627,7 @@ it("hides a draft's kind and pinned account on a computer without level support"
 it("keeps the manual provider list when room is unknown", async () => {
 	const shown = newState(false, { kind: "own" });
 	shown.auto = {
-		afterSetup: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, enabled: true, supported: true, missing: true, pending: false, pick: undefined, error: new Error(),
+		refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, enabled: true, supported: true, missing: true, pending: false, pick: undefined, error: new Error(),
 	};
 	render(<WorkNewRunLine state={shown} disabled={false} />);
 	expect(screen.getByRole("status").textContent).toBe(t("work.new.providerUnknown"));
@@ -565,7 +640,7 @@ it("keeps the manual provider list when room is unknown", async () => {
 it("leaves Auto quiet and services pickable after a preview timeout without guessing a model", async () => {
 	const shown = newState(false, { kind: "own" });
 	shown.auto = {
-		afterSetup: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, enabled: true, supported: true, missing: false, pending: false, pick: undefined, error: new Error(),
+		refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, enabled: true, supported: true, missing: false, pending: false, pick: undefined, error: new Error(),
 	};
 	render(<WorkNewRunLine state={shown} disabled={false} />);
 	const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
@@ -581,7 +656,7 @@ it("leaves Auto quiet and services pickable after a preview timeout without gues
 it("shows only Auto when the reason is already above the box", () => {
 	const shown = newState(false, { kind: "own" });
 	shown.auto = {
-		afterSetup: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, enabled: true, supported: true, missing: true, pending: false, pick: undefined, error: new Error(),
+		refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, enabled: true, supported: true, missing: true, pending: false, pick: undefined, error: new Error(),
 	};
 	render(<WorkNewRunLine state={shown} refused disabled={false} />);
 	const trigger = screen.getByRole("button", { name: t("work.new.runSettings") });
@@ -687,7 +762,7 @@ describe("remote server effective approval mode and origin (#5222)", () => {
 			state: { status: "ready", resolved: { mode, origin: "backend_default" } },
 		}, permission);
 		state.auto = {
-			afterSetup: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, enabled: true, supported: true, missing: false, pending: false, error: undefined,
+			refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, enabled: true, supported: true, missing: false, pending: false, error: undefined,
 			pick: { provider: "claude", profile: { kind: "provider_default" }, notice: { reason: "only_login" } },
 		};
 		render(<WorkNewRunLine state={state} disabled={false} />);
@@ -864,7 +939,7 @@ it("keeps Auto checked during profile discovery and never shows the placeholder 
 	const shown = newState(false, { kind: "own" });
 	shown.choices.autoProvider = true;
 	shown.auto = {
-		afterSetup: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, enabled: false, supported: false, checkingProfile: true,
+		refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, enabled: false, supported: false, checkingProfile: true,
 		missing: false, pending: true, error: undefined, pick: undefined,
 	};
 	const view = render(<WorkNewRunLine state={shown} disabled={false} />);

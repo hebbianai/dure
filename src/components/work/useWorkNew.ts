@@ -41,7 +41,7 @@ import {
 import { useWorkNewStore, type NewAgentChoices } from "@/lib/work/workNewStore";
 import { useWorkConversations } from "./useWorkConversations";
 import { chosenCheckout, newAgentFolder } from "@/lib/work/newAgentCheckout";
-import { accountAtLimit, onlyCurrentLead } from "@/lib/work/newAgentDraft";
+import { accountAtLimit, onlyCurrentLead, workLevelPins } from "@/lib/work/newAgentDraft";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import type { QuickDispatchPrefill } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import type { Provider } from "@/types";
@@ -127,9 +127,9 @@ export function useWorkNew(observe = true) {
 			...automatic, autoProvider: true,
 			provider: auto.pick?.provider ?? providers.find((id) => id === saved.workLevel?.providerId) ?? saved.provider,
 			accountId: null, workLevelRoute: saved.workLevel ? auto.route : undefined,
-			...(saved.workLevel && auto.levelPick ? {
-				workLevel: { ...saved.workLevel, levelRevision: auto.levelPick.levelRevision },
-			} : {}),
+			workLevel: saved.workLevel && auto.levelPick
+				? { ...saved.workLevel, levelRevision: auto.levelPick.levelRevision }
+				: workLevelPins(saved.workLevel),
 		}
 		: state.attempt?.autoProvider
 			? { ...state.attempt, permission: autoPermission(state.attempt.permission) }
@@ -360,7 +360,8 @@ export function useWorkNew(observe = true) {
 				});
 				return;
 			}
-			if (saved.workLevel && patch.hostId === undefined && "effort" in patch && !patch.provider && !patch.model && !patch.autoProvider) {
+			if (auto.levels && saved.workLevel && patch.hostId === undefined && patch.accountId === undefined &&
+				"effort" in patch && !patch.provider && !patch.model && !patch.autoProvider) {
 				state.change(patch);
 				return;
 			}
