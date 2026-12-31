@@ -56,7 +56,7 @@ export function WorkAppWrite({ request, projectId, agent, stack }: {
 					</div>}
 					<pre className="select-text whitespace-pre-wrap rounded-md bg-muted p-2" dir="ltr">{request.arguments}</pre>
 					<p className="font-medium">{beforeProject}<bdi>{project}</bdi>{afterProject}</p>
-					<ErrorText>{failed && t("work.appWrite.unconfirmed")}</ErrorText>
+					<ErrorText>{failed && t("work.appWrite.uncertain")}</ErrorText>
 					<div className="mt-1 flex flex-wrap gap-2">
 						<Button type="button" size="sm" variant="outline" aria-disabled={held || undefined} disabled={busy}
 							onClick={(event) => { if (answers(event)) void answer(false); }}>
@@ -71,7 +71,7 @@ export function WorkAppWrite({ request, projectId, agent, stack }: {
 			) : (
 				<p role="status" className={status === "uncertain" ? "text-status-warn" : undefined}>
 					{t(`work.appWrite.${status}`, { agent })}
-					{answeredMs !== null && <span className="text-muted-foreground"> · {dayAndClockIn(currentLang(), answeredMs, today)}</span>}
+					{answeredMs !== null && (status === "allowed" || status === "denied" || status === "expired") && <span className="text-muted-foreground"> · {dayAndClockIn(currentLang(), answeredMs, today)}</span>}
 				</p>
 			)}
 		</section>

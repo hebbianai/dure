@@ -75,7 +75,7 @@ it("denies only the shown request and never repeats an unconfirmed answer", asyn
 	render(<WorkReviewAsks agent={agent} />);
 	stand();
 	await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("agents.chat.deny") })); });
-	expect(screen.getByRole("alert").textContent).toBe(t("work.appWrite.unconfirmed"));
+	expect(screen.getByRole("alert").textContent).toBe(t("work.appWrite.uncertain"));
 	fireEvent.click(allow());
 	expect(answer).toHaveBeenCalledExactlyOnceWith(request.id, false);
 });
