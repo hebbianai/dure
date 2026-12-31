@@ -520,3 +520,28 @@ it("keeps expired custom services private through reconnect and disconnect", asy
 	expect(screen.queryByText(custom.name)).toBeNull();
 	expect(action).toHaveBeenLastCalledWith("mail_disconnect", { id: renewed.id });
 });
+
+it("names the login before the grant and lets the person revoke even when the server is away", async () => {
+	const remote = { name: "Garden", server: "Cedar", user: "sprout", key: "e".repeat(64) };
+	const entry = { project: { ...garden, remote }, name: "Garden" };
+	projects.mockResolvedValue({ ...local, projects: [...local.projects, entry] });
+	show();
+	await screen.findByText("Studio");
+	fireEvent.keyDown(screen.getByRole("button", { name: t("settings.mail.add") }), { key: "Enter" });
+	const label = t("settings.apps.onServer", { name: "Garden", server: "Cedar" });
+	fireEvent.click(await screen.findByRole("menuitem", { name: label }));
+	const dialog = await screen.findByRole("alertdialog");
+	const question = t("settings.mail.serverQuestion", { project: "Garden", server: "Cedar", address: mail.address });
+	expect(dialog.textContent).toContain(t("settings.apps.serverGrant", { project: "Garden", server: "Cedar", user: "sprout", question }));
+	expect(action).not.toHaveBeenCalled();
+	projects.mockResolvedValue(local);
+	const used = { agent: "Robin", at: 1234 };
+	action.mockResolvedValueOnce({ connections: [{ ...mail, serverProjects: [{ ...garden, remote: { ...remote, used } }] }] });
+	fireEvent.click(within(dialog).getByRole("button", { name: t("settings.mail.add") }));
+	await screen.findByText(/Robin/);
+	expect(action).toHaveBeenCalledWith("mail_project", { id: mail.id, project: garden, server: remote.key, allow: true });
+	action.mockResolvedValueOnce({ connections: [mail] });
+	fireEvent.click(screen.getByRole("button", { name: t("settings.mail.remove", { project: label }) }));
+	await waitFor(() => expect(screen.queryByText(label)).toBeNull());
+	expect(action).toHaveBeenLastCalledWith("mail_project", { id: mail.id, project: garden, server: remote.key, allow: false });
+});

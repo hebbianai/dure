@@ -38,6 +38,7 @@ export const appsWriteTool = {
 
 const withdrawCapability = "apps.withdraw.v1";
 const writeCapability = "apps.write.v1";
+const serverCapability = "apps.server.v1";
 const opaqueId = (id) => typeof id === "string" && /^[0-9a-f]{32}$/u.test(id);
 const threadId = (id) => typeof id === "string" && /^[a-zA-Z0-9]{1,128}$/u.test(id);
 const issueId = (id) => typeof id === "string" && /^[a-zA-Z0-9-]{1,128}$/u.test(id);
@@ -104,22 +105,30 @@ const uncertain = "It may have been done. Do not retry the action. Check the ser
 // A failed lookup leaves the caller with a ticket it can still check.
 const lookupFailed = "Dure couldn't check this ticket. Do not retry the action. It may already have run. Check result again with this ticket when Dure reconnects.";
 
-function appResult(action, args, result, trackers, custom, writes) {
+function appResult(action, args, result, trackers, custom, writes, servers) {
   if (result?.schemaVersion !== 1) return;
+  if (servers && boundedText(result.disconnected, 512, { rejectC1: true })) {
+    const away = `Apps are on ${result.disconnected}, which isn't connected.`;
+    return args.ticket
+      ? { ...args, status: "unconfirmed", guidance: `${away} Check result with this ticket when it reconnects. Do not resubmit the action.` }
+      : { status: "disconnected", guidance: `${away} Try again when it is.` };
+  }
   if (action === "list") {
     const rows = result.connections;
-    if (!Array.isArray(rows) || rows.length > 65 + MAX_CUSTOM_ACCOUNTS || !rows.every(appAccount)) return;
+    if (!Array.isArray(rows) || rows.length > (servers ? 1024 : 65 + MAX_CUSTOM_ACCOUNTS) || !rows.every(appAccount)) return;
     const services = trackers || custom;
     const connections = [];
     let mailCount = 0, issueCount = 0, customCount = 0;
-    for (const { connectionId, account, service, writeRequests } of rows) {
+    for (const { connectionId, account, service, writeRequests, computer } of rows) {
+      const remote = servers && computer !== undefined;
+      if (remote && !boundedText(computer, 512, { rejectC1: true })) return;
       if (service === "custom" && custom) {
-        if (++customCount > MAX_CUSTOM_ACCOUNTS) return;
+        if (!remote && ++customCount > MAX_CUSTOM_ACCOUNTS) return;
       } else if (service === "issues" && trackers) {
-        if (++issueCount > 1) return;
-      } else if ((services ? service !== "mail" : service !== undefined) || ++mailCount > 64) return;
+        if (!remote && ++issueCount > 1) return;
+      } else if ((services ? service !== "mail" : service !== undefined) || (!remote && ++mailCount > 64)) return;
       const offer = writes && service === "custom" && writeRequests === true;
-      connections.push({ connectionId, account, ...(services && { service }), ...(offer && { writeRequests }) });
+      connections.push({ connectionId, account, ...(remote && { computer }), ...(services && { service }), ...(offer && { writeRequests }) });
     }
     return connections.length ? { connections } : { connections, guidance: appGuidance };
   }
@@ -240,14 +249,15 @@ async function requestApp(endpoint, action, args, environment, capability) {
       const custom = action === "list" && profile.expected.capabilities.includes(customCapability);
       const trackers = action === "list" && profile.expected.capabilities.includes(issuesCapability);
       const writes = custom && profile.expected.capabilities.includes(writeCapability);
+      const servers = profile.expected.capabilities.includes(serverCapability);
       sent = true;
       const { result } = await performBackendProfileRequest(profile, {
         operation: `apps.${action}`,
         requiredCapabilities: [capability, ...(trackers ? [issuesCapability] : []),
-          ...(custom ? [customCapability] : []), ...(writes ? [writeCapability] : [])],
+          ...(custom ? [customCapability] : []), ...(writes ? [writeCapability] : []), ...(servers ? [serverCapability] : [])],
         body: { schemaVersion: 1, session, ...args },
       }, { environment, clearResponse: true, maxResponseBytes: 2 * 1024 * 1024 });
-      const reply = appResult(action, args, result, trackers, custom, writes);
+      const reply = appResult(action, args, result, trackers, custom, writes, servers);
       if (reply) return reply;
     }
   } catch (error) {

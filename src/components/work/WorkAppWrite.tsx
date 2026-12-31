@@ -21,15 +21,19 @@ function Arguments({ request }: { request: AppWriteRequest }) {
 	return <pre className="select-text whitespace-pre-wrap rounded-md bg-muted p-2" dir="ltr">{request.arguments}</pre>;
 }
 
-export function WorkAppWrite({ request, requester, agentName: agent, stack }: {
+export function WorkAppWrite({ request, requester, agentName: localName, stack }: {
 	request: AppWriteRequest;
-	requester: Agent;
+	requester?: Agent;
 	agentName: string;
 	stack: readonly string[];
 }) {
 	const { id, name, address, tool, description, status, answeredMs } = request;
 	const checkout = useWorkAgentProject(requester);
-	const project = (checkout?.kind === "local" && checkout.name) || request.projectId;
+	const { remote } = request;
+	const agent = remote ? t("settings.apps.onServer", { name: remote.agent, server: remote.server }) : localName;
+	const project = remote ? t("settings.apps.onServer", { name: remote.project, server: remote.server })
+		: (checkout?.kind === "local" && checkout.name) || request.projectId;
+	const canSave = !remote && !request.repeat;
 	const heading = useId();
 	const today = useLocalDayTick();
 	const [busy, setBusy] = useState(false);
@@ -66,6 +70,7 @@ export function WorkAppWrite({ request, requester, agentName: agent, stack }: {
 			{status === "waiting" ? (
 				<>
 					<p className="text-status-warn">{beforeAgent}<bdi>{agent}</bdi>{afterAgent}</p>
+					{remote && <p className="text-muted-foreground">{t("work.appWrite.serverNames", { server: remote.server })}</p>}
 					{request.toolChanged && <p className="text-status-warn">{t("work.appWrite.toolChanged")}</p>}
 					{request.repeat && <p className="text-status-warn">{t("work.appWrite.repeat")}</p>}
 					{description && <div>
@@ -73,7 +78,7 @@ export function WorkAppWrite({ request, requester, agentName: agent, stack }: {
 						<p className="whitespace-pre-wrap" dir="auto">{description}</p>
 					</div>}
 					<Arguments request={request} />
-					{!request.repeat && (
+					{canSave && (
 						<div>
 							<p>{beforeScope}<bdi>{project}</bdi>{afterScope}</p>
 							{request.destructive && <p className="text-status-warn">{t("work.appWrite.destructive")}</p>}
@@ -82,7 +87,7 @@ export function WorkAppWrite({ request, requester, agentName: agent, stack }: {
 					<p className="font-medium">{beforeProject}<bdi>{project}</bdi>{afterProject}</p>
 					<ErrorText>{failure}</ErrorText>
 					<div className="mt-1 flex flex-wrap gap-2">
-						{choices.map((choice) => (choice !== "always" || !request.repeat) && (
+						{choices.map((choice) => (choice !== "always" || canSave) && (
 							<Button key={choice} type="button" size="sm" variant={choice === "once" ? "default" : "outline"}
 								aria-disabled={held || undefined} disabled={busy}
 								onClick={(event) => { if (answers(event)) void answer(choice); }}>
@@ -93,7 +98,9 @@ export function WorkAppWrite({ request, requester, agentName: agent, stack }: {
 				</>
 			) : (
 				<p role="status" className={status === "uncertain" ? "text-status-warn" : undefined}>
-					{request.saved ? t("work.appWrite.saved") : t(`work.appWrite.${status}`, { agent, name })}
+					{request.saved ? t("work.appWrite.saved") : status === "disconnected" && remote
+						? t("work.appWrite.disconnected", { server: remote.server })
+						: t(`work.appWrite.${status}`, { agent, name })}
 					{answeredMs !== null && (status === "allowed" || status === "denied") && <span className="text-muted-foreground"> · {dayAndClockIn(currentLang(), answeredMs, today)}</span>}
 					{request.saved === false && <span className="block text-status-warn">{t("work.appWrite.notSaved")}</span>}
 				</p>

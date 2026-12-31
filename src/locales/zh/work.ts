@@ -430,6 +430,8 @@ export const work: Record<string, string> = {
 	"work.side.team.personNotYet": "你尚未批准：{reason}",
 	"work.appWrite.asked": "请求时间为 {time}",
 	"work.appWrite.offline": "未发送任何内容。请等 Dure 重新连接后，再次按下“{button}”。",
+	"work.appWrite.serverNames": "智能体和项目名称来自 {server}。",
+	"work.appWrite.disconnected": "{server} 已断开连接，未发送任何内容。",
 	"work.appWrite.warning": "{agent} 想使用一个可能会更改、发送或删除数据的工具。",
 	"work.appWrite.fromService": "服务提供的说明",
 	"work.appWrite.question": "允许在 {project} 中执行此操作吗？",

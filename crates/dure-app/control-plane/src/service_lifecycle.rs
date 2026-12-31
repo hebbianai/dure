@@ -920,6 +920,7 @@ async fn prepare_control_plane(
             &options.home,
         ),
         mail: Default::default(),
+        server_apps: Default::default(),
         phone_hub: crate::phone_hub::PhoneHubService::new(
             &options.home,
             hmux_identity.clone(),

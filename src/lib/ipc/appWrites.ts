@@ -6,11 +6,12 @@ import { asRecord } from "@/lib/payloadGuards";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 
-const statuses = ["waiting", "sending", "allowed", "denied", "withdrawn", "reconnect", "refused", "changed", "noAccess", "uncertain"] as const;
+const statuses = ["waiting", "sending", "allowed", "denied", "withdrawn", "disconnected", "reconnect", "refused", "changed", "noAccess", "uncertain"] as const;
 
 export type AppWriteChoice = "deny" | "once" | "always";
 
 export interface AppWriteRequest {
+	readonly remote?: { readonly profile: string; readonly server: string; readonly agent: string; readonly project: string };
 	readonly id: string;
 	readonly agentId: string;
 	readonly projectId: string;
@@ -37,8 +38,17 @@ export interface AppWriteRequest {
 function request(value: unknown): AppWriteRequest {
 	const {
 		id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args,
-		askedMs, answeredMs, repeat, destructive, toolChanged, ruleId, saved, status: state,
+		askedMs, answeredMs, repeat, destructive, toolChanged, ruleId, saved, status: state, remote: origin,
 	} = asRecord(value) ?? {};
+	let remote: AppWriteRequest["remote"];
+	if (origin != null) {
+		const { profile, server, agent, project } = asRecord(origin) ?? {};
+		if (typeof profile !== "string" || !profile || profile === "local" || typeof server !== "string" || !server ||
+			typeof agent !== "string" || !agent || typeof project !== "string" || !project || ruleId !== null || saved !== null) {
+			throw new TypeError("Invalid server app action");
+		}
+		remote = { profile, server, agent, project };
+	} else if (state === "disconnected") throw new TypeError("Missing app server");
 	const status = statuses.find((s) => s === state);
 	const target = typeof address === "string" && parseCustomAppAddress(address);
 	if (!isAppId(id) ||
@@ -56,7 +66,7 @@ function request(value: unknown): AppWriteRequest {
 		throw new TypeError("Invalid app action");
 	return {
 		id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args,
-		askedMs, status, answeredMs, repeat, destructive, toolChanged, ruleId, saved,
+		...(remote && { remote }), askedMs, status, answeredMs, repeat, destructive, toolChanged, ruleId, saved,
 	};
 }
 

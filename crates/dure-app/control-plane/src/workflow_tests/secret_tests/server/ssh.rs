@@ -16,7 +16,8 @@ async fn work_gateway_child() {
         return;
     };
     let options = crate::GatewayOptions {
-        server_once: true,
+        server_once: std::env::var_os("DURE_TEST_APPS").is_none(),
+        server_apps: std::env::var_os("DURE_TEST_APPS").is_some(),
         socket_path: crate::decode_gateway_socket_hex(&socket).unwrap(),
         expected_generation: std::env::var("DURE_TEST_ONCE_GENERATION").unwrap(),
     };

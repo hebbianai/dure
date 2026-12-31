@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { WorkReviewAsks } from "@/components/work/WorkAgentAsks";
+import { ServerAppAsks, WorkReviewAsks } from "@/components/work/WorkAgentAsks";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
@@ -237,4 +237,34 @@ it("keeps only completed automatic calls after a local agent restarts", () => {
 	expect(screen.queryByRole("button", { name: t("agents.chat.allowAlways") })).toBeNull();
 	rerender(<WorkReviewAsks agent={{ ...agent, runtimeBinding: managedBindingFixture({ backendProfileId: "server" }) }} />);
 	expect(container.textContent).toBe("");
+});
+
+it("keeps a server card in its own session, with one-time access and distinct outcomes for a lost connection", () => {
+	const remote = { agent: "Robin", project: "Garden", server: "Cedar", profile: "cedar" };
+	const target = { ...agent, runtimeBinding: managedBindingFixture({ backendProfileId: "cedar" }) };
+	update({ remote });
+	const { container, rerender } = render(<WorkReviewAsks agent={agent} />);
+	expect(container.textContent).toBe("");
+	rerender(<WorkReviewAsks agent={{ ...agent, runtimeBinding: managedBindingFixture({ backendProfileId: "pine" }) }} />);
+	expect(container.textContent).toBe("");
+	rerender(<WorkReviewAsks agent={target} />);
+	expect(container.textContent).toContain(t("settings.apps.onServer", { name: "Robin", server: "Cedar" }));
+	expect(container.textContent).toContain(t("settings.apps.onServer", { name: "Garden", server: "Cedar" }));
+	expect(container.textContent).toContain(t("work.appWrite.serverNames", { server: "Cedar" }));
+	expect(screen.queryByRole("button", { name: t("agents.chat.allowAlways") })).toBeNull();
+	expect(allow()).toBeTruthy();
+	update({ remote, status: "disconnected", answeredMs: 3000 });
+	expect(screen.getByRole("status").textContent).toBe(t("work.appWrite.disconnected", { server: "Cedar" }));
+	update({ remote, status: "uncertain", answeredMs: 3000 });
+	expect(screen.getByRole("status").textContent).toBe(t("work.appWrite.uncertain"));
+});
+
+it("shows a card in a server conversation before this computer has a matching terminal record", () => {
+	const remote = { agent: "Robin", project: "Garden", server: "Cedar", profile: "cedar" };
+	update({ remote });
+	const { container, rerender } = render(<ServerAppAsks profile="fir" agentId={agent.id} />);
+	expect(container.textContent).toBe("");
+	rerender(<ServerAppAsks profile="cedar" agentId={agent.id} />);
+	expect(container.textContent).toContain("Robin");
+	expect(allow()).toBeTruthy();
 });

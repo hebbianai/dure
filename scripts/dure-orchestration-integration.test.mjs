@@ -431,6 +431,30 @@ describe("connected apps over the MCP bridge", () => {
     });
   });
 
+  it("shows the desktop and keeps a disconnected write lookup tied to its ticket", async () => {
+    const { profile, env } = setup([...capabilities, "apps.custom.v1", "apps.write.v1", "apps.server.v1"]);
+    const ticket = "12".repeat(16);
+    const row = { ...account, service: "custom", computer: "Birch", writeRequests: true };
+    const respond = vi.fn(request => ({
+      ...backendReply(profile.expected),
+      result: { schemaVersion: 1, ...(request.operation === "apps.list"
+        ? { connections: [row] } : { disconnected: "Birch" }) },
+    }));
+    await withLocalBackend(profile, respond, async () => {
+      expect((await handleMcpRequest(call("list"), env)).structuredContent).toEqual({ connections: [row] });
+      expect((await handleMcpRequest(call("read", input), env)).structuredContent).toEqual({
+        status: "disconnected", guidance: "Apps are on Birch, which isn't connected. Try again when it is.",
+      });
+      const lookup = { jsonrpc: "2.0", method: "tools/call", params: { name: "apps_write",
+        arguments: { action: "result", connectionId: account.connectionId, ticket } } };
+      expect((await handleMcpRequest(lookup, env)).structuredContent).toMatchObject({
+        ticket, status: "unconfirmed", guidance: expect.stringContaining("Do not resubmit"),
+      });
+    });
+    expect(respond).toHaveBeenCalledTimes(3);
+    for (const [request] of respond.mock.calls) expect(request.expected.requiredCapabilities).toContain("apps.server.v1");
+  });
+
   it("keeps custom tools behind a static, capability-gated apps bridge", async () => {
     const capability = "apps.custom.v1";
     const { profile, env } = setup([...capabilities, capability]);

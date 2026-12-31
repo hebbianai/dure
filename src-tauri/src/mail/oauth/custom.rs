@@ -301,6 +301,7 @@ pub(in crate::mail) fn read(
     action: &Action,
     observe: Observe<'_>,
     deadline: Instant,
+    current: impl Fn() -> Result<(), Error>,
 ) -> Result<Answer, Error> {
     let saved = Saved::load(bytes)?;
     tools::session(
@@ -308,7 +309,7 @@ pub(in crate::mail) fn read(
         tools::Operation::Read(action),
         observe,
         deadline,
-        || Ok(()),
+        current,
     )
     .map(|(answer, _)| answer)
 }

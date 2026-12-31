@@ -92,11 +92,14 @@ export function WorkAgentAsks({
 	onOpenTerminal?: (() => void) | null;
 }) {
 	if (!agent) return unlisted ? (
-		<UnlistedChatAgentAsks
-			profile={unlisted.profile}
-			agentId={unlisted.agentId}
-			line={line}
-		/>
+		<>
+			<UnlistedChatAgentAsks
+				profile={unlisted.profile}
+				agentId={unlisted.agentId}
+				line={line}
+			/>
+			<ServerAppAsks {...unlisted} />
+		</>
 	) : line;
 	const target = agentSessionWindowTarget(agent);
 	const own = !target ? line : target.kind === "chat" ? (
@@ -110,6 +113,23 @@ export function WorkAgentAsks({
 		/>
 	);
 	return <>{own}<WorkReviewAsks agent={agent} title={title} /></>;
+}
+
+/** A terminal on a server can have a direct conversation before this
+ * computer has a local record for it. The card still names its exact origin. */
+export function ServerAppAsks({ profile, agentId }: { profile: string; agentId: string }) {
+	const actions = useAgentAttention(useShallow(({ appWrites }) =>
+		appWrites.filter(request => request.remote?.profile === profile && request.agentId === agentId),
+	));
+	if (!actions.length) return null;
+	const stack = actions.map(({ id, status }) => [id, status].join(":"));
+	return <AsksPlace>
+		<div className="flex max-h-[65vh] flex-col gap-2 overflow-y-auto">
+			{actions.map(request => (
+				<WorkAppWrite key={request.id} request={request} agentName={agentId} stack={stack} />
+			))}
+		</div>
+	</AsksPlace>;
 }
 
 /** The same place above the first message box, before a direct conversation exists. */

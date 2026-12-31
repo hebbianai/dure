@@ -4,8 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { asRecord } from "@/lib/payloadGuards";
 
-export const onMailConnectionsChanged = (callback: () => void) =>
-	listen("mail-connections-changed", () => callback());
+export const onMailConnectionsChanged = (callback: () => void, used: () => void) =>
+	listen("mail-connections-changed", event => event?.payload === "usage" ? used() : callback());
 
 export async function mailSupported(): Promise<boolean> {
 	try {
@@ -16,6 +16,13 @@ export async function mailSupported(): Promise<boolean> {
 }
 
 export interface MailProject {
+	readonly remote?: {
+		readonly key: string;
+		readonly server: string;
+		readonly user: string;
+		readonly name: string;
+		readonly used?: { readonly agent: string; readonly at: number };
+	};
 	readonly id: string;
 	readonly scopeId: string;
 	readonly rootId: string;
@@ -79,10 +86,19 @@ export const isAppToolName = (value: unknown): value is string =>
 	typeof value === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(value);
 
 function readProject(value: unknown): MailProject {
-	const { id, scopeId, rootId, repositoryId } = asRecord(value) ?? {};
+	const { id, scopeId, rootId, repositoryId, remote } = asRecord(value) ?? {};
 	if (typeof id !== "string" || !id || typeof scopeId !== "string" || !scopeId ||
 		typeof rootId !== "string" || !rootId || typeof repositoryId !== "string" || !repositoryId) invalid();
-	return { id, scopeId, rootId, repositoryId };
+	if (remote === undefined) return { id, scopeId, rootId, repositoryId };
+	const { key, server, user, name, used } = asRecord(remote) ?? {};
+	if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key) ||
+		typeof server !== "string" || !server || server === "local" || typeof user !== "string" || !user ||
+		typeof name !== "string" || !name) invalid();
+	const details = { key, server, user, name };
+	if (used == null) return { id, scopeId, rootId, repositoryId, remote: details };
+	const { agent, at } = asRecord(used) ?? {};
+	if (typeof agent !== "string" || !agent || typeof at !== "number" || !Number.isSafeInteger(at)) invalid();
+	return { id, scopeId, rootId, repositoryId, remote: { ...details, used: { agent, at } } };
 }
 
 function readRule(value: unknown): AppRule {
@@ -92,17 +108,19 @@ function readRule(value: unknown): AppRule {
 }
 
 function readConnection(value: unknown): AppConnection {
-	const { service = "mail", renewalPending = false, id, name, address, projects, rules = [], needsSignIn, temporary, removing, unsaved = false } = asRecord(value) ?? {};
+	const { service = "mail", renewalPending = false, id, name, address, projects, serverProjects = [], rules = [], needsSignIn, temporary, removing, unsaved = false } = asRecord(value) ?? {};
 	if ((service !== "mail" && service !== "issues" && service !== "custom") || typeof renewalPending !== "boolean" ||
 		!isAppId(id) ||
 		typeof name !== "string" || !name || typeof address !== "string" || !address ||
 		(service === "custom" && parseCustomAppAddress(address)?.address !== address) ||
-		!Array.isArray(projects) || !Array.isArray(rules) || (service !== "custom" && rules.length > 0) ||
+		!Array.isArray(projects) || !Array.isArray(serverProjects) || !Array.isArray(rules) || (service !== "custom" && rules.length > 0) ||
 		typeof needsSignIn !== "boolean" || typeof temporary !== "boolean" || typeof removing !== "boolean" || typeof unsaved !== "boolean") invalid();
 	const grants = projects.map(readProject);
+	const remote = serverProjects.map(readProject);
+	if (grants.some(p => p.remote) || remote.some(p => !p.remote)) invalid();
 	const tools = rules.map(readRule);
 	if (tools.some(rule => !grants.some(project => projectKey(project) === projectKey(rule.project)))) invalid();
-	return { service, renewalPending, id, name, address, projects: grants, rules: tools, needsSignIn, temporary, removing, unsaved };
+	return { service, renewalPending, id, name, address, projects: [...grants, ...remote], rules: tools, needsSignIn, temporary, removing, unsaved };
 }
 
 export type AppAction =
@@ -114,8 +132,14 @@ export type AppAction =
 	| { command: "mail_remove_rule"; id: string; ruleId: string }
 	| { command: "mail_project"; id: string; project: MailProject; allow: boolean };
 
-export async function mailConnections({ command, ...args }: AppAction) {
-	const response = await invoke<unknown>(command, args);
+export async function mailConnections(action: AppAction) {
+	const { command, ...args } = action;
+	let payload: Record<string, unknown> = args;
+	if (action.command === "mail_project" && action.project.remote) {
+		const { remote, ...project } = action.project;
+		payload = { ...args, project, server: remote.key };
+	}
+	const response = await invoke<unknown>(command, payload);
 	if (response === null && (command === "mail_connect" || command === "mail_reconnect" || command === "issues_connect" || command === "custom_connect")) return null;
 	const { connections, issuesHost, missingSignIn = false, unconfirmedRevocation = false, confirmSignInHost } = asRecord(response) ?? {};
 	if (!Array.isArray(connections) || typeof missingSignIn !== "boolean" || typeof unconfirmedRevocation !== "boolean") invalid();
@@ -128,30 +152,31 @@ export async function mailConnections({ command, ...args }: AppAction) {
 	return { connections: rows, issuesHost, missingSignIn, unconfirmedRevocation, confirmSignInHost };
 }
 
-export async function localMailProjects() {
-	const { projects, complete } = asRecord(await invoke<unknown>("mail_projects")) ?? {};
+export async function localMailProjects(servers = false) {
+	const response = servers ? await invoke<unknown>("mail_projects", { servers }) : await invoke<unknown>("mail_projects");
+	const { projects, complete } = asRecord(response) ?? {};
 	if (!Array.isArray(projects) || complete !== true) invalid();
 	return projects.map(entry => {
 		const { project, name } = asRecord(entry) ?? {};
 		if (typeof name !== "string") invalid();
 		return { project: readProject(project), name };
-	});
+	}).filter(row => Boolean(row.project.remote) === servers);
 }
 
 // A project can be recreated with its old ID. Keep the original grant
 // removable without borrowing the new project's name or identity.
-const projectKey = ({ id, scopeId, rootId, repositoryId }: MailProject) =>
-	JSON.stringify([id, scopeId, rootId, repositoryId]);
+const projectKey = ({ id, scopeId, rootId, repositoryId, remote }: MailProject) =>
+	JSON.stringify([id, scopeId, rootId, repositoryId, remote?.key]);
 
 export function mailProjectOptions(grants: readonly MailProject[], local: Awaited<ReturnType<typeof localMailProjects>> = [], rules: readonly AppRule[] = []) {
 	const names = new Map(local.map(({ project, name }) => [projectKey(project), name]));
 	const granted = new Set(grants.map(projectKey));
 	const choices = new Map(grants.map(project => [projectKey(project), project]));
-	for (const { project } of local) choices.set(projectKey(project), project);
-	const entries = [...choices].map(([key, project]) => ({ key, project, label: names.get(key) || project.id }));
+	for (const { project } of local) if (!granted.has(projectKey(project))) choices.set(projectKey(project), project);
+	const entries = [...choices].map(([key, project]) => ({ key, project, label: names.get(key) || project.remote?.name || project.id }));
 	return entries.map(entry => {
 		const { key, project, label } = entry;
-		const others = entries.filter(other => other.key !== key && other.label === label);
+		const others = entries.filter(other => other.key !== key && other.label === label && other.project.remote?.server === project.remote?.server);
 		const fields = ["id", "scopeId", "rootId", "repositoryId"] as const;
 		const detail = fields.filter(field => others.some(other => other.project[field] !== project[field]));
 		return {

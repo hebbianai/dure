@@ -9,7 +9,9 @@ import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
-import { listOf, t } from "@/lib/i18n";
+import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { dayAndClockIn } from "@/lib/ui/clockMoment";
+import { currentLang, listOf, t } from "@/lib/i18n";
 import { customConnect, parseCustomAppAddress, localMailProjects, type AppAction, type AppConnection, mailConnections, mailError, mailProjectOptions, onMailConnectionsChanged } from "@/lib/ipc/mailConnections";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 
@@ -59,11 +61,21 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 	const custom = connection.service === "custom";
 	const host = custom ? parseCustomAppAddress(address)?.host : undefined;
 	const recovering = unsaved || removing;
-	const options = mailProjectOptions(connection.projects, projects, connection.rules);
+	const today = useLocalDayTick();
+	const options = mailProjectOptions(connection.projects, projects, connection.rules).map(option => {
+		const remote = option.project.remote;
+		return remote ? { ...option, label: t("settings.apps.onServer", { name: option.label, server: remote.server }) } : option;
+	});
 	const granted = options.filter(option => option.granted);
 	const available = options.filter(option => !option.granted);
 	const grant = confirm?.grant;
 	const signInHost = confirm?.signInHost;
+	const origin = grant?.project.remote;
+	const remoteQuestion = origin && t("settings.apps.serverGrant", {
+		project: origin.name, server: origin.server, user: origin.user,
+		question: t(custom ? "settings.custom.serverQuestion" : issues ? "settings.issues.serverQuestion" : "settings.mail.serverQuestion",
+			{ project: origin.name, server: origin.server, address: host ?? address }),
+	});
 	const selected = granted.map(option => option.label);
 	const expired = (issues || custom) && needsSignIn;
 	const shown = selected.length > 2
@@ -95,7 +107,7 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 			) : confirm ? (
 				<InlineConfirmRow wholeQuestion busy={disabled}
 					question={signInHost ? t("settings.custom.signInHost", { host: host ?? address, signInHost })
-						: grant ? t(custom ? "settings.custom.grant" : issues ? "settings.issues.grant" : "settings.mail.grant",
+						: grant ? remoteQuestion ?? t(custom ? "settings.custom.grant" : issues ? "settings.issues.grant" : "settings.mail.grant",
 							{ project: grant.label, address: host ?? address }) : disconnect}
 					confirmVariant={signInHost || grant ? "default" : "destructive"}
 					confirmLabel={t(signInHost ? "settings.custom.continue" : grant ? "settings.mail.add" : "settings.mail.disconnect")}
@@ -128,7 +140,7 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 				<div className={connection.rules.length ? "flex flex-col items-start gap-3" : "flex flex-wrap items-center gap-2"}>
 					{!selected.length && <span className="text-muted-foreground">{t("settings.apps.none")}</span>}
 					{granted.map(({ key, label, project, rules }) => (
-						<div key={key} className={rules.length ? "flex w-full flex-col items-start gap-1" : "contents"}>
+						<div key={key} className={rules.length || project.remote?.used ? "flex w-full flex-col items-start gap-1" : "contents"}>
 							<span className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted pl-2">
 								<span className={recovering ? "min-w-0 py-1 pr-2" : "min-w-0"}>{label}</span>
 								{!recovering && (
@@ -138,6 +150,14 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 									</IconButton>
 								)}
 							</span>
+							{project.remote?.used && (
+								<span className="text-muted-foreground">
+									{t("settings.apps.serverLastUsed", {
+										agent: project.remote.used.agent, server: project.remote.server,
+										time: dayAndClockIn(currentLang(), project.remote.used.at, today),
+									})}
+								</span>
+							)}
 							{rules.map(rule => (
 								<div key={rule.id} role="group" aria-label={`${label} · ${rule.tool}`} data-app-rule={rule.id} tabIndex={-1}
 									className="flex w-full items-center justify-between gap-2 rounded-md pl-2 focus:bg-muted">
@@ -175,7 +195,9 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 export function AppsPage({ targetRule }: { targetRule?: string }) {
 	const [apps, setApps] = useState<NonNullable<Awaited<ReturnType<typeof mailConnections>>>>();
 	const connections = apps?.connections;
-	const [projects, setProjects] = useState<Projects>();
+	const [local, setProjects] = useState<Projects>();
+	const [servers, setServers] = useState<Projects>([]);
+	const projects = local || servers.length ? [...(local ?? []), ...servers] : undefined;
 	const [projectError, setProjectError] = useState(false);
 	const [attempt, setAttempt] = useState(0);
 	const [revision, setRevision] = useState(0);
@@ -216,9 +238,18 @@ export function AppsPage({ targetRule }: { targetRule?: string }) {
 			setProjectError(false);
 			setApps(undefined);
 			setProjects(undefined);
+			setServers([]);
 			setRevision(++latest.current);
 		}
-		const unlisten = onMailConnectionsChanged(refresh);
+		// Last use changes no grants. Keep the confirmation in place.
+		let usage = 0;
+		const unlisten = onMailConnectionsChanged(refresh, () => {
+			const seen = latest.current;
+			const read = ++usage;
+			void mailConnections({ command: "mail_connections" }).then(list => {
+				if (current && read === usage && list && seen === latest.current) setApps(list);
+			}, () => {});
+		});
 		void unlisten.then(refresh, refresh);
 		return () => {
 			current = false;
@@ -246,6 +277,7 @@ export function AppsPage({ targetRule }: { targetRule?: string }) {
 	const showProjects = connections?.some(connection => connection.projects.length > 0 || (!connection.removing && !connection.unsaved));
 	useEffect(() => {
 		if (!showProjects) {
+			setServers([]);
 			setProjects(undefined);
 			setProjectError(false);
 			return;
@@ -255,6 +287,10 @@ export function AppsPage({ targetRule }: { targetRule?: string }) {
 			list => { if (current && revision === latest.current) setProjects(list); },
 			() => { if (current && revision === latest.current) setProjectError(true); },
 		);
+		// Local projects remain available while a server is slow or away.
+		void localMailProjects(true).then(list => {
+			if (current && revision === latest.current) setServers(list);
+		}, () => {});
 		return () => { current = false; };
 	}, [showProjects, attempt, revision]);
 

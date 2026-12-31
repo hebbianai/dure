@@ -433,6 +433,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.side.team.stateUnknown": "State unknown",
 	"work.appWrite.asked": "Requested {time}",
 	"work.appWrite.offline": "Nothing was sent. Wait for Dure to reconnect, then press {button} again.",
+	"work.appWrite.serverNames": "Agent and project names come from {server}.",
+	"work.appWrite.disconnected": "Nothing was sent: {server} disconnected.",
 	"work.appWrite.warning": "{agent} wants to use a tool that may change, send or delete data.",
 	"work.appWrite.fromService": "From the service",
 	"work.appWrite.question": "Allow this in {project}?",

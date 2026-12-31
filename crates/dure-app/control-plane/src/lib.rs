@@ -427,6 +427,7 @@ pub struct ControlPlanePreflightV1 {
 #[derive(Clone, Debug)]
 pub struct GatewayOptions {
     pub server_once: bool,
+    pub server_apps: bool,
     pub socket_path: PathBuf,
     pub expected_generation: String,
 }
@@ -815,6 +816,7 @@ struct ServiceState {
     account_usage: account_usage::AccountUsage,
     browser: browser_service::BrowserService,
     mail: apps::Connections,
+    server_apps: apps::server::Desktops,
     phone_hub: phone_hub::PhoneHubService,
     descriptor: ServiceDescriptor,
     canonical_descriptor_path: PathBuf,
@@ -5455,6 +5457,12 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let secret_body = secret.then(|| Wiped::new(std::mem::take(&mut request.body)));
         let alone = !persistent && !requests_persistent_connection(&request);
         let serve_secret = secret && phone_hub::personal_secret::served() && alone;
+        if request.operation == dure_app::app_sign_in::server::OPERATION {
+            if alone && validate_request(&request, &state).is_ok() {
+                let _ = apps::server::open(&state, reader, opened.as_ref(), request).await;
+            }
+            return Ok(());
+        }
         if request.operation == dure_app::app_sign_in::relay::REGISTER {
             if alone && validate_request(&request, &state).is_ok() {
                 let _ = apps::register(&state, reader, opened.as_ref(), request).await;

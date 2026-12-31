@@ -430,6 +430,8 @@ export const work: Record<string, string> = {
 	"work.side.team.personNotYet": "Você ainda não aprovou: {reason}",
 	"work.appWrite.asked": "Pedido feito em {time}",
 	"work.appWrite.offline": "Nada foi enviado. Aguarde até o Dure se reconectar e pressione “{button}” de novo.",
+	"work.appWrite.serverNames": "Os nomes do agente e do projeto vêm de {server}.",
+	"work.appWrite.disconnected": "Nada foi enviado porque {server} se desconectou.",
 	"work.appWrite.warning": "{agent} quer usar uma ferramenta que pode alterar, enviar ou excluir dados.",
 	"work.appWrite.fromService": "Descrição do serviço",
 	"work.appWrite.question": "Permitir esta ação em {project}?",
