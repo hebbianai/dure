@@ -305,6 +305,7 @@ pub(super) struct Requests {
     // Neither a ticket expiring nor a busy agent should erase a lost answer
     // warning or the record of a call the person did not press.
     paused: BTreeSet<RetryKey>,
+    deliveries: Vec<(RetryKey, tokio::sync::oneshot::Receiver<()>)>,
     changed: BTreeSet<(ConnectionIdV1, Project, String)>,
     history: VecDeque<(AgentIdV1, Value)>,
     relay: Weak<Relay>,
@@ -383,10 +384,6 @@ impl Requests {
         {
             return Err("unavailable");
         }
-        let repeat = self.paused.contains(&proposal.retry_key());
-        let rule_id = rule
-            .filter(|r| !repeat && proposal.matches(r))
-            .map(|r| r.id.clone());
         // Release collected replies first, then the requester's own oldest
         // answer. A newcomer can still enter a full queue.
         if self.cards.len() >= 2 * MAX_REQUESTS {
@@ -406,6 +403,17 @@ impl Requests {
                 self.paused.insert(evicted.proposal.retry_key());
             }
         }
+        // The relay finishes writing each reply before reading another request.
+        // At most one receipt per single-use result can accumulate between proposals.
+        for (key, mut receipt) in self.deliveries.drain(..) {
+            if receipt.try_recv().is_err() {
+                self.paused.insert(key);
+            }
+        }
+        let repeat = self.paused.contains(&proposal.retry_key());
+        let rule_id = rule
+            .filter(|r| !repeat && proposal.matches(r))
+            .map(|r| r.id.clone());
         let ticket = nonce()?;
         self.cards.push(Card {
             id: nonce()?,
@@ -502,6 +510,34 @@ impl Requests {
             card.withdraw(&mut self.paused);
         }
         Ok(card.ended.is_some())
+    }
+
+    fn collect_result(
+        &mut self,
+        book: &Accounts<impl Vault>,
+        query: &Query,
+        delivered: tokio::sync::oneshot::Receiver<()>,
+    ) -> Answer {
+        let Action::FinishWrite { caller, ticket } = &query.action else {
+            return Answer::Uncertain;
+        };
+        let Some(card) = self.cards.iter_mut().find(|c| &c.ticket == ticket) else {
+            return Answer::Uncertain;
+        };
+        if !card.proposal.current(book) {
+            card.withdraw(&mut self.paused);
+        }
+        let answer = card.collect(caller, &query.project, &query.connection_id);
+        match answer {
+            Answer::Uncertain if card.belongs_to(caller, &query.project, &query.connection_id) => {
+                self.paused.insert(card.proposal.retry_key());
+            }
+            Answer::ToolResult(_) | Answer::Refused(_) => {
+                self.deliveries.push((card.proposal.retry_key(), delivered));
+            }
+            _ => {}
+        }
+        answer
     }
 
     fn watch_updates(&mut self, scope: &Scope) -> Option<bool> {
@@ -769,7 +805,11 @@ pub(super) fn cancel(state: &Mail, query: &Query) -> Answer {
 
 // This runs inline on the relay. Never wait on the credential store or
 // leave a worker that can take the single-use answer after a busy reply.
-pub(super) fn result(state: &Mail, query: &Query, caller: &Caller, ticket: &str) -> Answer {
+pub(super) fn result(
+    state: &Mail,
+    query: &Query,
+    delivered: tokio::sync::oneshot::Receiver<()>,
+) -> Answer {
     let Ok(owner) = state.owner.try_lock() else {
         return Answer::Retry;
     };
@@ -779,20 +819,7 @@ pub(super) fn result(state: &Mail, query: &Query, caller: &Caller, ticket: &str)
     let Ok(mut requests) = state.requests.try_lock() else {
         return Answer::Retry;
     };
-    let Requests { cards, paused, .. } = &mut *requests;
-    let Some(card) = cards.iter_mut().find(|c| c.ticket == ticket) else {
-        return Answer::Uncertain;
-    };
-    if !card.proposal.current(&owner.accounts) {
-        card.withdraw(paused);
-    }
-    let answer = card.collect(caller, &query.project, &query.connection_id);
-    if matches!(answer, Answer::Uncertain)
-        && card.belongs_to(caller, &query.project, &query.connection_id)
-    {
-        paused.insert(card.proposal.retry_key());
-    }
-    answer
+    requests.collect_result(&owner.accounts, query, delivered)
 }
 
 impl Proposal {
@@ -1405,7 +1432,7 @@ mod tests {
         };
         let locked = state.owner.lock().unwrap();
         assert!(matches!(
-            result(&state, &query, &p.caller, &ticket),
+            result(&state, &query, tokio::sync::oneshot::channel().1),
             Answer::Retry
         ));
         drop(locked);

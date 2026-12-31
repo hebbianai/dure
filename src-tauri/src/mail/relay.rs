@@ -386,9 +386,13 @@ where
             return None;
         }
         let expired = matches!(reply, Answer::Reconnect);
-        let ticket = asking && matches!(reply, Answer::Pending(_));
-        send_reply(stream.get_mut(), compatible(reply, asking, updates)).await?;
-        if ticket {
+        // A refusal downgraded to Uncertain on an older stream must not
+        // count as delivery of the service's answer.
+        let reply = compatible(reply, asking, updates);
+        let confirm = (asking && matches!(reply, Answer::Pending(_)))
+            || matches!(reply, Answer::ToolResult(_) | Answer::Refused(_));
+        send_reply(stream.get_mut(), reply).await?;
+        if confirm {
             let _ = delivered.send(());
         }
         if expired {
@@ -545,25 +549,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn automatic_calls_require_a_ticket_written_to_the_same_stream() {
-        for lose_stream in [false, true] {
+    async fn only_delivered_tickets_and_service_results_can_continue_automatically() {
+        for (asking, updates, lose_stream) in [
+            (true, true, false),
+            (true, true, true),
+            (false, true, false),
+            (false, true, true),
+            (false, false, false),
+        ] {
             let mut grants = grants();
             grants[0].service = Service::Custom;
+            let caller = dure_app::app_sign_in::relay::WriteCallerV1 {
+                agent: dure_app::AgentIdV1::new("writer").unwrap(),
+                session: dure_app::AgentSpawnParentV1 {
+                    session_id: "session".into(),
+                    workspace_id: "work".into(),
+                },
+                pid: 123,
+                start_marker: "start".into(),
+            };
             let query = Query {
                 project: chosen(),
                 connection_id: grants[0].connection_id.clone(),
-                action: Action::RequestWrite {
-                    caller: dure_app::app_sign_in::relay::WriteCallerV1 {
-                        agent: dure_app::AgentIdV1::new("writer").unwrap(),
-                        session: dure_app::AgentSpawnParentV1 {
-                            session_id: "session".into(),
-                            workspace_id: "work".into(),
-                        },
-                        pid: 123,
-                        start_marker: "start".into(),
-                    },
-                    tool: "send".into(),
-                    arguments: json!({}),
+                action: if asking {
+                    Action::RequestWrite {
+                        caller,
+                        tool: "send".into(),
+                        arguments: json!({}),
+                    }
+                } else {
+                    Action::FinishWrite {
+                        caller,
+                        ticket: "a".repeat(32),
+                    }
                 },
             };
             let snapshot = Snapshot {
@@ -584,15 +602,24 @@ mod tests {
                 &mut BufReader::new(desktop),
                 &snapshot,
                 IO,
-                true,
+                updates,
                 |_| true,
                 move |_, _, receipt| {
                     report.send(receipt).unwrap();
-                    Answer::Pending("a".repeat(32))
+                    if asking {
+                        Answer::Pending("a".repeat(32))
+                    } else {
+                        Answer::Refused(dure_app::app_sign_in::relay::CustomToolResultV1 {
+                            text: "invalid".into(),
+                        })
+                    }
                 },
             )
             .await;
-            assert_eq!(receipts.recv().await.unwrap().await.is_err(), lose_stream);
+            assert_eq!(
+                receipts.recv().await.unwrap().await.is_err(),
+                lose_stream || !updates
+            );
         }
     }
 

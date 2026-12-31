@@ -223,8 +223,8 @@ fn read(
     delivered: tokio::sync::oneshot::Receiver<()>,
 ) -> Answer {
     match &query.action {
-        Action::FinishWrite { caller, ticket } => {
-            return writes::result(&app.state::<Mail>(), &query, caller, ticket);
+        Action::FinishWrite { .. } => {
+            return writes::result(&app.state::<Mail>(), &query, delivered);
         }
         Action::WithdrawWrite { .. } => {
             let answer = writes::cancel(&app.state::<Mail>(), &query);

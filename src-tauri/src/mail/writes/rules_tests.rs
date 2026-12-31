@@ -271,3 +271,47 @@ fn discarding_an_unread_result_during_a_grant_edit_requires_a_press() {
     submit(&mut q, &book, &p, "a");
     assert!(q.cards[1].repeat && q.cards[1].status == Status::Waiting);
 }
+
+#[test]
+fn a_lost_or_downgraded_reply_pauses_the_next_call_even_after_collection() {
+    for refused in [false, true] {
+        for delivered in [false, true] {
+            let (mut book, p) = setup();
+            p.save_rule(&mut book).unwrap();
+            let mut q = Requests::default();
+            let id = submit(&mut q, &book, &p, "agent-a");
+            let answer = if refused {
+                Some(Answer::Refused(CustomToolResultV1 {
+                    text: "invalid".into(),
+                }))
+            } else {
+                success()
+            };
+            q.complete(&id, answer, None, &book).unwrap();
+            let query = Query {
+                project: p.project.clone(),
+                connection_id: p.connection.clone(),
+                action: Action::FinishWrite {
+                    caller: p.caller.clone(),
+                    ticket: q.cards[0].ticket.clone(),
+                },
+            };
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            assert!(matches!(
+                q.collect_result(&book, &query, rx),
+                Answer::ToolResult(_) | Answer::Refused(_)
+            ));
+            if delivered {
+                tx.send(()).unwrap();
+            } else {
+                drop(tx);
+            }
+            let now = Instant::now();
+            q.tick(now, now + KEEP);
+            assert!(q.cards.is_empty());
+            submit(&mut q, &book, &p, "agent-a");
+            assert_eq!(q.cards[0].repeat, !delivered);
+            assert_eq!(q.cards[0].rule_id.is_some(), delivered);
+        }
+    }
+}
