@@ -1,5 +1,6 @@
 // What is wrong with the options of a start, said in one line that names the
 // option and what it takes.
+import { workLevels } from "./contracts/work-levels.mjs";
 import { shutdownRefusal } from "./contracts/provider-catalog.mjs";
 import { DURE_SLUG_RULE, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { isPermissionOverride, PERMISSION_OVERRIDE_MODES } from "./contracts/permission-resolution.mjs";
@@ -11,12 +12,23 @@ const RUNTIMES = ["chat", "terminal"];
 export const RUN_OPTIONS_HINT = "The options: dure run --help";
 
 const oneOf = (values) => (values.length > 1 ? `${values.slice(0, -1).join(", ")} or ${values.at(-1)}` : values[0]);
+export const RUN_KIND_HINT = `--kind takes ${oneOf(workLevels)}.`;
 /** The problem of the first check that is wrong and has one to name. */
 const first = (checks) => checks.find(([wrong, problem]) => wrong && problem)?.[1] ?? null;
 
 export function requestedRunProvider(opts, legacySpawn) {
   const requestedProviderId = opts.provider || (legacySpawn && opts.agent) || undefined;
-  return { requestedProviderId, refusal: shutdownRefusal(requestedProviderId) };
+  const refusal = shutdownRefusal(requestedProviderId);
+  if (legacySpawn || opts.kind === undefined || refusal) return { requestedProviderId, refusal };
+  const invalid = (message) => ({ refusal: { code: "agent_spawn_request_invalid", message } });
+  if (!workLevels.includes(opts.kind)) return invalid(RUN_KIND_HINT);
+  if (opts.model !== undefined) return { requestedProviderId };
+  if (opts.cloud) return invalid("A kind of work needs a computer or server. Omit --cloud or choose a model.");
+  const providerId = requestedProviderId === "auto" ? undefined : requestedProviderId;
+  if (opts.account !== undefined && !providerId) {
+    return invalid("Account IDs belong to a provider. Use --kind " + opts.kind + " --provider NAME --account ID|default.");
+  }
+  return { requestedProviderId: "auto", level: { kind: opts.kind, ...(providerId ? { providerId } : {}) } };
 }
 
 /** What is wrong with the parent flags `dure run` and `dure spawn preview`
@@ -89,7 +101,7 @@ export function runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn = 
     // Auto still validates the mode above. Its selected provider must
     // support that exact mode when the target prepares the plan.
     [true, permissionProblem(opts, opts.provider || (legacySpawn && opts.agent) || (opts.cloud ? "codex" : "claude"),
-      { automatic: !legacySpawn && opts.provider === "auto" })],
+      { automatic: !legacySpawn && (opts.provider === "auto" || (opts.kind !== undefined && opts.model === undefined)) })],
     // Last, so that an option that is wrong is named before a task that is missing.
     [!opts.listEnvironments && !legacySpawn && !prompt,
       opts.lead === true ? `--lead needs the goal: ${task}.` : `Give the task: ${task}.`],

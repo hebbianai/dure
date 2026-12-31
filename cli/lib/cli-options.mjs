@@ -2,6 +2,7 @@ import { commandUsage, formatGroupHelp, hasCommand } from "./command-help.mjs";
 import { WORKFLOW_COMMANDS } from "./workflow-commands-help.mjs";
 import { classifyMessageArgs, isHelpFlag, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
 import { missingOptionValue } from "./option-value.mjs";
+import { RUN_KIND_HINT } from "./run-usage.mjs";
 
 // Each spelling maps to the number of argv values it consumes. Only a new
 // plan takes launch settings. Apply and status address an existing plan.
@@ -21,7 +22,7 @@ const launchOptions = {
   "--no-recovery": 0, "--ephemeral": 0, "--runtime": 1, "--send-delivery": 1, "--space": 1, "--notify": 1, "--notify-batch": 1,
 };
 export const RUN_OPTIONS = {
-  ...launchOptions,
+  ...launchOptions, "--kind": 1,
   "--issue": 1, "--hand-off": 0, "--reporter": 1, "--with": 1, "--when-room": 0, "--now": 0,
   "--cloud": 0, "--cloud-if-possible": 0, "--here": 0, "--push": 0, "--no-push": 0, "--env": 1, "--list-environments": 0, "--lead": 0, "--merge-policy": 1,
 };
@@ -84,6 +85,7 @@ export function checkedIdempotencyKey(value, fail = (message) => { throw new Err
 export function checkMissingValue(command, opts, fail) {
   const flag = opts.missingValue;
   if (!flag || command === "feedback") return;
+  if (command === "run" && flag === "--kind") return fail(RUN_KIND_HINT, 2);
   if (command === "run" || command === "spawn") {
     if (flag === "--prompt-file" || flag === "--merge-policy" && opts.lead) return;
     if (flag === "--env") return fail(missingOptionValue(flag), 2);

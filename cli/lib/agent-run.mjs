@@ -257,7 +257,16 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
   return profile;
 }
 
-function providerLine({ providerId, executionProfile }, notice, target) {
+// A provider pin alone keeps every allowed login in that service available.
+// Only an explicit account resolves an execution profile before selection.
+export async function resolveRunSelection(level, options) {
+  if (!level) return { executionProfile: await resolveAgentRunAccount(options) };
+  if (options.account === undefined) return { workLevel: level };
+  const executionProfile = await resolveAgentRunAccount({ ...options, providerId: level.providerId });
+  return { workLevel: { ...level, executionProfile } };
+}
+
+function providerLine({ providerId, executionProfile, model, effort }, notice, target) {
   const account = notice.accountName || executionProfile.reference_id || "default account";
   const window = notice.window === "weekly" ? " this week" : notice.window === "5h" ? " in this 5-hour window" : "";
   const why = notice.reason === "room" && Number.isInteger(notice.leftPercent)
@@ -266,6 +275,11 @@ function providerLine({ providerId, executionProfile }, notice, target) {
       : notice.reason === "planned" ? "same choice as the original plan" : "selected automatically";
   const skipped = notice.leftOut?.length
     ? " Used the latest recorded usage for confirmed logins and skipped unconfirmed ones." : "";
+  if (notice.workLevel) {
+    const { kind } = notice.workLevel;
+    const name = kind[0].toUpperCase() + kind.slice(1);
+    return `${name} work uses ${providerId} (${account}) on ${target}, ${model} at ${effort} effort, ${why}.${skipped}`;
+  }
   return `Auto chose ${providerId} (${account}) on ${target}, ${why}.${skipped}`;
 }
 
@@ -318,7 +332,7 @@ async function startAgentRun({
   implicitProject = false,
   projectId,
   projectPath,
-  providerId,
+  providerId, workLevel,
   agentName,
   agentNameSupplied,
   prompt,
@@ -438,7 +452,8 @@ async function startAgentRun({
     permissionOverride: automatic ? permissionOverride ?? "require_approvals" : permissionOverride,
     handOff,
     model: prepared?.model ?? model,
-    effort,
+    workLevel: prepared ? undefined : workLevel,
+    effort: workLevel && prepared ? prepared.effort : effort,
     executionProfile: prepared?.executionProfile ?? executionProfile,
     explicitAccount,
     accountChoice: action === "preview" && executionProfile

@@ -330,7 +330,7 @@ function validPreviewRequest(value, newAgent) {
       ...conversationKeys,
       "promptDigest",
       ...setupKeys,
-      ...["model", "effort", "executionProfile", "parent", "parentAgent", "parentClient", "parentClaim", "sendDelivery",
+      ...["model", "effort", "workLevel", "executionProfile", "parent", "parentAgent", "parentClient", "parentClaim", "sendDelivery",
         "agentNameSupplied"].filter((key) => value[key] !== undefined),
     ]) &&
     (value.providerConversationRef === undefined ||
@@ -1180,7 +1180,7 @@ export async function collectAgentSpawnQuery({
   accountChoice, unattended = false, startedByAgent,
   projectId,
   projectPath,
-  providerId,
+  providerId, workLevel,
   agentName,
   agentNameSupplied = false,
   worktree,
@@ -1222,7 +1222,7 @@ export async function collectAgentSpawnQuery({
       ? previewRequest({
           projectId,
           projectPath,
-          providerId,
+          providerId, workLevel,
           agentName: newAgent ? startHandle(agentName) : agentName ?? "agent",
           agentNameSupplied: newAgent || nameSuppliedRecorded,
           worktree,
