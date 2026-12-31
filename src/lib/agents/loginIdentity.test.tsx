@@ -36,17 +36,18 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
+function RenderedLogins() {
+	useLoginIdentity("claude", "/accounts/render");
+	useLoginIdentities("claude", [undefined], true);
+	return null;
+}
+
 describe("shared login identity", () => {
 	const signedOut = { status: "unauthenticated", email: "old@example.com", plan: null } as const;
 	const signedIn = { status: "authenticated", email: "new@example.com", plan: "Max" } as const;
 
 	it("does not start a read during render", () => {
-		function View() {
-			useLoginIdentity("claude", "/accounts/render");
-			useLoginIdentities("claude", [undefined], true);
-			return null;
-		}
-		renderToString(<View />);
+		renderToString(<RenderedLogins />);
 		expect(readIdentity).not.toHaveBeenCalled();
 	});
 
