@@ -426,6 +426,42 @@ fn disconnect_during_renewal_revokes_the_new_token_without_restoring_access() {
 }
 
 #[test]
+fn a_renewal_changes_only_the_revision_of_its_own_connection() {
+    let studio = project("studio");
+    let address = "https://notes.example/mcp";
+    let (mut book, id) = custom_book(address, studio.clone());
+    let revision = |book: &mut Accounts<_>| book.for_read(&id, Service::Custom, &studio).unwrap().0;
+    let before = revision(&mut book);
+    renew_other(&mut book);
+    assert_eq!(revision(&mut book), before);
+    book.renew(&id, auth(address)).unwrap();
+    assert_ne!(revision(&mut book), before);
+    assert!(serde_json::to_value(book.find(&id).unwrap())
+        .unwrap()
+        .get("revision")
+        .is_none());
+}
+
+#[test]
+fn an_expired_sign_in_disables_the_connection_but_missing_permission_does_not() {
+    use crate::mail::{finish, Answer};
+    use oauth::Error;
+
+    let (mut book, id) = custom_book("https://notes.example/mcp", project("studio"));
+    let revision = book.find(&id).unwrap().revision;
+    assert!(matches!(
+        finish(&mut book, &id, revision, true, Err(Error::Forbidden)),
+        Ok(Answer::NoAccess)
+    ));
+    assert!(book.find(&id).unwrap().active());
+    assert!(matches!(
+        finish(&mut book, &id, revision, true, Err(Error::Reconnect)),
+        Ok(Answer::Reconnect)
+    ));
+    assert!(book.find(&id).unwrap().needs_sign_in);
+}
+
+#[test]
 fn custom_connections_start_private_and_replace_the_id_on_reconnect() {
     let mut book = Accounts::open(Fixture::default()).unwrap();
     let address = "https://docs.example:8443/mcp?token=secret";
@@ -467,13 +503,24 @@ pub(in crate::mail) fn custom_book(
     address: &str,
     granted: Project,
 ) -> (Accounts<impl Vault>, ConnectionIdV1) {
-    let mut book = Accounts::open(Fixture::default()).unwrap();
+    let (mut book, _) = tracker();
     book.connect(Service::Custom, None, Some("Notes".into()), auth(address))
         .unwrap();
-    let id = book.rows()[0].id.clone();
+    let id = book.rows().last().unwrap().id.clone();
     book.edit(&id, |a| {
         a.projects.insert(granted);
     })
     .unwrap();
     (book, id)
+}
+
+pub(in crate::mail) fn renew_other(book: &mut Accounts<impl Vault>) {
+    let id = book
+        .rows()
+        .iter()
+        .find(|row| row.service == Service::Issues)
+        .unwrap()
+        .id
+        .clone();
+    book.renew(&id, rotated()).unwrap();
 }

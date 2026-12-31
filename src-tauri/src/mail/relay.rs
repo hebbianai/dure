@@ -3,7 +3,7 @@
 
 use crate::dure_backend_transport::{alone::backend_program, app_root};
 pub(super) use dure_app::app_sign_in::relay::{
-    AnswerV1 as Answer, GrantV1 as Grant, ProjectV1 as Project,
+    AnswerV1 as Answer, GrantV1 as Grant, ProjectV1 as Project, WriteCheckV1 as Check,
 };
 use dure_app::app_sign_in::relay::{
     QueryV1 as Query, ServiceV1 as Service, SnapshotV1 as Snapshot, CAPABILITY, CUSTOM_CAPABILITY,
@@ -84,9 +84,10 @@ async fn run(app: &AppHandle) {
             // No socket and no periodic wake while no agent has access.
             return std::future::pending().await;
         }
-        if let Ok(Some((profile, stream, snapshot))) = timeout(IO, register(grants)).await {
+        if let Ok(Some((profile, stream, snapshot, updates))) = timeout(IO, register(grants)).await
+        {
             retry = Duration::from_secs(1);
-            let _ = serve(app, profile, stream, snapshot).await;
+            let _ = serve(app, profile, stream, snapshot, updates).await;
         }
         sleep(retry).await;
         retry = (retry * 2).min(Duration::from_secs(60));
@@ -189,7 +190,7 @@ fn for_catalog(
 
 async fn register(
     grants: Vec<Grant>,
-) -> Option<(SelectedProfile, BufReader<LocalStream>, Snapshot)> {
+) -> Option<(SelectedProfile, BufReader<LocalStream>, Snapshot, bool)> {
     let selected = local()?;
     let path = selected.profile.transport.local_address()?;
     if !selected
@@ -257,24 +258,41 @@ async fn register(
     if hello.result["schemaVersion"] != 1 || program.prove(reader.get_ref(), path)? != peer {
         return None;
     }
-    Some((selected, reader, snapshot))
+    Some((
+        selected,
+        reader,
+        snapshot,
+        hello.result["writeUpdates"] == true,
+    ))
 }
 
-pub(super) async fn current_write(
+pub(super) async fn check_write(
     caller: &dure_app::app_sign_in::relay::WriteCallerV1,
     project: &Project,
     id: &dure_app::app_sign_in::ConnectionIdV1,
-) -> Option<()> {
+    check: Check,
+) -> Option<bool> {
     let profile = local()?;
+    let mut body =
+        json!({"schemaVersion":1, "caller":caller, "project":project, "connectionId":id});
+    if !matches!(check, Check::Current) {
+        body["check"] = json!(check);
+    }
     let result = read(
         &profile,
         dure_app::app_sign_in::relay::CHECK_WRITE,
         WRITE_CAPABILITY,
         Some(&project.scope_id),
-        json!({"schemaVersion":1, "caller": caller, "project":project, "connectionId":id}),
+        body,
     )
     .await?;
-    (result["current"] == true && profile.same_connection_identity(&local()?)).then_some(())
+    if !profile.same_connection_identity(&local()?) {
+        return None;
+    }
+    match check {
+        Check::Waiting => result["ended"].as_bool().map(|ended| !ended),
+        _ => result["current"].as_bool(),
+    }
 }
 
 async fn serve(
@@ -282,17 +300,19 @@ async fn serve(
     profile: SelectedProfile,
     mut stream: BufReader<LocalStream>,
     snapshot: Snapshot,
+    updates: bool,
 ) -> Option<()> {
     let path = profile.profile.transport.local_address()?;
     let program = backend_program()?;
     let peer = program.prove(stream.get_ref(), path)?;
     let owner = app.clone();
-    let registration = super::writes::Registration::new(app);
+    let registration = super::writes::Registration::new(app, updates);
     let live = Arc::downgrade(&registration.live);
     serve_with(
         &mut stream,
         &snapshot,
         READ_DEADLINE,
+        updates,
         |inner| {
             local().is_some_and(|current| profile.same_connection_identity(&current))
                 && program.prove(inner, path).as_ref() == Some(&peer)
@@ -302,10 +322,21 @@ async fn serve(
     .await
 }
 
+// Older backends reject unknown answer variants and close the entire relay.
+fn compatible(reply: Answer, asking: bool, updates: bool) -> Answer {
+    match reply {
+        Answer::Reconnect if !updates && asking => Answer::Unavailable,
+        Answer::Reconnect if !updates => Answer::NoAccess,
+        Answer::Refused(_) if !updates => Answer::Uncertain,
+        other => other,
+    }
+}
+
 async fn serve_with<S, V, R>(
     stream: &mut BufReader<S>,
     snapshot: &Snapshot,
     read_deadline: Duration,
+    updates: bool,
     mut verify: V,
     reader: R,
 ) -> Option<()>
@@ -329,6 +360,10 @@ where
         }) {
             return None;
         }
+        let asking = matches!(
+            query.action,
+            dure_app::app_sign_in::relay::ActionV1::RequestWrite { .. }
+        );
         let deadline = Instant::now() + read_deadline;
         let slot = Arc::clone(
             in_flight
@@ -352,7 +387,11 @@ where
         if !verify(stream.get_ref()) {
             return None;
         }
-        send_reply(stream.get_mut(), reply).await?;
+        let expired = asking && matches!(reply, Answer::Reconnect);
+        send_reply(stream.get_mut(), compatible(reply, asking, updates)).await?;
+        if expired {
+            return None;
+        }
     }
 }
 
@@ -389,6 +428,31 @@ mod tests {
             connection_id: ConnectionIdV1::parse("0123456789abcdef0123456789abcdef").unwrap(),
             projects: [chosen()].into(),
         }]
+    }
+
+    #[test]
+    fn only_a_backend_that_offers_updates_receives_the_new_answers() {
+        let refused = || {
+            Answer::Refused(dure_app::app_sign_in::relay::CustomToolResultV1 {
+                text: "invalid".into(),
+            })
+        };
+        assert!(matches!(
+            compatible(refused(), false, false),
+            Answer::Uncertain
+        ));
+        assert!(matches!(
+            compatible(refused(), false, true),
+            Answer::Refused(_)
+        ));
+        assert!(matches!(
+            compatible(Answer::Reconnect, true, false),
+            Answer::Unavailable
+        ));
+        assert!(matches!(
+            compatible(Answer::Reconnect, false, false),
+            Answer::NoAccess
+        ));
     }
 
     #[test]
@@ -522,6 +586,7 @@ mod tests {
                 &mut stream,
                 &snapshot,
                 Duration::from_millis(250),
+                true,
                 |_| true,
                 move |query, _| match query.action {
                     Action::ListTools

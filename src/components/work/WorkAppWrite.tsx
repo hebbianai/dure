@@ -32,7 +32,7 @@ export function WorkAppWrite({ request, requester, agentName: agent, stack }: {
 		setBusy(true);
 		try {
 			// The desktop's next snapshot says what was decided, even when
-			// another window answered first or the request expired.
+			// another window answered first or the session ended.
 			if (!await answerAppWrite(id, approve)) setFailed(true);
 		} catch {
 			setFailed(true);
@@ -73,7 +73,7 @@ export function WorkAppWrite({ request, requester, agentName: agent, stack }: {
 			) : (
 				<p role="status" className={status === "uncertain" ? "text-status-warn" : undefined}>
 					{t(`work.appWrite.${status}`, { agent })}
-					{answeredMs !== null && (status === "allowed" || status === "denied" || status === "expired") && <span className="text-muted-foreground"> · {dayAndClockIn(currentLang(), answeredMs, today)}</span>}
+					{answeredMs !== null && (status === "allowed" || status === "denied") && <span className="text-muted-foreground"> · {dayAndClockIn(currentLang(), answeredMs, today)}</span>}
 				</p>
 			)}
 		</section>

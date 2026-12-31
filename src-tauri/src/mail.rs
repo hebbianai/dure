@@ -95,10 +95,10 @@ fn access<T>(
         });
     }
     let accounts = &mut guard.as_mut().ok_or(STORAGE)?.accounts;
-    let before = accounts.revision;
+    let before = accounts.last_revision;
     let result = f(accounts);
-    if accounts.revision != before {
-        writes::withdraw(app);
+    if accounts.last_revision != before {
+        writes::revalidate(app, accounts);
         notify();
         let _ = app.emit("mail-connections-changed", ());
     }
@@ -124,7 +124,12 @@ fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
 // The service call never holds the state lock. A grant or session change
 // during the call discards even a successful result. A renewed sign-in that
 // arrives after the caller's read deadline is still saved for the next read.
-fn read(app: &AppHandle, query: Query, deadline: Instant, live: &std::sync::Weak<()>) -> Answer {
+fn read(
+    app: &AppHandle,
+    query: Query,
+    deadline: Instant,
+    live: &std::sync::Weak<writes::Relay>,
+) -> Answer {
     if let Action::FinishWrite { caller, ticket } = &query.action {
         return writes::result(app, &query, caller, ticket);
     }
@@ -148,7 +153,8 @@ fn read(app: &AppHandle, query: Query, deadline: Instant, live: &std::sync::Weak
             app,
             || {},
             |book| {
-                if revision.is_some_and(|previous| previous != book.revision) {
+                let row = book.find(id)?;
+                if revision.is_some_and(|previous| previous != row.revision) {
                     return Err("unavailable");
                 }
                 book.for_read(id, service, &query.project)
@@ -178,14 +184,15 @@ fn read(app: &AppHandle, query: Query, deadline: Instant, live: &std::sync::Weak
             app,
             || {},
             |book| {
-                let unchanged = book.revision == before;
+                let unchanged = book.find(id)?.revision == before;
                 if book.renew(id, fresh).is_err() && !book.find(id)?.renewal_pending() {
                     return Err(STORAGE);
                 }
-                if !unchanged || !book.find(id)?.permits(service, &query.project) {
+                let row = book.find(id)?;
+                if !unchanged || !row.permits(service, &query.project) {
                     return Err("unavailable");
                 }
-                revision = Some(book.revision);
+                revision = Some(row.revision);
                 book.token(id)
             },
         )
@@ -218,9 +225,15 @@ fn read(app: &AppHandle, query: Query, deadline: Instant, live: &std::sync::Weak
     let Some(revision) = revision else {
         return load_failure;
     };
-    let forbidden = matches!(answer, Err(oauth::Error::Forbidden));
-    let answer = finish(app, id, revision, answer);
-    if !matches!(query.action, Action::RequestWrite { .. }) {
+    let requesting = matches!(query.action, Action::RequestWrite { .. });
+    // The relay writes the expiration refusal before dropping its registration.
+    let answer = access(
+        app,
+        || {},
+        |book| finish(book, id, revision, requesting, answer),
+    )
+    .unwrap_or(Answer::Retry);
+    if !requesting {
         return answer;
     }
     match answer {
@@ -228,7 +241,6 @@ fn read(app: &AppHandle, query: Query, deadline: Instant, live: &std::sync::Weak
         Answer::Tools(tools) => {
             writes::ask(app, query, revision, live, tools, marks, deadline).unwrap_or(Answer::Retry)
         }
-        Answer::Retry if forbidden => Answer::NoAccess,
         other => other,
     }
 }
@@ -247,31 +259,29 @@ fn with_token<T>(
 }
 
 fn finish(
-    app: &AppHandle,
+    book: &mut Accounts<impl accounts::Vault>,
     id: &ConnectionIdV1,
     revision: u64,
+    requesting: bool,
     answer: std::result::Result<Answer, oauth::Error>,
-) -> Answer {
-    // The relay writes the expiration refusal before dropping its registration.
-    access(
-        app,
-        || {},
-        |book| {
-            if revision != book.revision {
-                return Err("unavailable");
+) -> Result<Answer> {
+    if revision != book.find(id)?.revision {
+        return Err("unavailable");
+    }
+    Ok(match answer {
+        Ok(response) => response,
+        Err(oauth::Error::Reconnect | oauth::Error::WrongAccount) => {
+            book.edit(id, |a| a.needs_sign_in = true)?;
+            if requesting {
+                Answer::Reconnect
+            } else {
+                Answer::Unavailable
             }
-            Ok(match answer {
-                Ok(response) => response,
-                Err(oauth::Error::Reconnect | oauth::Error::WrongAccount) => {
-                    book.edit(id, |a| a.needs_sign_in = true)?;
-                    Answer::Unavailable
-                }
-                Err(oauth::Error::TooLong) => Answer::TooLong,
-                Err(_) => Answer::Retry,
-            })
-        },
-    )
-    .unwrap_or(Answer::Retry)
+        }
+        Err(oauth::Error::Forbidden) if requesting => Answer::NoAccess,
+        Err(oauth::Error::TooLong) => Answer::TooLong,
+        Err(_) => Answer::Retry,
+    })
 }
 
 fn reason(error: oauth::Error) -> &'static str {

@@ -1,4 +1,4 @@
-use super::super::{session::Session, Error, Instant};
+use super::super::{reads::RpcReply, session::Session, Error, Instant};
 use super::{
     transport::{endpoint, pinned_until},
     Saved,
@@ -23,7 +23,7 @@ pub(super) fn session(
     saved: &Saved,
     operation: Operation<'_>,
     deadline: Instant,
-    current: impl Fn() -> bool,
+    current: impl Fn() -> Result<(), Error>,
 ) -> Result<(Answer, Option<String>), Error> {
     let url = endpoint(&saved.resource)?;
     exchange(operation, deadline, current, || {
@@ -35,7 +35,7 @@ pub(super) fn session(
 pub(super) fn exchange(
     operation: Operation<'_>,
     deadline: Instant,
-    current: impl Fn() -> bool,
+    current: impl Fn() -> Result<(), Error>,
     request: impl Fn() -> Result<reqwest::blocking::RequestBuilder, Error>,
 ) -> Result<(Answer, Option<String>), Error> {
     let mut session = Session::open(Some(deadline), request)?;
@@ -46,8 +46,12 @@ pub(super) fn exchange(
             .filter(|s| !s.is_empty() && s.len() <= 128 && !s.contains(char::is_control))
             .map(str::to_owned)
     });
-    let answer = execute(operation, |method, params| {
-        session.checked_request(method, params, || method != "tools/call" || current())
+    let answer = perform(operation, |method, params| {
+        if method == "tools/call" {
+            session.checked_request(method, params, &current)
+        } else {
+            session.checked_request(method, params, || Ok(()))
+        }
     })?;
     Ok((answer, name))
 }
@@ -60,11 +64,21 @@ pub(super) fn run(
     execute(Operation::Read(action), request)
 }
 
+#[cfg(test)]
+pub(super) fn execute(
+    operation: Operation<'_>,
+    mut request: impl FnMut(&'static str, Value) -> Result<Value, Error>,
+) -> Result<Answer, Error> {
+    perform(operation, |method, params| {
+        request(method, params).map(RpcReply::Success)
+    })
+}
+
 // A tool's name alone grants nothing. Consume all pages in this session,
 // rejecting duplicate names even when just one occurrence permits writes.
-pub(super) fn execute(
+fn perform(
     mut operation: Operation<'_>,
-    mut request: impl FnMut(&'static str, Value) -> Result<Value, Error>,
+    mut request: impl FnMut(&'static str, Value) -> Result<RpcReply, Error>,
 ) -> Result<Answer, Error> {
     let mut names = BTreeSet::new();
     // Keep the two independently bounded lists separate. A service can
@@ -73,7 +87,7 @@ pub(super) fn execute(
     let mut writes = Some(Vec::new());
     let mut params = json!({});
     for page in 1..=16 {
-        let result = request("tools/list", params)?;
+        let result = request("tools/list", params)?.success()?;
         let rows = result["tools"].as_array().ok_or(Error::Unavailable)?;
         for row in rows {
             let Some(name) = row["name"].as_str().filter(|s| valid_tool_name(s)) else {
@@ -173,7 +187,24 @@ pub(super) fn execute(
     if !valid_tool_arguments(arguments) {
         return Err(Error::Unavailable);
     }
-    let result = request("tools/call", json!({"name":tool,"arguments":arguments}))?;
+    let reply = request("tools/call", json!({"name":tool,"arguments":arguments}))?;
+    let reason = match reply {
+        RpcReply::Success(result) => return tool_output(result).map(Answer::ToolResult),
+        _ if !matches!(operation, Operation::Approved(..)) => return Err(Error::Unavailable),
+        RpcReply::InvalidRequest(text) => Ok(Output { text }),
+        RpcReply::ToolError(result) => tool_output(result),
+    };
+    // A reason can be too large or have no text. The refusal still stands.
+    let output = reason
+        .ok()
+        .filter(tool_result_fit)
+        .unwrap_or_else(|| Output {
+            text: String::new(),
+        });
+    Ok(Answer::Refused(output))
+}
+
+fn tool_output(result: Value) -> Result<Output, Error> {
     let mut text = Vec::new();
     if let Some(items) = result["content"].as_array() {
         for item in items.iter().filter(|item| item["type"] == "text") {
@@ -193,5 +224,5 @@ pub(super) fn execute(
     if !tool_result_fit(&output) {
         return Err(Error::TooLong);
     }
-    Ok(Answer::ToolResult(output))
+    Ok(output)
 }

@@ -329,13 +329,93 @@ fn connect_requires_at_least_one_list_the_bridge_can_actually_return() {
 
 #[test]
 fn withdrawal_after_the_live_list_sends_no_tool_call() {
-    use dure_app::app_sign_in::relay::CustomToolV1;
+    assert!(matches!(write_reply(None), Err(Error::Unavailable)));
+}
+
+#[test]
+fn the_service_can_refuse_invalid_arguments() {
+    let invalid = json!({"jsonrpc":"2.0","id":3,"error":{
+        "code":-32602,"message":"Missing recipient","data":"private"
+    }});
+    let tool_error = json!({"jsonrpc":"2.0","id":3,"result":{
+        "isError":true,"content":[{"type":"text","text":"Missing recipient"}],"instructions":"private"
+    }});
+    for reply in [(200, invalid.clone()), (400, invalid), (200, tool_error)] {
+        let Answer::Refused(reason) = write_reply(Some(reply)).unwrap() else {
+            panic!("expected refusal")
+        };
+        assert_eq!(reason.text, "Missing recipient");
+    }
+}
+
+#[test]
+fn an_oversized_reason_does_not_hide_the_refusal() {
+    let message = "a".repeat(dure_app::app_sign_in::relay::MAX_MESSAGE_BYTES + 1);
+    let error = json!({"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":message}});
+    assert!(
+        matches!(write_reply(Some((200,error))), Ok(Answer::Refused(reason)) if reason.text.is_empty())
+    );
+}
+
+#[test]
+fn only_a_correlated_refusal_distinguishes_a_failed_write_from_a_lost_reply() {
+    let error = json!({"code":-32602,"message":"Missing recipient"});
+    for body in [
+        Value::Null,
+        json!({"jsonrpc":"2.0","id":2,"error":error}),
+        json!({"jsonrpc":"2.0","id":3,"result":{},"error":error}),
+        json!({"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error"}}),
+        json!({"jsonrpc":"2.0","id":3,"result":{"isError":"true"}}),
+        json!({"jsonrpc":"2.0","id":3,"result":{"isError":true,"inputRequests":[{}]}}),
+    ] {
+        assert!(matches!(
+            write_reply(Some((200, body))),
+            Err(Error::Unavailable)
+        ));
+    }
+    for (status, error) in [
+        (401, Error::Reconnect),
+        (403, Error::Forbidden),
+        (500, Error::Unavailable),
+    ] {
+        assert_eq!(write_reply(Some((status, Value::Null))).err(), Some(error));
+    }
+}
+
+#[test]
+fn expired_sign_in_stops_before_contacting_the_service() {
+    let bytes = json!({
+        "resource":"invalid","access_token":"test","client_id":"client",
+        "token_endpoint":"invalid","expires_at":1
+    })
+    .to_string();
+    let response = write(
+        bytes.as_bytes(),
+        &send_tool(),
+        &Value::Null,
+        &json!({}),
+        Instant::now() + Duration::from_secs(5),
+        || true,
+    );
+    assert!(matches!(response, Err(Error::Reconnect)));
+}
+
+fn send_tool() -> dure_app::app_sign_in::relay::CustomToolV1 {
+    dure_app::app_sign_in::relay::CustomToolV1 {
+        name: "send".into(),
+        description: String::new(),
+        input_schema: json!({}),
+    }
+}
+
+fn write_reply(reply: Option<(u16, Value)>) -> Result<Answer, Error> {
     use std::cell::Cell;
 
     let _ = rustls::crypto::ring::default_provider().install_default();
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let url = format!("http://{}", server.server_addr());
     let timeout = Duration::from_secs(5);
+    let approved = reply.is_some();
     let worker = std::thread::spawn(move || {
         for (method, status, result) in [
             (
@@ -360,7 +440,18 @@ fn withdrawal_after_the_live_list_sends_no_tool_call() {
                 )
                 .unwrap();
         }
-        // Keep listening through the attempted call. Only the test's end marker may arrive.
+        if let Some((status, body)) = reply {
+            let mut request = server.recv_timeout(timeout).unwrap().unwrap();
+            let query: Value = serde_json::from_reader(request.as_reader()).unwrap();
+            assert_eq!(query["method"], "tools/call");
+            assert_eq!(query["id"], 3);
+            request
+                .respond(
+                    tiny_http::Response::from_string(body.to_string()).with_status_code(status),
+                )
+                .unwrap();
+        }
+        // A withdrawal cannot send a call. A refusal cannot trigger a retry.
         let next = server.recv_timeout(timeout).unwrap().unwrap();
         assert_eq!(next.url(), "/done");
         next.respond(tiny_http::Response::empty(204)).unwrap();
@@ -370,19 +461,14 @@ fn withdrawal_after_the_live_list_sends_no_tool_call() {
         .timeout(timeout)
         .build()
         .unwrap();
-    let tool = CustomToolV1 {
-        name: "send".into(),
-        description: String::new(),
-        input_schema: json!({}),
-    };
     let prepared = Cell::new(0);
     let checked_at = Cell::new(None);
     let result = tools::exchange(
-        tools::Operation::Approved(&tool, &Value::Null, &json!({})),
+        tools::Operation::Approved(&send_tool(), &Value::Null, &json!({})),
         Instant::now() + timeout,
         || {
             checked_at.set(Some(prepared.get()));
-            false
+            approved.then_some(()).ok_or(Error::Unavailable)
         },
         || {
             prepared.set(prepared.get() + 1);
@@ -392,5 +478,5 @@ fn withdrawal_after_the_live_list_sends_no_tool_call() {
     client.get(format!("{url}/done")).send().unwrap();
     worker.join().unwrap();
     assert_eq!(checked_at.get(), Some(4));
-    assert!(matches!(result, Err(Error::Unavailable)));
+    result.map(|(answer, _)| answer)
 }

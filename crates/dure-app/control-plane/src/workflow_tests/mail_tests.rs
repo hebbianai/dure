@@ -809,6 +809,13 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
     };
     let (asked, (owner, project)) = tokio::join!(start(call.clone()), serve);
     assert_eq!(asked.unwrap()["pending"], ticket);
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&owner.agent)
+        .await
+        .unwrap()
+        .unwrap();
+    super::terminal_inbox_tests::report(&state, &authority, "waiting", ("none", None));
     let checked = json!({"schemaVersion":1,"caller":owner,"project":project,"connectionId":ID});
     let check = |input| {
         let mut req = test_request(&state, apps::CHECK_WRITE, &[CAP], input);
@@ -840,6 +847,34 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
             .unwrap()["current"],
         true
     );
+    let mut waiting = checked.clone();
+    waiting["check"] = json!("waiting");
+    assert_eq!(
+        apps::check_write(&state, Some(&signed), check(waiting.clone()))
+            .await
+            .unwrap()["ended"],
+        false
+    );
+    let mut answered = checked.clone();
+    answered["check"] = json!({"answered":"not-an-id"});
+    assert!(
+        apps::check_write(&state, Some(&signed), check(answered.clone()))
+            .await
+            .is_err()
+    );
+    answered["check"] = json!({"answered":"ab".repeat(16)});
+    assert!(
+        apps::check_write(&state, None, check(answered.clone()))
+            .await
+            .is_err()
+    );
+    apps::check_write(&state, Some(&signed), check(answered.clone()))
+        .await
+        .unwrap();
+    assert!(
+        desktop.is_empty(),
+        "Only an agent request can enqueue a tool"
+    );
     for field in ["agent", "startMarker"] {
         let mut other = checked.clone();
         other["caller"][field] = json!("someone-else");
@@ -854,6 +889,14 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
         (Answer::Pending(ticket.clone()), "pending", json!(ticket)),
         (Answer::Declined, "status", json!("declined")),
         (Answer::NoAccess, "status", json!("noAccess")),
+        (Answer::Reconnect, "status", json!("reconnect")),
+        (
+            Answer::Refused(CustomToolResultV1 {
+                text: "Missing title".into(),
+            }),
+            "reason",
+            json!("Missing title"),
+        ),
         (Answer::Changed, "status", json!("changed")),
         (Answer::Uncertain, "status", json!("uncertain")),
         (
@@ -881,6 +924,30 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
         let (result, ()) = tokio::join!(poll(finish.clone()), serve);
         assert_eq!(result.unwrap()[field], expected);
     }
+    super::child_result_delivery_tests::report_child(
+        &state,
+        &authority,
+        "exited",
+        "waiting",
+        ("none", None),
+        "2",
+    );
+    assert_eq!(
+        apps::check_write(&state, Some(&signed), check(waiting))
+            .await
+            .unwrap()["ended"],
+        true
+    );
+    assert!(
+        apps::check_write(&state, Some(&signed), check(answered))
+            .await
+            .is_err()
+    );
+    assert!(
+        apps::check_write(&state, Some(&signed), check(checked.clone()))
+            .await
+            .is_err()
+    );
     state.mail.write().unwrap().clear();
     assert!(
         apps::check_write(&state, Some(&signed), check(checked))

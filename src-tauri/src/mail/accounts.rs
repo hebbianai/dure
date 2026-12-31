@@ -57,6 +57,10 @@ impl Credential {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Account {
+    // In-flight operations live only in this desktop process. A change to
+    // one connection must not invalidate another connection's revision.
+    #[serde(skip)]
+    pub revision: u64,
     #[serde(default, skip_serializing_if = "Service::is_mail")]
     pub service: Service,
     pub id: ConnectionIdV1,
@@ -171,7 +175,7 @@ pub(super) struct Accounts<S: Vault> {
     current: Index,
     temporary: BTreeMap<ConnectionIdV1, SignIn<S>>,
     available: bool,
-    pub revision: u64,
+    pub last_revision: u64,
 }
 
 fn random_id() -> Result<ConnectionIdV1> {
@@ -219,7 +223,7 @@ impl<S: Vault> Accounts<S> {
             current,
             temporary: BTreeMap::new(),
             available,
-            revision: 0,
+            last_revision: 0,
         })
     }
 
@@ -259,7 +263,7 @@ impl<S: Vault> Accounts<S> {
             // A locked store need not interrupt reads from the in-memory grant.
             let _ = self.save_renewal(id);
         }
-        Ok((self.revision, self.token(id)?))
+        Ok((self.find(id)?.revision, self.token(id)?))
     }
 
     pub fn optional_token(&self, id: &ConnectionIdV1) -> Result<Option<Zeroizing<Vec<u8>>>> {
@@ -310,7 +314,7 @@ impl<S: Vault> Accounts<S> {
             self.current.retired = index.retired;
         }
         self.current.accounts = accounts;
-        self.revision += 1;
+        self.last_revision += 1;
         Ok(())
     }
 
@@ -363,6 +367,7 @@ impl<S: Vault> Accounts<S> {
             self.check_new(service, &auth.email)?;
         }
         let row = Account {
+            revision: 0,
             service,
             id: random_id()?,
             credential: Credential::new(random_id()?, &auth.token),
@@ -392,7 +397,8 @@ impl<S: Vault> Accounts<S> {
             return Err("wrong_account");
         }
         row.renewal = Some(auth.token);
-        self.revision += 1;
+        self.last_revision += 1;
+        row.revision = self.last_revision;
         self.save_renewal(id)
     }
 
@@ -440,6 +446,7 @@ impl<S: Vault> Accounts<S> {
         }
         let saved = !row.temporary;
         rows.retain(|a| old.as_ref().is_none_or(|previous| a.id != previous.id));
+        row.revision = self.last_revision + 1;
         rows.push(row);
         let retire = old
             .as_ref()
@@ -466,6 +473,7 @@ impl<S: Vault> Accounts<S> {
         let row = rows.iter_mut().find(|a| &a.id == id).ok_or(STORAGE)?;
         let saved = !row.temporary;
         edit(row);
+        row.revision = self.last_revision + 1;
         self.commit(rows, saved, None)
     }
 
@@ -484,7 +492,8 @@ impl<S: Vault> Accounts<S> {
             .ok_or(STORAGE)?;
         change(row);
         row.unsaved = !row.temporary;
-        self.revision += 1;
+        self.last_revision += 1;
+        row.revision = self.last_revision;
         Ok(())
     }
 

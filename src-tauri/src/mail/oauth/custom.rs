@@ -242,7 +242,7 @@ pub(in crate::mail) fn connect(
         &saved,
         tools::Operation::Probe,
         Instant::now() + Duration::from_secs(20),
-        || true,
+        || Ok(()),
     )
     .and_then(|(answer, name)| {
         let name = probe_name(answer, name, host)?;
@@ -300,7 +300,7 @@ pub(in crate::mail) fn read(
     deadline: Instant,
 ) -> Result<Answer, Error> {
     let saved = Saved::load(bytes)?;
-    tools::session(&saved, tools::Operation::Read(action), deadline, || true)
+    tools::session(&saved, tools::Operation::Read(action), deadline, || Ok(()))
         .map(|(answer, _)| answer)
 }
 
@@ -315,7 +315,7 @@ pub(in crate::mail) fn inspect(
         &saved,
         tools::Operation::Inspect(name, marks),
         deadline,
-        || true,
+        || Ok(()),
     )
     .map(|(answer, _)| answer)
 }
@@ -329,11 +329,25 @@ pub(in crate::mail) fn write(
     current: impl Fn() -> bool,
 ) -> Result<Answer, Error> {
     let saved = Saved::load(bytes)?;
+    // A delayed approval uses only the sign-in that produced its card.
+    let check_sign_in = || {
+        let at = now()?;
+        if saved.expires_at.is_some_and(|end| at >= end) {
+            return Err(Error::Reconnect);
+        }
+        Ok(())
+    };
+    check_sign_in()?;
     tools::session(
         &saved,
         tools::Operation::Approved(tool, marks, arguments),
         deadline,
-        current,
+        || {
+            if !current() {
+                return Err(Error::Unavailable);
+            }
+            check_sign_in()
+        },
     )
     .map(|(answer, _)| answer)
 }

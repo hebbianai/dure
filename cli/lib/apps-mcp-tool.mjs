@@ -97,6 +97,7 @@ function issueResult(account, args, rows) {
   return { ...account, untrustedData: { issues } };
 }
 
+const reconnect = "This sign-in expired. Reconnect in Apps. Do not repeat the action automatically.";
 const uncertain = "It may have been done. Do not retry the action. Check the service first.";
 
 function appResult(action, args, result, trackers, custom, writes) {
@@ -118,6 +119,9 @@ function appResult(action, args, result, trackers, custom, writes) {
     }
     return connections.length ? { connections } : { connections, guidance: appGuidance };
   }
+  if (action === "request_write" && result.connectionId === args.connectionId && result.status === "reconnect") {
+    return { connectionId: args.connectionId, status: "reconnect", guidance: reconnect };
+  }
   if (!appAccount(result) || result.connectionId !== args.connectionId) return;
   const account = { connectionId: result.connectionId, account: result.account };
   if (action === "request_write" || action === "finish_write") {
@@ -126,6 +130,13 @@ function appResult(action, args, result, trackers, custom, writes) {
     }
     switch (result.status) {
       case "declined": return { ...account, status: "declined" };
+      case "reconnect": return { ...account, status: "reconnect", guidance: reconnect };
+      case "refused": {
+        const reason = result.reason;
+        if (action !== "finish_write" || typeof reason !== "string" || Buffer.byteLength(reason) > 256 * 1024) return;
+        return { ...account, status: "refused", guidance: "The service reported an error. Check the service before trying again.",
+          ...(reason && { untrustedData: { reason } }) };
+      }
       case "noAccess": return { ...account, status: "noAccess", guidance: "This sign-in does not allow the action." };
       case "changed": return { ...account, status: "changed", guidance: "The request changed. Check the tool before asking again." };
       case "uncertain": return { ...account, status: "uncertain", guidance: uncertain };

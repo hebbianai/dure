@@ -6,7 +6,7 @@ import { asRecord } from "@/lib/payloadGuards";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 
-const statuses = ["waiting", "sending", "allowed", "denied", "expired", "changed", "noAccess", "uncertain"] as const;
+const statuses = ["waiting", "sending", "allowed", "denied", "reconnect", "refused", "changed", "noAccess", "uncertain"] as const;
 
 export interface AppWriteRequest {
 	readonly id: string;

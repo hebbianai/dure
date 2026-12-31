@@ -511,17 +511,29 @@ describe("connected apps over the MCP bridge", () => {
         ["apps.request_write", [capability], { schemaVersion: 1, session, ...args }],
         ["apps.finish_write", [capability], { schemaVersion: 1, session, connectionId, ticket }],
       ]);
-      for (const status of ["declined", "changed", "noAccess", "uncertain"]) {
+      for (const status of ["declined", "changed", "noAccess", "reconnect", "uncertain"]) {
         reply = { status };
         const result = await execute("result", { ticket });
         expect(result.status).toBe(status);
         if (status === "uncertain") expect(result.guidance).toContain("Do not retry");
       }
+      reply = { status: "refused", reason: text, token: "private" };
+      expect(await execute("result", { ticket })).toEqual({
+        ...account, status: "refused", guidance: expect.stringContaining("Check the service"), untrustedData: { reason: text },
+      });
+      reply = { status: "refused", reason: "" };
+      expect(await execute("result", { ticket })).not.toHaveProperty("untrustedData");
+      reply = { status: "refused", reason: "x".repeat(256 * 1024 + 1) };
+      await expect(execute("result", { ticket })).rejects.toThrow("Do not retry");
       reply = { toolResult: { text, token: "private" } };
       expect(await execute("result", { ticket })).toEqual({ ...account, untrustedData: { text } });
       reply = { pending: "ab".repeat(16) };
       await expect(execute("result", { ticket })).rejects.toThrow("Do not retry");
       expect(respond.mock.calls.filter(([r]) => r.operation === "apps.request_write")).toHaveLength(1);
+      reply = { status: "reconnect", account: undefined };
+      expect(await execute("request", args)).toEqual({
+        connectionId, status: "reconnect", guidance: expect.stringContaining("expired"),
+      });
     });
     const older = setup([...capabilities, custom]);
     await withLocalBackend(older.profile, () => ({
