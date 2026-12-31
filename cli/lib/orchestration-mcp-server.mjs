@@ -563,10 +563,20 @@ async function readCurrentEvents({
   const context = await currentDispatchContext(environment, dependencies);
   const checkpoint = currentOrchestrationCheckpoint(environment, context.endpointFence?.endpointRef);
   const acknowledgedCursor = checkpointedCursor(checkpoint);
-  const after = Math.max(
-    acknowledgedCursor,
-    intent.acknowledgement?.through ?? 0,
-  );
+  if (intent.acknowledgement && intent.acknowledgement.through < acknowledgedCursor) {
+    throw Object.assign(
+      new Error(
+        `orchestration_events_read: acknowledgement.through (${intent.acknowledgement.through}) is behind the acknowledged checkpoint (${acknowledgedCursor}). ` +
+          `Read without acknowledgement or use cursor ${acknowledgedCursor} or later; retrying the same request cannot succeed.`,
+      ),
+      {
+        code: "orchestration_request_invalid",
+        field: "acknowledgement.through",
+        disposition: "terminal",
+      },
+    );
+  }
+  const after = intent.acknowledgement?.through ?? acknowledgedCursor;
   const body = {
     schemaVersion: 1,
     authority: context.target?.authority,
@@ -600,9 +610,7 @@ async function readCurrentEvents({
       response.receipt,
       intent.acknowledgement.through,
     );
-    if (acknowledged.through >= acknowledgedCursor) {
-      writeCheckpoint(checkpoint, acknowledged.through, acknowledged.deliveryReceiptId);
-    }
+    writeCheckpoint(checkpoint, acknowledged.through, acknowledged.deliveryReceiptId);
   }
   const read = intent.includeInteractions
     ? {

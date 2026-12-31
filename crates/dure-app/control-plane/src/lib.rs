@@ -3383,7 +3383,7 @@ async fn complete_delegate_once(
         .map_err(workflow_store_error)?;
     if current.status == WorkflowDispatchStateV1::Completed {
         if current.result.as_deref() != Some(result_markdown.as_str()) {
-            return Err(BackendDispatchError::from(
+            return Err(BackendDispatchError::terminal(
                 "orchestration_idempotency_conflict",
             ));
         }
@@ -4128,7 +4128,10 @@ fn capability(prefix: &str) -> Result<CapabilityRef, BackendDispatchError> {
 }
 
 fn orchestration_service_error(error: ServiceError) -> BackendDispatchError {
-    let disposition = if matches!(&error, ServiceError::Invalid { .. }) {
+    let disposition = if matches!(
+        &error,
+        ServiceError::Invalid { .. } | ServiceError::IdempotencyConflict
+    ) {
         BackendFailureDispositionV1::Terminal
     } else {
         BackendFailureDispositionV1::RetrySame
@@ -4171,6 +4174,14 @@ fn orchestration_service_error(error: ServiceError) -> BackendDispatchError {
 }
 
 fn orchestration_store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
+    let disposition = if matches!(
+        &error,
+        DomainStoreErrorV1::InvalidRecord { .. } | DomainStoreErrorV1::IdempotencyConflict { .. }
+    ) {
+        BackendFailureDispositionV1::Terminal
+    } else {
+        BackendFailureDispositionV1::RetrySame
+    };
     let (code, details) = match error {
         DomainStoreErrorV1::InvalidRecord { field, .. } => (
             "orchestration_request_invalid",
@@ -4187,7 +4198,7 @@ fn orchestration_store_error(error: DomainStoreErrorV1) -> BackendDispatchError 
         code: code.into(),
         message: "orchestration store rejected the operation".into(),
         details,
-        disposition: BackendFailureDispositionV1::RetrySame,
+        disposition,
     }
 }
 
@@ -4354,7 +4365,9 @@ fn interaction_read_error(error: ServiceError) -> BackendDispatchError {
 
 fn exact_decision_error(error: ServiceError) -> BackendDispatchError {
     let disposition = match &error {
-        ServiceError::Invalid { .. } => BackendFailureDispositionV1::Terminal,
+        ServiceError::Invalid { .. } | ServiceError::IdempotencyConflict => {
+            BackendFailureDispositionV1::Terminal
+        }
         ServiceError::StorageUnavailable { .. } | ServiceError::StorageCorrupt { .. } => {
             BackendFailureDispositionV1::RetrySame
         }
