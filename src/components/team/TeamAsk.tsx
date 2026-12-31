@@ -197,20 +197,16 @@ function ServerLine({ server, words }: { server: string; words: string }) {
 }
 
 function GiveItOn({ computer }: { computer: string | undefined }) {
-	const { actions: { phoneCanAnswer } } = useTeamChannels();
-	const [confirmed, setConfirmed] = useState<typeof phoneCanAnswer>();
+	const { actions: { watchAnsweringPhone } } = useTeamChannels();
+	const [confirmed, setConfirmed] = useState<typeof watchAnsweringPhone>();
 	useEffect(() => {
-		if (!phoneCanAnswer || computer === undefined) return;
-		let current = true;
-		void phoneCanAnswer().then((allowed) => {
-			if (current && allowed) setConfirmed(() => phoneCanAnswer);
-		});
-		return () => { current = false; };
-	}, [computer, phoneCanAnswer]);
+		if (computer === undefined) return;
+		return watchAnsweringPhone?.((allowed) => setConfirmed(() => allowed ? watchAnsweringPhone : undefined));
+	}, [computer, watchAnsweringPhone]);
 	if (computer === undefined) return <p className="m-0 text-muted-foreground">{t("team.secret.elsewhereUnnamed")}</p>;
 	return <>
 		<ServerLine server={computer} words="team.secret.server" />
-		{confirmed && confirmed === phoneCanAnswer && <ServerLine server={computer} words="team.secret.serverPhone" />}
+		{confirmed && confirmed === watchAnsweringPhone && <ServerLine server={computer} words="team.secret.serverPhone" />}
 	</>;
 }
 

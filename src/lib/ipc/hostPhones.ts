@@ -5,6 +5,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import { createBroadcast } from "@/lib/state/broadcast";
 import type {
 	CodeWithdrawal,
 	HubAlertRules,
@@ -25,15 +26,40 @@ export type HostPhones =
 export const hubHostPhones = (profileId: string) =>
 	invoke<HostPhones>("hub_host_phones", { profileId });
 
-/** Open cards on the same server share a read, never a past permission. */
+const changed = createBroadcast<string>();
+
+/** Cards share a read of their own server. A change in Settings supersedes
+ * even a read that is still in flight. */
 export function serverPhoneCheck(profileId: string) {
-	let reading: Promise<boolean> | undefined;
-	return () => reading ??= hubHostPhones(profileId)
-		.then((phones) => phones.state === "on" && phones.devices.some(
-			(phone) => phone.connected === true && phone.answers_allowed === true,
-		))
-		.catch(() => false)
-		.finally(() => { reading = undefined; });
+	const listeners = new Set<(allowed: boolean) => void>();
+	let reading: Promise<HostPhones> | undefined;
+	let stop: (() => void) | undefined;
+	const read = async () => {
+		const request = hubHostPhones(profileId);
+		reading = request;
+		const phones = await request.catch(() => undefined);
+		if (request !== reading) return;
+		reading = undefined;
+		const allowed = phones?.state === "on" && phones.devices.some((phone) =>
+			phone.answers_allowed === true && (phone.connected ?? phone.redeemed?.connected) === true,
+		);
+		for (const tell of listeners) tell(allowed);
+	};
+	return (tell: (allowed: boolean) => void) => {
+		listeners.add(tell);
+		stop ??= changed.subscribe((id) => {
+			if (id === profileId) void read();
+		});
+		if (!reading) void read();
+		return () => {
+			listeners.delete(tell);
+			if (!listeners.size) {
+				stop?.();
+				stop = undefined;
+				reading = undefined;
+			}
+		};
+	};
 }
 
 /** Draw a one-time code a phone pairs with the server by. `hostLabel` is the
@@ -68,8 +94,10 @@ export const hubHostPhoneAnswers = (
 	deviceId: string,
 	allow: boolean,
 	replace: boolean,
-) => invoke<void>("hub_host_phone_answers", { profileId, deviceId, allow, replace });
+) => invoke<void>("hub_host_phone_answers", { profileId, deviceId, allow, replace })
+	.finally(() => changed.publish(profileId));
 
 /** Remove a phone from the server's hub. `false` when it was not paired. */
 export const hubHostPhoneRemove = (profileId: string, deviceId: string) =>
-	invoke<boolean>("hub_host_phone_remove", { profileId, deviceId });
+	invoke<boolean>("hub_host_phone_remove", { profileId, deviceId })
+		.finally(() => changed.publish(profileId));

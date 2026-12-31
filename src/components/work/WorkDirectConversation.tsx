@@ -567,7 +567,7 @@ function ClientSource({
 	const actions = useMemo(
 		() => ({
 			...directConversationActions(store, client, files),
-			...(server === undefined ? {} : { phoneCanAnswer: serverPhoneCheck(profile) }),
+			...(server === undefined ? {} : { watchAnsweringPhone: serverPhoneCheck(profile) }),
 			...(secrets ? { secrets: createSecretActions(secretCalls, secrets, keepsSecrets && { list: keptFor, give: giveKept }) } : {}),
 		}),
 		[store, client, files, secrets, keepsSecrets, profile, server],

@@ -225,6 +225,10 @@ const PRESSES: Record<string, readonly string[]> = {
 const NO_PRESSES: readonly string[] = [];
 
 const server = scene === "elsewhere" || scene === "phone";
+function watchAnsweringPhone(tell: (allowed: boolean) => void) {
+	tell(scene === "phone");
+	return () => {};
+}
 
 function WorkSecretFixture() {
 	const state = useSyncExternalStore(
@@ -234,7 +238,7 @@ function WorkSecretFixture() {
 	const actions = useMemo(
 		() => ({
 			...channelsActions(store, host.client),
-			...(server ? { phoneCanAnswer: async () => scene === "phone" } : scene === "unnamed" ? {} : { secrets }),
+			...(server ? { watchAnsweringPhone } : scene === "unnamed" ? {} : { secrets }),
 		}),
 		[],
 	);

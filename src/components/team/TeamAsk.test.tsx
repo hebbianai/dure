@@ -419,7 +419,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		card: TeamMessage,
 		messages: TeamMessage[] = [],
 		holds?: () => TeamHeldSecret[],
-		server?: { name: string; phoneCanAnswer: () => Promise<boolean> },
+		server?: { name: string; watch: TeamChannelsActions["watchAnsweringPhone"] },
 		release: TeamSecretActions["release"] = "once",
 		more?: Pick<TeamSecretActions, "check" | "sent" | "kept">,
 	) {
@@ -439,7 +439,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 				directory: new Map([["partner", { name: "Mint" }]]),
 				messages: new Map([[key, [card, ...messages]]]),
 			},
-			actions: { answer, phoneCanAnswer: server?.phoneCanAnswer, ...(secrets ? { secrets } : {}) },
+			actions: { answer, watchAnsweringPhone: server?.watch, ...(secrets ? { secrets } : {}) },
 		} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
 		render(
 			<TeamChannelsProvider source={source}>
@@ -655,17 +655,20 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		await waitFor(() => expect(elsewhere.answer).toHaveBeenCalledWith(key, 3, { kind: "secret", given: false }));
 	});
 
-	it.each([true, false])("points to a directly paired phone only when it may answer (%s)", async (allowed) => {
+	it("points to a directly paired phone only while it may answer", async () => {
 		const server = "build box";
-		const phoneCanAnswer = vi.fn(async () => allowed);
-		const { answer } = showsSecret(asked(), [], undefined, { name: server, phoneCanAnswer });
+		const watch = vi.fn<NonNullable<TeamChannelsActions["watchAnsweringPhone"]>>(() => () => {});
+		const { answer } = showsSecret(asked(), [], undefined, { name: server, watch });
 		const reason = t("team.secret.server", { server });
 		const step = t("team.secret.serverPhone", { server });
-		expect(document.body.textContent).not.toContain(step);
-		await act(async () => { await phoneCanAnswer.mock.results[0]?.value; });
-		expect(phoneCanAnswer).toHaveBeenCalledOnce();
 		expect(screen.getByText((_, node) => node?.tagName === "P" && node.textContent === reason)).toBeTruthy();
-		expect(document.body.textContent?.includes(step)).toBe(allowed);
+		expect(document.body.textContent).not.toContain(step);
+		expect(watch).toHaveBeenCalledOnce();
+		const tell = watch.mock.calls[0]![0];
+		act(() => tell(true));
+		expect(document.body.textContent).toContain(step);
+		act(() => tell(false));
+		expect(document.body.textContent).not.toContain(step);
 		expect(document.querySelector('input[type="password"]')).toBeNull();
 		fireEvent.click(button(t("team.secret.decline")));
 		await waitFor(() => expect(answer).toHaveBeenCalledWith(key, 3, { kind: "secret", given: false }));
