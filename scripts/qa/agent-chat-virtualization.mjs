@@ -349,7 +349,7 @@ try {
   await settle();
   await scroller.evaluate(el => { el.scrollTop = el.scrollHeight / 2; });
   await settle();
-  const visibleAnchor = () => scroller.evaluate(el => {
+  const visibleAnchor = (viewport = scroller) => viewport.evaluate(el => {
     const top = el.getBoundingClientRect().top;
     const row = [...el.querySelectorAll("[data-agent-chat-row-anchors]")].find(row => row.getBoundingClientRect().bottom > top && row.getBoundingClientRect().top < top + el.clientHeight);
     return row ? { key: row.dataset.agentChatRowAnchors, y: row.getBoundingClientRect().top - top } : null;
@@ -663,14 +663,19 @@ try {
   await tallTab.waitForTimeout(300);
   const tallBox = await tallScroller.boundingBox();
   await tallTab.mouse.move(tallBox.x + tallBox.width / 2, tallBox.y + tallBox.height / 2);
-  let shifted = 0;
   for (let i = 0; i < 60; i++) {
     await tallTab.mouse.wheel(0, -80);
     await tallFrame();
-    shifted = Math.max(shifted, await tallScroller.evaluate(el => -(parseFloat(el.firstElementChild.style.transform.slice("translateY(".length)) || 0)));
   }
+  // The virtualizer can shift individual rows instead of the whole layer.
+  // Measure how much native scrolling takes over while the same row stays put.
+  const heldAnchor = await visibleAnchor(tallScroller);
+  assert.ok(heldAnchor);
+  const heldTop = await tallScroller.evaluate(el => el.scrollTop);
   await tallTab.waitForTimeout(400);
   await tallFrame();
+  const shifted = await tallScroller.evaluate(el => el.scrollTop) - heldTop;
+  assert.deepEqual(await visibleAnchor(tallScroller), heldAnchor);
   const beforeArrival = await tallDistance();
   await tallTab.evaluate(() => window.chatQa.append());
   await tallFrame();

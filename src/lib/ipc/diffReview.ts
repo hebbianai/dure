@@ -217,23 +217,12 @@ export const agentSetReviewers = (
 export const agentDiffStat = (path: string, baseRef?: string) =>
 	invoke<AgentDiffStat>("agent_diff_stat", { path, baseRef: baseRef ?? null });
 
-/** 워크트리의 fork-point 대비 full unified diff (파일별 분리는 splitDiffSections). */
-export const agentDiff = (path: string, baseRef?: string) =>
-	invoke<string>("agent_diff", { path, baseRef: baseRef ?? null });
-
-export interface AgentDiffReview extends AgentDiffStat {
+interface AgentDiffReview extends AgentDiffStat {
 	/** 입력 cwd가 속한 실제 Git worktree root */
 	worktreePath: string;
 	/** files와 같은 스냅샷에서 나온 full unified diff */
 	diff: string;
 }
-
-/** 패널 새로고침용: 같은 스냅샷에서 stat + full diff를 한 번에. */
-export const agentDiffReview = (path: string, baseRef?: string) =>
-	invoke<AgentDiffReview>("agent_diff_review", {
-		path,
-		baseRef: baseRef ?? null,
-	});
 
 /** What a review's first read captured: the worktree and its Git identity,
  *  the base branch, the fork point and HEAD. */

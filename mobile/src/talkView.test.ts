@@ -857,24 +857,26 @@ describe("talkView", () => {
 
 	it("keeps following the original message from a hold through a confirmed answer", async () => {
 		vi.useFakeTimers();
-		const current = (status: string, limit?: string) => page(
+		const current = (status: string, limit?: string, inSession?: boolean) => page(
 			[mine(1, "While you work", limit ? { notDelivered: [{ agent: AGENT, limit }] } : {})],
-			false, [{ seq: 1, status }],
+			false, [{ seq: 1, status, inSession }],
 		);
-		query.mockResolvedValueOnce(current("sent", "agent.step"))
+		query.mockResolvedValueOnce(current("sent", "agent.step", true))
 			.mockResolvedValueOnce(current("sent"))
+			.mockResolvedValueOnce(current("sent", undefined, true))
+			.mockResolvedValueOnce(page([mine(1, "While you work")]))
 			.mockResolvedValueOnce(current("read"))
 			.mockResolvedValue(current("answered"));
 		open();
 		await settle();
 		expect(host.textContent).not.toContain(t("talk.receipt.saved"));
-		for (const status of ["saved", "read", "answered"] as const) {
+		for (const status of ["saved", "inSession", "inSession", "read", "answered"] as const) {
 			await vi.advanceTimersByTimeAsync(6_000);
 			expect(host.textContent).toContain(t(`talk.receipt.${status}`));
 			expect(words()).toEqual(["While you work"]);
 		}
 		await vi.advanceTimersByTimeAsync(60_000);
-		expect(query).toHaveBeenCalledTimes(4);
+		expect(query).toHaveBeenCalledTimes(6);
 		expect(command).not.toHaveBeenCalled();
 	});
 
@@ -1305,6 +1307,41 @@ describe("talkView", () => {
 		vi.advanceTimersByTime(5 * 60_000);
 		expect(status().hidden).toBe(true);
 		expect(status().textContent).toBe("");
+	});
+
+	it("shows only verified activity or explicit progress in place until the answer", async () => {
+		const pending = (progress: object): PersonalOutcome => ({
+			result: { answer: { answer: "messages", with: {
+				messages: [mine(1, "Check the build")], progress, more: false,
+				receipts: [{ seq: 1, status: "read" }],
+			} } },
+		});
+		const update = "Checked the files. ".padEnd(200, "a");
+		const activity = pending({ summary: "Unmarked session text", activityAtMs: AT + 55_000 });
+		query.mockResolvedValueOnce(activity).mockResolvedValueOnce(activity).mockResolvedValueOnce(activity)
+			.mockResolvedValueOnce(pending({ explicit: true, summary: update, activityAtMs: AT }))
+			.mockResolvedValue(page([mine(1, "Check the build"), message(2, "Done")], false, [{ seq: 1, status: "answered" }]));
+		let clock = AT + 60_000;
+		open({ now: () => clock });
+		await settle();
+		view?.agentWorks(true);
+		const status = host.querySelector(".chat__status")!;
+		expect(status.textContent).toBe(t("chat.status.working"));
+		for (clock of [AT + 61_000, AT + 67_000]) {
+			view?.told();
+			await settle();
+			expect(status.textContent).toBe("Working · active just now");
+		}
+		view?.agentWorks({ workingSinceMs: AT });
+		view?.told();
+		await settle();
+		expect(status.querySelector(".talk__report")?.textContent).toBe(update);
+		expect(words()).toEqual(["Check the build"]);
+		view?.told();
+		await settle();
+		expect(status.textContent).toBe("Working");
+		expect(words()).toEqual(["Check the build", "Done"]);
+		expect(sent("post")).toHaveLength(0);
 	});
 
 	it("keeps the loader and status for an unchanged turn and only replaces the report when it changes", async () => {

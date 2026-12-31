@@ -21,6 +21,10 @@ type ListProps = ComponentPropsWithoutRef<"ol"> & { ordered?: boolean };
 type ItemProps = ComponentProps<"li"> & { "data-index"?: number };
 type Item = ReactElement<ItemProps>;
 
+function nearEnd(element: HTMLElement) {
+	return element.scrollHeight - element.clientHeight - element.scrollTop <= 70;
+}
+
 /** Keep Markdown's parsed list items intact: references, nested blocks and GFM
  * tasks still use the same safe renderer. Only mounting is windowed. */
 export function MarkdownList({
@@ -48,6 +52,8 @@ function WindowedList({
 	const bounded = items.length > 64;
 	const ref = useRef<HTMLOListElement & HTMLUListElement>(null);
 	const [viewport, setViewport] = useState<HTMLElement | null>(null);
+	const syncOffset = useRef<(() => void) | undefined>(undefined);
+	const pendingEnd = useRef(false);
 	const [margin, setMargin] = useState(0);
 	const [metrics, setMetrics] = useState({ line: 24, gap: 4, indent: 22 });
 	const [focused, setFocused] = useState<number | null>(null);
@@ -95,6 +101,9 @@ function WindowedList({
 					instance.options.estimateSize(index)
 				);
 			}
+			// The enclosing view can write in the same resize delivery, before
+			// its scroll event. Rebase the correction on that position.
+			syncOffset.current?.();
 			return measureElement(element, entry, instance);
 		},
 		estimateSize: () => metrics.line,
@@ -141,14 +150,29 @@ function WindowedList({
 			if (!element || !win) return;
 			const target =
 				element === element.ownerDocument.documentElement ? win : element;
+			let reported: number | undefined;
+			syncOffset.current = () => {
+				const offset = element.scrollTop;
+				if (offset === reported) return;
+				reported = offset;
+				// Leave a jump to the end to the enclosing view, even if more
+				// lines wrap before its scroll event.
+				pendingEnd.current = nearEnd(element);
+				if (!pendingEnd.current) callback(offset, false);
+			};
 			const update = () => {
 				if (!element.offsetHeight) return;
 				setMargin(position());
-				callback(element.scrollTop, false);
+				pendingEnd.current = false;
+				reported = element.scrollTop;
+				callback(reported, false);
 			};
 			update();
 			target.addEventListener("scroll", update, { passive: true });
-			return () => target.removeEventListener("scroll", update);
+			return () => {
+				syncOffset.current = undefined;
+				target.removeEventListener("scroll", update);
+			};
 		},
 		// Navigation and tail following stay with the enclosing scroll surface.
 		// This list only requests compensation for size changes above its reader.
@@ -159,12 +183,17 @@ function WindowedList({
 		_delta,
 		instance,
 	) => {
-		const offset = instance.scrollOffset ?? 0;
+		const element = instance.scrollElement;
+		if (!element || pendingEnd.current || nearEnd(element)) return false;
+
+		// Chat may have moved both the list and the viewport before React
+		// commits the new margin. Compare positions relative to the list.
+		const start = position();
+		const top = element.scrollTop - start;
 		return (
-			offset > margin &&
-			offset < margin + instance.getTotalSize() &&
-			!instance.isAtEnd(70) &&
-			item.end <= offset
+			top > 0 &&
+			top < instance.getTotalSize() &&
+			item.end - margin <= (instance.scrollOffset ?? 0) - start
 		);
 	};
 	const Tag = ordered ? "ol" : "ul";

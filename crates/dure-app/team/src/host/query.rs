@@ -256,8 +256,10 @@ pub struct MessagePage {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationProgress {
-    /// Newest complete person-facing interim finding linked to the open
-    /// request, when available.
+    /// Only summaries deliberately sent to Work carry this flag. Older
+    /// hosts also included excerpts from the agent's conversation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     /// When that finding was recorded (Unix milliseconds).
@@ -273,6 +275,14 @@ pub struct ConversationProgress {
 pub struct MessageReceipt {
     pub seq: u64,
     pub status: MessageStatus,
+    /// The active Chat turn accepted this input. Older clients keep showing
+    /// the underlying Sent receipt until stronger evidence arrives.
+    #[serde(
+        default,
+        rename = "inSession",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub in_session: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

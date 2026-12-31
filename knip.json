@@ -3,7 +3,6 @@
 	"workspaces": {
 		".": {
 			"entry": [
-				"src/designModeInjectEntry.ts",
 				"src/qa.ts",
 				"src/qa/**/*.{ts,tsx}",
 				"scripts/**/*.mjs",
@@ -22,27 +21,20 @@
 				]
 			},
 			"ignore": [
-				"src/contracts/generated/**"
-			],
-			"ignoreDependencies": [
-				"@bufbuild/protoc-gen-es"
+				"src/contracts/generated/**",
+				"crates/dure-app/control-plane/provider-drivers/claude/**"
 			],
 			"ignoreBinaries": [
 				"csrutil",
-				"ditto",
 				"hdiutil",
 				"osacompile",
 				"rustc",
 				"rustup",
 				"cc",
-				"realpath",
 				"ffmpeg",
 				"ffprobe",
 				"where.exe",
 				"openssl",
-				"plutil",
-				"xattr",
-				"mkfifo",
 				"flock",
 				"dpkg-deb",
 				"wmctrl",

@@ -51,11 +51,14 @@ export function createGestureScrollDeviation(surface: GestureScrollSurface) {
 		clearTimeout(idleTimer);
 		idleTimer = undefined;
 	};
+	const flush = () => {
+		if (!gesture && deviation !== 0 && surface.isVisible())
+			write(surface.readScrollOffset() + deviation);
+	};
 	const end = () => {
 		stopTimer();
 		gesture = false;
-		if (deviation !== 0 && surface.isVisible())
-			write(surface.readScrollOffset() + deviation);
+		flush();
 	};
 	const extend = () => {
 		stopTimer();
@@ -83,13 +86,22 @@ export function createGestureScrollDeviation(surface: GestureScrollSurface) {
 		},
 		/** Requests a logical offset. */
 		scrollTo(offset: number) {
-			if (gesture) setDeviation(offset - eventOffset);
-			else write(offset);
+			// WebKit may release a correction after the last scroll event at
+			// the top. Holding it again would leave no way to scroll farther.
+			// A hidden pane cannot take a write, even after momentum ends.
+			if ((gesture && eventOffset > 0 && offset > 0) || !surface.isVisible()) {
+				setDeviation(offset - eventOffset);
+			} else {
+				write(offset);
+			}
 		},
+		/** A pane shown again can commit corrections held while it was hidden. */
+		flush,
 		/** An explicit navigation ends the gesture before it writes. */
 		release: end,
 		offset(): number {
-			return surface.readScrollOffset() + deviation;
+			const native = surface.isVisible() ? surface.readScrollOffset() : eventOffset;
+			return native + deviation;
 		},
 		dispose: stopTimer,
 	};

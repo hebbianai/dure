@@ -1761,8 +1761,11 @@ describe("TranscriptContents", () => {
 				</WorkspaceRuntimeProvider>
 			);
 			view = render(route(true));
-			// Settle the virtualizer's initial scroll frame before counting elapsed timers.
-			act(() => vi.advanceTimersToNextFrame());
+			// An initial scroll to the last row takes two stable frames in 3.15.
+			act(() => {
+				vi.advanceTimersToNextFrame();
+				vi.advanceTimersToNextFrame();
+			});
 			expect(view.getByText(formatWorkedDuration(85_000))).toBeTruthy();
 			expect(vi.getTimerCount()).toBe(1);
 

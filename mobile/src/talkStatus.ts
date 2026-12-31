@@ -3,11 +3,13 @@
  */
 
 import { programReport } from "@/lib/agents/programStatus";
-import type { TeamMessage } from "@/lib/team/teamModel";
+import type { PrincipalId, TeamConversationProgress, TeamMessage } from "@/lib/team/teamModel";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
 import { sameHeavyTurnWait } from "@/lib/work/heavyTurnWait";
+import { quietProgressDetail, unansweredStretchSinceMs } from "@/lib/work/quietProgress";
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
+import { relativeTime } from "./relativeTime";
 import {
 	followWorkingMinutes,
 	type LiveTurn,
@@ -27,6 +29,8 @@ export interface TalkStatusOptions {
 
 export interface TalkStatusState {
 	readonly messages: readonly TeamMessage[] | undefined;
+	readonly progress: TeamConversationProgress | undefined;
+	readonly viewer: PrincipalId;
 	readonly match: number | undefined;
 	readonly stale: boolean;
 	readonly works: boolean | LiveTurn;
@@ -40,22 +44,32 @@ export function createTalkStatus(options: TalkStatusOptions) {
 	let drawnTurn: LiveTurn | undefined;
 	let stopMinutes: (() => void) | undefined;
 
-	function showReport(report: string | undefined): void {
+	function showReport(detail: string | undefined, finding: boolean): void {
+		status.classList.toggle("talk__status--finding", finding);
 		const previous = status.querySelector(".talk__report");
-		const message = programReport(report);
-		if (!message) {
+		if (!detail) {
 			previous?.remove();
 			return;
 		}
-		const text = ` · ${t("agents.row.programQuote", { message })}`;
+		const text = finding ? detail : ` · ${detail}`;
 		if (!previous) status.append(element("span", "talk__report", text));
 		else if (previous.textContent !== text) previous.textContent = text;
 	}
 
 	return {
 		hasTurn: () => drawnTurn !== undefined,
-		paint({ messages, match, stale, works, readAtMs, visible, disposed }: TalkStatusState): void {
+		paint({ messages, viewer, progress, match, stale, works, readAtMs, visible, disposed }: TalkStatusState): void {
 			const turn = messages && match === undefined && !stale && typeof works === "object" ? works : undefined;
+			const working = messages && match === undefined && !stale && works;
+			const report = turn?.heavyTurnWait ? undefined : programReport(turn?.programReport);
+			const quiet = working && progress && !turn?.progressUnconfirmed && turn?.compactingSinceMs === undefined && !turn?.heavyTurnWait
+				? quietProgressDetail({
+					now: { kind: "responding", display: "working", reported: report },
+					sideOpen: false,
+					stretchSinceMs: unansweredStretchSinceMs(messages, viewer),
+					nowMs: turn?.turnClock?.now() ?? now(),
+					progress,
+				}) : undefined;
 			if (turn) {
 				// The status is a live region. Leave its loader and unchanged words
 				// mounted when a different row or just the program's report changed.
@@ -74,8 +88,6 @@ export function createTalkStatus(options: TalkStatusOptions) {
 					if (drawnTurn.workingSinceMs !== turn.workingSinceMs || drawnTurn.turnClock !== turn.turnClock)
 						setWorkingTime(words, turn);
 				}
-				const report = quietWait ? undefined : turn.programReport;
-				if (!drawnTurn || drawnTurn.programReport !== report || heavyChanged) showReport(report);
 			} else {
 				const parts: Node[] = [];
 				if (!messages) {
@@ -85,9 +97,17 @@ export function createTalkStatus(options: TalkStatusOptions) {
 				} else if (match !== undefined) {
 					if (!messages.some(({ seq }) => seq === match)) parts.push(element("span", undefined, t("talk.match.missing")));
 				} else if (works === true && !stale) {
-					parts.push(loader(12), element("span", undefined, t("chat.status.working")));
+					parts.push(loader(12), element("span", undefined, t(quiet ? "common.working" : "chat.status.working")));
 				}
 				status.replaceChildren(...parts);
+			}
+			if (quiet?.kind === "activity") {
+				const age = quiet.nowMs - quiet.atMs < 60_000 ? t("방금") : relativeTime(quiet.atMs, quiet.nowMs);
+				showReport(t("chat.backgroundWork.activeAgo", { age }), false);
+			} else if (quiet?.kind === "finding") {
+				showReport(quiet.text, true);
+			} else {
+				showReport(report ? t("agents.row.programQuote", { message: report }) : undefined, false);
 			}
 			drawnTurn = turn;
 			stopMinutes?.();

@@ -171,15 +171,6 @@ export type ProviderTranscriptFollowMessage = {
 	kind: "changed" | "replaced" | "ended";
 };
 
-/** Why the desktop did not follow a transcript: one its provider has not
- * written yet (`transcript_follow_not_found`), one only read whole
- * (`_unsupported`), a desktop already following all it can (`_capacity`),
- * or one it could not watch (`_failed`, `_unavailable`). */
-export interface ProviderTranscriptFollowError {
-	code: string;
-	message: string;
-}
-
 const FOLLOW_MESSAGE_KINDS: ReadonlySet<string> = new Set([
 	"changed",
 	"replaced",
@@ -210,10 +201,12 @@ export function pageGeneration(): Promise<number> {
 	return followPage;
 }
 
-/** Follows the provider's transcript file for this page (see
- * `follow_provider_conversation_transcript`): `onMessage` hears each change
- * until the follow ends. Resolves to the function that ends it; rejects with
- * a `ProviderTranscriptFollowError`. */
+/** Follows the provider's transcript file for this page. Calls `onMessage`
+ * for each change and resolves to a function that stops the watch.
+ * The desktop rejects with `{ code, message }` if the provider has yet to
+ * write the file (`transcript_follow_not_found`), only supports whole reads
+ * (`_unsupported`), the watch limit is reached (`_capacity`), or the watch
+ * cannot start (`_failed`, `_unavailable`). */
 export async function followProviderConversationTranscript(
 	provider: string,
 	conversationId: string,
