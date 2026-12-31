@@ -86,6 +86,10 @@ use std::time::{Duration, Instant};
 /// connection waits longer than this (`server::CONNECTION_TIMEOUT`).
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Offer saving only where the desktop can clear the choice through a
+/// verified local app connection.
+pub(crate) const REMEMBERS_RESUME: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
 /// How long one transcript answer spends naming the messages behind its
 /// wakes, from its first ask. A wake left when it is spent says only that a
 /// message arrived, so a slow inbox delays an answer by this and one read at
@@ -1472,18 +1476,44 @@ impl ConversationSink for LocalConversations {
                 "This agent's questions are answered in the terminal",
             );
         };
-        match TerminalSurfaceAttachment::answer_local_question(
-            &catalog,
-            &fence,
-            &request.attention_id,
-            &request.question,
-            &request.option,
-            keys,
-            PROMPT_TIMEOUT,
-            // The last look before the key goes to the session: a removed
-            // phone answers nothing.
-            || permission.holds(),
-        ) {
+        let resume = hmux_client::ResumeChoice::from_answer(&request.question, &request.option);
+        let response = if let Some((choice, keep)) = resume {
+            if keep && !REMEMBERS_RESUME {
+                return HubAgentPromptResult::refused(
+                    ConversationRefusal::UnsupportedRuntime,
+                    "This computer cannot save a resume choice",
+                );
+            }
+            TerminalSurfaceAttachment::answer_local_resume(
+                &catalog,
+                &fence,
+                &request.attention_id,
+                choice,
+                PROMPT_TIMEOUT,
+                || permission.holds(),
+            )
+        } else {
+            TerminalSurfaceAttachment::answer_local_question(
+                &catalog,
+                &fence,
+                &request.attention_id,
+                &request.question,
+                &request.option,
+                keys,
+                PROMPT_TIMEOUT,
+                || permission.holds(),
+            )
+        };
+        match response {
+            Ok(_)
+                if resume.is_some_and(|(choice, keep)| {
+                    keep && (!permission.holds() || !self.local.remember_resume(choice))
+                }) =>
+            {
+                HubAgentPromptResult::unknown(
+                    "The terminal took the answer, but saving it could not be confirmed",
+                )
+            }
             Ok(receipt) => HubAgentPromptResult::written(
                 fence.terminal_epoch,
                 receipt.in_reply_to_record_id.to_string(),

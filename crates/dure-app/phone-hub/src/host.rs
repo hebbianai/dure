@@ -62,6 +62,11 @@ pub const LOCAL_PROFILE: &str = "local";
 
 /// This box's Hmux sessions and processes.
 pub trait LocalBox: Send + Sync {
+    /// Save a confirmed choice at the person's request, where supported.
+    fn remember_resume(&self, _: hmux_client::ResumeChoice) -> bool {
+        false
+    }
+
     /// A managed terminal holds the agent lock until the Host answers.
     /// A backend may instead accept the message into its handover queue.
     fn prompt_guard(

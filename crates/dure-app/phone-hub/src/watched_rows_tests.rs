@@ -2000,7 +2000,8 @@ fn resume_choice_names_only_the_current_dialog_and_keeps_the_terminal_fallback()
     rows.read("a", 1, menu, T0);
     assert_eq!(
         serde_json::to_value(rows.served_with("a", T0, &Recovery::default())).unwrap(),
-        json!({"displayState": "input", "terminalDialog": true, "resumeChoice": "attention-1"})
+        json!({"displayState": "input", "terminalDialog": true, "resumeChoice": "attention-1",
+            "rememberResume": crate::conversation::REMEMBERS_RESUME})
     );
     rows.read("a", 2, working(0), T0);
     assert_eq!(

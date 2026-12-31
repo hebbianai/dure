@@ -67,6 +67,7 @@ mod agent_unfinished;
 mod apps;
 mod boot_clock;
 mod chat_host_move;
+mod resume_choice;
 use agent_spawn_preview::preview_agent_spawn;
 use agent_spawn_preview::unattended_interaction_preference;
 use folder_questions::UntrustedFolder;
@@ -856,6 +857,7 @@ struct ServiceState {
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,
     start_queue: Arc<agent_start_queue::StartQueue>,
+    resume_choices: resume_choice::Menus,
     agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
@@ -4601,9 +4603,13 @@ pub(crate) async fn dispatch_authorized(
         }
         // Served on this computer's socket alone (`handle_connection`), where
         // the calling desktop window process is verified (#4898).
-        storage_api::CONVERSATIONS_REMOVE_OPERATION | pull_requests::review::PERSON_ANSWER => Err(
-            BackendDispatchError::terminal("backend_operation_unavailable"),
-        ),
+        resume_choice::GET => resume_choice::settings(state, request),
+        resume_choice::SET
+        | resume_choice::ANSWER
+        | storage_api::CONVERSATIONS_REMOVE_OPERATION
+        | pull_requests::review::PERSON_ANSWER => Err(BackendDispatchError::terminal(
+            "backend_operation_unavailable",
+        )),
         child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {
             boxed_operation(|| {
                 child_result_policy::invoke(state, &request.operation, &request.body)
@@ -5393,6 +5399,8 @@ async fn serve_the_person(
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
     match request.operation.as_str() {
+        resume_choice::SET => resume_choice::settings(state, request),
+        resume_choice::ANSWER => agent_runtime_native_io::dispatch(state, request).await,
         pull_requests::review::PERSON_ANSWER => {
             pull_requests::review::dispatch(state, request, None).await
         }

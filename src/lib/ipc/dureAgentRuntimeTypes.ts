@@ -1,3 +1,4 @@
+import type { ResumeChoice } from "@/lib/agents/inputReason";
 import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntimeLaunchSelectionTypes";
 import type {
@@ -81,6 +82,7 @@ export interface NativeRuntimeTransitionProjectionV1
 	extends RuntimeTransitionProjectionV1 {
 	interactionProfile: "native_cli";
 	scheduleNotice?: ScheduleNotice | ProviderMoveNotice;
+	resumeFromPreference?: ResumeChoice;
 	sessionId: string;
 	workspaceId: string;
 	launchIdempotencyKey: string | null;

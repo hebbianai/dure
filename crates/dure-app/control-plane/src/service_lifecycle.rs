@@ -982,6 +982,7 @@ async fn prepare_control_plane(
         provider_suggestions: Default::default(),
         schedule_review: Default::default(),
         start_queue: Default::default(),
+        resume_choices: Default::default(),
         agent_directory_root: std::env::var_os(crate::person_home::VARIABLE)
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)

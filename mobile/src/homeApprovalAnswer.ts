@@ -1,7 +1,7 @@
 /** Answering an approval or a one-choice question from home's Needs you section. */
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
-import { RESUME_SUMMARY_ANSWER } from "@/lib/agents/inputReason";
+import { resumeOption, RESUME_QUESTION } from "@/lib/agents/inputReason";
 import { answerableQuestion } from "@/lib/agents/questionRequest";
 import { sendApprovalAnswer, sendQuestionAnswer } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
@@ -34,8 +34,9 @@ type Send = (
 function answerOf({ approval, question, resumeChoice }: NeedsYouCard, picked: HomeAnswer): Send | undefined {
 	if (typeof picked === "string")
 		return approval && ((...to) => sendApprovalAnswer(...to, picked, allowShown(approval.request, picked)));
-	if (resumeChoice?.canAnswer && picked.option === RESUME_SUMMARY_ANSWER.option)
-		return (...to) => sendQuestionAnswer(...to, RESUME_SUMMARY_ANSWER.question, RESUME_SUMMARY_ANSWER.option);
+	if (resumeChoice?.choices.some((choice) => picked.option === resumeOption(choice, false) ||
+		(resumeChoice.remember && picked.option === resumeOption(choice, true))))
+		return (...to) => sendQuestionAnswer(...to, RESUME_QUESTION, picked.option);
 	const asked = question && answerableQuestion(question.request);
 	return asked && ((...to) => sendQuestionAnswer(...to, asked.question, picked.option));
 }
