@@ -36,11 +36,16 @@ function deadline(receipt?: Receipt) {
 	return receipt?.uncertainUntil ?? (held?.state === "held" ? held.untilMs : undefined);
 }
 
+interface Request {
+	passive: boolean;
+	again?: () => void;
+}
+
 function delivery() {
 	return {
 		receipt: createValueStore<Receipt | undefined>(undefined),
 		submissionId: crypto.randomUUID(),
-		request: Symbol(),
+		request: undefined as Request | undefined,
 		timer: undefined as number | undefined,
 	};
 }
@@ -82,7 +87,6 @@ export function useServerOnce(
 	}, [server, agent, name, command, folder, label, id, conversation, seq]);
 	const store = target?.current.receipt ?? empty;
 	const active = useSyncExternalStore(store.subscribe, store.get);
-	const reading = useRef<{ request: symbol; again: boolean } | undefined>(undefined);
 	const [reads, refreshAgain] = useState(0);
 	const preview = active?.preview;
 	const until = deadline(active);
@@ -98,13 +102,14 @@ export function useServerOnce(
 	const send = async (action: ServerAction, passive = false) => {
 		if (!target || store.get()?.busy || (!preview && !("inspect" in action))) return;
 		const { current, key } = target;
-		if (passive && reading.current?.request === current.request) {
-			reading.current.again = true;
+		// Reopening shares an inspection already under way. Its reply may
+		// be the last one to reach us before the server goes offline.
+		if (passive && current.request?.passive) {
+			current.request.again = () => refreshAgain((n) => n + 1);
 			return;
 		}
-		const request = Symbol();
+		const request: Request = { passive };
 		current.request = request;
-		if (passive) reading.current = { request, again: false };
 		const update = (next: Receipt) => {
 			if (current.request !== request) return;
 			setNow(Date.now());
@@ -143,9 +148,10 @@ export function useServerOnce(
 				update({ problem: problem(error) });
 			}
 		} finally {
-			if (reading.current?.request === request) {
-				if (reading.current.again && current.request === request) refreshAgain((n) => n + 1);
-				reading.current = undefined;
+			if (current.request === request) {
+				current.request = undefined;
+				const held = store.get()?.preview?.held;
+				if (!held || held.state === "held") request.again?.();
 			}
 		}
 	};

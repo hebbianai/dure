@@ -802,6 +802,28 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		}
 	});
 
+	it("accepts a release check already in flight when the card reopens offline", async () => {
+		const preview = { binding: "original", nowMs: Date.now(), ready: true };
+		let finish!: () => void;
+		const once = vi.fn<ServerOnce>().mockResolvedValueOnce(preview)
+			.mockResolvedValueOnce({ ...preview, ready: false, held: held("held") })
+			.mockImplementationOnce(() => new Promise((resolve) => {
+				finish = () => resolve({ ...preview, ready: false, held: held("used") });
+			})).mockRejectedValue(new Error("offline"));
+		const server = { name: "Staging", profile: "release", watch: undefined, once };
+		showsSecret(asked(), [], undefined, server);
+		fireEvent.change(await screen.findByLabelText(secret.label), { target: { value: "example-marker" } });
+		fireEvent.click(button(t("team.secret.give")));
+		await screen.findByRole("button", { name: t("team.secret.takeBack") });
+		fireEvent.focus(window);
+		cleanup();
+		showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], undefined, server);
+		await act(async () => finish());
+		expect(screen.getByText(t("team.secret.released"))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("team.secret.takeBack") })).toBeNull();
+		expect(once).toHaveBeenCalledTimes(3);
+	});
+
 	it("keeps the give receipt across the answer watch and reads release on focus", async () => {
 		const preview = { binding: "one", nowMs: Date.now(), ready: true };
 		let finish!: () => void;
