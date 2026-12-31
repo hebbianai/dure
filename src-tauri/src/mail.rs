@@ -236,7 +236,6 @@ fn read(
         _ => {}
     }
     let mut marks = None;
-    let mut catalog = oauth::custom::Catalog::new();
     let id = &query.connection_id;
     let service = query.action.service();
     let mut revision = None;
@@ -257,14 +256,20 @@ fn read(
         Action::Search(text) => oauth::search_threads(&token, text, deadline).map(Answer::Threads),
         Action::RequestWrite { tool, .. } => {
             marks = None;
-            oauth::custom::inspect(&token, tool, &mut marks, &mut catalog, deadline)
+            oauth::custom::inspect(
+                &token,
+                tool,
+                &mut marks,
+                &writes::observe(app, id),
+                deadline,
+            )
         }
         action @ (Action::ListTools | Action::CallTool { .. } | Action::ListWrites) => {
-            oauth::custom::read(&token, action, &mut catalog, deadline)
+            oauth::custom::read(&token, action, &writes::observe(app, id), deadline)
         }
         action => oauth::read_issues(&token, action, deadline).map(Answer::Issues),
     });
-    let Some(mut revision) = revision else {
+    let Some(revision) = revision else {
         return load_failure;
     };
     let requesting = matches!(query.action, Action::RequestWrite { .. });
@@ -272,10 +277,7 @@ fn read(
     let answer = access(
         app,
         || {},
-        |book| {
-            revision = writes::reconcile(app, book, id, revision, &catalog)?;
-            finish(book, id, revision, requesting, answer)
-        },
+        |book| finish(book, id, revision, requesting, answer),
     )
     .unwrap_or(Answer::Retry);
     if !requesting {

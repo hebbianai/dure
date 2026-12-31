@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, Webview};
 
@@ -80,6 +80,7 @@ struct Card {
     tool_changed: bool,
     rule_id: Option<String>,
     saved: Option<bool>,
+    saving: bool,
     status: Status,
     ended: Option<(Instant, u64)>,
     result: Option<CustomToolResultV1>,
@@ -144,7 +145,7 @@ impl Card {
             "id":self.id, "agentId":p.caller.agent, "projectId":p.project.id,
             "sessionId":p.caller.session.session_id,"workspaceId":p.caller.session.workspace_id,
             "host":p.host, "address":p.address, "name":visible(&p.name),
-            "tool":p.tool.name, "description":visible(&p.tool.description),
+            "tool":p.tool.name, "description": if self.rule_id.is_none() { visible(&p.tool.description) } else { String::new() },
             "arguments":visible(&serde_json::to_string_pretty(&p.arguments).expect("JSON value")),
             "askedMs":self.asked_ms, "answeredMs":self.ended.map(|(_,ms)|ms),
             "status":self.status, "repeat":self.repeat,
@@ -187,12 +188,14 @@ impl Card {
         self.end(status);
     }
 
-    fn withdraw(&mut self) {
+    fn withdraw(&mut self, paused: &mut BTreeSet<RetryKey>) {
         if self.status == Status::Waiting {
             self.end(Status::Changed);
         }
         // Service text belongs only to the grant that produced it.
-        self.result = None;
+        if self.result.take().is_some() {
+            paused.insert(self.proposal.retry_key());
+        }
     }
 
     fn press(&mut self, approve: bool) -> Result<Option<Arc<Proposal>>> {
@@ -293,13 +296,15 @@ struct Conversation {
     denied: BTreeSet<[u8; 32]>,
 }
 
+type RetryKey = (AgentIdV1, ConnectionIdV1, String);
+
 #[derive(Default)]
 pub(super) struct Requests {
     conversations: Vec<Conversation>,
     cards: Vec<Card>,
     // Neither a ticket expiring nor a busy agent should erase a lost answer
     // warning or the record of a call the person did not press.
-    paused: BTreeSet<(AgentIdV1, ConnectionIdV1, String)>,
+    paused: BTreeSet<RetryKey>,
     changed: BTreeSet<(ConnectionIdV1, Project, String)>,
     history: VecDeque<(AgentIdV1, Value)>,
     relay: Weak<Relay>,
@@ -336,6 +341,7 @@ impl Requests {
             return Err("unavailable");
         }
         if let Some(proposal) = card.press(choice != Choice::Deny)? {
+            card.saving = choice == Choice::Always;
             return Ok(Press::Send(proposal));
         }
         let conversation = self
@@ -395,7 +401,10 @@ impl Requests {
                 .min()
                 .ok_or("unavailable")?
                 .1;
-            self.cards.remove(index);
+            let evicted = self.cards.remove(index);
+            if evicted.result.is_some() {
+                self.paused.insert(evicted.proposal.retry_key());
+            }
         }
         let ticket = nonce()?;
         self.cards.push(Card {
@@ -416,6 +425,7 @@ impl Requests {
             },
             rule_id,
             saved: None,
+            saving: false,
             ended: None,
             result: None,
             collected: false,
@@ -451,8 +461,8 @@ impl Requests {
         &mut self,
         id: &str,
         answer: Option<Answer>,
-        remember: Option<bool>,
-        book: &mut Accounts<impl Vault>,
+        saved: Option<bool>,
+        book: &Accounts<impl Vault>,
     ) -> Result<bool> {
         let card = self
             .cards
@@ -472,15 +482,8 @@ impl Requests {
         } else if card.repeat && matches!(card.status, Status::Allowed | Status::Refused) {
             self.paused.remove(&p.retry_key());
         }
-        if let Some(confirmed) = remember.filter(|_| card.ended.is_some()) {
-            card.saved = Some(
-                confirmed
-                    && card.status == Status::Allowed
-                    && !card.collected
-                    && p.current(book)
-                    && p.save_rule(book).is_ok(),
-            );
-        }
+        card.saving = false;
+        card.saved = saved.filter(|_| card.ended.is_some());
         if card.rule_id.is_some() {
             let agent = &p.caller.agent;
             if let Some((index, _)) = self
@@ -496,7 +499,7 @@ impl Requests {
             self.history.push_back((agent.clone(), card.view()));
         }
         if card.collected || !p.current(book) {
-            card.withdraw();
+            card.withdraw(&mut self.paused);
         }
         Ok(card.ended.is_some())
     }
@@ -519,7 +522,7 @@ impl Requests {
             .iter_mut()
             .filter(|c| !c.collected && scope.owns(c))
         {
-            card.withdraw();
+            card.withdraw(&mut self.paused);
             card.collected = true;
         }
     }
@@ -552,7 +555,7 @@ pub(super) fn revalidate(app: &AppHandle, book: &Accounts<impl Vault>) {
     let _ = update(app, |requests| {
         for card in &mut requests.cards {
             if !card.proposal.current(book) {
-                card.withdraw();
+                card.withdraw(&mut requests.paused);
             }
         }
         Ok(())
@@ -560,56 +563,54 @@ pub(super) fn revalidate(app: &AppHandle, book: &Accounts<impl Vault>) {
     changed(app);
 }
 
-// Compare observations from every tools/list, including the one just before
-// sending. Expiry is permanent even if an old tool definition returns later.
-pub(super) fn reconcile(
-    app: &AppHandle,
+pub(super) fn observe<'a>(
+    app: &'a AppHandle,
+    id: &'a ConnectionIdV1,
+) -> impl Fn(&Tool, &Value) -> std::result::Result<(), oauth::Error> + 'a {
+    move |tool, marks| {
+        access(
+            app,
+            || {},
+            |book| check_definition(book, &app.state::<Mail>().requests, id, tool, marks),
+        )
+        .map_err(|_| oauth::Error::Unavailable)
+    }
+}
+
+// Revoke at discovery, before a later page, a token retry or another tool
+// call can obscure a changed definition. A press still awaiting a service
+// reply must not restore the old definition either.
+fn check_definition(
     book: &mut Accounts<impl Vault>,
+    requests: &Mutex<Requests>,
     id: &ConnectionIdV1,
-    revision: u64,
-    catalog: &oauth::custom::Catalog,
-) -> Result<u64> {
-    if book.find(id)?.revision != revision {
-        return Err("unavailable");
-    }
-    if !book
-        .find(id)?
-        .rules
-        .iter()
-        .any(|r| changed_definition(catalog, r))
+    tool: &Tool,
+    marks: &Value,
+) -> Result<()> {
+    let row = book.find(id)?;
+    let digest = std::cell::LazyCell::new(|| oauth::custom::fingerprint(tool, marks));
+    let stale = |r: &Rule| r.tool == tool.name && r.digest != *digest;
     {
-        return Ok(revision);
+        let mut requests = requests.lock().map_err(|_| STORAGE)?;
+        for card in requests.cards.iter_mut().filter(|c| c.saving) {
+            let p = &card.proposal;
+            if &p.connection == id
+                && p.tool.name == tool.name
+                && (p.tool != *tool || p.marks != *marks)
+            {
+                card.saving = false;
+            }
+        }
+        if !row.rules.iter().any(stale) {
+            return Ok(());
+        }
+        for r in row.rules.iter().filter(|r| stale(r)) {
+            requests
+                .changed
+                .insert((id.clone(), r.project.clone(), r.tool.clone()));
+        }
     }
-    update(app, |requests| requests.expire_rules(book, id, catalog))?;
-    Ok(book.find(id)?.revision)
-}
-
-fn changed_definition(catalog: &oauth::custom::Catalog, rule: &Rule) -> bool {
-    catalog
-        .get(&rule.tool)
-        .is_some_and(|digest| digest != &rule.digest)
-}
-
-impl Requests {
-    fn expire_rules(
-        &mut self,
-        book: &mut Accounts<impl Vault>,
-        id: &ConnectionIdV1,
-        catalog: &oauth::custom::Catalog,
-    ) -> Result<()> {
-        book.restrict(id, |row| {
-            row.rules.retain(|r| {
-                if changed_definition(catalog, r) {
-                    self.changed
-                        .insert((id.clone(), r.project.clone(), r.tool.clone()));
-                    false
-                } else {
-                    true
-                }
-            })
-        })?;
-        book.save_restrictions(id)
-    }
+    book.expire_rules(id, stale)
 }
 
 pub(super) fn ask(
@@ -778,17 +779,24 @@ pub(super) fn result(state: &Mail, query: &Query, caller: &Caller, ticket: &str)
     let Ok(mut requests) = state.requests.try_lock() else {
         return Answer::Retry;
     };
-    let Some(card) = requests.cards.iter_mut().find(|c| c.ticket == ticket) else {
+    let Requests { cards, paused, .. } = &mut *requests;
+    let Some(card) = cards.iter_mut().find(|c| c.ticket == ticket) else {
         return Answer::Uncertain;
     };
     if !card.proposal.current(&owner.accounts) {
-        card.withdraw();
+        card.withdraw(paused);
     }
-    card.collect(caller, &query.project, &query.connection_id)
+    let answer = card.collect(caller, &query.project, &query.connection_id);
+    if matches!(answer, Answer::Uncertain)
+        && card.belongs_to(caller, &query.project, &query.connection_id)
+    {
+        paused.insert(card.proposal.retry_key());
+    }
+    answer
 }
 
 impl Proposal {
-    fn retry_key(&self) -> (AgentIdV1, ConnectionIdV1, String) {
+    fn retry_key(&self) -> RetryKey {
         (
             self.caller.agent.clone(),
             self.connection.clone(),
@@ -800,6 +808,18 @@ impl Proposal {
         rule.project == self.project
             && rule.tool == self.tool.name
             && rule.digest == oauth::custom::fingerprint(&self.tool, &self.marks)
+    }
+
+    fn save_after(
+        &self,
+        book: &mut Accounts<impl Vault>,
+        answer: &Option<Answer>,
+        confirmed: bool,
+    ) -> bool {
+        confirmed
+            && matches!(answer, Some(Answer::ToolResult(_)))
+            && self.current(book)
+            && self.save_rule(book).is_ok()
     }
 
     fn save_rule(&self, book: &mut Accounts<impl Vault>) -> Result<()> {
@@ -887,13 +907,12 @@ impl Proposal {
         }
         let sent = std::cell::Cell::new(false);
         let unavailable = std::cell::Cell::new(false);
-        let mut catalog = oauth::custom::Catalog::new();
         let response = oauth::custom::write(
             &token,
             &self.tool,
             &self.marks,
             &self.arguments,
-            &mut catalog,
+            &observe(app, &self.connection),
             deadline,
             || {
                 // After the last tools/list page and DNS lookup, immediately before
@@ -912,14 +931,7 @@ impl Proposal {
                 true
             },
         );
-        let current = access(
-            app,
-            || {},
-            |book| {
-                reconcile(app, book, &self.connection, self.revision, &catalog)?;
-                Ok(self.current(book))
-            },
-        ) == Ok(true);
+        let current = access(app, || {}, |book| Ok(self.current(book))) == Ok(true);
         if unavailable.get() && !sent.get() {
             return self.while_offline(app);
         }
@@ -998,32 +1010,43 @@ async fn execute(
     // The service and the credential store can both block. A lost ticket
     // never starts a call. A lost service answer never creates a rule.
     let owner = app.clone();
-    let sent = tauri::async_runtime::spawn_blocking(move || {
+    let sending = Arc::clone(&proposal);
+    let always = matches!(approval, Approval::Press(Choice::Always));
+    let (answer, confirmed) = tauri::async_runtime::spawn_blocking(move || {
         let answer = match &approval {
-            Approval::Press(_) => proposal.send(&owner, None),
+            Approval::Press(_) => sending.send(&owner, None),
             Approval::Rule {
                 rule_id,
                 delivered: true,
-            } => proposal.send(&owner, Some(rule_id)),
+            } => sending.send(&owner, Some(rule_id)),
             Approval::Rule {
                 delivered: false, ..
             } => Some(Answer::Changed),
         };
-        let remember = matches!(approval, Approval::Press(Choice::Always))
-            .then(|| matches!(answer, Some(Answer::ToolResult(_))) && proposal.caller_current());
-        (answer, remember)
+        let confirmed =
+            always && matches!(answer, Some(Answer::ToolResult(_))) && sending.caller_current();
+        (answer, confirmed)
     })
     .await
-    .unwrap_or((Some(Answer::Uncertain), None));
+    .unwrap_or((Some(Answer::Uncertain), false));
     tauri::async_runtime::spawn_blocking(move || {
         // Revalidate and publish under the same lock order as account edits.
         let finished = access(
             &app,
             || {},
             |book| {
-                update(&app, |requests| {
-                    requests.complete(&id, sent.0, sent.1, book)
-                })
+                let saved = if always {
+                    let current = confirmed
+                        && update(&app, |q| {
+                            Ok(q.cards
+                                .iter()
+                                .any(|c| c.id == id && c.saving && !c.collected))
+                        })?;
+                    Some(proposal.save_after(book, &answer, current))
+                } else {
+                    None
+                };
+                update(&app, |requests| requests.complete(&id, answer, saved, book))
             },
         )?;
         changed(&app);
@@ -1161,10 +1184,9 @@ mod tests {
         let card = guard.into_inner().unwrap();
         let id = card.id.clone();
         queue.cards.push(card);
-        let (mut book, _) =
-            super::super::accounts::tests::custom_book(&p.address, p.project.clone());
+        let (book, _) = super::super::accounts::tests::custom_book(&p.address, p.project.clone());
         queue
-            .complete(&id, Some(Answer::Uncertain), None, &mut book)
+            .complete(&id, Some(Answer::Uncertain), None, &book)
             .unwrap();
         assert!(queue.cards[0].press(true).is_err());
         queue.insert(p).unwrap();
@@ -1179,10 +1201,9 @@ mod tests {
         let card = &mut queue.cards[0];
         card.press(true).unwrap();
         let id = card.id.clone();
-        let (mut book, _) =
-            super::super::accounts::tests::custom_book(&p.address, p.project.clone());
+        let (book, _) = super::super::accounts::tests::custom_book(&p.address, p.project.clone());
         queue
-            .complete(&id, Some(Answer::Uncertain), None, &mut book)
+            .complete(&id, Some(Answer::Uncertain), None, &book)
             .unwrap();
         assert!(matches!(
             queue.cards[0].collect(&p.caller, &p.project, &p.connection),
@@ -1540,7 +1561,7 @@ mod tests {
         let mut another = proposal();
         another.arguments = json!({"body": "new"});
         requests.insert(another).unwrap();
-        requests.cards[1].withdraw();
+        requests.cards[1].withdraw(&mut requests.paused);
         assert!(matches!(
             requests.cards[1].notify,
             Some(relay::Check::Closed(_))
@@ -1586,7 +1607,7 @@ mod tests {
         assert!(book.find(&id).unwrap().needs_sign_in);
         assert!(!p.current(&book));
         card.finish(answer);
-        card.withdraw();
+        card.withdraw(&mut requests.paused);
         assert!(matches!(card.notify.take(), Some(relay::Check::Closed(_))));
         assert!(card.notify.is_none());
         assert!(matches!(
@@ -1626,16 +1647,16 @@ mod tests {
         let card = &mut requests.cards[0];
         book.edit(&id, |row| row.needs_sign_in = true).unwrap();
         assert!(!card.proposal.current(&book));
-        card.withdraw();
-        card.withdraw();
+        card.withdraw(&mut requests.paused);
+        card.withdraw(&mut requests.paused);
         assert!(matches!(card.notify.take(), Some(relay::Check::Closed(_))));
         assert!(card.press(true).is_err());
-        card.withdraw();
+        card.withdraw(&mut requests.paused);
         assert!(card.notify.is_none());
         requests.insert(proposal()).unwrap();
         let sending = &mut requests.cards[1];
         sending.press(true).unwrap();
-        sending.withdraw();
+        sending.withdraw(&mut requests.paused);
         assert!(sending.notify.is_none());
         sending.finish(Answer::Uncertain);
         assert!(matches!(sending.notify, Some(relay::Check::Answered(_))));
@@ -1678,7 +1699,7 @@ mod tests {
             }));
             assert!(card.needs_notice());
             if withdrawn {
-                card.withdraw();
+                card.withdraw(&mut requests.paused);
             } else {
                 assert!(matches!(
                     card.collect(&p.caller, &p.project, &p.connection),

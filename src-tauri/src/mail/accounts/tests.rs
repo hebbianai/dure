@@ -730,3 +730,24 @@ pub(in crate::mail) fn renew_other(book: &mut Accounts<impl Vault>) {
         .clone();
     book.renew(&id, rotated()).unwrap();
 }
+
+#[test]
+fn an_unknown_rule_condition_drops_only_that_rule_on_open() {
+    let (mut book, id) = custom_book("https://notes.example/mcp", project("studio"));
+    book.save_rule(&id, rule("studio")).unwrap();
+    let slot = book.current.generation % 2 == 1;
+    let mut data = serde_json::to_value(&book.current).unwrap();
+    let row = data["accounts"].as_array_mut().unwrap().last_mut().unwrap();
+    let mut future = row["rules"][0].clone();
+    future["id"] = "future".into();
+    future["tool"] = "delete".into();
+    future["onlyWhen"] = "new condition".into();
+    row["rules"].as_array_mut().unwrap().push(future);
+    book.store.slots[slot as usize].replace(Some(serde_json::to_vec(&data).unwrap()));
+    let reopened = Accounts::open(book.store).unwrap();
+    assert_eq!(reopened.rows().len(), 3);
+    let account = reopened.find(&id).unwrap();
+    assert!(account.active());
+    assert_eq!(account.rules.len(), 1);
+    assert_eq!(account.rules[0].tool, "send");
+}

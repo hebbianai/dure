@@ -65,6 +65,21 @@ pub(super) struct Rule {
     pub digest: [u8; 32],
 }
 
+// A newer desktop may impose a condition this version cannot enforce.
+// Drop just that rule, leaving other rules and sign-ins readable.
+fn understood_rules<'de, D: serde::Deserializer<'de>>(
+    data: D,
+) -> std::result::Result<Vec<Rule>, D::Error> {
+    let data = serde_json::Value::deserialize(data)?;
+    let serde_json::Value::Array(items) = data else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value(item).ok())
+        .collect())
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Account {
@@ -82,7 +97,11 @@ pub(super) struct Account {
     pub name: String,
     pub address: String,
     pub projects: BTreeSet<Project>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "understood_rules",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub rules: Vec<Rule>,
     pub needs_sign_in: bool,
     pub temporary: bool,
@@ -527,6 +546,22 @@ impl<S: Vault> Accounts<S> {
         let saved = !row.temporary;
         row.rules.push(rule);
         self.commit(rows, saved, None)
+    }
+
+    // Automatic expiry must not interrupt a different tool on this
+    // connection. On a storage failure disable the connection until Retry.
+    pub fn expire_rules(
+        &mut self,
+        id: &ConnectionIdV1,
+        stale: impl Fn(&Rule) -> bool,
+    ) -> Result<()> {
+        let mut rows = self.rows().to_vec();
+        let row = rows.iter_mut().find(|a| &a.id == id).ok_or(STORAGE)?;
+        row.rules.retain(|r| !stale(r));
+        let saved = !row.temporary;
+        self.commit(rows, saved, None).inspect_err(|_| {
+            let _ = self.restrict(id, |row| row.rules.retain(|r| !stale(r)));
+        })
     }
 
     pub fn remove_rule(&mut self, id: &ConnectionIdV1, rule_id: &str) -> Result<()> {

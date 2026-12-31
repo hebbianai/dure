@@ -214,3 +214,16 @@ it("keeps a new decision ahead of automatic history and the latest outcome visib
 	expect(earlier.textContent).toContain(t("work.appWrite.earlier", { count: 1 }));
 	expect(first.textContent).toContain("first");
 });
+
+it("keeps only completed automatic calls after a local agent restarts", () => {
+	useAgentAttention.setState({ appWrites: [
+		{ ...request, id: "b".repeat(32), ruleId: "d".repeat(32), answeredMs: 2200, status: "allowed" },
+		request,
+	] });
+	const restarted = { ...agent, runtimeBinding: managedBindingFixture({ sessionId: "new", workspaceId: "next" }) };
+	const { container, rerender } = render(<WorkReviewAsks agent={restarted} />);
+	expect(container.querySelector("summary")?.textContent).toContain(t("work.appWrite.automatic"));
+	expect(screen.queryByRole("button", { name: t("agents.chat.allowAlways") })).toBeNull();
+	rerender(<WorkReviewAsks agent={{ ...agent, runtimeBinding: managedBindingFixture({ backendProfileId: "server" }) }} />);
+	expect(container.textContent).toBe("");
+});

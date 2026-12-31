@@ -1,6 +1,6 @@
 use super::*;
 use crate::mail::accounts::tests::{custom_book, Fixture};
-use oauth::custom::{fingerprint, Catalog};
+use oauth::custom::fingerprint;
 
 fn setup() -> (Accounts<Fixture>, Proposal) {
     let mut p = tests::proposal();
@@ -39,8 +39,8 @@ fn only_the_pressed_call_runs_and_only_a_successful_reply_saves_a_rule() {
         Ok(Press::Send(_))
     ));
     assert!(book.find(&p.connection).unwrap().rules.is_empty());
-    q.complete(&first, success(), Some(true), &mut book)
-        .unwrap();
+    let saved = p.save_after(&mut book, &success(), true);
+    q.complete(&first, success(), Some(saved), &book).unwrap();
     assert_eq!(q.cards[0].view()["saved"], true);
     assert!(p.current(&book));
     assert!(q.cards[1].status == Status::Waiting);
@@ -87,7 +87,8 @@ fn an_uncertain_refused_or_stale_approval_never_grants_access() {
             book.edit(&p.connection, |row| row.projects.clear())
                 .unwrap();
         }
-        q.complete(&id, answer, Some(true), &mut book).unwrap();
+        let saved = p.save_after(&mut book, &answer, true);
+        q.complete(&id, answer, Some(saved), &book).unwrap();
         assert_eq!(q.cards[0].view()["saved"], false);
         assert!(book.find(&p.connection).unwrap().rules.is_empty());
     }
@@ -128,7 +129,7 @@ fn a_missing_tool_keeps_its_rule_but_a_changed_definition_ends_it_even_if_restor
     p.marks = json!({"destructiveHint":false,"other":true});
     p.save_rule(&mut book).unwrap();
     let rule = &book.find(&p.connection).unwrap().rules[0];
-    assert!(!changed_definition(&Catalog::new(), rule));
+
     let mut other = tests::proposal();
     other.tool.input_schema = json!({"fields":[{"b":2,"a":1}]});
     other.marks = json!({"other":true,"destructiveHint":false});
@@ -146,11 +147,22 @@ fn a_missing_tool_keeps_its_rule_but_a_changed_definition_ends_it_even_if_restor
         assert_ne!(fingerprint(&changed.tool, &changed.marks), rule.digest);
         assert!(!changed.matches(rule));
     }
-    let catalog = Catalog::from([(p.tool.name.clone(), fingerprint(&p.tool, &Value::Null))]);
-    let mut q = Requests::default();
-    q.expire_rules(&mut book, &p.connection, &catalog).unwrap();
+    let requests = Mutex::new(Requests::default());
+    other.tool.name = "missing".into();
+    check_definition(
+        &mut book,
+        &requests,
+        &p.connection,
+        &other.tool,
+        &other.marks,
+    )
+    .unwrap();
+    assert!(p.may_send(&book, Some(&book.find(&p.connection).unwrap().rules[0].id)));
+    check_definition(&mut book, &requests, &p.connection, &p.tool, &Value::Null).unwrap();
+    check_definition(&mut book, &requests, &p.connection, &p.tool, &p.marks).unwrap();
+    let mut q = requests.into_inner().unwrap();
     assert!(book.find(&p.connection).unwrap().rules.is_empty());
-    p.revision = book.find(&p.connection).unwrap().revision;
+    assert!(p.current(&book));
     q.insert(p).unwrap();
     let view = q.cards[0].view();
     assert_eq!(view["status"], "waiting");
@@ -165,7 +177,7 @@ fn an_uncertain_automatic_call_pauses_only_that_agent_and_only_until_a_fresh_pre
     let mut q = Requests::default();
     let _live = q.register(true);
     let first = submit(&mut q, &book, &p, "a");
-    q.complete(&first, Some(Answer::Uncertain), None, &mut book)
+    q.complete(&first, Some(Answer::Uncertain), None, &book)
         .unwrap();
     let retry = submit(&mut q, &book, &p, "a");
     assert!(q.cards[1].repeat && q.cards[1].rule_id.is_none());
@@ -173,7 +185,7 @@ fn an_uncertain_automatic_call_pauses_only_that_agent_and_only_until_a_fresh_pre
     submit(&mut q, &book, &p, "b");
     assert!(q.cards[2].rule_id.is_some());
     q.press(&retry, Choice::Once).unwrap();
-    q.complete(&retry, success(), None, &mut book).unwrap();
+    q.complete(&retry, success(), None, &book).unwrap();
     submit(&mut q, &book, &p, "a");
     assert!(q.cards[3].rule_id.is_some());
 }
@@ -185,7 +197,7 @@ fn history_outlives_tickets_and_is_bounded_per_agent_without_results() {
     let mut q = Requests::default();
     for n in 0..HISTORY_PER_AGENT + 3 {
         let id = submit(&mut q, &book, &p, if n == 0 { "a" } else { "b" });
-        q.complete(&id, success(), None, &mut book).unwrap();
+        q.complete(&id, success(), None, &book).unwrap();
         q.cards.last_mut().unwrap().collected = true;
     }
     let now = Instant::now();
@@ -196,4 +208,66 @@ fn history_outlives_tickets_and_is_bounded_per_agent_without_results() {
     assert_eq!(views[0]["agentId"], "a");
     assert!(views[0]["arguments"].is_string() && views[0]["answeredMs"].is_number());
     assert!(!json!(views).to_string().contains("private reply"));
+}
+
+#[test]
+fn changing_one_tool_in_two_projects_preserves_another_call_and_waiting_card() {
+    let (mut book, mut p) = setup();
+    let mut other = tests::proposal();
+    other.connection = p.connection.clone();
+    other.tool.name = "archive".into();
+    let mut second = other.project.clone();
+    second.root_id = "other".into();
+    book.edit(&p.connection, |row| {
+        row.projects.insert(second.clone());
+    })
+    .unwrap();
+    p.revision = book.find(&p.connection).unwrap().revision;
+    other.save_rule(&mut book).unwrap();
+    other.project = second;
+    other.save_rule(&mut book).unwrap();
+    assert_eq!(book.find(&p.connection).unwrap().rules.len(), 2);
+    let mut q = Requests::default();
+    let _live = q.register(true);
+    let first = submit(&mut q, &book, &p, "a");
+    submit(&mut q, &book, &p, "b");
+    q.press(&first, Choice::Always).unwrap();
+    let requests = Mutex::new(q);
+    other.tool.description = "new".into();
+    check_definition(
+        &mut book,
+        &requests,
+        &p.connection,
+        &other.tool,
+        &other.marks,
+    )
+    .unwrap();
+    assert!(book.find(&p.connection).unwrap().rules.is_empty());
+    let mut q = requests.into_inner().unwrap();
+    assert_eq!(q.changed.len(), 2);
+    assert!(p.current(&book) && q.cards[0].saving);
+    let saved = p.save_after(&mut book, &success(), true);
+    q.complete(&first, success(), Some(saved), &book).unwrap();
+    assert!(saved && q.cards[0].result.is_some());
+    assert!(q.cards[1].status == Status::Waiting);
+}
+
+#[test]
+fn discarding_an_unread_result_during_a_grant_edit_requires_a_press() {
+    let (mut book, p) = setup();
+    p.save_rule(&mut book).unwrap();
+    let mut other = tests::proposal();
+    other.connection = p.connection.clone();
+    other.tool.name = "archive".into();
+    other.save_rule(&mut book).unwrap();
+    let mut q = Requests::default();
+    let id = submit(&mut q, &book, &p, "a");
+    q.complete(&id, success(), None, &book).unwrap();
+    let remove = book.find(&p.connection).unwrap().rules[1].id.clone();
+    book.remove_rule(&p.connection, &remove).unwrap();
+    assert!(!q.cards[0].proposal.current(&book));
+    q.cards[0].withdraw(&mut q.paused);
+    assert!(q.cards[0].result.is_none());
+    submit(&mut q, &book, &p, "a");
+    assert!(q.cards[1].repeat && q.cards[1].status == Status::Waiting);
 }

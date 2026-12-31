@@ -9,11 +9,9 @@ use dure_app::app_sign_in::relay::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
-// Retain only the definition fingerprints from this discovery pass. A
-// missing tool is different from one seen with a changed definition.
-pub(in crate::mail) type Catalog = BTreeMap<String, [u8; 32]>;
+pub(in crate::mail) type Observe<'a> = &'a dyn Fn(&Tool, &Value) -> Result<(), Error>;
 
 pub(in crate::mail) fn fingerprint(tool: &Tool, marks: &Value) -> [u8; 32] {
     let mut definition = json!([tool.name, tool.description, tool.input_schema, marks]);
@@ -33,12 +31,12 @@ pub(super) enum Operation<'a> {
 pub(super) fn session(
     saved: &Saved,
     operation: Operation<'_>,
-    catalog: &mut Catalog,
+    observe: Observe<'_>,
     deadline: Instant,
     current: impl Fn() -> Result<(), Error>,
 ) -> Result<(Answer, Option<String>), Error> {
     let url = endpoint(&saved.resource)?;
-    exchange(operation, catalog, deadline, current, || {
+    exchange(operation, observe, deadline, current, || {
         let http = pinned_until(&url, deadline)?;
         Ok(http.post(url.clone()).bearer_auth(&saved.access_token.0))
     })
@@ -46,7 +44,7 @@ pub(super) fn session(
 
 pub(super) fn exchange(
     operation: Operation<'_>,
-    catalog: &mut Catalog,
+    observe: Observe<'_>,
     deadline: Instant,
     current: impl Fn() -> Result<(), Error>,
     request: impl Fn() -> Result<reqwest::blocking::RequestBuilder, Error>,
@@ -59,7 +57,7 @@ pub(super) fn exchange(
             .filter(|s| !s.is_empty() && s.len() <= 128 && !s.contains(char::is_control))
             .map(str::to_owned)
     });
-    let answer = perform(operation, catalog, |method, params| {
+    let answer = perform(operation, observe, |method, params| {
         if method == "tools/call" {
             session.checked_request(method, params, &current)
         } else {
@@ -82,7 +80,7 @@ pub(super) fn execute(
     operation: Operation<'_>,
     mut request: impl FnMut(&'static str, Value) -> Result<Value, Error>,
 ) -> Result<Answer, Error> {
-    perform(operation, &mut Catalog::new(), |method, params| {
+    perform(operation, &|_, _| Ok(()), |method, params| {
         request(method, params).map(RpcReply::Success)
     })
 }
@@ -91,10 +89,10 @@ pub(super) fn execute(
 // rejecting duplicate names even when just one occurrence permits writes.
 fn perform(
     mut operation: Operation<'_>,
-    catalog: &mut Catalog,
+    observe: Observe<'_>,
     mut request: impl FnMut(&'static str, Value) -> Result<RpcReply, Error>,
 ) -> Result<Answer, Error> {
-    catalog.clear();
+    let mut names = BTreeSet::new();
     // Keep the two independently bounded lists separate. A service can
     // connect if at least one of them is usable.
     let mut reads = Some(Vec::new());
@@ -107,7 +105,7 @@ fn perform(
             let Some(name) = row["name"].as_str().filter(|s| valid_tool_name(s)) else {
                 continue;
             };
-            if catalog.len() >= MAX_INSPECTED_TOOLS {
+            if names.len() >= MAX_INSPECTED_TOOLS {
                 return Err(Error::TooLong);
             }
             let hints = &row["annotations"];
@@ -116,10 +114,10 @@ fn perform(
                 description: row["description"].as_str().unwrap_or_default().into(),
                 input_schema: row["inputSchema"].clone(),
             };
-            if catalog
-                .insert(name.into(), fingerprint(&tool, hints))
-                .is_some()
-            {
+            // Revoke on observation, even if a later page needs a token
+            // exchange, and before this session can hand off any call.
+            observe(&tool, hints)?;
+            if !names.insert(name.to_owned()) {
                 return Err(Error::Unavailable);
             }
             let read_only = hints["readOnlyHint"].as_bool() == Some(true)
@@ -243,4 +241,32 @@ fn tool_output(result: Value) -> Result<Output, Error> {
         return Err(Error::TooLong);
     }
     Ok(output)
+}
+
+#[test]
+fn a_changed_definition_is_observed_before_token_retry_restores_the_old_list() {
+    use std::cell::RefCell;
+    let seen = RefCell::new(Vec::new());
+    let observe = |tool: &Tool, _: &Value| {
+        seen.borrow_mut().push(tool.description.clone());
+        Ok(())
+    };
+    let answer = crate::mail::with_token(crate::mail::Service::Custom, Ok, |renewed| {
+        perform(
+            Operation::Read(&Action::ListWrites),
+            &observe,
+            |_, params| {
+                if params.get("cursor").is_some() {
+                    assert_eq!(*seen.borrow(), ["changed"]);
+                    return Err(Error::Reconnect);
+                }
+                Ok(RpcReply::Success(json!({
+                    "tools":[{"name":"send","description":if renewed {"original"} else {"changed"},"inputSchema":{}}],
+                    "nextCursor":(!renewed).then_some("more")
+                })))
+            },
+        )
+    });
+    assert!(matches!(answer, Ok(Answer::Tools(_))));
+    assert_eq!(*seen.into_inner(), ["changed", "original"]);
 }

@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 mod discovery;
 mod tools;
-pub(in crate::mail) use tools::{fingerprint, Catalog};
+pub(in crate::mail) use tools::{fingerprint, Observe};
 mod transport;
 pub(in crate::mail) use transport::parse_custom_address;
 
@@ -242,7 +242,7 @@ pub(in crate::mail) fn connect(
     let probe = tools::session(
         &saved,
         tools::Operation::Probe,
-        &mut Catalog::new(),
+        &|_, _| Ok(()),
         Instant::now() + Duration::from_secs(20),
         || Ok(()),
     )
@@ -299,14 +299,14 @@ pub(in crate::mail) fn refresh(
 pub(in crate::mail) fn read(
     bytes: &[u8],
     action: &Action,
-    catalog: &mut Catalog,
+    observe: Observe<'_>,
     deadline: Instant,
 ) -> Result<Answer, Error> {
     let saved = Saved::load(bytes)?;
     tools::session(
         &saved,
         tools::Operation::Read(action),
-        catalog,
+        observe,
         deadline,
         || Ok(()),
     )
@@ -317,14 +317,14 @@ pub(in crate::mail) fn inspect(
     bytes: &[u8],
     name: &str,
     marks: &mut Option<Value>,
-    catalog: &mut Catalog,
+    observe: Observe<'_>,
     deadline: Instant,
 ) -> Result<Answer, Error> {
     let saved = Saved::load(bytes)?;
     tools::session(
         &saved,
         tools::Operation::Inspect(name, marks),
-        catalog,
+        observe,
         deadline,
         || Ok(()),
     )
@@ -336,7 +336,7 @@ pub(in crate::mail) fn write(
     tool: &dure_app::app_sign_in::relay::CustomToolV1,
     marks: &Value,
     arguments: &Value,
-    catalog: &mut Catalog,
+    observe: Observe<'_>,
     deadline: Instant,
     current: impl Fn() -> bool,
 ) -> Result<Answer, Error> {
@@ -354,7 +354,7 @@ pub(in crate::mail) fn write(
     tools::session(
         &saved,
         tools::Operation::Approved(tool, marks, arguments),
-        catalog,
+        observe,
         deadline,
         || {
             if !current() {
