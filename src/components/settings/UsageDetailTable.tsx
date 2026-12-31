@@ -288,7 +288,7 @@ export function UsageDetailTable({
 					ref={tableRef}
 					className={`w-full border-collapse text-left text-[11px] tabular-nums [&_td]:whitespace-nowrap ${
 						stacked
-							? "[&_th]:whitespace-normal [&_th]:break-keep [&_th]:leading-tight"
+							? "[&_th]:whitespace-normal [&_th]:leading-tight"
 							: "[&_th]:whitespace-nowrap"
 					}`}
 				>
