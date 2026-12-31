@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { launchPill, openLaunchRow } from "@/test/launchMenu";
 import {
 	act,
 	cleanup,
@@ -34,7 +35,6 @@ import {
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { claudeModelCatalog } from "@/test/providerModelCatalogFixtures";
-import { chooseSelectValue, openSelect } from "@/test/select";
 
 const mocks = vi.hoisted(() => ({
 	chatSession: vi.fn<() => AgentChatSessionView>(),
@@ -638,10 +638,8 @@ describe("WorkConversation", () => {
 			</TooltipProvider>,
 		);
 		expect(await screen.findByText("Running auth tests now.")).toBeTruthy();
-		const effort = await waitFor(() => {
-			const pill = screen.getByRole("combobox", {
-				name: t("agents.chat.effortLabel"),
-			});
+		await waitFor(() => {
+			const pill = launchPill();
 			expect(pill.textContent).toMatch(/high/i);
 			return pill;
 		});
@@ -650,17 +648,17 @@ describe("WorkConversation", () => {
 			backendProfileId: "local",
 		});
 
-		openSelect(effort);
+		openLaunchRow(t("work.launch.effortLabel"));
 		expect(await screen.findByText(t("agents.runtime.pickRestarts"))).toBeTruthy();
 		expect(mocks.changeSettings).not.toHaveBeenCalled();
 		await waitFor(() =>
 			expect(
 				screen
-					.getAllByRole("option")
+					.getAllByRole("menuitemradio")
 					.some((option) => option.dataset.value === "max"),
 			).toBe(true),
 		);
-		chooseSelectValue(effort, "max");
+		fireEvent.click(screen.getAllByRole("menuitemradio").find((item) => item.dataset.value === "max")!);
 		await waitFor(() => expect(mocks.changeSettings).toHaveBeenCalledOnce());
 		const [request] = mocks.changeSettings.mock.calls[0];
 		expect(request).toMatchObject({

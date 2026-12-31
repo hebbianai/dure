@@ -24,7 +24,6 @@ import {
 	useWorkStartQueueStore,
 } from "@/lib/work/workStartQueueStore";
 import type { useWorkNew } from "./useWorkNew";
-import { workNewLaunchErrorText } from "./workNewLaunchError";
 
 export interface WorkNewQueueProps {
 	readonly queue?: (
@@ -35,7 +34,6 @@ export interface WorkNewQueueProps {
 }
 
 export interface UseWorkNewQueueActionContext extends WorkNewQueueProps {
-	readonly hostName: string | null;
 	readonly hide: boolean;
 	readonly disabled: boolean;
 	readonly hasDraftContent: boolean;
@@ -43,11 +41,7 @@ export interface UseWorkNewQueueActionContext extends WorkNewQueueProps {
 	readonly pickingFolderRef: RefObject<boolean>;
 	readonly mountedRef: RefObject<boolean>;
 	readonly inputRef: RefObject<HTMLTextAreaElement | null>;
-	readonly onFailure: (
-		cause: unknown,
-		failedFor: Pick<NewAgentChoices, "provider" | "hostId"> | undefined,
-		message: string | undefined,
-	) => void;
+	readonly onFailure: (cause: unknown, failedFor?: NewAgentChoices) => void;
 }
 
 // The window has one New draft. Its queue request outlives the composer
@@ -59,7 +53,6 @@ export function useWorkNewQueueAction(
 	context: UseWorkNewQueueActionContext,
 ) {
 	const {
-		hostName,
 		hide,
 		disabled,
 		hasDraftContent,
@@ -83,7 +76,7 @@ export function useWorkNewQueueAction(
 	const queueSupported =
 		queueSupportedOverride ??
 		isQueueSupportedOnProfile(queueByProfile, state.profile);
-	const show = queueSupported && !hide && !state.backendSetup && !state.attempt;
+	const show = queueSupported && (!state.choices.workLevel || state.auto?.queuedLevels === true) && !hide && !state.backendSetup && !state.attempt;
 	// Queuing stays enabled when the login is at its usage limit (#4858).
 	const cannotQueue =
 		!show || disabled || state.offline || Boolean(state.checkingBackend);
@@ -99,7 +92,7 @@ export function useWorkNewQueueAction(
 		) {
 			return;
 		}
-		onFailure(undefined, undefined, undefined);
+		onFailure(undefined);
 		const normalizedChoices = {
 			...state.choices,
 			...(state.isRepo ? {} : { checkouts: undefined }),
@@ -131,6 +124,7 @@ export function useWorkNewQueueAction(
 					? { body: "", files: [], sending: false }
 					: { sending: false },
 			);
+			if (request.workLevel) state.change({ workLevel: undefined, workLevelRoute: undefined, effort: null });
 			if (request.name && state.choices.name === request.name) {
 				state.change({ name: null });
 			}
@@ -147,7 +141,7 @@ export function useWorkNewQueueAction(
 			onQueued?.(result);
 			if (mountedRef.current) inputRef.current?.focus();
 		} catch (cause) {
-			onFailure(cause, request, workNewLaunchErrorText(cause, hostName));
+			onFailure(cause, request);
 		} finally {
 			useQueueing.setState(false);
 		}

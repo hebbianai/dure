@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { launchPill, openLaunchRow } from "@/test/launchMenu";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentLaunchSelectionControls } from "@/test/agentLaunchSelectionControls";
@@ -473,15 +474,12 @@ describe("useAgentLaunchSelectionView", () => {
 		const view = render(<Surface />);
 		await waitFor(() =>
 			expect(
-				screen.getByRole("combobox", { name: t("agents.chat.modelLabel") })
+				launchPill()
 					.textContent,
 			).toContain("GPT-5.6 Sol"),
 		);
-		const modelTrigger = screen.getByRole("combobox", {
-			name: t("agents.chat.modelLabel"),
-		});
-		fireEvent.keyDown(modelTrigger, { key: "ArrowDown" });
-		const listbox = screen.getByRole("listbox");
+		openLaunchRow(t("agents.chat.modelLabel"));
+		const listbox = screen.getByRole("menu");
 		expect(
 			[...listbox.querySelectorAll("p")].map((row) => row.textContent),
 		).toEqual([t("agents.runtime.pickRestarts")]);
@@ -490,8 +488,7 @@ describe("useAgentLaunchSelectionView", () => {
 		// During a turn, the pills lock just as they do for a pending settings switch.
 		view.rerender(<Surface turnRunning />);
 		expect(
-			screen
-				.getByRole("combobox", { name: t("agents.chat.modelLabel") })
+			launchPill()
 				.hasAttribute("disabled"),
 		).toBe(true);
 
@@ -515,12 +512,9 @@ describe("useAgentLaunchSelectionView", () => {
 			});
 		});
 		view.rerender(<Surface />);
-		fireEvent.keyDown(
-			screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
-			{ key: "ArrowDown" },
-		);
+		openLaunchRow(t("agents.chat.modelLabel"));
 		expect(
-			[...screen.getByRole("listbox").querySelectorAll("p")].map(
+			[...screen.getByRole("menu").querySelectorAll("p")].map(
 				(row) => row.textContent,
 			),
 		).toEqual([t("agents.runtime.pickAppliesNextTurn")]);

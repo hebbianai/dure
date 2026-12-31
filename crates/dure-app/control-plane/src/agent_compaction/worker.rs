@@ -106,7 +106,9 @@ pub(super) async fn process(
     }
     let permit;
     let slot = if change >= Change::Bind {
-        permit = Some(binding.acquire().await.expect("binding slots stay open"));
+        // Loading a Chat's input counts can read hours of history. Let
+        // reconnecting clients read their lists before locking the track.
+        permit = Some(state.store.background_history_slot(binding).await);
         bound(state, &id, true, change == Change::Ended).await
     } else {
         permit = None;

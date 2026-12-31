@@ -133,12 +133,13 @@ WHERE kind = 'boundary' OR sequence = (SELECT MAX(sequence) FROM batch)
 "#
 );
 
+/// Publish one batch and return the last sequence it covered.
 pub(crate) async fn extend(
     pool: &SqlitePool,
     id: &AgentInteractionSessionIdV1,
     epoch: &str,
     through: i64,
-) -> Result<bool, DomainStoreErrorV1> {
+) -> Result<Option<i64>, DomainStoreErrorV1> {
     let keys = sqlx::query_as::<_, (i64, bool, Option<i64>)>(READ_BATCH)
         .bind(id.as_str())
         .bind(epoch)
@@ -147,13 +148,13 @@ pub(crate) async fn extend(
         .fetch_all(pool)
         .await
         .map_err(|error| map_sqlx("read_agent_history_batch", error))?;
-    if keys.is_empty() {
-        return Ok(false);
-    }
+    let Some(last) = keys.iter().map(|key| key.0).max() else {
+        return Ok(None);
+    };
 
     // Within an epoch these facts are immutable. Another recovery can have
-    // committed overlapping keys in the meantime. Publish the entire batch
-    // atomically and read again even if every key was already present.
+    // committed overlapping keys in the meantime. The batch always contains
+    // its last key, so reaching the tail needs no extra wait and empty read.
     let mut insert = QueryBuilder::<Sqlite>::new(
         "INSERT INTO agent_history_index
          (interaction_session_id, timeline_epoch, sequence, is_boundary, turn_at_ms) ",
@@ -171,7 +172,36 @@ pub(crate) async fn extend(
         .execute(pool)
         .await
         .map_err(|error| map_sqlx("index_agent_history", error))?;
-    Ok(true)
+    Ok(Some(last))
+}
+
+impl crate::SqliteDomainStore {
+    /// Tell background history checks that a list is making many short reads.
+    /// The last reader leaving (also on cancellation) wakes them. A reader
+    /// never has to wait to register its interest.
+    #[must_use]
+    pub fn reading_agent_list(&self) -> impl Drop {
+        self.agent_lists.subscribe()
+    }
+
+    /// Background work may be queued when a list arrives. Give its slot
+    /// back before waiting, and start the deadline only once it could run.
+    pub async fn background_history_slot<'a>(
+        &self,
+        slots: &'a tokio::sync::Semaphore,
+    ) -> tokio::sync::SemaphorePermit<'a> {
+        use tokio::time::{Duration, Instant, timeout_at};
+
+        let acquire = || async { slots.acquire().await.expect("history slots stay open") };
+        let mut batch = acquire().await;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.agent_lists.receiver_count() != 0 && Instant::now() < deadline {
+            drop(batch);
+            let _ = timeout_at(deadline, self.agent_lists.closed()).await;
+            batch = acquire().await;
+        }
+        batch
+    }
 }
 
 /// Stop at the original tail, even if the provider keeps appending. No
@@ -180,17 +210,26 @@ pub(crate) async fn prepare(
     store: &crate::SqliteDomainStore,
     id: &AgentInteractionSessionIdV1,
     tail: &dure_app::AgentTimelineCursorV1,
+    background: bool,
 ) -> Result<(), DomainStoreErrorV1> {
-    while crate::schema::retry_busy_start(store.busy_retry_delays, || async {
-        let _batch = store
-            .history_batches
-            .acquire()
-            .await
-            .expect("the store never closes the history semaphore");
+    while let Some(last) = crate::schema::retry_busy_start(store.busy_retry_delays, || async {
+        let _batch = if background {
+            store.background_history_slot(&store.history_batches).await
+        } else {
+            store
+                .history_batches
+                .acquire()
+                .await
+                .expect("history slots stay open")
+        };
         extend(&store.pool, id, tail.epoch.as_str(), tail.sequence).await
     })
     .await?
-    {}
+    {
+        if last == tail.sequence {
+            break;
+        }
+    }
     Ok(())
 }
 
