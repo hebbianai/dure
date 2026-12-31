@@ -79,10 +79,19 @@ it("allows a new press only when the desktop confirms nothing was sent", async (
 	render(<WorkReviewAsks agent={agent} />);
 	stand();
 	await act(async () => { fireEvent.click(allow()); });
-	expect(screen.getByRole("alert").textContent).toBe(t("work.appWrite.offline"));
+	expect(screen.getByRole("alert").textContent).toBe(t("work.appWrite.offline", { button: t("agents.chat.allow") }));
 	expect(answer).toHaveBeenCalledTimes(1);
 	await act(async () => { fireEvent.click(allow()); });
 	expect(answer).toHaveBeenCalledTimes(2);
+});
+
+it("an offline denial never suggests allowing the request", async () => {
+	answer.mockResolvedValueOnce(false);
+	render(<WorkReviewAsks agent={agent} />);
+	stand();
+	const button = t("agents.chat.deny");
+	await act(async () => { fireEvent.click(screen.getByRole("button", { name: button })); });
+	expect(screen.getByRole("alert").textContent).toBe(t("work.appWrite.offline", { button }));
 });
 
 it("denies only the shown request and never repeats an unconfirmed answer", async () => {
@@ -99,7 +108,7 @@ it.each(["sending", "allowed", "denied", "reconnect", "refused", "changed", "noA
 	"withdraws attention and both choices for %s", (status) => {
 		render(<WorkReviewAsks agent={agent} />);
 		update({ status, answeredMs: 2234 });
-		expect(screen.getByRole("status").textContent).toContain(t(`work.appWrite.${status}`, { agent: agent.name }));
+		expect(screen.getByRole("status").textContent).toContain(t(`work.appWrite.${status}`, { agent: agent.name, name: request.name }));
 		expect(screen.queryByRole("button")).toBeNull();
 		expect(readNeedsPerson().has(agent.id)).toBe(false);
 		expect(answer).not.toHaveBeenCalled();
