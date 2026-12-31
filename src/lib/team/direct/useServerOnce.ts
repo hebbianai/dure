@@ -1,7 +1,9 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createValueStore } from "@/lib/state/broadcast";
+import { readTeamError } from "@/lib/team/client/contract";
 import { record } from "@/lib/team/client/wireReaders";
-import type { ServerAction, ServerCard, ServerPreview, TeamChannelsActions, TeamMessage } from "@/lib/team/teamModel";
+import type { ServerAction, ServerCard } from "@/lib/team/direct/serverSecret";
+import type { GivenSecret, ServerPreview, TeamOutcome, TeamChannelsActions, TeamMessage } from "@/lib/team/teamModel";
 
 const HOUR = 3_600_000;
 // The transport accepts up to one minute of clock difference. Until a
@@ -99,7 +101,7 @@ export function useServerOnce(
 	const eligible = ask?.state === "open" || (answered && settled !== undefined
 		&& settled + HOUR + CLOCK_SKEW > nowMs);
 
-	const send = async (action: ServerAction, passive = false) => {
+	const send = async (action: ServerAction, passive = false): Promise<TeamOutcome | undefined> => {
 		if (!target || store.get()?.busy || (!preview && !("inspect" in action))) return;
 		const { current, key } = target;
 		// Reopening shares an inspection already under way. Its reply may
@@ -121,7 +123,7 @@ export function useServerOnce(
 		const checked = (reply: ServerPreview, limit?: number) => {
 			const uncertain = limit !== undefined && !reply.held && reply.nowMs <= limit - HOUR;
 			update({
-				...receipt(reply),
+				...receipt(reply.notice || !preview?.notice ? reply : { ...reply, notice: preview.notice }),
 				uncertainUntil: uncertain ? limit : undefined,
 				problem: uncertain && active?.problem === "serverTakeBack" ? "serverTakeBack"
 					: limit !== undefined && !reply.held ? "serverCheck" : undefined,
@@ -134,6 +136,12 @@ export function useServerOnce(
 			checked(reply, active?.uncertainUntil);
 		} catch (error) {
 			if (current.request !== request) return;
+			const notice = readTeamError(error).refused;
+			if ("give" in action && notice.reason.startsWith("hosting.kept_")) {
+				if (notice.reason === "hosting.kept_moved") update({ problem: "serverChanged" });
+				else update({ ...active, busy: false });
+				return { taken: false, notice };
+			}
 			if ("takeBack" in action) {
 				update({ ...active, problem: "serverTakeBack" });
 			} else if ("give" in action && problem(error) === "serverUnavailable") {
@@ -188,12 +196,12 @@ export function useServerOnce(
 		nowMs,
 		pending: !!target && eligible && !active,
 		canRefresh: !!target && answered && !eligible && !active,
-		give: async (value: string) => {
+		give: async (value: GivenSecret) => {
 			if (target && preview?.ready && !active?.uncertainUntil) {
 				// A minute for the login. The holder checks this cutoff under
 				// its lock, so even a lost reply has a known latest expiry.
 				const latestStartMs = Date.now() + (active?.offset ?? 0) + 60_000;
-				await send({ give: { value, submissionId: target.current.submissionId, latestStartMs } });
+				return send({ give: { value, submissionId: target.current.submissionId, latestStartMs } });
 			}
 			return undefined;
 		},

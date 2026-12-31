@@ -58,6 +58,8 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.add": "添加项目",
 	"spaces.locations.removeKeepsDisk": "不会从磁盘删除项目文件夹和 worktree。",
 	"spaces.locations.removeForgetsKept": "从 Dure 移除最后一个本地副本时，也会清除保留的密码和密钥。",
+	"spaces.locations.removeServerKept": "Dure 还会尝试清除在此为该服务器项目保留的密码和密钥。",
+	"spaces.locations.serverKeptLeft": "Dure 无法确认是否已从 {server} 收回所有保存的密码和密钥。请查看“设置 → {page}”。",
 	"spaces.locations.removeKeptLeft": "项目已移除，但部分密码和密钥可能仍保留在这台电脑上。",
 	"spaces.locations.removeKillFailed": "部分会话无法终止，因此保留了该项目。\n{error}",
 	"spaces.locations.noMatches": "没有匹配的项目",

@@ -13,8 +13,8 @@ import { momentLabel } from "@/lib/ui/moment";
 import { useStore } from "@/store";
 import { letItStand } from "@/test/letItStand";
 import {
-	type ServerOnce,
 	type TeamAsk as Ask,
+	type ServerOnce,
 	type TeamChannelsActions,
 	type TeamHeldSecret,
 	type TeamMessage,
@@ -511,6 +511,14 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(await screen.findByLabelText("npm token")).toBeTruthy();
 	});
 
+	it("keeps Take it back while a server Once offer is live on the server clock", async () => {
+		showsSecret(message(3, viewer), [], () => [], undefined, "once", {
+			sent: async () => ({ label: "publish", held: held("held", Date.now() - 10_000), offset: -45_000 }),
+		});
+		await screen.findByText("publish");
+		expect(button(t("team.secret.takeBack"))).toHaveProperty("disabled", false);
+	});
+
 	it("keeps the take-back action when the follow-up status is unavailable", async () => {
 		let offline = false;
 		const { secrets } = showsSecret(message(3, viewer), [], () => [], undefined, "once", {
@@ -655,6 +663,52 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(document.querySelector('input[type="password"]')).toBeNull();
 		fireEvent.click(button(t("team.secret.decline")));
 		await waitFor(() => expect(elsewhere.answer).toHaveBeenCalledWith(key, 3, { kind: "secret", given: false }));
+	});
+
+	it("shows the verified project and gives its kept value only on a press", async () => {
+		const project = "/srv/atlas";
+		const kept = { taken: true as const, project, values: [{ id: "saved", project, label: secret.label }] };
+		const server = { computer: "deploy@stage:22", project, kept, user: "deploy", host: "stage", port: 22 };
+		const preview = { binding: "checked", nowMs: Date.now(), ready: true, server };
+		const once = vi.fn<ServerOnce>().mockResolvedValueOnce(preview)
+			.mockRejectedValueOnce({ code: "team_hosting_failed", because: "kept_store" })
+			.mockResolvedValue({ ...preview, ready: false, held: held("held") });
+		showsSecret(asked(), [], undefined, { name: "Staging", profile: "kept", watch: undefined, once });
+		await screen.findByRole("combobox");
+		expect(document.body.textContent).toContain("Writer");
+		expect(document.body.textContent).toContain(t("team.secret.keptForServer", { login: "deploy", server: "Staging", project: "atlas" }));
+		expect(document.body.textContent).not.toContain(server.computer);
+		expect(screen.getByText("/work/app")).toBeTruthy();
+		expect(document.querySelector('input[type="password"]')).toBeNull();
+		expect(once).toHaveBeenCalledTimes(1);
+		fireEvent.click(button(t("team.secret.give")));
+		await screen.findByText(t("team.secret.keptUnreadable"));
+		expect(once.mock.calls[1].slice(1)).toEqual([{
+			give: { value: { project, entry: "saved" }, latestStartMs: expect.any(Number), submissionId: expect.any(String) },
+		}, "checked"]);
+		expect(screen.queryByRole("checkbox")).toBeNull();
+		fireEvent.change(screen.getByLabelText(secret.label), { target: { value: "fixture-alpha" } });
+		fireEvent.click(button(t("team.secret.give")));
+		await screen.findByRole("button", { name: t("team.secret.takeBack") });
+		expect(once).toHaveBeenCalledTimes(3);
+	});
+
+	it("keeps the not-kept warning on a server answer through status refreshes", async () => {
+		const project = "/srv/atlas";
+		const server = { user: "deploy", host: "stage", port: 22, computer: "deploy@stage:22", project,
+			kept: { taken: true as const, project, values: [] } };
+		const reply = { binding: "checked", nowMs: Date.now(), ready: false, held: held("held") };
+		const once = vi.fn<ServerOnce>().mockResolvedValueOnce({ ...reply, server, ready: true, held: undefined })
+			.mockResolvedValueOnce({ ...reply, notice: { reason: "not_kept.kept_store" } })
+			.mockResolvedValue(reply);
+		showsSecret(asked(), [], undefined, { name: "Staging", profile: "not-kept", watch: undefined, once });
+		fireEvent.click(await screen.findByRole("checkbox"));
+		fireEvent.change(screen.getByLabelText(secret.label), { target: { value: "fixture-beta" } });
+		fireEvent.click(button(t("team.secret.give")));
+		await screen.findByText(t("team.secret.notKept"));
+		await act(async () => window.dispatchEvent(new Event("focus")));
+		expect(once).toHaveBeenCalledTimes(3);
+		expect(screen.getByText(t("team.secret.notKept"))).toBeTruthy();
 	});
 
 	it("waits for the server preview and inspects a lost receipt without giving again", async () => {

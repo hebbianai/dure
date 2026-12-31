@@ -2,7 +2,7 @@ import { KeyRound } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FormField } from "@/components/common/FormField";
 import { KeptAsker, keptFailed } from "@/components/team/KeptValues";
-import { SecretLifetime } from "@/components/team/SecretLifetime";
+import { SecretLifetime, SecretTime } from "@/components/team/SecretLifetime";
 import { SecretForm } from "@/components/team/SecretForm";
 import { TeamInlineNotice, TeamNoticeText } from "@/components/team/TeamNotice";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
+import { useServerName } from "@/lib/team/keptOfProject";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { secretLabelProblem } from "@/lib/team/askCard";
 import type { GivenSecret, KeptChoices, SecretOffer, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
@@ -37,7 +38,7 @@ export function WorkGiveSecret({ prepare, kept, refresh }: {
 			<IconButton title={t("team.secret.sendFirst")} onClick={() => setCheck(open())}>
 				<KeyRound aria-hidden="true" />
 			</IconButton>
-			{check && <GiveSecretDialog check={check} readKept={kept} close={() => setCheck(undefined)} refresh={refresh} />}
+			{check && <GiveSecretDialog check={check} recheck={() => setCheck(open())} readKept={kept} close={() => setCheck(undefined)} refresh={refresh} />}
 		</>
 	);
 }
@@ -52,8 +53,9 @@ function giveUntil(deadline?: number) {
 	</>;
 }
 
-function GiveSecretDialog({ check, readKept, close, refresh }: {
+function GiveSecretDialog({ check, recheck, readKept, close, refresh }: {
 	check: Opening;
+	recheck: () => void;
 	readKept?: () => Promise<KeptChoices>;
 	close: () => void;
 	refresh: () => void;
@@ -68,12 +70,14 @@ function GiveSecretDialog({ check, readKept, close, refresh }: {
 		let current = true;
 		void check.then((answer) => {
 			if (!current) return;
+			setBusy(false);
 			setPreview(answer.preview);
-			setKept(answer.kept);
+			setKept(answer.preview.taken && answer.preview.server ? answer.preview.server.kept : answer.kept);
 		});
 		return () => { current = false; };
 	}, [check]);
 	const card = preview && !preview.taken && preview.notice.card;
+	const pending = preview && !preview.taken && preview.notice.reason === "secret.unknown" && preview.notice.untilMs;
 	// The label the agent sees starts as the kept value's, for the person to change.
 	const chosen = useCallback((name: string | undefined) => {
 		if (!name || !label.current) return;
@@ -94,7 +98,7 @@ function GiveSecretDialog({ check, readKept, close, refresh }: {
 		const outcome = await settle(() => preview.give(name, secret, deadline));
 		refresh();
 		setBusy(false);
-		if (keptFailed(outcome)) {
+		if (keptFailed(outcome) && !(preview.server && outcome.notice?.reason === "hosting.kept_moved")) {
 			void readKept?.().then(setKept, () => {});
 			return outcome;
 		}
@@ -104,9 +108,13 @@ function GiveSecretDialog({ check, readKept, close, refresh }: {
 		else if (outcome.notice.reason === "unavailable") setPreview({ taken: false, notice: { reason: "secret.unknown" } });
 		else setPreview(outcome);
 	};
+	const serverName = useServerName();
+	const server = preview?.taken && preview.server ? { name: serverName(preview.server), login: preview.server.user } : undefined;
+	const agent = preview?.taken ? preview.agent : "";
+	const recipient = server ? t("team.secret.agentOnServer", { agent, server: server.name }) : agent;
 	const fields = (ready: boolean, deadline?: number) => (
 		<>
-			{preview?.taken && <KeptAsker agent={preview.agent} choices={kept} />}
+			{preview?.taken && !server && <KeptAsker agent={agent} choices={kept} />}
 			<FormField label={t("team.secret.visibleLabel")} error={problem === "long" ? t("team.secret.labelLong") : undefined}>
 				<Input
 					ref={label}
@@ -120,7 +128,7 @@ function GiveSecretDialog({ check, readKept, close, refresh }: {
 			</FormField>
 			<SecretForm label={t("team.secret.value")} off={busy} ready={!problem && ready}
 				giveText={ready && deadline === undefined ? undefined : giveUntil(deadline)}
-				kept={kept} keepAs={() => label.current?.value ?? ""} onChosen={chosen}
+				kept={kept} server={server} keepAs={() => label.current?.value ?? ""} onChosen={chosen}
 				give={(secret) => give(secret, deadline)} cancel={close} cancelText={t("common.cancel")} />
 			{notice && <TeamInlineNotice notice={notice} />}
 		</>
@@ -131,11 +139,19 @@ function GiveSecretDialog({ check, readKept, close, refresh }: {
 				<DialogHeader>
 					<DialogTitle>{t("team.secret.sendFirst")}</DialogTitle>
 					{!(preview?.taken && preview.clock) && <DialogDescription className="break-words">
-						{card ? t("team.secret.checkMessage") : preview?.taken ? t("team.secret.onceFor", { agent: preview.agent }) : preview ? (
+						{card ? t("team.secret.checkMessage") : preview?.taken ? t("team.secret.onceFor", { agent: recipient }) : preview ? (
 							<TeamNoticeText notice={preview.notice} />
 						) : t("common.loading")}
 					</DialogDescription>}
 				</DialogHeader>
+				{pending && <>
+					<p className="m-0 text-muted-foreground"><SecretTime words="team.secret.serverPending" atMs={pending} /></p>
+					<Button type="button" disabled={busy} onClick={() => {
+						setBusy(true);
+						recheck();
+						refresh();
+					}}>{t("common.recheck")}</Button>
+				</>}
 				{card && (
 					<Button type="button" onClick={() => {
 						close();
@@ -144,7 +160,7 @@ function GiveSecretDialog({ check, readKept, close, refresh }: {
 				)}
 				{preview?.taken && (preview.clock ? (
 					<fieldset disabled={busy} className="flex min-w-0 flex-col gap-3">
-						<SecretLifetime clock={preview.clock} scope="offer" agent={preview.agent}>{fields}</SecretLifetime>
+						<SecretLifetime clock={preview.clock} scope="offer" agent={recipient}>{fields}</SecretLifetime>
 					</fieldset>
 				) : fields(true))}
 			</DialogContent>

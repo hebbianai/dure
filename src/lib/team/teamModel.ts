@@ -8,6 +8,9 @@ import type {
 	DecisionAnswerProjection,
 	DecisionResponseProjection,
 } from "@/lib/interactions/interactionProjection";
+import type { GivenSecret, KeptValue, ServerAction, ServerCard } from "@/lib/team/direct/serverSecret";
+import type { SshAddress } from "@/lib/ssh/sshAddress";
+export type { GivenSecret, KeptValue } from "@/lib/team/direct/serverSecret";
 import type { Provider } from "@/types";
 
 /** Ids are opaque tokens the core issues; nothing here parses them. */
@@ -329,24 +332,23 @@ export interface TeamHeldSecret {
 	endedAtMs?: number;
 }
 
-/** The resolved recipient and the action for this recipient alone. */
-/** A password or key kept on this computer for a project (#4625): what is
- * told of it, never the value. */
-export interface KeptValue {
-	id: string;
-	label: string;
+/** The login and project checked when opening a server form. */
+export interface ServerProject extends SshAddress {
+	computer: string;
 	project: string;
-	/** When it was last given and to whom. Whether a command then used it is
-	 * the card's to say. */
-	lastGiven?: { atMs: number; agent: string };
-	/** Forgotten, and its value could not be removed yet. */
-	removing?: true;
+	kept?: KeptChoices;
 }
 
-/** What the person gives: a typed value, one to keep too under the label
- * `keep`, or the kept value `entry`; the last two for the agent only while it
- * is in `project`, as the person was shown. */
-export type GivenSecret = string | ({ project: string } & ({ value: string; keep: string } | { entry: string }));
+export interface ServerPreview {
+	server?: ServerProject;
+	notice?: TeamNotice;
+	nowMs: number;
+	binding: string;
+	ready: boolean;
+	held?: TeamHeldSecret;
+}
+
+export type ServerOnce = (card: ServerCard, action: ServerAction, binding?: string) => Promise<ServerPreview>;
 
 /** A card of a conversation, or the agent it is with. */
 export type SecretTarget = { seq: number } | { agentId: string };
@@ -355,6 +357,7 @@ export type SecretTarget = { seq: number } | { agentId: string };
 export type KeptChoices = TeamOutcome<{ project: string; values: readonly KeptValue[] }> | undefined;
 
 export interface SecretOffer {
+	server?: ServerProject;
 	agent: string;
 	clock?: { nowMs: number; received: number };
 	give(label: string, secret: GivenSecret, deadlineMs?: number): Promise<TeamOutcome>;
@@ -367,6 +370,10 @@ export function supportsSecretUntil(support?: SecretSupport) {
 }
 
 export interface SentSecret {
+	/** Server time minus desktop time, measured on the last read. */
+	offset?: number;
+	/** A server offer is taken back on the connection it was read from. */
+	takeBack?: () => Promise<TeamOutcome>;
 	phoneName?: string;
 	label: string;
 	command?: string;
@@ -699,29 +706,6 @@ interface TeamChannelDraft {
 
 /** What the view asks of whoever holds the organization: the fixture now,
  * the backend's team contract once it is wired. */
-export interface ServerCard {
-	conversation: string;
-	message: string;
-	seq: number;
-	agent: string;
-	label: string;
-	name: string;
-	command: string;
-	folder: string;
-}
-
-export type ServerAction = { inspect: Record<string, never> } | { takeBack: Record<string, never> }
-	| { give: { value: string; submissionId: string; latestStartMs: number } };
-
-export interface ServerPreview {
-	nowMs: number;
-	binding: string;
-	ready: boolean;
-	held?: TeamHeldSecret;
-}
-
-export type ServerOnce = (card: ServerCard, action: ServerAction, binding?: string) => Promise<ServerPreview>;
-
 export interface TeamChannelsActions {
 	/** The view shows this conversation, or one thread of it: a source that
 	 * reads from a host reads it now and keeps it current until the returned
@@ -760,7 +744,7 @@ export interface TeamChannelsActions {
 	 * it, a secret card shows its words and where to give it. */
 	secrets?: TeamSecretActions;
 	/** Only desktop Work can ask the server directly for a checked preview. */
-	serverOnce?: { profile: string; exchange: ServerOnce };
+	serverOnce?: { profile: string; exchange: ServerOnce; offers?: Pick<TeamSecretActions, "offer" | "sent"> };
 	/** Whether this server lists a directly paired phone allowed to answer. */
 	watchAnsweringPhone?(tell: (allowed: boolean) => void): () => void;
 	markRead(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;

@@ -87,7 +87,9 @@ fi
         let expected = &mut selected.profile.expected;
         expected.backend_id.clone_from(&state.descriptor.backend_id);
         expected.generation.clone_from(&state.descriptor.generation);
-        expected.capabilities.push(SERVER_ONCE.into());
+        expected
+            .capabilities
+            .extend([SERVER_ONCE.into(), SERVER_KEPT.into()]);
         selected
     };
     let selected = profile(first.port);
@@ -115,6 +117,56 @@ fi
         MARKER
     );
     assert_eq!(send(&inspect).await.unwrap()["held"]["state"], "used");
+    // A value given ahead on that same login is reusable until the
+    // desktop revokes the entry, even if the first receipt was lost.
+    let target = offers::direct(&state, LEAD).await;
+    let envelope = |mut body: Value| {
+        body["schemaVersion"] = json!(1);
+        body["generation"] = json!(state.descriptor.generation);
+        body
+    };
+    let preview = envelope(json!({"preview":target}));
+    assert_eq!(send(&preview).await.unwrap()["project"], PROJECT);
+    let post = envelope(ahead(&target, false));
+    let mut older = selected.clone();
+    older
+        .profile
+        .expected
+        .capabilities
+        .retain(|c| c != SERVER_KEPT);
+    assert!(
+        server_once(&older, &config, &key, &post, || panic!("older server"))
+            .await
+            .is_err()
+    );
+    fs::write(lab.join("lose"), []).unwrap();
+    assert!(send(&post).await.is_err());
+    fs::remove_file(lab.join("lose")).unwrap();
+    let check =
+        envelope(json!({"checkOffer":{"target":target,"submissionId":post["submissionId"]}}));
+    let receipt = send(&check).await.unwrap();
+    assert!(receipt["seq"].is_u64());
+    // Full history would overflow one frame. The newest complete
+    // commands and the actual use count remain readable over the gateway.
+    let command = |index| format!("task-{index} {}", "\\".repeat(1400));
+    for index in 1..=13 {
+        assert!(timed_offers::release(&state, &command(index)).await);
+    }
+    let read = envelope(
+        json!({"offer":{"conversation":target["conversation"], "seq":receipt["seq"], "until":true}}),
+    );
+    let reply = send(&read).await.unwrap();
+    let history = &reply["offer"];
+    let uses = history["uses"].as_array().unwrap();
+    assert!(uses.len() < 13);
+    assert_eq!(uses.last().unwrap()["command"], command(13));
+    assert_eq!(uses.len() as u64 + history["earlier"].as_u64().unwrap(), 13);
+    let end = envelope(json!({"endKept":ENTRY}));
+    fs::write(lab.join("lose"), []).unwrap();
+    assert!(send(&end).await.is_err());
+    fs::remove_file(lab.join("lose")).unwrap();
+    assert_eq!(send(&end).await.unwrap()["ended"], true);
+    assert!(timed_offers::attempt(&state, "third").await.unwrap()["value"].is_null());
     assert!(
         secret(&state, Some(300), lead_run())
             .await
@@ -122,6 +174,8 @@ fi
             .get("value")
             .is_none()
     );
+    check_files(root.path(), ENTRY.as_bytes());
+    check_files(lab, ENTRY.as_bytes());
     check_files(root.path(), MARKER.as_bytes());
     check_files(lab, MARKER.as_bytes());
     serve.abort();

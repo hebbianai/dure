@@ -14,6 +14,7 @@ import type { SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	messageDialog: vi.fn(),
+	forgetKeptOfServer: vi.fn(),
 	openTerminalPanel: vi.fn(),
 	remotePortsSupported: vi.fn(async () => false),
 	addSshHostDialog: vi.fn(),
@@ -31,6 +32,11 @@ const mocks = vi.hoisted(() => ({
 	keyAsks: [] as import("@/lib/ipc").SshKeyAsk[],
 }));
 
+vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureBackendProfiles")>()),
+	listDureBackendProfilesIfAny: async () => [],
+}));
+vi.mock("@/lib/ipc/keptValues", () => ({ forgetKeptOfServer: mocks.forgetKeptOfServer }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
 	message: mocks.messageDialog,
 }));
@@ -161,6 +167,7 @@ describe("SshHostsSection", () => {
 		mocks.remotePortsSupported.mockResolvedValue(false);
 		mocks.readSshHostRemovalPlan.mockResolvedValue(REMOVAL_PLAN);
 		mocks.executeSshHostRemoval.mockResolvedValue(undefined);
+		mocks.forgetKeptOfServer.mockResolvedValue({ taken: true, left: 0 });
 		mocks.forgetSshHostBackendProfile.mockResolvedValue(null);
 		mocks.sshHostHasBackendProfile.mockResolvedValue(false);
 		mocks.messagesStoppedWithHost.mockResolvedValue(undefined);
@@ -348,6 +355,7 @@ describe("SshHostsSection", () => {
 		});
 		const dialogLabel = screen.getByRole("alertdialog").getAttribute("aria-label");
 		expect(dialogLabel).toContain(t("ssh.removeHost.keepsBackend"));
+		expect(dialogLabel).toContain(t("ssh.removeHost.forgetKept"));
 		expect(dialogLabel).toContain("staging");
 
 		fireEvent.click(backendFirst);
@@ -371,7 +379,9 @@ describe("SshHostsSection", () => {
 				fromAppOnly: false,
 			}),
 		);
-		expect(mocks.forgetSshHostBackendProfile).toHaveBeenCalledWith(REMOVAL_PLAN);
+		await waitFor(() => expect(mocks.forgetSshHostBackendProfile).toHaveBeenCalledWith(REMOVAL_PLAN));
+		expect(mocks.forgetKeptOfServer).toHaveBeenCalledExactlyOnceWith(PROD_HOST);
+		expect(mocks.forgetKeptOfServer).toHaveBeenCalledBefore(mocks.forgetSshHostBackendProfile);
 		expect(removeConfirm).toBeTruthy();
 	});
 
@@ -397,7 +407,9 @@ describe("SshHostsSection", () => {
 		const fromAppOnly = await screen.findByRole("button", {
 			name: t("ssh.removeHost.fromAppOnly"),
 		});
+		expect(mocks.forgetKeptOfServer).not.toHaveBeenCalled();
 		fireEvent.click(fromAppOnly);
+		await waitFor(() => expect(mocks.forgetKeptOfServer).toHaveBeenCalledExactlyOnceWith(PROD_HOST));
 
 		await waitFor(() =>
 			expect(mocks.executeSshHostRemoval).toHaveBeenLastCalledWith(
