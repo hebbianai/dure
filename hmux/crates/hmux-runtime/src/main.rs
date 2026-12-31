@@ -77,6 +77,7 @@ fn assert_implied_capabilities(class: SessionClass, listed: &[String]) {
                 hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY
                     | AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY
                     | FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY
+                    | PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY
                     | PROVIDER_STATE_ENVIRONMENT_CAPABILITY
                     | PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY
             );

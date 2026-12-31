@@ -5,6 +5,9 @@
 //! ```text
 //! git archive <tag> hmux crates src-tauri/resources/managed-claude-hook.py | tar -x -C <dir>
 //! cargo build --locked --manifest-path <dir>/hmux/Cargo.toml -p hmux-cli -p hmux-runtime
+//! # Use an empty temporary directory as <home> for the test processes.
+//! env CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+//! HOME=<home> DURE_HOME=<home>/.dure HMUX_RUNTIME_ROOT=<home>/run \
 //! HMUX_OLDEST_PUBLIC_PEER=<v29-dir>/hmux/target/debug/hmux \
 //! HMUX_LAST_EXPLICIT_PEER=<v129-dir>/hmux/target/debug/hmux \
 //! HMUX_OLDEST_PUBLIC_PEER_HOOK=<v29-dir>/src-tauri/resources/managed-claude-hook.py \

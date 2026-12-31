@@ -127,6 +127,14 @@ def waiting(request_id, attention="none", **fields):
 
 # A refused start can strand a plain waiting report from another writer.
 report(waiting("previous"), "waiting", "0")
+# A fresh relay learns its conversation after launch. Without this report,
+# even its successful exit can be filed as a failure before identity.
+identity = {"provider_id": provider, "conversation_id": "peer-conversation"}
+report(
+    waiting("identity", identity_only=True, conversation_identity=identity),
+    "waiting",
+    "0",
+)
 report(event("first-turn"), "working", "0")
 end = event("first-turn", end=True)
 report(end, "waiting", "1")

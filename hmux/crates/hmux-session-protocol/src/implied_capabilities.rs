@@ -27,6 +27,8 @@ pub const IMPLIED_CAPABILITIES_V1: &[(ImpliedBy, &[&str])] = &[
             // refusing, so a repeated completion can end the next turn.
             crate::AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
             crate::AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
+            // Old relays skip identity-only updates without this name. Even
+            // a clean exit then looks like a failure before the first turn.
             crate::PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
         ],
     ),
