@@ -6,11 +6,12 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { createBroadcast } from "@/lib/state/broadcast";
-import type {
-	CodeWithdrawal,
-	HubAlertRules,
-	PairedDevice,
-	PairingOffer,
+import {
+	type CodeWithdrawal,
+	type HubAlertRules,
+	onHubRemovals,
+	type PairedDevice,
+	type PairingOffer,
 } from "@/lib/ipc/system";
 
 export type HostPhones =
@@ -47,9 +48,19 @@ export function serverPhoneCheck(profileId: string) {
 	};
 	return (tell: (allowed: boolean) => void) => {
 		listeners.add(tell);
-		stop ??= changed.subscribe((id) => {
-			if (id === profileId) void read();
-		});
+		if (!stop) {
+			const unsubscribe = changed.subscribe((id) => {
+				if (id === profileId) void read();
+			});
+			// Removing a phone here can also remove it on each of its servers.
+			const removals = onHubRemovals(() => {
+				if (listeners.size) void read();
+			}).catch(() => undefined);
+			stop = () => {
+				unsubscribe();
+				void removals.then((unlisten) => unlisten?.());
+			};
+		}
 		if (!reading) void read();
 		return () => {
 			listeners.delete(tell);

@@ -1,10 +1,13 @@
 import { expect, it, vi } from "vitest";
 import { hubHostPhoneAnswers, hubHostPhoneRemove, serverPhoneCheck } from "@/lib/ipc/hostPhones";
 
-const invoke = vi.hoisted(() => vi.fn());
+const { invoke, onHubRemovals } = vi.hoisted(() => ({ invoke: vi.fn(), onHubRemovals: vi.fn() }));
+vi.mock("@/lib/ipc/system", () => ({ onHubRemovals }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 it("shares a server's phone check and ignores an older reply after a permission change", async () => {
+	const unlisten = vi.fn();
+	onHubRemovals.mockResolvedValue(unlisten);
 	const build = serverPhoneCheck("ssh-build");
 	const test = serverPhoneCheck("ssh-test");
 	const allowed = { state: "on", devices: [{ connected: true, answers_allowed: true }] };
@@ -44,6 +47,14 @@ it("shares a server's phone check and ignores an older reply after a permission 
 	expect(first.mock.calls).toEqual([[false], [true], [true], [false]]);
 	expect(second).toHaveBeenCalledOnce();
 	expect(other.mock.calls).toEqual([[false]]);
-	stop();
 	done();
+	invoke.mockResolvedValueOnce(allowed);
+	const changed = onHubRemovals.mock.calls[0]![0];
+	changed();
+	await vi.waitFor(() => expect(first).toHaveBeenLastCalledWith(true));
+	invoke.mockResolvedValueOnce({ state: "on", devices: [] });
+	changed();
+	await vi.waitFor(() => expect(first).toHaveBeenLastCalledWith(false));
+	stop();
+	await vi.waitFor(() => expect(unlisten).toHaveBeenCalledTimes(2));
 });
