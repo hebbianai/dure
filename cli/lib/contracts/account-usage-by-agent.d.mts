@@ -32,7 +32,17 @@ export interface AccountUsageLoginRow extends AccountUsageTotals {
 	readonly breakdown?: AccountUsageBreakdown;
 }
 
+export interface AccountUsageCompaction {
+	readonly count: number;
+	readonly paired: number;
+	readonly medianBeforeTokens: number | null;
+	readonly medianAfterTokens: number | null;
+	readonly intervals: number;
+	readonly medianIntervalMs: number | null;
+}
+
 export interface AccountUsageModelRow extends AccountUsageTotals {
+	readonly compaction?: AccountUsageCompaction;
 	readonly providerId: AccountUsageByAgentProvider;
 	readonly model: string | null;
 	readonly modelTokens: number | null;

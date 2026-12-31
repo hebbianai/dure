@@ -118,6 +118,18 @@ function parseUsageRow(row, providerId, accountId) {
   };
 }
 
+// Observed input sizes for the same set of paired calls. No names or
+// conversation identifiers pass through from the host.
+function parseCompaction(raw) {
+  const { count, paired, medianBeforeTokens, medianAfterTokens, intervals, medianIntervalMs } = raw ?? {};
+  const measured = (value, samples) => samples ? isNonNegativeInt(value) : value === null;
+  if (![count, paired, intervals].every(isNonNegativeInt) ||
+      !count || paired > count || intervals >= count ||
+      !measured(medianBeforeTokens, paired) || !measured(medianAfterTokens, paired) ||
+      !measured(medianIntervalMs, intervals)) return null;
+  return { count, paired, medianBeforeTokens, medianAfterTokens, intervals, medianIntervalMs };
+}
+
 function parseUsageAgents(raw, providerId) {
   if (!Array.isArray(raw)) return null;
   const agents = [];
@@ -183,6 +195,11 @@ function parseUsageAgents(raw, providerId) {
         output,
         breakdown,
       };
+      // A host with a different summary format still has usable totals.
+      if (agentId && model && entry.compaction !== undefined) {
+        const compaction = parseCompaction(entry.compaction);
+        if (compaction) row.compaction = compaction;
+      }
       if (model !== null) {
         const sum = totals.get(key) ?? { reported: modelTokens, measured: 0 };
         if (sum.reported !== modelTokens) return null;
