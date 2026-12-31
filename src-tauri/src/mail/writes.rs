@@ -5,7 +5,8 @@ use super::{
     Service, STORAGE,
 };
 use dure_app::app_sign_in::relay::{
-    valid_tool_arguments, CustomToolV1 as Tool, ProjectV1 as Project, WriteCallerV1 as Caller,
+    valid_tool_arguments, CustomToolResultV1, CustomToolV1 as Tool, ProjectV1 as Project,
+    WriteCallerV1 as Caller,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -75,7 +76,7 @@ struct Card {
     repeat: bool,
     status: Status,
     ended: Option<(Instant, u64)>,
-    result: Option<Answer>,
+    result: Option<CustomToolResultV1>,
 }
 
 fn now_ms() -> u64 {
@@ -119,15 +120,27 @@ impl Card {
         })
     }
 
-    fn end(&mut self, status: Status, answer: Answer) {
+    fn end(&mut self, status: Status) {
         self.status = status;
         self.ended = Some((Instant::now(), now_ms()));
-        self.result = Some(answer);
+    }
+
+    fn finish(&mut self, answer: Answer) {
+        let status = match answer {
+            Answer::ToolResult(result) => {
+                self.result = Some(result);
+                Status::Allowed
+            }
+            Answer::Changed => Status::Changed,
+            Answer::NoAccess => Status::NoAccess,
+            _ => Status::Uncertain,
+        };
+        self.end(status);
     }
 
     fn withdraw(&mut self) {
         if self.status == Status::Waiting {
-            self.end(Status::Changed, Answer::Changed);
+            self.end(Status::Changed);
         }
         if self.status == Status::Allowed {
             // Results still belong to the grant that produced them.
@@ -137,7 +150,7 @@ impl Card {
 
     fn expire(&mut self, now: Instant) {
         if self.status == Status::Waiting && now >= self.expires {
-            self.end(Status::Expired, Answer::Declined);
+            self.end(Status::Expired);
         }
     }
 
@@ -147,11 +160,11 @@ impl Card {
             return Err("unavailable");
         }
         if self.proposal.live.strong_count() == 0 {
-            self.end(Status::Changed, Answer::Changed);
+            self.end(Status::Changed);
             return Err("unavailable");
         }
         if !approve {
-            self.end(Status::Denied, Answer::Declined);
+            self.end(Status::Denied);
             return Ok(None);
         }
         self.status = Status::Sending;
@@ -168,14 +181,20 @@ impl Card {
         if &p.caller != caller || &p.project != project || &p.connection != connection {
             return Answer::Uncertain;
         }
-        if p.live.strong_count() == 0 {
-            return Answer::Uncertain;
-        }
         self.expire(Instant::now());
-        if self.ended.is_none() {
-            Answer::Pending(self.ticket.clone())
-        } else {
-            self.result.take().unwrap_or(Answer::Uncertain)
+        // The decision survives a relay renewal. Only the service's data is
+        // single-use and tied to the original grant.
+        match self.status {
+            Status::Denied | Status::Expired => Answer::Declined,
+            Status::Changed => Answer::Changed,
+            Status::NoAccess => Answer::NoAccess,
+            _ if self.proposal.live.strong_count() == 0 => Answer::Uncertain,
+            Status::Waiting | Status::Sending => Answer::Pending(self.ticket.clone()),
+            Status::Allowed => self
+                .result
+                .take()
+                .map_or(Answer::Uncertain, Answer::ToolResult),
+            Status::Uncertain => Answer::Uncertain,
         }
     }
 }
@@ -457,13 +476,7 @@ pub(crate) async fn app_write_answer(
                 .iter_mut()
                 .find(|c| c.id == id)
                 .ok_or("unavailable")?;
-            let status = match answer {
-                Answer::ToolResult(_) => Status::Allowed,
-                Answer::Changed => Status::Changed,
-                Answer::NoAccess => Status::NoAccess,
-                _ => Status::Uncertain,
-            };
-            card.end(status, answer);
+            card.finish(answer);
             Ok(())
         })?;
         changed(&app);
@@ -542,7 +555,7 @@ mod tests {
         assert_ne!(a.is_some(), b.is_some());
         assert_eq!(a.or(b).unwrap().arguments, p.arguments);
         let mut card = guard.into_inner().unwrap();
-        card.end(Status::Uncertain, Answer::Uncertain);
+        card.end(Status::Uncertain);
         assert!(card.press(true, Instant::now()).is_err());
         queue.0.push(card);
         queue.insert(p).unwrap();
@@ -584,6 +597,59 @@ mod tests {
     }
 
     #[test]
+    fn denial_and_expiry_remain_declined_on_repeated_lookups() {
+        let live = Arc::new(());
+        let p = proposal(&live);
+        let mut requests = Requests::default();
+        for expired in [false, true] {
+            requests.insert(proposal(&live)).unwrap();
+            let card = requests.0.last_mut().unwrap();
+            if expired {
+                card.expire(card.expires);
+            } else {
+                card.press(false, Instant::now()).unwrap();
+            }
+            for _ in 0..2 {
+                assert!(matches!(
+                    card.collect(&p.caller, &p.project, &p.connection),
+                    Answer::Declined
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn a_renewed_relay_preserves_unsent_answers_only_for_the_original_caller() {
+        let live = Arc::new(());
+        let mut requests = Requests::default();
+        requests.insert(proposal(&live)).unwrap();
+        requests.0[0].press(false, Instant::now()).unwrap();
+        requests.insert(proposal(&live)).unwrap();
+        drop(live);
+        for card in &mut requests.0 {
+            card.withdraw();
+        }
+        let renewed = Arc::new(());
+        let p = proposal(&renewed);
+        let mut other = p.caller.clone();
+        other.start_marker = "replacement".into();
+        for _ in 0..2 {
+            assert!(matches!(
+                requests.0[0].collect(&other, &p.project, &p.connection),
+                Answer::Uncertain
+            ));
+            assert!(matches!(
+                requests.0[0].collect(&p.caller, &p.project, &p.connection),
+                Answer::Declined
+            ));
+            assert!(matches!(
+                requests.0[1].collect(&p.caller, &p.project, &p.connection),
+                Answer::Changed
+            ));
+        }
+    }
+
+    #[test]
     fn removing_and_readding_a_project_or_closing_the_stream_invalidates_the_card() {
         let live = Arc::new(());
         let mut request = proposal(&live);
@@ -611,24 +677,30 @@ mod tests {
     }
 
     #[test]
-    fn an_expired_sign_in_withdraws_a_result_even_before_the_stream_closes() {
+    fn service_data_is_consumed_once_or_withdrawn_when_the_sign_in_expires() {
         let live = Arc::new(());
         let mut requests = Requests::default();
         let p = proposal(&live);
-        requests.insert(proposal(&live)).unwrap();
-        let card = &mut requests.0[0];
-        assert!(card.press(true, Instant::now()).unwrap().is_some());
-        card.end(
-            Status::Allowed,
-            Answer::ToolResult(dure_app::app_sign_in::relay::CustomToolResultV1 {
+        for withdrawn in [false, true] {
+            requests.insert(proposal(&live)).unwrap();
+            let card = requests.0.last_mut().unwrap();
+            assert!(card.press(true, Instant::now()).unwrap().is_some());
+            card.finish(Answer::ToolResult(CustomToolResultV1 {
                 text: "private".into(),
-            }),
-        );
-        card.withdraw();
-        assert!(matches!(
-            card.collect(&p.caller, &p.project, &p.connection),
-            Answer::Uncertain
-        ));
+            }));
+            if withdrawn {
+                card.withdraw();
+            } else {
+                assert!(matches!(
+                    card.collect(&p.caller, &p.project, &p.connection),
+                    Answer::ToolResult(_)
+                ));
+            }
+            assert!(matches!(
+                card.collect(&p.caller, &p.project, &p.connection),
+                Answer::Uncertain
+            ));
+        }
     }
 
     #[test]
