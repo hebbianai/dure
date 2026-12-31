@@ -96,8 +96,8 @@ export function WorkFirstBox({ agent: { app, profile, id }, work, write }: {
 	const terminal = writesToWorkTerminal(app);
 	const finding = useFindWorkConversation(profile, id, terminal);
 	const key = workRowKeyOf(app);
-	// Restore a Work draft when returning to the row. Editing or clearing it
-	// must never switch the field under the person's hands.
+	// Restore a Work draft on row entry. Once chosen, keep its destination
+	// even if the session switches from Chat to Terminal while typing.
 	const [writing, setWriting] = useState(() => useComposerDrafts.getState().drafts.has(writeFirstPlace(profile, id)));
 	const requested = useWorkConversationStore((state) => state.compose === key);
 	const focus = useCallback((field: HTMLTextAreaElement) => {
@@ -112,7 +112,7 @@ export function WorkFirstBox({ agent: { app, profile, id }, work, write }: {
 		setWriting(true);
 		useWorkConversationStore.getState().requestComposer(key);
 	};
-	const showSession = !(chat && writing) && workRowBox({ written: false, app }, runtime) === "agentWork";
+	const showSession = !writing && workRowBox({ written: false, app }, runtime) === "agentWork";
 	return (
 		<ComposerFocus.Provider value={requested ? focus : undefined}>
 			{showSession ? work(chat ? startMessage : undefined) : write(terminal)}

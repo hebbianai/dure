@@ -521,8 +521,9 @@ describe("WorkConversation", () => {
 		const pinnedPanes = withAgentPinned({}, "local", chatty.id, true);
 		useStore.setState({ pinnedPanes });
 		useAgentAttention.setState({ displayStates: { chatty: "working" } });
-		const column = (profile: string) => {
-			const app = { ...chatty, interactionProfile: { ...chatty.interactionProfile!, backendProfileId: profile } };
+		const column = (profile: string, app: typeof chatty = {
+			...chatty, interactionProfile: { ...chatty.interactionProfile!, backendProfileId: profile },
+		}) => {
 			return <TooltipProvider><WorkDirectConversation row={{
 				key: `${profile}\n${app.id}`, waits: false,
 				agent: { id: app.id, app, profile, managed: false, leads: false, needsPerson: false, session: "live" },
@@ -541,6 +542,10 @@ describe("WorkConversation", () => {
 		expect(message()).toHaveProperty("value", "");
 		view.rerender(column("local"));
 		expect(message()).toHaveProperty("value", "Check the examples");
+		// A session change must not hand this draft to the native prompt on wake.
+		view.rerender(column("local", { ...nativeClaude, id: chatty.id, displayName: chatty.displayName }));
+		expect(message()).toHaveProperty("value", "Check the examples");
+		view.rerender(column("local"));
 		fireEvent.click(screen.getByRole("button", { name: t("work.conversation.showWork") }));
 		expect(screen.getByRole("textbox", { name: t("work.side.work.composerLabel") })).toHaveProperty("value", "Provider draft");
 		expect(open).not.toHaveBeenCalled();
