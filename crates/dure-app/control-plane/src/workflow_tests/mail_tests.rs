@@ -824,9 +824,11 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
         .discovery_root
         .join("session-worker.json");
     let mut host: Value = serde_json::from_slice(&fs::read(&shown).unwrap()).unwrap();
-    host["provider_id"] = json!("claude");
-    host["providerConversationIdentity"]["provider_id"] = json!("claude");
-    host["providerConversationIdentity"]["conversation_id"] = json!("conversation-1");
+    let agent = state.store.agent(&owner.agent).await.unwrap().unwrap();
+    host["provider_id"] = json!(agent.provider_id);
+    host["providerConversationIdentity"]["provider_id"] = json!(agent.provider_id);
+    host["providerConversationIdentity"]["conversation_id"] =
+        json!(authority.binding.provider_conversation_id);
     fs::write(shown, host.to_string()).unwrap();
     let checked = json!({"schemaVersion":1,"caller":owner,"project":project,"connectionId":ID});
     let check = |input| {
@@ -986,7 +988,7 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
     assert!(received[0].handoff.contains("apps_write result"));
     assert_eq!(
         received[1].handoff,
-        "Work closed your app request before anyone answered.\n\nNothing was sent. List the apps again before a new request."
+        "Work closed your app request.\n\nNothing was sent. List the apps again before a new request."
     );
     *state.mail.write().unwrap() = grants;
     super::child_result_delivery_tests::report_child(

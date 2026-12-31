@@ -113,7 +113,8 @@ fn visible(text: &str) -> String {
         } else {
             shown.extend(ch.escape_debug());
         }
-        after_emoji = emoji(ch) || (variation && after_emoji);
+        after_emoji =
+            emoji(ch) || (after_emoji && (variation || matches!(ch, '\u{1f3fb}'..='\u{1f3ff}')));
         previous = Some(ch);
     }
     shown
@@ -136,7 +137,9 @@ impl Card {
     fn end(&mut self, status: Status) {
         if self.proposal.updates {
             self.notify = nonce().ok().map(|id| {
-                if self.status == Status::Waiting && status == Status::Changed {
+                // Only pre-handoff failures become Changed or Reconnect.
+                // A 401 from the call itself gets the ordinary notice.
+                if matches!(status, Status::Changed | Status::Reconnect) {
                     relay::Check::Closed(id)
                 } else {
                     relay::Check::Answered(id)
@@ -743,7 +746,7 @@ mod tests {
 
     #[test]
     fn combining_marks_are_readable_but_hidden_direction_changes_are_visible() {
-        let text = "สวัสดี नमस्ते 👩‍💻 ❤️ ❤️‍🔥 🏳️‍🌈 1️⃣";
+        let text = "สวัสดี नमस्ते 👩‍💻 👩🏽‍💻 ❤️ ❤️‍🔥 🏳️‍🌈 1️⃣";
         assert_eq!(visible(text), text);
         for ch in [
             '\u{34f}',
@@ -976,6 +979,8 @@ mod tests {
         assert!(!p.current(&book));
         card.finish(answer);
         card.withdraw();
+        assert!(matches!(card.notify.take(), Some(relay::Check::Closed(_))));
+        assert!(card.notify.is_none());
         assert!(matches!(
             card.collect(&p.caller, &p.project, &id),
             Answer::Reconnect
@@ -988,6 +993,17 @@ mod tests {
             Proposal::outcome(Err(oauth::Error::SignIn), true, true),
             Answer::Reconnect
         ));
+
+        requests.insert(proposal()).unwrap();
+        let sent = &mut requests.cards[1];
+        sent.press(true).unwrap();
+        sent.finish(Proposal::outcome(Err(oauth::Error::Reconnect), true, true));
+        assert!(sent.status == Status::NoAccess);
+        assert!(matches!(
+            sent.notify.take(),
+            Some(relay::Check::Answered(_))
+        ));
+        assert!(sent.notify.is_none());
     }
 
     #[test]

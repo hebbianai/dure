@@ -355,7 +355,7 @@ pub(super) async fn check_write(
                 return Err(unavailable());
             }
             (
-                "Work closed your app request before anyone answered.",
+                "Work closed your app request.",
                 "Nothing was sent. List the apps again before a new request.",
             )
         } else {
