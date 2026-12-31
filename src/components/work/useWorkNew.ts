@@ -41,7 +41,7 @@ import {
 import { useWorkNewStore, type NewAgentChoices } from "@/lib/work/workNewStore";
 import { useWorkConversations } from "./useWorkConversations";
 import { chosenCheckout, newAgentFolder } from "@/lib/work/newAgentCheckout";
-import { accountAtLimit, onlyCurrentLead } from "@/lib/work/newAgentDraft";
+import { accountAtLimit, onlyCurrentLead, workLevelPins } from "@/lib/work/newAgentDraft";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import type { QuickDispatchPrefill } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import type { Provider } from "@/types";
@@ -123,7 +123,14 @@ export function useWorkNew(observe = true) {
 	// Only a positive capability can release a held Send.
 	const awaitingAuto = auto.checkingProfile || !!auto.retryProfile;
 	const choices: NewAgentChoices = auto.enabled || (!state.attempt && awaitingAuto)
-		? { ...automatic, autoProvider: true, provider: auto.pick?.provider ?? saved.provider, accountId: null }
+		? {
+			...automatic, autoProvider: true,
+			provider: auto.pick?.provider ?? providers.find((id) => id === saved.workLevel?.providerId) ?? saved.provider,
+			accountId: null, workLevelRoute: saved.workLevel ? auto.route : undefined,
+			workLevel: saved.workLevel && auto.levelPick
+				? { ...saved.workLevel, levelRevision: auto.levelPick.levelRevision }
+				: workLevelPins(saved.workLevel),
+		}
 		: state.attempt?.autoProvider
 			? { ...state.attempt, permission: autoPermission(state.attempt.permission) }
 			: state.attempt ?? { ...saved, autoProvider: false };
@@ -191,8 +198,9 @@ export function useWorkNew(observe = true) {
 		remoteProfile,
 		choices.provider,
 	);
-	const logins = useBackendLogins(!observe || auto.pending || auto.enabled ? undefined : profile, choices.provider, {
+	const logins = useBackendLogins(!observe || (!choices.workLevel && (auto.pending || auto.enabled)) ? undefined : profile, choices.provider, {
 		open: state.open,
+		routeAuthority: choices.workLevelRoute,
 		observe: true,
 	});
 	const environments = useCloudEnvironments(
@@ -205,6 +213,7 @@ export function useWorkNew(observe = true) {
 	// terminal takes this computer's accounts, as one started from a Space does.
 	const inTerminal = startsInTerminal(backendSetup);
 	const accountChoices =
+		choices.workLevel && logins.registry ? registryLoginChoices(choices.provider, logins.registry, choices.hostId ? [] : accounts).choices :
 		choices.hostId && !inTerminal
 			? logins.registry
 				? registryLoginChoices(choices.provider, logins.registry).choices
@@ -343,8 +352,21 @@ export function useWorkNew(observe = true) {
 		lead,
 		inspectChosenFolder,
 		change(patch: Partial<NewAgentChoices>) {
+			if (patch.workLevel) {
+				state.change({
+					autoProvider: true, workLevelRoute: undefined, permission: autoPermission(choices.permission),
+					accountId: null, accountChoice: "app_selected", model: null, effort: null,
+					cloud: undefined, cloudIfPossible: undefined, placeChosen: true, ...patch,
+				});
+				return;
+			}
+			if (auto.levels && saved.workLevel && patch.hostId === undefined && patch.accountId === undefined &&
+				"effort" in patch && !patch.provider && !patch.model && !patch.autoProvider) {
+				state.change(patch);
+				return;
+			}
 			if (patch.autoProvider) {
-				state.change({ ...patch, permission: "require_approvals", accountId: null, accountChoice: "app_selected", model: null, effort: null,
+				state.change({ ...patch, workLevel: undefined, workLevelRoute: undefined, permission: "require_approvals", accountId: null, accountChoice: "app_selected", model: null, effort: null,
 					cloud: undefined, cloudIfPossible: undefined });
 				return;
 			}
@@ -353,6 +375,7 @@ export function useWorkNew(observe = true) {
 				patch = { ...patch, autoProvider: false };
 				if (auto.enabled || awaitingAuto || saved.autoProvider) patch = {
 					provider: choices.provider, accountId: selectedAccount(choices.provider, choices.hostId),
+					...(saved.workLevel ? { effort: null } : {}),
 					...patch, permission: namedCloud
 						? patch.permission ?? choices.permission
 						: autoPermission(patch.permission ?? choices.permission),

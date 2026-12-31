@@ -258,6 +258,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["server-fallback", "server-default-bypass", "server-override", "server-permissions-menu"],
     about: "Work New targeting a remote server backend: effective approval mode and origin in the run summary (fallback, saved bypass default, per-run override) and Permissions submenu",
   },
+  "launch-menu": {
+    page: "scripts/qa/launch-menu.fixture.html",
+    viewport: { width: 900, height: 680 },
+    scenes: ["hard", "auto", "medium", "named", "running", "overrides", "limit", "refusal", "missing-model", "settings", "settings-server", "settings-offline",
+      "settings-waiting", "settings-unconfirmed", "settings-failed", "settings-both", "unavailable", "quota"]
+      .flatMap((state) => [state, state + "-ko"]),
+    about: "Launch choices in the composer and Settings, in English and Korean",
+  },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
     viewport: { width: 900, height: 360 },

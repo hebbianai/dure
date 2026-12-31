@@ -1,5 +1,6 @@
 import { type ProviderNotice, validProviderNotice } from "../../../cli/lib/contracts/launch-provider.mjs";
 import { validAutomaticSelection } from "../../../cli/lib/contracts/provider-launch-selection.mjs";
+import { readLevelSelection, validLevelRequest } from "../../../cli/lib/contracts/work-level-launch.mjs";
 import {
 	parseAgentExecutionProfileV1, sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
@@ -38,7 +39,7 @@ export function verifyProviderPlan(
 		typeof permission !== "string" || !modes.has(permission) ||
 		asRecord(plan?.providerLaunchDefaults)?.permissionOverride !== permission ||
 		request.permissionMode !== modes.get(permission) ||
-		request.effort !== body.effort ||
+		(!body.workLevel && request.effort !== body.effort) ||
 		(body.providerId !== "auto" && (request.providerId !== body.providerId || request.model !== body.model ||
 			!body.executionProfile || !sameAgentExecutionProfileV1(login, body.executionProfile))))
 		throw invalidRunReceipt();
@@ -57,7 +58,19 @@ export function acceptLaunchProvider(start: PreparedNewAgent, result: Record<str
 	const receipt = asRecord(result.receipt);
 	if (start.body.providerId !== "auto" || start.body.executionProfile || start.accountNotice ||
 		result.schemaVersion !== 1 || receipt?.schemaVersion !== 1 ||
-		result.accountNotice !== undefined || !validProviderNotice(result.providerNotice)) throw invalidRunReceipt();
+		result.accountNotice !== undefined) throw invalidRunReceipt();
+	const { workLevel, ...body } = start.body;
+	if (workLevel) {
+		const { request, login } = verifyProviderPlan(start, asRecord(receipt.plan));
+		const selection = readLevelSelection(start.body, request, result.providerNotice, { preparation: true });
+		if (!selection || body.model !== undefined) throw invalidRunReceipt();
+		return {
+			...start,
+			body: { ...body, providerId: selection.provider, model: selection.model, effort: selection.effort, executionProfile: login },
+			providerNotice: selection.notice,
+		};
+	}
+	if (!validProviderNotice(result.providerNotice)) throw invalidRunReceipt();
 	const { provider, login, model } = verifyAutoPlan(start, asRecord(receipt.plan));
 	return {
 		...start,
@@ -72,10 +85,26 @@ export function validSavedAuto(
 	notice: unknown,
 ): notice is ProviderNotice | undefined {
 	if (request.cloud || request.accountChoice === "fixed" || request.accountId != null ||
-		request.model != null || request.effort != null || body.effort !== undefined ||
+		request.model != null ||
 		(request.interactionPreference !== undefined && request.interactionPreference !== "native_cli") ||
 		body.interactionPreference !== request.interactionPreference ||
 		body.permissionOverride !== autoPermission(request.permission as StartNewAgentRequest["permission"])) return false;
+	if (request.workLevel !== undefined) {
+		if (!validLevelRequest(request.workLevel)) return false;
+		const wanted = { workLevel: request.workLevel, effort: request.effort ?? undefined };
+		if (body.providerId === "auto") {
+			const level = body.workLevel;
+			return notice === undefined && body.executionProfile === undefined && body.model === undefined &&
+				body.effort === wanted.effort && validLevelRequest(level) &&
+				level.kind === wanted.workLevel.kind && level.levelRevision === wanted.workLevel.levelRevision &&
+				level.providerId === wanted.workLevel.providerId &&
+				(level.executionProfile && wanted.workLevel.executionProfile
+					? sameAgentExecutionProfileV1(level.executionProfile, wanted.workLevel.executionProfile)
+					: level.executionProfile === wanted.workLevel.executionProfile);
+		}
+		return body.workLevel === undefined && !!readLevelSelection(wanted, body, notice, { preparation: true });
+	}
+	if (body.workLevel !== undefined || request.effort != null || body.effort !== undefined) return false;
 	if (body.providerId === "auto")
 		return notice === undefined && body.executionProfile === undefined && body.model === undefined;
 	const login = parseAgentExecutionProfileV1(body.executionProfile);

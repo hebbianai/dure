@@ -1,3 +1,4 @@
+import type { LaunchQuotaReading } from "./launchMenu";
 import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import {
 	type DureAgentRuntimeLaunchSelectionV1,
@@ -95,6 +96,7 @@ export interface AgentLaunchSelectionPresentationV1 {
 	 * (`work is at its Gemini Models limit · resets in 2h 10m`, #1925). A
 	 * window that predates it ignores it. */
 	readonly modelQuotaNote?: string;
+	readonly modelQuotas?: readonly LaunchQuotaReading[];
 	readonly effortOptions: readonly AgentLaunchSelectionOptionV1[];
 	readonly permissionOptions: readonly AgentLaunchSelectionOptionV1[];
 	/** The running runtime takes a named model and effort without a restart
@@ -222,6 +224,7 @@ export function agentLaunchSelectionPresentation({
 	observedModel,
 	catalog,
 	modelQuotaNote,
+	modelQuotas,
 	nextTurn,
 	busy = false,
 }: {
@@ -230,6 +233,7 @@ export function agentLaunchSelectionPresentation({
 	observedModel: string | null;
 	catalog: AgentLaunchSelectionPresentationV1["catalog"];
 	modelQuotaNote?: string;
+	modelQuotas?: readonly LaunchQuotaReading[];
 	nextTurn?: AgentLaunchSelectionPresentationV1["nextTurn"];
 	/** Whether the owner refuses picks now, as its setting actions do. */
 	busy?: boolean;
@@ -281,6 +285,7 @@ export function agentLaunchSelectionPresentation({
 			? { modelRuntimeNote: settings.modelRuntimeNote }
 			: {}),
 		...(modelQuotaNote !== undefined ? { modelQuotaNote } : {}),
+		...(modelQuotas ? { modelQuotas } : {}),
 		effortOptions: settings.effortOptions.map(option),
 		permissionOptions: settings.permissionOptions.map(option),
 		...(nextTurn ? { nextTurn } : {}),
@@ -367,6 +372,22 @@ function text(value: unknown): value is string {
 	return typeof value === "string" && value.length <= MAX_TEXT;
 }
 
+function parseModelQuotas(value: unknown): LaunchQuotaReading[] | null {
+	if (!Array.isArray(value) || value.length > MAX_OPTIONS) return null;
+	const groups: LaunchQuotaReading[] = [];
+	for (const row of value) {
+		if (!isRecord(row) || !text(row.quotaGroup) || !row.quotaGroup || !isRecord(row.usage) ||
+			(row.label !== undefined && !text(row.label)) || groups.some((group) => group.quotaGroup === row.quotaGroup)) return null;
+		const { accountName, leftPercent, fullUntilMs } = row.usage;
+		if (!text(accountName) || (leftPercent !== undefined &&
+			(typeof leftPercent !== "number" || !Number.isFinite(leftPercent) || leftPercent < 0 || leftPercent > 100)) ||
+			(fullUntilMs !== undefined && (typeof fullUntilMs !== "number" || !Number.isSafeInteger(fullUntilMs) ||
+				fullUntilMs <= 0 || fullUntilMs > 8.64e15))) return null;
+		groups.push({ quotaGroup: row.quotaGroup, label: row.label, usage: { accountName, leftPercent, fullUntilMs } });
+	}
+	return groups;
+}
+
 function nullableText(value: unknown): value is string | null {
 	return value === null || text(value);
 }
@@ -435,6 +456,7 @@ export function parseAgentLaunchSelectionPresentation(
 	const pending =
 		value.pending === undefined ? undefined : parsePending(value.pending);
 	const modelOptions = parseOptions(value.modelOptions);
+	const modelQuotas = value.modelQuotas === undefined ? undefined : parseModelQuotas(value.modelQuotas);
 	const modelRuntimeNote =
 		value.modelRuntimeNote === undefined
 			? undefined
@@ -481,7 +503,7 @@ export function parseAgentLaunchSelectionPresentation(
 				!text(catalog.signInAccountId))) ||
 		!modelOptions ||
 		modelRuntimeNote === null ||
-		modelQuotaNote === null ||
+		modelQuotaNote === null || modelQuotas === null ||
 		!effortOptions ||
 		!permissionOptions ||
 		nextTurn === null ||
@@ -523,6 +545,7 @@ export function parseAgentLaunchSelectionPresentation(
 		modelOptions,
 		...(modelRuntimeNote !== undefined ? { modelRuntimeNote } : {}),
 		...(modelQuotaNote !== undefined ? { modelQuotaNote } : {}),
+		...(modelQuotas ? { modelQuotas } : {}),
 		effortOptions,
 		permissionOptions,
 		...(nextTurn ? { nextTurn } : {}),

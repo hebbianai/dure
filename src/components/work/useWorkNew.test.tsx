@@ -12,6 +12,7 @@ import { useWorkNew } from "@/components/work/useWorkNew";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useStore } from "@/store";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { agentFixture } from "@/test/agentFixtures";
 
 vi.mock("./useCloudEnvironments", () => ({
@@ -119,7 +120,7 @@ describe("useWorkNew Auto provider selection (N4)", () => {
 			...route, row: { kind: "host", host, setup: { kind: "offer", profileId: "new" } },
 		});
 		const suggest = vi.spyOn(suggestions, "useProviderSuggestion").mockReturnValue({
-			afterSetup: vi.fn(), supported: false, enabled: false, pending: false, missing: true, error: undefined, pick: undefined,
+			refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, supported: false, enabled: false, pending: false, missing: true, error: undefined, pick: undefined,
 		});
 		const { result, rerender } = renderHook(() => useWorkNew());
 		act(() => result.current.show());
@@ -135,7 +136,7 @@ describe("useWorkNew Auto provider selection (N4)", () => {
 	it("uses the same Terminal requirement for the suggestion and the start", () => {
 		useStore.setState({ uiPrefs: { ...useStore.getState().uiPrefs, defaultAgentPane: "terminal" } });
 		const suggest = vi.spyOn(suggestions, "useProviderSuggestion").mockReturnValue({
-			afterSetup: vi.fn(), supported: true, enabled: true, pending: false, missing: false, error: undefined, pick: undefined,
+			refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, supported: true, enabled: true, pending: false, missing: false, error: undefined, pick: undefined,
 		});
 		const { result } = renderHook(() => useWorkNew());
 		act(() => result.current.show());
@@ -145,6 +146,53 @@ describe("useWorkNew Auto provider selection (N4)", () => {
 		expect(suggest.mock.lastCall?.[2].interactionPreference).toBeUndefined();
 		expect(result.current.choices.interactionPreference).toBeUndefined();
 	});
+	it("pins an account and effort on one request without writing a revision into the draft or the next choice", () => {
+		const executionProfile = { kind: "credential_reference", reference_id: "home", credential_generation: "one" } as const;
+		const workLevel = { kind: "hard", providerId: "codex", executionProfile } as const;
+		const route = testDureBackendRouteAuthority("desk", "first");
+		const notice = { reason: "room", window: "weekly", leftPercent: 70,
+			workLevel: { kind: "hard", levelRevision: 7, reason: "override", effort: "high" } } as const;
+		const pick = { provider: "codex", profile: executionProfile, notice, levelRevision: 7, model: "first", effort: "high" } as const;
+		const base = { refreshPreview: vi.fn(), levels: true, queuedLevels: false, supported: true, enabled: true,
+			pending: false, missing: false, route, error: undefined };
+		const preview = vi.spyOn(suggestions, "useProviderSuggestion").mockReturnValue({ ...base, levelPick: pick, pick });
+		const { result, rerender } = renderHook(() => useWorkNew());
+		act(() => result.current.show());
+		act(() => result.current.change({ workLevel }));
+		act(() => result.current.change({ effort: "high" }));
+		expect(result.current.choices).toMatchObject({
+			workLevel: { ...workLevel, levelRevision: 7 }, workLevelRoute: route, effort: "high", accountId: null,
+		});
+		expect(useWorkNewStore.getState().choices?.workLevel).toEqual(workLevel);
+		expect(preview.mock.lastCall?.[2].workLevel).toEqual(workLevel);
+		act(() => result.current.change({ provider: "codex", model: "second", effort: null }));
+		expect(useWorkNewStore.getState().choices?.workLevel).toBeUndefined();
+		act(() => result.current.change({ workLevel: { kind: "hard" } }));
+		preview.mockReturnValue({ ...base, pending: true, pick: undefined, levelPick: undefined, route: undefined });
+		rerender();
+		expect(result.current.choices.workLevel).toEqual({ kind: "hard" });
+		expect(result.current.choices.effort).toBeNull();
+		expect(result.current.choices.workLevelRoute).toBeUndefined();
+		act(() => result.current.close());
+		act(() => result.current.show());
+		expect(result.current.choices.workLevel).toBeUndefined();
+		expect(result.current.choices.effort).toBeNull();
+	});
+
+	it("leaves a hidden kind when an account is chosen on an older server", () => {
+		const { result } = renderHook(() => useWorkNew(false));
+		act(() => result.current.show());
+		act(() => result.current.change({ workLevel: { kind: "hard" } }));
+		act(() => result.current.change({ hostId: "studio" }));
+		expect(result.current.auto.levels).toBe(false);
+		expect(result.current.choices.workLevel?.kind).toBe("hard");
+		act(() => result.current.change({ accountId: "home", model: null, effort: null }));
+		expect(useWorkNewStore.getState().choices).toMatchObject({
+			hostId: "studio", autoProvider: false, workLevel: undefined, workLevelRoute: undefined,
+			accountId: "home", accountChoice: "fixed", model: null, effort: null,
+		});
+	});
+
 	it("resets a provider permission when switching to Auto but allows an explicit mode afterwards", () => {
 		const { result } = renderHook(() => useWorkNew(false));
 		act(() => result.current.show());
@@ -166,7 +214,7 @@ describe("useWorkNew Auto provider selection (N4)", () => {
 
 	it("keeps the app-selected account when leaving Auto for its original provider", () => {
 		vi.spyOn(suggestions, "useProviderSuggestion").mockReturnValue({
-			afterSetup: vi.fn(), supported: true, enabled: true, pending: false, missing: false, error: undefined, pick: undefined,
+			refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, supported: true, enabled: true, pending: false, missing: false, error: undefined, pick: undefined,
 		});
 		const { result } = renderHook(() => useWorkNew());
 		act(() => result.current.show());
@@ -178,7 +226,7 @@ describe("useWorkNew Auto provider selection (N4)", () => {
 	it("asks for models only after a pick and uses the login a manual model would start on", () => {
 		const account = { provider: "codex" as const, id: "selected", name: "Example", dir: "/fixture/selected" };
 		useStore.setState({ accounts: [account], activeAccounts: { codex: account.id } });
-		const waiting = { afterSetup: vi.fn(), supported: true, enabled: true, pending: false, missing: false, error: new Error(), pick: undefined };
+		const waiting = { refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, supported: true, enabled: true, pending: false, missing: false, error: new Error(), pick: undefined };
 		const suggest = vi.spyOn(suggestions, "useProviderSuggestion").mockReturnValue(waiting);
 		const { result, rerender } = renderHook(() => useWorkNew());
 		act(() => result.current.show());
@@ -201,7 +249,7 @@ describe("useWorkNew Auto provider selection (N4)", () => {
 	it.each([{ cloudIfPossible: true as const }, { cloud: { kind: "cloud" as const } }])(
 		"keeps the service named by a cloud choice and leaves Auto (%j)", (cloud) => {
 			vi.spyOn(suggestions, "useProviderSuggestion").mockImplementation((_open, _profile, choice) => ({
-				afterSetup: vi.fn(),
+				refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined,
 				supported: !choice.cloud && !choice.cloudIfPossible,
 				enabled: !choice.cloud && !choice.cloudIfPossible,
 				pending: false, missing: false, error: undefined,
@@ -260,7 +308,7 @@ describe("useWorkNew Auto provider selection (N4)", () => {
 describe("useWorkNew first local Claude Chat download notice (N1)", () => {
 	it("does not promise a particular download before Auto resolves the start", () => {
 		vi.spyOn(suggestions, "useProviderSuggestion").mockReturnValue({
-			afterSetup: vi.fn(), supported: true, enabled: true, pending: false, missing: false, error: undefined,
+			refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, supported: true, enabled: true, pending: false, missing: false, error: undefined,
 			pick: { provider: "claude", notice: { reason: "only_login" }, profile: { kind: "provider_default" } },
 		});
 		const { result } = renderHook(() => useWorkNew());
@@ -322,7 +370,7 @@ describe("useWorkNew with a repository that uses the cloud when possible", () =>
 			const supported = open && !choice.cloud && !choice.cloudIfPossible;
 			const enabled = supported && wantsAuto;
 			return {
-				afterSetup: vi.fn(), supported, enabled, pending: false, missing: false, error: undefined,
+				refreshPreview: vi.fn(), levels: false, queuedLevels: false, levelPick: undefined, route: undefined, supported, enabled, pending: false, missing: false, error: undefined,
 				pick: enabled ? {
 					provider: "claude", notice: { reason: "only_login" }, profile: { kind: "provider_default" },
 				} : undefined,

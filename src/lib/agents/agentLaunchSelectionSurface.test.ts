@@ -55,6 +55,17 @@ function presentationOf(launch: AgentRuntimeLaunchSelectionView) {
 }
 
 describe("launch selection presentation", () => {
+	it("shares the running login’s quota groups across windows and rejects malformed balances", () => {
+		const base = presentationOf(launchView({ model: null }));
+		const row = { quotaGroup: "North", label: "North models", usage: { accountName: "Home", leftPercent: 72 } };
+		const modelQuotas = [row, { quotaGroup: "South", usage: { accountName: "Home", fullUntilMs: 123456 } }];
+		expect(parseAgentLaunchSelectionPresentation({ ...base, modelQuotas })?.modelQuotas).toEqual(modelQuotas);
+		expect(parseAgentLaunchSelectionPresentation({ ...base, modelQuotas: [row, row] })).toBeUndefined();
+		expect(parseAgentLaunchSelectionPresentation({ ...base, modelQuotas: [
+			{ ...row, usage: { ...row.usage, leftPercent: 101 } },
+		] })).toBeUndefined();
+	});
+
 	it("ignores the resolved model sent by an older window’s menu", () => {
 		const presentation = presentationOf(launchView({ model: "opus" }));
 		const catalog = { ...presentation.catalog, resolvedModel: "claude-opus-5-5[1m]" };
