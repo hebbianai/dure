@@ -323,23 +323,63 @@ fn a_lost_or_downgraded_reply_pauses_the_next_call_even_after_collection() {
 }
 
 #[test]
-fn a_second_waiting_card_cannot_promise_another_prompt_if_the_rule_already_exists() {
+fn concurrent_decisions_do_not_promise_another_prompt_when_a_rule_exists() {
+    for success_first in [false, true] {
+        let (mut book, p) = setup();
+        let mut q = Requests::default();
+        let _live = q.register(true);
+        let a = submit(&mut q, &book, &p, "a");
+        let b = submit(&mut q, &book, &p, "b");
+        for (id, ok) in [(&a, success_first), (&b, !success_first)] {
+            q.press(id, Choice::Always).unwrap();
+            let answer = if ok {
+                success()
+            } else {
+                Some(Answer::Refused(CustomToolResultV1 {
+                    text: "invalid".into(),
+                }))
+            };
+            let saved = p.save_after(&mut book, &answer, true);
+            q.complete(id, answer, Some(saved), &book).unwrap();
+        }
+        let failed = q.cards[usize::from(success_first)].view();
+        assert_eq!(failed["status"], "refused");
+        assert!(failed["saved"].is_null());
+        submit(&mut q, &book, &p, "b");
+        assert!(q.cards[2].rule_id.is_some());
+    }
+}
+
+#[test]
+fn checking_a_collected_ticket_after_expiry_pauses_only_the_requesters_rules() {
     let (mut book, p) = setup();
+    p.save_rule(&mut book).unwrap();
     let mut q = Requests::default();
-    let _live = q.register(true);
-    let a = submit(&mut q, &book, &p, "a");
-    let b = submit(&mut q, &book, &p, "b");
-    q.press(&a, Choice::Always).unwrap();
-    let saved = p.save_after(&mut book, &success(), true);
-    q.complete(&a, success(), Some(saved), &book).unwrap();
-    q.press(&b, Choice::Always).unwrap();
-    let refused = Some(Answer::Refused(CustomToolResultV1 {
-        text: "invalid".into(),
-    }));
-    let saved = p.save_after(&mut book, &refused, true);
-    q.complete(&b, refused, Some(saved), &book).unwrap();
-    assert_eq!(q.cards[1].view()["status"], "refused");
-    assert!(q.cards[1].view()["saved"].is_null());
-    submit(&mut q, &book, &p, "b");
-    assert!(q.cards[2].rule_id.is_some());
+    let id = submit(&mut q, &book, &p, "agent-a");
+    q.complete(&id, success(), None, &book).unwrap();
+    let query = Query {
+        project: p.project.clone(),
+        connection_id: p.connection.clone(),
+        action: Action::FinishWrite {
+            caller: p.caller.clone(),
+            ticket: q.cards[0].ticket.clone(),
+        },
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    assert!(matches!(
+        q.collect_result(&book, &query, rx),
+        Answer::ToolResult(_)
+    ));
+    tx.send(()).unwrap();
+    let now = Instant::now();
+    q.tick(now, now + KEEP);
+    assert!(q.cards.is_empty());
+    assert!(matches!(
+        q.collect_result(&book, &query, tokio::sync::oneshot::channel().1),
+        Answer::Uncertain
+    ));
+    submit(&mut q, &book, &p, "agent-a");
+    submit(&mut q, &book, &p, "agent-b");
+    assert!(q.cards[0].repeat && q.cards[0].rule_id.is_none());
+    assert!(!q.cards[1].repeat && q.cards[1].rule_id.is_some());
 }

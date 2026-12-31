@@ -100,6 +100,10 @@ function issueResult(account, args, rows) {
 
 const uncertain = "It may have been done. Do not retry the action. Check the service first.";
 
+// Only the desktop can declare an outcome uncertain and pause the rule.
+// A failed lookup leaves the caller with a ticket it can still check.
+const lookupFailed = "Dure couldn't check this ticket. Do not retry the action. It may already have run. Check result again with this ticket when Dure reconnects.";
+
 function appResult(action, args, result, trackers, custom, writes) {
   if (result?.schemaVersion !== 1) return;
   if (action === "list") {
@@ -251,7 +255,7 @@ async function requestApp(endpoint, action, args, environment, capability) {
     const code = backendRefusalCode(error);
     if (action === "withdraw_write") return unconfirmedWithdrawal(args);
     if (action === "finish_write") {
-      if (code !== "backend_busy") throw new Error(uncertain);
+      if (code !== "backend_busy") throw new Error(lookupFailed);
       return { ...args, status: "busy", guidance: "Check result again with this ticket. Do not resubmit the action." };
     }
     switch (code) {
@@ -263,7 +267,7 @@ async function requestApp(endpoint, action, args, environment, capability) {
     }
   }
   if (action === "withdraw_write") return unconfirmedWithdrawal(args);
-  if (action === "finish_write") throw new Error(uncertain);
+  if (action === "finish_write") throw new Error(lookupFailed);
   if (sent && action === "request_write") throw new Error("Dure could not confirm the request. Check Work. Do not resubmit it.");
   if (capability === writeCapability) throw new Error("App writes are unavailable. Use a listed connection with writeRequests true.");
   throw new Error(`${subject} is unavailable. Try again.`);

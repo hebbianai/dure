@@ -491,15 +491,8 @@ impl Requests {
             self.paused.remove(&p.retry_key());
         }
         card.saving = false;
-        // Another waiting card may already have installed this rule.
-        // Preserve this call's outcome without promising a new prompt.
-        card.saved = saved.filter(|saved| {
-            card.ended.is_some()
-                && (*saved
-                    || !book
-                        .find(&p.connection)
-                        .is_ok_and(|row| row.rule(&p.project, &p.tool.name).is_some()))
-        });
+        let ended = card.ended.is_some();
+        card.saved = saved.filter(|_| ended);
         if card.rule_id.is_some() {
             let agent = &p.caller.agent;
             if let Some((index, _)) = self
@@ -517,7 +510,20 @@ impl Requests {
         if card.collected || !p.current(book) {
             card.withdraw(&mut self.paused);
         }
-        Ok(card.ended.is_some())
+        // Two waiting cards can finish in either order. Do not promise
+        // another prompt on a failed save if the other card saved a rule.
+        if saved.is_some() {
+            for failed in self.cards.iter_mut().filter(|c| c.saved == Some(false)) {
+                let p = &failed.proposal;
+                if book
+                    .find(&p.connection)
+                    .is_ok_and(|row| row.rule(&p.project, &p.tool.name).is_some())
+                {
+                    failed.saved = None;
+                }
+            }
+        }
+        Ok(ended)
     }
 
     fn collect_result(
@@ -529,7 +535,18 @@ impl Requests {
         let Action::FinishWrite { caller, ticket } = &query.action else {
             return Answer::Uncertain;
         };
-        let Some(card) = self.cards.iter_mut().find(|c| &c.ticket == ticket) else {
+        let Some(card) = self.cards.iter_mut().find(|c| {
+            &c.ticket == ticket && c.belongs_to(caller, &query.project, &query.connection_id)
+        }) else {
+            // An expired ticket no longer identifies a tool. Fail closed for
+            // this agent's existing rules in this project and connection,
+            // without keeping an unbounded archive of old tickets.
+            if let Ok(row) = book.find(&query.connection_id) {
+                for rule in row.rules.iter().filter(|r| r.project == query.project) {
+                    self.paused
+                        .insert((caller.agent.clone(), row.id.clone(), rule.tool.clone()));
+                }
+            }
             return Answer::Uncertain;
         };
         if !card.proposal.current(book) {
@@ -537,7 +554,7 @@ impl Requests {
         }
         let answer = card.collect(caller, &query.project, &query.connection_id);
         match answer {
-            Answer::Uncertain if card.belongs_to(caller, &query.project, &query.connection_id) => {
+            Answer::Uncertain => {
                 self.paused.insert(card.proposal.retry_key());
             }
             Answer::ToolResult(_) | Answer::Refused(_) => {

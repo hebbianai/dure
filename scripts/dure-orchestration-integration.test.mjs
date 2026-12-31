@@ -624,7 +624,9 @@ describe("connected apps over the MCP bridge", () => {
       expect(busy.structuredContent.guidance).toMatch(/result again.*Do not resubmit/u);
       code = "backend_operation_failed";
       await expect(check("request", args)).rejects.toThrow(/^Dure could not confirm the request\..*Do not resubmit it\.$/u);
-      await expect(check("result", { ticket })).rejects.toThrow(/^It may have been done\. Do not retry/u);
+      await expect(check("result", { ticket })).rejects.toThrow(
+        /^Dure couldn't check this ticket\. Do not retry the action\. It may already have run\. Check result again with this ticket/u,
+      );
       expect(respond.mock.calls.map(([request]) => request.operation)).toEqual([
         "apps.request_write", "apps.finish_write", "apps.request_write", "apps.finish_write", "apps.finish_write",
       ]);
