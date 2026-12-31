@@ -1,4 +1,7 @@
+import { useEffect } from "react";
 import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { hostTurnRuns } from "@/lib/agents/agentStateModel";
+import { hostTurnMoved } from "@/lib/sessions/runtime/hostTurnActivity";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { observeRuntimeConvergence } from "@/lib/agents/agentRuntimeConvergence";
 import {
@@ -22,15 +25,30 @@ export function useNativeRehostApplying(target: Agent | string | undefined) {
 
 /** An automatic answer belongs only to this terminal generation. */
 export function useResumeFromPreference(agent: Agent | undefined) {
-	return useStore(({ agentRuntimeLaunchPresentation, sessionAgentRuntimeState }) => {
+	const receipt = useStore(({ agentRuntimeLaunchPresentation }) => {
 		const shown = agent && agentRuntimeLaunchPresentation[agent.id];
-		if (!agent || !shown?.resumeFromPreference || shown.ownerKey !== agentRuntimePresentationOwnerKey(agent))
-			return undefined;
-		// The Host's live state can reach Work before the updated projection.
-		const now = sessionAgentRuntimeState[agent.sessionId];
-		if (now?.activity === "working" || now?.inputReason === "resume_choice") return undefined;
-		return shown.resumeFromPreference;
+		return agent && shown?.resumeFromPreference && shown.ownerKey === agentRuntimePresentationOwnerKey(agent)
+			? shown : undefined;
 	});
+	const sessionId = receipt && agent?.sessionId;
+	const agentId = receipt && agent?.id;
+	const waiting = useStore(({ sessionAgentRuntimeState }) =>
+		sessionId && sessionAgentRuntimeState[sessionId]?.inputReason === "resume_choice");
+	// The Host's live state can arrive before a fresh projection. Retire
+	// this receipt even if a turn starts and ends between two renders.
+	useEffect(() => {
+		if (!receipt || !sessionId || !agentId) return;
+		const expire = (state: ReturnType<typeof useStore.getState>, previous = state) => {
+			const now = state.sessionAgentRuntimeState[sessionId];
+			if (now && state.agentRuntimeLaunchPresentation[agentId] === receipt &&
+				(hostTurnRuns(now) || hostTurnMoved(previous.sessionAgentRuntimeState[sessionId], now))) {
+				recordAgentLaunchPresentation(agentId, { ...receipt, resumeFromPreference: undefined });
+			}
+		};
+		expire(useStore.getState());
+		return useStore.subscribe(expire);
+	}, [receipt, sessionId, agentId]);
+	return waiting ? undefined : receipt?.resumeFromPreference;
 }
 
 /** Reads of a runtime that is still changing before this one gives up. */

@@ -2,17 +2,21 @@
 // The side panel's Work tab keeps the card of a question pinned while its
 // answers are on their way and after (#2359), with one card on the tab.
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { useResumeFromPreference } from "@/lib/agents/terminalLaunchPresentation";
 import { useNativeAgentQuestionAnswering } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
 import type { AgentQuestionRequest } from "@/lib/agents/questionRequest";
 import { t } from "@/lib/i18n";
+import * as inspection from "@/lib/hmux/identity/exactHmuxSessionInspection";
+import * as profiles from "@/lib/ipc/dureBackendProfiles";
 import { remoteHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
+import { testDureBackendProfile, testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
-import { managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
+import { hmuxSessionMetadataFixture, hmuxSessionSummaryFixture, managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 
 const mocks = vi.hoisted(() => ({ answers: vi.fn(), hidden: vi.fn() }));
 vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
@@ -84,7 +88,12 @@ const card = () => document.querySelector("[data-slot=work-side-attention-card]"
 
 beforeEach(() => {
 	vi.useFakeTimers();
-	useStore.setState({ agents: [agent], sessionAgentRuntimeState: {} });
+	useStore.setState({
+		agents: [agent], sessionAgentRuntimeState: {},
+		hmuxSessionMetadata: hmuxSessionMetadataFixture({
+			sessionId: agent.sessionId, terminalEpoch: "epoch-1", capabilities: ["terminal_resume_full_v1"],
+		}),
+	});
 	useAgentAttention.setState({ displayStates: { helper: "input" } });
 	useNativeAgentQuestionAnswering.setState({ byAgent: new Map() });
 	mocks.answers.mockReset().mockResolvedValue({});
@@ -92,6 +101,8 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.useRealTimers();
+	vi.restoreAllMocks();
+	useStore.setState({ agentRuntimeLaunchPresentation: {} });
 	useBackendCompatibilityStore.setState({ profiles: [] });
 });
 
@@ -157,6 +168,68 @@ it("pins the approval over an SSH terminal only when Work can answer it", () => 
 	rerender(<WorkSideWork agent={remote()} nativeView="conversation" onSelectNativeView={() => {}} />);
 	expect(card()).toBeNull();
 	expect(mocks.hidden.mock.lastCall).toEqual([false]);
+});
+
+it("leaves an older Host on the summary key even with a current backend", () => {
+	useBackendCompatibilityStore.setState({ profiles: [testDureBackendProfile("local", "local", {
+		offersResumeChoice: true, remembersResumeChoice: true,
+	})] });
+	useStore.setState({ hmuxSessionMetadata: hmuxSessionMetadataFixture({
+		sessionId: agent.sessionId, terminalEpoch: "epoch-1", capabilities: [],
+	}) });
+	hostSays("resume_choice");
+	render(<WorkSideWork agent={agent} nativeView="conversation" onSelectNativeView={() => {}} />);
+	expect(screen.getByRole("button", { name: t("agents.resumeChoice.summary") })).toBeTruthy();
+	expect(screen.queryByRole("button", { name: t("agents.resumeChoice.full") })).toBeNull();
+	expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it("ignores full support reported by another terminal generation", async () => {
+	const inspect = vi.spyOn(inspection, "inspectHmuxSessionExact").mockResolvedValue(hmuxSessionSummaryFixture({
+		sessionId: agent.sessionId, terminalEpoch: "earlier", capabilities: ["terminal_resume_full_v1"],
+	}));
+	useBackendCompatibilityStore.setState({ profiles: [testDureBackendProfile("local", "local", { offersResumeChoice: true })] });
+	useStore.setState({ hmuxSessionMetadata: {} });
+	hostSays("resume_choice");
+	render(<WorkSideWork agent={agent} nativeView="conversation" onSelectNativeView={() => {}} />);
+	await act(() => vi.advanceTimersByTimeAsync(500));
+	expect(inspect).toHaveBeenCalledExactlyOnceWith({ sessionId: agent.sessionId, workspaceId: "workspace-1" });
+	expect(screen.queryByRole("button", { name: t("agents.resumeChoice.full") })).toBeNull();
+});
+
+it("offers both choices in a detached window and keeps the opt-in off", async () => {
+	const lookup = vi.spyOn(profiles, "listDureBackendProfiles").mockResolvedValue([
+		testDureBackendProfile("local", "local", { offersResumeChoice: true, remembersResumeChoice: true }),
+	]);
+	hostSays("resume_choice");
+	render(<WorkSideWork agent={agent} nativeView="conversation" onSelectNativeView={() => {}} />);
+	await act(() => vi.advanceTimersByTimeAsync(500));
+	expect(lookup).toHaveBeenCalledOnce();
+	expect(screen.getByRole("button", { name: t("agents.resumeChoice.full") })).toBeTruthy();
+	expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(false);
+	expect(useBackendCompatibilityStore.getState().profiles).toEqual([]);
+});
+
+it("keeps the automatic resume line gone after the next turn even without a new projection", () => {
+	hostSays("resume_choice");
+	useStore.setState({ agentRuntimeLaunchPresentation: { [agent.id]: {
+		ownerKey: agentRuntimePresentationOwnerKey(agent),
+		routeAuthority: testDureBackendRouteAuthority("desk", "gen-1"),
+		selectionRevision: 1,
+		launchSelection: { model: null, effort: null, permissionMode: "default" },
+		resumeFromPreference: "full",
+	} } });
+	const { result } = renderHook(() => useResumeFromPreference(agent));
+	expect(result.current).toBeUndefined();
+	hostSays(undefined);
+	expect(result.current).toBe("full");
+	const idle = useStore.getState().sessionAgentRuntimeState[agent.sessionId];
+	act(() => useStore.setState({
+		sessionAgentRuntimeState: { [agent.sessionId]: { ...idle, activity: "working", revision: "2" } },
+	}));
+	expect(result.current).toBeUndefined();
+	hostSays(undefined);
+	expect(result.current).toBeUndefined();
 });
 
 it("leaves a resume choice to the person and opens the terminal on refusal", async () => {

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingsSection";
 import { ErrorText } from "@/components/ui/error-text";
 import { Segmented } from "@/components/ui/segmented";
-import { useResumeOptions } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
+import { useResumeOptions } from "@/lib/agents/chat/useResumeOptions";
 import { t } from "@/lib/i18n";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
@@ -46,7 +46,7 @@ function LocalPreference() {
 					{ value: "full", label: t("agents.resumeChoice.full") },
 				]}
 				onChange={(choice) => {
-					if (saving || choice === snapshot.choice) return;
+					if (saving) return;
 					setSaving(true);
 					setFailed(false);
 					void resumePreference({ previous: snapshot, choice })
