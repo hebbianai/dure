@@ -1186,6 +1186,7 @@ async fn started_in(
             execution_profile: AgentExecutionProfileV1::ProviderDefault,
             agent_name: child.into(),
             worktree,
+            provider_conversation_fork: None,
             provider_conversation_ref: Default::default(),
             permission_mode: AgentSpawnPermissionModeV1::Default,
             prompt_digest: None,

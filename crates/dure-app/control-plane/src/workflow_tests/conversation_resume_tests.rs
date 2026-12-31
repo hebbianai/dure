@@ -4,6 +4,8 @@
 //! provider's resume launch and the Hmux create as its single writer, and that
 //! a conversation another session holds is refused without touching it.
 
+mod conversation_fork;
+
 use super::project_move_tests::link_directory;
 use super::*;
 use hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE;

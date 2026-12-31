@@ -87,6 +87,7 @@ export function previewRequest(options) {
     ...(options.executionProfile === undefined ? {} : { executionProfile: options.executionProfile }),
     ...(options.interactionPreference === undefined ? {} : { interactionPreference: options.interactionPreference }),
     ...(options.providerConversationRef === undefined ? {} : { providerConversationRef: options.providerConversationRef }),
+    ...(options.providerConversationFork === undefined ? {} : { providerConversationFork: options.providerConversationFork }),
     ...options.parentFields,
     ...(options.sendDelivery === undefined ? {} : { sendDelivery: options.sendDelivery }),
     agentName: options.agentName,

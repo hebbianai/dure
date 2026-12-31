@@ -1,6 +1,7 @@
 // How far a Run's launch got. A Run record lists only the launch state; its
 // spawn receipt holds the stage and the error.
 import { collectAgentSpawnQuery, plannedStages } from "./agent-spawn-query.mjs";
+import { CONVERSATION_FORK_CAPABILITY } from "./contracts/agent-spawn-fork.mjs";
 import { canResumeCloud } from "./contracts/agent-spawn-worktree.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { unfinishedLaunch } from "./run-children.mjs";
@@ -51,19 +52,21 @@ export async function cloudResumeRefusal({ run, backend, requestBackend }, obser
  * Agent's runtime, or a launch that finishes in between reads as having none.
  */
 export async function collectRunLaunch({ run, backend, requestBackend }) {
-  if (run.launchState === "succeeded") return {};
+  if (run.launchState === "succeeded" && !backend.profile.expected?.capabilities?.includes(CONVERSATION_FORK_CAPABILITY)) return {};
   const asking = askingFirstPrompt(requestBackend);
   const report = await readRunReceipt({ run, backend, requestBackend: asking.requestBackend });
   const { receipt } = report;
   if (!receipt) {
     return { launch: { state: run.launchState }, launchError: report.error ?? { code: "run_receipt_unavailable" } };
   }
-  if (receipt.state === "succeeded") return {};
+  const { providerConversationFork } = receipt.plan.request;
+  const history = providerConversationFork ? { providerConversationFork } : {};
+  if (receipt.state === "succeeded") return history;
   // Only facts: what `dure run` advises names a command that a schedule or a
   // workflow, which start Runs too, never ran.
   const { error } = runReceiptSummary(report);
   const firstPrompt = asking.answer(), settlement = asking.settlement();
-  return { launch: { state: receipt.state, stage: plannedStages(receipt.plan)[receipt.completed.length] ?? null,
+  return { ...history, launch: { state: receipt.state, stage: plannedStages(receipt.plan)[receipt.completed.length] ?? null,
     error: error && { code: error.code, detail: error.detail, message: folderTrustStanding(receipt) },
     ...(settlement && { settlement }), ...(firstPrompt && { firstPrompt }) } };
 }
@@ -111,13 +114,15 @@ export function formatLastStart(runtime, nowMs) {
 
 /** The lines `dure runs show` prints for collectRunLaunch's facts, if any, of
  * the Agent `reference` names. */
-export function formatRunLaunch({ launch, launchError }, reference) {
-  if (!launch) return [];
+export function formatRunLaunch({ launch, launchError, providerConversationFork }, reference) {
+  const history = providerConversationFork ? [`Forked from conversation: ${providerConversationFork.sourceConversationRef}`] : [];
+  if (!launch) return history;
   if (launchError) {
     return [`Launch: ${launch.state}; its stage and error could not be read now (${launchError.remoteCode ?? launchError.code})`];
   }
   const { state, stage, error, firstPrompt } = launch;
   return [
+    ...history,
     `Launch: ${state}${stage ? ` at ${stage}` : ""}`,
     ...(error ? [`Error: ${error.code}`] : []),
     ...(error?.detail ? [`Detail: ${error.detail}`] : []),

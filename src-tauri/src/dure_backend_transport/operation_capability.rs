@@ -83,6 +83,11 @@ fn names_claude(body: &serde_json::Value, list: &str) -> bool {
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
+        operations: &["agent_spawn.preview"],
+        applies: |body| body.get("providerConversationFork").is_some(),
+        capability: "agent_spawn.conversation_fork.v1",
+    },
+    BodyCapability {
         operations: &[
             "agent_spawn.start",
             "agent_spawn.preview",
@@ -1674,6 +1679,16 @@ mod tests {
                 &serde_json::json!({"place":{"kind":"no_project"}})
             ),
             Some("agent_spawn.cloud_environments.v1")
+        );
+    }
+
+    #[test]
+    fn fork_preview_requires_conversation_fork_support() {
+        let body =
+            serde_json::json!({"providerConversationFork":{"sourceConversationRef":"source"}});
+        assert_eq!(
+            super::operation_body_capability("agent_spawn.preview", &body),
+            Some("agent_spawn.conversation_fork.v1")
         );
     }
 

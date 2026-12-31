@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+	profiles: vi.fn(),
+	run: vi.fn(),
+	present: vi.fn(),
+	gitExecLocal: vi.fn(),
 	copyClaudeSession: vi.fn(),
 	copyClaudeSessionCommand: vi.fn(),
 	listConversations: vi.fn(),
@@ -11,11 +15,46 @@ const mocks = vi.hoisted(() => ({
 	startManagedAgentFirstSession: vi.fn(),
 }));
 
+vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
+	...(await original<object>()),
+	listDureBackendProfilesIfAny: mocks.profiles,
+}));
+vi.mock("@/lib/ipc/dureBackend", async (original) => ({
+	...(await original<object>()),
+	resolveSelectedDureBackendRouteAuthority: async () => ({
+		profileId: "local",
+		target: { source: "local" },
+		backend: { id: "local", generation: "one" },
+	}),
+}));
+vi.mock("@/lib/ipc/dureProviderCredentialProfile", async (original) => ({
+	...(await original<object>()),
+	registerDureProviderCredentialProfile: async ({
+		referenceId,
+	}: {
+		referenceId: string;
+	}) => ({
+		kind: "credential_reference",
+		reference_id: referenceId,
+		credential_generation: "generation",
+	}),
+}));
+vi.mock("@/lib/ipc/dureAgentRun", async (original) => ({
+	...(await original<object>()),
+	createDureAgentRunTransport: () => ({ run: mocks.run }),
+}));
+vi.mock("@/lib/cli/managedRunBackgroundPresentation", () => ({
+	presentManagedRunInBackground: mocks.present,
+}));
+
 vi.mock("@/lib/sessions/launch/managedAgentFirstStart", () => ({
 	startManagedAgentFirstSession: mocks.startManagedAgentFirstSession,
 }));
 
 vi.mock("@/lib/ipc", () => ({
+	listBranches: async () => [],
+	scanWorktrees: async () => [],
+	gitExecLocal: mocks.gitExecLocal,
 	copyClaudeSession: mocks.copyClaudeSession,
 	copyClaudeSessionCommand: mocks.copyClaudeSessionCommand,
 	hostToOpts: vi.fn(),
@@ -65,7 +104,43 @@ const source: Agent = agentFixture({
 	conversationId: "conversation-source",
 });
 
+const capability = "agent_spawn.conversation_fork.v1";
+function localBackend(supportsFork: boolean) {
+	mocks.profiles.mockResolvedValue([
+		{
+			id: "local",
+			kind: "local",
+			protocolSupported: true,
+			missingCapabilities: supportsFork ? [] : [capability],
+		},
+	]);
+}
+
 beforeEach(() => {
+	mocks.profiles.mockReset();
+	localBackend(false);
+	mocks.gitExecLocal
+		.mockReset()
+		.mockResolvedValue({ code: 0, stdout: "a".repeat(40) });
+	mocks.run.mockReset().mockImplementation(async (request) => ({
+		agentId: "from-run",
+		agentName: request.agentName,
+		providerId: request.providerId,
+		worktree: { ...request.worktree, directoryName: request.agentName },
+		interactionProfile: "native_cli",
+	}));
+	mocks.present.mockReset().mockImplementation(async (run) => {
+		const agent = agentFixture({
+			id: run.agentId,
+			name: run.agentName,
+			provider: run.providerId,
+			branch: run.worktree.branch,
+			worktreePath: `/repo/.worktrees/${run.agentName}`,
+			started: true,
+		});
+		useStore.setState((state) => ({ agents: [...state.agents, agent] }));
+		return agent;
+	});
 	mocks.copyClaudeSession.mockReset().mockResolvedValue(undefined);
 	mocks.copyClaudeSessionCommand
 		.mockReset()
@@ -112,6 +187,141 @@ beforeEach(() => {
 		accounts: [crispy],
 		activeAccounts: { codex: crispy.id },
 		skipPermissions: {},
+	});
+});
+
+describe("local fork Run", () => {
+	it.each(["claude", "codex", "grok", "pi"] as const)(
+		"starts %s with the exact history in a new checkout",
+		async (provider) => {
+			localBackend(true);
+			const login = provider === "codex" ? crispy.id : undefined;
+			const agent = {
+				...source,
+				provider,
+				credentialId: login,
+				accountId: login,
+				conversationId: "019a4c2e-7d3b-7f00-9c11-abcdef123456",
+				runtimeBinding: managedBindingFixture({ credentialId: login }),
+				model: "source-model",
+				effort: "high",
+			};
+			useStore.setState({
+				agents: [agent, agentFixture({ name: "codex-source-fork" })],
+			});
+			const forked = await forkAgent(source.id, provider);
+			expect(mocks.gitExecLocal).toHaveBeenCalledWith("/repo", [
+				"rev-parse",
+				"--verify",
+				"agent/source^{commit}",
+			]);
+			expect(mocks.run).toHaveBeenCalledExactlyOnceWith(
+				{
+					projectPath: "/repo",
+					providerId: provider,
+					agentName: "codex-source-fork-2",
+					worktree: {
+						kind: "dedicated",
+						branch: "agent/codex-source-fork-2",
+						baseCommitSha: "a".repeat(40),
+					},
+					providerConversationFork: {
+						sourceConversationRef: agent.conversationId,
+					},
+					executionProfile: login
+						? {
+								kind: "credential_reference",
+								reference_id: login,
+								credential_generation: "generation",
+							}
+						: { kind: "provider_default" },
+					interactionPreference: "native_cli",
+					idempotencyKey: expect.any(String),
+				},
+				expect.objectContaining({ profileId: "local" }),
+			);
+			expect(forked).toBe(
+				useStore.getState().agents.find((a) => a.id === "from-run"),
+			);
+			expect(forked.worktreePath).toBe("/repo/.worktrees/codex-source-fork-2");
+			expect(mocks.listConversations).not.toHaveBeenCalled();
+			expect(mocks.copyClaudeSession).not.toHaveBeenCalled();
+			expect(mocks.provisionAgentWorktree).not.toHaveBeenCalled();
+			expect(mocks.startManagedAgentFirstSession).not.toHaveBeenCalled();
+		},
+	);
+
+	it("uses a legacy source's history without a backend source Agent, and HEAD when detached", async () => {
+		localBackend(true);
+		useStore.setState({
+			agents: [{ ...source, branch: "(detached)", runtimeBinding: undefined }],
+		});
+		await forkAgent(source.id, "codex");
+		expect(mocks.gitExecLocal).toHaveBeenCalledWith("/repo", [
+			"rev-parse",
+			"--verify",
+			"HEAD^{commit}",
+		]);
+		expect(mocks.run.mock.calls[0][0].providerConversationFork).toEqual({
+			sourceConversationRef: "conversation-exact",
+		});
+	});
+
+	it("starts a different provider fresh without needing fork support", async () => {
+		await forkAgent(source.id, "claude");
+		expect(mocks.run.mock.calls[0][0]).toMatchObject({
+			providerId: "claude",
+			executionProfile: { kind: "provider_default" },
+		});
+		expect(mocks.run.mock.calls[0][0]).not.toHaveProperty(
+			"providerConversationFork",
+		);
+		expect(mocks.profiles).not.toHaveBeenCalled();
+	});
+
+	it.each(["gemini", "opencode"] as const)(
+		"starts %s fresh on a backend without the capability",
+		async (provider) => {
+			useStore.setState({
+				agents: [
+					{
+						...source,
+						provider,
+						accountId: undefined,
+						credentialId: undefined,
+						runtimeBinding: undefined,
+					},
+				],
+			});
+			const forked = await forkAgent(source.id, provider);
+			expect(forked.id).toBe("from-run");
+			expect(mocks.run.mock.calls[0][0]).not.toHaveProperty(
+				"providerConversationFork",
+			);
+			expect(mocks.profiles).not.toHaveBeenCalled();
+		},
+	);
+
+	it("preserves a terminal environment through the desktop launch", async () => {
+		localBackend(true);
+		useStore.setState({
+			agents: [{ ...source, terminalEnv: { TERM: "yes" } }],
+		});
+		expect((await forkAgent(source.id, "codex")).terminalEnv).toEqual({
+			TERM: "yes",
+		});
+		expect(mocks.run).not.toHaveBeenCalled();
+	});
+
+	it("surfaces a failed Run without starting a second fork", async () => {
+		localBackend(true);
+		const failure = Object.assign(new Error("provider missing"), {
+			details: { retry: "same_intent", operationId: "op" },
+		});
+		mocks.run.mockRejectedValue(failure);
+		await expect(forkAgent(source.id, "codex")).rejects.toBe(failure);
+		expect(mocks.provisionAgentWorktree).not.toHaveBeenCalled();
+		expect(mocks.run).toHaveBeenCalledOnce();
 	});
 });
 
@@ -428,6 +638,7 @@ describe("managed agent fork", () => {
 					{
 						...source,
 						provider,
+						terminalEnv: { TERM: "value" },
 						accountId: undefined,
 						credentialId: undefined,
 						runtimeBinding: managedBindingFixture({ credentialId: undefined }),

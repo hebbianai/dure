@@ -350,6 +350,35 @@ pub struct AgentSpawnParentClientV1 {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentSpawnConversationForkV1 {
+    #[serde(deserialize_with = "fork_source")]
+    pub source_conversation_ref: String,
+    /// Only providers that take a child ID at launch have one at preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_ref: Option<String>,
+}
+
+fn fork_source<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let source = String::deserialize(deserializer)?;
+    validate_fork_id(&source).map_err(serde::de::Error::custom)?;
+    Ok(source)
+}
+
+fn validate_fork_id(id: &str) -> Result<(), AgentSpawnContractErrorV1> {
+    if id.starts_with('-')
+        || id.contains('/')
+        || AgentProviderConversationPlanV1::resume(id).is_err()
+    {
+        return Err(invalid_plan(
+            "providerConversationFork",
+            "invalid conversation identifier",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentSpawnPreviewRequestV1 {
     pub schema_version: u16,
     pub idempotency_key: String,
@@ -368,6 +397,8 @@ pub struct AgentSpawnPreviewRequestV1 {
     pub worktree: AgentSpawnWorktreePolicyV1,
     #[serde(default)]
     pub provider_conversation_ref: AgentProviderConversationPlanV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_conversation_fork: Option<AgentSpawnConversationForkV1>,
     pub permission_mode: AgentSpawnPermissionModeV1,
     pub prompt_digest: Option<AgentSpawnPromptDigestV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -389,12 +420,27 @@ pub struct AgentSpawnPreviewRequestV1 {
 }
 
 impl AgentSpawnPreviewRequestV1 {
-    /// The Agent starts on an existing conversation, on an account somebody
+    /// The conversation whose history this start needs permission to read.
+    pub fn source_conversation(&self) -> Option<&str> {
+        self.provider_conversation_fork
+            .as_ref()
+            .map(|fork| fork.source_conversation_ref.as_str())
+            .or(self.provider_conversation_ref.as_option())
+    }
+
+    /// The identity that may be bound to the new Agent, never a fork source.
+    pub fn launch_conversation(&self) -> Option<&str> {
+        self.provider_conversation_fork
+            .as_ref()
+            .and_then(|fork| fork.conversation_ref.as_deref())
+            .or(self.provider_conversation_ref.as_option())
+    }
+
+    /// The Agent uses existing history, on an account somebody
     /// chose for it. The provider's default login is nobody's choice: it is
     /// whichever login the provider has now.
     pub fn resumes_on_chosen_account(&self) -> bool {
-        self.provider_conversation_ref.as_option().is_some()
-            && self.execution_profile.reference_id().is_some()
+        self.source_conversation().is_some() && self.execution_profile.reference_id().is_some()
     }
 }
 
@@ -416,6 +462,8 @@ pub struct AgentSpawnPreviewIntentV1 {
     pub worktree: AgentSpawnWorktreePolicyV1,
     #[serde(default)]
     pub provider_conversation_ref: AgentProviderConversationPlanV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_conversation_fork: Option<AgentSpawnConversationForkV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_override: Option<ProviderLaunchPermissionOverrideV1>,
     pub prompt_digest: Option<AgentSpawnPromptDigestV1>,
@@ -674,6 +722,7 @@ pub fn create_agent_spawn_plan_from_defaults_v1(
             agent_name: draft.request.agent_name,
             agent_name_supplied: draft.request.agent_name_supplied,
             worktree: draft.request.worktree,
+            provider_conversation_fork: draft.request.provider_conversation_fork,
             provider_conversation_ref: draft.request.provider_conversation_ref,
             permission_mode,
             prompt_digest: draft.request.prompt_digest,
@@ -716,6 +765,7 @@ pub fn validate_agent_spawn_plan_intent_v1(
             agent_name: draft.request.agent_name.clone(),
             agent_name_supplied: draft.request.agent_name_supplied,
             worktree: draft.request.worktree.clone(),
+            provider_conversation_fork: draft.request.provider_conversation_fork.clone(),
             provider_conversation_ref: draft.request.provider_conversation_ref.clone(),
             permission_mode,
             prompt_digest: draft.request.prompt_digest.clone(),
@@ -762,6 +812,8 @@ pub enum AgentSpawnStageInputsV1 {
         provider_id: ProviderIdV1,
         #[serde(default)]
         provider_conversation_ref: AgentProviderConversationPlanV1,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_conversation_fork: Option<AgentSpawnConversationForkV1>,
         permission_mode: AgentSpawnPermissionModeV1,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         setup_command: Option<WorkflowSessionPrelaunchCommandV1>,
@@ -1506,6 +1558,31 @@ fn validate_draft(draft: &AgentSpawnPlanDraftV1) -> Result<(), AgentSpawnContrac
         ));
     }
     validate_worktree(&draft.request.worktree)?;
+    if let Some(fork) = &draft.request.provider_conversation_fork {
+        if draft
+            .request
+            .provider_conversation_ref
+            .as_option()
+            .is_some()
+            || !matches!(
+                draft.request.worktree,
+                AgentSpawnWorktreePolicyV1::Dedicated { .. }
+            )
+            || draft.request.interaction_preference
+                != Some(AgentSpawnInteractionPreferenceV1::NativeCli)
+            || !matches!(draft.launch, AgentSpawnLaunchPlanV1::NativeCli { .. })
+            || fork.conversation_ref.as_deref() == Some(&fork.source_conversation_ref)
+        {
+            return Err(invalid_plan(
+                "providerConversationFork",
+                "requires a new conversation in a dedicated terminal",
+            ));
+        }
+        validate_fork_id(&fork.source_conversation_ref)?;
+        if let Some(child) = &fork.conversation_ref {
+            validate_fork_id(child)?;
+        }
+    }
     if let Some(parent) = &draft.request.parent {
         validate_token("parentSessionId", &parent.session_id)?;
         validate_token("parentWorkspaceId", &parent.workspace_id)?;
@@ -1624,6 +1701,7 @@ fn validate_stage_inputs(
             runtime_kind_id,
             provider_id,
             provider_conversation_ref,
+            provider_conversation_fork,
             permission_mode,
             setup_command,
             model,
@@ -1639,6 +1717,7 @@ fn validate_stage_inputs(
                     && runtime_kind_id == &runtime.runtime_kind_id
                     && provider_id == &plan.request.provider_id
                     && provider_conversation_ref == &plan.request.provider_conversation_ref
+                    && provider_conversation_fork == &plan.request.provider_conversation_fork
                     && permission_mode == &plan.request.permission_mode
                     && setup_command == &plan.request.setup_command
                     && model == &plan.request.model
@@ -1931,6 +2010,13 @@ fn plan_token(draft: &AgentSpawnPlanDraftV1) -> AgentSpawnPlanTokenV1 {
         );
     }
     worktree::hash_worktree(&mut hash, &draft.request.worktree);
+    if let Some(fork) = &draft.request.provider_conversation_fork {
+        hash_field(&mut hash, "provider_conversation_intent", "fork");
+        hash_field(&mut hash, "fork_source", &fork.source_conversation_ref);
+        if let Some(child) = &fork.conversation_ref {
+            hash_field(&mut hash, "fork_conversation", child);
+        }
+    }
     if let Some(provider_conversation_ref) = draft.request.provider_conversation_ref.as_option() {
         hash_field(&mut hash, "provider_conversation_intent", "resume");
         hash_field(
@@ -2208,6 +2294,7 @@ mod tests {
                     branch_mode: Default::default(),
                     checkout_path: None,
                 },
+                provider_conversation_fork: None,
                 provider_conversation_ref: AgentProviderConversationPlanV1::fresh(),
                 permission_mode: AgentSpawnPermissionModeV1::Default,
                 prompt_digest: Some(AgentSpawnPromptDigestV1::sha256("secret prompt")),
@@ -2276,6 +2363,7 @@ mod tests {
                 session_id: native_launch(plan).0.into(),
                 runtime_kind_id: native_launch(plan).1.runtime_kind_id.clone(),
                 provider_id: plan.request.provider_id.clone(),
+                provider_conversation_fork: plan.request.provider_conversation_fork.clone(),
                 provider_conversation_ref: plan.request.provider_conversation_ref.clone(),
                 permission_mode: plan.request.permission_mode.clone(),
                 setup_command: plan.request.setup_command.clone(),
@@ -2472,6 +2560,42 @@ mod tests {
             serde_json::to_value(&selected).unwrap()["request"]["model"],
             json!("opus")
         );
+    }
+
+    #[test]
+    fn conversation_fork_round_trips_and_binds_only_the_new_intent() {
+        let mut original = draft();
+        original.request.interaction_preference =
+            Some(AgentSpawnInteractionPreferenceV1::NativeCli);
+        let fresh = create_agent_spawn_plan_v1(original.clone()).unwrap();
+        let old = serde_json::to_value(&fresh).unwrap();
+        assert!(old["request"].get("providerConversationFork").is_none());
+        let restored: AgentSpawnPlanV1 = serde_json::from_value(old).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.plan_token, fresh.plan_token);
+
+        let mut resumed = original.clone();
+        resumed.request.provider_conversation_ref =
+            AgentProviderConversationPlanV1::resume("source").unwrap();
+        let resumed = create_agent_spawn_plan_v1(resumed).unwrap();
+        let mut request = serde_json::to_value(&original.request).unwrap();
+        let fork = json!({"sourceConversationRef": "source"});
+        request["providerConversationFork"] = fork.clone();
+        original.request = serde_json::from_value(request.clone()).unwrap();
+        let planned = create_agent_spawn_plan_v1(original.clone()).unwrap();
+        assert_ne!(planned.plan_token, fresh.plan_token);
+        assert_ne!(planned.plan_token, resumed.plan_token);
+        let document = serde_json::to_value(&planned).unwrap();
+        assert_eq!(document["request"]["providerConversationFork"], fork);
+        assert!(document["request"]["providerConversationRef"].is_null());
+        assert_eq!(
+            serde_json::from_value::<AgentSpawnPlanV1>(document).unwrap(),
+            planned
+        );
+        request["providerConversationFork"]["sourceConversationRef"] = json!("-option");
+        assert!(serde_json::from_value::<AgentSpawnPreviewRequestV1>(request).is_err());
+        original.request.provider_conversation_ref = resumed.request.provider_conversation_ref;
+        assert!(create_agent_spawn_plan_v1(original).is_err());
     }
 
     #[test]

@@ -23,6 +23,38 @@ const routeAuthority = testDureBackendRouteAuthority(
 );
 
 describe("Dure Agent Run transport", () => {
+	it.each(["valid","source","stage","child","path","option"])("checks the fork source and projects only the new ID (%s)", async (wrong) => {
+		const source = wrong === "path" ? "a/b" : wrong === "option" ? "-option" : "source";
+		const own = "019a4c2e-7d3b-4f00-9c11-abcdef123456";
+		const fixture = createAgentRunBackendFixture({ providerId: "pi" });
+		const transport = createDureAgentRunTransport({
+			invokeCommand: async (command, args) => {
+				if (args?.operation === "agent_spawn.preview") {
+					expect(args.body).toMatchObject({providerConversationFork: {sourceConversationRef: source}});
+					expect(args.body).not.toHaveProperty("providerConversationRef");
+				}
+				const response = await fixture.invokeCommand(command, args) as {
+					result: { receipt: { plan: { request: Record<string, unknown> }, completed: { inputs: Record<string, unknown> }[] } };
+				};
+				const receipt = response.result.receipt;
+				const fork = {
+					sourceConversationRef: wrong === "source" ? "other" : source,
+					conversationRef: wrong === "child" ? "bad-id" : own,
+				};
+				receipt.plan.request.providerConversationRef = null;
+				receipt.plan.request.providerConversationFork = fork;
+				if (receipt.completed[1]) receipt.completed[1].inputs.provider_conversation_fork = wrong === "stage" ? {} : fork;
+				return response;
+			},
+		});
+		const result = transport.run({
+			...request, providerId: "pi", interactionPreference: "native_cli",
+			worktree: { kind: "dedicated", branch: "agent/fork", baseCommitSha: "a".repeat(40) },
+			providerConversationFork: { sourceConversationRef: source },
+		}, routeAuthority);
+		if (wrong !== "valid") await expect(result).rejects.toMatchObject({ code: "agent_run_receipt_invalid" });
+		else await expect(result).resolves.toMatchObject({ providerConversationRef: own });
+	});
 	it.each([
 		["en", "Antigravity's first setup is still open for Work login. Start an agent on it without a task and answer its questions in its terminal, or start this one as a Chat. Then try again."],
 		["ko", "Work login 계정의 Antigravity 첫 설정이 끝나지 않았습니다. 이 계정으로 작업 없이 에이전트를 시작해 터미널에서 질문에 답하거나, 이 에이전트를 Chat으로 시작하세요."],

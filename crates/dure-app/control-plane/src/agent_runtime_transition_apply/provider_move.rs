@@ -446,6 +446,7 @@ fn launch_selection(
                     permission_mode: &permission_mode,
                     model: model.as_ref(),
                     effort: effort.as_ref(),
+                    provider_conversation_fork: None,
                     provider_conversation_ref: None,
                     conversation_placeholder:
                         hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,

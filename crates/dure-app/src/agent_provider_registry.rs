@@ -95,6 +95,7 @@ pub struct AgentProviderSessionLaunchRequestV1<'a> {
     pub model: Option<&'a AgentSpawnModelSelectionV1>,
     pub effort: Option<&'a AgentSpawnEffortSelectionV1>,
     pub provider_conversation_ref: Option<&'a str>,
+    pub provider_conversation_fork: Option<&'a crate::AgentSpawnConversationForkV1>,
     pub conversation_placeholder: &'a str,
     /// Dure put this conversation on an account other than the one it began
     /// on, because a person chose that account or recovery moved it there.
@@ -159,6 +160,9 @@ pub trait AgentProviderImplementation: ExtensionImplementation {
         &self,
         request: AgentProviderSessionLaunchRequestV1<'_>,
     ) -> Result<AgentProviderSessionLaunchPlanV1, ExtensionFailureCodeV1> {
+        if request.provider_conversation_fork.is_some() {
+            return Err(ExtensionFailureCodeV1::new("conversation_fork_unsupported").unwrap());
+        }
         Ok(AgentProviderSessionLaunchPlanV1 {
             launch: self.launch_plan(
                 request.provider_id,

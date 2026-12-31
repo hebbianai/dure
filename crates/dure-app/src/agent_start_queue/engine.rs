@@ -787,6 +787,7 @@ impl QueuedStartCoreV1 {
             agent_name: "queued".into(),
             agent_name_supplied: self.name.is_some(),
             worktree: AgentSpawnWorktreePolicyV1::ProjectRoot,
+            provider_conversation_fork: None,
             provider_conversation_ref: AgentProviderConversationPlanV1::default(),
             permission_override: self.permission_override,
             prompt_digest: None,

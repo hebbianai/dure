@@ -32,7 +32,13 @@ fn native_session_plan(
         request.permission_mode,
         request.model,
         request.effort,
-        conversation(request.provider_conversation_ref),
+        match request.provider_conversation_fork {
+            Some(fork) => NativeProviderConversationReference::Fork {
+                source: &fork.source_conversation_ref,
+                conversation: fork.conversation_ref.as_deref(),
+            },
+            None => conversation(request.provider_conversation_ref),
+        },
         request.conversation_placeholder,
     )?
     .ok_or_else(missing_launch_plan)?;

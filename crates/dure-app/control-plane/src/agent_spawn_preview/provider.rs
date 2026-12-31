@@ -48,6 +48,7 @@ pub(super) async fn choose(
         AgentSpawnWorktreePolicyV1::Cloud { .. }
             | AgentSpawnWorktreePolicyV1::ExistingWorkspace { .. }
     ) || request.provider_conversation_ref.as_option().is_some()
+        || request.provider_conversation_fork.is_some()
     {
         return Err("agent_spawn_request_invalid".into());
     }

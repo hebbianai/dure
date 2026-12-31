@@ -1056,6 +1056,7 @@ async fn sign_in_expiry_counts_as_lost_and_last_hour_avoids_new_starts_while_ano
         execution_profile: dure_app::AgentExecutionProfileV1::ProviderDefault,
         agent_name: "claude-last-hour".into(),
         worktree: dure_app::AgentSpawnWorktreePolicyV1::ProjectRoot,
+        provider_conversation_fork: None,
         provider_conversation_ref: Default::default(),
         permission_override: None,
         prompt_digest: None,

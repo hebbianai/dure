@@ -343,6 +343,7 @@ async fn fixture_with_event_limit(path: &std::path::Path, event_limit: usize) ->
                 branch_mode: Default::default(),
                 checkout_path: None,
             },
+            provider_conversation_fork: None,
             provider_conversation_ref: Default::default(),
             permission_mode: ProviderPermissionModeV1::Default,
             prompt_digest: None,

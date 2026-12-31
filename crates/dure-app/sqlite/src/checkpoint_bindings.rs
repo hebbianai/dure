@@ -224,6 +224,11 @@ pub(crate) async fn converge_provider_conversation(
             SET provider_conversation_id = ?2
             WHERE agent_id = ?1
               AND provider_conversation_id IS ?3
+              AND NOT EXISTS (
+                  SELECT 1 FROM agent_spawn_receipts
+                  WHERE planned_agent_id = ?1
+                    AND json_extract(receipt_json, '$.plan.request.providerConversationFork.sourceConversationRef') = ?2
+              )
             "#,
         )
         .bind(expected.binding.agent_id.as_str())

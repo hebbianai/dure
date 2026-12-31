@@ -1,4 +1,16 @@
 import { nanoid } from "nanoid";
+import { runCanonicalAddAgentPresenting } from "@/lib/agents/addAgentCanonicalRun";
+import { loadRepoBranchState } from "@/lib/agents/repoBranchLoad";
+import {
+	backendProfileDeclares,
+	listDureBackendProfilesIfAny,
+} from "@/lib/ipc/dureBackendProfiles";
+import {
+	defaultBranchName,
+	planWorktree,
+	worktreePlanRefusal,
+} from "@/lib/scm/worktrees/worktreePlan";
+import { CONVERSATION_FORK_CAPABILITY } from "../../../cli/lib/contracts/agent-spawn-fork.mjs";
 import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
 import {
@@ -31,12 +43,8 @@ import { sshAgentLaunchFeatures } from "@/lib/settings/providerLaunchFeatures";
 import { useStore } from "@/store";
 import type { Agent, Provider } from "@/types";
 
-/** 에이전트 포크: 소스 브랜치(커밋된 상태)에서 새 워크트리를 만들고,
- *  같은 프로바이더에 검증된 대화 분기 adapter가 있으면 선택한 pane의
- *  정확한 대화도 분기한다. 다른 경우에는 같은 코드 상태에서 새 대화로 시작한다.
- *  claude 세션 로그는 cwd별 저장이라 새 워크트리 경로로 복사해줘야
- *  --resume이 찾을 수 있다. exact resume만 있는 provider는 두 pane이 한
- *  mutable conversation identity를 공유하지 않도록 새 대화로 시작한다. */
+/** Fork the committed branch, carrying history only when the provider can
+ * give the new terminal its own independent conversation. */
 export async function forkAgent(
 	sourceId: string,
 	provider: Provider,
@@ -83,18 +91,6 @@ export async function forkAgent(
 	)
 		? providerConversationForkStrategy(provider)
 		: undefined;
-	const forkConversationId =
-		provider === src.provider && conversationFork === "native_fork"
-			? globalThis.crypto?.randomUUID?.()
-			: undefined;
-	if (
-		provider === src.provider &&
-		conversationFork === "native_fork" &&
-		!forkConversationId
-	) {
-		throw new Error("secure_random_uuid_unavailable");
-	}
-
 	// A managed pane already has a Host-projected identity. Re-scanning the cwd
 	// and choosing its newest record can select a sibling pane's conversation.
 	// Compatibility records written before readiness existed may carry only the
@@ -156,12 +152,78 @@ export async function forkAgent(
 	)
 		name = `${base}-${n}`;
 
+	const baseRef =
+		src.branch && src.branch !== "(detached)" ? src.branch : undefined;
+	// Once all local backends support conversation forks, remove the capability
+	// check. SSH and inherited terminal environments still need the desktop path.
+	if (
+		project.kind === "local" &&
+		!src.terminalEnv &&
+		(!sourceConversationId ||
+			backendProfileDeclares(
+				"local",
+				await listDureBackendProfilesIfAny(),
+				CONVERSATION_FORK_CAPABILITY,
+			))
+	) {
+		const worktreePlan = planWorktree({
+			repoPath: project.path,
+			agentName: name,
+			branch: defaultBranchName(name),
+			mode: "new-branch",
+			baseRef,
+			...(await loadRepoBranchState(project, st.sshHosts)),
+		});
+		const refusal = worktreePlanRefusal(worktreePlan);
+		if (refusal) throw new Error(refusal);
+		const result = await runCanonicalAddAgentPresenting(
+			{
+				project,
+				agentName: name,
+				provider,
+				accountId: inheritedCredentialId ?? null,
+				account:
+					inheritedAccount && inheritedCredentialId
+						? { ...inheritedAccount, id: inheritedCredentialId }
+						: undefined,
+				useWorktree: true,
+				worktreePlan,
+				setupCommand: null,
+				interactionPreference: "native_cli",
+				...(sourceConversationId && {
+					providerConversationFork: {
+						sourceConversationRef: sourceConversationId,
+					},
+				}),
+				actionId: nanoid(),
+			},
+			null,
+		);
+		const agent =
+			result &&
+			useStore.getState().agents.find((a) => a.id === result.run.agentId);
+		if (!agent) throw new Error(t("common.agentNotFound"));
+		return agent;
+	}
+
+	const forkConversationId =
+		provider === src.provider && conversationFork === "native_fork"
+			? globalThis.crypto?.randomUUID?.()
+			: undefined;
+	if (
+		provider === src.provider &&
+		conversationFork === "native_fork" &&
+		!forkConversationId
+	) {
+		throw new Error("secure_random_uuid_unavailable");
+	}
+
 	// 1) 소스 브랜치에서 새 워크트리 생성 (미커밋 변경은 넘어가지 않는다)
 	const { path: wtPath, branch } = await provisionAgentWorktree({
 		project,
 		name,
 		useWorktree: true,
-		baseRef: src.branch && src.branch !== "(detached)" ? src.branch : undefined,
+		baseRef,
 		sshHosts: st.sshHosts,
 	});
 
