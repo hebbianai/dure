@@ -1,26 +1,22 @@
 //! The same on-disk contract on both native Hosts, without historical binaries.
 #![cfg(all(debug_assertions, any(unix, windows)))]
 
+#[path = "support/manifest_peer.rs"]
+mod manifest_peer;
 use hmux_client::{
     ConnectionOptions, LocalAttachRole, LocalSessionCatalog, StandaloneCreateRequest,
     StandaloneSessionCreator,
 };
 use hmux_host::local_discovery::DiscoveryRoot;
-use std::process::Command;
+use manifest_peer::{StopOnDrop, with_extended_manifest};
 use std::time::Duration;
 
 #[test]
 fn extended_standalone_manifest() {
-    const EXTENDED: &str = "HMUX_RUNTIME_TEST_EXTENDED_MANIFEST";
-    if std::env::var_os(EXTENDED).is_none() {
-        let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "extended_standalone_manifest", "--nocapture"])
-            .env(EXTENDED, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
+    with_extended_manifest("extended_standalone_manifest", check_standalone);
+}
+
+fn check_standalone() {
     let state = tempfile::tempdir().unwrap();
     let root = state.path().join("discovery");
     let created = StandaloneSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
@@ -36,6 +32,15 @@ fn extended_standalone_manifest() {
             .unwrap(),
         )
         .unwrap();
+    let catalog = LocalSessionCatalog::new(&root);
+    let stop = || {
+        created
+            .session()
+            .terminate_standalone(&catalog, Duration::from_secs(5))
+    };
+    let mut cleanup = StopOnDrop(Some(|| {
+        let _ = stop();
+    }));
     let sessions = DiscoveryRoot::open(&root).unwrap().list_sessions().unwrap();
     let session = &sessions[0];
     let bytes = std::fs::read(session.discovery_path.join("manifest.json")).unwrap();
@@ -49,10 +54,8 @@ fn extended_standalone_manifest() {
         .unwrap();
     let selected = observer.hello_ack().selected_capabilities.clone();
     observer.detach("checked_extended_manifest").unwrap();
-    created
-        .session()
-        .terminate_standalone(&LocalSessionCatalog::new(&root), Duration::from_secs(5))
-        .unwrap();
+    stop().unwrap();
+    cleanup.0 = None;
 
     let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let common = &value["manifest"]["common"];

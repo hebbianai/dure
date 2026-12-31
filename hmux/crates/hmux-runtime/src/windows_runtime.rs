@@ -244,6 +244,22 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
     capabilities
 }
 
+fn host_capabilities(
+    session_class: SessionClass,
+    process_observed_agent_prompt: bool,
+) -> Vec<String> {
+    let mut capabilities = advertised_capabilities();
+    match session_class {
+        SessionClass::Standalone => {
+            capabilities.push(STANDALONE_TERMINATION_CAPABILITY.to_string());
+        }
+        SessionClass::Managed => {
+            capabilities.extend(managed_host_capabilities(process_observed_agent_prompt));
+        }
+    }
+    capabilities
+}
+
 fn effective_managed_host_capabilities(
     process_observed_agent_prompt: bool,
 ) -> hmux_host::local_protocol::ManifestCapabilities {
@@ -1370,15 +1386,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         &packet.provider_args,
     );
     let process_observed_agent_prompt = launch.agent.is_some();
-    let mut capabilities = advertised_capabilities();
-    match packet.session_class {
-        SessionClass::Standalone => {
-            capabilities.push(STANDALONE_TERMINATION_CAPABILITY.to_string());
-        }
-        SessionClass::Managed => {
-            capabilities.extend(managed_host_capabilities(process_observed_agent_prompt));
-        }
-    }
+    let capabilities = host_capabilities(packet.session_class, process_observed_agent_prompt);
     let capabilities = managed_create_failure::effective_host_capabilities(capabilities);
     let common = ManifestCommon {
         schema_version: 1,
@@ -3944,11 +3952,14 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
 }
 
 #[test]
-fn managed_hosts_list_only_the_implied_names_older_clients_need() {
+fn windows_hosts_keep_the_original_lists_and_the_implied_names_older_clients_need() {
+    assert_eq!(
+        host_capabilities(SessionClass::Standalone, false).len(),
+        24,
+        "put new names in additional_capabilities"
+    );
     for process_observed in [false, true] {
-        let mut listed = advertised_capabilities();
-        assert_eq!(listed.len(), 23, "put new names in additional_capabilities");
-        listed.extend(managed_host_capabilities(process_observed));
+        let listed = host_capabilities(SessionClass::Managed, process_observed);
         assert_eq!(
             listed.len(),
             53 + usize::from(process_observed),

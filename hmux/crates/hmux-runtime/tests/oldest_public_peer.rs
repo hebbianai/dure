@@ -19,6 +19,8 @@
 //! ```
 #![cfg(unix)]
 
+#[path = "support/manifest_peer.rs"]
+mod manifest_peer;
 use hmux_client::{
     ClientError, LocalSessionCatalog, LocalSessionObserver, ManagedCreateRequest,
     ManagedSessionCreator, ManagedSessionStopper, ManagedStopRequest, ObserverAttachOptions,
@@ -26,6 +28,7 @@ use hmux_client::{
     StandaloneSessionCreator,
 };
 use hmux_host::local_protocol::RETIRED_CAPABILITIES_V1;
+use manifest_peer::{StopOnDrop, with_extended_manifest};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -49,27 +52,19 @@ fn last_peer_before_implied_capabilities() {
 #[test]
 #[ignore = "needs all four tagged CLIs and their sibling runtimes"]
 fn extended_manifests() {
-    const EXTENDED: &str = "HMUX_RUNTIME_TEST_EXTENDED_MANIFEST";
-    if std::env::var_os(EXTENDED).is_none() {
-        let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "extended_manifests", "--nocapture"])
-            .env(EXTENDED, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
-    for (variable, version) in [
-        ("HMUX_OLDEST_PUBLIC_PEER", "0.2.29"),
-        ("HMUX_LAST_64_PEER", "0.2.128"),
-        ("HMUX_LAST_EXPLICIT_PEER", "0.2.129"),
-        ("HMUX_IMPLIED_PEER", "0.2.130"),
-    ] {
-        eprintln!("extended manifest with v{version}");
-        let mut peer = peer(variable, version);
-        peer.standalone();
-        peer.managed("fixture");
-    }
+    with_extended_manifest("extended_manifests", || {
+        for (variable, version) in [
+            ("HMUX_OLDEST_PUBLIC_PEER", "0.2.29"),
+            ("HMUX_LAST_64_PEER", "0.2.128"),
+            ("HMUX_LAST_EXPLICIT_PEER", "0.2.129"),
+            ("HMUX_IMPLIED_PEER", "0.2.130"),
+        ] {
+            eprintln!("extended manifest with v{version}");
+            // Exited standalone sessions can remain visible during their grace period.
+            peer(variable, version).standalone();
+            peer(variable, version).managed("fixture");
+        }
+    });
 }
 
 struct Peer {
@@ -224,17 +219,6 @@ impl Peer {
                     Err(ClientError::MissingCapability { capability }) if capability == name
                 ));
             }
-        }
-    }
-}
-
-/// Stop the session with the current client if the peer check failed.
-struct StopOnDrop<F: FnOnce()>(Option<F>);
-
-impl<F: FnOnce()> Drop for StopOnDrop<F> {
-    fn drop(&mut self) {
-        if let Some(stop) = self.0.take() {
-            stop();
         }
     }
 }
