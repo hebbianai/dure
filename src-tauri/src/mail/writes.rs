@@ -299,7 +299,7 @@ struct Conversation {
 type RetryKey = (AgentIdV1, ConnectionIdV1, Project, String);
 
 enum Retry {
-    Answered,
+    Ready,
     Paused,
 }
 
@@ -416,7 +416,14 @@ impl Requests {
                 self.retries.insert(key, Retry::Paused);
             }
         }
-        let repeat = matches!(self.retries.get(&proposal.retry_key()), Some(Retry::Paused));
+        // A session replacement can make the very first ticket unreadable
+        // even while the service call is still running.
+        let repeat = matches!(
+            self.retries
+                .entry(proposal.retry_key())
+                .or_insert(Retry::Ready),
+            Retry::Paused
+        );
         let rule_id = rule
             .filter(|r| !repeat && proposal.matches(r))
             .map(|r| r.id.clone());
@@ -494,7 +501,7 @@ impl Requests {
         if card.status == Status::Uncertain {
             self.retries.insert(p.retry_key(), Retry::Paused);
         } else if card.repeat && matches!(card.status, Status::Allowed | Status::Refused) {
-            self.retries.insert(p.retry_key(), Retry::Answered);
+            self.retries.insert(p.retry_key(), Retry::Ready);
         }
         card.saving = false;
         let ended = card.ended.is_some();
@@ -567,9 +574,7 @@ impl Requests {
                     .insert(card.proposal.retry_key(), Retry::Paused);
             }
             Answer::ToolResult(_) | Answer::Refused(_) => {
-                let key = card.proposal.retry_key();
-                self.retries.entry(key.clone()).or_insert(Retry::Answered);
-                self.deliveries.push((key, delivered));
+                self.deliveries.push((card.proposal.retry_key(), delivered));
             }
             _ => {}
         }
