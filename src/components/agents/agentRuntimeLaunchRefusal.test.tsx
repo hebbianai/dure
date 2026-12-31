@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { openLaunchRow } from "@/test/launchMenu";
 import {
 	act,
 	cleanup,
@@ -23,7 +24,6 @@ import {
 import { AgentLaunchSelectionControls } from "@/test/agentLaunchSelectionControls";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
-import { openSelect } from "@/test/select";
 
 const mocks = vi.hoisted(() => ({
 	inspect: vi.fn(),
@@ -183,10 +183,8 @@ async function pendModelPick() {
 	working();
 	mocks.transitionAtRest.mockResolvedValueOnce({ kind: "waits", atRest: KEPT });
 	render(<PaneControls pendingHolds />);
-	openSelect(
-		screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
-	);
-	fireEvent.click(screen.getByRole("option", { name: "GPT-5.6 Sol" }));
+	openLaunchRow(t("agents.chat.modelLabel"));
+	fireEvent.click(screen.getByRole("menuitemradio", { name: "GPT-5.6 Sol" }));
 	const pendingButton = await screen.findByRole("button", {
 		name: t("agents.runtime.settingsPending"),
 	});
@@ -203,7 +201,7 @@ async function pendModelPick() {
 
 const edits = [
 	{ name: "model", trigger: "agents.chat.modelLabel", choice: "GPT-5.6 Sol" },
-	{ name: "effort", trigger: "agents.chat.effortLabel", choice: "XHigh" },
+	{ name: "effort", trigger: "work.launch.effortLabel", choice: "Extra high" },
 	{
 		name: "permission",
 		trigger: "agents.chat.permissionLabel",
@@ -239,12 +237,8 @@ describe("runtime setting refusal through the mounted controls", () => {
 			working();
 			mocks.transitionAtRest.mockRejectedValue(refusal(code, reason));
 			render(<PaneControls />);
-			openSelect(
-				screen.getByRole("combobox", {
-					name: t("agents.chat.permissionLabel"),
-				}),
-			);
-			fireEvent.click(screen.getByRole("option", { name: "Don't ask" }));
+			openLaunchRow(t("agents.chat.permissionLabel"));
+			fireEvent.click(screen.getByRole("menuitemradio", { name: "Don't ask" }));
 			await waitFor(() =>
 				expect(screen.getByRole("alert").textContent).toBe(t(words)),
 			);
@@ -466,8 +460,8 @@ describe("runtime setting refusal through the mounted controls", () => {
 				),
 			);
 			render(<PaneControls />);
-			openSelect(screen.getByRole("combobox", { name: t(trigger) }));
-			fireEvent.click(screen.getByRole("option", { name: choice }));
+			openLaunchRow(t(trigger));
+			fireEvent.click(screen.getByRole("menuitemradio", { name: choice }));
 			await waitFor(() => expect(mocks.transition).toHaveBeenCalledOnce());
 			await waitFor(() =>
 				expect(screen.getByRole("alert").textContent).toBe(
@@ -488,8 +482,8 @@ describe("runtime setting refusal through the mounted controls", () => {
 				sessionId: "session-next",
 				launchSelection: request.targetLaunchSelection,
 			}));
-			openSelect(screen.getByRole("combobox", { name: t(trigger) }));
-			fireEvent.click(screen.getByRole("option", { name: choice }));
+			openLaunchRow(t(trigger));
+			fireEvent.click(screen.getByRole("menuitemradio", { name: choice }));
 			await waitFor(() =>
 				expect(useStore.getState().agents[0].sessionId).toBe("session-next"),
 			);
@@ -520,10 +514,8 @@ describe("runtime setting refusal through the mounted controls", () => {
 					: new Error("backend_transport_closed"),
 			);
 			render(<PaneControls />);
-			openSelect(
-				screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
-			);
-			fireEvent.click(screen.getByRole("option", { name: "GPT-5.6 Sol" }));
+			openLaunchRow(t("agents.chat.modelLabel"));
+			fireEvent.click(screen.getByRole("menuitemradio", { name: "GPT-5.6 Sol" }));
 			await waitFor(() =>
 				expect(screen.getByRole("alert").textContent).toBe(
 					t(

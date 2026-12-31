@@ -1,6 +1,7 @@
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { ChosenPlace } from "../../../cli/lib/contracts/start-place.mjs";
 import type { ProviderNotice } from "../../../cli/lib/contracts/launch-provider.mjs";
+import type { WorkLevelRequest } from "../../../cli/lib/contracts/work-level-launch.mjs";
 import type { AgentStartRequestV1 } from "@/lib/ipc/dureAgentStart";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { AccountChoice, AccountNotice } from "../../../cli/lib/contracts/launch-account.mjs";
@@ -83,6 +84,9 @@ export interface NewAgentChoices {
 	provider: Provider;
 	/** The displayed provider is only a preview until prepareOnly resolves Auto. */
 	autoProvider?: boolean;
+	/** Only explicit pins live on the draft. The preview adds its revision at submission. */
+	workLevel?: WorkLevelRequest;
+	workLevelRoute?: DureBackendRouteAuthorityV1;
 	/** Keep the same terminal requirement from the suggestion through apply. */
 	interactionPreference?: "native_cli";
 	accountId: string | null;
@@ -97,8 +101,17 @@ export interface NewAgentChoices {
 }
 
 /** Ignore a changing suggestion while keeping every explicit launch choice. */
+export function workLevelPins(level: NewAgentChoices["workLevel"]) {
+	if (!level) return;
+	const { kind, executionProfile, providerId } = level;
+	return { kind, providerId, executionProfile };
+}
+
 export function launchIntent(choices: NewAgentChoices) {
-	return choices.autoProvider ? { ...choices, provider: "auto" } : choices;
+	if (!choices.autoProvider) return choices;
+	const { workLevel, workLevelRoute: _route, ...intent } = choices;
+	if (!workLevel) return { ...intent, provider: "auto" };
+	return { ...intent, provider: "auto", workLevel: workLevelPins(workLevel) };
 }
 
 /** A place on another computer must not carry a local login or parent with it. */
@@ -129,6 +142,10 @@ export function changeNewAgentChoices(
 					effort: null,
 					permission: "inherit" as const,
 				}
+			: {}),
+		...(moved && current.workLevel ? { workLevel: { kind: current.workLevel.kind }, workLevelRoute: undefined } : {}),
+		...(current.workLevel && (patch.autoProvider === false || patch.model || patch.cloud || patch.cloudIfPossible)
+			? { workLevel: undefined, workLevelRoute: undefined }
 			: {}),
 		...(moved || providerChanged || patch.cloud
 			? { cloudIfPossible: undefined }

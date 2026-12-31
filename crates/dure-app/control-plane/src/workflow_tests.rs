@@ -3646,13 +3646,9 @@ async fn worker_done_requires_the_exact_session_and_replays_one_completion() {
     let mut conflicting_request = backend_request.clone();
     conflicting_request.request_id = "worker-done-conflict".into();
     conflicting_request.body["result"] = serde_json::json!("A different result.");
-    assert_eq!(
-        dispatch(&state, &conflicting_request)
-            .await
-            .unwrap_err()
-            .code,
-        "orchestration_idempotency_conflict"
-    );
+    let conflict = dispatch(&state, &conflicting_request).await.unwrap_err();
+    assert_eq!(conflict.code, "orchestration_idempotency_conflict");
+    assert_eq!(conflict.disposition, BackendFailureDispositionV1::Terminal);
     assert_eq!(
         receipt(
             &show_delegate_once(
@@ -5571,6 +5567,10 @@ async fn existing_exact_session_creates_one_durable_reporting_run_without_pty_de
     .await
     .unwrap_err();
     assert_eq!(idempotency_error.code, "orchestration_idempotency_conflict");
+    assert_eq!(
+        idempotency_error.disposition,
+        BackendFailureDispositionV1::Terminal
+    );
 }
 
 #[tokio::test]

@@ -532,7 +532,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.runtime.waitRanOut": "the wait ran out while the agent was still busy",
 	"agents.runtime.pickAppliesNextStep": "Applies from the next step",
 	"agents.runtime.fromNextStep": "From the next step",
-	"agents.runtime.namedFromNextStep": "{pick} from the next step",
 	"agents.chat.questionRequired": "The agent needs an answer",
 	"agents.chat.questionOpen": "Choose an answer",
 	"agents.chat.questionOpenOrWrite": "Choose an answer or write one",

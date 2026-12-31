@@ -210,3 +210,141 @@ async fn a_worker_reads_a_post_completion_message_with_its_dispatch_context() {
     assert_eq!(error.code, "orchestration_record_not_found");
     assert_eq!(error.disposition, BackendFailureDispositionV1::Terminal);
 }
+
+#[tokio::test]
+async fn events_read_idempotency_conflict_is_terminal() {
+    let (_root, state, _launcher, _deliverer) = fixture_with_delivery(
+        Vec::new(),
+        vec![DeliveryOutcome::Succeed, DeliveryOutcome::Succeed],
+    )
+    .await;
+    let (context, first_message) = prepare_exact_session_message(&state).await;
+    invoke_orchestration(
+        &state,
+        "ack-conflict-open-1",
+        "interaction.message.open.exact-session",
+        first_message.clone(),
+    )
+    .await;
+    let mut second_message = first_message;
+    second_message["idempotencyKey"] = json!("exact-message-2");
+    second_message["interactionId"] = json!("exact-message-2");
+    second_message["openedAtMs"] = json!(1_200);
+    invoke_orchestration(
+        &state,
+        "ack-conflict-open-2",
+        "interaction.message.open.exact-session",
+        second_message,
+    )
+    .await;
+
+    let base_read = |after: Value| {
+        json!({
+            "schemaVersion": 1,
+            "authority": context["target"]["authority"],
+            "target": context["target"],
+            "participant": context["participant"],
+            "deliveryCapability": context["deliveryCapability"],
+            "endpointFence": context["endpointFence"],
+            "after": after,
+            "limit": 128
+        })
+    };
+    let observed = invoke_orchestration(
+        &state,
+        "ack-conflict-read-all",
+        "events.read",
+        base_read(json!(0)),
+    )
+    .await;
+    let events = observed["receipt"]["events"].as_array().unwrap();
+    assert!(events.len() >= 2);
+    let first_cursor = events[events.len() - 2]["cursor"].clone();
+    let second_cursor = events[events.len() - 1]["cursor"].clone();
+
+    let ack_request = |after: Value, through: Value, key: &str| {
+        let mut body = base_read(after);
+        body["acknowledgement"] = json!({
+            "through": through,
+            "idempotencyKey": key,
+            "acknowledgementCapability": context["acknowledgementCapability"],
+        });
+        body
+    };
+    invoke_orchestration(
+        &state,
+        "ack-conflict-commit-1",
+        "events.read",
+        ack_request(first_cursor.clone(), first_cursor.clone(), "ack-1"),
+    )
+    .await;
+    invoke_orchestration(
+        &state,
+        "ack-conflict-commit-2",
+        "events.read",
+        ack_request(second_cursor.clone(), second_cursor.clone(), "ack-2"),
+    )
+    .await;
+
+    // Acknowledging the older cursor once `after` has advanced past it (either
+    // reusing its original key or reusing the newer key) conflicts permanently.
+    for (request_id, key) in [
+        ("ack-conflict-older-key", "ack-1"),
+        ("ack-conflict-newer-key", "ack-2"),
+    ] {
+        let conflicting = ack_request(second_cursor.clone(), first_cursor.clone(), key);
+        let error = dispatch(
+            &state,
+            &orchestration_backend_request(&state, request_id, "events.read", conflicting.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "orchestration_idempotency_conflict");
+        assert_eq!(error.disposition, BackendFailureDispositionV1::Terminal);
+
+        let batch = invoke_orchestration(
+            &state,
+            &format!("{request_id}-batch"),
+            "events.read.batch",
+            json!({
+                "schemaVersion": 1,
+                "authority": context["target"]["authority"],
+                "requests": [{ "correlationId": "worker", "request": conflicting }],
+            }),
+        )
+        .await;
+        assert_eq!(batch["receipt"]["results"][0]["outcome"], "failed");
+        assert_eq!(
+            batch["receipt"]["results"][0]["error"]["code"],
+            "orchestration_idempotency_conflict"
+        );
+        assert_eq!(
+            batch["receipt"]["results"][0]["error"]["details"]["disposition"],
+            "terminal"
+        );
+    }
+
+    assert_eq!(
+        orchestration_service_error(ServiceError::IdempotencyConflict).disposition,
+        BackendFailureDispositionV1::Terminal
+    );
+    assert_eq!(
+        orchestration_store_error(DomainStoreErrorV1::IdempotencyConflict {
+            reason: "conflict".into(),
+        })
+        .disposition,
+        BackendFailureDispositionV1::Terminal
+    );
+    assert_eq!(
+        orchestration_store_error(DomainStoreErrorV1::InvalidRecord {
+            field: "session",
+            reason: "invalid".into(),
+        })
+        .disposition,
+        BackendFailureDispositionV1::Terminal
+    );
+    assert_eq!(
+        exact_decision_error(ServiceError::IdempotencyConflict).disposition,
+        BackendFailureDispositionV1::Terminal
+    );
+}

@@ -161,6 +161,7 @@ pub struct SqliteDomainStore {
     // Leave half the pool for incoming requests while Chats recover.
     history_batches: std::sync::Arc<tokio::sync::Semaphore>,
     history_checks: agent_history_index::Checks,
+    agent_lists: tokio::sync::watch::Sender<()>,
     path: PathBuf,
     schema_info: StoreSchemaInfoV1,
     /// Waits between `BEGIN IMMEDIATE` attempts that found the write lock held
@@ -217,6 +218,7 @@ impl SqliteDomainStore {
         Ok(Self {
             pool,
             history_checks: Default::default(),
+            agent_lists: tokio::sync::watch::Sender::new(()),
             history_batches: std::sync::Arc::new(tokio::sync::Semaphore::new(
                 (schema::MAX_CONNECTIONS / 2) as usize,
             )),

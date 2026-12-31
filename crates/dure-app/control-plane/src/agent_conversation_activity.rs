@@ -360,6 +360,7 @@ impl ActivityFeed {
         &mut self,
         store: &SqliteDomainStore,
     ) -> Result<Vec<AgentActivityV1>, BackendDispatchError> {
+        let _reading = store.reading_agent_list();
         self.agents.clear();
         self.sent.clear();
         self.unread.clear();
