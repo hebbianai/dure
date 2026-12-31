@@ -7,7 +7,9 @@ import { validAutomaticSelection } from "../cli/lib/contracts/provider-launch-se
 import { BackendTransportError, remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { spawnFailureDetail } from "../cli/lib/agent-spawn-refusals.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
-import { cloudRunProblem } from "../cli/lib/agent-start-query.mjs";
+import { resolveRunParentAcrossBackends } from "../cli/lib/run-parent.mjs";
+import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
+import { AGENT_ORIGIN, cloudRunProblem } from "../cli/lib/agent-start-query.mjs";
 import { CHOOSE_PLACE, CLOUD_CHOICE } from "../cli/lib/contracts/start-place.mjs";
 import { placeForRun } from "../cli/lib/run-place.mjs";
 import { WORK_LEVEL, QUEUED_WORK_LEVEL, readLevelSelection } from "../cli/lib/contracts/work-level-launch.mjs";
@@ -37,6 +39,7 @@ async function run({ capabilities = [start, PROVIDER_CHOICE], notice = room, cha
     plan.providerLaunchDefaults.permissionOverride = permissionOverride;
     plan.request.agentNameSupplied = true;
     plan.request.executionProfile = profile;
+    if (body.parentClient) plan.request.parentClient = body.parentClient;
     if (body.model) plan.request.model = body.model;
     if (body.effort) plan.request.effort = body.effort;
     if (body.prepareOnly) change?.(plan);
@@ -402,6 +405,47 @@ describe("Auto in the start queue", () => {
   const item = { position: 1, title: "Test", queueId: "queue-test", waitReason: {
     kind: "start_blocked", code: "agent_spawn_provider_checking",
   } };
+
+  it("preserves a parent on another computer when only a direct start can represent it", async () => {
+    const caps = [start, queue, guard, PROVIDER_CHOICE, WORK_LEVEL, QUEUED_WORK_LEVEL, CLIENT_OUTBOX_CAPABILITY, AGENT_ORIGIN];
+    const target = backend(...caps);
+    const client = { clientId: "computer-0123456789", agentId: "agent-coordinator" };
+    const runParent = await resolveRunParentAcrossBackends({
+      backend: target, environment: { DURE_AGENT_ID: client.agentId }, caller: { confirmed: true, client },
+    });
+    expect(runParent).toEqual({ parent: client, source: "caller_client", startedByAgent: true });
+    const workLevel = { kind: "hard", providerId: "codex", executionProfile: profile };
+    const requestBackend = vi.fn();
+    const input = { ...options, backend: target, ...runParent, model: undefined, workLevel, requestBackend };
+    const older = backend(...caps.filter((cap) => cap !== QUEUED_WORK_LEVEL));
+    expect(await enqueueAgentRunWhenMemoryShort({ ...input, backend: older })).toMatchObject({ ok: false });
+    expect(await enqueueAgentRun(input)).toMatchObject({ ok: false, error: { code: "agent_spawn_request_invalid" } });
+    expect(await enqueueAgentRunWhenMemoryShort(input)).toEqual({ queued: false });
+    expect(requestBackend).not.toHaveBeenCalled();
+
+    const notice = { ...room, workLevel: { kind: "hard", levelRevision: 3, reason: "override", effort: "high" } };
+    const { report, calls } = await run({ capabilities: caps, target, notice,
+      change: (plan) => { plan.request.model = "host-model"; },
+      options: { workLevel, effort: "high", parent: runParent.parent, startedByAgent: true, parentSource: runParent.source,
+        recordRun: async () => client, messagesFrom: async () => true, introduce: async () => client },
+    });
+    expect(report.error).toBeUndefined();
+    expect(calls).toHaveLength(2);
+    expect(calls[0].body).toMatchObject({ workLevel, effort: "high", prepareOnly: true });
+    expect(calls[1].body).toMatchObject({ providerId: "codex", model: "host-model", executionProfile: profile,
+      effort: "high", prepareOnly: false, idempotencyKey: calls[0].body.idempotencyKey });
+    for (const { body } of calls) expect(body).toMatchObject({ parentClient: client, startedByAgent: true });
+  });
+
+  it("stops a guarded start by kind on an unclear reply", async () => {
+    const requestBackend = vi.fn(async () => ({ result: {} }));
+    const result = await enqueueAgentRunWhenMemoryShort({
+      ...options, model: undefined, workLevel: { kind: "hard" }, requestBackend,
+      backend: backend(queue, guard, PROVIDER_CHOICE, WORK_LEVEL, QUEUED_WORK_LEVEL),
+    });
+    expect(result).toMatchObject({ ok: false });
+    expect(requestBackend).toHaveBeenCalledOnce();
+  });
 
   it("distinguishes a kind without a usable model from waiting for a reset", () => {
     expect(formatQueueWaitReason({ kind: "model_unavailable", providerId: "auto" }))

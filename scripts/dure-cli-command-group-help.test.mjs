@@ -313,6 +313,7 @@ describe("missing option values", () => {
     ["claim --paths", "--paths needs at least one pattern."],
     ["recovery put codex --groups", "--groups needs a JSON array."],
     ["send AGENT text --window-label", "--window-label needs a window label."],
+    ["run --kind", "--kind takes hard, medium or easy."],
     ["feedback --kind", "--kind takes bug, idea or other."],
   ])("explains the last option of dure %s", (line, reason) => {
     const result = runCli(line.split(" "));

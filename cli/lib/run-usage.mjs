@@ -12,6 +12,7 @@ const RUNTIMES = ["chat", "terminal"];
 export const RUN_OPTIONS_HINT = "The options: dure run --help";
 
 const oneOf = (values) => (values.length > 1 ? `${values.slice(0, -1).join(", ")} or ${values.at(-1)}` : values[0]);
+export const RUN_KIND_HINT = `--kind takes ${oneOf(workLevels)}.`;
 /** The problem of the first check that is wrong and has one to name. */
 const first = (checks) => checks.find(([wrong, problem]) => wrong && problem)?.[1] ?? null;
 
@@ -20,7 +21,7 @@ export function requestedRunProvider(opts, legacySpawn) {
   const refusal = shutdownRefusal(requestedProviderId);
   if (legacySpawn || opts.kind === undefined || refusal) return { requestedProviderId, refusal };
   const invalid = (message) => ({ refusal: { code: "agent_spawn_request_invalid", message } });
-  if (!workLevels.includes(opts.kind)) return invalid("--kind takes hard, medium or easy.");
+  if (!workLevels.includes(opts.kind)) return invalid(RUN_KIND_HINT);
   if (opts.model !== undefined) return { requestedProviderId };
   if (opts.cloud) return invalid("A kind of work needs a computer or server. Omit --cloud or choose a model.");
   const providerId = requestedProviderId === "auto" ? undefined : requestedProviderId;

@@ -2,6 +2,7 @@ import { commandUsage, formatGroupHelp, hasCommand } from "./command-help.mjs";
 import { WORKFLOW_COMMANDS } from "./workflow-commands-help.mjs";
 import { classifyMessageArgs, isHelpFlag, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
 import { missingOptionValue } from "./option-value.mjs";
+import { RUN_KIND_HINT } from "./run-usage.mjs";
 
 // Each spelling maps to the number of argv values it consumes. Only a new
 // plan takes launch settings. Apply and status address an existing plan.
@@ -84,6 +85,7 @@ export function checkedIdempotencyKey(value, fail = (message) => { throw new Err
 export function checkMissingValue(command, opts, fail) {
   const flag = opts.missingValue;
   if (!flag || command === "feedback") return;
+  if (command === "run" && flag === "--kind") return fail(RUN_KIND_HINT, 2);
   if (command === "run" || command === "spawn") {
     if (flag === "--prompt-file" || flag === "--merge-policy" && opts.lead) return;
     if (flag === "--env") return fail(missingOptionValue(flag), 2);

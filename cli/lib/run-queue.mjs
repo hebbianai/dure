@@ -228,6 +228,20 @@ export async function enqueueAgentRun({
     (providerId === "auto" ? null : await sendDeliveryUnsupported({ providerId, sendDelivery, notifyBatchMs, backend, deadlineMs }));
   if (deliveryRefusal) return { ...base, ok: false, error: deliveryRefusal };
 
+  const parentFields = spawnParentRequestFields(parent, true);
+  if (parentFields.parentClient) {
+    return {
+      ...base,
+      ok: false,
+      error: {
+        code: "agent_spawn_request_invalid",
+        message: workLevel
+          ? "A start with a parent on another computer cannot wait in line. Omit --when-room to start directly."
+          : "Cross-backend --parent cannot wait in line yet; omit --parent or start directly without --when-room.",
+      },
+    };
+  }
+
   const previewWait = createPreviewWait({ deadlineMs, generatedKey, json, warn });
   const project = await wholeProjectId(projectId, { backend, requestBackend, previewWait });
   if (project.error) return { ...base, ok: false, error: project.error };
@@ -237,17 +251,6 @@ export async function enqueueAgentRun({
   const fixedAccount = !appSelected || noRecovery;
   const accountChoice = executionProfile ? (fixedAccount ? "fixed" : "automatic") : undefined;
 
-  const parentFields = spawnParentRequestFields(parent, true);
-  if (parentFields.parentClient) {
-    return {
-      ...base,
-      ok: false,
-      error: {
-        code: "agent_spawn_request_invalid",
-        message: "Cross-backend --parent cannot wait in line yet; omit --parent or start directly without --when-room.",
-      },
-    };
-  }
   const effectiveInteractionPreference = notifyBatchMs !== undefined ? "native_cli" :
     chatFallback && interactionPreference === "native_cli" && setupCommand === undefined &&
     sendDelivery === undefined && backend.profile?.transport?.kind === "ssh"
@@ -365,8 +368,8 @@ export async function enqueueAgentRunWhenMemoryShort({
   warn = (text) => process.stderr.write(text),
 } = {}) {
   const caps = backend?.profile?.expected?.capabilities ?? [];
-  // Only a definite negative reply may let a guarded start by kind go
-  // directly to preparation. Never discard the list or skip the guard.
+  // Once a memory check is sent, only a definite negative reply lets a
+  // start by kind proceed directly. Missing capabilities remain errors.
   const unavailable = (error) => workLevel !== undefined && startedByAgent ? {
     schemaVersion: 1, apiVersion: "dure.run-queue/v1", ok: false, queued: false, state: "error",
     error: error ?? { code: "agent_spawn_request_invalid",
@@ -397,9 +400,9 @@ export async function enqueueAgentRunWhenMemoryShort({
     return unavailable();
   }
   const parentFields = spawnParentRequestFields(parent, true);
-  if (parentFields.parentClient) {
-    return unavailable();
-  }
+  // A queue entry cannot carry a parent on another computer. As for
+  // plain Auto, keep that parent on a direct start. No enqueue was sent.
+  if (parentFields.parentClient) return { queued: false };
   const previewWait = createPreviewWait({ deadlineMs, generatedKey, json, warn });
   const project = await wholeProjectId(projectId, { backend, requestBackend, previewWait });
   if (project.error) return unavailable(project.error);
