@@ -348,14 +348,14 @@
     "react-markdown": "^10.1.0",
     "rehype-highlight": "^7.0.2",
     "remark-gfm": "^4.0.1",
-    "serve-sim": "0.1.50",
+    "serve-sim": "0.1.46",
     "tailwind-merge": "^3.7.3",
     "tailwindcss": "^4.3.5",
     "tw-animate-css": "^1.5.0",
     "zustand": "^5.1.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.12",
+    "@biomejs/biome": "^2.5.5",
     "@bufbuild/buf": "1.76.0",
     "@bufbuild/protoc-gen-es": "2.17.0",
     "@playwright/test": "^1.66.1",
