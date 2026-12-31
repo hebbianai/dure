@@ -1514,7 +1514,7 @@ mod tests {
                 minimum: PROTOCOL_V1,
                 maximum: PROTOCOL_V1,
             },
-            capabilities: vec!["screen_snapshot".into(), "live_output".into()],
+            capabilities: vec!["screen_snapshot".into(), "live_output".into()].into(),
             lifetime: HostLifetimeIdentity {
                 workspace_id: "workspace-1".into(),
                 session_id: "session-1".into(),
@@ -1623,7 +1623,7 @@ mod tests {
                 minimum: PROTOCOL_V1,
                 maximum: PROTOCOL_V1,
             },
-            capabilities: vec!["screen_snapshot".into(), "live_output".into()],
+            capabilities: vec!["screen_snapshot".into(), "live_output".into()].into(),
             lifetime: HostLifetimeIdentity {
                 workspace_id: "workspace-1".into(),
                 session_id: "session-1".into(),
@@ -1774,7 +1774,7 @@ mod tests {
                 minimum: PROTOCOL_V1,
                 maximum: PROTOCOL_V1,
             },
-            capabilities: vec!["screen_snapshot".into()],
+            capabilities: vec!["screen_snapshot".into()].into(),
             lifetime: HostLifetimeIdentity {
                 workspace_id: "workspace-1".into(),
                 session_id: "dead-host-session".into(),
@@ -1859,7 +1859,7 @@ mod tests {
                 minimum: PROTOCOL_V1,
                 maximum: PROTOCOL_V1,
             },
-            capabilities: vec!["screen_snapshot".into(), "live_output".into()],
+            capabilities: vec!["screen_snapshot".into(), "live_output".into()].into(),
             lifetime: HostLifetimeIdentity {
                 workspace_id: "workspace-1".into(),
                 session_id: session_id.into(),

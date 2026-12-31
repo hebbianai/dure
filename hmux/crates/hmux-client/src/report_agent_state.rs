@@ -619,22 +619,11 @@ impl LocalSession {
         // predates the capability. The authoritative check below still runs
         // because discovery can be stale. What agent_state_report_v1 implies
         // (IMPLIED_CAPABILITIES_V1) needs no check of its own here.
-        if !self
-            .descriptor()
-            .lists_capability(AGENT_STATE_REPORT_CAPABILITY)
-        {
-            return Err(ClientError::MissingCapability {
-                capability: AGENT_STATE_REPORT_CAPABILITY,
-            });
-        }
-        if report.conversation_identity.is_some()
-            && !self
-                .descriptor()
-                .lists_capability(PROVIDER_CONVERSATION_IDENTITY_CAPABILITY)
-        {
-            return Err(ClientError::MissingCapability {
-                capability: PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
-            });
+        self.descriptor()
+            .require_capability(AGENT_STATE_REPORT_CAPABILITY)?;
+        if report.conversation_identity.is_some() {
+            self.descriptor()
+                .require_capability(PROVIDER_CONVERSATION_IDENTITY_CAPABILITY)?;
         }
         report = report.for_host(|wanted| self.descriptor().lists_capability(wanted));
         let identified_completion = report.turn_completion_id.is_some();
@@ -643,14 +632,9 @@ impl LocalSession {
             .conversation_identity
             .as_ref()
             .is_some_and(|identity| identity.previous_conversation_id.is_some());
-        if continuation
-            && !self
-                .descriptor()
-                .lists_capability(PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY)
-        {
-            return Err(ClientError::MissingCapability {
-                capability: PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
-            });
+        if continuation {
+            self.descriptor()
+                .require_capability(PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY)?;
         }
         let fenced_identity = report
             .conversation_identity
@@ -949,7 +933,7 @@ pub(crate) mod tests {
                 minimum: PROTOCOL_V1,
                 maximum: PROTOCOL_V1,
             },
-            capabilities,
+            capabilities: capabilities.into(),
             lifetime: HostLifetimeIdentity {
                 workspace_id: "workspace".into(),
                 session_id: "standalone_report".into(),

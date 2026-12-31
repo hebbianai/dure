@@ -89,7 +89,7 @@ fn archived_writer(state: &std::path::Path, terminal_epoch: &str) -> ManagedCrea
             minimum: ProtocolVersion { major: 1, minor: 0 },
             maximum: ProtocolVersion { major: 1, minor: 0 },
         },
-        capabilities: vec!["screen_snapshot".into()],
+        capabilities: vec!["screen_snapshot".into()].into(),
         lifetime: HostLifetimeIdentity {
             workspace_id: request.workspace_id().into(),
             session_id: request.session_id().into(),

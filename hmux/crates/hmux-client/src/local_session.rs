@@ -255,10 +255,8 @@ impl LocalSession {
         source_sequence: u64,
         authorization_proof_reference: Option<String>,
     ) -> Result<AgentQuestionWaitOutcome, ClientError> {
-        let capability = AGENT_QUESTION_WAIT_CAPABILITY;
-        if !self.descriptor.lists_capability(capability) {
-            return Err(ClientError::MissingCapability { capability });
-        }
+        self.descriptor
+            .require_capability(AGENT_QUESTION_WAIT_CAPABILITY)?;
         crate::connection::wait_for_question_answers(
             &self.manifest,
             source_sequence,
@@ -491,7 +489,7 @@ mod tests {
                 minimum: PROTOCOL_V1,
                 maximum: PROTOCOL_V1,
             },
-            capabilities: vec!["screen_snapshot".into()],
+            capabilities: vec!["screen_snapshot".into()].into(),
             lifetime: HostLifetimeIdentity {
                 workspace_id: "workspace".into(),
                 session_id: "standalone_abc".into(),
