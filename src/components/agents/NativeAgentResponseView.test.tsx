@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { openLaunchRow } from "@/test/launchMenu";
 import {
 	act,
 	cleanup,
@@ -35,7 +36,6 @@ import {
 } from "@/lib/platform/previousBackend";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { previousBackendFixture } from "@/test/previousBackendFixture";
-import { openSelect } from "@/test/select";
 import { useAgentHostBuildStore } from "@/lib/agents/agentHostBuildRead";
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
 import { useStore } from "@/store";
@@ -2198,19 +2198,18 @@ describe("Conversation view", () => {
 			},
 			run,
 		};
-		const pill = (key: string) =>
-			screen.queryByRole("combobox", { name: t(key) });
+		const pill = () => screen.queryByRole("button", { name: t("work.new.runSettings") });
 		const mounted = render(view(agent, false, "agent:agent-one", launchSelection));
 		// Over the terminal the toolbar has them; this view adds none.
-		expect(pill("agents.chat.effortLabel")).toBeNull();
+		expect(pill()).toBeNull();
 		showConversation();
 		await screen.findByText("First answer");
-		const effort = pill("agents.chat.effortLabel") as HTMLElement;
+		const effort = pill() as HTMLElement;
 		expect(effort.closest("form")).toBe(composer().closest("form"));
 		expect(effort.textContent).toContain("Medium");
-		expect(pill("agents.chat.modelLabel")?.textContent).toContain("GPT Fixture");
-		openSelect(effort);
-		fireEvent.click(screen.getByRole("option", { name: "High" }));
+		expect(pill()?.textContent).toContain("GPT Fixture");
+		openLaunchRow(t("work.launch.effortLabel"));
+		fireEvent.click(screen.getByRole("menuitemradio", { name: "High" }));
 		expect(run).toHaveBeenCalledWith({
 			kind: "select",
 			field: "effort",
@@ -2239,7 +2238,7 @@ describe("Conversation view", () => {
 			),
 		);
 		expect(
-			(pill("agents.chat.effortLabel") as HTMLButtonElement).disabled,
+			(pill() as HTMLButtonElement).disabled,
 		).toBe(true);
 	});
 

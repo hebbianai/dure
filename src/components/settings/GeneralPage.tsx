@@ -2,6 +2,7 @@ import { DefaultProvider } from "@/components/settings/AgentLaunchPreferences";
 import { DictationModelSection } from "@/components/settings/DictationModelSection";
 import { HeavyTurnLimitSetting } from "@/components/settings/HeavyTurnLimitSetting";
 import { WorkingAgentsLimitSetting } from "@/components/settings/WorkingAgentsLimitSetting";
+import { WorkLevelEditor } from "./WorkLevelEditor";
 import { LanguageSelectOptions } from "@/components/settings/LanguageSelectOptions";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
@@ -122,6 +123,15 @@ export function EditorSettings() {
 }
 
 export function AgentSettings() {
+  return (
+    <>
+      <NewAgentSettings />
+      <WorkLevelEditor />
+    </>
+  );
+}
+
+function NewAgentSettings() {
   const { ui, setUi } = useGeneralPageState();
   return (
     <SettingsSection first label={t("settings.agents.new")} className="gap-3">

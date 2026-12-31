@@ -192,7 +192,7 @@ afterEach(() => {
 const MODEL = "gpt-5.6-sol";
 /** Whether the message box offers a choice of models. */
 const offersChoice = () =>
-	!(screen.getByRole("combobox", { name: new RegExp(`^${t("agents.chat.modelLabel")}`) }) as HTMLButtonElement).disabled;
+	!(screen.getByRole("button", { name: t("work.new.runSettings") }) as HTMLButtonElement).disabled;
 
 it("shows no failure while the backend takes 30 s to answer, then the right values by itself", async () => {
 	const tell = backendStart();

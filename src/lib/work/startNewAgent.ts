@@ -1,5 +1,6 @@
 import { PROVIDER_CHOICE, prepareWithProviderCheck, providerCheckIncomplete } from "../../../cli/lib/contracts/launch-provider.mjs";
 import { acceptLaunchProvider, autoPermission, verifyAutoPlan, verifyProviderPlan } from "./newAgentProvider";
+import { validLevelRequest } from "../../../cli/lib/contracts/work-level-launch.mjs";
 import { canLaunchProvider, launchPlatform } from "@/lib/agents/providerCatalog";
 import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { UNPICKED_ACCOUNT_CHOICES, accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
@@ -92,8 +93,9 @@ const savedFiles = new Map<
 export async function prepareNewAgentStart(
 	request: StartNewAgentRequest,
 ): Promise<PreparedNewAgent> {
+	if (request.workLevel !== undefined && (!request.autoProvider || !validLevelRequest(request.workLevel))) throw invalidRunReceipt();
 	if (request.autoProvider && (request.accountId !== null || request.accountChoice === "fixed" ||
-		request.model !== null || request.effort !== null || request.cloud || request.cloudIfPossible)) throw invalidRunReceipt();
+		request.model !== null || (!request.workLevel && request.effort !== null) || request.cloud || request.cloudIfPossible)) throw invalidRunReceipt();
 	if (!request.autoProvider && !canLaunchProvider(request.provider, launchPlatform(Boolean(request.hostId || request.cloud))))
 		throw new Error(t("work.new.noTurnEndOnWindows"));
 	if (request.cloud && !cloudWriter(request.provider))
@@ -114,6 +116,9 @@ export async function prepareNewAgentStart(
 			: { kind: "local" },
 	);
 	if (!route) throw new Error(t("work.new.backendRequired"));
+	if (request.workLevelRoute && !sameDureBackendRouteAuthority(request.workLevelRoute, route))
+		throw new DureBackendRequestError("backend_transport_authority_changed",
+			t("ipc.dureBackend.generationChanged"), { kind: "authority_changed" });
 	const project = state.projects.find(
 		(project) => project.id === request.projectId,
 	);
@@ -170,6 +175,7 @@ export async function prepareNewAgentStart(
 			...(worktree ? { worktree } : {}),
 			...(request.name?.trim() ? { name: request.name.trim() } : {}),
 			providerId: request.autoProvider ? "auto" : request.provider,
+			...(request.workLevel ? { workLevel: request.workLevel } : {}),
 			...(request.interactionPreference ? { interactionPreference: request.interactionPreference } : {}),
 			...(executionProfile ? { executionProfile } : {}),
 			...(request.model ? { model: request.model } : {}),

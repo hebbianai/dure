@@ -28,8 +28,7 @@ function Pills({ agent }: { agent: Agent }) {
 }
 
 const locked = () =>
-	screen
-		.getByRole("combobox", { name: t("agents.chat.effortLabel") })
+	screen.getByRole("button", { name: t("work.new.runSettings") })
 		.hasAttribute("disabled");
 
 describe("a terminal agent's launch pills", () => {
