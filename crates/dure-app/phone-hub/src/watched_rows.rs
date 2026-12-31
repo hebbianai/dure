@@ -753,6 +753,7 @@ impl WatchedRows {
                 presentation.switching_account = None;
                 presentation.terminal_dialog = None;
                 presentation.resume_choice = None;
+                presentation.remember_resume = None;
                 presentation.held_prompts = None;
                 presentation.activity_at = chat.activity_at_ms;
                 // Its backend reports no error of a turn it repairs (#4529).
@@ -947,6 +948,10 @@ impl WatchedRows {
             } else {
                 None
             };
+            presentation.remember_resume = presentation
+                .resume_choice
+                .as_ref()
+                .map(|_| crate::conversation::REMEMBERS_RESUME);
             presentation.held_prompts = shows.held_prompts;
             presentation.limit_resets_at_ms = shows.limit_resets_at_ms;
             presentation.activity_at =

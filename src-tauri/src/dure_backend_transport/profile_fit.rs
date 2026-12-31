@@ -27,6 +27,8 @@ pub(super) struct ProfileFit {
     /// Whether a server takes the person's answers about folders from this app
     /// (#3460). One that doesn't still lacks nothing.
     takes_folder_answers: bool,
+    offers_resume_choice: bool,
+    remembers_resume_choice: bool,
     /// The optional Auto choice needs both the read and the launch.
     offers_provider_choice: bool,
     /// Reading and editing the lists is separate from starting by kind.
@@ -63,6 +65,9 @@ pub(super) fn profile_fit(expected: &ExpectedBackend) -> ProfileFit {
             .filter(|capability| !declares(capability))
             .collect(),
         takes_folder_answers: declares(FOLDER_ANSWERS),
+        offers_resume_choice: declares(dure_backend_client::RESUME_CHOICE_CAPABILITY),
+        remembers_resume_choice: declares(dure_backend_client::RESUME_CHOICE_CAPABILITY)
+            && declares(dure_backend_client::APP_ANSWERS_CAPABILITY),
         stores_work_levels: declares(WORK_LEVELS),
         offers_provider_choice,
         offers_work_level_choice,
@@ -117,12 +122,26 @@ mod tests {
                 missing_capabilities: Vec::new(),
                 protocol_supported: true,
                 takes_folder_answers: true,
+                offers_resume_choice: true,
+                remembers_resume_choice: false,
                 offers_provider_choice: true,
                 stores_work_levels: true,
                 offers_work_level_choice: true,
                 offers_queued_work_level_choice: true,
             }
         );
+    }
+
+    #[test]
+    fn resume_answers_are_optional_and_saving_also_needs_app_answers() {
+        let mut capabilities = this_release();
+        capabilities.push(dure_backend_client::APP_ANSWERS_CAPABILITY.into());
+        let fit = profile_fit(&expected(capabilities.clone(), (1, 0), (1, 0)));
+        assert!(fit.offers_resume_choice && fit.remembers_resume_choice);
+        capabilities.retain(|name| name != dure_backend_client::RESUME_CHOICE_CAPABILITY);
+        let older = profile_fit(&expected(capabilities, (1, 0), (1, 0)));
+        assert!(!older.offers_resume_choice && !older.remembers_resume_choice);
+        assert!(older.missing_capabilities.is_empty());
     }
 
     #[test]
@@ -165,6 +184,8 @@ mod tests {
                 missing_capabilities: Vec::new(),
                 protocol_supported: true,
                 takes_folder_answers: true,
+                offers_resume_choice: true,
+                remembers_resume_choice: false,
                 offers_provider_choice: true,
                 stores_work_levels: true,
                 offers_work_level_choice: true,
@@ -185,6 +206,8 @@ mod tests {
                 missing_capabilities: Vec::new(),
                 protocol_supported: true,
                 takes_folder_answers: false,
+                offers_resume_choice: true,
+                remembers_resume_choice: false,
                 offers_provider_choice: true,
                 stores_work_levels: true,
                 offers_work_level_choice: true,

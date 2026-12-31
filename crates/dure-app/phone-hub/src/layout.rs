@@ -594,6 +594,7 @@ fn present_ended(shown: &mut SessionPresentation) {
     shown.switching_account = None;
     shown.terminal_dialog = None;
     shown.resume_choice = None;
+    shown.remember_resume = None;
     shown.held_prompts = None;
 }
 
@@ -658,6 +659,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         switching_account: _,
         terminal_dialog: _,
         resume_choice: _,
+        remember_resume: _,
         held_prompts: _,
         read: _,
         removable: _,

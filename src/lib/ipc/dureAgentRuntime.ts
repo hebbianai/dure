@@ -776,10 +776,12 @@ function parseRuntimeReceipt(
 	) {
 		throw contractError();
 	}
+	const { resumeFromPreference } = receipt;
 	const schedule = record(receipt.scheduleNotice);
 	const notice = schedule ?? record(receipt.turnNotice);
 	return {
 		...common,
+		...(resumeFromPreference === "summary" || resumeFromPreference === "full" ? { resumeFromPreference } : {}),
 		...((notice?.state === "failed" || notice?.state === "uncertain") && positiveInteger(notice.revision)
 			? { scheduleNotice: {
 				state: notice.state, revision: notice.revision,

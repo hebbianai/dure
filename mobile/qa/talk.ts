@@ -726,7 +726,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		...(modelWait ? { modelChangeWaits: modelWait } : {}),
 		...(scene === "go-on-untold" ? { goOnUntold: true as const } : {}),
 		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),
-		...(scene === "asks-resume" ? { terminalDialog: true as const, resumeChoice: "resume-7" } : {}),
+		...(scene === "asks-resume" ? { terminalDialog: true as const, resumeChoice: "resume-7", rememberResume: true } : {}),
 		question: scene === "asks-resume" ? undefined : {
 			attentionId: "attention-2",
 			request: {

@@ -1374,7 +1374,7 @@ impl TerminalReplay {
     /// (`takes_answer`). The caller checks under the serialized PTY writer, so
     /// nothing can interleave before the first byte. A provider's request
     /// takes its adapter's choices. The only Host-raised wait that takes a
-    /// response is the resume menu, and only Enter on the summary.
+    /// response is the resume menu, with its cursor still on the first option.
     #[must_use]
     pub fn attention_response_admitted(
         &self,
@@ -1393,7 +1393,7 @@ impl TerminalReplay {
         if let Some(state) = self.agent_runtime_state()
             && state.input_reason == Some(crate::local_protocol::AgentInputReason::ResumeChoice)
         {
-            return key == "Enter"
+            return matches!(key, "Enter" | "2")
                 && state.attention_id.as_deref() == Some(response.expected_attention_id.as_str())
                 && !self.keys_since_raised.any()
                 && ((self.program_reports_blocked() && self.program_status.dialog_unanswered())

@@ -722,6 +722,10 @@ pub struct SessionPresentation {
     /// phone still opens the terminal via `terminalDialog`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_choice: Option<String>,
+    /// Present when both choices are available. True when this computer
+    /// also lets its person save one for future menus in Settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remember_resume: Option<bool>,
     /// How many messages unsent text at the agent's prompt holds, while the
     /// Host waits on the person for that (`input_required` with the reason
     /// `held_prompts`). Only the person can send or clear that text, in the

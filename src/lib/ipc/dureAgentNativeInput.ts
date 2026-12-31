@@ -1,4 +1,5 @@
 import { type DureBackendRouteAuthorityV1, sameDureBackendRouteAuthority } from "./dureBackendRoute";
+import { rememberResumeAnswer } from "./dureResumeChoice";
 import { t } from "@/lib/i18n";
 import { REDUCE_CONTEXT } from "./dureAgentContext";
 import { createDureAgentRuntimeClient } from "./dureAgentRuntime";
@@ -190,14 +191,14 @@ export async function answerNativeAgentQuestion(
 	attentionId: string,
 	question: string,
 	option: string,
-	options?: { invokeCommand?: DureBackendInvoke },
+	options?: { invokeCommand?: DureBackendInvoke; rememberResume?: boolean },
 ): Promise<NativeAgentAnswerReceiptV1> {
 	const text = (value: string) =>
 		value.trim() !== "" && new TextEncoder().encode(value).length <= 1024;
 	return sendNativeAgentAnswer(
 		target,
 		attentionId,
-		"agent_runtime.native.answer_question",
+		options?.rememberResume ? rememberResumeAnswer : "agent_runtime.native.answer_question",
 		text(question) && text(option) ? { question, option } : undefined,
 		options?.invokeCommand,
 	);
@@ -240,6 +241,7 @@ async function sendNativeAgentAnswer(
 	attentionId: string,
 	operation:
 		| "agent_runtime.native.answer"
+		| typeof rememberResumeAnswer
 		| "agent_runtime.native.answer_question"
 		| "agent_runtime.native.answer_questions",
 	answer: Record<string, unknown> | undefined,
@@ -250,6 +252,7 @@ async function sendNativeAgentAnswer(
 		!isDureBackendProfileIdV1(target.backendProfileId) ||
 		!target.expectedTerminalEpoch ||
 		!attentionId ||
+		(operation === rememberResumeAnswer && target.backendProfileId !== "local") ||
 		!answer
 	) {
 		throw refused(
@@ -271,8 +274,15 @@ async function sendNativeAgentAnswer(
 			"agents.nativeChat.answer.error.changed",
 		);
 	}
-	const request = createDureBackendRequester({
-		profileId: target.backendProfileId,
+	const body = {
+		schemaVersion: 1,
+		agentId: target.agentId,
+		expectedSelectionRevision: projection.selectionRevision,
+		expectedTerminalEpoch: target.expectedTerminalEpoch,
+		attentionId,
+		...answer,
+	};
+	const options = {
 		invokeCommand,
 		invalidResponseCode: "agent_runtime_native_answer_unconfirmed",
 		invalidResponseMessage: "agents.nativeChat.answer.error.unconfirmed",
@@ -280,19 +290,12 @@ async function sendNativeAgentAnswer(
 		backendChangedMessage: "agents.nativeChat.answer.error.changed",
 		requestFailedCode: "agent_runtime_native_answer_failed",
 		requestFailedMessage: "agents.nativeChat.answer.error.failed",
-	});
-	const response = await request(
-		operation,
-		{
-			schemaVersion: 1,
-			agentId: target.agentId,
-			expectedSelectionRevision: projection.selectionRevision,
-			expectedTerminalEpoch: target.expectedTerminalEpoch,
-			attentionId,
-			...answer,
-		},
-		{ kind: "exact", authority: projection.routeAuthority },
-	);
+	};
+	const response = typeof operation === "function"
+		? await operation(body, projection.routeAuthority, options)
+		: await createDureBackendRequester({ profileId: target.backendProfileId, ...options })(
+				operation, body, { kind: "exact", authority: projection.routeAuthority },
+			);
 	const result = record(response.result);
 	const receipt = record(result?.receipt);
 	if (

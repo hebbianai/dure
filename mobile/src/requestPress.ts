@@ -13,6 +13,8 @@ export const NEW_CARD_HOLD_MS = 500;
 /** No click still belongs to a press that began longer ago. */
 const PRESS_MS = 5_000;
 
+type RequestControl = HTMLButtonElement | HTMLInputElement;
+
 export interface RequestPresses {
 	/** The cards as they are drawn now. When they change, any may have moved. */
 	place(keys: readonly string[]): void;
@@ -20,14 +22,10 @@ export interface RequestPresses {
 	hold(key: string): void;
 	/** Whether a replacement answer is still held. */
 	holding(key: string): boolean;
-	/** Makes `button` answer for the card `key`. It is off while the card is
-	 * held or `off` says so; call what this returns when that changes. */
-	wire(
-		button: HTMLButtonElement,
-		key: string,
-		off: () => boolean,
-		answer: () => void,
-	): () => void;
+	/** Holds a control while the card is new or `off` says so. A button
+	 * answers on a press, a checkbox only changes its own state. */
+	wire(button: HTMLButtonElement, key: string, off: () => boolean, answer: () => void): () => void;
+	wire(check: HTMLInputElement, key: string, off: () => boolean): () => void;
 }
 
 export function createRequestPresses(): RequestPresses {
@@ -40,8 +38,8 @@ export function createRequestPresses(): RequestPresses {
 	let held = true;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	/** The buttons drawn so far. The drawings they were in come and go. */
-	const drawn = new Set<WeakRef<HTMLButtonElement>>();
-	const refreshes = new WeakMap<HTMLButtonElement, () => void>();
+	const drawn = new Set<WeakRef<RequestControl>>();
+	const refreshes = new WeakMap<RequestControl, () => void>();
 	/** The last press, on the card it began on, or null for one that was held. */
 	let press: { readonly on: string | null; readonly at: number } | undefined;
 	// An answer can replace a non-answer without changing the set of cards.
@@ -77,7 +75,7 @@ export function createRequestPresses(): RequestPresses {
 			answers.set(key, now() + NEW_CARD_HOLD_MS);
 			settle();
 		},
-		wire(button, key, off, answer) {
+		wire(button: RequestControl, key: string, off: () => boolean, answer?: () => void) {
 			const waiting = () => held || answers.has(key);
 			const refresh = () => {
 				button.disabled = off() || waiting();
@@ -89,6 +87,7 @@ export function createRequestPresses(): RequestPresses {
 			refreshes.set(button, refresh);
 			refresh();
 			if (held && timer === undefined) settle();
+			if (!answer || button instanceof HTMLInputElement) return refresh;
 			button.addEventListener("pointerdown", begin);
 			// It became a scroll.
 			button.addEventListener("pointercancel", () => {

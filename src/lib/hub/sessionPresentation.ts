@@ -194,6 +194,9 @@ export interface SessionPresentation
 	readonly terminalDialog?: true;
 	/** The attention ID of the terminal’s resume menu. */
 	readonly resumeChoice?: string;
+	/** A hub offering both resume choices says whether it can also save
+	 * the choice. Older hubs omit this and take only the summary answer. */
+	readonly rememberResume?: boolean;
 	/** How many messages unsent text at the agent's prompt holds, while the
 	 * Host waits on the person for that (`input_required` with the reason
 	 * `held_prompts`). Only the person can send or clear that text, in the
