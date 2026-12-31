@@ -437,7 +437,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.appWrite.sending": "Sending…",
 	"work.appWrite.allowed": "Allowed once.",
 	"work.appWrite.denied": "Denied.",
-	"work.appWrite.expired": "Time ran out. Nothing was sent.",
+	"work.appWrite.expired": "Not answered in time, so {agent} was told no.",
 	"work.appWrite.changed": "The agent, project, connection or tool changed. Nothing was sent. Ask again.",
 	"work.appWrite.noAccess": "This sign-in doesn’t allow this action.",
 	"work.appWrite.uncertain": "It may have been done. Check before trying again.",

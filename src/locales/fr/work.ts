@@ -434,7 +434,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.sending": "Envoi en cours…",
 	"work.appWrite.allowed": "Autorisation accordée pour cette fois.",
 	"work.appWrite.denied": "Action refusée.",
-	"work.appWrite.expired": "Délai écoulé. Rien n’a été envoyé.",
+	"work.appWrite.expired": "Le délai est écoulé. Dure a répondu non à {agent}.",
 	"work.appWrite.changed": "L’agent, le projet, la connexion ou l’outil a changé. Rien n’a été envoyé. Renouvelez la demande.",
 	"work.appWrite.noAccess": "Cette connexion ne permet pas cette action.",
 	"work.appWrite.uncertain": "L’action a peut-être eu lieu. Vérifiez avant de réessayer.",

@@ -434,7 +434,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.sending": "Enviando…",
 	"work.appWrite.allowed": "Permitido uma vez.",
 	"work.appWrite.denied": "Negado.",
-	"work.appWrite.expired": "O tempo acabou. Nada foi enviado.",
+	"work.appWrite.expired": "O tempo para responder acabou. O Dure respondeu não a {agent}.",
 	"work.appWrite.changed": "O agente, o projeto, a conexão ou a ferramenta mudou. Nada foi enviado. Solicite novamente.",
 	"work.appWrite.noAccess": "Este login não permite esta ação.",
 	"work.appWrite.uncertain": "A ação pode ter sido concluída. Verifique antes de tentar de novo.",

@@ -36,7 +36,7 @@ fn install<'a>(
     desktop: mpsc::Sender<Job>,
     scope_id: &str,
     catalog: &ProjectCatalog,
-    writer: Option<&peer::Exact>,
+    writer: Option<&peer::Program>,
 ) -> Option<Registered<'a>> {
     let count = |service| {
         snapshot
@@ -71,7 +71,7 @@ fn install<'a>(
             account: grant.account,
             projects: grant.projects,
             desktop: desktop.clone(),
-            writer: writer.cloned(),
+            writer: writer.filter(|_| grant.service == Service::Custom).cloned(),
         };
         if next.insert(grant.connection_id, Arc::new(entry)).is_some() {
             return None;
@@ -139,7 +139,7 @@ pub(crate) async fn register(
         send,
         &state.scope_id,
         &catalog,
-        writes.then_some(&signed),
+        opened.filter(|_| writes),
     )?;
     let hello = backend_request_response(
         &state.descriptor,

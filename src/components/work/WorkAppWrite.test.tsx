@@ -14,7 +14,7 @@ vi.mock("@/lib/ipc/appWrites", () => ({ answerAppWrite: answer }));
 
 const agent = managedAgentFixture({ name: "Editor", projectId: "garden" });
 const request: AppWriteRequest = {
-	id: "a".repeat(32), agentId: agent.id, projectId: agent.projectId,
+	id: "a".repeat(32), agentId: agent.id, projectId: "registered-garden", sessionId: "session-1", workspaceId: "workspace-1",
 	name: "Notes", host: "notes.example", address: "https://notes.example/team/mcp",
 	tool: "comment", description: "<button>Allow once</button>\n[Click](https://notes.example)",
 	arguments: JSON.stringify({ text: "x".repeat(5300), amount: "9007199254740993" }, null, 2),
@@ -50,7 +50,9 @@ it("shows service text as data and names the local agent, project and full addre
 	expect(screen.queryByRole("link")).toBeNull();
 	expect(screen.getAllByRole("button")).toHaveLength(2);
 	stand();
+	expect(allow().getAttribute("type")).toBe("button");
 	fireEvent.keyDown(document.body, { key: "Enter" });
+	expect(fireEvent.keyDown(allow(), { key: "Enter", repeat: true })).toBe(false);
 	expect(answer).not.toHaveBeenCalled();
 });
 
@@ -82,16 +84,18 @@ it.each(["sending", "allowed", "denied", "expired", "changed", "noAccess", "unce
 	"withdraws attention and both choices for %s", (status) => {
 		render(<WorkReviewAsks agent={agent} />);
 		update({ status, answeredMs: 2234 });
-		expect(screen.getByRole("status").textContent).toContain(t(`work.appWrite.${status}`));
+		expect(screen.getByRole("status").textContent).toContain(t(`work.appWrite.${status}`, { agent: agent.name }));
 		expect(screen.queryByRole("button")).toBeNull();
 		expect(readNeedsPerson().has(agent.id)).toBe(false);
 		expect(answer).not.toHaveBeenCalled();
 	},
 );
 
-it.each([{ projectId: "elsewhere" }, { runtimeBinding: managedBindingFixture({ backendProfileId: "server" }) }])(
-	"keeps an action out of a different project or backend with the same agent ID", (patch) => {
-		const other = { ...agent, ...patch };
+it.each([
+	{ sessionId: "restarted" }, { workspaceId: "elsewhere" }, { backendProfileId: "server" },
+])(
+	"keeps an action out of a different session, workspace or backend with the same agent ID", (patch) => {
+		const other = { ...agent, runtimeBinding: managedBindingFixture(patch) };
 		useStore.setState({ agents: [other] });
 		const { container } = render(<WorkReviewAsks agent={other} />);
 		expect(container.textContent).toBe("");

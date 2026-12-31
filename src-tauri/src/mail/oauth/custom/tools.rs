@@ -58,7 +58,10 @@ pub(super) fn execute(
     mut request: impl FnMut(&'static str, Value) -> Result<Value, Error>,
 ) -> Result<Answer, Error> {
     let mut names = BTreeSet::new();
-    let mut tools = Vec::new();
+    // Keep the two independently bounded lists separate. A service can
+    // connect if at least one of them is usable.
+    let mut reads = Some(Vec::new());
+    let mut writes = Some(Vec::new());
     let mut params = json!({});
     for page in 1..=16 {
         let result = request("tools/list", params)?;
@@ -78,29 +81,30 @@ pub(super) fn execute(
                 && hints
                     .get("destructiveHint")
                     .is_none_or(|v| v.is_null() || v.as_bool() == Some(false));
-            let include = match &mut operation {
-                Operation::Probe => tools.is_empty(),
-                Operation::Read(Action::ListTools | Action::CallTool { .. }) => read_only,
-                Operation::Read(Action::ListWrites) => !read_only,
-                Operation::Inspect(wanted, marks) => {
-                    if !read_only && name == *wanted {
+            if !row["inputSchema"].is_object() {
+                continue;
+            }
+            let category = if read_only { &mut reads } else { &mut writes };
+            let Some(tools) = category else { continue };
+            if tools.len() >= MAX_CUSTOM_TOOLS {
+                *category = None;
+                continue;
+            }
+            if !read_only {
+                match &mut operation {
+                    Operation::Inspect(wanted, marks) if name == *wanted => {
                         if hints.to_string().len() > 8192 {
                             return Err(Error::TooLong);
                         }
                         **marks = Some(hints.clone());
                     }
-                    !read_only && name == *wanted
+                    Operation::Approved(expected, marks, _)
+                        if name == expected.name && hints != *marks =>
+                    {
+                        return Err(Error::Unavailable)
+                    }
+                    _ => {}
                 }
-                Operation::Approved(expected, marks, _) => {
-                    !read_only && name == expected.name && hints == *marks
-                }
-                _ => return Err(Error::Unavailable),
-            };
-            if !include || !row["inputSchema"].is_object() {
-                continue;
-            }
-            if tools.len() >= MAX_CUSTOM_TOOLS {
-                return Err(Error::TooLong);
             }
             tools.push(Tool {
                 name: name.into(),
@@ -108,8 +112,10 @@ pub(super) fn execute(
                 input_schema: row["inputSchema"].clone(),
             });
         }
-        if !tools_fit(&tools) {
-            return Err(Error::TooLong);
+        for category in [&mut reads, &mut writes] {
+            if category.as_ref().is_some_and(|tools| !tools_fit(tools)) {
+                *category = None;
+            }
         }
         match result.get("nextCursor") {
             None | Some(Value::Null) => break,
@@ -121,6 +127,22 @@ pub(super) fn execute(
             _ => return Err(Error::Unavailable),
         }
     }
+    let tools = match operation {
+        Operation::Probe => {
+            if reads.as_ref().is_some_and(|tools| !tools.is_empty()) {
+                reads
+            } else if writes.as_ref().is_some_and(|tools| !tools.is_empty()) {
+                writes
+            } else if reads.is_none() || writes.is_none() {
+                return Err(Error::TooLong);
+            } else {
+                return Err(Error::NoTools);
+            }
+        }
+        Operation::Read(Action::ListTools | Action::CallTool { .. }) => reads,
+        _ => writes,
+    }
+    .ok_or(Error::TooLong)?;
     let (tool, arguments) = match operation {
         Operation::Probe
         | Operation::Inspect(..)

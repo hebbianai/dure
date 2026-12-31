@@ -217,14 +217,22 @@ fn read(app: &AppHandle, query: Query, deadline: Instant, live: &std::sync::Weak
     let Some(revision) = revision else {
         return load_failure;
     };
+    let denied = matches!(
+        answer,
+        Err(oauth::Error::Forbidden | oauth::Error::Reconnect)
+    );
     let answer = finish(app, id, revision, answer);
-    if matches!(query.action, Action::RequestWrite { .. }) {
-        if let Answer::Tools(tools) = answer {
-            return writes::ask(app, query, revision, live, tools, marks, deadline)
-                .unwrap_or(Answer::Declined);
-        }
+    if !matches!(query.action, Action::RequestWrite { .. }) {
+        return answer;
     }
-    answer
+    match answer {
+        Answer::Tools(tools) if tools.is_empty() => Answer::Changed,
+        Answer::Tools(tools) => {
+            writes::ask(app, query, revision, live, tools, marks, deadline).unwrap_or(Answer::Retry)
+        }
+        _ if denied => Answer::NoAccess,
+        other => other,
+    }
 }
 
 // Only an unauthorized resource response merits one forced exchange.

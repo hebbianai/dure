@@ -310,3 +310,19 @@ fn tools_without_a_read_mark_can_connect_but_only_the_reviewed_call_can_run() {
     assert_eq!(calls, 1);
     assert!(matches!(result, Err(Error::Reconnect)));
 }
+
+#[test]
+fn connect_requires_at_least_one_list_the_bridge_can_actually_return() {
+    let mut reads: Vec<_>=(0..=64).map(|n|json!({"name":format!("read{n}"),"inputSchema":{},"annotations":{"readOnlyHint":true}})).collect();
+    let probe =
+        |rows: &[Value]| tools::execute(tools::Operation::Probe, |_, _| Ok(json!({"tools":rows})));
+    assert!(matches!(probe(&reads), Err(Error::TooLong)));
+    reads.push(json!({"name":"edit","inputSchema":{}}));
+    assert!(probe(&reads).is_ok());
+    assert!(matches!(
+        run(&Action::ListTools, |_, _| Ok(json!({"tools":reads}))),
+        Err(Error::TooLong)
+    ));
+    let huge = json!({"name":"oversized","description":"a".repeat(256*1024),"inputSchema":{}});
+    assert!(probe(&[huge, reads.remove(0)]).is_ok());
+}

@@ -63,7 +63,7 @@ pub(super) struct Connection {
     pub account: String,
     pub projects: BTreeSet<Project>,
     pub desktop: mpsc::Sender<Job>,
-    pub writer: Option<dure_backend_client::peer::Exact>,
+    pub writer: Option<dure_backend_client::peer::Program>,
 }
 
 pub(super) const OPERATIONS: [&str; 11] = [
@@ -243,7 +243,7 @@ fn valid_ticket(ticket: &str) -> bool {
 /// never creates a permission or sends a service request.
 pub(super) async fn check_write(
     state: &ServiceState,
-    desktop: Option<&dure_backend_client::peer::Exact>,
+    desktop: Option<&dure_backend_client::peer::Program>,
     request: BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
     #[derive(Deserialize)]

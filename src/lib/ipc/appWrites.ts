@@ -12,6 +12,8 @@ export interface AppWriteRequest {
 	readonly id: string;
 	readonly agentId: string;
 	readonly projectId: string;
+	readonly sessionId: string;
+	readonly workspaceId: string;
 	readonly host: string;
 	readonly address: string;
 	readonly name: string;
@@ -25,11 +27,12 @@ export interface AppWriteRequest {
 }
 
 function request(value: unknown): AppWriteRequest {
-	const { id, agentId, projectId, host, address, name, tool, description, arguments: args, askedMs, answeredMs, repeat, status: state } = asRecord(value) ?? {};
+	const { id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args, askedMs, answeredMs, repeat, status: state } = asRecord(value) ?? {};
 	const status = statuses.find((s) => s === state);
 	const target = typeof address === "string" && parseCustomAppAddress(address);
 	if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
 		typeof agentId !== "string" || !agentId || typeof projectId !== "string" || !projectId ||
+		typeof sessionId !== "string" || !sessionId || typeof workspaceId !== "string" || !workspaceId ||
 		!target || target.host !== host || target.address !== address || typeof name !== "string" || !name ||
 		typeof tool !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/.test(tool) ||
 		typeof description !== "string" || typeof args !== "string" || !args ||
@@ -37,7 +40,7 @@ function request(value: unknown): AppWriteRequest {
 		(answeredMs !== null && (typeof answeredMs !== "number" || !Number.isSafeInteger(answeredMs))) ||
 		typeof repeat !== "boolean" || !status)
 		throw new TypeError("Invalid app action");
-	return { id, agentId, projectId, host, address, name, tool, description, arguments: args, askedMs, status, answeredMs, repeat };
+	return { id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args, askedMs, status, answeredMs, repeat };
 }
 
 export function followAppWrites(show: (requests: AppWriteRequest[]) => void) {

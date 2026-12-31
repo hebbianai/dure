@@ -434,7 +434,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.sending": "送信中…",
 	"work.appWrite.allowed": "一度だけ許可しました。",
 	"work.appWrite.denied": "拒否しました。",
-	"work.appWrite.expired": "時間切れです。何も送信していません。",
+	"work.appWrite.expired": "時間内に回答がなかったため、{agent} に拒否を伝えました。",
 	"work.appWrite.changed": "エージェント、プロジェクト、接続、またはツールが変わりました。何も送信していません。再度リクエストしてください。",
 	"work.appWrite.noAccess": "現在のサインインではこの操作はできません。",
 	"work.appWrite.uncertain": "すでに実行された可能性があります。再試行する前に確認してください。",

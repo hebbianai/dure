@@ -11,13 +11,14 @@ import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { cn } from "@/lib/utils";
 import { useStore } from "@/store";
 
-export function WorkAppWrite({ request, agent, stack }: {
+export function WorkAppWrite({ request, projectId, agent, stack }: {
 	request: AppWriteRequest;
+	projectId: string;
 	agent: string;
 	stack: readonly string[];
 }) {
-	const { id, projectId, name, address, tool, description, status, answeredMs } = request;
-	const project = useStore((s) => s.projects.find((p) => p.id === projectId)?.name) || projectId;
+	const { id, name, address, tool, description, status, answeredMs } = request;
+	const project = useStore((s) => s.projects.find((p) => p.id === projectId && p.kind === "local")?.name) || request.projectId;
 	const heading = useId();
 	const today = useLocalDayTick();
 	const [busy, setBusy] = useState(false);
@@ -42,7 +43,7 @@ export function WorkAppWrite({ request, agent, stack }: {
 			className={cn("flex min-w-0 shrink-0 flex-col gap-1.5 rounded-xl p-3 text-xs [overflow-wrap:anywhere]", CHAT_GLASS_SURFACE)}
 		>
 			<h3 id={heading} className="font-medium">
-				{status === "waiting" && <ActivityDot activity="blocked" decorative />} <bdi>{name}</bdi> · <bdi>{tool}</bdi>
+				{status === "waiting" && <ActivityDot activity="blocked" decorative />} <bdi>{name}</bdi> · <code>{tool}</code>
 			</h3>
 			<p className="text-muted-foreground" dir="ltr">{address}</p>
 			{status === "waiting" ? (
@@ -57,11 +58,11 @@ export function WorkAppWrite({ request, agent, stack }: {
 					<p className="font-medium">{beforeProject}<bdi>{project}</bdi>{afterProject}</p>
 					<ErrorText>{failed && t("work.appWrite.unconfirmed")}</ErrorText>
 					<div className="mt-1 flex flex-wrap gap-2">
-						<Button size="sm" variant="outline" aria-disabled={held || undefined} disabled={busy}
+						<Button type="button" size="sm" variant="outline" aria-disabled={held || undefined} disabled={busy}
 							onClick={(event) => { if (answers(event)) void answer(false); }}>
 							{t("agents.chat.deny")}
 						</Button>
-						<Button size="sm" aria-disabled={held || undefined} disabled={busy}
+						<Button type="button" size="sm" aria-disabled={held || undefined} disabled={busy}
 							onClick={(event) => { if (answers(event)) void answer(true); }}>
 							{t("agents.chat.allow")}
 						</Button>
@@ -69,7 +70,7 @@ export function WorkAppWrite({ request, agent, stack }: {
 				</>
 			) : (
 				<p role="status" className={status === "uncertain" ? "text-status-warn" : undefined}>
-					{t(`work.appWrite.${status}`)}
+					{t(`work.appWrite.${status}`, { agent })}
 					{answeredMs !== null && <span className="text-muted-foreground"> · {dayAndClockIn(currentLang(), answeredMs, today)}</span>}
 				</p>
 			)}

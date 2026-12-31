@@ -692,7 +692,7 @@ async fn custom_reads_require_the_capability_project_and_same_live_grant() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_decision() {
     use dure_app::app_sign_in::relay::{
@@ -700,8 +700,9 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
     };
     let (_root, state, _) = connected().await;
     let mut desktop = replace_desktop(&state);
-    let (desktop_stream, _app) = dure_backend_client::local_stream::LocalStream::pair().unwrap();
-    let signed = dure_backend_client::peer::exact_peer(&desktop_stream).unwrap();
+    let (_app, desktop_stream) = crate::fixture_stream::pair().await;
+    let signed = dure_backend_client::peer::program(&desktop_stream).unwrap();
+    assert!(apps::signed_desktop(&desktop_stream, Some(&signed)).is_none());
     let configure = |writes: bool| {
         let mut mail = state.mail.write().unwrap();
         let connection = Arc::get_mut(mail.values_mut().next().unwrap()).unwrap();
@@ -721,9 +722,31 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
     configure(true);
     assert!(start(call.clone()).await.is_err());
     allow(&state);
-    configure(false);
-    assert!(start(call.clone()).await.is_err());
-    configure(true);
+    let peer = Peer(exact_local_process_generation(std::process::id()).unwrap());
+    for (desktop_support, bridge_support) in [(false, true), (true, false), (true, true)] {
+        configure(desktop_support);
+        let mut capabilities = vec!["apps.list.v1", CUSTOM_CAPABILITY];
+        if bridge_support {
+            capabilities.push(CAP);
+        }
+        let req = test_request(
+            &state,
+            "apps.list",
+            &capabilities,
+            json!({"schemaVersion":1,"session":body()["session"]}),
+        );
+        let listed = apps::dispatch(&state, Some(&peer), serde_json::from_value(req).unwrap())
+            .await
+            .unwrap();
+        let offer = listed["connections"][0].get("writeRequests");
+        assert_eq!(
+            offer,
+            (desktop_support && bridge_support).then_some(&Value::Bool(true))
+        );
+        if !desktop_support {
+            assert!(start(call.clone()).await.is_err());
+        }
+    }
     assert!(
         request(
             &state,
@@ -796,6 +819,15 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
         apps::check_write(&state, None, check(checked.clone()))
             .await
             .is_err()
+    );
+    assert!(
+        apps::check_write(
+            &state,
+            Some(&signed.of_another_process()),
+            check(checked.clone())
+        )
+        .await
+        .is_err()
     );
     assert!(
         request(&state, apps::CHECK_WRITE, CAP, checked.clone())

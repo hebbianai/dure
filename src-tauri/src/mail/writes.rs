@@ -110,6 +110,7 @@ impl Card {
         let p = &self.proposal;
         json!({
             "id":self.id, "agentId":p.caller.agent, "projectId":p.project.id,
+            "sessionId":p.caller.session.session_id,"workspaceId":p.caller.session.workspace_id,
             "host":p.host, "address":p.address, "name":visible(&p.name),
             "tool":p.tool.name, "description":visible(&p.tool.description),
             "arguments":visible(&serde_json::to_string_pretty(&p.arguments).expect("JSON value")),

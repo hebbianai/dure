@@ -50,7 +50,8 @@ if (write) {
 		: scene === "write-expired" ? "expired" : scene === "write-uncertain" ? "uncertain" : "waiting";
 	useStore.setState({ agents: [editor], projects: [{ id: garden.id, name: "Garden", path: "/garden", kind: "local", isRepo: true }] });
 	useAgentAttention.setState({ appWrites: [{
-		id: "f".repeat(32), agentId: editor.id, projectId: garden.id, name: custom.name, address: custom.address,
+		id: "f".repeat(32), agentId: editor.id, projectId: garden.id, sessionId: "session-1", workspaceId: "workspace-1",
+		name: custom.name, address: custom.address,
 		host: "docs.example.org:8443", tool: "add_comment", description: "Adds a comment to a page.",
 		arguments: JSON.stringify({ page: "Spring plans", text: "Ready for review." }, null, 2),
 		status, askedMs: Date.now(), repeat: scene === "write-repeat",

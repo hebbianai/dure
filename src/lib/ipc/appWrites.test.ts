@@ -7,7 +7,7 @@ vi.mock("@/lib/platform/tauriBridge", () => ({ listenWhenReady: mocks.listen }))
 
 const waiting = {
 	id: "b".repeat(32), name: "Library", host: "docs.example", address: "https://docs.example/mcp",
-	tool: "add_comment", agentId: "helper", projectId: "garden", arguments: "{}", description: "",
+	tool: "add_comment", agentId: "helper", projectId: "garden", sessionId: "session", workspaceId: "workspace", arguments: "{}", description: "",
 	status: "waiting", askedMs: 1, answeredMs: null, repeat: false,
 };
 const show = vi.fn();

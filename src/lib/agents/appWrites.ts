@@ -9,10 +9,11 @@ export function installAppWrites() {
 	});
 }
 
-/** A remote attachment can share the local agent's ID. Only a terminal
- * on this computer in the original project can show its card. */
+/** IDE and registered project IDs are different namespaces. Match the
+ * local terminal the desktop verified, including its original workspace. */
 export function appWriteFor(agent: Agent, request: AppWriteRequest) {
-	return agent.id === request.agentId && agent.projectId === request.projectId &&
-		agent.runtimeBinding?.source === "local" && managedBackendProfileId(agent) === "local" &&
+	const binding = agent.runtimeBinding;
+	return agent.id === request.agentId && binding?.source === "local" && managedBackendProfileId(agent) === "local" &&
+		binding.sessionId === request.sessionId && binding.workspaceId === request.workspaceId &&
 		agent.interactionProfile?.kind !== "structured_protocol";
 }

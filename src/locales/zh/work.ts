@@ -434,7 +434,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.sending": "正在发送…",
 	"work.appWrite.allowed": "已允许一次。",
 	"work.appWrite.denied": "已拒绝。",
-	"work.appWrite.expired": "已超时。未发送任何内容。",
+	"work.appWrite.expired": "未及时答复，已告知 {agent} 请求被拒绝。",
 	"work.appWrite.changed": "智能体、项目、连接或工具已更改。未发送任何内容。请重新请求。",
 	"work.appWrite.noAccess": "当前登录身份无权执行此操作。",
 	"work.appWrite.uncertain": "操作可能已完成。请先确认再重试。",
