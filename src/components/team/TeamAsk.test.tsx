@@ -736,7 +736,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		once.mockResolvedValueOnce({ ...preview, ready: false, held: held("taken_back") });
 		fireEvent.click(button(t("team.secret.takeBack")));
 		await screen.findByText(t("team.secret.takenBack"));
-		expect(once.mock.calls.at(-1)?.slice(1)).toEqual([{ takeBack: {} }, "original"]);
+		expect(once.mock.lastCall?.slice(1)).toEqual([{ takeBack: {} }, "original"]);
 		cleanup();
 		await act(async () => { showsSecret(asked(), [], undefined, server); });
 		expect(document.body.textContent).not.toContain(warning);
@@ -758,13 +758,13 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		for (const [profile, command] of [["second", secret.command], ["first", "./other"]]) {
 			showsSecret(asked({ response: { ...secret, command } }), [], undefined, { ...server, profile });
 			await screen.findByText(t("team.secret.serverUnavailable", { server: server.name }));
-			expect(once.mock.calls.at(-1)?.slice(1)).toEqual([{ inspect: {} }, undefined]);
+			expect(once.mock.lastCall?.slice(1)).toEqual([{ inspect: {} }, undefined]);
 			cleanup();
 		}
 		showsSecret(asked(), [], undefined, server);
 		await act(async () => lose());
 		await screen.findByRole("button", { name: t("team.secret.takeBack") });
-		expect(once.mock.calls.at(-1)?.slice(1)).toEqual([{ inspect: {} }, "original"]);
+		expect(once.mock.lastCall?.slice(1)).toEqual([{ inspect: {} }, "original"]);
 		expect(once.mock.calls.filter(([, action]) => "give" in action)).toHaveLength(1);
 		expect(document.body.textContent).not.toContain("example-marker");
 	});
@@ -791,12 +791,12 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 			cleanup();
 			await reopen();
 			expect(document.body.textContent).toContain(t("team.secret.serverTakeBack", { time: untilTime(value.untilMs) }));
-			expect(once.mock.calls.at(-1)?.slice(1)).toEqual([{ inspect: {} }, "original"]);
+			expect(once.mock.lastCall?.slice(1)).toEqual([{ inspect: {} }, "original"]);
 			cleanup();
 			await act(() => vi.advanceTimersByTimeAsync(1100));
 			await reopen();
 			expect(screen.queryByRole("button", { name: t("team.secret.takeBack") })).toBeNull();
-			expect(once.mock.calls.at(-1)?.slice(1)).toEqual([{ inspect: {} }, undefined]);
+			expect(once.mock.lastCall?.slice(1)).toEqual([{ inspect: {} }, undefined]);
 		} finally {
 			vi.useRealTimers();
 		}
