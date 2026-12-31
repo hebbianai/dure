@@ -886,9 +886,7 @@ impl AgentProviderCommands for CancellingDrainConnection {
         _binding: &'a AgentInteractionBindingV1,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<Output = Result<bool, AgentProviderCommandErrorV1>>
-                + Send
-                + 'a,
+            dyn std::future::Future<Output = Result<bool, AgentProviderCommandErrorV1>> + Send + 'a,
         >,
     > {
         let ready = self.accepting.load(Ordering::SeqCst);

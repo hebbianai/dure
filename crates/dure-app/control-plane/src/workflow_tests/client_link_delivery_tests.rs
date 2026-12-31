@@ -2390,12 +2390,24 @@ async fn stale_terminal_unread_does_not_hold_back_a_chat_agent() {
     linked_computer(&state).await;
     for n in 1..=32u64 {
         assert_eq!(
-            decided(&state, &consent, &entry(n, to(&coordinator()), "hi"), &budgets()).await,
+            decided(
+                &state,
+                &consent,
+                &entry(n, to(&coordinator()), "hi"),
+                &budgets()
+            )
+            .await,
             DELIVERED
         );
     }
     assert!(matches!(
-        decided(&state, &consent, &entry(33, to(&coordinator()), "hi"), &budgets()).await,
+        decided(
+            &state,
+            &consent,
+            &entry(33, to(&coordinator()), "hi"),
+            &budgets()
+        )
+        .await,
         Decision::Wait {
             recipient: Some(_),
             ..
@@ -2422,15 +2434,33 @@ async fn stale_terminal_unread_does_not_hold_back_a_chat_agent() {
     busy_with_a_question(&state, &mut chat, "question-after-switch").await;
 
     assert_eq!(
-        decided(&state, &consent, &entry(33, to(&coordinator()), "hi"), &budgets()).await,
+        decided(
+            &state,
+            &consent,
+            &entry(33, to(&coordinator()), "hi"),
+            &budgets()
+        )
+        .await,
         DELIVERED
     );
     assert_eq!(
-        decided(&state, &consent, &entry(34, to(&coordinator()), "hi"), &budgets()).await,
+        decided(
+            &state,
+            &consent,
+            &entry(34, to(&coordinator()), "hi"),
+            &budgets()
+        )
+        .await,
         DELIVERED
     );
     assert!(matches!(
-        decided(&state, &consent, &entry(35, to(&coordinator()), "hi"), &budgets()).await,
+        decided(
+            &state,
+            &consent,
+            &entry(35, to(&coordinator()), "hi"),
+            &budgets()
+        )
+        .await,
         Decision::Wait {
             recipient: Some(_),
             ..
@@ -2469,12 +2499,24 @@ async fn stale_chat_queued_input_does_not_hold_back_a_terminal_agent() {
 
     for n in 1..=2u64 {
         assert_eq!(
-            decided(&state, &consent, &entry(n, to(&coordinator()), "hi"), &budgets()).await,
+            decided(
+                &state,
+                &consent,
+                &entry(n, to(&coordinator()), "hi"),
+                &budgets()
+            )
+            .await,
             DELIVERED
         );
     }
     assert!(matches!(
-        decided(&state, &consent, &entry(3, to(&coordinator()), "hi"), &budgets()).await,
+        decided(
+            &state,
+            &consent,
+            &entry(3, to(&coordinator()), "hi"),
+            &budgets()
+        )
+        .await,
         Decision::Wait {
             recipient: Some(_),
             ..
@@ -2497,7 +2539,13 @@ async fn stale_chat_queued_input_does_not_hold_back_a_terminal_agent() {
 
     set_coordinator_profile(&root, &state, AgentInteractionProfileV1::NativeCli).await;
     assert_eq!(
-        decided(&state, &consent, &entry(3, to(&coordinator()), "hi"), &budgets()).await,
+        decided(
+            &state,
+            &consent,
+            &entry(3, to(&coordinator()), "hi"),
+            &budgets()
+        )
+        .await,
         DELIVERED
     );
     assert_eq!(
