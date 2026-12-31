@@ -73,7 +73,7 @@ pub(super) async fn give_value(
 pub(super) enum From<'a> {
     Desktop(Option<i64>, Option<Kept>),
     Phone(&'a AgentRef, protocol::Source, Option<i64>),
-    Server(server::Preview<'a>),
+    Server(server::Preview<'a>, Option<Kept>),
 }
 
 pub(super) async fn stage(
@@ -86,13 +86,13 @@ pub(super) async fn stage(
 ) -> Result<Answer, BackendDispatchError> {
     let mut preview = None;
     let (expected, source, deadline_ms, kept) = match from {
-        From::Server(shown) => {
+        From::Server(shown, kept) => {
             preview = Some(shown);
             (
                 Some(&shown.card.agent),
                 protocol::Source::Computer {},
                 None,
-                None,
+                kept,
             )
         }
         From::Desktop(at, kept) => (None, protocol::Source::Computer {}, at, kept),
@@ -142,8 +142,15 @@ pub(super) async fn stage(
         Ok(deadline) => deadline,
         Err(reason) => return Ok(Answer::Refused(reason)),
     };
-    let entry = match kept_entry(state, &card.agent, kept).await {
-        Ok(entry) => entry,
+    let origin = match origin(
+        state,
+        &card.agent,
+        kept,
+        preview.and_then(|it| it.latest_start_ms),
+    )
+    .await
+    {
+        Ok(origin) => origin,
         Err(reason) => return Ok(Answer::Refused(reason)),
     };
     let wait = deadline_ms.map(|at| (card.message.clone(), at));
@@ -162,7 +169,7 @@ pub(super) async fn stage(
         given_at_ms: 0,
         deadline,
         record_end: deadline.map(|_| waiting::recorder(opened)(card.message.clone())),
-        entry,
+        origin,
         state: Holding::Pending(client_id.clone()),
     };
     let slot = match secrets.reserve_for(given, preview) {

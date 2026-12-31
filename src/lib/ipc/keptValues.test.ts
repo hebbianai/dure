@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
 import { forgetKept, giveKept, keptFor, keptValues } from "@/lib/ipc/keptValues";
-import { secretCalls } from "@/lib/ipc/personalWorkspace";
+import { secretCalls, serverOffers, serverOnce } from "@/lib/ipc/personalWorkspace";
 import { createSecretActions } from "@/lib/team/client/secretActions";
 import { conversationKey } from "@/lib/team/teamModel";
 
@@ -63,5 +63,75 @@ describe("kept passwords and keys (#4625)", () => {
 		expect(await forgetKept(ENTRY)).toEqual({ taken: true, left: 1 });
 		mocks.invoke.mockResolvedValueOnce({ values: [{ id: ENTRY, label: "x", project: "p", removing: true }] });
 		expect(await keptValues()).toMatchObject({ values: [{ removing: true }] });
+	});
+});
+
+describe("keeping a value for a checked server project", () => {
+	const project = "/srv/atlas";
+	const computer = "deploy@stage:22";
+	const target = { conversation: "dm", agentId: "writer" };
+	const card = { conversation: "dm", seq: 7, message: "m7", agent: "writer", name: "KEY", label: "Release", folder: "/tmp", command: "publish" };
+	const entry = { project, computer, id: ENTRY, label: "Release" };
+	const preview = { schemaVersion: 1, ready: true, nowMs: 1_000, agent: "Writer", binding: "bound", project, computer,
+		kept: { project, computer, values: [entry] }, cards: [] };
+
+	it("answers a request using only the displayed reference, and never the command's folder", async () => {
+		const once = serverOnce("stage", () => project);
+		mocks.invoke.mockResolvedValue(preview);
+		const reply = await once(card, { inspect: {} });
+		expect(reply.server).toMatchObject({ project, computer, kept: { values: [entry] } });
+		expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("hub_personal", {
+			backend: { profile: "stage" }, operation: "secret", body: { card, action: { inspect: {} }, project },
+		});
+		const give = { latestStartMs: 10, submissionId: "once" };
+		await once(card, { give: { ...give, value: { project, entry: ENTRY } } }, reply.binding);
+		expect(mocks.invoke).toHaveBeenLastCalledWith("hub_personal", {
+			backend: { profile: "stage" }, operation: "secret",
+			body: { card, action: { give }, binding: "bound", choice: { shown: project, entry: ENTRY } },
+		});
+		await once(card, { give: { ...give, value: { project, keep: "New", value: MARKER } } }, reply.binding);
+		expect(mocks.invoke.mock.lastCall?.[1].body).toEqual({
+			card, action: { give: { ...give, value: MARKER } }, binding: "bound", choice: { shown: project, keep: "New" },
+		});
+	});
+
+	it("keeps typed Once without a matching project and never chooses from a partial list", async () => {
+		mocks.invoke.mockResolvedValue(preview);
+		expect((await serverOnce("stage", () => "/tmp")(card, { inspect: {} })).server).toBeUndefined();
+		mocks.invoke.mockResolvedValue({ ...preview, kept: { ...preview.kept, values: [entry, { id: 2 }] } });
+		expect((await serverOnce("stage", () => project)(card, { inspect: {} })).server?.kept).toBeUndefined();
+		const before = mocks.invoke.mock.calls.length;
+		await expect(serverOnce("stage", () => "/tmp")(card, { give: {
+			value: { project, entry: ENTRY }, latestStartMs: 10, submissionId: "once",
+		} }, "bound")).rejects.toMatchObject({ because: "kept_moved" });
+		expect(mocks.invoke.mock.calls).toHaveLength(before);
+	});
+
+	it("binds a timed offer and its take-back to separate checked previews", async () => {
+		let folder = project;
+		const offers = serverOffers("stage", () => folder);
+		mocks.invoke.mockResolvedValueOnce(preview).mockResolvedValueOnce({ accepted: { conversation: "dm", seq: 8, submissionId: "sent" } });
+		const ready = await offers.offer!(key, "writer");
+		expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("hub_personal", {
+			backend: { profile: "stage" }, operation: "secret", body: { schemaVersion: 1, preview: target, project },
+		});
+		if (!ready.taken) throw new Error("expected a verified preview");
+		expect(ready.server?.kept).toMatchObject({ values: [entry] });
+		expect(await ready.give("Publish", { project, entry: ENTRY }, 3_601_000)).toEqual({ taken: true });
+		expect(mocks.invoke.mock.lastCall?.[1]).toEqual({
+			backend: { profile: "stage" }, operation: "secret",
+			body: { schemaVersion: 1, binding: "bound", project, latestStartMs: expect.any(Number), submissionId: expect.any(String),
+				sendFirst: { target, label: "Publish", deadlineMs: 3_601_000 }, choice: { shown: project, entry: ENTRY } },
+		});
+		folder = "/srv/moved";
+		expect(await ready.give("Publish", MARKER)).toMatchObject({ taken: false, notice: { reason: "hosting.kept_moved" } });
+		expect(mocks.invoke).toHaveBeenCalledTimes(2);
+		mocks.invoke.mockResolvedValueOnce({ binding: "offer", offer: { label: "Publish", source: "computer", uses: [], earlier: 0 },
+			cards: [{ seq: 8, givenAtMs: 1_000, untilMs: 3_601_000, timed: true, state: "held" }] })
+			.mockResolvedValueOnce({ takenBack: true });
+		const sent = await offers.sent!(key, 8);
+		expect(await sent?.takeBack?.()).toEqual({ taken: true });
+		expect(mocks.invoke.mock.lastCall?.[1]).toEqual({ backend: { profile: "stage" }, operation: "secret",
+			body: { schemaVersion: 1, takeBack: { conversation: "dm", seq: 8 }, binding: "offer" } });
 	});
 });

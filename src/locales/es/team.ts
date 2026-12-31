@@ -150,6 +150,7 @@ export const team: Record<string, string> = {
 	"team.secret.serverChanged": "No se dio nada. Dure no pudo verificar {server} o la solicitud. Vuelve a conectarte a {server} y revisa la solicitud.",
 	"team.secret.serverCheck": "Dure no pudo confirmar que {server} lo recibiera. Lee el siguiente mensaje del agente antes de volver a darlo.",
 	"team.secret.serverTakeBack": "Dure no pudo confirmar que se retirara. El comando aún puede usarlo hasta {time}.",
+	"team.secret.serverPending": "El agente aún podría usarlo hasta {time}.",
 	"team.secret.serverUnavailable": "Dure no pudo conectarse a {server} para comprobarlo. Vuelve a comprobarlo.",
 	"team.secret.serverMayUse": "Dure no pudo confirmar que {server} lo recibiera. Si lo recibió, el comando puede usarlo hasta {time} como máximo.",
 	"team.secret.server": "Este ordenador no puede dar una contraseña ni una clave a un agente en {server}.",

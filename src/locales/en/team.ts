@@ -143,6 +143,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.secret.serverChanged": "Nothing was given: Dure couldn't confirm {server} or the request. Reconnect to {server}, then check the request again.",
 	"team.secret.serverCheck": "Dure couldn't confirm that {server} got it. Check the agent's next message before you give it again.",
 	"team.secret.serverTakeBack": "Dure couldn't confirm it was taken back. The command can still use it until {time}.",
+	"team.secret.serverPending": "The agent may still use it until {time}.",
 	"team.secret.serverUnavailable": "Dure couldn't reach {server} to check. Check again.",
 	"team.secret.serverMayUse": "Dure couldn't confirm that {server} got it. If it did, the command can use it until {time} at the latest.",
 	"team.secret.server": "This computer can't give a password or key to an agent on {server}.",

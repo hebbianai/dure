@@ -837,6 +837,7 @@ export const settings: Record<string, string> = {
 	"settings.privacy.kept.replace": "바꾸기",
 	"settings.privacy.kept.forget": "지우기",
 	"settings.privacy.kept.forgetConfirm": "“{label}” 값을 지울까요? 아직 갖고 있는 에이전트도 더는 쓸 수 없습니다.",
+	"settings.privacy.kept.forgetServer": "여기서 “{label}” 값을 지울까요? {computer}에 연결할 수 없으면 그곳의 에이전트가 만료될 때까지 계속 쓸 수 있습니다.",
 	"settings.privacy.kept.forgotten": "Dure에서 지웠습니다. 키 자체를 막으려면 키를 만든 곳에서 폐기하세요.",
 	"settings.privacy.kept.notRemoved": "지우지 못함",
 	"settings.privacy.kept.project": "프로젝트",

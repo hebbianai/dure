@@ -657,6 +657,32 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		await waitFor(() => expect(elsewhere.answer).toHaveBeenCalledWith(key, 3, { kind: "secret", given: false }));
 	});
 
+	it("shows the verified project and gives its kept value only on a press", async () => {
+		const project = "/srv/atlas";
+		const kept = { taken: true as const, project, values: [{ id: "saved", project, label: secret.label }] };
+		const server = { computer: "deploy@stage:22", project, kept };
+		const preview = { binding: "checked", nowMs: Date.now(), ready: true, server };
+		const once = vi.fn<ServerOnce>().mockResolvedValueOnce(preview)
+			.mockRejectedValueOnce({ code: "team_hosting_failed", because: "kept_store" })
+			.mockResolvedValue({ ...preview, ready: false, held: held("held") });
+		showsSecret(asked(), [], undefined, { name: "Staging", profile: "kept", watch: undefined, once });
+		await screen.findByRole("combobox");
+		expect(document.body.textContent).toContain("Writer · deploy@stage:22 · /srv/atlas");
+		expect(screen.getByText("/work/app")).toBeTruthy();
+		expect(document.querySelector('input[type="password"]')).toBeNull();
+		expect(once).toHaveBeenCalledTimes(1);
+		fireEvent.click(button(t("team.secret.give")));
+		await screen.findByText(t("team.secret.keptUnreadable"));
+		expect(once.mock.calls[1].slice(1)).toEqual([{
+			give: { value: { project, entry: "saved" }, latestStartMs: expect.any(Number), submissionId: expect.any(String) },
+		}, "checked"]);
+		expect(screen.queryByRole("checkbox")).toBeNull();
+		fireEvent.change(screen.getByLabelText(secret.label), { target: { value: "fixture-alpha" } });
+		fireEvent.click(button(t("team.secret.give")));
+		await screen.findByRole("button", { name: t("team.secret.takeBack") });
+		expect(once).toHaveBeenCalledTimes(3);
+	});
+
 	it("waits for the server preview and inspects a lost receipt without giving again", async () => {
 		const preview = { binding: "one", nowMs: Date.now(), ready: true };
 		const once = vi.fn<ServerOnce>()

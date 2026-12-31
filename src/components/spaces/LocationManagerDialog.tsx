@@ -151,7 +151,7 @@ export function LocationManagerDialog({
 	const removalQuestion = (plan: ProjectRemovalPlan) => {
 		const base = [t("spaces.locations.removeConfirm", {
 			name: plan.project?.name ?? plan.projectId,
-		}), t("spaces.locations.removeKeepsDisk"), ...(plan.project?.kind === "local" ? [t("spaces.locations.removeForgetsKept")] : [])].join(" ");
+		}), t("spaces.locations.removeKeepsDisk"), ...(plan.project ? [t(plan.project.kind === "local" ? "spaces.locations.removeForgetsKept" : "spaces.locations.removeServerKept")] : [])].join(" ");
 		return plan.agents.length > 0
 			? `${base} ${t("spaces.locations.removeAgentsWarning", {
 					n: plan.agents.length,

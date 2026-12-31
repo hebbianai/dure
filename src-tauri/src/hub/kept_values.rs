@@ -13,17 +13,23 @@ use dure_backend_client::Wiped;
 use dure_hub_protocol::secret::{label_ok, value_ok};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Webview};
+use tauri::{AppHandle, Manager as _, Webview};
 use zeroize::Zeroizing;
 
 use super::backend_hub::BackendHub;
 use super::personal::{Failure, PersonalOperation};
-use crate::dure_backend_transport::alone::backend_program;
+use crate::dure_backend_transport::{alone::backend_program, DureBackendTransportState};
 use crate::keystore::{Item, Keystore, KeystoreError};
 use crate::team::commands::{caller, TeamError};
 
 const LIST: &str = "kept-values.json";
+// An older app ignores unknown entry fields. A separate list keeps it from
+// offering a server's value to a local project with the same path.
+const SERVERS: &str = "kept-server-values.json";
 const SECRET: PersonalOperation = PersonalOperation::Secret;
+
+mod server;
+pub(crate) use server::{choices, give, Server};
 
 /// One at a time, the backend's answer included: once a value is forgotten,
 /// no give that began before it is still under way.
@@ -43,6 +49,13 @@ struct Entry {
     /// Not kept yet, or on its way out. It is never offered or given.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     removing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<Server>,
+    /// Maximum local deadline of all possibly outstanding server grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    until_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    deleted: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -99,6 +112,7 @@ impl From<Trouble> for TeamError {
 struct KeptValues {
     root: PathBuf,
     keystore: Keystore,
+    server: Option<Server>,
 }
 
 impl KeptValues {
@@ -106,30 +120,67 @@ impl KeptValues {
         let (root, _) = crate::app_home::app_root_resolution().map_err(|_| Trouble::Store)?;
         // Never the app's own store: that one may be a file.
         let keystore = Keystore::for_app_root(&root)?;
-        Ok(Self { root, keystore })
+        Ok(Self {
+            root,
+            keystore,
+            server: None,
+        })
     }
 
-    fn list(&self) -> Result<Vec<Entry>, Trouble> {
-        match std::fs::read(self.root.join(LIST)) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Trouble::Store),
+    fn index(&self) -> &'static str {
+        if self.server.is_some() {
+            SERVERS
+        } else {
+            LIST
+        }
+    }
+
+    fn read(&self, index: &str) -> Result<Vec<Entry>, Trouble> {
+        match std::fs::read(self.root.join(index)) {
+            Ok(bytes) => {
+                let entries: Vec<Entry> =
+                    serde_json::from_slice(&bytes).map_err(|_| Trouble::Store)?;
+                if entries.iter().any(|e| {
+                    e.server.is_some() != (index == SERVERS)
+                        || e.id.len() != 32
+                        || !e.id.bytes().all(|b| b.is_ascii_hexdigit())
+                }) {
+                    return Err(Trouble::Store);
+                }
+                Ok(entries)
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
             Err(_) => Err(Trouble::Store),
         }
     }
 
+    fn list(&self) -> Result<Vec<Entry>, Trouble> {
+        let mut entries = self.read(self.index())?;
+        entries.retain(|it| it.server == self.server);
+        Ok(entries)
+    }
+
     /// Changes the list on the disk as a whole, one app at a time: two can share
     /// this folder. The lock is never held while a store or a backend is asked.
     fn change<T>(&self, change: impl FnOnce(&mut Vec<Entry>) -> T) -> Result<T, Trouble> {
+        self.change_at(self.index(), change)
+    }
+
+    fn change_at<T>(
+        &self,
+        index: &str,
+        change: impl FnOnce(&mut Vec<Entry>) -> T,
+    ) -> Result<T, Trouble> {
         let _lock = self.lock().map_err(|_| Trouble::Store)?;
-        let mut entries = self.list()?;
+        let mut entries = self.read(index)?;
         let changed = change(&mut entries);
-        let partial = self.root.join(format!("{LIST}.partial"));
+        let partial = self.root.join(format!("{index}.partial"));
         let _ = std::fs::remove_file(&partial);
         let write = || -> std::io::Result<()> {
             let mut file = dure_private_files::create_private_file(&partial)?;
             file.write_all(&serde_json::to_vec(&entries)?)?;
             file.sync_all()?;
-            std::fs::rename(&partial, self.root.join(LIST))?;
+            std::fs::rename(&partial, self.root.join(index))?;
             #[cfg(unix)]
             std::fs::File::open(&self.root)?.sync_all()?;
             Ok(())
@@ -194,7 +245,9 @@ impl KeptValues {
             }
             let added = entries.iter().find(|it| it.id == new);
             let added = added.ok_or(Trouble::Gone)?;
-            let same = |it: &Entry| it.project == added.project && it.label == added.label;
+            let same = |it: &Entry| {
+                it.project == added.project && it.server == added.server && it.label == added.label
+            };
             if entries
                 .iter()
                 .any(|it| same(it) && !it.removing && !is_old(it))
@@ -229,9 +282,13 @@ impl KeptValues {
             kept_at_ms: now_ms(),
             last_given: None,
             removing: true,
+            server: self.server.clone(),
+            until_ms: None,
+            deleted: false,
         };
+        let key = entry.store_key();
         self.change(|entries| entries.push(entry))?;
-        if let Err(error) = self.keystore.add(Item::Kept(&id), value.as_bytes()) {
+        if let Err(error) = self.keystore.add(Item::Kept(&key), value.as_bytes()) {
             let _ = self.drop_value(&id);
             return Err(error.into());
         }
@@ -245,17 +302,20 @@ impl KeptValues {
 
     /// The value of an entry the agent's project still has.
     fn value(&self, id: &str, project: &str) -> Result<Zeroizing<Vec<u8>>, Trouble> {
-        self.list()?
-            .iter()
+        let entry = self
+            .list()?
+            .into_iter()
             .find(|it| it.id == id && it.project == project && !it.removing)
             .ok_or(Trouble::Gone)?;
-        Ok(self.keystore.read(Item::Kept(id))?)
+        Ok(self.keystore.read(Item::Kept(&entry.store_key()))?)
     }
 
     /// Ends the entry's use at once, before anything that may fail.
     fn retire(&self, ended: impl Fn(&Entry) -> bool) -> Result<Vec<String>, Trouble> {
         self.change(|entries| {
-            let ended = entries.iter_mut().filter(|it| ended(it));
+            let ended = entries
+                .iter_mut()
+                .filter(|it| it.server == self.server && ended(it));
             ended
                 .map(|entry| {
                     entry.removing = true;
@@ -281,7 +341,9 @@ impl KeptValues {
     }
 
     fn drop_value(&self, id: &str) -> Result<(), Trouble> {
-        self.keystore.remove(Item::Kept(id))?;
+        if let Some(entry) = self.list()?.iter().find(|it| it.id == id) {
+            self.keystore.remove(Item::Kept(&entry.store_key()))?;
+        }
         self.drop_entry(id)
     }
 
@@ -300,6 +362,8 @@ fn now_ms() -> u64 {
 /// Where values are kept, and the backend they are given through.
 trait Desk: Clone + Send + 'static {
     fn store(&self) -> Result<KeptValues, Trouble>;
+    fn server(&self, profile: &str) -> Result<Server, TeamError>;
+    async fn end_server(&self, server: &Server, id: &str) -> bool;
     /// Asks this computer's backend, as the windows' own requests do.
     async fn ask(&self, body: Wiped) -> Result<Value, TeamError>;
 }
@@ -307,6 +371,17 @@ trait Desk: Clone + Send + 'static {
 impl Desk for AppHandle {
     fn store(&self) -> Result<KeptValues, Trouble> {
         KeptValues::open()
+    }
+
+    fn server(&self, profile: &str) -> Result<Server, TeamError> {
+        self.state::<DureBackendTransportState>()
+            .kept_server(profile)
+    }
+
+    async fn end_server(&self, server: &Server, id: &str) -> bool {
+        self.state::<DureBackendTransportState>()
+            .end_server_kept(server, id)
+            .await
     }
 
     async fn ask(&self, mut body: Wiped) -> Result<Value, TeamError> {
@@ -417,6 +492,7 @@ pub enum KeptRequest {
     ForgetProject {
         folder: String,
         others: Vec<String>,
+        profile: Option<String>,
     },
 }
 
@@ -432,32 +508,23 @@ pub async fn kept_values(
 }
 
 async fn manage(desk: &impl Desk, request: KeptRequest) -> Result<Value, TeamError> {
-    let project = match &request {
-        KeptRequest::List {
-            target: Some(target),
-        } => match agent_of(desk, target).await? {
-            Ok(Agent {
-                project: Some(project),
-                ..
-            }) => Some(project),
-            _ => return Ok(json!({ "values": null })),
-        },
-        _ => None,
-    };
-    // The list is replaced whole, so reading it waits for no change.
-    let request = match request {
-        KeptRequest::List { .. } => {
-            let mut entries = on_disk(desk, |kept| kept.list()).await?;
-            if let Some(project) = &project {
-                entries.retain(|it| it.project == *project && !it.removing);
+    if let KeptRequest::List { target } = &request {
+        let project = if let Some(target) = target {
+            match agent_of(desk, target).await? {
+                Ok(Agent {
+                    project: Some(project),
+                    ..
+                }) => Some(project),
+                _ => return Ok(json!({ "values": null })),
             }
-            return Ok(json!({ "values": entries, "project": project }));
-        }
-        change => change,
-    };
+        } else {
+            None
+        };
+        return Ok(on_disk(desk, move |kept| kept.listed(project)).await?);
+    }
     let _turn = TURN.lock().await;
-    let removed = match request {
-        KeptRequest::List { .. } => Vec::new(),
+    let (server, removed, mut left) = match request {
+        KeptRequest::List { .. } => unreachable!(),
         KeptRequest::Add {
             folder,
             label,
@@ -468,38 +535,90 @@ async fn manage(desk: &impl Desk, request: KeptRequest) -> Result<Value, TeamErr
                 kept.keep(&project_of(&folder), &label, &value)
             })
             .await?;
-            Vec::new()
+            (None, Vec::new(), 0)
         }
         KeptRequest::Replace { id, value } => {
             let value = Zeroizing::new(value);
-            on_disk(desk, move |kept| kept.replace(&id, &value)).await?
+            on_disk(desk, move |kept| {
+                let server = kept.server_of(&id)?;
+                let removed = kept.at(server.clone()).replace(&id, &value)?;
+                Ok((server, removed, 0))
+            })
+            .await?
         }
         KeptRequest::Forget { id } => {
-            on_disk(desk, move |kept| kept.retire(|it| it.id == id)).await?
-        }
-        KeptRequest::ForgetProject { folder, others } => {
             on_disk(desk, move |kept| {
-                let of = kept.of_project(&folder, &others)?;
-                if of.is_empty() {
-                    return Ok(of);
+                let server = kept.server_of(&id)?;
+                let removed = kept.at(server.clone()).retire(|it| it.id == id)?;
+                Ok((server, removed, 0))
+            })
+            .await?
+        }
+        KeptRequest::ForgetProject {
+            profile: Some(profile),
+            folder,
+            others,
+        } => {
+            if others.contains(&folder) {
+                return Ok(json!({"removed":0,"left":0}));
+            }
+            // A reused profile can name a different server today. Report
+            // unproved entries for manual removal in Settings.
+            let server = desk.server(&profile).ok();
+            on_disk(desk, move |kept| {
+                let mut left = 0;
+                let mut ids = Vec::new();
+                for it in kept.read(SERVERS)? {
+                    if it.project == folder
+                        && it.server.as_ref().is_some_and(|s| s.profile == profile)
+                    {
+                        if it.server == server {
+                            ids.push(it.id);
+                        } else {
+                            left += 1;
+                        }
+                    }
                 }
-                kept.retire(|it| of.contains(&it.id))
+                if !ids.is_empty() {
+                    ids = kept.at(server.clone()).retire(|it| ids.contains(&it.id))?;
+                }
+                Ok((server, ids, left))
+            })
+            .await?
+        }
+        KeptRequest::ForgetProject {
+            profile: None,
+            folder,
+            others,
+        } => {
+            on_disk(desk, move |kept| {
+                let mut ids = kept.of_project(&folder, &others)?;
+                if !ids.is_empty() {
+                    ids = kept.retire(|it| ids.contains(&it.id))?;
+                }
+                Ok((None, ids, 0))
             })
             .await?
         }
     };
-    let mut left = 0;
-    for id in &removed {
-        left += usize::from(!remove(desk, id.clone()).await);
+    let count = removed.len() + left;
+    if let Some(server) = server.filter(|_| !removed.is_empty()) {
+        left += server.remove(desk, removed).await?;
+    } else {
+        for id in removed {
+            left += usize::from(!remove(desk, id).await);
+        }
     }
-    Ok(json!({ "removed": removed.len() - left, "left": left }))
+    Ok(json!({ "removed": count - left, "left": left }))
 }
 
 /// What the person chose, and the project the page showed them.
-struct Choice {
-    shown: String,
-    entry: Option<String>,
-    keep: Option<String>,
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Choice {
+    pub(crate) shown: String,
+    pub(crate) entry: Option<String>,
+    pub(crate) keep: Option<String>,
 }
 
 /// Puts the chosen value in `body`, or keeps the typed one there, with the
@@ -516,15 +635,23 @@ fn fill(
     if choice.shown != project {
         return Err(Trouble::Moved);
     }
+    let payload = if body.0.get("action").is_some() {
+        &mut body.0["action"]
+    } else {
+        &mut body.0
+    };
+    if !payload[action].is_object() {
+        return Err(Trouble::Invalid);
+    }
     let mut not_kept = None;
     let id = if let Some(id) = choice.entry {
         let value = kept?.value(&id, project)?;
         let text = std::str::from_utf8(&value).map_err(|_| Trouble::Store)?;
-        body.0[action]["value"] = json!(text);
+        payload[action]["value"] = json!(text);
         Some(id)
     } else {
         let label = choice.keep.unwrap_or_default();
-        let value = body.0[action]["value"].as_str().unwrap_or_default();
+        let value = payload[action]["value"].as_str().unwrap_or_default();
         // Not kept, it is still given as the person asked.
         kept.and_then(|kept| kept.keep(project, &label, value))
             .map_err(|trouble| not_kept = Some(trouble.reason()))

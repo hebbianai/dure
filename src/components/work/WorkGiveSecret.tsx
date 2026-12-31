@@ -69,7 +69,7 @@ function GiveSecretDialog({ check, readKept, close, refresh }: {
 		void check.then((answer) => {
 			if (!current) return;
 			setPreview(answer.preview);
-			setKept(answer.kept);
+			setKept(answer.preview.taken && answer.preview.server ? answer.preview.server.kept : answer.kept);
 		});
 		return () => { current = false; };
 	}, [check]);
@@ -94,7 +94,7 @@ function GiveSecretDialog({ check, readKept, close, refresh }: {
 		const outcome = await settle(() => preview.give(name, secret, deadline));
 		refresh();
 		setBusy(false);
-		if (keptFailed(outcome)) {
+		if (keptFailed(outcome) && !(preview.server && outcome.notice?.reason === "hosting.kept_moved")) {
 			void readKept?.().then(setKept, () => {});
 			return outcome;
 		}
@@ -106,7 +106,7 @@ function GiveSecretDialog({ check, readKept, close, refresh }: {
 	};
 	const fields = (ready: boolean, deadline?: number) => (
 		<>
-			{preview?.taken && <KeptAsker agent={preview.agent} choices={kept} />}
+			{preview?.taken && <KeptAsker agent={preview.agent} choices={kept} server={preview.server} />}
 			<FormField label={t("team.secret.visibleLabel")} error={problem === "long" ? t("team.secret.labelLong") : undefined}>
 				<Input
 					ref={label}

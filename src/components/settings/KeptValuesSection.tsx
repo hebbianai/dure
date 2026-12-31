@@ -5,6 +5,7 @@ import { FormField } from "@/components/common/FormField";
 import { FlatRow } from "@/components/settings/FlatRow";
 import { useLocalProjects } from "@/components/settings/useLocalProjects";
 import { lastGiven } from "@/components/team/KeptValues";
+import { untilTime } from "@/components/team/SecretLifetime";
 import { SecretForm } from "@/components/team/SecretForm";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { Button } from "@/components/ui/button";
@@ -38,6 +39,14 @@ export function KeptValuesSection() {
 		void read();
 		void keepsSecretsHere().then(setOffered);
 	}, [read]);
+	// The store drops a pending removal once every possible use has expired.
+	useEffect(() => {
+		const now = Date.now();
+		const first = Math.min(...values.flatMap(({ pendingUntilMs }) => pendingUntilMs && pendingUntilMs > now ? [pendingUntilMs] : []));
+		if (!Number.isFinite(first)) return;
+		const timer = window.setTimeout(() => void read(), first - now + 100);
+		return () => window.clearTimeout(timer);
+	}, [read, values]);
 	const change = async (request: () => Promise<TeamOutcome<{ left?: number }>>, forgets = false) => {
 		setBusy(true);
 		setNotice(undefined);
@@ -53,11 +62,11 @@ export function KeptValuesSection() {
 	// What was kept can still be forgotten once the backend is an older one.
 	if (!offered && values.length === 0) return null;
 	const row = (value: KeptValue) => {
-		const { id, label, project, removing } = value;
+		const { id, label, project, computer, pendingUntilMs, removing } = value;
 		if (open?.on === "forget" && open.id === id)
 			return (
 				<InlineConfirmRow
-					question={t("settings.privacy.kept.forgetConfirm", { label })}
+					question={computer ? t("settings.privacy.kept.forgetServer", { label, computer }) : t("settings.privacy.kept.forgetConfirm", { label })}
 					confirmLabel={t("settings.privacy.kept.forget")}
 					wholeQuestion
 					busy={busy}
@@ -65,7 +74,9 @@ export function KeptValuesSection() {
 					onCancel={() => setOpen(undefined)}
 				/>
 			);
-		const about = [projectName(project), t("common.backend.thisComputer"), removing ? t("settings.privacy.kept.notRemoved") : lastGiven(value)];
+		const status = removing ? t("settings.privacy.kept.notRemoved") : lastGiven(value);
+		const about = [computer ? project : projectName(project), computer ?? t("common.backend.thisComputer"), status];
+		if (pendingUntilMs) about.push(t("team.secret.serverPending", { time: untilTime(pendingUntilMs) }));
 		return (
 			<>
 				<FlatRow title={label} desc={about.join(" · ")}>
@@ -75,7 +86,7 @@ export function KeptValuesSection() {
 								{t("common.retry")}
 							</Button>
 						) : <>
-							{offered && <Button size="xs" variant="outline" disabled={busy} onClick={() => setOpen({ on: "replace", id })}>
+							{(offered || computer) && <Button size="xs" variant="outline" disabled={busy} onClick={() => setOpen({ on: "replace", id })}>
 								{t("settings.privacy.kept.replace")}
 							</Button>}
 							<Button size="xs" variant="outline" disabled={busy} onClick={() => setOpen({ on: "forget", id })}>
@@ -106,7 +117,7 @@ export function KeptValuesSection() {
 			</FlatRow>
 			{open?.on === "add" && <AddKept busy={busy} cancel={() => setOpen(undefined)} add={(...kept) => void change(() => addKept(...kept))} />}
 			{values.length > 0 && (
-				<ul className="m-0 flex list-none flex-col gap-4 p-0">
+				<ul className="m-0 flex list-none flex-col gap-4 p-0 [overflow-wrap:anywhere]">
 					{values.map((value) => <li key={value.id} className="flex flex-col gap-2 text-xs">{row(value)}</li>)}
 				</ul>
 			)}

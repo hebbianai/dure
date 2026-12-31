@@ -72,7 +72,9 @@ import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { giveKept, keptFor } from "@/lib/ipc/keptValues";
 import { serverPhoneCheck } from "@/lib/ipc/hostPhones";
-import { secretCalls, serverOnce } from "@/lib/ipc/personalWorkspace";
+import { serverProjectFor } from "@/lib/team/keptOfProject";
+import { useStore } from "@/store";
+import { secretCalls, serverOffers, serverOnce } from "@/lib/ipc/personalWorkspace";
 import { channelsSnapshot } from "@/lib/team/client/channelsSource";
 import { createSecretActions } from "@/lib/team/client/secretActions";
 import type { TeamClient } from "@/lib/team/client/teamClient";
@@ -564,13 +566,20 @@ function ClientSource({
 	const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
 	const getState = useCallback(() => store.getState(), [store]);
 	const state = useSyncExternalStore(subscribe, getState);
+	const projectFor = useCallback((agent: string) => serverProjectFor(profile, agent), [profile]);
 	const actions = useMemo(
 		() => ({
 			...directConversationActions(store, client, files),
-			...(server === undefined ? {} : { watchAnsweringPhone: serverPhoneCheck(profile), serverOnce: { profile, exchange: serverOnce(profile) } }),
+			...(server === undefined ? {} : {
+				watchAnsweringPhone: serverPhoneCheck(profile),
+				serverOnce: {
+					profile, exchange: serverOnce(profile, projectFor),
+					offers: keepsSecrets ? serverOffers(profile, projectFor) : undefined,
+				},
+			}),
 			...(server === undefined && secrets ? { secrets: createSecretActions(secretCalls, secrets, keepsSecrets && { list: keptFor, give: giveKept }) } : {}),
 		}),
-		[store, client, files, secrets, keepsSecrets, profile, server],
+		[store, client, files, secrets, keepsSecrets, profile, server, projectFor],
 	);
 	const read = useMemo(() => channelsSnapshot(state, organization, files !== undefined), [state, organization, files]);
 	// The same snapshot while the people hold every party by its name in the
@@ -629,7 +638,9 @@ function DirectTimeline({
 	const { key } = listed;
 	const recipient = row.direct && partyAgentId(row.direct);
 	const liveRecipient = row.direct && liveDirectAgentId(row.direct);
-	const offer = actions.secrets?.offer;
+	const serverOffer = actions.serverOnce?.offers?.offer;
+	const project = useStore((state) => serverOffer && recipient ? serverProjectFor(profile, recipient, state) : undefined);
+	const offer = project ? serverOffer : actions.secrets?.offer;
 	const compose = useWorkConversationStore((state) => state.compose);
 	const place = conversationOf(key);
 	const focusRequested = typeof compose === "string" ? compose === row.key
@@ -743,7 +754,7 @@ function DirectTimeline({
 									granted={granted}
 									extraControl={offer && recipient && (
 										<WorkGiveSecret
-											key={recipient}
+											key={JSON.stringify([profile, recipient, project])}
 											prepare={() => offer(key, recipient)}
 											kept={actions.secrets?.kept && (async () => actions.secrets?.kept?.(key, { agentId: recipient }))}
 											refresh={() => void actions.refreshMessages?.(key)}

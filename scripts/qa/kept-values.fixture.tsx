@@ -19,7 +19,8 @@ document.documentElement.lang = lang;
 const PROJECT = "/Users/dev/atlas/.git";
 let values = [
 	{ id: "a", label: "Registry, publish only", project: PROJECT, lastGiven: { atMs: Date.now() - 7_200_000, agent: "release-fix" } },
-	{ id: "b", label: "Staging database", project: PROJECT, ...(scene === "left" ? { removing: true } : {}) },
+	{ id: "b", label: "Staging database", project: PROJECT, ...(scene === "left" ? { removing: true } : {}),
+		...(scene === "server-pending" ? { project: "/srv/atlas", computer: "deploy@staging.example:22", removing: true, pendingUntilMs: Date.now() + 3_600_000 } : {}) },
 ];
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
 const original = bridge.invoke.bind(bridge);

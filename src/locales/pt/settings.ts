@@ -835,6 +835,7 @@ export const settings: Record<string, string> = {
 	"settings.privacy.kept.replace": "Substituir",
 	"settings.privacy.kept.forget": "Esquecer",
 	"settings.privacy.kept.forgetConfirm": "Esquecer “{label}”? Os agentes que ainda o têm também o perderão.",
+	"settings.privacy.kept.forgetServer": "Esquecer “{label}” aqui? Se {computer} estiver offline, os agentes desse servidor ainda poderão usar o valor até ele expirar.",
 	"settings.privacy.kept.forgotten": "Esquecido no Dure. Para desativar a chave em si, revogue-a onde foi criada.",
 	"settings.privacy.kept.notRemoved": "não foi possível remover",
 	"settings.privacy.kept.project": "Projeto",

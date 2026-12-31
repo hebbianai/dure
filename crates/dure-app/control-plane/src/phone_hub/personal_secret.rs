@@ -22,7 +22,7 @@
 //! phone hub, and nothing logs its body. Its other requests are the
 //! person's, which any process of the person's may send over that socket
 //! as it may `team.personal_command`. A remote desktop uses a dedicated
-//! verified gateway for a typed answer to an exact card (#4625).
+//! verified gateway for one answer, offer or revocation (#4625).
 //!
 //! Only a timed offer permits repeated releases. Every value goes on take-back,
 //! at its deadline, or when this backend stops. A value the app kept for the
@@ -149,8 +149,7 @@ struct Given {
     given_at_ms: i64,
     deadline: Option<waiting::Deadline>,
     record_end: Option<waiting::OnEnd>,
-    /// The kept entry it was given from.
-    entry: Option<EntryId>,
+    origin: Origin,
     state: Holding,
 }
 
@@ -401,7 +400,7 @@ struct Release {
     value: HeldValue,
     offered_command: Option<String>,
     deadline: Option<waiting::Deadline>,
-    entry: Option<EntryId>,
+    origin: Origin,
     at_ms: i64,
 }
 
@@ -409,7 +408,11 @@ enum Claim {
     Ask,
     Waiting(Value),
     Release(Release),
-    TimedOffer { message: ResourceId, at_ms: i64 },
+    TimedOffer {
+        message: ResourceId,
+        at_ms: i64,
+        project: Option<String>,
+    },
 }
 
 impl Secrets {
@@ -453,13 +456,19 @@ impl Secrets {
         preview: Option<server::Preview<'_>>,
     ) -> Result<Slot, SecretRefusal> {
         let (mut kept, now_ms) = self.0.kept();
-        if preview.is_some_and(|shown| !shown.allows(now_ms, &given)) {
+        if preview.is_some_and(|shown| !shown.matches(&given))
+            || given
+                .origin
+                .latest_start_ms
+                .is_some_and(|limit| now_ms > limit)
+        {
             return Err(SecretRefusal::TargetUnavailable);
         }
         if kept.iter().any(|it| it.is(&given.conversation, given.seq)) {
             return Err(SecretRefusal::SettledCard);
         }
         if given
+            .origin
             .entry
             .as_ref()
             .is_some_and(|entry| self.entry_ended(entry))
@@ -528,7 +537,7 @@ impl Secrets {
         agent: &str,
         label: Option<&str>,
         deadline_ms: Option<i64>,
-        value: &str,
+        (value, entry): (&str, Option<&EntryId>),
     ) -> Repeat {
         let (kept, _) = self.0.kept();
         let Some(it) = kept.iter().find(|it| it.is(conversation, seq)) else {
@@ -546,6 +555,7 @@ impl Secrets {
         if purpose
             && it.deadline.map(|d| d.at_ms) == deadline_ms
             && it.agent.as_str() == agent
+            && it.origin.entry.as_ref() == entry
             && held.text() == value
         {
             Repeat::Same
@@ -638,6 +648,7 @@ impl Secrets {
             return Ok(Claim::TimedOffer {
                 message: it.message.clone(),
                 at_ms,
+                project: it.origin.server_project.clone(),
             });
         }
         let Holding::Ready(value) = std::mem::replace(&mut it.state, Holding::Releasing) else {
@@ -652,7 +663,7 @@ impl Secrets {
             message: it.message.clone(),
             offered_command: offered.then(|| run.command.clone()),
             deadline: it.deadline,
-            entry: it.entry.clone(),
+            origin: it.origin.clone(),
             value,
             at_ms,
         }))
@@ -705,7 +716,7 @@ impl Secrets {
         let (mut kept, now_ms) = self.0.kept();
         let ended = kept
             .iter_mut()
-            .filter(|it| it.entry.as_ref() == Some(&entry) && it.active())
+            .filter(|it| it.origin.entry.as_ref() == Some(&entry) && it.active())
             .map(|it| it.end(Ended::TakenBack, now_ms))
             .collect();
         let mut entries = lock(&self.0.ended_entries);
@@ -790,22 +801,42 @@ async fn recorded_project(state: &ServiceState, agent: &AgentRef) -> Option<(Str
     Some((sender.name, project))
 }
 
-/// The entry a value for `agent` comes from, if it is kept. Neither a kept
-/// value nor one the person asked to keep is given to an agent that has left
-/// the project it was meant for.
-async fn kept_entry(
+/// What must still hold when an agent comes to collect a value. Only
+/// server gives have a latest start and a server project to check.
+#[derive(Clone, Default)]
+struct Origin {
+    entry: Option<EntryId>,
+    server_project: Option<String>,
+    latest_start_ms: Option<i64>,
+}
+
+async fn origin(
     state: &ServiceState,
     agent: &AgentRef,
     kept: Option<Kept>,
-) -> Result<Option<EntryId>, SecretRefusal> {
-    let Some(kept) = kept else { return Ok(None) };
-    let project = recorded_project(state, agent)
-        .await
-        .map(|(_, project)| project);
+    latest_start_ms: Option<i64>,
+) -> Result<Origin, SecretRefusal> {
+    let Some(kept) = kept else {
+        return Ok(Origin {
+            latest_start_ms,
+            ..Origin::default()
+        });
+    };
+    let project = if latest_start_ms.is_some() {
+        server::project(state, agent).await
+    } else {
+        recorded_project(state, agent)
+            .await
+            .map(|(_, project)| project)
+    };
     if kept.project.is_none() || kept.project != project {
         return Err(SecretRefusal::TargetUnavailable);
     }
-    Ok(kept.entry)
+    Ok(Origin {
+        entry: kept.entry,
+        server_project: latest_start_ms.and(project),
+        latest_start_ms,
+    })
 }
 
 #[derive(Deserialize)]
@@ -860,11 +891,17 @@ pub(crate) async fn dispatch(
     request_id: &str,
     required: &[String],
 ) -> Result<Value, BackendDispatchError> {
+    let server_kept = required
+        .iter()
+        .any(|name| name == dure_backend_client::SERVER_KEPT);
     if required
         .iter()
         .any(|name| name == dure_backend_client::SERVER_ONCE)
     {
-        return server::dispatch(state, body).await;
+        return server::dispatch(state, body, server_kept).await;
+    }
+    if server_kept {
+        return Err(invalid("request"));
     }
     let request = Request::deserialize(body).map_err(|_| invalid("request"))?;
     // The app names one capability a request. A backend with this one has the rest.
@@ -936,14 +973,7 @@ pub(crate) async fn dispatch(
         Request {
             end_kept: Some(entry),
             ..
-        } => {
-            let ended = secrets(state).end_entry(entry);
-            state.phone_hub.personal_progress.invalidate();
-            for receipt in ended {
-                receipt.saved().await?;
-            }
-            Ok(json!({"schemaVersion":1, "ended":true}))
-        }
+        } => end_kept(state, entry).await,
         Request {
             preview: Some(check),
             kept,
@@ -954,7 +984,7 @@ pub(crate) async fn dispatch(
             kept,
             ..
         } if timed_offer || (send_first && give.deadline_ms.is_none()) => {
-            offer::give(state, give, kept, request_id).await
+            offer::give(state, give, kept, request_id, None).await
         }
         Request {
             offer: Some(card), ..
@@ -1014,6 +1044,15 @@ pub(crate) async fn dispatch(
         }
         _ => Err(invalid("request")),
     }
+}
+
+async fn end_kept(state: &ServiceState, entry: EntryId) -> Result<Value, BackendDispatchError> {
+    let ended = secrets(state).end_entry(entry);
+    state.phone_hub.personal_progress.invalidate();
+    for receipt in ended {
+        receipt.saved().await?;
+    }
+    Ok(json!({"schemaVersion":1, "ended":true}))
 }
 
 fn timed_status(
@@ -1141,7 +1180,11 @@ async fn run_command(
         .claim(&run, &agent_ref, required)
         .map_err(refused)?
     {
-        Claim::TimedOffer { message, at_ms } => {
+        Claim::TimedOffer {
+            message,
+            at_ms,
+            project,
+        } => {
             opened
                 .use_secret(message.clone(), at_ms, Some(run.command))
                 .await
@@ -1153,6 +1196,7 @@ async fn run_command(
             if current.agent_id != agent.agent_id || current_root != root {
                 return Err(refused("not_the_agent"));
             }
+            server::check_project(state, &agent_ref, project).await?;
             return secrets(state).deliver_offer(message, &agent_ref);
         }
         Claim::Release(release) => {
@@ -1165,6 +1209,7 @@ async fn run_command(
                 .await;
             state.phone_hub.personal_progress.invalidate();
             result.map_err(personal_error)?;
+            server::check_project(state, &agent_ref, release.origin.server_project).await?;
             // A release is consumed at authorization, even if the store
             // takes so long that delivery must be withheld.
             if let Some(deadline) = release.deadline {
@@ -1172,6 +1217,7 @@ async fn run_command(
             }
             // Its entry was forgotten while the release was recorded.
             if release
+                .origin
                 .entry
                 .is_some_and(|entry| secrets(state).entry_ended(&entry))
             {
@@ -1432,7 +1478,7 @@ mod tests {
             given_at_ms: 0,
             deadline: None,
             record_end: None,
-            entry: None,
+            origin: Origin::default(),
             state: Holding::Pending(ClientId::new("pending").unwrap()),
         }
     }

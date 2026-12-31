@@ -329,7 +329,6 @@ export interface TeamHeldSecret {
 	endedAtMs?: number;
 }
 
-/** The resolved recipient and the action for this recipient alone. */
 /** A password or key kept on this computer for a project (#4625): what is
  * told of it, never the value. */
 export interface KeptValue {
@@ -341,6 +340,9 @@ export interface KeptValue {
 	lastGiven?: { atMs: number; agent: string };
 	/** Forgotten, and its value could not be removed yet. */
 	removing?: true;
+	computer?: string;
+	/** Latest possible remote use while a removal awaits confirmation. */
+	pendingUntilMs?: number;
 }
 
 /** What the person gives: a typed value, one to keep too under the label
@@ -354,7 +356,15 @@ export type SecretTarget = { seq: number } | { agentId: string };
 /** The kept values of an agent's project; `undefined` where none can be. */
 export type KeptChoices = TeamOutcome<{ project: string; values: readonly KeptValue[] }> | undefined;
 
+/** The login and project checked when opening a server form. */
+export interface ServerProject {
+	computer: string;
+	project: string;
+	kept?: KeptChoices;
+}
+
 export interface SecretOffer {
+	server?: ServerProject;
 	agent: string;
 	clock?: { nowMs: number; received: number };
 	give(label: string, secret: GivenSecret, deadlineMs?: number): Promise<TeamOutcome>;
@@ -367,6 +377,8 @@ export function supportsSecretUntil(support?: SecretSupport) {
 }
 
 export interface SentSecret {
+	/** A server offer is taken back on the connection it was read from. */
+	takeBack?: () => Promise<TeamOutcome>;
 	phoneName?: string;
 	label: string;
 	command?: string;
@@ -711,9 +723,11 @@ export interface ServerCard {
 }
 
 export type ServerAction = { inspect: Record<string, never> } | { takeBack: Record<string, never> }
-	| { give: { value: string; submissionId: string; latestStartMs: number } };
+	| { give: { value: GivenSecret; submissionId: string; latestStartMs: number } };
 
 export interface ServerPreview {
+	server?: ServerProject;
+	notice?: TeamNotice;
 	nowMs: number;
 	binding: string;
 	ready: boolean;
@@ -760,7 +774,7 @@ export interface TeamChannelsActions {
 	 * it, a secret card shows its words and where to give it. */
 	secrets?: TeamSecretActions;
 	/** Only desktop Work can ask the server directly for a checked preview. */
-	serverOnce?: { profile: string; exchange: ServerOnce };
+	serverOnce?: { profile: string; exchange: ServerOnce; offers?: Pick<TeamSecretActions, "offer" | "sent"> };
 	/** Whether this server lists a directly paired phone allowed to answer. */
 	watchAnsweringPhone?(tell: (allowed: boolean) => void): () => void;
 	markRead(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;

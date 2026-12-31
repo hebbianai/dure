@@ -2,7 +2,7 @@ import { useEffect, useReducer, useState } from "react";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { t } from "@/lib/i18n";
 import { projectName } from "@/lib/team/projectDecisions";
-import type { ConversationKey, KeptChoices, KeptValue, SecretTarget, TeamOutcome, TeamSecretActions } from "@/lib/team/teamModel";
+import type { ConversationKey, KeptChoices, KeptValue, SecretTarget, ServerProject, TeamOutcome, TeamSecretActions } from "@/lib/team/teamModel";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 
 /** What is kept for the project of the agent asked about, and a way to read it
@@ -30,7 +30,12 @@ export const keptFailed = (outcome: TeamOutcome) =>
 	!outcome.taken && outcome.notice.reason.startsWith("hosting.kept_");
 
 /** Who asks, for which project and on which computer. */
-export function KeptAsker({ agent, choices }: { agent: string; choices: KeptChoices }) {
+export function KeptAsker({ agent, choices, server }: { agent: string; choices: KeptChoices; server?: ServerProject }) {
+	if (server) return (
+		<p className="m-0 [overflow-wrap:anywhere]">
+			<bdi>{agent}</bdi> · <bdi>{server.computer}</bdi> · <bdi>{server.project}</bdi>
+		</p>
+	);
 	if (!choices?.taken) return null;
 	return (
 		<p className="m-0 [overflow-wrap:anywhere]">

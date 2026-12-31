@@ -150,6 +150,7 @@ export const team: Record<string, string> = {
 	"team.secret.serverChanged": "Dure 无法确认 {server} 或该请求，因此未提供任何值。请重新连接 {server}，然后再次检查请求。",
 	"team.secret.serverCheck": "Dure 无法确认 {server} 是否已收到该值。再次提供前，请先查看智能体的下一条消息。",
 	"team.secret.serverTakeBack": "Dure 无法确认是否已收回。命令在 {time} 前仍可使用该值。",
+	"team.secret.serverPending": "智能体可能仍能使用该值，直到 {time}。",
 	"team.secret.serverUnavailable": "Dure 无法连接到 {server} 进行检查。请再次检查。",
 	"team.secret.serverMayUse": "Dure 无法确认 {server} 是否已收到该值。如果已收到，命令最晚可使用该值至 {time}。",
 	"team.secret.server": "这台电脑无法向 {server} 上的代理提供密码或密钥。",

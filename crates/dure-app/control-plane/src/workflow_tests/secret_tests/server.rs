@@ -1,5 +1,5 @@
 use super::*;
-use dure_backend_client::SERVER_ONCE;
+use dure_backend_client::{SERVER_KEPT, SERVER_ONCE};
 
 async fn preview(state: &ServiceState) -> Value {
     let card = asked(state).await;
@@ -183,3 +183,168 @@ async fn take_back_before_a_delayed_give_is_never_confirmed_and_the_cutoff_holds
 
 #[cfg(target_os = "linux")]
 mod ssh;
+
+const ENTRY: &str = "0123456789abcdef0123456789abcdef";
+const PROJECT: &str = "/work/lookup";
+
+async fn remote(state: &ServiceState, mut body: Value) -> Result<Value, BackendDispatchError> {
+    body["schemaVersion"] = json!(1);
+    body["generation"] = json!(state.descriptor.generation);
+    personal_secret::dispatch(
+        state,
+        None,
+        &body,
+        "request",
+        &[SERVER_ONCE.to_owned(), SERVER_KEPT.to_owned()],
+    )
+    .await
+}
+
+fn ahead(target: &Value, once: bool) -> Value {
+    let mut body = offers::offer(target, "npm token");
+    if !once {
+        body["sendFirst"]["deadlineMs"] = json!(NOW_MS + 7_200_000);
+    }
+    body["latestStartMs"] = json!(NOW_MS);
+    body["submissionId"] = json!("ahead");
+    body["kept"] = json!({"entry":ENTRY, "project":PROJECT});
+    body
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_entry_covers_its_card_and_timed_offer_and_ends_both() {
+    let (root, state) = setup().await;
+    let mut request = preview(&state).await;
+    assert!(
+        send(&state, &request)
+            .await
+            .unwrap()
+            .get("project")
+            .is_none()
+    );
+    assert_eq!(
+        remote(&state, request.clone()).await.unwrap()["project"],
+        PROJECT
+    );
+    request["action"] =
+        json!({"give":{"value":MARKER,"submissionId":"first","latestStartMs":NOW_MS}});
+    request["kept"] = json!({"project":PROJECT, "entry":ENTRY});
+    assert!(send(&state, &request).await.is_err());
+    let result = remote(&state, request.clone()).await.unwrap();
+    assert_eq!(result["held"]["state"], "held");
+    assert!(!result.to_string().contains(ENTRY));
+    let card = &request["card"];
+    let reference = json!({"conversation":card["conversation"],"seq":card["seq"]});
+    assert!(remote(&state, json!({"offer":reference})).await.is_err());
+    assert!(remote(&state, json!({"takeBack":reference})).await.is_err());
+    let other = offers::direct(&state, OTHER).await;
+    let preview = remote(&state, json!({"preview":other})).await.unwrap();
+    assert_eq!(preview["project"], PROJECT);
+    assert!(preview["agentName"].is_string());
+    let result = remote(&state, ahead(&other, false)).await.unwrap();
+    let seq = &result["accepted"]["seq"];
+    assert!(seq.is_u64());
+    let read = json!({"offer":{"conversation":other["conversation"], "seq":seq, "until":true}});
+    assert_eq!(
+        remote(&state, read.clone()).await.unwrap()["cards"][0]["state"],
+        "held"
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            remote(&state, json!({"endKept":ENTRY})).await.unwrap()["ended"],
+            true
+        );
+    }
+    assert_eq!(
+        remote(&state, read).await.unwrap()["cards"][0]["state"],
+        "taken_back"
+    );
+    request["action"] = json!({"inspect":{}});
+    request.as_object_mut().unwrap().remove("kept");
+    assert_eq!(
+        remote(&state, request).await.unwrap()["held"]["state"],
+        "taken_back"
+    );
+    assert!(secret(&state, Some(300), lead_run()).await.unwrap()["value"].is_null());
+    check_files(root.path(), MARKER.as_bytes());
+    check_files(root.path(), ENTRY.as_bytes());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_blocks_both_new_and_outstanding_gives() {
+    for card in [true, false] {
+        let (_root, state) = setup().await;
+        let body = if card {
+            let mut request = preview(&state).await;
+            request["action"] =
+                json!({"give":{"value":MARKER,"submissionId":"first","latestStartMs":NOW_MS}});
+            request["kept"] = json!({"project":PROJECT, "entry":ENTRY});
+            request
+        } else {
+            ahead(&offers::direct(&state, LEAD).await, false)
+        };
+        let mut changed = body.clone();
+        changed["kept"]["project"] = json!("/work/site");
+        assert!(
+            !remote(&state, changed)
+                .await
+                .is_ok_and(|reply| reply["refused"].is_null())
+        );
+        let receipt = remote(&state, body).await.unwrap();
+        assert!(receipt["held"].is_object() || receipt["accepted"].is_object());
+        let id = ProjectIdV1::new("lookup-project").unwrap();
+        let mut project = state.store.project(&id).await.unwrap().unwrap();
+        project.root_path = "/work/site".into();
+        project.updated_at_ms += 1;
+        state.store.upsert_project(&project).await.unwrap();
+        assert!(timed_offers::attempt(&state, "npm publish").await.is_err());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revocation_blocks_a_delayed_offer_and_a_pending_release() {
+    for pause_release in [false, true] {
+        let (_root, state) = setup().await;
+        let target = offers::direct(&state, LEAD).await;
+        let gate = Arc::new(tokio::sync::Barrier::new(2));
+        let end = async {
+            tokio::time::timeout(HANG_DEADLINE, gate.wait())
+                .await
+                .unwrap();
+            assert_eq!(
+                remote(&state, json!({"endKept":ENTRY})).await.unwrap()["ended"],
+                true
+            );
+            gate.wait().await;
+        };
+        let post = ahead(&target, false);
+        if pause_release {
+            assert!(remote(&state, post).await.unwrap()["accepted"].is_object());
+            state.phone_hub.secrets.test().pause_use = Some(gate.clone());
+            let (release, ()) = tokio::join!(timed_offers::attempt(&state, "npm publish"), end);
+            assert!(release.is_err());
+        } else {
+            state.phone_hub.secrets.test().pause_give = Some(gate.clone());
+            let (give, ()) = tokio::join!(remote(&state, post), end);
+            assert!(give.unwrap()["refused"].is_object());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_offer_checks_admission_and_allows_only_one_use_for_once() {
+    let (_root, state) = setup().await;
+    let target = offers::direct(&state, LEAD).await;
+    let post = ahead(&target, true);
+    let mut late = post.clone();
+    late["latestStartMs"] = json!(NOW_MS - 1);
+    assert!(remote(&state, late).await.unwrap()["refused"].is_object());
+    let first = remote(&state, post.clone()).await.unwrap();
+    assert!(first["accepted"]["seq"].is_u64());
+    assert_eq!(remote(&state, post).await.unwrap(), first);
+    assert_eq!(
+        timed_offers::attempt(&state, "first").await.unwrap()["value"],
+        MARKER
+    );
+    assert!(timed_offers::attempt(&state, "second").await.unwrap()["value"].is_null());
+}

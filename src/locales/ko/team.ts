@@ -150,6 +150,7 @@ export const team: Record<string, string> = {
 	"team.secret.serverChanged": "{server} 또는 요청을 확인하지 못해 아무것도 주지 않았습니다. {server}에 다시 연결한 뒤 요청을 다시 확인하세요.",
 	"team.secret.serverCheck": "{server}에 전달되었는지 확인할 수 없습니다. 다시 주기 전에 에이전트의 다음 메시지를 확인하세요.",
 	"team.secret.serverTakeBack": "되돌려 받았는지 Dure가 확인하지 못했습니다. 명령이 {time}까지 값을 쓸 수 있습니다.",
+	"team.secret.serverPending": "에이전트가 {time}까지 계속 쓸 수 있습니다.",
 	"team.secret.serverUnavailable": "{server}에 연결하지 못해 확인하지 못했습니다. 다시 확인하세요.",
 	"team.secret.serverMayUse": "{server}에 전달되었는지 Dure가 확인하지 못했습니다. 전달되었다면 명령이 늦어도 {time}까지 값을 쓸 수 있습니다.",
 	"team.secret.server": "이 컴퓨터에서는 {server}의 에이전트에게 비밀번호나 키를 줄 수 없습니다.",

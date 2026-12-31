@@ -58,6 +58,7 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.add": "プロジェクトを追加",
 	"spaces.locations.removeKeepsDisk": "プロジェクトのフォルダーとワークツリーはディスクから削除されません。",
 	"spaces.locations.removeForgetsKept": "Dureから最後のローカルコピーを削除すると、保管したパスワードとキーも消去されます。",
+	"spaces.locations.removeServerKept": "このサーバー上のプロジェクトのためにここに保管したパスワードとキーも消去します。",
 	"spaces.locations.removeKeptLeft": "プロジェクトは削除しましたが、一部のパスワードやキーがこのコンピューターに残っている可能性があります。",
 	"spaces.locations.removeKillFailed": "一部のセッションを終了できなかったため、プロジェクトを保持しました。\n{error}",
 	"spaces.locations.noMatches": "一致するプロジェクトがありません",

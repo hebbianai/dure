@@ -834,6 +834,7 @@ export const settings: Record<string, string> = {
 	"settings.privacy.kept.replace": "替换",
 	"settings.privacy.kept.forget": "清除",
 	"settings.privacy.kept.forgetConfirm": "要清除“{label}”吗？仍持有它的智能体也将无法使用。",
+	"settings.privacy.kept.forgetServer": "要在此清除“{label}”吗？如果 {computer} 离线，该服务器上的智能体可能仍能使用该值，直到它过期。",
 	"settings.privacy.kept.forgotten": "已从 Dure 清除。要停用密钥本身，请在创建它的地方吊销。",
 	"settings.privacy.kept.notRemoved": "无法移除",
 	"settings.privacy.kept.project": "项目",

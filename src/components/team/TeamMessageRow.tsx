@@ -243,7 +243,7 @@ export function TeamMessageRow({
 		setNotice(undefined);
 		setMode("confirmTakeDown");
 	};
-	const sentSecret = message.author === viewer && actions.secrets?.sent && isSentSecret(message);
+	const sentSecret = message.author === viewer && (actions.secrets?.sent || actions.serverOnce?.offers?.sent) && isSentSecret(message);
 	// Its agent never got it, or may not have.
 	const missed = message.notDelivered?.some(({ reason }) => canSendAgain(reason)) === true;
 	// Where its words stand below again for an agent, what became of them is

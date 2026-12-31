@@ -16,6 +16,7 @@ vi.mock("@/lib/ipc/keptValues", async (original) => ({
 }));
 
 import { KeptValuesSection } from "@/components/settings/KeptValuesSection";
+import { untilTime } from "@/components/team/SecretLifetime";
 import { t } from "@/lib/i18n";
 import type { KeptValue } from "@/lib/team/teamModel";
 import { useStore } from "@/store";
@@ -53,6 +54,31 @@ describe("Settings › Kept passwords and keys (#4625)", () => {
 		press("common.retry");
 		await waitFor(() => expect(mocks.forget).toHaveBeenCalledWith(token.id));
 		expect(screen.queryByText(t("settings.privacy.kept.forgotten"))).toBeNull();
+	});
+
+	it("keeps the verified login, project and possible remote expiry on a retry after reopening", async () => {
+		const pendingUntilMs = Date.now() + 3_600_000;
+		const value = { ...token, computer: "deploy@stage:22", project: "/srv/atlas" };
+		mocks.keeps.mockResolvedValue(false);
+		mocks.list.mockResolvedValue({ taken: true, values: [value] });
+		mocks.forget.mockResolvedValue({ taken: true, left: 1 });
+		render(<KeptValuesSection />);
+		await screen.findByText("Release token");
+		press("settings.privacy.kept.forget");
+		expect(screen.getByRole("alertdialog").textContent).toContain(value.computer);
+		mocks.list.mockResolvedValue({ taken: true, values: [{ ...value, removing: true, pendingUntilMs }] });
+		press("settings.privacy.kept.forget");
+		await screen.findByRole("button", { name: t("common.retry") });
+		cleanup();
+		render(<KeptValuesSection />);
+		await screen.findByRole("button", { name: t("common.retry") });
+		expect(document.body.textContent).toContain("/srv/atlas · deploy@stage:22");
+		expect(document.body.textContent).toContain(t("team.secret.serverPending", { time: untilTime(pendingUntilMs) }));
+		mocks.forget.mockResolvedValue({ taken: true, left: 0 });
+		mocks.list.mockResolvedValue({ taken: true, values: [] });
+		press("common.retry");
+		await waitFor(() => expect(screen.queryByText("Release token")).toBeNull());
+		expect(mocks.forget).toHaveBeenCalledTimes(2);
 	});
 
 	it("replaces a value and adds one ahead, without keeping either on the page", async () => {

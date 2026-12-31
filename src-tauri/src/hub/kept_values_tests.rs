@@ -13,6 +13,7 @@ fn kept_in(root: &Path, keystore: Keystore) -> KeptValues {
     KeptValues {
         root: root.to_path_buf(),
         keystore,
+        server: None,
     }
 }
 
@@ -261,6 +262,36 @@ impl Desk for Backend {
         Ok(self.kept.clone())
     }
 
+    fn server(&self, _: &str) -> Result<Server, TeamError> {
+        if self.away {
+            Err(TeamError::unreachable())
+        } else {
+            Ok(server())
+        }
+    }
+
+    async fn end_server(&self, server: &Server, id: &str) -> bool {
+        let key = self
+            .kept
+            .at(Some(server.clone()))
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|it| it.id == id)
+            .unwrap()
+            .store_key();
+        assert_eq!(
+            self.kept.keystore.read(Item::Kept(&key)).err(),
+            Some(KeystoreError::Missing)
+        );
+        self.seen.lock().unwrap().push(("server", id.to_owned()));
+        !self.away
+            && self.ends
+            && self
+                .server(&server.profile)
+                .is_ok_and(|proved| &proved == server)
+    }
+
     async fn ask(&self, body: Wiped) -> Result<Value, TeamError> {
         let kinds = ["preview", "give", "endKept"];
         let kind = kinds.into_iter().find(|it| body.0.get(it).is_some());
@@ -470,7 +501,11 @@ async fn a_removed_project_tells_what_is_left() {
     let id = kept.keep(&project_of(&folder), "npm token", VALUE).unwrap();
     let removes = |others: Vec<String>| {
         let folder = folder.clone();
-        KeptRequest::ForgetProject { folder, others }
+        KeptRequest::ForgetProject {
+            folder,
+            others,
+            profile: None,
+        }
     };
     let mut desk = Backend::new(&kept);
     // Another project of the app shares it.
@@ -541,4 +576,172 @@ fn a_store_that_refuses_keeps_nothing_new_and_leaves_what_it_could_not_remove() 
     allow(0o700);
     kept.drop_value(&id).unwrap();
     assert!(kept.list().unwrap().iter().all(|it| it.id != id));
+}
+
+fn server() -> Server {
+    Server {
+        profile: "build".into(),
+        identity: "proved-login".into(),
+        computer: "deploy@build".into(),
+    }
+}
+
+fn save_on_server(kept: &KeptValues, until: u64) -> String {
+    let typed = Wiped::new(json!({"action":{"give":{"value":VALUE}}}));
+    let (body, id, problem) = kept
+        .prepare(SITE, choice(SITE, None, Some("token")), typed, until)
+        .ok()
+        .unwrap();
+    let id = id.unwrap();
+    assert_eq!(problem, None);
+    assert!(body.0["action"]["give"]["value"] == VALUE);
+    assert_eq!(body.0["kept"], json!({"project":SITE,"entry":&id}));
+    id
+}
+
+#[test]
+fn only_the_proved_login_and_recorded_folder_can_reuse_a_server_entry() {
+    let (_root, local) = kept();
+    let there = local.at(Some(server()));
+    let until = now_ms() + 10_000;
+    let id = save_on_server(&there, until);
+    // Before a reply arrives, close the app and open it again.
+    let reopened = kept_in(&local.root, local.keystore.clone());
+    assert!(!reopened.root.join(LIST).exists());
+    assert!(!std::fs::read_to_string(reopened.root.join(SERVERS))
+        .unwrap()
+        .contains(VALUE));
+    let listed = reopened.listed(None).unwrap();
+    assert!(!listed.to_string().contains(VALUE));
+    assert!(!listed.to_string().contains("proved-login"));
+    assert_eq!(listed["values"][0]["computer"], "deploy@build");
+    let profiles = [
+        None,
+        Some(Server {
+            identity: "other-account-or-host".into(),
+            ..server()
+        }),
+        Some(Server {
+            profile: "other".into(),
+            ..server()
+        }),
+    ];
+    for profile in profiles {
+        let other = reopened.at(profile);
+        assert_eq!(
+            other.listed(Some(SITE.into())).unwrap()["values"],
+            json!([])
+        );
+        assert_eq!(other.value(&id, SITE).err(), Some(Trouble::Gone));
+        other.keep(SITE, "token", "different-value").unwrap();
+    }
+    let same_login = reopened.at(Some(Server {
+        computer: "new display".into(),
+        ..server()
+    }));
+    let offer = || Wiped::new(json!({"sendFirst":{"label":"Build"}}));
+    let saved = || choice(SITE, Some(&id), None);
+    assert_eq!(
+        same_login.prepare(SHOP, saved(), offer(), until).err(),
+        Some(Trouble::Moved)
+    );
+    assert_eq!(same_login.value(&id, SHOP).err(), Some(Trouble::Gone));
+    let (sent, _, _) = same_login
+        .prepare(SITE, saved(), offer(), until - 1)
+        .ok()
+        .unwrap();
+    assert!(sent.0["sendFirst"]["value"] == VALUE);
+    assert_eq!(sent.0["kept"]["entry"], id);
+    assert_eq!(same_login.list().unwrap()[0].until_ms, Some(until));
+    there
+        .edit(&id, |entry| entry.project = SHOP.into())
+        .unwrap();
+    assert_eq!(there.value(&id, SHOP).err(), Some(Trouble::Gone));
+    there
+        .edit(&id, |entry| entry.project = SITE.into())
+        .unwrap();
+    there.retire(|_| true).unwrap();
+    assert_eq!(
+        same_login.prepare(SITE, saved(), offer(), until).err(),
+        Some(Trouble::Gone)
+    );
+}
+
+#[tokio::test]
+async fn offline_forget_and_replace_delete_here_and_retry_only_the_old_id_after_restart() {
+    for replace in [false, true] {
+        let (_root, local) = kept();
+        let there = local.at(Some(server()));
+        let until = now_ms() + 60_000;
+        let id = save_on_server(&there, until);
+        let mut desk = Backend::new(&local);
+        desk.away = true;
+        let request = if replace {
+            KeptRequest::Replace {
+                id: id.clone(),
+                value: "replacement".into(),
+            }
+        } else {
+            KeptRequest::Forget { id: id.clone() }
+        };
+        assert_eq!(manage(&desk, request).await.ok().unwrap()["left"], 1);
+        let restarted = Backend::new(&kept_in(&local.root, local.keystore.clone()));
+        let list = manage(&restarted, KeptRequest::List { target: None })
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(list["values"][0]["pendingUntilMs"], until);
+        assert_eq!(list["values"][0]["removing"], true);
+        assert_eq!(
+            there.listed(Some(SITE.into())).unwrap()["values"]
+                .as_array()
+                .unwrap()
+                .len(),
+            usize::from(replace)
+        );
+        assert_eq!(
+            manage(&restarted, KeptRequest::Forget { id: id.clone() })
+                .await
+                .ok()
+                .unwrap()["left"],
+            0
+        );
+        assert_eq!(*restarted.seen.lock().unwrap(), [("server", id)]);
+        let after = there.list().unwrap();
+        assert_eq!(after.len(), usize::from(replace));
+        if replace {
+            assert_eq!(after[0].until_ms, None);
+            assert!(there.value(&after[0].id, SITE).unwrap().as_slice() == b"replacement");
+        }
+    }
+}
+
+#[tokio::test]
+async fn removing_a_server_project_needs_its_proof_and_keeps_other_logins_separate() {
+    let (_root, local) = kept();
+    let there = local.at(Some(server()));
+    let id = save_on_server(&there, now_ms() + 60_000);
+    let other = local.at(Some(Server {
+        identity: "old-login".into(),
+        ..server()
+    }));
+    let earlier = save_on_server(&other, now_ms() + 60_000);
+    let remove = || KeptRequest::ForgetProject {
+        folder: SITE.into(),
+        profile: Some("build".into()),
+        others: vec![],
+    };
+    let mut desk = Backend::new(&local);
+    desk.away = true;
+    assert_eq!(manage(&desk, remove()).await.ok().unwrap()["left"], 2);
+    assert!(there.value(&id, SITE).is_ok());
+    desk.away = false;
+    desk.ends = false;
+    assert_eq!(manage(&desk, remove()).await.ok().unwrap()["left"], 2);
+    assert_eq!(*desk.seen.lock().unwrap(), [("server", id.clone())]);
+    assert!(other.value(&earlier, SITE).is_ok());
+    there.edit(&id, |entry| entry.until_ms = Some(1)).unwrap();
+    let remaining = local.listed(None).unwrap();
+    assert_eq!(remaining["values"].as_array().unwrap().len(), 1);
+    assert!(there.list().unwrap().is_empty());
 }

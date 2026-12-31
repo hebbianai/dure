@@ -840,6 +840,7 @@ export const settingsEnglishTranslations = {
 	"settings.privacy.kept.replace": "Replace",
 	"settings.privacy.kept.forget": "Forget",
 	"settings.privacy.kept.forgetConfirm": "Forget “{label}”? Agents that still have it lose it too.",
+	"settings.privacy.kept.forgetServer": "Forget “{label}” here? If {computer} is offline, agents there may still use it until it expires.",
 	"settings.privacy.kept.forgotten": "Forgotten in Dure. To stop the key itself, revoke it where it was made.",
 	"settings.privacy.kept.notRemoved": "couldn't be removed",
 	"settings.privacy.kept.project": "Project",

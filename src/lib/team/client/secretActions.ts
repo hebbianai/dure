@@ -5,7 +5,7 @@ import { readHeldSecrets } from "@/lib/team/client/askContract";
 import { readTeamError } from "@/lib/team/client/contract";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
 import { count, type Document, each, moment, record, text } from "@/lib/team/client/wireReaders";
-import { conversationOf, type GivenSecret, type KeptChoices, supportsSecretUntil, type TeamOutcome, type TeamSecretActions, type SecretSupport } from "@/lib/team/teamModel";
+import { conversationOf, type GivenSecret, type KeptChoices, type ServerProject, supportsSecretUntil, type TeamOutcome, type TeamSecretActions, type SecretSupport } from "@/lib/team/teamModel";
 
 /** The requests of `team.personal_secret` the person makes, each by the
  * conversation's id on this computer's backend. */
@@ -34,6 +34,14 @@ export interface KeptCalls {
 	give(body: Record<string, unknown>, how: KeptGive): Promise<unknown>;
 }
 
+/** The reference and the value are exclusive when using a kept entry. */
+export function secretParts(secret: GivenSecret): { field: { value?: string }; choice?: KeptGive } {
+	if (typeof secret === "string") return { field: { value: secret } };
+	return "entry" in secret
+		? { field: {}, choice: { shown: secret.project, entry: secret.entry } }
+		: { field: { value: secret.value }, choice: { shown: secret.project, keep: secret.keep } };
+}
+
 /** Gives `secret`: a plain one as ever, one that is or will be kept through
  * the app's store, which puts in the value or keeps it. */
 function handOver(
@@ -43,10 +51,9 @@ function handOver(
 	kept?: KeptCalls,
 ): Promise<unknown> {
 	if (typeof secret === "string") return plain(secret);
-	if (!kept) return Promise.reject(new Error("nothing is kept here"));
-	return "entry" in secret
-		? kept.give({ schemaVersion: 1, ...body({}) }, { shown: secret.project, entry: secret.entry })
-		: kept.give({ schemaVersion: 1, ...body({ value: secret.value }) }, { shown: secret.project, keep: secret.keep });
+	const { field, choice } = secretParts(secret);
+	if (!kept || !choice) return Promise.reject(new Error("nothing is kept here"));
+	return kept.give({ schemaVersion: 1, ...body(field) }, choice);
 }
 
 /** A value given and not kept says so beside that it was given. */
@@ -71,30 +78,34 @@ async function outcome(asked: () => Promise<unknown>, done: (doc: Document) => b
 	return result ? { taken: true } : { taken: false, notice: { reason: "not_held" } };
 }
 
-function sendFirstActions(calls: SecretCalls, support: SecretSupport, kept?: KeptCalls): Pick<TeamSecretActions, "offer" | "check" | "sent"> {
-	const timed = support === "sendFirstUntil";
+/** Bind the give to the preview for this opening. A server also binds
+ * take-back to the exact offer that was read. */
+interface OfferCalls {
+	preview(target: Target): Promise<unknown>;
+	offer: SecretCalls["offer"];
+	prepare(target: Target, reply: Document): {
+		server?: ServerProject;
+		send(label: string, secret: GivenSecret, deadlineMs?: number): Promise<unknown>;
+	} | undefined;
+	takeBack?(conversation: string, seq: number, binding: string): Promise<unknown>;
+}
+
+export function offerActions(calls: OfferCalls, timed: boolean): Pick<TeamSecretActions, "offer" | "sent"> {
 	return {
-		check: (key, seq) => outcome(
-			() => calls.preview({ conversation: conversationOf(key).conversation, seq }),
-			(doc) => doc.ready === true && supportsSecretUntil(support) && moment(doc.nowMs) ? { taken: true, nowMs: doc.nowMs } : doc.ready === true,
-		),
 		offer: async (key, agentId) => {
 			const target = { conversation: conversationOf(key).conversation, agentId };
 			try {
 				const read = readHostDocument(await calls.preview(target), (doc) => ({ doc }));
 				if ("refused" in read) return { taken: false, notice: read.refused };
 				const { ready, agent, nowMs } = read.doc;
-				if (ready !== true || !text(agent) || !agent.trim()) return { taken: false, notice: { reason: "unreadable" } };
+				const prepared = ready === true && calls.prepare(target, read.doc);
+				if (!prepared || !text(agent) || !agent.trim()) return { taken: false, notice: { reason: "unreadable" } };
 				return {
 					taken: true, agent,
+					...(prepared.server && { server: prepared.server }),
 					...(timed && moment(nowMs) ? { clock: { nowMs, received: Date.now() } } : {}),
 					give: (label, secret, deadlineMs) => outcome(
-						() => handOver(
-							secret,
-							(value) => calls.sendFirst(target, label, value, deadlineMs),
-							(value) => ({ sendFirst: { target, label, ...value, ...(deadlineMs !== undefined ? { deadlineMs } : {}) } }),
-							kept,
-						),
+						() => prepared.send(label, secret, deadlineMs),
 						(doc) => {
 							const prior = record(doc.unconfirmed);
 							if (prior?.conversation === target.conversation && count(prior.seq) && prior.seq > 0)
@@ -110,7 +121,11 @@ function sendFirstActions(calls: SecretCalls, support: SecretSupport, kept?: Kep
 		},
 		sent: async (key, seq) => {
 			try {
-				const answer = await calls.offer(conversationOf(key).conversation, seq, timed);
+				const { conversation } = conversationOf(key);
+				const answer = await calls.offer(conversation, seq, timed);
+				const binding = record(answer)?.binding;
+				const takeBack = calls.takeBack;
+				if (takeBack && (!text(binding) || !binding)) return undefined;
 				const offer = record(record(answer)?.offer);
 				const cards = readHeldSecrets(answer);
 				if (!offer || !text(offer.label) || !cards) return undefined;
@@ -126,6 +141,10 @@ function sendFirstActions(calls: SecretCalls, support: SecretSupport, kept?: Kep
 				if (!!held?.timed !== !!history || (offer.uses !== undefined && !history)) return undefined;
 				return {
 					label: offer.label,
+					...(takeBack && text(binding) ? { takeBack: () => outcome(
+						() => takeBack(conversation, seq, binding),
+						(doc) => doc.takenBack === true,
+					) } : {}),
 					...(history ? { history } : {}),
 					...(phoneName ? { phoneName } : {}),
 					held: held ?? "none",
@@ -143,7 +162,24 @@ export function createSecretActions(calls: SecretCalls, support: SecretSupport, 
 	const release = support === "onSuccess" ? support : "once";
 	return {
 		release,
-		...(support === "sendFirst" || until ? sendFirstActions(calls, support, kept) : {}),
+		...(support === "sendFirst" || until ? {
+			check: (key, seq) => outcome(
+				() => calls.preview({ conversation: conversationOf(key).conversation, seq }),
+				(doc) => doc.ready === true && until && moment(doc.nowMs) ? { taken: true, nowMs: doc.nowMs } : doc.ready === true,
+			),
+			...offerActions({
+				preview: calls.preview,
+				offer: calls.offer,
+				prepare: (target) => ({
+					send: (label, secret, deadlineMs) => handOver(
+						secret,
+						(value) => calls.sendFirst(target, label, value, deadlineMs),
+						(value) => ({ sendFirst: { target, label, ...value, ...(deadlineMs !== undefined ? { deadlineMs } : {}) } }),
+						kept,
+					),
+				}),
+			}, support === "sendFirstUntil"),
+		} : {}),
 		...(kept ? { kept: (key, target) => kept.list({ conversation: conversationOf(key).conversation, ...target }) } : {}),
 		...(until ? { told: (key, seq) => { void calls.told(conversationOf(key).conversation, seq).catch(() => {}); } } : {}),
 		give: (key, seq, secret, deadlineMs) => {

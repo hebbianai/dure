@@ -150,6 +150,7 @@ export const team: Record<string, string> = {
 	"team.secret.serverChanged": "{server} またはリクエストを確認できなかったため、何も渡していません。{server} に再接続し、リクエストをもう一度確認してください。",
 	"team.secret.serverCheck": "{server} が受け取ったかどうかを確認できませんでした。再度渡す前にエージェントの次のメッセージを確認してください。",
 	"team.secret.serverTakeBack": "取り消せたかどうかを確認できませんでした。コマンドは {time} まで値を使用できます。",
+	"team.secret.serverPending": "エージェントは {time} まで引き続き使用できる可能性があります。",
 	"team.secret.serverUnavailable": "{server} に接続できず確認できませんでした。もう一度確認してください。",
 	"team.secret.serverMayUse": "{server} が受け取ったかどうかを確認できませんでした。届いていれば、コマンドは最長で {time} まで値を使用できます。",
 	"team.secret.server": "このコンピュータからは {server} のエージェントにパスワードやキーを渡せません。",

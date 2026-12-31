@@ -834,6 +834,7 @@ export const settings: Record<string, string> = {
 	"settings.privacy.kept.replace": "置き換え",
 	"settings.privacy.kept.forget": "消去",
 	"settings.privacy.kept.forgetConfirm": "「{label}」を消去しますか？ まだ持っているエージェントも使えなくなります。",
+	"settings.privacy.kept.forgetServer": "ここで「{label}」を消去しますか？ {computer} がオフラインの場合、そのサーバーのエージェントは期限まで引き続き使用できる可能性があります。",
 	"settings.privacy.kept.forgotten": "Dure から消去しました。キー自体を無効にするには、作成元で失効させてください。",
 	"settings.privacy.kept.notRemoved": "消去できませんでした",
 	"settings.privacy.kept.project": "プロジェクト",

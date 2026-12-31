@@ -8,9 +8,10 @@ import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { readTeamError } from "@/lib/team/client/contract";
 import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/personalTeamClient";
 import { readHeldSecrets } from "@/lib/team/client/askContract";
-import type { ServerOnce } from "@/lib/team/teamModel";
-import type { SecretCalls } from "@/lib/team/client/secretActions";
-import { record } from "@/lib/team/client/wireReaders";
+import { serverChoices } from "@/lib/ipc/keptValues";
+import type { ServerOnce, ServerProject } from "@/lib/team/teamModel";
+import { offerActions, type SecretCalls, secretParts } from "@/lib/team/client/secretActions";
+import { type Document, moment, record, text } from "@/lib/team/client/wireReaders";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
 import { settleWithin } from "@/lib/scheduling/settleWithin";
 
@@ -96,11 +97,31 @@ async function inspectInOrder<T>(profile: string, read: () => Promise<T>): Promi
 	}
 }
 
+type ProjectFor = (agentId: string) => string | undefined;
+
+function serverProject(reply: Document, expected?: string): ServerProject | undefined {
+	const { computer, project } = reply;
+	if (!expected || project !== expected || !text(computer) || !computer) return undefined;
+	return { computer, project, kept: serverChoices(reply.kept, project) };
+}
+
+const moved = () => ({ code: "team_hosting_failed", because: "kept_moved" });
+
 /** The native command opens a separate verified connection for each call. */
-export function serverOnce(profile: string): ServerOnce {
+export function serverOnce(profile: string, projectFor?: ProjectFor): ServerOnce {
 	return async (card, action, binding) => {
 		if (!profile || profile === LOCAL_BACKEND_PROFILE) throw new Error("missing server");
-		const call = () => askWorkspace({ profile }, "secret", { card, action, binding });
+		const project = projectFor?.(card.agent);
+		const call = () => {
+			if (!("give" in action))
+				return askWorkspace({ profile }, "secret", { card, action, binding, ...("inspect" in action && project ? { project } : {}) });
+			const { value, ...give } = action.give;
+			const { field, choice } = secretParts(value);
+			if (choice && choice.shown !== project) throw moved();
+			return askWorkspace({ profile }, "secret", {
+				card, action: { give: { ...give, ...field } }, binding, ...(choice && { choice }),
+			});
+		};
 		const reply = record(await ("inspect" in action ? inspectInOrder(profile, call) : call()));
 		if (reply?.noRoom === true) throw { because: "no_room" };
 		const cards = readHeldSecrets(reply);
@@ -108,8 +129,44 @@ export function serverOnce(profile: string): ServerOnce {
 			|| typeof reply.nowMs !== "number" || !Number.isSafeInteger(reply.nowMs)
 			|| typeof reply.ready !== "boolean" || !cards || cards.length > 1 || (cards[0] && cards[0].seq !== card.seq))
 			throw new Error("invalid preview");
-		return { binding: reply.binding, ready: reply.ready, held: cards[0], nowMs: reply.nowMs };
+		return {
+			binding: reply.binding, ready: reply.ready, held: cards[0], nowMs: reply.nowMs,
+			server: serverProject(reply, project),
+			...(text(reply.notKept) && { notice: { reason: `not_kept.${reply.notKept}` } }),
+		};
 	};
+}
+
+/** Each give is for the checked opening alone. Never queue or repeat it. */
+export function serverOffers(profile: string, projectFor: ProjectFor) {
+	const ask = (body: Document) => {
+		if (!profile || profile === LOCAL_BACKEND_PROFILE) throw new Error("missing server");
+		return askWorkspace({ profile }, "secret", { schemaVersion: 1, ...body });
+	};
+	return offerActions({
+		preview: (preview) => inspectInOrder(profile, () => ask({ preview, project: projectFor(preview.agentId) })),
+		prepare: (target, reply) => {
+			const server = serverProject(reply, projectFor(target.agentId));
+			const { binding, nowMs } = reply;
+			if (!server || !text(binding) || !binding || !moment(nowMs)) return;
+			const offset = nowMs - Date.now();
+			const submissionId = crypto.randomUUID();
+			return {
+				server,
+				send: (label, secret, deadlineMs) => {
+					const { field, choice } = secretParts(secret);
+					const { project } = server;
+					if (project !== projectFor(target.agentId) || (choice && choice.shown !== project)) throw moved();
+					return ask({
+						sendFirst: { target, label, ...field, ...(deadlineMs !== undefined && { deadlineMs }) },
+						binding, project, submissionId, latestStartMs: Date.now() + offset + 60_000, ...(choice && { choice }),
+					});
+				},
+			};
+		},
+		offer: (conversation, seq, until) => inspectInOrder(profile, () => ask({ offer: { conversation, seq, until } })),
+		takeBack: (conversation, seq, binding) => ask({ takeBack: { conversation, seq }, binding }),
+	}, true);
 }
 
 /** The person's part in a value an agent's command asks for (#2843):

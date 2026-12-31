@@ -11,7 +11,7 @@ type KeptRequest =
 	| { do: "add"; folder: string; label: string; value: string }
 	| { do: "replace"; id: string; value: string }
 	| { do: "forget"; id: string }
-	| { do: "forgetProject"; folder: string; others: readonly string[] };
+	| { do: "forgetProject"; folder: string; others: readonly string[]; profile?: string };
 
 const ask = async (request: KeptRequest) => record(await invoke<unknown>("kept_values", { request }));
 
@@ -23,6 +23,8 @@ function readKept(value: unknown): KeptValue | undefined {
 		id: entry.id,
 		label: entry.label,
 		project: entry.project,
+		...(text(entry.computer) && entry.computer ? { computer: entry.computer } : {}),
+		...(entry.removing === true && moment(entry.pendingUntilMs) ? { pendingUntilMs: entry.pendingUntilMs } : {}),
 		...(given && moment(given.atMs) && text(given.agent) ? { lastGiven: { atMs: given.atMs, agent: given.agent } } : {}),
 		...(entry.removing === true ? { removing: true as const } : {}),
 	};
@@ -34,6 +36,16 @@ async function outcome<Taken extends object>(asked: () => Promise<Taken>): Promi
 	} catch (error) {
 		return { taken: false, notice: readTeamError(error).refused };
 	}
+}
+
+/** A server cannot name another project or supply a partial list to turn
+ * several candidates into a single preselection. */
+export function serverChoices(value: unknown, project: string): KeptChoices {
+	const kept = record(value);
+	if (kept?.project !== project || !Array.isArray(kept.values)) return undefined;
+	const values = each(kept.values, readKept);
+	if (values.length !== kept.values.length || values.some((item) => item.project !== project || item.removing)) return undefined;
+	return { taken: true, project, values };
 }
 
 /** Everything kept, for Settings. */
@@ -56,8 +68,8 @@ const removal = (request: KeptRequest) =>
 	outcome(async () => { const left = (await ask(request))?.left; return { left: count(left) ? left : 1 }; });
 export const replaceKept = (id: string, value: string) => removal({ do: "replace", id, value });
 export const forgetKept = (id: string) => removal({ do: "forget", id });
-export const forgetKeptOfProject = (folder: string, others: readonly string[]) =>
-	removal({ do: "forgetProject", folder, others });
+export const forgetKeptOfProject = (folder: string, others: readonly string[], profile?: string) =>
+	removal({ do: "forgetProject", folder, others, ...(profile && { profile }) });
 
 /** Gives a kept value, or the typed one in `body` while keeping it. */
 export const giveKept = (body: Record<string, unknown>, how: KeptGive) =>

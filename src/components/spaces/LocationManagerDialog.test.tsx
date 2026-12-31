@@ -178,7 +178,7 @@ describe("LocationManagerDialog", () => {
 		));
 	});
 
-	it("says before an immediate confirm that kept passwords and keys may go, for a local project alone", () => {
+	it("says before an immediate confirm that kept passwords and keys may go, for the selected computer", () => {
 		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
 		const remove = (id: string) => {
 			const location = within(document.querySelector<HTMLElement>(`[data-location-id="${id}"]`)!);
@@ -193,7 +193,9 @@ describe("LocationManagerDialog", () => {
 		expect(mocks.invoke).not.toHaveBeenCalledWith("kept_values", expect.anything());
 		cleanup();
 		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
-		expect(remove("project-remote").queryByText(new RegExp(t("spaces.locations.removeForgetsKept")))).toBeNull();
+		const server = remove("project-remote");
+		expect(server.queryByText(new RegExp(t("spaces.locations.removeForgetsKept")))).toBeNull();
+		expect(server.getByText(new RegExp(t("spaces.locations.removeServerKept")))).toBeTruthy();
 	});
 
 	it("says what may be left once the project is removed, with a way to it, and no failed removal", async () => {

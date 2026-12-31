@@ -835,6 +835,7 @@ export const settings: Record<string, string> = {
 	"settings.privacy.kept.replace": "Reemplazar",
 	"settings.privacy.kept.forget": "Olvidar",
 	"settings.privacy.kept.forgetConfirm": "¿Olvidar «{label}»? Los agentes que aún lo tengan también lo perderán.",
+	"settings.privacy.kept.forgetServer": "¿Olvidar «{label}» aquí? Si {computer} está sin conexión, los agentes de ese servidor podrían seguir usándolo hasta que caduque.",
 	"settings.privacy.kept.forgotten": "Olvidado en Dure. Para anular la clave en sí, revócala donde se creó.",
 	"settings.privacy.kept.notRemoved": "no se ha podido eliminar",
 	"settings.privacy.kept.project": "Proyecto",
