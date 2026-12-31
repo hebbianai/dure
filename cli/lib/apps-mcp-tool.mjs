@@ -205,9 +205,14 @@ export async function callAppsWrite(endpoint, input, environment) {
     if ((input.action === "result" || input.action === "withdraw") &&
         exactKeys(input, ["action", "connectionId", "ticket"]) && opaqueId(input.ticket)) {
       const { connectionId, ticket } = input;
-      const withdraw = input.action === "withdraw";
-      return requestApp(endpoint, withdraw ? "withdraw_write" : "finish_write", { connectionId, ticket },
-        environment, withdraw ? withdrawCapability : writeCapability);
+      if (input.action === "withdraw") {
+        return requestApp(endpoint, "withdraw_write", { connectionId, ticket }, environment, withdrawCapability);
+      }
+      // A relay change can lose a single-use result after the desktop handed
+      // it off. Check that ticket once more. An already collected answer then
+      // pauses the rule on the desktop. Never repeat the service call.
+      const lookup = () => requestApp(endpoint, "finish_write", { connectionId, ticket }, environment, writeCapability);
+      return lookup().catch(lookup);
     }
   }
   throw new Error("Use list or request with a custom connectionId, or result or withdraw with that connectionId and ticket.");

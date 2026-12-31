@@ -626,7 +626,7 @@ describe("connected apps over the MCP bridge", () => {
       await expect(check("request", args)).rejects.toThrow(/^Dure could not confirm the request\..*Do not resubmit it\.$/u);
       await expect(check("result", { ticket })).rejects.toThrow(/^It may have been done\. Do not retry/u);
       expect(respond.mock.calls.map(([request]) => request.operation)).toEqual([
-        "apps.request_write", "apps.finish_write", "apps.request_write", "apps.finish_write",
+        "apps.request_write", "apps.finish_write", "apps.request_write", "apps.finish_write", "apps.finish_write",
       ]);
     });
   });

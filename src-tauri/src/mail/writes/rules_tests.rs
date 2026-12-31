@@ -275,7 +275,7 @@ fn discarding_an_unread_result_during_a_grant_edit_requires_a_press() {
 #[test]
 fn a_lost_or_downgraded_reply_pauses_the_next_call_even_after_collection() {
     for refused in [false, true] {
-        for delivered in [false, true] {
+        for (delivered, recheck) in [(false, false), (true, false), (true, true)] {
             let (mut book, p) = setup();
             p.save_rule(&mut book).unwrap();
             let mut q = Requests::default();
@@ -306,12 +306,18 @@ fn a_lost_or_downgraded_reply_pauses_the_next_call_even_after_collection() {
             } else {
                 drop(tx);
             }
+            if recheck {
+                assert!(matches!(
+                    q.collect_result(&book, &query, tokio::sync::oneshot::channel().1),
+                    Answer::Uncertain
+                ));
+            }
             let now = Instant::now();
             q.tick(now, now + KEEP);
             assert!(q.cards.is_empty());
             submit(&mut q, &book, &p, "agent-a");
-            assert_eq!(q.cards[0].repeat, !delivered);
-            assert_eq!(q.cards[0].rule_id.is_some(), delivered);
+            assert_eq!(q.cards[0].repeat, !delivered || recheck);
+            assert_eq!(q.cards[0].rule_id.is_some(), delivered && !recheck);
         }
     }
 }

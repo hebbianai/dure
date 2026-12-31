@@ -4,7 +4,9 @@
 use super::{oauth, relay::Project, ConnectionIdV1, Service};
 use crate::app_sign_in::SystemSignIns;
 use crate::keystore::Item;
-use dure_app::app_sign_in::relay::{MAX_CUSTOM_ACCOUNTS, MAX_ISSUE_ACCOUNTS, MAX_MAIL_ACCOUNTS};
+use dure_app::app_sign_in::relay::{
+    valid_tool_name, MAX_CUSTOM_ACCOUNTS, MAX_ISSUE_ACCOUNTS, MAX_MAIL_ACCOUNTS,
+};
 use dure_app::app_sign_in::{Retention, SignIn, SignInStore, StoreError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -76,7 +78,9 @@ fn understood_rules<'de, D: serde::Deserializer<'de>>(
     };
     Ok(items
         .into_iter()
-        .filter_map(|item| serde_json::from_value(item).ok())
+        .filter_map(|item| serde_json::from_value::<Rule>(item).ok())
+        // A live rule must also be addressable by Remove in Settings.
+        .filter(|rule| ConnectionIdV1::parse(&rule.id).is_some() && valid_tool_name(&rule.tool))
         .collect())
 }
 

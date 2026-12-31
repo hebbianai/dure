@@ -491,7 +491,15 @@ impl Requests {
             self.paused.remove(&p.retry_key());
         }
         card.saving = false;
-        card.saved = saved.filter(|_| card.ended.is_some());
+        // Another waiting card may already have installed this rule.
+        // Preserve this call's outcome without promising a new prompt.
+        card.saved = saved.filter(|saved| {
+            card.ended.is_some()
+                && (*saved
+                    || !book
+                        .find(&p.connection)
+                        .is_ok_and(|row| row.rule(&p.project, &p.tool.name).is_some()))
+        });
         if card.rule_id.is_some() {
             let agent = &p.caller.agent;
             if let Some((index, _)) = self
