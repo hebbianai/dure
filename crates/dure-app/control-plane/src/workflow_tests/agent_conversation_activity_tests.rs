@@ -1042,6 +1042,16 @@ async fn a_dormant_hibernated_chat_agent_reads_as_exited_not_connecting() {
         .unwrap();
     assert!(dormant.is_dormant());
 
+    use crate::agent_conversation_outcome::resting_chats;
+    let mut page = [conversation.binding.clone()];
+    assert!(
+        resting_chats(&state.store, &page)
+            .await
+            .contains_key(&agent_id)
+    );
+    page[0].binding_revision += 1;
+    assert!(resting_chats(&state.store, &page).await.is_empty());
+
     let observed = crate::agent_conversation_activity::observe(
         &state.store,
         &state.agent_conversation_runtimes,

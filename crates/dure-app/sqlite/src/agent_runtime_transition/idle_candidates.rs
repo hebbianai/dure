@@ -4,7 +4,7 @@ use sqlx::{AssertSqlSafe, Row};
 use super::ACTIVE_TRANSITION;
 use crate::SqliteDomainStore;
 use crate::agent_runtime_close::EFFECTIVE_CLOSE;
-use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, storage};
+use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization, storage};
 
 // Keep the active index's predicate even for just this one state.
 fn deferred_transitions() -> String {
@@ -13,7 +13,12 @@ fn deferred_transitions() -> String {
     )
 }
 
-fn resting_agents_sql() -> String {
+fn resting_agents_sql(for_page: bool) -> String {
+    let scope = if for_page {
+        "AND t.agent_id IN (SELECT value FROM json_each(?1))"
+    } else {
+        ""
+    };
     format!(
         "SELECT t.*, agents.display_name FROM ({}) AS t
          LEFT JOIN agents ON agents.agent_id = t.agent_id
@@ -22,7 +27,7 @@ fn resting_agents_sql() -> String {
              JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE}
              WHERE selections.agent_id = t.agent_id
          )
-         ORDER BY t.agent_id",
+         {scope} ORDER BY t.agent_id",
         deferred_transitions()
     )
 }
@@ -111,9 +116,16 @@ impl SqliteDomainStore {
     /// stopped Agent is resting, changing accounts or already waking.
     pub async fn resting_agent_transitions(
         &self,
+        page: Option<&[&AgentIdV1]>,
         mut unreadable: impl FnMut(&AgentIdV1),
     ) -> Result<Vec<(AgentRuntimeTransitionRecordV1, Option<String>)>, DomainStoreErrorV1> {
-        let rows = sqlx::query(AssertSqlSafe(resting_agents_sql()))
+        let mut query = sqlx::query(AssertSqlSafe(resting_agents_sql(page.is_some())));
+        if let Some(ids) = page {
+            let json =
+                serde_json::to_string(ids).map_err(|e| serialization("resting agent ids", e))?;
+            query = query.bind(json);
+        }
+        let rows = query
             .fetch_all(&self.pool)
             .await
             .map_err(|error| map_sqlx("read_resting_agents", error))?;
@@ -175,25 +187,34 @@ mod tests {
         let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
             .await
             .unwrap();
-        let rows = sqlx::query(AssertSqlSafe(format!(
-            "EXPLAIN QUERY PLAN {}",
-            resting_agents_sql()
-        )))
-        .fetch_all(&store.pool)
-        .await
-        .unwrap();
-        let plan: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
-        let plan = plan.join("\n");
-        assert!(
-            plan.contains("USING INDEX agent_runtime_transitions_active_idx"),
-            "{plan}"
-        );
-        assert!(
-            plan.contains("SEARCH closes USING INDEX agent_runtime_closes_active_idx"),
-            "{plan}"
-        );
-        assert!(plan.contains("SEARCH agents USING INDEX"), "{plan}");
-        // The index is in Agent order already, so nothing is sorted.
-        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        for for_page in [false, true] {
+            let rows = sqlx::query(AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {}",
+                resting_agents_sql(for_page)
+            )))
+            .fetch_all(&store.pool)
+            .await
+            .unwrap();
+            let plan: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
+            let plan = plan.join("\n");
+            assert!(
+                plan.contains("USING INDEX agent_runtime_transitions_active_idx"),
+                "{plan}"
+            );
+            assert!(
+                plan.contains("SEARCH closes USING INDEX agent_runtime_closes_active_idx"),
+                "{plan}"
+            );
+            assert!(plan.contains("SEARCH agents USING INDEX"), "{plan}");
+            if for_page {
+                assert!(
+                    plan.lines().any(|step| step.starts_with("SEARCH ")
+                        && step.contains("agent_runtime_transitions_active_idx")),
+                    "{plan}"
+                );
+            }
+            // The index is in Agent order already, so nothing is sorted.
+            assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        }
     }
 }

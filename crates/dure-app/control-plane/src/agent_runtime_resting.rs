@@ -53,7 +53,7 @@ async fn resting(
 ) -> Result<Vec<RestingAgentV1>, DomainStoreErrorV1> {
     let _reading = store.reading_agent_list();
     let rests = store
-        .resting_agent_transitions(|agent_id| {
+        .resting_agent_transitions(None, |agent_id| {
             crate::backend_log::record(crate::backend_log::event::resting_agent_skipped(
                 crate::backend_log::event::AgentId::of(agent_id),
             ));

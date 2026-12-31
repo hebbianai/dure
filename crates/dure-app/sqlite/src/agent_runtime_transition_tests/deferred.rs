@@ -168,10 +168,14 @@ async fn a_rest_keeps_the_failure_of_the_last_turn_until_the_wake() {
             .unwrap();
         assert_eq!(read.resting_failure(), failure);
         let rests = reopened
-            .resting_agent_transitions(|_| panic!("unreadable rest"))
+            .resting_agent_transitions(None, |_| panic!("unreadable rest"))
             .await
             .unwrap();
-        let agent = reopened.agent(&plan.source.agent_id).await.unwrap().unwrap();
+        let agent = reopened
+            .agent(&plan.source.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(rests, vec![(read, Some(agent.display_name))]);
         reopened
             .authorize_agent_runtime_transition_wake(&wake(&plan))
@@ -185,7 +189,7 @@ async fn a_rest_keeps_the_failure_of_the_last_turn_until_the_wake() {
         assert_eq!(woken.resting_failure(), None, "it wakes");
         assert!(
             reopened
-                .resting_agent_transitions(|_| panic!("unreadable wake"))
+                .resting_agent_transitions(None, |_| panic!("unreadable wake"))
                 .await
                 .unwrap()
                 .is_empty()
@@ -219,7 +223,7 @@ async fn a_close_ends_the_listed_rest_even_when_the_stop_is_still_in_the_journal
         .unwrap();
     assert!(
         store
-            .resting_agent_transitions(|_| panic!("unreadable close"))
+            .resting_agent_transitions(None, |_| panic!("unreadable close"))
             .await
             .unwrap()
             .is_empty()
