@@ -159,5 +159,27 @@ async fn a_server_preview_and_give_share_the_holders_capacity() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn take_back_before_a_delayed_give_is_never_confirmed_and_the_cutoff_holds() {
+    let (_root, state) = setup().await;
+    let inspect = preview(&state).await;
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    state.phone_hub.secrets.test().pause_give = Some(gate.clone());
+    let mut give = inspect.clone();
+    give["action"] = json!({"give":{"submissionId":"one","latestStartMs":NOW_MS,"value":MARKER}});
+    let worker = state.clone();
+    let attempt = tokio::spawn(async move { send(&worker, &give).await });
+    tokio::time::timeout(HANG_DEADLINE, gate.wait())
+        .await
+        .unwrap();
+    let mut cancel = inspect.clone();
+    cancel["action"] = json!({"takeBack":{}});
+    assert!(send(&state, &cancel).await.is_err());
+    later(&state, 1);
+    gate.wait().await;
+    assert!(attempt.await.unwrap().is_err());
+    assert_eq!(send(&state, &inspect).await.unwrap()["ready"], true);
+}
+
 #[cfg(target_os = "linux")]
 mod ssh;

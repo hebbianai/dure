@@ -174,6 +174,7 @@ mod tests {
         let tried = root.join("tried");
         let sent = root.join("sent");
         for (index, (greeting, current)) in [
+            ("exit 2", true),
             ("exit 255", true),
             ("printf 'old gateway without proof\\n'", true),
             ("printf 'dure.server_once.v1 ready\\n'", false),
@@ -201,15 +202,20 @@ wc -c > '{}'
                 ..RuntimeConfig::default()
             };
             let body = json!({"action":{"give":{"value":"test-marker"}}});
-            assert!(
-                server_once(&selected, &config, &pins[0], &body, || current)
-                    .await
-                    .is_err()
+            let error = server_once(&selected, &config, &pins[0], &body, || current)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d["gateway"] == "unsupported"),
+                index == 0
             );
             let log = std::fs::read_to_string(&tried).unwrap();
             assert_eq!(log.lines().count(), index + 1);
             assert!(!log.contains("second"));
-            if index < 3 {
+            if index < 4 {
                 assert!(
                     std::fs::read_to_string(&sent)
                         .unwrap_or_default()

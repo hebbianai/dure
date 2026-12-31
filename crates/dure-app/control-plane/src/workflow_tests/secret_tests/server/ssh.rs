@@ -7,7 +7,6 @@ use dure_backend_client::{
     pinned_keys_of, server_once,
     test_support::{loopback_profile, remote_machine, sshd::Machine, write_owner_file},
 };
-use std::os::unix::fs::DirBuilderExt as _;
 
 /// The same executable as the test backend, so the production peer check
 /// applies. Keep the test harness's own stdout out of the protocol.
@@ -29,12 +28,8 @@ async fn work_gateway_child() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_answer_over_ssh_is_read_on_the_proved_server_and_never_releases_twice() {
     let (root, mut state) = backend().await;
-    let directory = root.path().join("backend");
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&directory)
-        .unwrap();
-    state.canonical_descriptor_path = directory.join("control-plane.json");
+    let backend_root = crate::backend_runtime_root::ensure(root.path()).unwrap();
+    state.canonical_descriptor_path = backend_root.durable().join("control-plane.json");
     crate::service_fixture::make_fixture_mutation_authority(&mut state);
     state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
     seed_native_owner(&state, LEAD, "lead-session", "lead-workspace").await;
@@ -86,7 +81,7 @@ fi
             port,
             &[&first.host_key, &second.host_key],
             ProfileEndpoint::UnixSocket {
-                path: socket.to_str().unwrap().into(),
+                path: socket.clone(),
             },
         );
         let expected = &mut selected.profile.expected;

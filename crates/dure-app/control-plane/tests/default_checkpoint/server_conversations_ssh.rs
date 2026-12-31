@@ -10,8 +10,7 @@
 //! and this test is the computer, as in `host_hub_ssh`. Linux only.
 
 use super::client_link_ssh::{
-    StopOnFailure, add_profile, ask, backend_home, capabilities, kill_backend, remote_machine,
-    seed_agent,
+    StopOnFailure, add_profile, ask, backend_home, capabilities, kill_backend, seed_agent,
 };
 use super::host_hub_ssh::over_ssh;
 use super::*;
@@ -143,7 +142,11 @@ fn an_answer_whose_connection_ended_before_its_reply_is_found_there_and_stands_o
     let runtime = tokio::runtime::Runtime::new().unwrap();
     seed_agent(&runtime, &server, AGENT, WORKSPACE);
     bind_session(&runtime, &server);
-    let machine = remote_machine(&lab);
+    // The gateway and its backend run from the same installation. The
+    // cargo build and the installed copy have different file identities.
+    let gateway = server.join("installed-cli/dure-control-plane");
+    let machine =
+        dure_backend_client::test_support::remote_machine(&lab, gateway.to_str().unwrap(), false);
     add_profile(
         &computer,
         &lab,

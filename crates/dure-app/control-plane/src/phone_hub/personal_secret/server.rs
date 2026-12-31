@@ -154,6 +154,10 @@ pub(super) async fn dispatch(
             if let Some(receipt) = receipt {
                 state.phone_hub.personal_progress.invalidate();
                 receipt.saved().await?;
+            } else if actual.open {
+                // A delayed submission can still reserve this card. An
+                // empty slot is not confirmation of a successful take-back.
+                return Err(refused("given_already"));
             }
         }
     }

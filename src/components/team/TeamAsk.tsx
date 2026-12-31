@@ -474,6 +474,8 @@ export function SecretCard({
 			{computer && remote.problem && remote.problem !== "serverTakeBack" && (
 				<p role="status" className="m-0 break-words text-muted-foreground">{t(`team.secret.${remote.problem}`, { server: computer })}</p>
 			)}
+			{remote.canRefresh && <Button type="button" size="xs" variant="outline" className="self-start"
+				onClick={() => void remote.retry()}>{t("common.refresh")}</Button>}
 			{(view.view === "uncertain" || (!remote.preview && remote.problem && remote.problem !== "serverUpdate")) && (
 				<Button type="button" size="xs" variant="outline" className="self-start" disabled={remote.busy}
 					onClick={() => void remote.retry()}>{t("common.retry")}</Button>

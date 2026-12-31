@@ -194,20 +194,24 @@ pub(crate) async fn serve_once(
     }
     stream.write_all(&request.0).await?;
     drop(request);
-    stream.shutdown().await?;
-    let mut reply = WipedBytes(vec![b' '; SERVER_FRAME]);
+    // Single-request backends terminate the answer with EOF. Only a
+    // persistent connection gets newline-delimited answers.
+    let mut reply = WipedBytes(vec![b' '; SERVER_FRAME + 1]);
     let mut read = 0;
     loop {
         let n = stream.read(&mut reply.0[read..]).await?;
         if n == 0 {
-            return Err(invalid());
-        }
-        read += n;
-        if reply.0[read - 1] == b'\n' {
             break;
         }
+        read += n;
+        if read > SERVER_FRAME {
+            return Err(invalid());
+        }
     }
-    output.write_all(&reply.0).await?;
+    if read == 0 {
+        return Err(invalid());
+    }
+    output.write_all(&reply.0[..SERVER_FRAME]).await?;
     output.flush().await?;
     Ok(())
 }

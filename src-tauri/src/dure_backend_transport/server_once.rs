@@ -20,7 +20,7 @@ struct Request<'a> {
 
 fn changed() -> TeamError {
     // Refusal harm (access): a changed key can send the value to a different server under the same profile.
-    TeamError::hosting("server_changed")
+    TeamError::hosting("secret_not_sent")
 }
 
 fn binding(server: &ProvenServer, card: &ServerCard) -> Result<String, TeamError> {
@@ -204,7 +204,7 @@ mod tests {
             .unwrap()
             .push(json!(SERVER_ONCE));
         replace_catalog(root, profile);
-        assert_eq!(failed(&mut request).await, Some("server_changed"));
+        assert_eq!(failed(&mut request).await, Some("secret_not_sent"));
         let selected = selected_profile(root, &state.config, Some("remote")).unwrap();
         let pins = pinned_keys_of(&selected).unwrap();
         let first = ProvenServer {
@@ -214,11 +214,28 @@ mod tests {
         let stamp = binding(&first, &ServerCard::deserialize(&card()).unwrap()).unwrap();
         state.proven.proved(&selected, &pins[1]);
         let mut give = json!({"binding":stamp, "card":card(), "action":{"give":{"submissionId":"first","latestStartMs":1,"value":"fixture-marker"}}});
-        assert_eq!(failed(&mut give).await, Some("server_changed"));
+        assert_eq!(failed(&mut give).await, Some("secret_not_sent"));
         state.proven.proved(&selected, &pins[0]);
         give["card"]["command"] = json!("other");
-        assert_eq!(failed(&mut give).await, Some("server_changed"));
+        assert_eq!(failed(&mut give).await, Some("secret_not_sent"));
         assert!(!root.join("tried").exists());
+
+        // The desktop distinguishes a changed host key from an unreachable
+        // login and the usage exit of a gateway without this command.
+        for (failure, reason) in [
+            (
+                "echo 'Host key verification failed.' >&2; exit 255",
+                Some("secret_not_sent"),
+            ),
+            ("echo 'Permission denied (publickey).' >&2; exit 255", None),
+            ("exit 255", None),
+            ("exit 2", Some("server_update")),
+            ("exit 1", None),
+        ] {
+            std::fs::write(root.join("ssh-fixture"), format!("#!/bin/sh\n{failure}\n")).unwrap();
+            let mut inspect = json!({"card":card(), "action":{"inspect":{}}});
+            assert_eq!(failed(&mut inspect).await, reason);
+        }
     }
 
     #[test]

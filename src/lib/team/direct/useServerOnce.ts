@@ -3,12 +3,15 @@ import { record } from "@/lib/team/client/wireReaders";
 import type { ServerAction, ServerCard, ServerOnce, ServerPreview, TeamMessage } from "@/lib/team/teamModel";
 
 const HOUR = 3_600_000;
+// The transport accepts up to one minute of clock difference. Until a
+// preview supplies the server clock, allow for that much on a reopened card.
+const CLOCK_SKEW = 60_000;
 type Problem = "serverUpdate" | "serverChanged" | "serverUnavailable" | "noRoom" | "serverCheck" | "serverTakeBack";
 
 function problem(error: unknown): Problem {
 	switch (record(error)?.because) {
 		case "server_update": return "serverUpdate";
-		case "server_changed": return "serverChanged";
+		case "secret_not_sent": return "serverChanged";
 		case "no_room": return "noRoom";
 		default: return "serverUnavailable";
 	}
@@ -44,6 +47,8 @@ export function useServerOnce(
 	}, [exchange, agent, name, command, folder, label, id, conversation, seq]);
 	const [state, set] = useState<Receipt & { target: typeof target }>();
 	const counter = useRef(0);
+	const reading = useRef<{ request: number; again: boolean } | undefined>(undefined);
+	const [reads, refreshAgain] = useState(0);
 	const active = state?.target === target ? state : undefined;
 	const preview = active?.preview;
 	const held = preview?.held;
@@ -53,29 +58,45 @@ export function useServerOnce(
 	const answer = ask?.settledBy && heard?.find((item) => item.seq === ask.settledBy);
 	const value = answer ? answer.answers?.value : undefined;
 	const settled = ask?.settledAtMs ?? (answer ? answer.createdAtMs : undefined);
-	const eligible = ask?.state === "open" || (ask?.state === "answered" && settled !== undefined
-		&& settled + HOUR > nowMs && !(value?.kind === "secret" && !value.given));
+	const answered = ask?.state === "answered" && !(value?.kind === "secret" && !value.given);
+	const eligible = ask?.state === "open" || (answered && settled !== undefined
+		&& settled + HOUR + CLOCK_SKEW > nowMs);
 
 	const send = async (action: ServerAction, passive = false) => {
 		if (!target || active?.busy || (!preview && !("inspect" in action))) return;
+		if (passive && reading.current?.request === counter.current) {
+			reading.current.again = true;
+			return;
+		}
 		const request = ++counter.current;
+		if (passive) reading.current = { request, again: false };
 		const update = (next: Receipt) => {
 			if (counter.current !== request) return;
 			setNow(Date.now());
 			set({ ...next, target });
 		};
+		// A snapshot taken before a delayed submission reserves its slot
+		// cannot rule out delivery. Wait for a receipt or the server cutoff.
+		const checked = (reply: ServerPreview, limit?: number) => {
+			const uncertain = limit !== undefined && !reply.held && reply.nowMs <= limit - HOUR;
+			update({
+				...receipt(reply),
+				uncertainUntil: uncertain ? limit : undefined,
+				problem: uncertain && active?.problem === "serverTakeBack" ? "serverTakeBack"
+					: limit !== undefined && !reply.held ? "serverCheck" : undefined,
+			});
+		};
 		if (!passive) set({ ...active, target, busy: true });
 		try {
 			const reply = await target.call(action, preview?.binding);
-			update(receipt(reply));
+			checked(reply, active?.uncertainUntil);
 		} catch (error) {
 			if (counter.current !== request) return;
 			if ("takeBack" in action) {
 				update({ ...active, problem: "serverTakeBack" });
 			} else if ("give" in action && problem(error) === "serverUnavailable") {
 				try {
-					const checked = await target.call({ inspect: {} }, preview?.binding);
-					update({ ...receipt(checked), problem: checked.ready ? "serverCheck" : undefined });
+					checked(await target.call({ inspect: {} }, preview?.binding), action.give.latestStartMs + HOUR);
 				} catch {
 					update({ ...active, uncertainUntil: action.give.latestStartMs + HOUR, problem: "serverCheck" });
 				}
@@ -84,6 +105,11 @@ export function useServerOnce(
 			} else {
 				update({ problem: problem(error) });
 			}
+		} finally {
+			if (reading.current?.request === request) {
+				if (reading.current.again && counter.current === request) refreshAgain((n) => n + 1);
+				reading.current = undefined;
+			}
 		}
 	};
 
@@ -91,7 +117,7 @@ export function useServerOnce(
 		if ((initial && eligible) || until !== undefined) void send({ inspect: {} }, true);
 	});
 	useEffect(() => () => { ++counter.current; }, [target]);
-	useEffect(() => { refresh(true); }, [target, ask?.state, settled]);
+	useEffect(() => { refresh(true); }, [target, ask?.state, settled, reads]);
 	useEffect(() => { refresh(false); }, [heard]);
 	useEffect(() => {
 		if (until === undefined) return;
@@ -99,18 +125,23 @@ export function useServerOnce(
 			setNow(Date.now());
 			refresh(false);
 		};
-		const timer = window.setTimeout(read, Math.max(0, until - (active?.offset ?? 0) - Date.now()) + 100);
+		const remaining = until - (active?.offset ?? 0) - Date.now();
+		const timer = window.setTimeout(read, Math.max(0, remaining) + 100);
+		const admission = active?.uncertainUntil && remaining > HOUR
+			? window.setTimeout(read, remaining - HOUR + 100) : undefined;
 		window.addEventListener("focus", read);
 		return () => {
 			window.clearTimeout(timer);
+			window.clearTimeout(admission);
 			window.removeEventListener("focus", read);
 		};
-	}, [until, active?.offset]);
+	}, [until, active?.offset, active?.uncertainUntil]);
 
 	return {
 		...active,
 		nowMs,
 		pending: !!target && eligible && !active,
+		canRefresh: !!target && answered && !eligible && !active,
 		give: async (value: string) => {
 			if (target && preview?.ready && !active?.uncertainUntil) {
 				// A minute for the login. The holder checks this cutoff under
