@@ -4,14 +4,17 @@ const { readFileSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { setTimeout: delay } = require("node:timers/promises");
 
+function openDevice({ SimCapture, SimHID }, device) {
+  // Only foldable simulators use the guest helper. Dure ships the addon alone.
+  return { capture: new SimCapture(device), hid: new SimHID(device, "") };
+}
+
 async function main() {
   const config = JSON.parse(readFileSync(0, "utf8"));
   if (Number(process.versions.node.split(".")[0]) < 20) throw Error("Live iOS requires Node.js 20 or newer");
   const addon = { exports: {} };
   process.dlopen(addon, config.addon);
-  const { SimCapture, SimHID } = addon.exports;
-  const capture = new SimCapture(config.device);
-  const hid = new SimHID(config.device);
+  const { capture, hid } = openDevice(addon.exports, config.device);
   let latest;
   let publishedAt = 0;
   let acting = false;
@@ -122,4 +125,4 @@ function key(character) {
 }
 
 if (require.main === module) main().catch((error) => { console.error(String(error)); process.exit(1); });
-module.exports = { input, key };
+module.exports = { openDevice, input, key };

@@ -1,7 +1,26 @@
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { input, key } = createRequire(import.meta.url)("../../src-tauri/src/mobile_simulator/live.cjs");
+const require = createRequire(import.meta.url);
+const { openDevice, input, key } = require("../../src-tauri/src/mobile_simulator/live.cjs");
+
+test("the bundled native addon notice matches the pinned simulator version", () => {
+  const version = require("../../package.json").dependencies["serve-sim"];
+  const notice = new URL("../../src-tauri/resources/mobile-simulator/serve-sim-LICENSE", import.meta.url);
+  assert.equal(readFileSync(notice, "utf8").split(" ")[1], version);
+});
+
+test("live capture and input use the selected simulator without a guest executable", () => {
+  const addon = {
+    SimCapture: class { constructor(device) { this.device = device; } },
+    SimHID: class { constructor(device, helper) { this.device = device; this.helper = helper; } },
+  };
+  const { capture, hid } = openDevice(addon, "selected");
+  assert.equal(capture.device, "selected");
+  assert.equal(hid.device, capture.device);
+  assert.equal(hid.helper, "");
+});
 
 test("all printable ASCII maps to a valid HID key", () => {
   for (let code = 32; code < 127; code++) assert.ok(Number.isInteger(key(String.fromCharCode(code))[0]));
