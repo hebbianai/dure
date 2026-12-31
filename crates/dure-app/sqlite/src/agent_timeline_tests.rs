@@ -3548,6 +3548,12 @@ async fn a_turns_boundary_message_and_end_are_read_by_index() {
 
     for (query, indexes) in [
         (
+            super::agent_timeline::SESSION_BOUNDARY_SQL,
+            &[
+                "agent_timeline_rows_lifecycle_sequence (interaction_session_id=? AND timeline_epoch=?",
+            ][..],
+        ),
+        (
             super::agent_timeline::LATEST_TURN_BOUNDARY_SQL,
             &[
                 "agent_timeline_rows_lifecycle_sequence (interaction_session_id=? AND timeline_epoch=?",

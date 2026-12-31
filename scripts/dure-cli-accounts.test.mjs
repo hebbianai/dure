@@ -1361,3 +1361,38 @@ test("a stale model capability keeps the preceding period and usage split on an 
   ]);
   assert.match(f.output[0], /its forks[\s\S]*previous 24h[\s\S]*Grouping by agent and model needs a newer backend/u);
 });
+
+test("compaction figures stay with the model and period, including an unobserved next input", async () => {
+  const current = modelWindow();
+  const previous = { ...modelWindow(), fromMs: prior.fromMs, toMs: prior.toMs };
+  const observed = {
+    count: 2, paired: 1, medianBeforeTokens: 245000, medianAfterTokens: 88000,
+    intervals: 1, medianIntervalMs: 960000,
+  };
+  const missing = {
+    count: 1, paired: 0, medianBeforeTokens: null, medianAfterTokens: null,
+    intervals: 0, medianIntervalMs: null,
+  };
+  current.agents[0].models[0].compaction = { ...observed, path: "/private" };
+  previous.agents[0].models[0].compaction = missing;
+  const f = fixture(() => ({ result: { ...current, previous } }), "vm", modelCapabilities);
+  assert.equal(await runAccountsCommand(["usage", "--compare", "--json"], f.options), true);
+  const result = JSON.parse(f.output[0]);
+  assert.deepEqual(result.agents[0].models[0].compaction, observed);
+  assert.deepEqual(result.previous.agents[0].models[0].compaction, missing);
+  assert.equal(result.agents[1].models[0].compaction, undefined);
+  assert.equal(await runAccountsCommand(["usage", "--compare"], f.options), true);
+  assert.match(f.output[1], /245K → 88K.*1\/2/);
+  assert.match(f.output[1], /16 min/);
+  assert.match(f.output[1], /—.*0\/1/);
+  assert.doesNotMatch(f.output.join(""), /private/);
+  assert.ok(f.output[1].split("\n").every((line) => line.length <= 80));
+  for (const bad of [{ paired: 3 }, { intervals: 2 }, { medianIntervalMs: -1 }, { medianAfterTokens: null }]) {
+    current.agents[0].models[0].compaction = { ...observed, ...bad };
+    assert.equal(await runAccountsCommand(["usage", "--compare", "--json"], f.options), true);
+    const usable = JSON.parse(f.output.at(-1));
+    assert.equal(usable.agents[0].models[0].compaction, undefined);
+    assert.equal(usable.agents[0].models[0].calls, current.agents[0].models[0].calls);
+    assert.deepEqual(usable.previous.agents[0].models[0].compaction, missing);
+  }
+});

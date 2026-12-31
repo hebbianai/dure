@@ -1020,12 +1020,16 @@ async fn hand_off_waits_for_a_steer_receipt() {
             .await
             .is_err()
     );
-    sqlx::query("UPDATE agent_turn_effects SET state='accepted' WHERE client_message_id=?1")
-        .bind(input.as_str())
-        .execute(&pool)
-        .await
-        .unwrap();
-    let answer = finish.await.unwrap();
+    // The hand-off goes on while the receipt is written: left unpolled, it
+    // may hold a write transaction the update would wait on until SQLite
+    // gives up ("database is locked", main at b79cca38bf).
+    let accept =
+        sqlx::query("UPDATE agent_turn_effects SET state='accepted' WHERE client_message_id=?1")
+            .bind(input.as_str())
+            .execute(&pool);
+    let (answer, accepted) = tokio::join!(&mut finish, accept);
+    accepted.unwrap();
+    let answer = answer.unwrap();
     assert_eq!(answer["workers"], 1, "{answer}");
     assert_eq!(
         state

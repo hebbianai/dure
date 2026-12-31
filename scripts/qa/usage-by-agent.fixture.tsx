@@ -4,7 +4,10 @@
 // `older-host`, and lang is `en` or `ko`.
 
 import { createRoot } from "react-dom/client";
-import type { AccountUsageByAgentSnapshot } from "../../cli/lib/contracts/account-usage-by-agent.mjs";
+import type {
+	AccountUsageByAgentProvider,
+	AccountUsageByAgentSnapshot,
+} from "../../cli/lib/contracts/account-usage-by-agent.mjs";
 import { AgentUsageSection } from "@/components/settings/AgentUsageSection";
 import { ensureLangLoaded, type Lang, setLang } from "@/lib/i18n";
 import type { AccountUsageByAgentReadResult } from "@/lib/ipc/dureAccountUsageByAgent";
@@ -40,6 +43,96 @@ const PROFILES: DureBackendProfileSummary[] = [
 ];
 
 const ROUTE = testDureBackendRouteAuthority("backend-local", "local-v1", "local");
+const CLAUDE: AccountUsageByAgentProvider = "claude";
+const CODEX: AccountUsageByAgentProvider = "codex";
+
+const FINCH_SONNET_CURRENT = {
+	providerId: CLAUDE,
+	model: "claude-sonnet-synthetic",
+	modelTokens: 1_546_000,
+	calls: 12,
+	input: 400_000,
+	cached: 940_000,
+	cacheWrite: 160_000,
+	output: 46_000,
+	breakdown: {
+		itself: { calls: 6, input: 220_000, cached: 460_000, cacheWrite: 80_000, output: 26_000 },
+		forks: { calls: 6, input: 180_000, cached: 480_000, cacheWrite: 80_000, output: 20_000 },
+		unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
+	},
+	compaction: {
+		count: 2,
+		paired: 1,
+		medianBeforeTokens: 160_000,
+		medianAfterTokens: 80_000,
+		intervals: 1,
+		medianIntervalMs: 2_700_000,
+	},
+};
+
+const WREN_CODEX_CURRENT = {
+	providerId: CODEX,
+	model: "codex-synthetic",
+	modelTokens: 468_000,
+	calls: 5,
+	input: 140_000,
+	cached: 310_000,
+	cacheWrite: null,
+	output: 18_000,
+	breakdown: {
+		itself: { calls: 5, input: 140_000, cached: 310_000, cacheWrite: null, output: 18_000 },
+		forks: { calls: 0, input: 0, cached: 0, cacheWrite: null, output: 0 },
+		unknown: { calls: 0, input: 0, cached: 0, cacheWrite: null, output: 0 },
+	},
+};
+
+const FINCH_SONNET_PREVIOUS_PARTIAL = {
+	providerId: CLAUDE,
+	model: "claude-sonnet-synthetic",
+	modelTokens: 377_000,
+	calls: 4,
+	input: 115_000,
+	cached: 220_000,
+	cacheWrite: 30_000,
+	output: 12_000,
+	breakdown: {
+		itself: { calls: 3, input: 95_000, cached: 180_000, cacheWrite: 25_000, output: 9_000 },
+		forks: { calls: 1, input: 20_000, cached: 40_000, cacheWrite: 5_000, output: 3_000 },
+		unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
+	},
+	compaction: {
+		count: 1,
+		paired: 0,
+		medianBeforeTokens: null,
+		medianAfterTokens: null,
+		intervals: 0,
+		medianIntervalMs: null,
+	},
+};
+
+const FINCH_SONNET_PREVIOUS_FULL = {
+	providerId: CLAUDE,
+	model: "claude-sonnet-synthetic",
+	modelTokens: 665_000,
+	calls: 6,
+	input: 200_000,
+	cached: 380_000,
+	cacheWrite: 65_000,
+	output: 20_000,
+	breakdown: {
+		itself: { calls: 5, input: 180_000, cached: 340_000, cacheWrite: 60_000, output: 16_000 },
+		forks: { calls: 1, input: 20_000, cached: 40_000, cacheWrite: 5_000, output: 4_000 },
+		unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
+	},
+	compaction: {
+		count: 2,
+		paired: 1,
+		medianBeforeTokens: 150_000,
+		medianAfterTokens: 75_000,
+		intervals: 1,
+		medianIntervalMs: 5_400_000,
+	},
+};
 
 const FULL_SNAPSHOT: AccountUsageByAgentSnapshot = {
 	fromMs: FROM,
@@ -52,16 +145,16 @@ const FULL_SNAPSHOT: AccountUsageByAgentSnapshot = {
 			accountId: "login-alpha",
 			agentId: "agent-1234567890abcdef",
 			agentName: "Finch",
-			calls: 6,
-			input: 180_000,
-			cached: 420_000,
-			cacheWrite: 90_000,
-			output: 24_000,
+			calls: 8,
+			input: 280_000,
+			cached: 620_000,
+			cacheWrite: 120_000,
+			output: 32_000,
 			firstAtMs: FROM + 60_000,
 			lastAtMs: TO - 60_000,
 			uncertain: false,
 			breakdown: {
-				itself: { calls: 2, input: 60_000, cached: 120_000, cacheWrite: 30_000, output: 10_000 },
+				itself: { calls: 4, input: 160_000, cached: 320_000, cacheWrite: 60_000, output: 18_000 },
 				forks: { calls: 4, input: 120_000, cached: 300_000, cacheWrite: 60_000, output: 14_000 },
 				unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
 			},
@@ -72,16 +165,16 @@ const FULL_SNAPSHOT: AccountUsageByAgentSnapshot = {
 			agentId: "agent-1234567890abcdef",
 			agentName: "Finch",
 			calls: 4,
-			input: 90_000,
-			cached: 260_000,
+			input: 120_000,
+			cached: 320_000,
 			cacheWrite: 40_000,
-			output: 12_000,
+			output: 14_000,
 			firstAtMs: FROM + 120_000,
 			lastAtMs: TO - 30_000,
 			uncertain: false,
 			breakdown: {
-				itself: { calls: 1, input: 20_000, cached: 40_000, cacheWrite: 10_000, output: 4_000 },
-				forks: { calls: 3, input: 70_000, cached: 220_000, cacheWrite: 30_000, output: 8_000 },
+				itself: { calls: 2, input: 60_000, cached: 140_000, cacheWrite: 20_000, output: 8_000 },
+				forks: { calls: 2, input: 60_000, cached: 180_000, cacheWrite: 20_000, output: 6_000 },
 				unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
 			},
 		},
@@ -130,46 +223,14 @@ const FULL_SNAPSHOT: AccountUsageByAgentSnapshot = {
 			agentName: "Finch",
 			loginCount: 2,
 			uncertain: false,
-			models: [
-				{
-					providerId: "claude",
-					model: "claude-sonnet-synthetic",
-					modelTokens: 1_116_000,
-					calls: 10,
-					input: 270_000,
-					cached: 680_000,
-					cacheWrite: 130_000,
-					output: 36_000,
-					breakdown: {
-						itself: { calls: 3, input: 80_000, cached: 160_000, cacheWrite: 40_000, output: 14_000 },
-						forks: { calls: 7, input: 190_000, cached: 520_000, cacheWrite: 90_000, output: 22_000 },
-						unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
-					},
-				},
-			],
+			models: [FINCH_SONNET_CURRENT],
 		},
 		{
 			agentId: "agent-fedcba9876543210",
 			agentName: "Wren",
 			loginCount: 1,
 			uncertain: false,
-			models: [
-				{
-					providerId: "codex",
-					model: "codex-synthetic",
-					modelTokens: 468_000,
-					calls: 5,
-					input: 140_000,
-					cached: 310_000,
-					cacheWrite: null,
-					output: 18_000,
-					breakdown: {
-						itself: { calls: 5, input: 140_000, cached: 310_000, cacheWrite: null, output: 18_000 },
-						forks: { calls: 0, input: 0, cached: 0, cacheWrite: null, output: 0 },
-						unknown: { calls: 0, input: 0, cached: 0, cacheWrite: null, output: 0 },
-					},
-				},
-			],
+			models: [WREN_CODEX_CURRENT],
 		},
 		{
 			agentId: null,
@@ -208,16 +269,16 @@ const FULL_SNAPSHOT: AccountUsageByAgentSnapshot = {
 							accountId: "login-alpha",
 							agentId: "agent-1234567890abcdef",
 							agentName: "Finch",
-							calls: 3,
-							input: 70_000,
-							cached: 140_000,
-							cacheWrite: 20_000,
-							output: 10_000,
+							calls: 4,
+							input: 115_000,
+							cached: 220_000,
+							cacheWrite: 30_000,
+							output: 12_000,
 							firstAtMs: PREV_FROM + 60_000,
 							lastAtMs: PREV_TO - 60_000,
 							uncertain: false,
 							breakdown: {
-								itself: { calls: 2, input: 50_000, cached: 100_000, cacheWrite: 15_000, output: 7_000 },
+								itself: { calls: 3, input: 95_000, cached: 180_000, cacheWrite: 25_000, output: 9_000 },
 								forks: { calls: 1, input: 20_000, cached: 40_000, cacheWrite: 5_000, output: 3_000 },
 								unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
 							},
@@ -229,16 +290,16 @@ const FULL_SNAPSHOT: AccountUsageByAgentSnapshot = {
 							accountId: "login-alpha",
 							agentId: "agent-1234567890abcdef",
 							agentName: "Finch",
-							calls: 4,
-							input: 95_000,
-							cached: 200_000,
-							cacheWrite: 30_000,
-							output: 15_000,
+							calls: 6,
+							input: 200_000,
+							cached: 380_000,
+							cacheWrite: 65_000,
+							output: 20_000,
 							firstAtMs: PREV_FROM + 60_000,
 							lastAtMs: PREV_TO - 60_000,
 							uncertain: false,
 							breakdown: {
-								itself: { calls: 3, input: 75_000, cached: 160_000, cacheWrite: 25_000, output: 11_000 },
+								itself: { calls: 5, input: 180_000, cached: 340_000, cacheWrite: 60_000, output: 16_000 },
 								forks: { calls: 1, input: 20_000, cached: 40_000, cacheWrite: 5_000, output: 4_000 },
 								unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
 							},
@@ -252,23 +313,7 @@ const FULL_SNAPSHOT: AccountUsageByAgentSnapshot = {
 							agentName: "Finch",
 							loginCount: 1,
 							uncertain: false,
-							models: [
-								{
-									providerId: "claude",
-									model: "claude-sonnet-synthetic",
-									modelTokens: 240_000,
-									calls: 3,
-									input: 70_000,
-									cached: 140_000,
-									cacheWrite: 20_000,
-									output: 10_000,
-									breakdown: {
-										itself: { calls: 2, input: 50_000, cached: 100_000, cacheWrite: 15_000, output: 7_000 },
-										forks: { calls: 1, input: 20_000, cached: 40_000, cacheWrite: 5_000, output: 3_000 },
-										unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
-									},
-								},
-							],
+							models: [FINCH_SONNET_PREVIOUS_PARTIAL],
 						},
 					]
 				: [
@@ -277,23 +322,7 @@ const FULL_SNAPSHOT: AccountUsageByAgentSnapshot = {
 							agentName: "Finch",
 							loginCount: 1,
 							uncertain: false,
-							models: [
-								{
-									providerId: "claude",
-									model: "claude-sonnet-synthetic",
-									modelTokens: 340_000,
-									calls: 4,
-									input: 95_000,
-									cached: 200_000,
-									cacheWrite: 30_000,
-									output: 15_000,
-									breakdown: {
-										itself: { calls: 3, input: 75_000, cached: 160_000, cacheWrite: 25_000, output: 11_000 },
-										forks: { calls: 1, input: 20_000, cached: 40_000, cacheWrite: 5_000, output: 4_000 },
-										unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
-									},
-								},
-							],
+							models: [FINCH_SONNET_PREVIOUS_FULL],
 						},
 					],
 	},
@@ -327,7 +356,7 @@ const readUsage = async (): Promise<AccountUsageByAgentReadResult> => {
 };
 
 createRoot(document.getElementById("root")!).render(
-	<div className="mx-auto max-w-[740px] p-6">
+	<div className="mx-auto max-w-[740px] p-4">
 		<AgentUsageSection
 			initialHours={SPAN_HOURS}
 			defaultExpandedAgentKeys={["agent-1234567890abcdef"]}
