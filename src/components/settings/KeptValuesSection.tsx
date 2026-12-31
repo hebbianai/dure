@@ -140,7 +140,7 @@ function AddKept({ busy, add, cancel }: {
 				off={busy}
 				ready={named && folder !== ""}
 				giveText={t("settings.privacy.kept.save")}
-				give={(secret) => add(folder, label.current?.value ?? "", typed(secret))}
+				give={(secret) => { add(folder, label.current?.value ?? "", typed(secret)); }}
 				cancel={cancel}
 				cancelText={t("common.cancel")}
 			/>

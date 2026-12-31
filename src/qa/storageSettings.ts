@@ -117,7 +117,7 @@ async function showScene(projects: readonly Project[], at: "top" | "end") {
 	let steady = 0;
 	await waitFor("The Storage page kept changing", () => {
 		dismissNotices();
-		const text = storageSection()?.outerText ?? "";
+		const text = storageSection()?.textContent ?? "";
 		steady = text === last ? steady + 1 : 0;
 		last = text;
 		return steady >= 20;

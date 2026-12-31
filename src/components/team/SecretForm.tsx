@@ -5,7 +5,7 @@ import { FormField } from "@/components/common/FormField";
 import { keptFailed, KeptPicker } from "@/components/team/KeptValues";
 import { t } from "@/lib/i18n";
 import { pastesLines, secretLabelProblem, secretValueProblem } from "@/lib/team/askCard";
-import type { GivenSecret, KeptChoices, TeamActionResult, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
+import type { GivenSecret, KeptChoices, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
 import { noticeText } from "@/lib/team/teamNotices";
 
 /** Why the typed value can't be given, by the words that say so. */
@@ -30,7 +30,7 @@ export function SecretForm({ label, off, ready = true, kept, keepAs, onChosen, g
 	keepAs?: string | (() => string);
 	/** Tells which kept value stands in the field, by its label. */
 	onChosen?: (label: string | undefined) => void;
-	give: (secret: GivenSecret) => TeamActionResult<Promise<TeamOutcome | undefined>>;
+	give: (secret: GivenSecret) => Promise<TeamOutcome | undefined> | undefined;
 	cancel: () => void;
 	cancelText: string;
 }) {

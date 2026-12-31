@@ -697,16 +697,13 @@ interface TeamChannelDraft {
 	clientId: string;
 }
 
-/** A handler may finish synchronously without returning a result. */
-export type TeamActionResult<T, Immediate = void> = T | Immediate;
-
 /** What the view asks of whoever holds the organization: the fixture now,
  * the backend's team contract once it is wired. */
 export interface TeamChannelsActions {
 	/** The view shows this conversation, or one thread of it: a source that
 	 * reads from a host reads it now and keeps it current until the returned
 	 * cleanup runs. */
-	show(conversation: ConversationKey, threadRoot?: number): TeamActionResult<() => void>;
+	show(conversation: ConversationKey, threadRoot?: number): (() => void) | undefined;
 	/** Reads the displayed page again while a delivery wait line is visible. */
 	refreshMessages?(conversation: ConversationKey, threadRoot?: number): Promise<unknown>;
 	/** Lists more of the conversation's members, while `moreMembers` says

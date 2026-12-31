@@ -84,7 +84,7 @@ async function show(on: boolean) {
 	let steady = 0;
 	await waitFor("The Agent section kept changing", () => {
 		dismissNotices();
-		const text = rowOf(codeModeSwitch() as HTMLButtonElement).outerText;
+		const text = rowOf(codeModeSwitch() as HTMLButtonElement).textContent;
 		steady = text === last ? steady + 1 : 0;
 		last = text;
 		return steady >= 10;
