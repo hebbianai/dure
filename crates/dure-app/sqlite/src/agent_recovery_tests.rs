@@ -224,6 +224,119 @@ async fn replace(
 }
 
 #[tokio::test]
+async fn recovery_after_switch_waits_for_the_history_result_before_deciding() {
+    use super::history_settle::{boundary, seed_large_history, settle};
+    use dure_app::{AgentGoalStore, AgentGoalWriter};
+    use std::time::Duration;
+    for gap in [false, true] {
+        let root = TempDir::new().unwrap();
+        let store = started(&root.path().join("switch.sqlite"), policy()).await;
+        seed_large_history(&store).await;
+        let goal = store
+            .put_agent_goal(&super::goals::goal_request(), AgentGoalWriter::Person, 129)
+            .await
+            .unwrap();
+        store
+            .apply_agent_provider_event(&provider_event(
+                10,
+                vec![super::failure::failure_row(1, Some("usage_limit"))],
+            ))
+            .await
+            .unwrap();
+        // Verification may finish after recovery looks but before the
+        // goal runs. This pass must still leave the failure to recovery.
+        let check = store.history_checks.start(interaction_binding());
+        let decision = store
+            .prepare_agent_recovery_with_policy(&goal.agent_id, 300, None, None)
+            .await
+            .unwrap();
+        drop(check);
+        assert!(matches!(
+            decision,
+            crate::RecoveryPreparation::CheckingHistory
+        ));
+        let record = prepare(&store).await;
+        let id = &record.attempt_id;
+        switch(&store, &record, id).await;
+        if gap {
+            let mut missing = provider_event(
+                1,
+                vec![boundary(dure_app::PROVIDER_HISTORY_TRUNCATED_BOUNDARY_V1)],
+            );
+            missing.event.runtime = runtime(2);
+            store.apply_agent_provider_event(&missing).await.unwrap();
+        }
+        let held = store.history_batches.acquire_many(2).await.unwrap();
+        let mut event = provider_event(if gap { 2 } else { 1 }, vec![settle()]);
+        event.event.runtime = runtime(2);
+        let (done, wake) = tokio::sync::oneshot::channel();
+        store
+            .apply_agent_provider_event_observed(
+                &event,
+                Some(Box::new(move |_| done.send(()).unwrap())),
+            )
+            .await
+            .unwrap();
+        assert!(
+            store
+                .prepare_agent_recovery_turn(id, 400)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .agent_recovery(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .into_conversation()
+                .unwrap()
+                .stopped
+                .is_none()
+        );
+        let mut next = super::goals::continuation(&store, goal.revision, "next").await;
+        next.intent.runtime = runtime(2);
+        assert!(
+            store
+                .prepare_agent_goal_turn(&next)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .settle_stopped_agent_goal(&goal.agent_id, goal.revision, 400)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store.agent_goal(&goal.agent_id).await.unwrap().as_ref(),
+            Some(&goal)
+        );
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(3), wake)
+            .await
+            .unwrap()
+            .unwrap();
+        let receipt = store.prepare_agent_recovery_turn(id, 401).await.unwrap();
+        assert_eq!(receipt.is_some_and(|r| r.newly_prepared), !gap);
+        assert_eq!(
+            store
+                .agent_recovery(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .into_conversation()
+                .unwrap()
+                .stopped,
+            gap.then_some(AgentRecoveryStopV1::Superseded)
+        );
+    }
+}
+
+#[tokio::test]
 async fn duplicate_observers_and_restart_keep_one_attempt_and_one_turn_claim() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("recovery.sqlite");

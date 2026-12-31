@@ -31,7 +31,7 @@ fn message(id: &str, role: AgentTimelineMessageRoleV1) -> AgentTimelineMutationV
     )
 }
 
-fn boundary(reason: &str) -> AgentTimelineMutationV1 {
+pub(super) fn boundary(reason: &str) -> AgentTimelineMutationV1 {
     row(
         &format!("boundary-{reason}"),
         AgentTimelineItemBodyV1::HistoryBoundary {
@@ -42,7 +42,7 @@ fn boundary(reason: &str) -> AgentTimelineMutationV1 {
     )
 }
 
-fn settle() -> AgentTimelineMutationV1 {
+pub(super) fn settle() -> AgentTimelineMutationV1 {
     AgentTimelineMutationV1::SettleHistory { settled_at_ms: 150 }
 }
 
@@ -135,13 +135,13 @@ async fn a_window_left_out_settles_a_complete_history_incomplete() {
         ],
     )
     .await;
-    assert!(tail(&store).await.binding.history_complete);
+    assert!(!tail(&store).await.binding.history_complete);
 
     let receipt = store
         .apply_agent_provider_event(&provider_event(3, vec![settle()]))
         .await
         .unwrap();
-    assert!(receipt.timeline_changed);
+    assert!(!receipt.timeline_changed);
     assert!(!tail(&store).await.binding.history_complete);
     assert!(continuation(&store).await.is_none());
 
@@ -434,4 +434,268 @@ async fn latest_turn_compares_time_then_rowid_across_batches_epochs_and_the_unin
     latest("new-tie").await;
     assert!(extend(&store.pool, sid, epoch, 6).await.unwrap());
     latest("new-tie").await;
+}
+
+pub(super) async fn seed_large_history(store: &SqliteDomainStore) {
+    for event in 1..=9 {
+        let messages = (0..64)
+            .map(|n| {
+                message(
+                    &format!("old-{event}-{n}"),
+                    AgentTimelineMessageRoleV1::Assistant,
+                )
+            })
+            .collect();
+        commit(store, event, messages).await;
+    }
+}
+
+#[tokio::test]
+async fn attachment_returns_before_verification_but_only_the_same_runtime_can_finish() {
+    use std::time::Duration;
+
+    for replace in [false, true] {
+        let root = TempDir::new().unwrap();
+        let store = provision_with_binding(
+            &root.path().join("attach.sqlite"),
+            AgentInteractionBindingV1 {
+                provider_conversation_ref: None,
+                ..interaction_binding()
+            },
+        )
+        .await;
+        seed_large_history(&store).await;
+        let held = store.history_batches.acquire_many(2).await.unwrap();
+        let (done, notified) = tokio::sync::oneshot::channel();
+        let event = provider_event(10, vec![settle()]);
+        let receipt = tokio::time::timeout(
+            Duration::from_secs(3),
+            store.apply_agent_provider_event_observed(
+                &event,
+                Some(Box::new(move |cursor| {
+                    let _ = done.send(cursor);
+                })),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!receipt.timeline_changed);
+        assert!(tail(&store).await.binding.history_complete);
+        assert!(continuation(&store).await.is_none());
+
+        commit(
+            &store,
+            11,
+            vec![AgentTimelineMutationV1::EstablishProviderConversation {
+                provider_conversation_ref: "conversation-1".into(),
+                established_at_ms: 160,
+            }],
+        )
+        .await;
+        if replace {
+            store
+                .replace_agent_interaction_runtime(&replacement(1, 2, 2, 200))
+                .await
+                .unwrap();
+        }
+        drop(held);
+        let notification = tokio::time::timeout(Duration::from_secs(3), notified)
+            .await
+            .unwrap();
+        if replace {
+            assert!(notification.is_err());
+        } else {
+            assert_eq!(notification.unwrap(), receipt.timeline_cursor);
+        }
+        if !replace {
+            let _held = store.history_batches.acquire_many(2).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), commit(&store, 12, vec![settle()]))
+                .await
+                .unwrap();
+            assert!(continuation(&store).await.is_some());
+        }
+    }
+}
+
+#[tokio::test]
+async fn cold_history_reads_leave_the_writer_free_for_input() {
+    use dure_app::AgentQueuedTurnStore;
+    use std::time::Duration;
+
+    let root = TempDir::new().unwrap();
+    let store = moved_into_chat(&root).await;
+    let binding = interaction_binding();
+    seed_large_history(&store).await;
+
+    // Stop inside the first batch, after the short tail lookup. A second
+    // connection with no busy timeout must be able to queue input immediately.
+    let reader = store.contending_writer(&[]).await;
+    let writer = store.contending_writer(&[]).await;
+    let (paused, scanning) = tokio::sync::oneshot::channel();
+    let (resume, resumed) = std::sync::mpsc::channel();
+    let mut paused = Some(paused);
+    reader
+        .pool
+        .acquire()
+        .await
+        .unwrap()
+        .lock_handle()
+        .await
+        .unwrap()
+        .set_progress_handler(5000, move || {
+            if let Some(paused) = paused.take() {
+                let _ = paused.send(());
+                return resumed.recv_timeout(Duration::from_secs(10)).is_ok();
+            }
+            true
+        });
+    let (done, notified) = tokio::sync::oneshot::channel();
+    let receipt = reader
+        .apply_agent_provider_event_observed(
+            &provider_event(10, vec![settle()]),
+            Some(Box::new(move |cursor| {
+                let _ = done.send(cursor);
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.timeline_cursor.sequence, 576);
+    tokio::time::timeout(Duration::from_secs(3), scanning)
+        .await
+        .unwrap()
+        .unwrap();
+    writer
+        .enqueue_agent_turn(&start_turn(), None)
+        .await
+        .unwrap();
+
+    // Another recovery publishes the same first batch. The paused reader
+    // must still cover its original tail, leaving a new gap for settlement.
+    assert!(
+        crate::agent_history_index::extend(
+            &writer.pool,
+            &binding.interaction_session_id,
+            binding.timeline_epoch.as_str(),
+            576,
+        )
+        .await
+        .unwrap()
+    );
+    commit(
+        &writer,
+        11,
+        vec![boundary(PROVIDER_HISTORY_TRUNCATED_BOUNDARY_V1)],
+    )
+    .await;
+    resume.send(()).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), notified)
+            .await
+            .unwrap()
+            .unwrap()
+            .sequence,
+        578
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT MAX(sequence) FROM agent_history_index")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap(),
+        576
+    );
+    assert!(!tail(&store).await.binding.history_complete);
+    commit(&store, 12, vec![settle()]).await;
+    let page = tail(&store).await;
+    assert!(!page.binding.history_complete);
+    assert_eq!(page.queued_inputs.inputs.len(), 1);
+    assert_eq!(page.queued_inputs.inputs[0].preview, start_turn().input);
+}
+
+#[tokio::test]
+async fn history_retries_after_the_writer_outlasts_the_busy_budget() {
+    use std::time::Duration;
+    let root = TempDir::new().unwrap();
+    let store = moved_into_chat(&root).await;
+    seed_large_history(&store).await;
+    let reader = store.contending_writer(&[]).await;
+    let held = store.history_batches.acquire_many(2).await.unwrap();
+    let (done, notified) = tokio::sync::oneshot::channel();
+    reader
+        .apply_agent_provider_event_observed(
+            &provider_event(10, vec![settle()]),
+            Some(Box::new(move |cursor| done.send(cursor).unwrap())),
+        )
+        .await
+        .unwrap();
+    let lock = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    // The scan can read, but the zero-timeout writer has no retries.
+    let (read, scanning) = tokio::sync::oneshot::channel();
+    let mut read = Some(read);
+    reader
+        .pool
+        .acquire()
+        .await
+        .unwrap()
+        .lock_handle()
+        .await
+        .unwrap()
+        .set_progress_handler(5000, move || {
+            if let Some(start) = read.take() {
+                let _ = start.send(());
+            }
+            true
+        });
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(3), scanning)
+        .await
+        .unwrap()
+        .unwrap();
+    // Acquiring both permits proves the failed batch has returned.
+    let permits = store.history_batches.acquire_many(2).await.unwrap();
+    assert!(!tail(&store).await.binding.history_complete);
+    lock.rollback().await.unwrap();
+    drop(permits);
+    tokio::time::timeout(Duration::from_secs(5), notified)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(tail(&store).await.binding.history_complete);
+}
+
+#[tokio::test]
+async fn unreadable_boundary_finishes_the_check_without_claiming_complete_history() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unreadable.sqlite")).await;
+    seed_large_history(&store).await;
+    sqlx::query(r#"UPDATE agent_timeline_rows SET body_json = '{"type":"history_boundary"}' WHERE sequence = 1"#)
+        .execute(&store.pool).await.unwrap();
+    let (done, notified) = tokio::sync::oneshot::channel();
+    store
+        .apply_agent_provider_event_observed(
+            &provider_event(10, vec![settle()]),
+            Some(Box::new(move |_| done.send(()).unwrap())),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), notified)
+        .await
+        .unwrap()
+        .unwrap();
+    let binding = store
+        .agent_interaction(&interaction_binding().interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!binding.history_complete);
+    assert!(!store.history_checks.contains(&binding));
+    commit(&store, 11, vec![settle()]).await;
+    assert!(
+        !store
+            .agent_interaction(&binding.interaction_session_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .history_complete
+    );
 }

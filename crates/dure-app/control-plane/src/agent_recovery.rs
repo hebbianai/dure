@@ -1883,6 +1883,9 @@ async fn advance_locked(
         )
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
+    let dure_app_sqlite::RecoveryPreparation::Ready(prepared) = prepared else {
+        return Ok(AgentRecoveryHoldV1::Owned);
+    };
     let Some(record) = prepared else {
         if let (Some(failure), Some(reached)) = (&native, reached.as_ref()) {
             state.native_limits.decide(
@@ -2268,6 +2271,12 @@ async fn advance_attempt(
             Ok(AgentRecoveryHoldV1::Owned)
         }
         Ok(Some(_)) => Err("agent_recovery_turn_unconfirmed"),
+        // Verification can have deferred the turn without stopping this
+        // attempt. Keep its goal until the next pass, even if the check
+        // just finished. A person's queued input still goes first.
+        Ok(None) if owns_unfinished_attempt(state, agent_id).await? => {
+            Ok(AgentRecoveryHoldV1::Owned)
+        }
         Ok(None) => Ok(AgentRecoveryHoldV1::Released),
         // Runtime recovery relaunches the conversation and publishes its
         // readiness; this turn waits for it.

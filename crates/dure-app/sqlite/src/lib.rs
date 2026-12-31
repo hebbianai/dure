@@ -54,7 +54,8 @@ mod agent_queued_steer;
 mod agent_read_marks;
 mod agent_recovery;
 pub use agent_recovery::{
-    AgentRecoveryReselectInputV1, SignedOutSwitchPoliciesV1, resume_after_reset,
+    AgentRecoveryReselectInputV1, RecoveryPreparation, SignedOutSwitchPoliciesV1,
+    resume_after_reset,
 };
 mod agent_recovery_pin;
 mod agent_runtime_at_rest;
@@ -157,9 +158,9 @@ pub use orchestration::{
 #[derive(Clone)]
 pub struct SqliteDomainStore {
     pool: SqlitePool,
-    // Let only one history batch compete for the write lock. Other Chats
-    // wait here without taking the connections needed by incoming requests.
-    history_writer: std::sync::Arc<tokio::sync::Mutex<()>>,
+    // Leave half the pool for incoming requests while Chats recover.
+    history_batches: std::sync::Arc<tokio::sync::Semaphore>,
+    history_checks: agent_history_index::Checks,
     path: PathBuf,
     schema_info: StoreSchemaInfoV1,
     /// Waits between `BEGIN IMMEDIATE` attempts that found the write lock held
@@ -215,7 +216,10 @@ impl SqliteDomainStore {
         }
         Ok(Self {
             pool,
-            history_writer: Default::default(),
+            history_checks: Default::default(),
+            history_batches: std::sync::Arc::new(tokio::sync::Semaphore::new(
+                (schema::MAX_CONNECTIONS / 2) as usize,
+            )),
             path,
             schema_info,
             busy_retry_delays: schema::BEGIN_IMMEDIATE_RETRY_DELAYS,
@@ -895,11 +899,12 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
-    fn apply_agent_provider_event<'a>(
+    fn apply_agent_provider_event_observed<'a>(
         &'a self,
         event: &'a dure_app::AgentProviderEventCommitV1,
+        settled: Option<dure_app::AgentHistorySettled>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTimelineCommitReceiptV1> {
-        Box::pin(agent_timeline::apply_provider_event(self, event))
+        Box::pin(agent_timeline::apply_provider_event(self, event, settled))
     }
 
     fn record_agent_provider_gap<'a>(
@@ -972,9 +977,7 @@ impl AgentTimelineStore for SqliteDomainStore {
         &'a self,
         request: &'a dure_app::AgentContinueTurnRequestV1,
     ) -> DomainStoreFuture<'a, Option<dure_app::AgentTurnEffectReceiptV1>> {
-        Box::pin(agent_timeline::prepare_continuation_turn(
-            &self.pool, request,
-        ))
+        Box::pin(agent_timeline::prepare_continuation_turn(self, request))
     }
 
     fn record_agent_steer_intent_from<'a>(

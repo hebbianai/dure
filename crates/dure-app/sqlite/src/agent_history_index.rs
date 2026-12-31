@@ -4,10 +4,40 @@
 //! the last key examined and the newest turn by timestamp. The timeline
 //! owns the actual bodies, omission reasons and item IDs.
 
-use dure_app::{AgentInteractionSessionIdV1, DomainStoreErrorV1};
-use sqlx::SqlitePool;
+use dure_app::{AgentInteractionBindingV1, AgentInteractionSessionIdV1, DomainStoreErrorV1};
+use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::error::map_sqlx;
+
+// Register under the same write lock that admits automatic turns. The last
+// verified result on disk survives a canceled check or a backend restart.
+#[derive(Default, Clone)]
+pub(crate) struct Checks(Arc<Mutex<Vec<Weak<AgentInteractionBindingV1>>>>);
+
+impl Checks {
+    // The task owns the only strong reference, so cancellation releases
+    // the gate too. Reclaim expired entries on the next registration.
+    pub(crate) fn start(
+        &self,
+        binding: AgentInteractionBindingV1,
+    ) -> Arc<AgentInteractionBindingV1> {
+        let binding = Arc::new(binding);
+        let mut entries = self.0.lock().expect("history checks");
+        entries.retain(|entry| entry.strong_count() != 0);
+        entries.push(Arc::downgrade(&binding));
+        binding
+    }
+
+    pub(crate) fn contains(&self, binding: &AgentInteractionBindingV1) -> bool {
+        self.0
+            .lock()
+            .expect("history checks")
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|entry| entry.same_runtime_authority(binding))
+    }
+}
 
 pub(crate) const CREATE: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_history_index (
@@ -73,9 +103,11 @@ ORDER BY created_at_ms DESC, position DESC LIMIT 1
 "#
 );
 
-// Each statement advances from the last committed batch, including one
-// another connection finished. Interruption can only leave a longer suffix.
-const EXTEND: &str = concat!(
+pub(crate) const BATCH_SIZE: i64 = 512;
+
+// Read the cold pages without taking the write lock. Only the sparse keys
+// cross the connection boundary, never message bodies.
+const READ_BATCH: &str = concat!(
     r#"
 WITH batch AS MATERIALIZED (
     SELECT sequence, created_at_ms,
@@ -92,10 +124,9 @@ WITH batch AS MATERIALIZED (
           WHERE interaction_session_id = ?1 AND timeline_epoch = ?2
       ), 0)
       AND sequence <= ?3
-    ORDER BY sequence LIMIT 512
+    ORDER BY sequence LIMIT ?4
 )
-INSERT INTO agent_history_index (interaction_session_id, timeline_epoch, sequence, is_boundary, turn_at_ms)
-SELECT ?1, ?2, sequence, kind IS 'boundary', CASE WHEN kind = 'turn' THEN created_at_ms END
+SELECT sequence, kind IS 'boundary', CASE WHEN kind = 'turn' THEN created_at_ms END
 FROM batch
 WHERE kind = 'boundary' OR sequence = (SELECT MAX(sequence) FROM batch)
    OR (kind = 'turn' AND created_at_ms = (SELECT MAX(created_at_ms) FROM batch WHERE kind = 'turn'))
@@ -108,14 +139,39 @@ pub(crate) async fn extend(
     epoch: &str,
     through: i64,
 ) -> Result<bool, DomainStoreErrorV1> {
-    sqlx::query(EXTEND)
+    let keys = sqlx::query_as::<_, (i64, bool, Option<i64>)>(READ_BATCH)
         .bind(id.as_str())
         .bind(epoch)
         .bind(through)
+        .bind(BATCH_SIZE)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_history_batch", error))?;
+    if keys.is_empty() {
+        return Ok(false);
+    }
+
+    // Within an epoch these facts are immutable. Another recovery can have
+    // committed overlapping keys in the meantime. Publish the entire batch
+    // atomically and read again even if every key was already present.
+    let mut insert = QueryBuilder::<Sqlite>::new(
+        "INSERT INTO agent_history_index
+         (interaction_session_id, timeline_epoch, sequence, is_boundary, turn_at_ms) ",
+    );
+    insert.push_values(keys, |mut row, (sequence, boundary, turn_at_ms)| {
+        row.push_bind(id.as_str())
+            .push_bind(epoch)
+            .push_bind(sequence)
+            .push_bind(boundary)
+            .push_bind(turn_at_ms);
+    });
+    insert.push(" ON CONFLICT (interaction_session_id, timeline_epoch, sequence) DO NOTHING");
+    insert
+        .build()
         .execute(pool)
         .await
-        .map(|result| result.rows_affected() > 0)
-        .map_err(|error| map_sqlx("index_agent_history", error))
+        .map_err(|error| map_sqlx("index_agent_history", error))?;
+    Ok(true)
 }
 
 /// Stop at the original tail, even if the provider keeps appending. No
@@ -123,27 +179,36 @@ pub(crate) async fn extend(
 pub(crate) async fn prepare(
     store: &crate::SqliteDomainStore,
     id: &AgentInteractionSessionIdV1,
+    tail: &dure_app::AgentTimelineCursorV1,
 ) -> Result<(), DomainStoreErrorV1> {
-    let tail = sqlx::query_as::<_, (String, i64)>(
-        "SELECT timeline_epoch, sequence FROM agent_timeline_rows
-         WHERE interaction_session_id = ?1 AND timeline_epoch = (
-             SELECT timeline_epoch FROM agent_interaction_sessions WHERE interaction_session_id = ?1
-         ) ORDER BY sequence DESC LIMIT 1",
-    )
-    .bind(id.as_str())
-    .fetch_optional(&store.pool)
-    .await
-    .map_err(|error| map_sqlx("read_agent_history_tail", error))?;
-    if let Some((epoch, through)) = tail {
-        while crate::schema::retry_busy_start(store.busy_retry_delays, || async {
-            let _writer = store.history_writer.lock().await;
-            extend(&store.pool, id, &epoch, through).await
-        })
-        .await?
-        {
-            // Give waiting writers a turn even when this Chat has a long backlog.
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        }
-    }
+    while crate::schema::retry_busy_start(store.busy_retry_delays, || async {
+        let _batch = store
+            .history_batches
+            .acquire()
+            .await
+            .expect("the store never closes the history semaphore");
+        extend(&store.pool, id, tail.epoch.as_str(), tail.sequence).await
+    })
+    .await?
+    {}
     Ok(())
+}
+
+/// Seek by timeline key only. A large uncovered suffix cannot be read
+/// while attaching a live provider without holding up the person's input.
+pub(crate) async fn uncovered(
+    connection: &mut sqlx::SqliteConnection,
+    binding: &dure_app::AgentInteractionBindingV1,
+    tail: &dure_app::AgentTimelineCursorV1,
+) -> Result<i64, DomainStoreErrorV1> {
+    sqlx::query_scalar(
+        "SELECT ?3 - COALESCE(MAX(sequence), 0) FROM agent_history_index
+         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(tail.epoch.as_str())
+    .bind(tail.sequence)
+    .fetch_one(connection)
+    .await
+    .map_err(|error| map_sqlx("read_agent_history_coverage", error))
 }
