@@ -280,3 +280,109 @@ it("corrects the first stale height of a remounted row spanning the top only onc
 	resize(back, 196);
 	expect(list.scrollTop).toBe(1008);
 });
+
+it("moves the header with a held page even when row zero is outside overscan", () => {
+	vi.useFakeTimers();
+	const { list, view, items, scroll, position } = openTimeline();
+	scroll(0);
+	fireEvent.wheel(list);
+	const page = Array.from({ length: 12 }, (_, i) => ({
+		key: `older-${i}`,
+		content: `Older ${i}`,
+	}));
+	view.rerender(
+		<AgentChatVirtualTimeline items={[...page, ...items]} header="Earlier" />,
+	);
+	expect(screen.queryByText("Older 0")).toBeNull();
+	const header = screen.getByText("Earlier");
+	const row = screen.getByText("Message 0");
+	expect(position(row)).toBe(58);
+	expect(position(header)).toBe(10 - page.length * 96);
+	act(() => vi.advanceTimersByTime(400));
+	expect(position(header)).toBe(10 - page.length * 96);
+	expect(position(row)).toBe(58);
+});
+
+it.each([false, true])(
+	"anchors a prepend when a header measurement is batched (withdrawn %s)",
+	(withdrawn) => {
+		const { list, view, items, scroll, resize, position } = openTimeline();
+		const header = screen.getByText("Earlier");
+		view.rerender(<AgentChatVirtualTimeline items={items} />);
+		resize(header);
+		scroll(0);
+		const row = screen.getByText("Message 0");
+		const before = position(row);
+		const prepend = () =>
+			view.rerender(
+				<AgentChatVirtualTimeline
+					items={[{ key: "older", content: "Older" }, ...items]}
+					header={withdrawn ? undefined : "Loading"}
+				/>,
+			);
+		const measure = vi.spyOn(header, "getBoundingClientRect");
+		act(() => {
+			measure.mockReturnValue(DOMRect.fromRect({ height: 28 }));
+			resize(header);
+			if (withdrawn) {
+				measure.mockReturnValue(DOMRect.fromRect({ height: 0 }));
+				resize(header);
+			} else {
+				prepend();
+			}
+		});
+		if (withdrawn) prepend();
+		expect(position(row)).toBe(before);
+		expect(list.scrollTop).toBe(96 + (withdrawn ? 0 : 28));
+	},
+);
+
+function jumpToMessage() {
+	const timeline = openTimeline();
+	const { view, items, list, scroll } = timeline;
+	scroll(960);
+	view.rerender(
+		<AgentChatVirtualTimeline
+			items={items}
+			header="Earlier"
+			showRow={{ key: "18", token: 1 }}
+		/>,
+	);
+	fireEvent.scroll(list);
+	view.rerender(<AgentChatVirtualTimeline items={items} header="Earlier" />);
+	return { ...timeline, target: screen.getByText("Message 18") };
+}
+
+it("finishes centering a resized target after the pane hides during a jump", () => {
+	vi.useFakeTimers();
+	const { list, resize, position, target } = jumpToMessage();
+	resize(target, 192);
+	list.hidden = true;
+	resize(list);
+	act(() => vi.advanceTimersByTime(400));
+	list.hidden = false;
+	resize(list);
+	expect(position(target) + target.offsetHeight / 2).toBe(list.clientHeight / 2);
+});
+
+it("does not resume a jump after the reader scrolls away before settlement", () => {
+	vi.useFakeTimers();
+	const { list, resize, scroll } = jumpToMessage();
+	const reading = list.scrollTop - 16;
+	scroll(reading);
+	list.hidden = true;
+	resize(list);
+	list.hidden = false;
+	resize(list);
+	expect(list.scrollTop).toBe(reading);
+});
+
+it("does not repeat a settled jump when the viewport changes", async () => {
+	vi.useFakeTimers();
+	const { list, resize, target } = jumpToMessage();
+	await act(() => vi.advanceTimersByTimeAsync(400));
+	const reading = list.scrollTop;
+	resize(target, 192);
+	resize(list);
+	expect(list.scrollTop).toBe(reading);
+});

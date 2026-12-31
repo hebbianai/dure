@@ -5,7 +5,8 @@ import {
 	observeElementOffset,
 	observeElementRect,
 	useVirtualizer,
-	type VirtualItem,
+	type Key,
+	type Virtualizer,
 } from "@tanstack/react-virtual";
 import {
 	type ReactNode,
@@ -47,6 +48,7 @@ const COLUMN: Readonly<Record<ChatColumnLayout, { column: string; latest: string
 const END_THRESHOLD_PX = 1;
 /** How close to its first row a view the person scrolled up has reached it. */
 const START_THRESHOLD_PX = 200;
+const TOP_INSET = 10;
 
 export interface ChatTimelineContent {
 	key: string;
@@ -66,10 +68,7 @@ function observeChatViewport(
 		observeElementRect(instance, (rect) => {
 			// A hidden pane has no usable geometry. Retain its window so unanswered
 			// request cards keep their local form state until the pane is shown again.
-			if (rect.height === 0) {
-				instance.cancelScroll();
-				return;
-			}
+			if (rect.height === 0) return;
 			callback(rect);
 			if (endFollow.following) {
 				instance.scrollToEnd();
@@ -163,23 +162,42 @@ export function AgentChatVirtualTimeline({
 	const headerRef = useRef<HTMLDivElement>(null);
 	// Keep the history action outside the item list: a prepend must anchor the
 	// first durable row even when the action is visible at scroll offset zero.
-	const [headerHeight, setHeaderHeight] = useState(0);
-	const revealHeader = useRef(false);
-	// Direct DOM updates can shift the rows for a held correction without
-	// rendering React. Keep the history action just above the first row.
-	const placeHeader = (first: VirtualItem | undefined) => {
-		if (headerRef.current && first?.index === 0)
-			headerRef.current.style.top = `${first.start - headerHeight}px`;
+	const [headerSize, setHeaderSize] = useState<{
+		height: number;
+		revealFor?: Key;
+	}>({ height: 0 });
+	const committedHeight = useRef(0);
+	// Only reveal this growth at the top of the same history. A prepend in
+	// the same commit must anchor the old first row, including the new inset.
+	const revealHeader =
+		headerSize.height > committedHeight.current &&
+		headerSize.revealFor !== undefined &&
+		headerSize.revealFor === items[0]?.key;
+	// All rendered rows share the same shift during a hold, even when a
+	// prepend puts the new first row outside the mounted range.
+	const placeHeader = (instance: Virtualizer<HTMLDivElement, HTMLDivElement>) => {
+		const first = instance.getVirtualItems()[0];
+		if (!headerRef.current || !first) return;
+		const shift = first.start - instance.measurementsCache[first.index]!.start;
+		headerRef.current.style.top = `${TOP_INSET + shift}px`;
 	};
-	const pendingRow = useRef<string | undefined>(undefined);
+	const pendingRow = useRef<typeof showRow>(undefined);
 	const showPendingRow = useEffectEvent(() => {
-		const key = pendingRow.current;
-		if (key === undefined || !scrollRef.current?.offsetHeight) return;
-		pendingRow.current = undefined;
-		const index = items.findIndex((item) => item.key === key);
-		if (index < 0) return;
+		const request = pendingRow.current;
+		if (!request || !scrollRef.current?.offsetHeight) return;
+		const index = items.findIndex((item) => item.key === request.key);
+		if (index < 0) {
+			pendingRow.current = undefined;
+			return;
+		}
 		deviation.release();
-		virtualizer.scrollToIndex(index, { align: "center" });
+		virtualizer.scrollToIndex(index, {
+			align: "center",
+			onSettled: (reached) => {
+				if (reached && pendingRow.current === request)
+					pendingRow.current = undefined;
+			},
+		});
 	});
 	const persistentIndexes = items.flatMap((item, index) =>
 		item.keepMounted ? [index] : [],
@@ -227,11 +245,11 @@ export function AgentChatVirtualTimeline({
 			);
 		},
 		// End anchoring also compensates for a change in the history header.
-		paddingStart: 10 + headerHeight,
+		paddingStart: TOP_INSET + headerSize.height,
 		paddingEnd,
-		anchorTo: revealHeader.current ? "start" : "end",
+		anchorTo: revealHeader ? "start" : "end",
 		scrollEndThreshold: END_THRESHOLD_PX,
-		onChange: (instance) => placeHeader(instance.getVirtualItems()[0]),
+		onChange: placeHeader,
 		observeElementRect: observeChatViewport(endFollow, () => {
 			deviation.flush();
 			showPendingRow();
@@ -255,9 +273,12 @@ export function AgentChatVirtualTimeline({
 					if (!scrolling) return;
 					const atEnd = instance.isAtEnd();
 					const wasFollowing = endFollow.following;
-					endFollow.scrolled(offset, atEnd);
-					// Retire a still-settling scrollToEnd when the reader leaves it.
-					if (wasFollowing && !endFollow.following) instance.cancelScroll();
+					const readerMoved = endFollow.scrolled(offset, atEnd);
+					// Stop reconciling a jump or the end once the reader takes over.
+					if (readerMoved && (pendingRow.current || (wasFollowing && !atEnd))) {
+						pendingRow.current = undefined;
+						instance.cancelScroll();
+					}
 					// WebKit may report our own write after more rows have
 					// measured. Only correct it if the reader still follows.
 					if (!atEnd && endFollow.following) instance.scrollToEnd();
@@ -271,9 +292,8 @@ export function AgentChatVirtualTimeline({
 			};
 		},
 		scrollToFn: (offset, { adjustments = 0 }, instance) => {
-			// A reconciliation frame can precede the resize reporting a hidden
-			// pane. Its empty range clamps the command to zero.
-			if (offset === 0 && !instance.scrollElement?.offsetHeight) {
+			// A hidden pane clamps a command to zero, less any held correction.
+			if (offset <= 0 && !instance.scrollElement?.offsetHeight) {
 				instance.cancelScroll();
 				return;
 			}
@@ -281,8 +301,8 @@ export function AgentChatVirtualTimeline({
 		},
 	});
 	useLayoutEffect(() => {
-		revealHeader.current = false;
-	}, [headerHeight]);
+		committedHeight.current = headerSize.height;
+	}, [headerSize.height]);
 	useLayoutEffect(() => {
 		const element = headerRef.current;
 		if (!element) return;
@@ -295,9 +315,13 @@ export function AgentChatVirtualTimeline({
 			measured = height;
 			// Reveal the header at the top. Use the layout offset: native zero
 			// can still be partway down a prepend held for a wheel gesture.
-			revealHeader.current =
-				!endFollow.following && (virtualizer.scrollOffset ?? 0) <= 0;
-			setHeaderHeight(height);
+			const atTop = !endFollow.following && (virtualizer.scrollOffset ?? 0) <= 0;
+			setHeaderSize({
+				height,
+				revealFor: atTop && virtualizer.options.count > 0
+					? virtualizer.options.getItemKey(0)
+					: undefined,
+			});
 		};
 		measure();
 		const observer = new ResizeObserver(measure);
@@ -305,7 +329,7 @@ export function AgentChatVirtualTimeline({
 		return () => observer.disconnect();
 	}, [endFollow, virtualizer]);
 	const mountedRows = virtualizer.getVirtualItems();
-	useLayoutEffect(() => placeHeader(virtualizer.getVirtualItems()[0]));
+	useLayoutEffect(() => placeHeader(virtualizer));
 	useMountedCount("transcriptRows", mountedRows.length);
 	const contentLayerRef = useCallback(
 		(node: HTMLDivElement | null) => {
@@ -348,7 +372,7 @@ export function AgentChatVirtualTimeline({
 		if (!showRow || handledShowToken.current === showRow.token) return;
 		if (!items.some((item) => item.key === showRow.key)) return;
 		handledShowToken.current = showRow.token;
-		pendingRow.current = showRow.key;
+		pendingRow.current = showRow;
 		endFollow.unfollow();
 		showPendingRow();
 	}, [showRow, items, endFollow]);
@@ -391,11 +415,11 @@ export function AgentChatVirtualTimeline({
 			aria-relevant="additions"
 			className="min-h-0 flex-1"
 		>
-			{/* A row resize can remove the scrollbar in the same delivery.
-			    Keep the observed row and viewport widths stable across it. */}
+			{/* WebKit ignores scrollbar-gutter for styled scrollbars. Keep the
+			    track allocated so shrinking rows cannot resize their own width. */}
 			<div
 				ref={scrollRef}
-				className={`h-full overflow-y-auto [overflow-anchor:none] [scrollbar-gutter:stable] ${rowsAtEnd ? "flex flex-col" : ""}`}
+				className={`h-full overflow-y-scroll [overflow-anchor:none] ${rowsAtEnd ? "flex flex-col" : ""}`}
 			>
 				<div
 					ref={contentLayerRef}
@@ -449,6 +473,7 @@ export function AgentChatVirtualTimeline({
 						visible={!atEnd}
 						label={t("agents.chat.scrollToLatest")}
 						onClick={() => {
+							pendingRow.current = undefined;
 							deviation.release();
 							endFollow.follow();
 							virtualizer.scrollToEnd();

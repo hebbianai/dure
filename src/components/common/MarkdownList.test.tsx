@@ -87,6 +87,20 @@ describe("Markdown list windowing", () => {
 		expect(viewport.scrollTop).toBe(1472);
 	});
 
+	it("keeps a visible item in place when Chat moves the list and scrolls by the same amount", () => {
+		const { resize, viewport, scroll } = openList();
+		scroll(1400);
+		const list = screen.getByRole("list");
+		const visible = screen.getByText("Item 49");
+		// Both move down 48 px, so the list stays at the same screen position.
+		vi.spyOn(list, "getBoundingClientRect").mockReturnValue(
+			list.getBoundingClientRect(),
+		);
+		viewport.scrollTop += 48;
+		resize(visible, 48);
+		expect(viewport.scrollTop).toBe(1448);
+	});
+
 	it("does not overwrite the enclosing view's jump to the end before its scroll event", () => {
 		const { resize, viewport, scroll, height, write } = openList(2800);
 		scroll(1400);

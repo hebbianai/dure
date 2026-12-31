@@ -184,16 +184,16 @@ function WindowedList({
 		instance,
 	) => {
 		const element = instance.scrollElement;
-		if (!element || pendingEnd.current || item.end > (instance.scrollOffset ?? 0))
-			return false;
+		if (!element || pendingEnd.current || nearEnd(element)) return false;
 
-		// The item and scrollOffset are layout coordinates. The rendered
-		// list ends earlier during a hold, just like the native scrollTop.
-		const top = element.scrollTop;
+		// Chat may have moved both the list and the viewport before React
+		// commits the new margin. Compare positions relative to the list.
+		const start = position();
+		const top = element.scrollTop - start;
 		return (
-			top > margin &&
-			top < margin + instance.getTotalSize() &&
-			!nearEnd(element)
+			top > 0 &&
+			top < instance.getTotalSize() &&
+			item.end - margin <= (instance.scrollOffset ?? 0) - start
 		);
 	};
 	const Tag = ordered ? "ol" : "ul";
