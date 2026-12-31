@@ -8,9 +8,7 @@ use agent_orchestration::domain::AuthorityScope;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{
-    BackendDispatchError, ServiceState, backend_error_body, orchestration_service_error,
-};
+use super::{BackendDispatchError, ServiceState, backend_error_body, orchestration_service_error};
 
 const ROUTE_BATCH_SCHEMA_VERSION: u16 = 1;
 const MAX_CORRELATION_ID_BYTES: usize = 128;
