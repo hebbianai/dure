@@ -67,10 +67,7 @@ pub(super) async fn choose(
             .recorded_work_level(&receipt.operation_id)
             .await
             .map_err(crate::agent_spawn_support::store_error)?;
-        if saved.as_ref().map(|record| &record.request) != level.as_ref()
-            || saved
-                .as_ref()
-                .is_some_and(|record| record.explicit_effort != request.effort)
+        if !dure_app::same_work_level_start(saved.as_ref(), level.as_ref(), request.effort.as_ref())
         {
             return Err("agent_spawn_idempotency_conflict".into());
         }
@@ -123,6 +120,7 @@ pub(super) async fn choose(
 pub(crate) async fn check_room(
     state: &ServiceState,
     settings: Settings,
+    level: Option<&work::Request>,
     parent_agent: Option<&dure_app::AgentSpawnParentAgentV1>,
     parent_session: Option<&dure_app::AgentSpawnParentV1>,
 ) -> Result<(), BackendDispatchError> {
@@ -138,7 +136,7 @@ pub(crate) async fn check_room(
         settings,
         None,
         &start_set.set,
-        None,
+        level,
         Instant::now() + CHECK_TIME,
     )
     .await?;
