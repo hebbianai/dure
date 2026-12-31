@@ -38,7 +38,6 @@ const IDEMPOTENT_READ_METHODS = new Set([
   "events.read.route.batch",
   "interaction.get",
   "interaction.progress",
-  "interaction.wake.inspect",
 ]);
 
 const STILL_UNAVAILABLE = Object.freeze({
