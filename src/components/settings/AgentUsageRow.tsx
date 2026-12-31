@@ -8,10 +8,13 @@ import { usageProviderName } from "@/lib/usage/accountUsageProfiles";
 import {
 	type AgentUsageEntryView,
 	type AgentUsageWindowTotals,
+	formatCompactionElapsedMs,
 	missingWindowMetric,
 } from "@/lib/usage/agentUsageReport";
 import { fmtTokens } from "@/lib/usage/usageMeter";
 import {
+	type AccountUsageByAgentProvider,
+	type AccountUsageCompaction,
 	type AccountUsageTotals,
 	accountUsageTokens,
 } from "../../../cli/lib/contracts/account-usage-by-agent.mjs";
@@ -26,6 +29,19 @@ interface UsageMetricRowSpec {
 	readonly currentShares?: readonly [number | null, number | null];
 	readonly previousShares?: readonly [number | null, number | null];
 	readonly dataRow?: string;
+}
+
+interface CompactionRowSpec {
+	readonly key: string;
+	readonly label: ReactNode;
+	readonly current: AccountUsageCompaction | null;
+	readonly previous: AccountUsageCompaction | null;
+	readonly dataRow: string;
+}
+
+interface CompactionCellText {
+	readonly primary: string;
+	readonly coverage: string | null;
 }
 
 function fmtCell(
@@ -47,6 +63,71 @@ function fmtShare(value: number | null): string {
 		style: "percent",
 		maximumFractionDigits: 1,
 	}).format(value);
+}
+
+function renderModelLabel(
+	providerId: AccountUsageByAgentProvider,
+	model: string | null,
+): ReactNode {
+	return (
+		<span className="inline-flex items-center gap-1.5">
+			<ProviderGlyph provider={providerId} className="size-3" />
+			<span className="font-mono">
+				{model ?? t("settings.stats.byAgent.unknownModel")}
+			</span>
+		</span>
+	);
+}
+
+function fmtCompactionCount(compaction: AccountUsageCompaction | null): string {
+	return compaction ? compaction.count.toLocaleString() : UNAVAILABLE;
+}
+
+function fmtCompactionInput(
+	compaction: AccountUsageCompaction | null,
+): CompactionCellText {
+	if (!compaction || compaction.count === 0) {
+		return { primary: UNAVAILABLE, coverage: null };
+	}
+	const coverage = t("settings.stats.byAgent.compactionPairedCoverage", {
+		paired: compaction.paired.toLocaleString(),
+		count: compaction.count.toLocaleString(),
+	});
+	if (
+		compaction.paired > 0 &&
+		compaction.medianBeforeTokens !== null &&
+		compaction.medianAfterTokens !== null
+	) {
+		return {
+			primary: `${fmtTokens(compaction.medianBeforeTokens)} → ${fmtTokens(compaction.medianAfterTokens)}`,
+			coverage,
+		};
+	}
+	return { primary: UNAVAILABLE, coverage };
+}
+
+function fmtCompactionElapsed(
+	compaction: AccountUsageCompaction | null,
+): CompactionCellText {
+	if (!compaction || compaction.count === 0) {
+		return { primary: UNAVAILABLE, coverage: null };
+	}
+	const coverage = t(
+		compaction.intervals === 1
+			? "settings.stats.byAgent.compactionIntervalsOne"
+			: "settings.stats.byAgent.compactionIntervals",
+		{ n: compaction.intervals.toLocaleString() },
+	);
+	if (compaction.intervals > 0 && compaction.medianIntervalMs !== null) {
+		return {
+			primary: formatCompactionElapsedMs(
+				compaction.medianIntervalMs,
+				currentLang(),
+			),
+			coverage,
+		};
+	}
+	return { primary: UNAVAILABLE, coverage };
 }
 
 function callsText(calls: number): string {
@@ -147,6 +228,46 @@ function MetricLine({
 	);
 }
 
+/** Shared table shell for expanded agent detail tables. */
+function UsageDetailTable({
+	heading,
+	headers,
+	children,
+	note,
+	dataAttr,
+}: {
+	heading?: string;
+	headers: ReactNode;
+	children: ReactNode;
+	note?: string;
+	dataAttr?: string;
+}) {
+	return (
+		<div className="flex flex-col gap-1" data-usage-table={dataAttr}>
+			{heading && (
+				<span className="text-[11px] font-medium text-muted-foreground">
+					{heading}
+				</span>
+			)}
+			<div className="overflow-x-auto">
+				<table className="w-full border-collapse text-left text-[11px] tabular-nums">
+					<thead>
+						<tr className="border-b border-border/60 text-muted-foreground">
+							{headers}
+						</tr>
+					</thead>
+					<tbody className="divide-y divide-border/40">{children}</tbody>
+				</table>
+			</div>
+			{note && (
+				<p className="text-[11px] leading-relaxed text-muted-foreground">
+					{note}
+				</p>
+			)}
+		</div>
+	);
+}
+
 /** Shared compact metric table used for source split, models, and logins. */
 function UsageMetricTable({
 	heading,
@@ -166,65 +287,56 @@ function UsageMetricTable({
 	showShares?: boolean;
 }) {
 	return (
-		<div className="flex flex-col gap-1">
-			{heading && (
-				<span className="text-[11px] font-medium text-muted-foreground">
-					{heading}
-				</span>
-			)}
-			<div className="overflow-x-auto">
-				<table className="w-full border-collapse text-left text-[11px] tabular-nums">
-					<thead>
-						<tr className="border-b border-border/60 text-muted-foreground">
-							<th className="py-1 pr-3 font-medium">{labelHeader}</th>
+		<UsageDetailTable
+			heading={heading}
+			headers={
+				<>
+					<th className="py-1 pr-3 font-medium">{labelHeader}</th>
+					<th className="py-1 px-1.5 text-right font-medium">
+						{t("settings.stats.byAgent.colCalls")}
+					</th>
+					<th className="py-1 px-1.5 text-right font-medium">
+						{t("settings.stats.byAgent.colInput")}
+					</th>
+					<th className="py-1 px-1.5 text-right font-medium">
+						{t("settings.stats.byAgent.colCached")}
+					</th>
+					<th className="py-1 px-1.5 text-right font-medium">
+						{t("settings.stats.byAgent.colWrites")}
+					</th>
+					<th
+						className={`py-1 ${showShares ? "px-1.5" : "pl-1.5"} text-right font-medium`}
+					>
+						{t("settings.stats.byAgent.colOutput")}
+					</th>
+					{showShares && (
+						<>
 							<th className="py-1 px-1.5 text-right font-medium">
-								{t("settings.stats.byAgent.colCalls")}
+								<Titled title={t("settings.stats.byAgent.modelShareHint")}>
+									<span>{t("settings.stats.byAgent.colModelShare")}</span>
+								</Titled>
 							</th>
-							<th className="py-1 px-1.5 text-right font-medium">
-								{t("settings.stats.byAgent.colInput")}
+							<th className="py-1 pl-1.5 text-right font-medium">
+								<Titled title={t("settings.stats.byAgent.forkShareHint")}>
+									<span>{t("settings.stats.byAgent.colForkShare")}</span>
+								</Titled>
 							</th>
-							<th className="py-1 px-1.5 text-right font-medium">
-								{t("settings.stats.byAgent.colCached")}
-							</th>
-							<th className="py-1 px-1.5 text-right font-medium">
-								{t("settings.stats.byAgent.colWrites")}
-							</th>
-							<th
-								className={`py-1 ${showShares ? "px-1.5" : "pl-1.5"} text-right font-medium`}
-							>
-								{t("settings.stats.byAgent.colOutput")}
-							</th>
-							{showShares && (
-								<>
-									<th className="py-1 px-1.5 text-right font-medium">
-										<Titled title={t("settings.stats.byAgent.modelShareHint")}>
-											<span>{t("settings.stats.byAgent.colModelShare")}</span>
-										</Titled>
-									</th>
-									<th className="py-1 pl-1.5 text-right font-medium">
-										<Titled title={t("settings.stats.byAgent.forkShareHint")}>
-											<span>{t("settings.stats.byAgent.colForkShare")}</span>
-										</Titled>
-									</th>
-								</>
-							)}
-						</tr>
-					</thead>
-					<tbody className="divide-y divide-border/40">
-						{rows.map((row) => (
-							<MetricPair
-								key={row.key}
-								row={row}
-								currentComplete={currentComplete}
-								previousComplete={previousComplete}
-								hasCompare={hasCompare}
-								showShares={showShares}
-							/>
-						))}
-					</tbody>
-				</table>
-			</div>
-		</div>
+						</>
+					)}
+				</>
+			}
+		>
+			{rows.map((row) => (
+				<MetricPair
+					key={row.key}
+					row={row}
+					currentComplete={currentComplete}
+					previousComplete={previousComplete}
+					hasCompare={hasCompare}
+					showShares={showShares}
+				/>
+			))}
+		</UsageDetailTable>
 	);
 }
 
@@ -263,6 +375,123 @@ function MetricPair({
 				/>
 			)}
 		</>
+	);
+}
+
+function CompactionCell({
+	cell,
+	className,
+}: {
+	cell: CompactionCellText;
+	className: string;
+}) {
+	return (
+		<td className={className}>
+			<span>{cell.primary}</span>
+			{cell.coverage && (
+				<span className="ml-1.5 text-muted-foreground">{cell.coverage}</span>
+			)}
+		</td>
+	);
+}
+
+function CompactionLine({
+	label,
+	compaction,
+	muted,
+	dataAttr,
+}: {
+	label: ReactNode;
+	compaction: AccountUsageCompaction | null;
+	muted?: boolean;
+	dataAttr: string;
+}) {
+	const tone = muted ? "text-muted-foreground" : "text-foreground";
+	return (
+		<tr
+			className={muted ? "text-muted-foreground" : undefined}
+			data-usage-row={dataAttr}
+		>
+			<td className={muted ? "py-1 pr-3 pl-5" : `py-1 pr-3 ${tone}`}>{label}</td>
+			<td className={`py-1 px-1.5 text-right ${tone}`}>
+				{fmtCompactionCount(compaction)}
+			</td>
+			<CompactionCell
+				cell={fmtCompactionInput(compaction)}
+				className={`py-1 px-1.5 text-right whitespace-nowrap ${tone}`}
+			/>
+			<CompactionCell
+				cell={fmtCompactionElapsed(compaction)}
+				className={`py-1 pl-1.5 text-right whitespace-nowrap ${tone}`}
+			/>
+		</tr>
+	);
+}
+
+function CompactionPair({
+	row,
+	hasCompare,
+}: {
+	row: CompactionRowSpec;
+	hasCompare: boolean;
+}) {
+	return (
+		<>
+			<CompactionLine
+				label={row.label}
+				compaction={row.current}
+				dataAttr={row.dataRow}
+			/>
+			{hasCompare && (
+				<CompactionLine
+					label={t("settings.stats.byAgent.previousRow")}
+					compaction={row.previous}
+					muted
+					dataAttr={`${row.dataRow}:previous`}
+				/>
+			)}
+		</>
+	);
+}
+
+/** Compact per-model compaction summary folded into expanded agent details. */
+function CompactionTable({
+	rows,
+	hasCompare,
+}: {
+	rows: readonly CompactionRowSpec[];
+	hasCompare: boolean;
+}) {
+	return (
+		<UsageDetailTable
+			heading={t("settings.stats.byAgent.compactionHeading")}
+			dataAttr="compaction"
+			note={t("settings.stats.byAgent.compactionNote")}
+			headers={
+				<>
+					<th className="py-1 pr-3 font-medium">
+						{t("settings.stats.byAgent.colModel")}
+					</th>
+					<th className="py-1 px-1.5 text-right font-medium">
+						{t("settings.stats.byAgent.colCompactions")}
+					</th>
+					<th className="py-1 px-1.5 text-right font-medium">
+						<Titled title={t("settings.stats.byAgent.compactionInputHint")}>
+							<span>{t("settings.stats.byAgent.colCompactionInput")}</span>
+						</Titled>
+					</th>
+					<th className="py-1 pl-1.5 text-right font-medium">
+						<Titled title={t("settings.stats.byAgent.compactionElapsedHint")}>
+							<span>{t("settings.stats.byAgent.colCompactionElapsed")}</span>
+						</Titled>
+					</th>
+				</>
+			}
+		>
+			{rows.map((row) => (
+				<CompactionPair key={row.key} row={row} hasCompare={hasCompare} />
+			))}
+		</UsageDetailTable>
 	);
 }
 
@@ -318,20 +547,26 @@ export function AgentUsageRow({
 
 	const modelRows: UsageMetricRowSpec[] = agent.models.map((entry) => ({
 		key: entry.key,
-		label: (
-			<span className="inline-flex items-center gap-1.5">
-				<ProviderGlyph provider={entry.providerId} className="size-3" />
-				<span className="font-mono">
-					{entry.model ?? t("settings.stats.byAgent.unknownModel")}
-				</span>
-			</span>
-		),
+		label: renderModelLabel(entry.providerId, entry.model),
 		current: entry.current,
 		previous: entry.previous,
 		currentShares: [entry.currentModelShare, entry.currentForkShare],
 		previousShares: [entry.previousModelShare, entry.previousForkShare],
 		dataRow: `model:${entry.model ?? "unknown"}`,
 	}));
+
+	const compactionRows: CompactionRowSpec[] = agent.models
+		.filter(
+			(entry) =>
+				entry.currentCompaction !== null || entry.previousCompaction !== null,
+		)
+		.map((entry) => ({
+			key: entry.key,
+			label: renderModelLabel(entry.providerId, entry.model),
+			current: entry.currentCompaction,
+			previous: entry.previousCompaction,
+			dataRow: `compaction:${entry.providerId}:${entry.model ?? "unknown"}`,
+		}));
 
 	const loginRows: UsageMetricRowSpec[] = agent.logins.map((entry) => ({
 		key: entry.key,
@@ -462,6 +697,12 @@ export function AgentUsageRow({
 									previousComplete={previousComplete}
 									hasCompare={hasCompare}
 									showShares
+								/>
+							)}
+							{compactionRows.length > 0 && (
+								<CompactionTable
+									rows={compactionRows}
+									hasCompare={hasCompare}
 								/>
 							)}
 							{loginRows.length > 0 && (

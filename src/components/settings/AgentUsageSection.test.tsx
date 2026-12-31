@@ -9,7 +9,10 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AccountUsageByAgentSnapshot } from "../../../cli/lib/contracts/account-usage-by-agent.mjs";
+import type {
+	AccountUsageByAgentProvider,
+	AccountUsageByAgentSnapshot,
+} from "../../../cli/lib/contracts/account-usage-by-agent.mjs";
 import { AgentUsageSection } from "@/components/settings/AgentUsageSection";
 import { StatsPage } from "@/components/settings/StatsPage";
 import { setLang, t } from "@/lib/i18n";
@@ -254,6 +257,8 @@ describe("AgentUsageSection", () => {
 		expect(within(row).getByText("Its forks")).toBeTruthy();
 		// A source with nothing now or before has no row.
 		expect(within(row).queryByText("Unknown")).toBeNull();
+		// Older reports without compaction stay unaffected and emit no notices.
+		expect(row.querySelector('[data-usage-table="compaction"]')).toBeNull();
 	});
 
 	it("renders prior-only rows with em-dash when current window is incomplete and 0 when complete", async () => {
@@ -495,5 +500,272 @@ describe("AgentUsageSection", () => {
 				}),
 			),
 		).toBeTruthy();
+	});
+
+	it("renders per-provider/model compaction detail on demand in both periods with sample coverage and no extra requests", async () => {
+		const claude: AccountUsageByAgentProvider = "claude";
+		const codex: AccountUsageByAgentProvider = "codex";
+		const sonnetCurrent = {
+			providerId: claude,
+			model: "model-alpha",
+			modelTokens: 60,
+			calls: 4,
+			input: 48,
+			cached: 4,
+			cacheWrite: 4,
+			output: 4,
+			breakdown: {
+				itself: { calls: 1, input: 16, cached: 1, cacheWrite: 1, output: 2 },
+				forks: { calls: 3, input: 32, cached: 3, cacheWrite: 3, output: 2 },
+				unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
+			},
+			compaction: {
+				count: 4,
+				paired: 3,
+				medianBeforeTokens: 245_000,
+				medianAfterTokens: 88_000,
+				intervals: 3,
+				medianIntervalMs: 2_700_000,
+				extraIgnoredField: 123,
+			},
+		};
+		const codexZeroCurrent = {
+			providerId: codex,
+			model: "model-beta",
+			modelTokens: 30,
+			calls: 2,
+			input: 20,
+			cached: 5,
+			cacheWrite: null,
+			output: 5,
+			breakdown: {
+				itself: { calls: 2, input: 20, cached: 5, cacheWrite: null, output: 5 },
+				forks: { calls: 0, input: 0, cached: 0, cacheWrite: null, output: 0 },
+				unknown: { calls: 0, input: 0, cached: 0, cacheWrite: null, output: 0 },
+			},
+		};
+		const unknownModelCurrent = {
+			providerId: claude,
+			model: null,
+			modelTokens: null,
+			calls: 1,
+			input: 10,
+			cached: 0,
+			cacheWrite: 0,
+			output: 2,
+			breakdown: {
+				itself: { calls: 1, input: 10, cached: 0, cacheWrite: 0, output: 2 },
+				forks: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
+				unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
+			},
+		};
+		const sonnetPrevious = {
+			providerId: claude,
+			model: "model-alpha",
+			modelTokens: 40,
+			calls: 3,
+			input: 24,
+			cached: 8,
+			cacheWrite: 4,
+			output: 4,
+			breakdown: {
+				itself: { calls: 2, input: 16, cached: 6, cacheWrite: 2, output: 3 },
+				forks: { calls: 1, input: 8, cached: 2, cacheWrite: 2, output: 1 },
+				unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
+			},
+			compaction: {
+				count: 2,
+				paired: 0,
+				medianBeforeTokens: null,
+				medianAfterTokens: null,
+				intervals: 1,
+				medianIntervalMs: 5_400_000,
+			},
+		};
+		readUsageMock.mockResolvedValueOnce({
+			kind: "ready",
+			snapshot: makeSnapshot({
+				agents: [
+					{
+						agentId: "agent-1234567890abcdef",
+						agentName: "Finch",
+						loginCount: 2,
+						uncertain: false,
+						models: [sonnetCurrent, codexZeroCurrent, unknownModelCurrent],
+					},
+				],
+				previous: {
+					fromMs: PREV_FROM,
+					toMs: PREV_TO,
+					complete: false,
+					resumable: false,
+					rows: [],
+					agents: [
+						{
+							agentId: "agent-1234567890abcdef",
+							agentName: "Finch",
+							loginCount: 1,
+							uncertain: false,
+							models: [sonnetPrevious],
+						},
+					],
+				},
+			}),
+			routeAuthority: ROUTE,
+			compareSupported: true,
+			modelsSupported: true,
+		});
+
+		render(<AgentUsageSection initialHours={48} />);
+		expect(await screen.findByText("Finch")).toBeTruthy();
+		expect(readUsageMock).toHaveBeenCalledTimes(1);
+
+		const row = document.querySelector<HTMLElement>(
+			'[data-agent-usage-row="agent-1234567890abcdef"]',
+		);
+		expect(row).not.toBeNull();
+		if (!row) throw new Error("Expected Finch row");
+		// Compaction detail stays collapsed until opened on demand.
+		expect(row.querySelector('[data-usage-table="compaction"]')).toBeNull();
+
+		fireEvent.click(
+			within(row).getByText(t("settings.stats.byAgent.detailToggle")),
+		);
+		expect(readUsageMock).toHaveBeenCalledTimes(1);
+
+		const compactionBlock = row.querySelector<HTMLElement>(
+			'[data-usage-table="compaction"]',
+		);
+		expect(compactionBlock).not.toBeNull();
+		if (!compactionBlock) throw new Error("Expected compaction block");
+
+		const sonnetRow = compactionBlock.querySelector<HTMLElement>(
+			'[data-usage-row="compaction:claude:model-alpha"]',
+		);
+		expect(sonnetRow).not.toBeNull();
+		if (!sonnetRow) throw new Error("Expected sonnet compaction row");
+		expect(within(sonnetRow).getByText("4")).toBeTruthy();
+		expect(within(sonnetRow).getByText("245k → 88k")).toBeTruthy();
+		expect(within(sonnetRow).getByText("3/4 paired")).toBeTruthy();
+		expect(within(sonnetRow).getByText("45 min")).toBeTruthy();
+		expect(within(sonnetRow).getByText("3 intervals")).toBeTruthy();
+		// Never displays a compression ratio or percentage reduction.
+		expect(sonnetRow.textContent).not.toMatch(/%|\d\s*[×x]\b/i);
+
+		const sonnetPrevRow = compactionBlock.querySelector<HTMLElement>(
+			'[data-usage-row="compaction:claude:model-alpha:previous"]',
+		);
+		expect(sonnetPrevRow).not.toBeNull();
+		if (!sonnetPrevRow) throw new Error("Expected previous sonnet row");
+		expect(within(sonnetPrevRow).getByText("2")).toBeTruthy();
+		expect(within(sonnetPrevRow).getByText("0/2 paired")).toBeTruthy();
+		expect(within(sonnetPrevRow).getByText("1 hr 30 min")).toBeTruthy();
+		expect(within(sonnetPrevRow).getByText("1 interval")).toBeTruthy();
+
+		// Models with no compaction in either period are hidden from the compaction table.
+		expect(
+			compactionBlock.querySelector(
+				'[data-usage-row="compaction:codex:model-beta"]',
+			),
+		).toBeNull();
+		expect(
+			compactionBlock.querySelector(
+				'[data-usage-row="compaction:claude:unknown"]',
+			),
+		).toBeNull();
+	});
+
+	it("keeps missing compaction detail as em-dash even in a complete window and renders Korean compaction copy", async () => {
+		setLang("ko");
+		const claude: AccountUsageByAgentProvider = "claude";
+		const sonnetCurrent = {
+			providerId: claude,
+			model: "model-alpha",
+			modelTokens: 60,
+			calls: 4,
+			input: 48,
+			cached: 4,
+			cacheWrite: 4,
+			output: 4,
+			breakdown: {
+				itself: { calls: 4, input: 48, cached: 4, cacheWrite: 4, output: 4 },
+				forks: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
+				unknown: { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 },
+			},
+			compaction: {
+				count: 1,
+				paired: 1,
+				medianBeforeTokens: 180_000,
+				medianAfterTokens: 64_000,
+				intervals: 0,
+				medianIntervalMs: null,
+			},
+		};
+		readUsageMock.mockResolvedValueOnce({
+			kind: "ready",
+			snapshot: makeSnapshot({
+				agents: [
+					{
+						agentId: "agent-1234567890abcdef",
+						agentName: "Finch",
+						loginCount: 1,
+						uncertain: false,
+						models: [sonnetCurrent],
+					},
+				],
+				previous: {
+					fromMs: PREV_FROM,
+					toMs: PREV_TO,
+					complete: true,
+					resumable: false,
+					rows: [],
+					agents: [],
+				},
+			}),
+			routeAuthority: ROUTE,
+			compareSupported: true,
+			modelsSupported: true,
+		});
+
+		render(
+			<AgentUsageSection
+				initialHours={24}
+				defaultExpandedAgentKeys={["agent-1234567890abcdef"]}
+			/>,
+		);
+		expect(await screen.findByText("Finch")).toBeTruthy();
+
+		const compactionBlock = document.querySelector<HTMLElement>(
+			'[data-usage-table="compaction"]',
+		);
+		expect(compactionBlock).not.toBeNull();
+		if (!compactionBlock) throw new Error("Expected compaction block");
+		expect(within(compactionBlock).getByText("압축")).toBeTruthy();
+		expect(within(compactionBlock).getByText("압축 횟수")).toBeTruthy();
+		expect(within(compactionBlock).getByText("압축 전후 입력 토큰")).toBeTruthy();
+		expect(within(compactionBlock).getByText("다음 압축까지")).toBeTruthy();
+		expect(
+			within(compactionBlock).getByText(
+				"입력 토큰 수와 압축 간격은 중앙값입니다. 압축 후 첫 요청에는 새 작업이, 간격에는 대기 시간이 포함될 수 있습니다.",
+			),
+		).toBeTruthy();
+
+		const currentRow = compactionBlock.querySelector<HTMLElement>(
+			'[data-usage-row="compaction:claude:model-alpha"]',
+		);
+		expect(currentRow).not.toBeNull();
+		if (!currentRow) throw new Error("Expected current row");
+		expect(within(currentRow).getByText("180k → 64k")).toBeTruthy();
+		expect(within(currentRow).getByText("1/1쌍")).toBeTruthy();
+		expect(within(currentRow).getByText("간격 0회")).toBeTruthy();
+
+		// Missing compaction detail stays — (never inferred zero), even when previous is complete.
+		const prevRow = compactionBlock.querySelector<HTMLElement>(
+			'[data-usage-row="compaction:claude:model-alpha:previous"]',
+		);
+		expect(prevRow).not.toBeNull();
+		if (!prevRow) throw new Error("Expected previous row");
+		expect(within(prevRow).queryByText("0")).toBeNull();
+		expect(within(prevRow).getAllByText("—")).toHaveLength(3);
 	});
 });
