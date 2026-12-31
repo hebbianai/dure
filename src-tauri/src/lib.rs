@@ -2443,6 +2443,7 @@ pub fn run() {
             mail::custom_connect,
             mail::mail_projects,
             mail::mail_project,
+            mail::mail_remove_rule,
             mail::mail_reconnect,
             mail::mail_disconnect,
             mail::mail_retry,

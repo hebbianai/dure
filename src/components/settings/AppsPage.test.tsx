@@ -365,7 +365,7 @@ describe("Apps › Add by address", () => {
 		{ ...rule, id: "invalid" },
 		{ ...rule, tool: "add comment" },
 		{ ...rule, project: { ...garden, rootId: "replaced" } },
-	])("rejects a malformed rule or a rule outside its grant", async invalid => {
+	])("rejects a malformed rule or a rule outside its grant (%#)", async invalid => {
 		invoke.mockResolvedValueOnce({ connections: [{ ...granted, rules: [invalid] }] });
 		show();
 		await screen.findByText(t("settings.apps.unavailable"));

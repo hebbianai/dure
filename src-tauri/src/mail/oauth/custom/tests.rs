@@ -394,6 +394,7 @@ fn expired_sign_in_stops_before_contacting_the_service() {
         &send_tool(),
         &Value::Null,
         &json!({}),
+        &mut Catalog::new(),
         Instant::now() + Duration::from_secs(5),
         || true,
     );
@@ -465,6 +466,7 @@ fn write_reply(reply: Option<(u16, Value)>) -> Result<Answer, Error> {
     let checked_at = Cell::new(None);
     let result = tools::exchange(
         tools::Operation::Approved(&send_tool(), &Value::Null, &json!({})),
+        &mut Catalog::new(),
         Instant::now() + timeout,
         || {
             checked_at.set(Some(prepared.get()));

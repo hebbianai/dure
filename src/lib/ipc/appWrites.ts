@@ -1,7 +1,7 @@
 // Only the signed desktop owns the proposal. Work submits its single-use ID
 // and the decision, never a tool, an address or edited arguments.
 import { invoke } from "@tauri-apps/api/core";
-import { parseCustomAppAddress } from "@/lib/ipc/mailConnections";
+import { isAppId, isAppToolName, parseCustomAppAddress } from "@/lib/ipc/mailConnections";
 import { asRecord } from "@/lib/payloadGuards";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
@@ -35,23 +35,29 @@ export interface AppWriteRequest {
 }
 
 function request(value: unknown): AppWriteRequest {
-	const { id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args, askedMs, answeredMs, repeat, destructive, toolChanged, ruleId, saved, status: state } = asRecord(value) ?? {};
+	const {
+		id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args,
+		askedMs, answeredMs, repeat, destructive, toolChanged, ruleId, saved, status: state,
+	} = asRecord(value) ?? {};
 	const status = statuses.find((s) => s === state);
 	const target = typeof address === "string" && parseCustomAppAddress(address);
-	if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
+	if (!isAppId(id) ||
 		typeof agentId !== "string" || !agentId || typeof projectId !== "string" || !projectId ||
 		typeof sessionId !== "string" || !sessionId || typeof workspaceId !== "string" || !workspaceId ||
 		!target || target.host !== host || target.address !== address || typeof name !== "string" || !name ||
-		typeof tool !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/.test(tool) ||
+		!isAppToolName(tool) ||
 		typeof description !== "string" || typeof args !== "string" || !args ||
 		typeof askedMs !== "number" || !Number.isSafeInteger(askedMs) ||
 		(answeredMs !== null && (typeof answeredMs !== "number" || !Number.isSafeInteger(answeredMs))) ||
 		typeof repeat !== "boolean" || !status ||
 		typeof destructive !== "boolean" || typeof toolChanged !== "boolean" ||
-		(ruleId !== null && (typeof ruleId !== "string" || !/^[0-9a-f]{32}$/.test(ruleId) || status === "waiting")) ||
+		(ruleId !== null && (!isAppId(ruleId) || status === "waiting")) ||
 		(saved !== null && (typeof saved !== "boolean" || ruleId !== null || status === "waiting" || status === "sending")))
 		throw new TypeError("Invalid app action");
-	return { id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args, askedMs, status, answeredMs, repeat, destructive, toolChanged, ruleId, saved };
+	return {
+		id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args,
+		askedMs, status, answeredMs, repeat, destructive, toolChanged, ruleId, saved,
+	};
 }
 
 export function followAppWrites(show: (requests: AppWriteRequest[]) => void) {

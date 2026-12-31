@@ -8,7 +8,18 @@ use dure_app::app_sign_in::relay::{
     AnswerV1 as Answer, CustomToolResultV1 as Output, CustomToolV1 as Tool, MAX_CUSTOM_TOOLS,
 };
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+// Retain only the definition fingerprints from this discovery pass. A
+// missing tool is different from one seen with a changed definition.
+pub(in crate::mail) type Catalog = BTreeMap<String, [u8; 32]>;
+
+pub(in crate::mail) fn fingerprint(tool: &Tool, marks: &Value) -> [u8; 32] {
+    let mut definition = json!([tool.name, tool.description, tool.input_schema, marks]);
+    definition.sort_all_objects();
+    Sha256::digest(serde_json::to_vec(&definition).expect("JSON value")).into()
+}
 
 const MAX_INSPECTED_TOOLS: usize = 2048;
 
@@ -22,11 +33,12 @@ pub(super) enum Operation<'a> {
 pub(super) fn session(
     saved: &Saved,
     operation: Operation<'_>,
+    catalog: &mut Catalog,
     deadline: Instant,
     current: impl Fn() -> Result<(), Error>,
 ) -> Result<(Answer, Option<String>), Error> {
     let url = endpoint(&saved.resource)?;
-    exchange(operation, deadline, current, || {
+    exchange(operation, catalog, deadline, current, || {
         let http = pinned_until(&url, deadline)?;
         Ok(http.post(url.clone()).bearer_auth(&saved.access_token.0))
     })
@@ -34,6 +46,7 @@ pub(super) fn session(
 
 pub(super) fn exchange(
     operation: Operation<'_>,
+    catalog: &mut Catalog,
     deadline: Instant,
     current: impl Fn() -> Result<(), Error>,
     request: impl Fn() -> Result<reqwest::blocking::RequestBuilder, Error>,
@@ -46,7 +59,7 @@ pub(super) fn exchange(
             .filter(|s| !s.is_empty() && s.len() <= 128 && !s.contains(char::is_control))
             .map(str::to_owned)
     });
-    let answer = perform(operation, |method, params| {
+    let answer = perform(operation, catalog, |method, params| {
         if method == "tools/call" {
             session.checked_request(method, params, &current)
         } else {
@@ -69,7 +82,7 @@ pub(super) fn execute(
     operation: Operation<'_>,
     mut request: impl FnMut(&'static str, Value) -> Result<Value, Error>,
 ) -> Result<Answer, Error> {
-    perform(operation, |method, params| {
+    perform(operation, &mut Catalog::new(), |method, params| {
         request(method, params).map(RpcReply::Success)
     })
 }
@@ -78,9 +91,10 @@ pub(super) fn execute(
 // rejecting duplicate names even when just one occurrence permits writes.
 fn perform(
     mut operation: Operation<'_>,
+    catalog: &mut Catalog,
     mut request: impl FnMut(&'static str, Value) -> Result<RpcReply, Error>,
 ) -> Result<Answer, Error> {
-    let mut names = BTreeSet::new();
+    catalog.clear();
     // Keep the two independently bounded lists separate. A service can
     // connect if at least one of them is usable.
     let mut reads = Some(Vec::new());
@@ -93,13 +107,21 @@ fn perform(
             let Some(name) = row["name"].as_str().filter(|s| valid_tool_name(s)) else {
                 continue;
             };
-            if names.len() >= MAX_INSPECTED_TOOLS {
+            if catalog.len() >= MAX_INSPECTED_TOOLS {
                 return Err(Error::TooLong);
             }
-            if !names.insert(name.to_owned()) {
+            let hints = &row["annotations"];
+            let tool = Tool {
+                name: name.into(),
+                description: row["description"].as_str().unwrap_or_default().into(),
+                input_schema: row["inputSchema"].clone(),
+            };
+            if catalog
+                .insert(name.into(), fingerprint(&tool, hints))
+                .is_some()
+            {
                 return Err(Error::Unavailable);
             }
-            let hints = &row["annotations"];
             let read_only = hints["readOnlyHint"].as_bool() == Some(true)
                 && hints
                     .get("destructiveHint")
@@ -129,11 +151,7 @@ fn perform(
                     _ => {}
                 }
             }
-            tools.push(Tool {
-                name: name.into(),
-                description: row["description"].as_str().unwrap_or_default().into(),
-                input_schema: row["inputSchema"].clone(),
-            });
+            tools.push(tool);
         }
         for category in [&mut reads, &mut writes] {
             if category.as_ref().is_some_and(|tools| !tools_fit(tools)) {

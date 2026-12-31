@@ -1,0 +1,199 @@
+use super::*;
+use crate::mail::accounts::tests::{custom_book, Fixture};
+use oauth::custom::{fingerprint, Catalog};
+
+fn setup() -> (Accounts<Fixture>, Proposal) {
+    let mut p = tests::proposal();
+    let (book, id) = custom_book(&p.address, p.project.clone());
+    p.connection = id;
+    p.revision = book.find(&p.connection).unwrap().revision;
+    (book, p)
+}
+
+fn submit(q: &mut Requests, book: &Accounts<Fixture>, p: &Proposal, agent: &str) -> String {
+    let mut next = tests::proposal();
+    let row = book.find(&p.connection).unwrap();
+    next.connection = p.connection.clone();
+    next.revision = row.revision;
+    next.caller.agent = AgentIdV1::new(agent).unwrap();
+    let rule = row.rule(&next.project, &next.tool.name);
+    assert!(matches!(q.propose(next, rule), Ok((Answer::Pending(_), _))));
+    q.cards.last().unwrap().id.clone()
+}
+
+fn success() -> Option<Answer> {
+    Some(Answer::ToolResult(CustomToolResultV1 {
+        text: "private reply".into(),
+    }))
+}
+
+#[test]
+fn only_the_pressed_call_runs_and_only_a_successful_reply_saves_a_rule() {
+    let (mut book, p) = setup();
+    let mut q = Requests::default();
+    let _live = q.register(true);
+    let first = submit(&mut q, &book, &p, "a");
+    let other = submit(&mut q, &book, &p, "b");
+    assert!(matches!(
+        q.press(&first, Choice::Always),
+        Ok(Press::Send(_))
+    ));
+    assert!(book.find(&p.connection).unwrap().rules.is_empty());
+    q.complete(&first, success(), Some(true), &mut book)
+        .unwrap();
+    assert_eq!(q.cards[0].view()["saved"], true);
+    assert!(p.current(&book));
+    assert!(q.cards[1].status == Status::Waiting);
+    assert!(matches!(q.press(&other, Choice::Deny), Ok(Press::Denied)));
+    let rule = book
+        .find(&p.connection)
+        .unwrap()
+        .rule(&p.project, &p.tool.name)
+        .unwrap();
+    let mut denied = tests::proposal();
+    denied.connection = p.connection.clone();
+    denied.caller.agent = AgentIdV1::new("b").unwrap();
+    assert!(matches!(
+        q.propose(denied, Some(rule)),
+        Ok((Answer::Declined, None))
+    ));
+    let mut different = tests::proposal();
+    different.connection = p.connection.clone();
+    different.caller.agent = AgentIdV1::new("b").unwrap();
+    different.arguments = json!({"body":"changed"});
+    q.propose(different, Some(rule)).unwrap();
+    assert!(q.cards[2].status == Status::Sending);
+    assert_eq!(q.cards[2].view()["ruleId"], rule.id);
+    assert!(q.cards[2].press(true).is_err());
+    assert!(q.online());
+}
+
+#[test]
+fn an_uncertain_refused_or_stale_approval_never_grants_access() {
+    for answer in [
+        Some(Answer::Uncertain),
+        Some(Answer::Changed),
+        Some(Answer::Refused(CustomToolResultV1 {
+            text: "invalid".into(),
+        })),
+        success(),
+    ] {
+        let (mut book, p) = setup();
+        let mut q = Requests::default();
+        let _live = q.register(true);
+        let id = submit(&mut q, &book, &p, "a");
+        q.press(&id, Choice::Always).unwrap();
+        if matches!(answer, Some(Answer::ToolResult(_))) {
+            book.edit(&p.connection, |row| row.projects.clear())
+                .unwrap();
+        }
+        q.complete(&id, answer, Some(true), &mut book).unwrap();
+        assert_eq!(q.cards[0].view()["saved"], false);
+        assert!(book.find(&p.connection).unwrap().rules.is_empty());
+    }
+}
+
+#[test]
+fn a_rule_cannot_resume_after_removal_or_a_project_switch_during_discovery() {
+    let (mut book, mut p) = setup();
+    p.save_rule(&mut book).unwrap();
+    let id = book.find(&p.connection).unwrap().rules[0].id.clone();
+    assert!(p.may_send(&book, Some(&id)));
+    book.remove_rule(&p.connection, &id).unwrap();
+    assert!(!p.may_send(&book, Some(&id)));
+    p.revision = book.find(&p.connection).unwrap().revision;
+    let mut q = Requests::default();
+    submit(&mut q, &book, &p, "a");
+    assert!(q.cards[0].status == Status::Waiting);
+    p.save_rule(&mut book).unwrap();
+    let new_id = book.find(&p.connection).unwrap().rules[0].id.clone();
+    assert_ne!(id, new_id);
+    assert!(!p.may_send(&book, Some(&id)));
+    assert!(p.may_send(&book, Some(&new_id)));
+    book.restrict(&p.connection, |row| row.projects.clear())
+        .unwrap();
+    assert!(!p.may_send(&book, Some(&new_id)));
+    book.save_restrictions(&p.connection).unwrap();
+    book.edit(&p.connection, |row| {
+        row.projects.insert(p.project.clone());
+    })
+    .unwrap();
+    assert!(book.find(&p.connection).unwrap().rules.is_empty());
+}
+
+#[test]
+fn a_missing_tool_keeps_its_rule_but_a_changed_definition_ends_it_even_if_restored() {
+    let (mut book, mut p) = setup();
+    p.tool.input_schema = json!({"fields":[{"a":1,"b":2}]});
+    p.marks = json!({"destructiveHint":false,"other":true});
+    p.save_rule(&mut book).unwrap();
+    let rule = &book.find(&p.connection).unwrap().rules[0];
+    assert!(!changed_definition(&Catalog::new(), rule));
+    let mut other = tests::proposal();
+    other.tool.input_schema = json!({"fields":[{"b":2,"a":1}]});
+    other.marks = json!({"other":true,"destructiveHint":false});
+    assert!(other.matches(rule));
+    for part in 0..4 {
+        let mut changed = tests::proposal();
+        changed.tool.input_schema = p.tool.input_schema.clone();
+        changed.marks = p.marks.clone();
+        match part {
+            0 => changed.tool.name = "delete".into(),
+            1 => changed.tool.description = "another".into(),
+            2 => changed.tool.input_schema = json!({}),
+            _ => changed.marks = Value::Null,
+        }
+        assert_ne!(fingerprint(&changed.tool, &changed.marks), rule.digest);
+        assert!(!changed.matches(rule));
+    }
+    let catalog = Catalog::from([(p.tool.name.clone(), fingerprint(&p.tool, &Value::Null))]);
+    let mut q = Requests::default();
+    q.expire_rules(&mut book, &p.connection, &catalog).unwrap();
+    assert!(book.find(&p.connection).unwrap().rules.is_empty());
+    p.revision = book.find(&p.connection).unwrap().revision;
+    q.insert(p).unwrap();
+    let view = q.cards[0].view();
+    assert_eq!(view["status"], "waiting");
+    assert_eq!(view["toolChanged"], true);
+    assert_eq!(view["destructive"], false);
+}
+
+#[test]
+fn an_uncertain_automatic_call_pauses_only_that_agent_and_only_until_a_fresh_press() {
+    let (mut book, p) = setup();
+    p.save_rule(&mut book).unwrap();
+    let mut q = Requests::default();
+    let _live = q.register(true);
+    let first = submit(&mut q, &book, &p, "a");
+    q.complete(&first, Some(Answer::Uncertain), None, &mut book)
+        .unwrap();
+    let retry = submit(&mut q, &book, &p, "a");
+    assert!(q.cards[1].repeat && q.cards[1].rule_id.is_none());
+    assert!(q.press(&retry, Choice::Always).is_err());
+    submit(&mut q, &book, &p, "b");
+    assert!(q.cards[2].rule_id.is_some());
+    q.press(&retry, Choice::Once).unwrap();
+    q.complete(&retry, success(), None, &mut book).unwrap();
+    submit(&mut q, &book, &p, "a");
+    assert!(q.cards[3].rule_id.is_some());
+}
+
+#[test]
+fn history_outlives_tickets_and_is_bounded_per_agent_without_results() {
+    let (mut book, p) = setup();
+    p.save_rule(&mut book).unwrap();
+    let mut q = Requests::default();
+    for n in 0..HISTORY_PER_AGENT + 3 {
+        let id = submit(&mut q, &book, &p, if n == 0 { "a" } else { "b" });
+        q.complete(&id, success(), None, &mut book).unwrap();
+        q.cards.last_mut().unwrap().collected = true;
+    }
+    let now = Instant::now();
+    q.tick(now, now + KEEP);
+    assert!(q.cards.is_empty());
+    let views = q.views();
+    assert_eq!(views.len(), HISTORY_PER_AGENT + 1);
+    assert_eq!(views[0]["agentId"], "a");
+    assert!(views[0]["arguments"].is_string() && views[0]["answeredMs"].is_number());
+    assert!(!json!(views).to_string().contains("private reply"));
+}

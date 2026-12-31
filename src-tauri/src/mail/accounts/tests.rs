@@ -2,7 +2,7 @@ use super::*;
 use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
-struct Fixture {
+pub(in crate::mail) struct Fixture {
     tokens: RefCell<BTreeMap<ConnectionIdV1, Zeroizing<Vec<u8>>>>,
     slots: [RefCell<Option<Vec<u8>>>; 2],
     unavailable: bool,
@@ -436,6 +436,8 @@ fn renewing_credentials_preserves_the_grant_revision() {
             .0
     };
     let before = revision(&mut book);
+    book.save_rule(&id, rule("studio")).unwrap();
+    assert_eq!(revision(&mut book), before);
     renew_other(&mut book);
     assert_eq!(revision(&mut book), before);
     book.renew(&id, auth(address)).unwrap();
@@ -444,6 +446,10 @@ fn renewing_credentials_preserves_the_grant_revision() {
         .unwrap()
         .get("revision")
         .is_none());
+    let book = Accounts::open(book.store).unwrap();
+    let saved = book.find(&id).unwrap().rule(&studio, "send").unwrap();
+    assert_eq!(saved.id, rule("studio").id);
+    assert_eq!(saved.digest, rule("studio").digest);
 }
 
 #[test]
@@ -502,6 +508,35 @@ fn putting_the_project_back_does_not_restore_the_waiting_grant() {
         book.for_call(&id, Service::Custom, &studio, Some(before), None),
         Err("unavailable")
     );
+}
+
+#[test]
+fn removing_a_project_drops_only_its_rules_and_disconnect_drops_the_rest() {
+    let studio = project("studio");
+    let (mut book, id) = custom_book("https://notes.example/mcp", studio.clone());
+    book.edit(&id, |row| {
+        row.projects.insert(project("other"));
+    })
+    .unwrap();
+    book.save_rule(&id, rule("studio")).unwrap();
+    book.save_rule(&id, rule("other")).unwrap();
+    book.restrict(&id, |row| {
+        row.projects.remove(&studio);
+    })
+    .unwrap();
+    book.save_restrictions(&id).unwrap();
+    book.edit(&id, |row| {
+        row.projects.insert(studio.clone());
+    })
+    .unwrap();
+    let mut book = Accounts::open(book.store).unwrap();
+    let row = book.find(&id).unwrap();
+    assert!(row.rule(&studio, "send").is_none());
+    assert!(row.rule(&project("other"), "send").is_some());
+    book.begin_removal(&id).unwrap();
+    book.save_restrictions(&id).unwrap();
+    let book = Accounts::open(book.store).unwrap();
+    assert!(book.find(&id).unwrap().rules.is_empty());
 }
 
 #[test]
@@ -565,8 +600,10 @@ fn custom_connections_start_private_and_replace_the_id_on_reconnect() {
     assert!(book
         .for_call(&id, Service::Issues, &project("studio"), None, None)
         .is_err());
+    book.save_rule(&id, rule("studio")).unwrap();
     book.renew(&id, auth(address)).unwrap();
     book.edit(&id, |a| a.needs_sign_in = true).unwrap();
+    assert!(book.find(&id).unwrap().rules.is_empty());
     // Reading the previous token for reconnect never marks the row as removing.
     assert!(book.optional_token(&id).unwrap().is_some());
     assert!(!book.find(&id).unwrap().removing);
@@ -575,6 +612,7 @@ fn custom_connections_start_private_and_replace_the_id_on_reconnect() {
     let mut book = Accounts::open(book.store).unwrap();
     assert!(book.find(&id).is_err());
     assert!(book.rows()[0].projects.is_empty());
+    assert!(book.rows()[0].rules.is_empty());
     let id = book.rows()[0].id.clone();
     book.begin_removal(&id).unwrap();
     book.persist_restriction(&id).unwrap();
@@ -585,7 +623,7 @@ fn custom_connections_start_private_and_replace_the_id_on_reconnect() {
 pub(in crate::mail) fn custom_book(
     address: &str,
     granted: Project,
-) -> (Accounts<impl Vault>, ConnectionIdV1) {
+) -> (Accounts<Fixture>, ConnectionIdV1) {
     let (mut book, _) = tracker();
     book.connect(Service::Custom, None, Some("Notes".into()), auth(address))
         .unwrap();
@@ -595,6 +633,91 @@ pub(in crate::mail) fn custom_book(
     })
     .unwrap();
     (book, id)
+}
+
+fn rule(name: &str) -> Rule {
+    Rule {
+        id: format!("rule-{name}"),
+        project: project(name),
+        tool: "send".into(),
+        digest: [42; 32],
+    }
+}
+
+#[test]
+fn rules_require_the_full_custom_grant_and_never_replace_a_different_definition() {
+    let (mut book, id) = custom_book("https://notes.example/mcp", project("studio"));
+    for other in [book.rows()[0].id.clone(), book.rows()[1].id.clone()] {
+        assert!(book.save_rule(&other, rule("project")).is_err());
+    }
+    let mut moved = rule("studio");
+    moved.project.root_id = "new-root".into();
+    assert!(book.save_rule(&id, moved).is_err());
+    book.save_rule(&id, rule("studio")).unwrap();
+    let mut second = rule("studio");
+    second.id = "later".into();
+    book.save_rule(&id, second.clone()).unwrap();
+    second.digest[0] += 1;
+    assert!(book.save_rule(&id, second).is_err());
+    assert!(book.remove_rule(&id, "later").is_err());
+    let row = book.find(&id).unwrap();
+    assert_eq!(row.rules.len(), 1);
+    assert_eq!(row.rules[0].id, rule("studio").id);
+    assert!(row.rule(&project("studio"), "delete").is_none());
+}
+
+#[test]
+fn a_failed_add_grants_nothing_and_a_failed_remove_stops_calls_until_retry() {
+    let (mut book, id) = custom_book("https://notes.example/mcp", project("studio"));
+    book.store.refuse_write.set(true);
+    assert_eq!(book.save_rule(&id, rule("studio")), Err(STORAGE));
+    assert!(book.find(&id).unwrap().rules.is_empty());
+    let mut book = Accounts::open(book.store).unwrap();
+    assert!(book.find(&id).unwrap().rules.is_empty());
+    book.store.refuse_write.set(false);
+    book.save_rule(&id, rule("studio")).unwrap();
+    book.store.refuse_write.set(true);
+    book.remove_rule(&id, &rule("studio").id).unwrap();
+    let row = book.find(&id).unwrap();
+    assert!(row.rules.is_empty() && row.unsaved && !row.active());
+    assert!(book.save_rule(&id, rule("studio")).is_err());
+    book.store.refuse_write.set(false);
+    book.save_restrictions(&id).unwrap();
+    let book = Accounts::open(book.store).unwrap();
+    let row = book.find(&id).unwrap();
+    assert!(row.active() && row.rules.is_empty());
+}
+
+#[test]
+fn an_older_desktop_can_read_and_resave_the_index_without_widening_access() {
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct OldAccount {
+        #[serde(default, skip_serializing_if = "Service::is_mail")]
+        service: Service,
+        id: ConnectionIdV1,
+        credential: Credential,
+        name: String,
+        address: String,
+        projects: BTreeSet<Project>,
+        needs_sign_in: bool,
+        temporary: bool,
+        removing: bool,
+        revoked: bool,
+    }
+    let (mut book, id) = custom_book("https://notes.example/mcp", project("studio"));
+    book.save_rule(&id, rule("studio")).unwrap();
+    let slot = book.current.generation % 2 == 1;
+    let mut data: serde_json::Value =
+        serde_json::from_slice(book.store.slots[slot as usize].borrow().as_ref().unwrap()).unwrap();
+    let rows: Vec<OldAccount> = serde_json::from_value(data["accounts"].take()).unwrap();
+    data["accounts"] = serde_json::to_value(rows).unwrap();
+    data["generation"] = (book.current.generation + 1).into();
+    book.store.slots[usize::from(!slot)].replace(Some(serde_json::to_vec(&data).unwrap()));
+    let book = Accounts::open(book.store).unwrap();
+    let row = book.find(&id).unwrap();
+    assert_eq!(row.projects, [project("studio")].into());
+    assert!(row.rules.is_empty());
 }
 
 pub(in crate::mail) fn renew_other(book: &mut Accounts<impl Vault>) {

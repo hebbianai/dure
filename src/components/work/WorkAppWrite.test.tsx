@@ -197,3 +197,20 @@ it("keeps automatic actions quiet and opens the original rule from their argumen
 	}
 	expect(answer).not.toHaveBeenCalled();
 });
+
+it("keeps a new decision ahead of automatic history and the latest outcome visible", () => {
+	const action = { ...request, ruleId: "d".repeat(32), answeredMs: 2200 };
+	useAgentAttention.setState({ appWrites: [
+		{ ...action, id: "e".repeat(32), status: "allowed", tool: "first" },
+		{ ...action, id: "f".repeat(32), status: "uncertain", tool: "second" },
+		{ ...request, repeat: true },
+	] });
+	const { container } = render(<WorkReviewAsks agent={agent} />);
+	expect(container.querySelector("section, details")?.tagName).toBe("SECTION");
+	expect(readNeedsPerson().get(agent.id)).toEqual({ reason: "approval", sinceMs: request.askedMs });
+	const [latest, earlier, first] = container.querySelectorAll("summary");
+	expect(latest.textContent).toContain("second");
+	expect(latest.textContent).toContain(t("work.appWrite.uncertain"));
+	expect(earlier.textContent).toContain(t("work.appWrite.earlier", { count: 1 }));
+	expect(first.textContent).toContain("first");
+});

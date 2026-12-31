@@ -72,6 +72,12 @@ function invalid(): never {
 	throw new TypeError("Invalid mail settings response");
 }
 
+export const isAppId = (value: unknown): value is string =>
+	typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
+
+export const isAppToolName = (value: unknown): value is string =>
+	typeof value === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(value);
+
 function readProject(value: unknown): MailProject {
 	const { id, scopeId, rootId, repositoryId } = asRecord(value) ?? {};
 	if (typeof id !== "string" || !id || typeof scopeId !== "string" || !scopeId ||
@@ -81,15 +87,14 @@ function readProject(value: unknown): MailProject {
 
 function readRule(value: unknown): AppRule {
 	const { id, project, tool } = asRecord(value) ?? {};
-	if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
-		typeof tool !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/.test(tool)) invalid();
+	if (!isAppId(id) || !isAppToolName(tool)) invalid();
 	return { id, project: readProject(project), tool };
 }
 
 function readConnection(value: unknown): AppConnection {
 	const { service = "mail", renewalPending = false, id, name, address, projects, rules = [], needsSignIn, temporary, removing, unsaved = false } = asRecord(value) ?? {};
 	if ((service !== "mail" && service !== "issues" && service !== "custom") || typeof renewalPending !== "boolean" ||
-		typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
+		!isAppId(id) ||
 		typeof name !== "string" || !name || typeof address !== "string" || !address ||
 		(service === "custom" && parseCustomAppAddress(address)?.address !== address) ||
 		!Array.isArray(projects) || !Array.isArray(rules) || (service !== "custom" && rules.length > 0) ||
