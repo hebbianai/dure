@@ -241,10 +241,10 @@ function WorkSecretFixture() {
 	const actions = useMemo(
 		() => ({
 			...channelsActions(store, host.client),
-			...(once ? { serverOnce: async (_card: unknown, action: object, binding?: string) => {
+			...(once ? { serverOnce: { profile: "staging", exchange: async (_card: unknown, action: object, binding?: string) => {
 				if ("takeBack" in action || (binding && scene === "server-lost")) throw new Error("offline");
 				return { binding: "example", nowMs: NOW, ready: !given, held: given ? { seq: 2, givenAtMs: NOW, untilMs: NOW + HOUR, state: "held" as const } : undefined };
-			} } : server ? { watchAnsweringPhone } : scene === "unnamed" ? {} : { secrets }),
+			} } } : server ? { watchAnsweringPhone } : scene === "unnamed" ? {} : { secrets }),
 		}),
 		[],
 	);
