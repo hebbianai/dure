@@ -1209,7 +1209,8 @@ mod tests {
         assert_eq!(summary["offersProviderChoice"], false);
         assert_eq!(summary["storesWorkLevels"], false);
         assert_eq!(summary["offersWorkLevelChoice"], false);
-        assert_eq!(summary.as_object().unwrap().len(), 10);
+        assert_eq!(summary["offersQueuedWorkLevelChoice"], false);
+        assert_eq!(summary.as_object().unwrap().len(), 11);
     }
 
     /// A profile pinned for an app SSH Host names that Host (#1949); one
