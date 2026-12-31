@@ -220,8 +220,12 @@ async function requestApp(endpoint, action, args, environment, capability) {
     }
   } catch (error) {
     // Only translate known refusals. Upstream diagnostics can contain private data.
-    if (action === "finish_write") throw new Error(uncertain);
-    switch (backendRefusalCode(error)) {
+    const code = backendRefusalCode(error);
+    if (action === "finish_write") {
+      if (code !== "backend_busy") throw new Error(uncertain);
+      return { ...args, status: "busy", guidance: "Check result again with this ticket. Do not resubmit the action." };
+    }
+    switch (code) {
       case "backend_busy":
         if (action === "request_write") throw new Error("Dure is busy. Check Work for an open request. Do not resubmit it.");
         break;
