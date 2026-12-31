@@ -180,6 +180,10 @@ impl Card {
         Ok(Some(Arc::clone(&self.proposal)))
     }
 
+    fn needs_notice(&self) -> bool {
+        !matches!(self.status, Status::Allowed | Status::Refused) || self.result.is_some()
+    }
+
     fn collect(
         &mut self,
         caller: &Caller,
@@ -557,12 +561,15 @@ pub(crate) async fn app_write_answer(
     }
     if proposal.live.upgrade().is_some_and(|relay| relay.updates) {
         tauri::async_runtime::spawn(async move {
-            let Ok(id) = nonce() else { return };
+            let Ok(notice) = nonce() else { return };
             // Retry only the idempotent inbox notice, never the service call.
             for delay in [0, 1, 3, 10, 30] {
                 tokio::time::sleep(Duration::from_secs(delay)).await;
                 if proposal.live.strong_count() == 0
-                    || proposal.check(relay::Check::Answered(id.clone())).await == Some(true)
+                    || update(&app, |requests| {
+                        Ok(requests.0.iter().any(|c| c.id == id && c.needs_notice()))
+                    }) != Ok(true)
+                    || proposal.check(relay::Check::Answered(notice.clone())).await == Some(true)
                 {
                     return;
                 }
@@ -786,6 +793,7 @@ mod tests {
             card.finish(Answer::ToolResult(CustomToolResultV1 {
                 text: "private".into(),
             }));
+            assert!(card.needs_notice());
             if withdrawn {
                 card.withdraw();
             } else {
@@ -794,6 +802,7 @@ mod tests {
                     Answer::ToolResult(_)
                 ));
             }
+            assert!(!card.needs_notice());
             assert!(matches!(
                 card.collect(&p.caller, &p.project, &p.connection),
                 Answer::Uncertain

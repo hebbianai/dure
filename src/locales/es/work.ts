@@ -434,7 +434,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.sending": "Enviando…",
 	"work.appWrite.allowed": "Se permitió una vez",
 	"work.appWrite.denied": "Se denegó",
-	"work.appWrite.reconnect": "La sesión ha caducado. Vuelve a conectarte en Aplicaciones.",
+	"work.appWrite.reconnect": "La sesión ha caducado. El agente puede volver a comprobar la conexión.",
 	"work.appWrite.refused": "El servicio informó de un error. Comprueba el servicio antes de volver a intentarlo.",
 	"work.appWrite.changed": "No se envió nada porque el agente, el proyecto, la conexión o la herramienta cambió después de la solicitud.",
 	"work.appWrite.noAccess": "Este inicio de sesión no permite esta acción.",

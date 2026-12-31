@@ -437,7 +437,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.appWrite.sending": "Sending…",
 	"work.appWrite.allowed": "Allowed once",
 	"work.appWrite.denied": "Denied",
-	"work.appWrite.reconnect": "This sign-in expired. Reconnect in Apps.",
+	"work.appWrite.reconnect": "This sign-in expired. The agent can check the connection again.",
 	"work.appWrite.refused": "The service reported an error. Check the service before trying again.",
 	"work.appWrite.changed": "Nothing was sent, because the agent, project, connection or tool changed after the request.",
 	"work.appWrite.noAccess": "This sign-in doesn’t allow this action.",

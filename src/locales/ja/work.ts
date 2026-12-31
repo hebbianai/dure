@@ -434,7 +434,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.sending": "送信中…",
 	"work.appWrite.allowed": "一度だけ許可しました",
 	"work.appWrite.denied": "拒否しました",
-	"work.appWrite.reconnect": "ログインの有効期限が切れました。「アプリ」で再接続してください。",
+	"work.appWrite.reconnect": "ログインの有効期限が切れました。エージェントが接続を再確認できます。",
 	"work.appWrite.refused": "サービスからエラーが返されました。再試行する前にサービスで結果を確認してください。",
 	"work.appWrite.changed": "リクエスト後にエージェント、プロジェクト、接続、またはツールが変わったため、何も送信していません。",
 	"work.appWrite.noAccess": "現在のサインインではこの操作はできません。",

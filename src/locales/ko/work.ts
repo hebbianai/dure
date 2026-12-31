@@ -438,7 +438,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.sending": "보내는 중…",
 	"work.appWrite.allowed": "한 번만 허용했습니다",
 	"work.appWrite.denied": "거부했습니다",
-	"work.appWrite.reconnect": "로그인이 만료됐습니다. 앱에서 다시 연결하세요.",
+	"work.appWrite.reconnect": "로그인이 만료됐습니다. 에이전트가 연결 상태를 다시 확인할 수 있습니다.",
 	"work.appWrite.refused": "서비스에서 오류를 알렸습니다. 다시 시도하기 전에 서비스에서 결과를 확인하세요.",
 	"work.appWrite.changed": "요청 후 에이전트, 프로젝트, 연결 또는 도구가 바뀌어 아무것도 보내지 않았습니다.",
 	"work.appWrite.noAccess": "현재 로그인으로는 이 작업을 할 수 없습니다.",

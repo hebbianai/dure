@@ -516,6 +516,7 @@ describe("connected apps over the MCP bridge", () => {
         const result = await execute("result", { ticket });
         expect(result.status).toBe(status);
         if (status === "uncertain") expect(result.guidance).toContain("Do not retry");
+        if (status === "reconnect") expect(result.guidance).toMatch(/apps_write list.*Do not repeat/u);
       }
       reply = { status: "refused", reason: text, token: "private" };
       expect(await execute("result", { ticket })).toEqual({
@@ -532,7 +533,7 @@ describe("connected apps over the MCP bridge", () => {
       expect(respond.mock.calls.filter(([r]) => r.operation === "apps.request_write")).toHaveLength(1);
       reply = { status: "reconnect", account: undefined };
       expect(await execute("request", args)).toEqual({
-        connectionId, status: "reconnect", guidance: expect.stringContaining("expired"),
+        connectionId, status: "reconnect", guidance: expect.stringContaining("Reconnect in Apps"),
       });
     });
     const older = setup([...capabilities, custom]);

@@ -434,7 +434,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.sending": "Enviando…",
 	"work.appWrite.allowed": "Permitido uma vez",
 	"work.appWrite.denied": "Negado",
-	"work.appWrite.reconnect": "A sessão expirou. Reconecte-se em Aplicativos.",
+	"work.appWrite.reconnect": "A sessão expirou. O agente pode verificar a conexão novamente.",
 	"work.appWrite.refused": "O serviço informou um erro. Verifique o serviço antes de tentar novamente.",
 	"work.appWrite.changed": "Nada foi enviado porque o agente, o projeto, a conexão ou a ferramenta mudou após a solicitação.",
 	"work.appWrite.noAccess": "Este login não permite esta ação.",

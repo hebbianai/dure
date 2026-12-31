@@ -350,7 +350,7 @@ pub(super) async fn check_write(
                     },
                     title: "Work answered your app request".into(),
                     markdown:
-                        "Use apps_write result with your original ticket. Do not repeat the action."
+                        "If the request is still pending, use apps_write result with your original ticket. Do not repeat the action."
                             .into(),
                     from: None,
                     hearing: Hearing::NextStep,

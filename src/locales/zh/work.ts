@@ -434,7 +434,7 @@ export const work: Record<string, string> = {
 	"work.appWrite.sending": "正在发送…",
 	"work.appWrite.allowed": "已允许一次",
 	"work.appWrite.denied": "已拒绝",
-	"work.appWrite.reconnect": "登录已过期。请在“应用”中重新连接。",
+	"work.appWrite.reconnect": "登录已过期。智能体可以重新检查连接。",
 	"work.appWrite.refused": "服务报告了错误。重试前请先在服务中确认结果。",
 	"work.appWrite.changed": "请求后智能体、项目、连接或工具发生了变化，因此未发送任何内容。",
 	"work.appWrite.noAccess": "当前登录身份无权执行此操作。",
