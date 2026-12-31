@@ -249,10 +249,10 @@ struct ServerHarness {
 
 impl ServerHarness {
     async fn start() -> Self {
-        Self::start_with_chats(&[]).await
+        Self::start_with_chats(&[], &[]).await
     }
 
-    async fn start_with_chats(ids: &[&str]) -> Self {
+    async fn start_with_chats(ids: &[&str], resting: &[&str]) -> Self {
         let temp = fixture_files::private_tempdir("dure-unfinished-");
         let root = temp.path().to_path_buf();
         let backend_root = root.join("backend");
@@ -297,6 +297,10 @@ impl ServerHarness {
                 ],
             )
             .await;
+        }
+        for id in resting {
+            let chat = ChatFixture::create(&store, id, now_ms() - 10_000).await;
+            chat.hibernate(&store, id, now_ms() - 1_000).await;
         }
         let prepared = prepare_with_agent_conversation_runtimes(
             ServeOptions {
@@ -352,7 +356,11 @@ impl ServerHarness {
 
     async fn call(&self, op: &str, body: Value) -> Value {
         let mut stream = connect_to_own(&self.endpoint.socket_path).await.unwrap();
-        let req = self.envelope("req-1", op, &["agent_unfinished.v1"], body, false);
+        let capability = match op {
+            "agent_runtime.resting.list" => "agent_runtime.resting.list.v1",
+            _ => "agent_unfinished.v1",
+        };
+        let req = self.envelope("req-1", op, &[capability], body, false);
         stream
             .write_all(format!("{req}\n").as_bytes())
             .await
@@ -437,8 +445,19 @@ async fn list_and_dismiss_respond_while_chats_recover_at_startup() {
     // the compaction worker is still binding the other conversations.
     let chats: Vec<_> = (0..13).map(|i| format!("chat-{i}")).collect();
     let ids: Vec<_> = chats.iter().map(String::as_str).collect();
-    let server = ServerHarness::start_with_chats(&ids).await;
-    server.list(&ids).await;
+    let rests = ["rest-a", "rest-b"];
+    let server = ServerHarness::start_with_chats(&ids, &rests).await;
+    let (_, resting) = tokio::join!(
+        server.list(&ids),
+        server.call("agent_runtime.resting.list", json!({ "schemaVersion": 1 })),
+    );
+    let agents = resting["result"]["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), rests.len());
+    for (agent, id) in agents.iter().zip(rests) {
+        assert_eq!(agent["agentId"], id);
+        assert_eq!(agent["name"], id);
+        assert!(agent["restingSinceMs"].as_i64().unwrap() > 0);
+    }
     assert!(server.dismiss(ids[0], "previous-episode").await);
     server.stop().await;
 }
