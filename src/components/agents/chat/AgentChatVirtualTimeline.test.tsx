@@ -26,6 +26,7 @@ function openTimeline() {
 	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
 		function (this: HTMLElement) {
 			if (this.hidden) return 0;
+			if (this.textContent === "Replacement") return 144;
 			return this.hasAttribute("data-index") ? 96 : 400;
 		},
 	);
@@ -57,7 +58,9 @@ function openTimeline() {
 	};
 	scroll(list.scrollHeight - list.clientHeight);
 	const position = (row: HTMLElement) =>
-		Number.parseFloat(row.style.top) - list.scrollTop;
+		Number.parseFloat(row.style.top) +
+		(Number.parseFloat(layer.style.transform.slice("translateY(".length)) || 0) -
+		list.scrollTop;
 	return { list, view, items, scroll, resize, position };
 }
 
@@ -75,6 +78,26 @@ it("keeps the first message in place when the last history prepend removes the h
 	fireEvent.scroll(list);
 	expect(position(row)).toBe(58);
 	resize(header);
+	expect(position(row)).toBe(58);
+});
+
+it("preserves a held prepend when the history header disappears at native zero", () => {
+	vi.useFakeTimers();
+	const { list, view, items, scroll, resize, position } = openTimeline();
+	scroll(0);
+	fireEvent.wheel(list);
+	const header = screen.getByText("Earlier");
+	const row = screen.getByText("Message 0");
+	view.rerender(
+		<AgentChatVirtualTimeline
+			items={[{ key: "older", content: "Older" }, ...items]}
+		/>,
+	);
+	expect(position(row)).toBe(58);
+	resize(header);
+	expect(position(row)).toBe(58);
+	act(() => vi.advanceTimersByTime(400));
+	expect(list.scrollTop).toBe(48);
 	expect(position(row)).toBe(58);
 });
 
@@ -130,4 +153,130 @@ it("counts a correction only once when a pane hides during a wheel gesture", () 
 	scroll(list.scrollTop - 20);
 	act(() => vi.advanceTimersByTime(400));
 	expect(position(row)).toBe(before + 20);
+});
+
+it("does not replace the reading position with a hidden jump's zero range", () => {
+	const { list, view, items, scroll, resize } = openTimeline();
+	scroll(960);
+	list.hidden = true;
+	resize(list);
+	view.rerender(
+		<AgentChatVirtualTimeline
+			items={items}
+			header="Earlier"
+			showRow={{ key: "18", token: 1 }}
+		/>,
+	);
+	// TeamTimeline clears the request as soon as it has been passed on.
+	view.rerender(<AgentChatVirtualTimeline items={items} header="Earlier" />);
+	list.hidden = false;
+	resize(list);
+	expect(list.scrollTop).toBe(58 + 18 * 96 + 48 - 200);
+});
+
+it("keeps a jump in place if the pane hides before scroll reconciliation", () => {
+	vi.useFakeTimers();
+	const { list, view, items, scroll, resize } = openTimeline();
+	scroll(960);
+	view.rerender(
+		<AgentChatVirtualTimeline
+			items={items}
+			header="Earlier"
+			showRow={{ key: "18", token: 1 }}
+		/>,
+	);
+	const target = list.scrollTop;
+	expect(target).toBeGreaterThan(960);
+	list.hidden = true;
+	act(() => vi.advanceTimersToNextFrame());
+	resize(list);
+	act(() => vi.advanceTimersByTime(400));
+	list.hidden = false;
+	resize(list);
+	expect(list.scrollTop).toBe(target);
+});
+
+it("shows each streamed line at the end while wheel events bubble from inside the answer", () => {
+	vi.useFakeTimers();
+	const { list, resize, position } = openTimeline();
+	const tail = screen.getByText("Message 29");
+	const bottom = () => position(tail) + tail.offsetHeight;
+	expect(bottom()).toBe(list.clientHeight);
+	for (const height of [144, 192, 240, 288]) {
+		fireEvent.wheel(tail);
+		resize(tail, height);
+		expect(bottom()).toBe(list.clientHeight);
+		act(() => vi.advanceTimersByTime(80));
+		expect(bottom()).toBe(list.clientHeight);
+	}
+	act(() => vi.advanceTimersByTime(400));
+	expect(bottom()).toBe(list.clientHeight);
+});
+
+it.each([false, true])("reveals a new history header at the top (wheel %s)", (wheel) => {
+	const { list, view, items, scroll, resize, position } = openTimeline();
+	const header = screen.getByText("Earlier");
+	view.rerender(<AgentChatVirtualTimeline items={items} />);
+	resize(header);
+	scroll(0);
+	if (wheel) fireEvent.wheel(list);
+	view.rerender(<AgentChatVirtualTimeline items={items} header="Earlier" />);
+	resize(header);
+	expect(list.scrollTop).toBe(0);
+	expect(position(screen.getByText("Message 0"))).toBe(58);
+});
+
+it("keeps the header above the first row during a held correction just below the top", () => {
+	vi.useFakeTimers();
+	const { list, view, items, scroll, resize, position } = openTimeline();
+	const header = screen.getByText("Earlier");
+	view.rerender(<AgentChatVirtualTimeline items={items} />);
+	resize(header);
+	scroll(16);
+	fireEvent.wheel(list);
+	view.rerender(<AgentChatVirtualTimeline items={items} header="Earlier" />);
+	resize(header);
+	const row = screen.getByText("Message 0");
+	expect(position(row)).toBe(-6);
+	expect(position(header) + 48).toBe(position(row));
+	act(() => vi.advanceTimersByTime(400));
+	expect(position(row)).toBe(-6);
+	expect(position(header) + 48).toBe(position(row));
+});
+
+it("measures newly mounted rows immediately after scrolling ended while hidden", () => {
+	vi.useFakeTimers();
+	const { list, view, items, scroll, resize } = openTimeline();
+	scroll(960);
+	list.hidden = true;
+	resize(list);
+	act(() => vi.advanceTimersByTime(400));
+	list.hidden = false;
+	resize(list);
+	const before = list.scrollHeight;
+	view.rerender(
+		<AgentChatVirtualTimeline
+			items={items.map((item, i) =>
+				i === 11 ? { key: "replacement", content: "Replacement" } : item,
+			)}
+			header="Earlier"
+		/>,
+	);
+	expect(list.scrollHeight).toBe(before + 48);
+	expect(list.scrollTop).toBe(960);
+});
+
+it("corrects the first stale height of a remounted row spanning the top only once", () => {
+	const { list, scroll, resize } = openTimeline();
+	scroll(960);
+	const row = screen.getByText("Message 9");
+	resize(row, 100);
+	scroll(2200);
+	expect(row.isConnected).toBe(false);
+	scroll(960);
+	const back = screen.getByText("Message 9");
+	resize(back, 148);
+	expect(list.scrollTop).toBe(1008);
+	resize(back, 196);
+	expect(list.scrollTop).toBe(1008);
 });

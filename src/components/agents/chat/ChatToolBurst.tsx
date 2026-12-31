@@ -246,6 +246,8 @@ function VirtualToolRows({
 				if (instance.scrollElement?.offsetHeight) {
 					memory.offset = offset;
 					callback(offset, scrolling);
+				} else if (!scrolling) {
+					callback(memory.offset, false);
 				}
 			}),
 		rangeExtractor: (range) => {

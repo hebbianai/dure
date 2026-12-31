@@ -100,7 +100,8 @@ export function createGestureScrollDeviation(surface: GestureScrollSurface) {
 		/** An explicit navigation ends the gesture before it writes. */
 		release: end,
 		offset(): number {
-			return surface.readScrollOffset() + deviation;
+			const native = surface.isVisible() ? surface.readScrollOffset() : eventOffset;
+			return native + deviation;
 		},
 		dispose: stopTimer,
 	};

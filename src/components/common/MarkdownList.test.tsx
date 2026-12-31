@@ -13,6 +13,9 @@ import { stubResizeObserver } from "@/test/resizeObserver";
 
 describe("Markdown list windowing", () => {
 	beforeEach(() => {
+		vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+			"AppleWebKit/605.1.15 Safari/605.1.15",
+		);
 		// Real browser geometry is covered by agent-chat-virtualization.mjs.
 		vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
 			function (this: HTMLElement) {
@@ -33,47 +36,73 @@ describe("Markdown list windowing", () => {
 	});
 	afterEach(() => {
 		cleanup();
+		Reflect.deleteProperty(document.documentElement, "scrollTo");
+		vi.useRealTimers();
 		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
 	});
 
-	it("does not overwrite the enclosing view's jump to the end before its scroll event", () => {
+	function openList(scrollHeight = 4000) {
 		const resize = stubResizeObserver();
 		const viewport = document.documentElement;
-		const height = vi
-			.spyOn(viewport, "scrollHeight", "get")
-			.mockReturnValue(2800);
-		const write = vi.fn();
+		const height = vi.spyOn(viewport, "scrollHeight", "get").mockReturnValue(scrollHeight);
+		const write = vi.fn(({ top }: ScrollToOptions) => {
+			viewport.scrollTop = top ?? 0;
+		});
 		Object.defineProperty(viewport, "scrollTo", {
 			configurable: true,
 			value: write,
 		});
-		try {
-			render(
-				<SafeMarkdown
-					markdown={Array.from({ length: 100 }, (_, i) => `- Item ${i}`).join(
-						"\n",
-					)}
-				/>,
-			);
-			viewport.scrollTop = 1400;
+		render(
+			<SafeMarkdown
+				markdown={Array.from({ length: 100 }, (_, i) => `- Item ${i}`).join("\n")}
+			/>,
+		);
+		const scroll = (top: number) => {
+			viewport.scrollTop = top;
 			fireEvent.scroll(window);
-			const above = screen.getAllByRole("listitem")[0]!;
-			resize(above, 48);
-			expect(write).toHaveBeenCalledWith(
-				expect.objectContaining({ top: 1424 }),
-			);
-			write.mockClear();
-			viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight;
-			resize(above, 72);
-			expect(write).not.toHaveBeenCalled();
-			// More lines can wrap before the enclosing view's scroll reports.
-			height.mockReturnValue(3000);
-			resize(above, 96);
-			expect(write).not.toHaveBeenCalled();
-		} finally {
-			Reflect.deleteProperty(viewport, "scrollTo");
-		}
+		};
+		return { resize, viewport, scroll, height, write };
+	}
+
+	it("corrects consecutive resizes near the list end during a wheel gesture", () => {
+		vi.useFakeTimers();
+		const { resize, viewport, scroll } = openList();
+		const top = Number.parseFloat(screen.getByRole("list").style.height) - 12;
+		scroll(top);
+		fireEvent.wheel(viewport);
+		const above = screen.getAllByRole("listitem")[0]!;
+		resize(above, 48);
+		resize(above, 72);
+		expect(viewport.scrollTop).toBe(top);
+		act(() => vi.advanceTimersByTime(400));
+		expect(viewport.scrollTop).toBe(top + 48);
+	});
+
+	it("adds a correction to an enclosing write before its scroll report", () => {
+		const { resize, viewport, scroll } = openList();
+		scroll(1400);
+		viewport.scrollTop += 48;
+		resize(screen.getAllByRole("listitem")[0]!, 48);
+		expect(viewport.scrollTop).toBe(1472);
+	});
+
+	it("does not overwrite the enclosing view's jump to the end before its scroll event", () => {
+		const { resize, viewport, scroll, height, write } = openList(2800);
+		scroll(1400);
+		const above = screen.getAllByRole("listitem")[0]!;
+		resize(above, 48);
+		expect(write).toHaveBeenCalledWith(
+			expect.objectContaining({ top: 1424 }),
+		);
+		write.mockClear();
+		viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight;
+		resize(above, 72);
+		expect(write).not.toHaveBeenCalled();
+		// More lines can wrap before the enclosing view's scroll reports.
+		height.mockReturnValue(3000);
+		resize(above, 96);
+		expect(write).not.toHaveBeenCalled();
 	});
 
 	it.each(["-", "51."])(
