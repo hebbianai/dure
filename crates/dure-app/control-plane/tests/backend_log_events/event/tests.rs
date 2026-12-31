@@ -196,27 +196,36 @@ fn an_event_that_differs_only_in_what_it_measured_is_the_same_again() {
 
 #[test]
 fn request_deadline_exceeded_logs_known_operation_elapsed_and_fixed_code() {
+    let named = |operation| {
+        BackendOperation::of(
+            operation,
+            &[
+                &[
+                    "agent_conversation.deliver_input",
+                    "agent_conversation.read",
+                ],
+                &["agent_unfinished.list"],
+            ],
+        )
+    };
+    assert_eq!(named("unknown.secret.path").value(), "other");
     assert_eq!(
-        BackendOperation::of("agent_conversation.deliver_input"),
-        BackendOperation::AgentConversationDeliverInput
-    );
-    assert_eq!(
-        BackendOperation::of("unknown.secret.path"),
-        BackendOperation::Other
+        named("agent_unfinished.list").value(),
+        "agent_unfinished.list"
     );
     let first = request_deadline_exceeded(
-        BackendOperation::AgentConversationDeliverInput,
+        named("agent_conversation.deliver_input"),
         Duration::from_millis(20_005),
         RequestDeadlineCode::BackendRequestDeadlineExceeded,
     );
     let second = request_deadline_exceeded(
-        BackendOperation::AgentConversationDeliverInput,
+        named("agent_conversation.deliver_input"),
         Duration::from_millis(20_500),
         RequestDeadlineCode::BackendRequestDeadlineExceeded,
     );
     assert!(first.repeats(&second));
     let other_op = request_deadline_exceeded(
-        BackendOperation::AgentConversationRead,
+        named("agent_conversation.read"),
         Duration::from_millis(20_005),
         RequestDeadlineCode::BackendRequestDeadlineExceeded,
     );

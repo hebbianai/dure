@@ -1,4 +1,26 @@
 use super::*;
+use crate::backend_log::event::LogField;
+
+#[test]
+fn deadline_names_cover_other_clients_and_only_known_operations() {
+    for operation in [
+        "agent_conversation.activity.subscribe",
+        "agent_runtime.projection.inspect",
+        "agent_unfinished.list",
+        "orchestration.invoke",
+        "schedule.run_once",
+        "apps.list",
+        "agent_spawn.queue.list",
+    ] {
+        assert_eq!(
+            crate::deadline_operation::named(operation).value(),
+            operation
+        );
+    }
+    for unknown in ["unknown.secret.path", "schedule.private", "apps.list\n"] {
+        assert_eq!(crate::deadline_operation::named(unknown).value(), "other");
+    }
+}
 
 /// The desktop's list of what it sends here (`operation_capability.rs`).
 const LIST: &str =
@@ -18,6 +40,11 @@ async fn this_backend_has_every_operation_the_desktop_sends() {
     for (sender, operations) in list {
         for (operation, capability) in operations {
             let name = format!("{sender}: {operation}");
+            assert_eq!(
+                crate::deadline_operation::named(&operation).value(),
+                operation,
+                "{name}"
+            );
             let mut request =
                 orchestration_backend_request(&state, &format!("desktop-{sent}"), "", Value::Null);
             request.operation = operation;

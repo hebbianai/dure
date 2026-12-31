@@ -96,6 +96,7 @@ pub mod claude_process_relay;
 #[cfg(windows)]
 pub mod cli_command;
 mod conversation_folder;
+mod deadline_operation;
 mod dispatch_deadlines;
 mod first_prompt;
 mod folder_questions;
@@ -5343,7 +5344,7 @@ fn execution_result(
 
 pub(crate) fn log_request_deadline_exceeded(operation: &str, elapsed: Duration) {
     backend_log::record(backend_log::event::request_deadline_exceeded(
-        backend_log::event::BackendOperation::of(operation),
+        deadline_operation::named(operation),
         elapsed,
         backend_log::event::RequestDeadlineCode::BackendRequestDeadlineExceeded,
     ));

@@ -375,6 +375,29 @@ impl LogField for Reason {
     }
 }
 
+/// An operation from the backend's own routing constants. As with [`Reason`],
+/// only a name from the program's source can reach the log.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BackendOperation(&'static str);
+
+impl BackendOperation {
+    pub fn of(operation: &str, groups: &[&[&'static str]]) -> Self {
+        let name = groups
+            .iter()
+            .flat_map(|group| group.iter().copied())
+            .find(|name| *name == operation)
+            .unwrap_or("other");
+        Self(name)
+    }
+}
+
+impl sealed::Sealed for BackendOperation {}
+impl LogField for BackendOperation {
+    fn value(&self) -> Value {
+        self.0.into()
+    }
+}
+
 /// Closed sets of codes. The log has the name written here.
 macro_rules! log_codes {
     ($($(#[$doc:meta])* $set:ident { $($(#[$code_doc:meta])* $code:ident => $name:literal),* $(,)? })*) => {$(
@@ -692,40 +715,6 @@ log_codes! {
         StopFailed => "stop_failed",
     }
 
-    /// Which backend operation passed its request deadline (#3099).
-    BackendOperation {
-        AgentConversationDeliverInput => "agent_conversation.deliver_input",
-        AgentConversationInspect => "agent_conversation.inspect",
-        AgentConversationInspectInput => "agent_conversation.inspect_input",
-        AgentConversationRead => "agent_conversation.read",
-        AgentConversationSubscribe => "agent_conversation.subscribe",
-        AgentConversationStartTurn => "agent_conversation.start_turn",
-        AgentConversationSteerTurn => "agent_conversation.steer_turn",
-        AgentConversationEnqueueTurn => "agent_conversation.enqueue_turn",
-        AgentConversationRecover => "agent_conversation.recover",
-        AgentConversationInterruptTurn => "agent_conversation.interrupt_turn",
-        AgentConversationAnswerPending => "agent_conversation.answer_pending",
-        AgentConversationActivitySubscribe => "agent_conversation.activity.subscribe",
-        AgentRuntimeProjectionInspect => "agent_runtime.projection.inspect",
-        AgentRuntimeTransition => "agent_runtime.transition",
-        AgentRuntimeWake => "agent_runtime.wake",
-        AgentRuntimeHibernate => "agent_runtime.hibernate",
-        AgentRuntimeStop => "agent_runtime.stop",
-        AgentRuntimeRemove => "agent_runtime.remove",
-        AgentRuntimeRepair => "agent_runtime.repair",
-        AgentSpawnStart => "agent_spawn.start",
-        AgentSpawnApply => "agent_spawn.apply",
-        AgentSpawnDiscard => "agent_spawn.discard",
-        AgentSpawnList => "agent_spawn.list",
-        SessionsShow => "sessions.show",
-        StorageInspect => "storage.inspect",
-        StorageReclaim => "storage.reclaim",
-        StorageConversationsInspect => "storage.conversations.inspect",
-        StorageConversationsRemove => "storage.conversations.remove",
-        OrchestrationMessageSubmit => "orchestration.message.submit",
-        Other => "other",
-    }
-
     /// Fixed refusal code reported when a request passed its deadline (#3099).
     RequestDeadlineCode {
         BackendRequestDeadlineExceeded => "backend_request_deadline_exceeded",
@@ -971,43 +960,6 @@ impl LeftOut {
             "antigravity" => Self::Antigravity,
             "openclaude" => Self::OpenClaude,
             "opencode" => Self::OpenCode,
-            _ => Self::Other,
-        }
-    }
-}
-
-impl BackendOperation {
-    pub fn of(operation: &str) -> Self {
-        match operation {
-            "agent_conversation.deliver_input" => Self::AgentConversationDeliverInput,
-            "agent_conversation.inspect" => Self::AgentConversationInspect,
-            "agent_conversation.inspect_input" => Self::AgentConversationInspectInput,
-            "agent_conversation.read" => Self::AgentConversationRead,
-            "agent_conversation.subscribe" => Self::AgentConversationSubscribe,
-            "agent_conversation.start_turn" => Self::AgentConversationStartTurn,
-            "agent_conversation.steer_turn" => Self::AgentConversationSteerTurn,
-            "agent_conversation.enqueue_turn" => Self::AgentConversationEnqueueTurn,
-            "agent_conversation.recover" => Self::AgentConversationRecover,
-            "agent_conversation.interrupt_turn" => Self::AgentConversationInterruptTurn,
-            "agent_conversation.answer_pending" => Self::AgentConversationAnswerPending,
-            "agent_conversation.activity.subscribe" => Self::AgentConversationActivitySubscribe,
-            "agent_runtime.projection.inspect" => Self::AgentRuntimeProjectionInspect,
-            "agent_runtime.transition" => Self::AgentRuntimeTransition,
-            "agent_runtime.wake" => Self::AgentRuntimeWake,
-            "agent_runtime.hibernate" => Self::AgentRuntimeHibernate,
-            "agent_runtime.stop" => Self::AgentRuntimeStop,
-            "agent_runtime.remove" => Self::AgentRuntimeRemove,
-            "agent_runtime.repair" => Self::AgentRuntimeRepair,
-            "agent_spawn.start" => Self::AgentSpawnStart,
-            "agent_spawn.apply" => Self::AgentSpawnApply,
-            "agent_spawn.discard" => Self::AgentSpawnDiscard,
-            "agent_spawn.list" => Self::AgentSpawnList,
-            "sessions.show" => Self::SessionsShow,
-            "storage.inspect" => Self::StorageInspect,
-            "storage.reclaim" => Self::StorageReclaim,
-            "storage.conversations.inspect" => Self::StorageConversationsInspect,
-            "storage.conversations.remove" => Self::StorageConversationsRemove,
-            "orchestration.message.submit" => Self::OrchestrationMessageSubmit,
             _ => Self::Other,
         }
     }
