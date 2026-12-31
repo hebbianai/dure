@@ -14,6 +14,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import * as ended from "@/components/work/useWorkEndedRecovery";
 import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
 import { OpenWorkAccount } from "@/components/work/useWorkTurnRecovery";
+import { withAgentPinned } from "@/lib/agents/agentPin";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentChatDraftKey } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -23,6 +24,7 @@ import { currentLang, setLang, t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { writeFirstPlace } from "@/lib/work/sendWriteFirst";
 import { useStore } from "@/store";
 import { applyingRestartFixture } from "@/test/managedRehostFixtures";
@@ -495,6 +497,46 @@ describe("WorkConversation", () => {
 		act(() => useAgentAttention.setState({ displayStates: { chatty: "working" }, restingSince: {} }));
 		expect(input()).toBeTruthy();
 		expect(screen.queryByText(/Codebuff/)).toBeNull();
+	});
+
+	it("starts a direct message with a running Chat without sending its provider draft", async () => {
+		const running = chattySession();
+		running.send = vi.fn();
+		mocks.chatSession.mockReturnValue(running);
+		const list = directConversations();
+		const open = vi.spyOn(list, "openWith").mockResolvedValue({ conversation: "dm", principal: "prn-chatty" });
+		const command = vi.fn().mockResolvedValue({ answer: "posted", with: { seq: 1 } });
+		vi.spyOn(list, "workspaceOf").mockReturnValue({
+			organization: "org-test", client: { command },
+		} as unknown as ReturnType<typeof list.workspaceOf>);
+		const pinnedPanes = withAgentPinned({}, "local", chatty.id, true);
+		useStore.setState({ pinnedPanes });
+		useAgentAttention.setState({ displayStates: { chatty: "working" } });
+		const key = "local\nchatty";
+		render(<TooltipProvider><WorkDirectConversation row={{
+			key, waits: false,
+			agent: { id: chatty.id, app: chatty, profile: "local", managed: false, leads: false, needsPerson: false, session: "live" },
+		}} /></TooltipProvider>);
+		const prompt = screen.getByRole("textbox", { name: t("agents.chat.composerLabel") });
+		fireEvent.change(prompt, { target: { value: "Provider draft" } });
+		fireEvent.click(screen.getByRole("button", { name: t("team.sidebar.startDirectMessage") }));
+		const message = screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent chatty" }));
+		expect(message).toHaveProperty("value", "");
+		expect(document.activeElement).toBe(message);
+		fireEvent.change(message, { target: { value: "Check the examples" } });
+		fireEvent.click(screen.getByRole("button", { name: t("work.conversation.showWork") }));
+		expect(screen.getByRole("textbox", { name: t("work.side.work.composerLabel") })).toHaveProperty("value", "Provider draft");
+		expect(open).not.toHaveBeenCalled();
+		expect(command).not.toHaveBeenCalled();
+		await act(async () => { fireEvent.submit(message.closest("form")!); });
+		expect(open).toHaveBeenCalledExactlyOnceWith("local", chatty.id);
+		expect(command).toHaveBeenCalledExactlyOnceWith("org-test", expect.objectContaining({
+			do: "post", conversation: "dm", body: "Check the examples",
+		}));
+		expect(running.send).not.toHaveBeenCalled();
+		expect(useStore.getState().pinnedPanes).toEqual(pinnedPanes);
+		expect(useStore.getState().agents[0].interactionProfile).toEqual(chatty.interactionProfile);
+		act(() => useWorkSideStore.getState().close(key));
 	});
 
 	it("keeps a resting Chat child's own timeline and composer in the main column", () => {
