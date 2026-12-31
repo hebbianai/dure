@@ -47,12 +47,13 @@ bridge.invoke = async (command, args = {}) => {
 };
 
 const editor = managedAgentFixture({ name: "Editor", projectId: garden.id });
+const automatic = scene.startsWith("write-automatic");
 const write = scene.startsWith("write-");
 if (write) {
 	const status = ["write-allowed", "write-saved", "write-unsaved", "write-automatic"].includes(scene) ? "allowed" : scene === "write-denied" ? "denied"
 		: scene === "write-withdrawn" ? "withdrawn"
-		: scene === "write-reconnect" ? "reconnect" : scene === "write-refused" ? "refused"
-		: scene === "write-uncertain" ? "uncertain" : "waiting";
+		: scene === "write-reconnect" ? "reconnect" : scene.endsWith("-refused") ? "refused"
+		: scene.endsWith("-uncertain") ? "uncertain" : "waiting";
 	useStore.setState({ agents: [editor], projects: [{ id: garden.id, name: "Garden", path: "/garden", kind: "local", isRepo: true }] });
 	useAgentAttention.setState({ appWrites: [{
 		id: "f".repeat(32), agentId: editor.id, projectId: garden.id, sessionId: "session-1", workspaceId: "workspace-1",
@@ -61,7 +62,7 @@ if (write) {
 		arguments: JSON.stringify({ page: "Spring plans", text: "Ready for review." }, null, 2),
 		status, askedMs: Date.now(), repeat: scene === "write-repeat",
 		destructive: scene !== "write-tool-changed", toolChanged: scene === "write-tool-changed",
-		ruleId: scene === "write-automatic" ? rule.id : null,
+		ruleId: automatic ? rule.id : null,
 		saved: scene === "write-saved" ? true : scene === "write-unsaved" ? false : null,
 		answeredMs: status === "waiting" ? null : new Date().setHours(14, 5, 0, 0),
 	}] });
@@ -75,7 +76,7 @@ if (root) createRoot(root).render(
 			: <div className="h-screen overflow-y-auto bg-background text-foreground" style={{ padding: 32 }}><AppsPage targetRule={scene === "custom-rule" ? rule.id : undefined} /></div>}
 	</TooltipProvider>,
 );
-if (scene === "write-automatic") {
+if (automatic) {
 	const observer = new MutationObserver(() => {
 		const summary = document.querySelector("summary");
 		if (!summary) return;

@@ -143,7 +143,7 @@ it.each([
 it("names the scope and risk before a guarded Always allow press", () => {
 	const { container } = render(<WorkReviewAsks agent={agent} />);
 	const always = screen.getByRole("button", { name: t("agents.chat.allowAlways") });
-	expect(container.textContent).toContain(t("agents.chat.allowAlwaysSaves"));
+	expect(container.textContent).not.toContain(t("agents.chat.allowAlwaysSaves"));
 	expect(container.textContent).toContain(t("work.appWrite.scope", { project: "Garden", tool: request.tool }));
 	expect(screen.getByText(t("work.appWrite.destructive"))).toBeTruthy();
 	fireEvent.click(always);
@@ -196,6 +196,14 @@ it("keeps automatic actions quiet and opens the original rule from their argumen
 		stop();
 	}
 	expect(answer).not.toHaveBeenCalled();
+});
+
+it.each(["refused", "uncertain"] as const)("warns about a %s automatic call in the closed summary", (status) => {
+	update({ status, answeredMs: 2234, ruleId: "d".repeat(32) });
+	const { container } = render(<WorkReviewAsks agent={agent} />);
+	expect(container.querySelector("summary .text-status-warn")?.textContent).toContain(
+		`${t("work.appWrite.automatic")} · ${t(`work.appWrite.${status}`)}`,
+	);
 });
 
 it("keeps a new decision ahead of automatic history and the latest outcome visible", () => {

@@ -27,7 +27,7 @@ const customApps = {
 
 const appWrites = {
   page: "scripts/qa/mail.fixture.html",
-  scenes: ["write-waiting", "write-tool-changed", "write-saved", "write-unsaved", "write-automatic", "write-allowed", "write-denied", "write-withdrawn", "write-reconnect", "write-refused", "write-uncertain", "write-repeat", "custom-granted"]
+  scenes: ["write-waiting", "write-tool-changed", "write-saved", "write-unsaved", "write-automatic", "write-automatic-refused", "write-automatic-uncertain", "write-allowed", "write-denied", "write-withdrawn", "write-reconnect", "write-refused", "write-uncertain", "write-repeat", "custom-granted"]
     .flatMap((scene) => [scene, scene + "-ko"]),
   about: "Work decisions and automatic app calls, including changed tools, failed saves and a second request after an uncertain result",
 };

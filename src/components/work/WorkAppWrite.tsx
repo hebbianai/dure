@@ -73,14 +73,13 @@ export function WorkAppWrite({ request, requester, agentName: agent, stack }: {
 						<p className="whitespace-pre-wrap" dir="auto">{description}</p>
 					</div>}
 					<Arguments request={request} />
-					<p className="font-medium">{beforeProject}<bdi>{project}</bdi>{afterProject}</p>
 					{!request.repeat && (
 						<div>
-							<p>{t("agents.chat.allowAlwaysSaves")} <bdi>{name}</bdi> · <code>{tool}</code></p>
 							<p>{beforeScope}<bdi>{project}</bdi>{afterScope}</p>
 							{request.destructive && <p className="text-status-warn">{t("work.appWrite.destructive")}</p>}
 						</div>
 					)}
+					<p className="font-medium">{beforeProject}<bdi>{project}</bdi>{afterProject}</p>
 					<ErrorText>{failure}</ErrorText>
 					<div className="mt-1 flex flex-wrap gap-2">
 						{choices.map((choice) => (choice !== "always" || !request.repeat) && (
@@ -110,13 +109,15 @@ export function WorkAppWriteHistory({ actions, agent }: { actions: readonly AppW
 	const [latest, ...earlier] = actions.flatMap((request) => {
 		const { ruleId, status, name, tool } = request;
 		if (!ruleId) return [];
+		const warn = status === "refused" || status === "uncertain";
 		const time = dayAndClockIn(currentLang(), request.answeredMs ?? request.askedMs, today);
 		return (
 			<Disclosure key={request.id} className="shrink-0 [overflow-wrap:anywhere]" summaryClassName="min-h-6 [&>span]:whitespace-normal"
 				label={<>
 					<bdi>{agent}</bdi> · <bdi>{name}</bdi> · <code>{tool}</code>
-					<span className={status === "uncertain" ? "text-status-warn" : "text-muted-foreground"}>
-						{" · "}{status === "allowed" ? t("work.appWrite.automatic") : t(`work.appWrite.${status}`, { agent, name })} · {time}
+					<span className={warn ? "text-status-warn" : "text-muted-foreground"}>
+						{(status === "allowed" || warn) && <> · {t("work.appWrite.automatic")}</>}
+						{status !== "allowed" && <> · {t(`work.appWrite.${status}`, { agent, name })}</>} · {time}
 					</span>
 				</>}>
 				<p dir="ltr" className="mb-1 text-muted-foreground">{request.address}</p>
