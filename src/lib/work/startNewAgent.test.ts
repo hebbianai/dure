@@ -1458,6 +1458,32 @@ describe("Work Auto", () => {
 	const checking = () => new DureBackendRequestError(
 		"agent_spawn_provider_checking", "Checking", { kind: "operation", disposition: "retry_same" },
 	);
+	it.each([true, false])("prepares a kind and applies only the recorded model, login and effort (explicit: %s)", async (explicit) => {
+		const workLevel = { kind: "hard" as const, levelRevision: 3, ...(explicit && {
+			providerId: "claude", executionProfile: { ...profile, kind: "credential_reference" as const },
+		}) };
+		const start = { ...automatic(), workLevel, workLevelRoute: route, effort: explicit ? "low" : null };
+		const effort = explicit ? "low" : "high";
+		const ready = selection(start.requestId, { model: "one", effort });
+		const providerNotice = { ...notice, workLevel: { kind: "hard", levelRevision: 3, effort, reason: explicit ? "override" : "fixed" } };
+		fixture.request.mockResolvedValueOnce({ ...ready, result: { ...ready.result, providerNotice } }).mockResolvedValueOnce(ready);
+		await expect(startNewAgent(start)).resolves.toMatchObject({ providerNotice: { provider: "claude", notice: providerNotice } });
+		const [prepare, apply] = fixture.request.mock.calls.map(([, body]) => body);
+		expect(prepare).toMatchObject({ providerId: "auto", workLevel, prepareOnly: true });
+		expect(prepare.effort).toBe(explicit ? "low" : undefined);
+		expect(prepare.executionProfile).toBeUndefined();
+		expect(apply).toMatchObject({ providerId: "claude", model: "one", executionProfile: profile, effort });
+		expect(apply.workLevel).toBeUndefined();
+		expect(automatic().workLevel).toBeUndefined();
+	});
+
+	it("never sends a preview from the previous host generation", async () => {
+		const start = { ...automatic(), workLevel: { kind: "easy" as const, levelRevision: 2 },
+			workLevelRoute: testDureBackendRouteAuthority("backend-1", "older") };
+		await expect(startNewAgent(start)).rejects.toThrow();
+		expect(fixture.request).not.toHaveBeenCalled();
+	});
+
 	it("lets the host resolve Auto even if Windows cannot run the placeholder provider", async () => {
 		setDesktopPlatform("windows");
 		const start = { ...automatic(), provider: "antigravity" as const };

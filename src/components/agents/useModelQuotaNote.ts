@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { useNowTick } from "@/components/spaces/useNowTick";
+import { modelQuotaReadings } from "@/lib/agents/launchCatalogs";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import { type UsageRecentReport, usageRecent } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
@@ -16,15 +18,14 @@ import type { AccountProfile, Provider } from "@/types";
 const QUOTA_NOTE_REFRESH_MS = 2 * 60_000;
 
 /** The launch pills' warning that the chosen model's quota is used up on the
- * Agent's account, and until when (#1925): a hint from the account's latest
- * usage reading, which never stops the launch or picks another account. Only
- * a provider that reports quotas per group of models has one, and only for
- * its Dure accounts; a launch without a model reads no group. */
+ * Agent's account, and until when (#1925). The menu shares this snapshot
+ * so only the affected group is muted. A launch without a model reads no
+ * group, as does one without a Dure account. */
 export function useModelQuotaNote(
 	provider: Provider,
 	account: AccountProfile | undefined,
 	model: string | null,
-): string | undefined {
+) {
 	const enabled =
 		reportsQuotaGroups(provider) && account !== undefined && model !== null;
 	const [report, setReport] = useState<UsageRecentReport | null>(null);
@@ -48,18 +49,17 @@ export function useModelQuotaNote(
 			clearInterval(timer);
 		};
 	}, [enabled, visible]);
-	if (!enabled || !report || !account) return undefined;
-	const nowSec = Date.now() / 1000;
-	const limit = exhaustedQuotaGroup(
-		accountQuotaGroups(provider, report, account.id),
-		model,
-		nowSec,
-	);
-	if (!limit) return undefined;
+	const now = useNowTick(enabled && !!report && visible);
+	if (!enabled || !report || !account) return {};
+	const usage = accountQuotaGroups(provider, report, account.id);
+	const { readings } = modelQuotaReadings(usage, account.name, now);
+	const nowSec = now / 1000;
+	const limit = exhaustedQuotaGroup(usage, model, nowSec);
+	if (!limit) return { readings };
 	const reached = t("agents.launch.quotaLimit", {
 		account: account.name,
 		group: limit.group,
 	});
 	const reset = usageDurationLabel(fmtReset(limit.resetsAt, nowSec));
-	return reset ? `${reached} · ${t("usage.reset.inlineShort", { reset })}` : reached;
+	return { readings, note: reset ? `${reached} · ${t("usage.reset.inlineShort", { reset })}` : reached };
 }

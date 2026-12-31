@@ -1,5 +1,5 @@
 import { ArrowUp } from "lucide-react";
-import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatColumnLayout } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { ChatComposerDictationButton, ChatComposerDictationLine } from "@/components/agents/chat/ChatComposerDictation";
 import { useComposerPlace } from "@/components/agents/chat/useComposerPlace";
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { Textarea } from "@/components/ui/textarea";
+import { pillNeedsLine } from "@/lib/agents/launchMenu";
 import { t } from "@/lib/i18n";
 import { dispatchCatalogShortcut } from "@/lib/settings/catalogShortcuts";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
@@ -76,6 +77,7 @@ export function ChatComposerShell({
 	to,
 	input,
 	controls,
+	launch,
 	besideAction,
 	action,
 	below,
@@ -95,6 +97,7 @@ export function ChatComposerShell({
 	to?: ReactNode;
 	input: ChatComposerInputProps;
 	controls?: ReactNode;
+	launch?: ReactNode;
 	besideAction?: ReactNode;
 	action: ReactNode;
 	/** A quiet line under the box. */
@@ -227,26 +230,57 @@ export function ChatComposerShell({
 								className={cn("col-start-1 row-start-1 h-full max-h-40 min-h-7 resize-none overflow-y-auto border-0 bg-transparent px-1 py-1 text-[length:inherit] shadow-none focus-visible:ring-0 dark:bg-transparent dark:disabled:bg-transparent", preview && "text-transparent caret-foreground transition-none")}
 							/>
 						</div>
-						{/* Wrap instead of truncating: in a narrow pane three pills
-						    squeezed onto one line all cut mid-word ("Reasoning
-						    effo…"), which read as broken UI (user report
-						    2026-08-31). Only the controls wrap: the action stays
-						    beside their last line instead of on a line alone. */}
-						<div className="flex min-w-0 items-center">
-							<div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
-								{controls}
-							</div>
+						<ComposerBar controls={controls} launch={launch}>
 							<div className="flex shrink-0 items-center gap-1 self-end pl-2">
 								{besideAction}
 								<ChatComposerDictationButton dictation={dictation} />
 								<Dictating value={dictation.cancellable}>{action}</Dictating>
 							</div>
-						</div>
+						</ComposerBar>
 					</div>
 				</form>
 				{below}
 			</div>
 		</Place>
+	);
+}
+
+/** Measure the actual controls, including translated words and any overrides.
+ * Keep the same trigger mounted across a resize so its menu keeps focus. */
+function ComposerBar({ controls, launch, children }: {
+	controls?: ReactNode;
+	launch?: ReactNode;
+	children: ReactNode;
+}) {
+	const bar = useRef<HTMLDivElement>(null);
+	const [stacked, setStacked] = useState(false);
+	const hasLaunch = Boolean(launch);
+	useLayoutEffect(() => {
+		const row = bar.current;
+		if (!row || !hasLaunch) return;
+		const [before, launchSlot, actions] = [...row.children] as HTMLElement[];
+		const pill = launchSlot.firstElementChild as HTMLElement;
+		const measure = () => {
+			setStacked(pillNeedsLine(row.clientWidth, pill.offsetWidth, before.offsetWidth + actions.offsetWidth));
+		};
+		measure();
+		if (typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(measure);
+		for (const element of [row, before, pill, actions]) observer.observe(element);
+		return () => observer.disconnect();
+	}, [hasLaunch]);
+	return (
+		<div ref={bar} className={cn("flex min-w-0 items-center", hasLaunch && "flex-wrap gap-y-1")}>
+			<div className={cn("flex min-w-0 flex-wrap items-center gap-0.5", hasLaunch ? "mr-auto" : "flex-1")}>
+				{controls}
+			</div>
+			{hasLaunch && (
+				<div className={cn("max-w-full", stacked && "order-first basis-full")}>
+					<div className="w-fit max-w-full">{launch}</div>
+				</div>
+			)}
+			{children}
+		</div>
 	);
 }
 

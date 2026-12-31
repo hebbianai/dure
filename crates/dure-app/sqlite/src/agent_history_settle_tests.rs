@@ -353,7 +353,10 @@ async fn a_partial_history_index_resumes_and_includes_a_gap_appended_during_the_
         );
     };
     known_gap(&store).await;
-    assert!(extend(&store.pool, sid, epoch, 1200).await.unwrap());
+    assert_eq!(
+        extend(&store.pool, sid, epoch, 1200).await.unwrap(),
+        Some(512)
+    );
     let through = async |store: &SqliteDomainStore| {
         sqlx::query_scalar::<_, i64>("SELECT MAX(sequence) FROM agent_history_index")
             .fetch_one(&store.pool)
@@ -423,16 +426,16 @@ async fn latest_turn_compares_time_then_rowid_across_batches_epochs_and_the_unin
     insert(epoch, 3, "later-row", "turn_started", 10).await;
     insert(epoch, 4, "exit", "session_exited", 100).await;
     latest("tie").await;
-    assert!(extend(&store.pool, sid, epoch, 4).await.unwrap());
+    assert_eq!(extend(&store.pool, sid, epoch, 4).await.unwrap(), Some(4));
     latest("tie").await;
     insert("other", 1, "other-turn", "turn_canceled", 60).await;
     latest("other-turn").await;
-    assert!(extend(&store.pool, sid, "other", 1).await.unwrap());
+    assert_eq!(extend(&store.pool, sid, "other", 1).await.unwrap(), Some(1));
     insert(epoch, 5, "older", "turn_completed", 55).await;
     latest("other-turn").await;
     insert(epoch, 6, "new-tie", "turn_started", 60).await;
     latest("new-tie").await;
-    assert!(extend(&store.pool, sid, epoch, 6).await.unwrap());
+    assert_eq!(extend(&store.pool, sid, epoch, 6).await.unwrap(), Some(6));
     latest("new-tie").await;
 }
 
@@ -448,6 +451,85 @@ pub(super) async fn seed_large_history(store: &SqliteDomainStore) {
             .collect();
         commit(store, event, messages).await;
     }
+}
+
+#[tokio::test]
+async fn queued_background_batches_yield_until_the_last_list_reader_leaves() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::task::{Context, Wake, Waker};
+
+    #[derive(Default)]
+    struct Woken(AtomicBool);
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let root = TempDir::new().unwrap();
+    let store = moved_into_chat(&root).await;
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    let mut context = Context::from_waker(&waker);
+    let busy = store.history_batches.acquire_many(2).await.unwrap();
+    let check = store.background_history_slot(&store.history_batches);
+    tokio::pin!(check);
+    assert!(check.as_mut().poll(&mut context).is_pending());
+
+    // Both lists start after the check is queued. It must release its
+    // permit until both leave. A small attachment can still proceed.
+    let first = store.reading_agent_list();
+    let second = store.reading_agent_list();
+    drop(busy);
+    for reader in [first, second] {
+        assert!(check.as_mut().poll(&mut context).is_pending());
+        assert!(store.history_batches.try_acquire_many(2).is_ok());
+        woken.0.store(false, Ordering::SeqCst);
+        drop(reader);
+    }
+    // Ready on the very next poll, without waiting for the fallback timer.
+    assert!(woken.0.load(Ordering::SeqCst));
+    assert!(check.poll(&mut context).is_ready());
+}
+
+#[tokio::test]
+async fn continuous_list_readers_cannot_strand_a_history_check() {
+    use std::time::Duration;
+
+    let root = TempDir::new().unwrap();
+    let store = moved_into_chat(&root).await;
+    seed_large_history(&store).await;
+    let _reader = store.reading_agent_list();
+    let (done, notified) = tokio::sync::oneshot::channel();
+    let receipt = store
+        .apply_agent_provider_event_observed(
+            &provider_event(10, vec![settle()]),
+            Some(Box::new(move |cursor| done.send(cursor).unwrap())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(15), notified)
+            .await
+            .unwrap()
+            .unwrap(),
+        receipt.timeline_cursor
+    );
+    assert!(tail(&store).await.binding.history_complete);
+
+    // A small synchronous attachment can take its batch straight away.
+    commit(
+        &store,
+        11,
+        vec![message("new", AgentTimelineMessageRoleV1::Assistant)],
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(2), commit(&store, 12, vec![settle()]))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -572,7 +654,7 @@ async fn cold_history_reads_leave_the_writer_free_for_input() {
 
     // Another recovery publishes the same first batch. The paused reader
     // must still cover its original tail, leaving a new gap for settlement.
-    assert!(
+    assert_eq!(
         crate::agent_history_index::extend(
             &writer.pool,
             &binding.interaction_session_id,
@@ -580,7 +662,8 @@ async fn cold_history_reads_leave_the_writer_free_for_input() {
             576,
         )
         .await
-        .unwrap()
+        .unwrap(),
+        Some(512)
     );
     commit(
         &writer,

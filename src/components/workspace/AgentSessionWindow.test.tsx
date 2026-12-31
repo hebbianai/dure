@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { launchPill, launchRow, openLaunchRow } from "@/test/launchMenu";
 import {
 	act,
 	cleanup,
@@ -1088,11 +1089,14 @@ describe("AgentSessionWindowRoot", () => {
 			/>,
 		);
 
+		// Launch controls are in the pill's menu, mounted in the overlay.
+		launchRow(t("agents.chat.modelLabel"));
 		// The window's own runtime must supply every control the catalog
 		// offers here; offering one without routing it fails this check.
 		expect(
 			[
 				...rendered.container.querySelectorAll("[data-agent-toolbar-control]"),
+				...screen.getByRole("menu").querySelectorAll("[data-agent-toolbar-control]"),
 			]
 				.map((node) => node.getAttribute("data-agent-toolbar-control"))
 				.sort(),
@@ -1112,10 +1116,8 @@ describe("AgentSessionWindowRoot", () => {
 			/>,
 		);
 
-		chooseSelectValue(
-			screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
-			"gpt-5.5-mini",
-		);
+		openLaunchRow(t("agents.chat.modelLabel"));
+		fireEvent.click(screen.getByRole("menuitemradio", { name: "GPT-5.5 mini" }));
 
 		await waitFor(() =>
 			expect(mocks.requestAgentSessionLaunchSelection).toHaveBeenCalledWith({
@@ -1137,9 +1139,7 @@ describe("AgentSessionWindowRoot", () => {
 				sourcePaneOwnerId="desktop-2:agent:agent-1"
 			/>,
 		);
-		const model = screen.getByRole("combobox", {
-			name: t("agents.chat.modelLabel"),
-		});
+		const model = launchPill();
 		expect(model.textContent).toContain("GPT-5.5");
 
 		act(() => {
@@ -1211,7 +1211,7 @@ describe("AgentSessionWindowRoot", () => {
 			/>,
 		);
 		const models = () =>
-			screen.queryAllByRole("combobox", { name: t("agents.chat.modelLabel") });
+			screen.queryAllByRole("button", { name: t("work.new.runSettings") });
 
 		expect(models()).toHaveLength(1);
 		expect(models()[0]?.closest("form")).not.toBeNull();

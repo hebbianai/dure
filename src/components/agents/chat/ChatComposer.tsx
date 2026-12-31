@@ -413,7 +413,7 @@ export function ChatComposer({
 				disabled: inputDisabled,
 				readOnly: draftReadOnly,
 			}}
-			controls={
+			launch={
 				<>
 					{launchSelection && !replacementInFlight && (
 						<AgentLaunchSelectionSurfaceControls

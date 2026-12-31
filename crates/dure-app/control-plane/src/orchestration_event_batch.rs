@@ -2,16 +2,13 @@ use std::collections::BTreeSet;
 
 use agent_orchestration::contract::{
     MAX_READ_EVENTS_BATCH_ITEMS, ReadEventsBatchItemOutcome, ReadEventsBatchReceipt,
-    ReadEventsBatchRequest, ServiceError,
+    ReadEventsBatchRequest,
 };
 use agent_orchestration::domain::AuthorityScope;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{
-    BackendDispatchError, BackendFailureDispositionV1, ServiceState, backend_error_body,
-    orchestration_service_error,
-};
+use super::{BackendDispatchError, ServiceState, backend_error_body, orchestration_service_error};
 
 const ROUTE_BATCH_SCHEMA_VERSION: u16 = 1;
 const MAX_CORRELATION_ID_BYTES: usize = 128;
@@ -105,15 +102,7 @@ pub(super) async fn invoke(
         .interaction_service()
         .read_events_batch(request)
         .await
-        .map_err(|error| {
-            let invalid = matches!(&error, ServiceError::Invalid { .. });
-            let error = orchestration_service_error(error);
-            if invalid {
-                error.with_disposition(BackendFailureDispositionV1::Terminal)
-            } else {
-                error
-            }
-        })?;
+        .map_err(orchestration_service_error)?;
     Ok(batch_receipt_value(state, receipt))
 }
 
@@ -132,19 +121,12 @@ pub(super) async fn invoke_route(
                 "correlationId": batch.correlation_id,
                 "receipt": batch_receipt_value(state,receipt),
             }),
-            Err(error) => {
-                let invalid = matches!(&error, ServiceError::Invalid { .. });
-                let mut error = orchestration_service_error(error);
-                if invalid {
-                    error = error.with_disposition(BackendFailureDispositionV1::Terminal);
-                }
-                json!({
-                    "outcome": "failed",
-                    "correlationId": batch.correlation_id,
-                    "authority": authority,
-                    "error": backend_error_body(error),
-                })
-            }
+            Err(error) => json!({
+                "outcome": "failed",
+                "correlationId": batch.correlation_id,
+                "authority": authority,
+                "error": backend_error_body(orchestration_service_error(error)),
+            }),
         };
         results.push(result);
     }
@@ -184,6 +166,7 @@ fn batch_receipt_value(state: &ServiceState, receipt: ReadEventsBatchReceipt) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::BackendFailureDispositionV1;
 
     fn batch(authority: &str, outer_correlation: &str, leaf_correlations: &[String]) -> Value {
         json!({

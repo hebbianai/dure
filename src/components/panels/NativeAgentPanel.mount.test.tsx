@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { launchRow } from "@/test/launchMenu";
 import { ServerSignInNeededError } from "@/lib/agents/serverSignIn";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -1105,13 +1106,13 @@ describe("NativeAgentPanel mount", () => {
 		);
 
 		expect(
-			screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
+			launchRow(t("agents.chat.modelLabel")),
 		).toBeTruthy();
 		expect(
-			screen.getByRole("combobox", { name: t("agents.chat.effortLabel") }),
+			launchRow(t("work.launch.effortLabel")),
 		).toBeTruthy();
 		expect(
-			screen.getByRole("combobox", { name: t("agents.chat.permissionLabel") }),
+			launchRow(t("agents.chat.permissionLabel")),
 		).toBeTruthy();
 	});
 
@@ -1131,15 +1132,13 @@ describe("NativeAgentPanel mount", () => {
 		);
 
 		expect(
-			screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
+			launchRow(t("agents.chat.modelLabel")),
 		).toBeTruthy();
 		expect(
-			screen.getByRole("combobox", { name: t("agents.chat.effortLabel") }),
+			launchRow(t("work.launch.effortLabel")),
 		).toBeTruthy();
 		expect(
-			screen.queryByRole("combobox", {
-				name: t("agents.chat.permissionLabel"),
-			}),
+			launchRow(t("agents.chat.permissionLabel")),
 		).toBeTruthy();
 	});
 
@@ -1489,13 +1488,7 @@ describe("NativeAgentPanel mount", () => {
 		);
 
 		expect(
-			screen.queryByRole("combobox", { name: t("agents.chat.modelLabel") }),
-		).toBeNull();
-		expect(
-			screen.queryByRole("combobox", { name: t("agents.chat.effortLabel") }),
-		).toBeNull();
-		expect(
-			screen.queryByRole("combobox", { name: t("agents.chat.permissionLabel") }),
+			screen.queryByRole("button", { name: t("work.new.runSettings") }),
 		).toBeNull();
 	});
 
