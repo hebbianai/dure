@@ -60,7 +60,7 @@ impl<'a> Combined<'a> {
         true
     }
 
-    pub(super) fn finish(self, mut details: super::compactions::Details<'_>) -> Value {
+    pub(super) fn finish(self, mut details: super::compactions::Details<'a>) -> Value {
         let mut model_tokens: BTreeMap<_, u64> = BTreeMap::new();
         for agent in self.agents.values() {
             for (key, (total, _)) in &agent.models {
