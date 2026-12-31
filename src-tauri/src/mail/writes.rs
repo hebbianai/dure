@@ -550,7 +550,10 @@ async fn watch(app: AppHandle, scope: Scope) {
             return;
         };
         if scope.ended(updates).await {
-            let _ = update(&app, |requests| Ok(requests.retire(&scope)));
+            let _ = update(&app, |requests| {
+                requests.retire(&scope);
+                Ok(())
+            });
             changed(&app);
             return;
         }
