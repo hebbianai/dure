@@ -10,6 +10,7 @@ use dure_app::app_sign_in::{
     },
 };
 use dure_backend_client::{SERVER_APPS, WipedBytes, local_stream::LocalStream, peer};
+use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use sha2::{Digest as _, Sha256};
 use std::{collections::VecDeque, sync::Mutex};
 use tokio::{
@@ -97,7 +98,10 @@ impl Route {
 }
 
 #[derive(Default)]
-pub(crate) struct Desktops(RwLock<Registry>);
+pub(crate) struct Desktops(
+    RwLock<Registry>,
+    #[cfg(test)] pub(crate) std::sync::atomic::AtomicBool,
+);
 #[derive(Default)]
 struct Registry {
     live: BTreeMap<ConnectionIdV1, Arc<Remote>>,
@@ -213,6 +217,16 @@ fn label(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 512 && !name.chars().any(char::is_control)
 }
 struct Registration<'a>(&'a Desktops, BTreeSet<ConnectionIdV1>);
+impl Registration<'_> {
+    fn withdraw(&mut self) {
+        if let Ok(mut registry) = self.0.0.write() {
+            for id in std::mem::take(&mut self.1) {
+                registry.live.remove(&id);
+            }
+        }
+    }
+}
+
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         if let Ok(mut registry) = self.0.0.write() {
@@ -292,7 +306,7 @@ pub(crate) async fn open(
     }
     let (tx, jobs) = mpsc::channel(8);
     let seen = Arc::new(Mutex::new(Instant::now()));
-    let _registration = state
+    let mut registration = state
         .server_apps
         .install(computer, snapshot, tx, seen.clone())?;
     send(
@@ -301,17 +315,30 @@ pub(crate) async fn open(
         MAX_ENVELOPE,
     )
     .await?;
-    serve(state, stream, jobs, seen, program).await
+    serve(state, stream, jobs, seen, program, &mut registration).await
 }
 
 // The server remembers who asked until that one card closes. A check
 // identifies only an earlier job on this stream, never a supplied session.
+#[derive(Clone)]
 struct Owner {
     finished: bool,
+    notice: Option<WriteCheckV1>,
     caller: WriteCallerV1,
     project: Project,
 }
 impl Owner {
+    fn permits(&mut self, check: &WriteCheckV1) -> bool {
+        match check {
+            WriteCheckV1::Current => !self.finished,
+            WriteCheckV1::Waiting => true,
+            WriteCheckV1::Answered(_) | WriteCheckV1::Closed(_) => {
+                self.finished = true;
+                self.notice.get_or_insert_with(|| check.clone()) == check
+            }
+        }
+    }
+
     async fn check(&self, state: &ServiceState, check: &WriteCheckV1) -> Option<bool> {
         let authorize = |_| {
             state
@@ -320,13 +347,20 @@ impl Owner {
                 .ok_or_else(unavailable)
         };
         // A slow agent inspection cannot keep the whole connection alive.
-        timeout(
-            SILENCE,
-            check_session(state, &self.caller, &self.project, check, authorize),
-        )
+        timeout(SILENCE - HEARTBEAT, async {
+            #[cfg(test)]
+            if state
+                .server_apps
+                .1
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                std::future::pending::<()>().await;
+            }
+            check_session(state, &self.caller, &self.project, check, authorize).await
+        })
         .await
         .ok()
-        .map(|answer| answer.unwrap_or(false))
+        .and_then(Result::ok)
     }
 }
 struct Pending {
@@ -342,6 +376,7 @@ async fn serve(
     mut jobs: mpsc::Receiver<Entry>,
     seen: Arc<Mutex<Instant>>,
     program: &peer::Program,
+    registration: &mut Registration<'_>,
 ) -> Option<()> {
     let mut beat = interval(HEARTBEAT);
     beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -350,6 +385,7 @@ async fn serve(
     let mut seq = 0u64;
     let mut pending: Option<Pending> = None;
     let mut cards = BTreeMap::<u64, Owner>::new();
+    let mut checks = FuturesUnordered::new();
     let mut line = WipedBytes(Vec::new());
     loop {
         if !state.is_mutation_authority()
@@ -365,10 +401,12 @@ async fn serve(
             Beat,
             Input(usize),
             Ask(Box<Entry>),
+            Checked(u64, u64, WriteCheckV1, Option<bool>),
         }
         let event = tokio::select! {
             biased;
             _ = beat.tick() => Event::Beat,
+            Some((id, request, check, current)) = checks.next() => Event::Checked(id, request, check, current),
             read = reader.read_until(b'\n', &mut line.0) => Event::Input(read.ok()?),
             job = jobs.recv(), if pending.is_none() => Event::Ask(Box::new(job?)),
         };
@@ -377,6 +415,20 @@ async fn serve(
                 ping = ping.checked_add(1)?;
                 FromServer::Ping(ping)
             }
+            Event::Checked(id, request, check, mut current) => {
+                if matches!(check, WriteCheckV1::Current) {
+                    let live = pending
+                        .as_ref()
+                        .is_some_and(|j| j.id == request && !j.reply.is_closed())
+                        || cards.get(&request).is_some_and(|owner| !owner.finished);
+                    if !live {
+                        current = Some(false);
+                    }
+                } else if matches!(check, WriteCheckV1::Waiting) && current == Some(false) {
+                    cards.remove(&request);
+                }
+                FromServer::Checked { id, current }
+            }
             Event::Input(n) => {
                 if n == 0 || !line.0.ends_with(b"\n") {
                     return None;
@@ -384,6 +436,16 @@ async fn serve(
                 let input = serde_json::from_slice::<FromDesktop>(&line.0).ok()?;
                 line = WipedBytes(Vec::new());
                 match input {
+                    FromDesktop::Removed => {
+                        registration.withdraw();
+                        return Some(());
+                    }
+                    FromDesktop::Finished(id) => {
+                        if let Some(owner) = cards.get_mut(&id) {
+                            owner.finished = true;
+                        }
+                        continue;
+                    }
                     FromDesktop::Pong(n) => {
                         if n != pong + 1 || n > ping {
                             return None;
@@ -399,8 +461,10 @@ async fn serve(
                         if accepted && keep {
                             // Bound receipts separately from active cards. A burst of
                             // completed requests cannot evict a waiting approval.
-                            if cards.len() >= 64 {
-                                let oldest = *cards.iter().find(|(_, c)| c.finished)?.0;
+                            if cards.len() >= 64
+                                && let Some(oldest) =
+                                    cards.iter().find(|(_, c)| c.finished).map(|(id, _)| *id)
+                            {
                                 cards.remove(&oldest);
                             }
                             cards.insert(id, job.owner);
@@ -408,41 +472,45 @@ async fn serve(
                         FromServer::Received { id, accepted }
                     }
                     FromDesktop::Check { id, request, check } => {
-                        let active = pending
-                            .as_ref()
-                            .filter(|j| j.id == request && !j.reply.is_closed());
-                        let current = if let Some(job) = active {
-                            matches!(check, WriteCheckV1::Current)
-                                && job.owner.check(state, &check).await?
-                                && !job.reply.is_closed()
-                        } else if let Some(owner) = cards.get_mut(&request) {
-                            let notice = matches!(
-                                check,
-                                WriteCheckV1::Closed(_) | WriteCheckV1::Answered(_)
-                            );
-                            if notice && owner.finished {
-                                return None;
-                            }
-                            let ok = (!owner.finished || matches!(check, WriteCheckV1::Waiting))
-                                && owner.check(state, &check).await?;
-                            if notice {
-                                owner.finished = true;
-                            }
-                            if !ok && matches!(check, WriteCheckV1::Waiting) {
-                                cards.remove(&request);
-                            }
-                            ok
+                        let owner = if let Some(job) = pending.as_ref().filter(|j| j.id == request)
+                        {
+                            (matches!(check, WriteCheckV1::Current) && !job.reply.is_closed())
+                                .then(|| job.owner.clone())
                         } else {
-                            // Losing a receipt cannot prove that the terminal exited.
-                            matches!(check, WriteCheckV1::Waiting)
+                            cards
+                                .get_mut(&request)
+                                .and_then(|c| c.permits(&check).then(|| c.clone()))
                         };
-                        FromServer::Checked { id, current }
+                        if let Some(owner) = owner {
+                            if checks.len() < 32 {
+                                // No slow inspection or inbox delivery can block heartbeats.
+                                checks.push(async move {
+                                    let answer = owner.check(state, &check).await;
+                                    (id, request, check, answer)
+                                });
+                                continue;
+                            }
+                            FromServer::Checked { id, current: None }
+                        } else {
+                            // Losing a receipt cannot prove the terminal exited.
+                            FromServer::Checked {
+                                id,
+                                current: (!matches!(check, WriteCheckV1::Waiting)).then_some(false),
+                            }
+                        }
                     }
                 }
             }
             Event::Ask(entry) => {
                 let (query, reply, owner) = *entry;
                 if reply.is_closed() {
+                    continue;
+                }
+                if matches!(query.action, Action::RequestWrite { .. })
+                    && cards.len() >= 64
+                    && cards.values().all(|c| !c.finished)
+                {
+                    let _ = reply.send(Answer::Retry);
                     continue;
                 }
                 let agent = crate::agent_name::called_now(&state.store, &owner.agent)
@@ -463,6 +531,7 @@ async fn serve(
                         caller: owner.clone(),
                         project: query.project.clone(),
                         finished: false,
+                        notice: None,
                     },
                     ask: matches!(query.action, Action::RequestWrite { .. }),
                     reply,

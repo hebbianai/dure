@@ -35,13 +35,17 @@ pub enum FromServerV1 {
     },
     Checked {
         id: u64,
-        current: bool,
+        current: Option<bool>,
     },
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum FromDesktopV1 {
+    /// Access changed on the desktop. Do not advertise an offline computer.
+    Removed,
+    /// A decision, collection or withdrawal retires the live check slot.
+    Finished(u64),
     Pong(u64),
     Check {
         id: u64,

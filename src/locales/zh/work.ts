@@ -428,6 +428,7 @@ export const work: Record<string, string> = {
 	"work.side.team.reviewNotYet": "{reader} 尚未批准：{reason}",
 	"work.side.team.personYes": "你已批准 {head}",
 	"work.side.team.personNotYet": "你尚未批准：{reason}",
+	"work.appWrite.requests": "应用请求",
 	"work.appWrite.asked": "请求时间为 {time}",
 	"work.appWrite.offline": "未发送任何内容。请等 Dure 重新连接后，再次按下“{button}”。",
 	"work.appWrite.serverNames": "智能体和项目名称来自 {server}。",

@@ -27,7 +27,7 @@ const customApps = {
 
 const serverApps = {
   page: "scripts/qa/mail.fixture.html",
-  scenes: ["server-grant", "server-used", "write-server", "write-server-disconnected", "write-server-uncertain"]
+  scenes: ["server-grant", "server-used", "write-server", "write-server-list", "write-server-list-open", "write-server-disconnected", "write-server-uncertain"]
     .flatMap((scene) => [scene, scene + "-ko"]),
   about: "Apps access for one project on a server, its last use and a one-time decision in Work",
 };

@@ -27,7 +27,7 @@ use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Weak},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
@@ -46,6 +46,25 @@ pub(super) struct Server {
 }
 
 impl Server {
+    fn target(&self, profile: &str, host: Option<&str>) -> Value {
+        let mut target = json!({"source":"ssh","hostId":profile,
+            "remote":{"host":self.address,"user":self.user,"port":self.port}});
+        if let Some(host) = host {
+            target["appHostId"] = json!(host);
+        }
+        target
+    }
+
+    pub fn profiles(&self, app: &AppHandle) -> Vec<String> {
+        let proofs = app.state::<DureBackendTransportState>().proven_servers();
+        let profiles = proofs
+            .borrow()
+            .iter()
+            .filter(|(_, proof)| Self::of(proof).as_ref() == Some(self))
+            .map(|(name, _)| name.clone())
+            .collect();
+        profiles
+    }
     fn of(proof: &ProvenServer) -> Option<Self> {
         let ProfileTransport::Ssh {
             host,
@@ -74,6 +93,8 @@ pub(super) struct Grant {
     pub project: Project,
     pub name: String,
     profile: String,
+    #[serde(default)]
+    host: Option<String>,
     #[serde(skip)]
     used: Option<(String, u64)>,
 }
@@ -95,6 +116,7 @@ impl Grant {
     pub fn view(&self) -> Value {
         let mut project = json!(self.project);
         project["remote"] = json!({"key":self.key(),"server":self.profile,"user":self.server.user,
+            "target":self.server.target(&self.profile,self.host.as_deref()),
             "name":self.name,"used":self.used.as_ref().map(|(agent,at)|json!({"agent":agent,"at":at}))});
         project
     }
@@ -194,6 +216,7 @@ async fn catalog(app: &AppHandle, proof: &ProvenServer) -> Option<Vec<Grant>> {
                 project,
                 name: name(row["displayName"].as_str()?)?,
                 profile: proof.selected.profile.id.clone(),
+                host: proof.selected.app_host_id.clone(),
                 used: None,
             })
         })
@@ -246,24 +269,28 @@ fn wanted(book: &Accounts<impl Vault>) -> BTreeMap<Server, (String, Versions)> {
     hosts
 }
 
+struct Worker {
+    versions: Versions,
+    // Dropping this sender interrupts backoff. A registered worker sends
+    // Removed on the next heartbeat instead of abruptly dropping SSH.
+    _stop: tokio::sync::watch::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
 // Changes on another server leave this registration and all its cards alone.
 pub(super) fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut proofs = app.state::<DureBackendTransportState>().proven_servers();
-        let mut workers: BTreeMap<Server, (Versions, tokio::task::JoinHandle<()>)> =
-            BTreeMap::new();
+        let mut workers = BTreeMap::<Server, Worker>::new();
         loop {
             let owner = app.clone();
             let next =
                 tokio::task::spawn_blocking(move || access(&owner, || {}, |book| Ok(wanted(book))))
                     .await;
             if let Ok(Ok(next)) = next {
-                workers.retain(|key, (versions, task)| {
-                    if next.get(key).is_some_and(|(_, v)| v == versions) && !task.is_finished() {
-                        return true;
-                    }
-                    task.abort();
-                    false
+                workers.retain(|key, worker| {
+                    next.get(key).is_some_and(|(_, v)| *v == worker.versions)
+                        && !worker.task.is_finished()
                 });
                 for (server, (profile, versions)) in next {
                     let Some(proof) = proof_for(&app, &profile) else {
@@ -278,14 +305,31 @@ pub(super) fn start(app: AppHandle) {
                     }
                     let owner = app.clone();
                     let key = server.clone();
+                    let (stop, mut stopped) = tokio::sync::watch::channel(());
                     let task = tokio::spawn(async move {
+                        let mut delay = Duration::from_secs(3);
                         while current(&owner, &proof) {
-                            let _ = connect(&owner, &key, &proof).await;
-                            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                            let started = Instant::now();
+                            let _ = connect(&owner, &key, &proof, &stopped).await;
+                            if started.elapsed() >= Duration::from_secs(60) {
+                                delay = Duration::from_secs(3);
+                            }
+                            tokio::select! {
+                                _ = stopped.changed() => return,
+                                _ = tokio::time::sleep(delay) => (),
+                            }
+                            delay = (delay * 2).min(Duration::from_secs(120));
                         }
                         changed();
                     });
-                    workers.insert(server, (versions, task));
+                    workers.insert(
+                        server,
+                        Worker {
+                            versions,
+                            _stop: stop,
+                            task,
+                        },
+                    );
                 }
             } else {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -296,8 +340,8 @@ pub(super) fn start(app: AppHandle) {
                 update=proofs.changed()=>if update.is_err(){break},
             }
         }
-        for (_, (_, task)) in workers {
-            task.abort();
+        for (_, worker) in workers {
+            worker.task.abort();
         }
     });
 }
@@ -325,7 +369,12 @@ fn remove_stale(app: &AppHandle, server: &Server, profile: &str, rows: &[Grant])
     });
 }
 
-async fn connect(app: &AppHandle, key: &Server, proof: &ProvenServer) -> Option<()> {
+async fn connect(
+    app: &AppHandle,
+    key: &Server,
+    proof: &ProvenServer,
+    stopped: &tokio::sync::watch::Receiver<()>,
+) -> Option<()> {
     let rows = catalog(app, proof).await?;
     remove_stale(app, key, &proof.selected.profile.id, &rows);
     let (grants, versions): (Vec<_>, Versions) = access(
@@ -371,7 +420,7 @@ async fn connect(app: &AppHandle, key: &Server, proof: &ProvenServer) -> Option<
         },
     };
     let still_granted = || {
-        current(app, proof)
+        stopped.has_changed().is_ok()
             && access(
                 app,
                 || {},
@@ -389,7 +438,7 @@ async fn connect(app: &AppHandle, key: &Server, proof: &ProvenServer) -> Option<
         &proof.key,
         Some(&scope),
         &json!(&open),
-        still_granted,
+        || current(app, proof) && still_granted(),
     )
     .await
     .ok()?;
@@ -401,7 +450,16 @@ async fn connect(app: &AppHandle, key: &Server, proof: &ProvenServer) -> Option<
     };
     let registration = writes::register_server(app, key).ok()?;
     let _guard = Disconnect(app, key, Arc::downgrade(&registration));
-    serve(app, stream, still_granted, &rows, &snapshot, &registration).await
+    serve(
+        app,
+        stream,
+        still_granted,
+        proof,
+        &rows,
+        &snapshot,
+        &registration,
+    )
+    .await
 }
 
 struct Disconnect<'a>(&'a AppHandle, &'a Server, Weak<writes::Relay>);
@@ -411,18 +469,28 @@ impl Drop for Disconnect<'_> {
     }
 }
 
-type Probe = (u64, relay::Check, oneshot::Sender<bool>);
+type Probe = (u64, relay::Check, oneshot::Sender<Option<bool>>);
 #[derive(Clone)]
 pub(super) struct Request {
     pub server: Server,
     pub profile: String,
+    host: Option<String>,
     pub agent: String,
     pub project: String,
     id: u64,
     checks: mpsc::Sender<Probe>,
+    finished: mpsc::UnboundedSender<u64>,
 }
 
 impl Request {
+    pub fn finished(&self) {
+        let _ = self.finished.send(self.id);
+    }
+
+    pub fn closed(&self) -> bool {
+        self.checks.is_closed()
+    }
+
     pub fn current(&self) -> bool {
         tauri::async_runtime::block_on(self.check(relay::Check::Current)) == Some(true)
     }
@@ -430,17 +498,21 @@ impl Request {
     pub async fn check(&self, check: relay::Check) -> Option<bool> {
         let (tx, rx) = oneshot::channel();
         self.checks.try_send((self.id, check, tx)).ok()?;
-        timeout(SILENCE, rx).await.ok()?.ok()
+        timeout(SILENCE, rx).await.ok()?.ok()?
     }
     pub fn view(&self) -> Value {
-        json!({"profile":self.profile,"agent":self.agent,"project":self.project,"server":self.profile})
+        json!({"profile":self.profile,"agent":self.agent,"project":self.project,"server":self.profile,"target":self.server.target(&self.profile,self.host.as_deref())})
     }
 }
 
 // Check the complete untrusted action again at the desktop boundary. The
 // enclosing request's owner must agree with the one in a write action.
 fn valid(query: &Query, caller: &WriteCallerV1) -> bool {
-    if WipedBytes::encode(query, MAX_QUERY_BYTES).is_err() {
+    if [&caller.session.session_id, &caller.session.workspace_id]
+        .iter()
+        .any(|s| s.trim().is_empty() || s.len() > 512 || s.chars().any(char::is_control))
+        || WipedBytes::encode(query, MAX_QUERY_BYTES).is_err()
+    {
         return false;
     }
     match &query.action {
@@ -493,48 +565,91 @@ pub(super) fn used(
     updated.is_ok()
 }
 
+// The blocking worker may outlive the deadline. It keeps only this app's
+// slot and can no longer confirm a proposal or a result.
+async fn run_until(
+    slot: Arc<tokio::sync::Semaphore>,
+    deadline: Instant,
+    work: impl FnOnce() -> Answer + Send + 'static,
+) -> Answer {
+    let Ok(permit) = slot.try_acquire_owned() else {
+        return Answer::Retry;
+    };
+    let run = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    });
+    match tokio::time::timeout_at(deadline, run).await {
+        Ok(Ok(reply)) if Instant::now() < deadline => reply,
+        _ => Answer::Retry,
+    }
+}
+
 async fn serve(
     app: &AppHandle,
     mut stream: AppsStream,
     still_granted: impl Fn() -> bool,
+    proof: &ProvenServer,
     rows: &[Grant],
     snapshot: &Snapshot,
     registration: &Arc<writes::Relay>,
 ) -> Option<()> {
-    type Completed = (u64, Answer, oneshot::Sender<()>);
+    type Completed = (u64, Answer, Option<oneshot::Sender<()>>);
     enum Event {
         Input(usize),
         Probe(Probe),
         Completed(Box<Completed>),
+        Finished(u64),
     }
     let (checks, mut probes) = mpsc::channel::<Probe>(32);
+    let (finished, mut ends) = mpsc::unbounded_channel();
+    let mut slots = BTreeMap::new();
     let (answers, mut complete) = mpsc::channel::<Completed>(1);
-    let mut requests = BTreeMap::<u64, oneshot::Sender<bool>>::new();
+    let mut requests = BTreeMap::<u64, oneshot::Sender<Option<bool>>>::new();
     let mut sequence = 0u64;
     let mut last = 0u64;
-    let mut deadline = None;
-    let mut receipt: Option<oneshot::Sender<()>> = None;
+    let mut busy = false;
+    let mut receipt: Option<Option<oneshot::Sender<()>>> = None;
     let mut line = WipedBytes(Vec::new());
     let mut heard = SystemTime::now();
     let mut expires = Instant::now() + SILENCE;
     loop {
-        let mut reader = stream.output().take((MAX_ENVELOPE + 1 - line.0.len()) as u64);
+        let mut reader = stream
+            .output()
+            .take((MAX_ENVELOPE + 1 - line.0.len()) as u64);
         let event = tokio::select! {
             biased;
             _ = tokio::time::sleep_until(expires) => return None,
+            Some(id) = ends.recv() => Event::Finished(id),
             n = reader.read_until(b'\n', &mut line.0) => Event::Input(n.ok()?),
             Some(probe) = probes.recv() => Event::Probe(probe),
             Some(result) = complete.recv() => Event::Completed(Box::new(result)),
         };
         // On a sleeping computer the monotonic clock can stop. Refuse stale
         // input (including an old ping) before it can refresh the lease.
-        if heard.elapsed().ok()? >= SILENCE
-            || !still_granted()
-            || deadline.is_some_and(|end| Instant::now() >= end)
-        {
+        if heard.elapsed().ok()? >= SILENCE || !current(app, proof) {
+            return None;
+        }
+        if !still_granted() {
+            // Let the server retire this registration before closing SSH.
+            let mut bytes = serde_json::to_vec(&FromDesktop::Removed).ok()?;
+            bytes.push(b'\n');
+            tokio::time::timeout_at(expires, async {
+                stream.input().write_all(&bytes).await?;
+                stream.input().shutdown().await?;
+                tokio::io::copy(
+                    &mut stream.output().take(MAX_RESPONSE_BYTES as u64),
+                    &mut tokio::io::sink(),
+                )
+                .await
+            })
+            .await
+            .ok()?
+            .ok()?;
             return None;
         }
         let frame = match event {
+            Event::Finished(id) => FromDesktop::Finished(id),
             Event::Input(n) => {
                 if n == 0 || !line.0.ends_with(b"\n") {
                     return None;
@@ -552,15 +667,16 @@ async fn serve(
                             return None;
                         }
                         let delivered = receipt.take()?;
-                        if !accepted {
-                            return None;
+                        if let Some(delivered) = delivered.filter(|_| accepted) {
+                            let _ = delivered.send(());
                         }
-                        let _ = delivered.send(());
-                        deadline = None;
+                        busy = false;
                         continue;
                     }
                     FromServer::Checked { id, current } => {
-                        let _ = requests.remove(&id)?.send(current);
+                        if let Some(tx) = requests.remove(&id) {
+                            let _ = tx.send(current);
+                        }
                         continue;
                     }
                     FromServer::Ask {
@@ -569,7 +685,7 @@ async fn serve(
                         caller,
                         query,
                     } => {
-                        if deadline.is_some()
+                        if busy
                             || id <= last
                             || !valid(&query, &caller)
                             || !snapshot.grants.iter().any(|g| {
@@ -585,28 +701,40 @@ async fn serve(
                         let remote = Request {
                             server: g.server.clone(),
                             profile: g.profile.clone(),
+                            host: g.host.clone(),
                             agent: name(&agent)?,
                             project: g.name.clone(),
                             id,
                             checks: checks.clone(),
+                            finished: finished.clone(),
                         };
                         let owner = app.clone();
                         let live = Arc::downgrade(registration);
                         let tx = answers.clone();
                         let end = Instant::now() + super::relay::READ_DEADLINE;
-                        deadline = Some(end);
-                        tokio::task::spawn_blocking(move || {
+                        busy = true;
+                        let asking = matches!(query.action, Action::RequestWrite { .. });
+                        let slot = slots
+                            .entry(query.connection_id.clone())
+                            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1)))
+                            .clone();
+                        tokio::spawn(async move {
                             let (notify, delivered) = oneshot::channel();
-                            let reply = remote.answer(&owner, *query, end, &live, delivered);
-                            let _ = tx.try_send((id, reply, notify));
+                            let reply = run_until(slot, end, move || {
+                                remote.answer(&owner, *query, end, &live, delivered)
+                            })
+                            .await;
+                            let delivered = relay::confirms(asking, &reply).then_some(notify);
+                            let _ = tx.try_send((id, reply, delivered));
                         });
                         continue;
                     }
                 }
             }
             Event::Probe((request, check, reply)) => {
+                requests.retain(|_, tx| !tx.is_closed());
                 if requests.len() >= 32 {
-                    return None;
+                    continue;
                 }
                 sequence = sequence.checked_add(1)?;
                 requests.insert(sequence, reply);
@@ -687,10 +815,12 @@ pub(super) fn fixture(profile: &str) -> Request {
             key: [7; 32],
         },
         profile: profile.into(),
+        host: None,
         agent: "Robin".into(),
         project: "Garden".into(),
         id: 1,
         checks: mpsc::channel(1).0,
+        finished: mpsc::unbounded_channel().0,
     }
 }
 
@@ -702,6 +832,7 @@ pub(super) fn test_grant(profile: &str, project: Project) -> Grant {
         project,
         name: r.project,
         profile: r.profile,
+        host: r.host,
         used: None,
     }
 }
@@ -733,6 +864,13 @@ mod tests {
         let saved = json!(row);
         assert_eq!(saved["projects"], json!([]));
         assert!(!saved.to_string().contains("Robin"));
+        let mut future = saved.clone();
+        let mut unsupported = json!(g);
+        unsupported["server"]["newCondition"] = json!("required");
+        future["servers"].as_array_mut().unwrap().push(unsupported);
+        let restored = serde_json::from_value::<crate::mail::accounts::Account>(future).unwrap();
+        assert_eq!(restored.servers.len(), 1);
+        assert_eq!(restored.servers[0].key(), key);
         assert_eq!(row.servers[0].view()["remote"]["used"]["agent"], "Robin");
         assert!(!row.permits(Service::Custom, &p));
         assert!(row.allows(Service::Custom, &p, Some(&g.server)));
@@ -754,9 +892,68 @@ mod tests {
         let revision = row.revision;
         edit(&mut book, &id, &key, None).unwrap();
         assert!(!book.find(&id).unwrap().active());
+        // A service response already in flight cannot cross revocation.
+        assert!(super::super::finish(
+            &mut book,
+            &id,
+            revision,
+            false,
+            Ok(Answer::Messages(vec![]))
+        )
+        .is_err());
         edit(&mut book, &id, &key, Some(g)).unwrap();
         let late = Ok(Answer::Messages(vec![]));
         assert!(super::super::finish(&mut book, &id, revision, false, late).is_err());
+    }
+
+    #[tokio::test]
+    async fn slow_service_times_out_only_its_own_slot() {
+        let slot = Arc::new(tokio::sync::Semaphore::new(1));
+        let (send, wait) = std::sync::mpsc::channel();
+        let slow = run_until(
+            slot.clone(),
+            Instant::now() + Duration::from_millis(25),
+            move || {
+                let _ = wait.recv_timeout(Duration::from_secs(3));
+                Answer::Pending("a".repeat(32))
+            },
+        )
+        .await;
+        assert!(matches!(slow, Answer::Retry));
+        assert!(!relay::confirms(true, &slow));
+        assert_eq!(slot.available_permits(), 0);
+        let other = run_until(
+            Arc::new(tokio::sync::Semaphore::new(1)),
+            Instant::now() + SILENCE,
+            || Answer::Declined,
+        )
+        .await;
+        assert!(matches!(other, Answer::Declined));
+        send.send(()).unwrap();
+    }
+
+    #[test]
+    fn an_empty_terminal_identity_cannot_open_a_card() {
+        let mut owner = WriteCallerV1 {
+            agent: dure_app::AgentIdV1::new("reader").unwrap(),
+            session: dure_app::AgentSpawnParentV1 {
+                session_id: "term".into(),
+                workspace_id: "work".into(),
+            },
+            pid: 1,
+            start_marker: "start".into(),
+        };
+        let query = Query {
+            connection_id: ConnectionIdV1::parse(&"a".repeat(32)).unwrap(),
+            project: project(),
+            action: Action::ListTools,
+        };
+        assert!(valid(&query, &owner));
+        owner.session.session_id.clear();
+        assert!(!valid(&query, &owner));
+        owner.session.session_id = "term".into();
+        owner.session.workspace_id.clear();
+        assert!(!valid(&query, &owner));
     }
 
     #[test]
@@ -775,7 +972,7 @@ mod tests {
         let refuse = async {
             let (id, _, reply) = rx.recv().await.unwrap();
             assert_eq!(id, 1);
-            reply.send(false).unwrap();
+            reply.send(Some(false)).unwrap();
         };
         assert_eq!(tokio::join!(check, refuse).0, Some(false));
         drop(rx);

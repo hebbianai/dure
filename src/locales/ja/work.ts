@@ -428,6 +428,7 @@ export const work: Record<string, string> = {
 	"work.side.team.reviewNotYet": "{reader} はまだ承認していません: {reason}",
 	"work.side.team.personYes": "あなたが {head} を承認しました",
 	"work.side.team.personNotYet": "あなたはまだ承認していません: {reason}",
+	"work.appWrite.requests": "アプリのリクエスト",
 	"work.appWrite.asked": "{time} にリクエスト",
 	"work.appWrite.offline": "何も送信されていません。Dure が再接続したら、もう一度「{button}」を押してください。",
 	"work.appWrite.serverNames": "エージェント名とプロジェクト名は {server} から取得しています。",

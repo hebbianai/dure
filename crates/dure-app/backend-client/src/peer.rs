@@ -129,8 +129,6 @@ pub struct Program {
 }
 
 impl Program {
-    /// Whether `process` is this program's own, so that what was checked of
-    /// the one holds for the other.
     /// An Apps registration is accepted only from our own gateway executable.
     pub fn is_backend_program(&self) -> bool {
         #[cfg(target_os = "linux")]
@@ -147,6 +145,8 @@ impl Program {
         false
     }
 
+    /// Whether `process` is this program's own, so that what was checked of
+    /// the one holds for the other.
     pub fn runs_as(&self, process: &Exact) -> bool {
         self.process == *process
     }

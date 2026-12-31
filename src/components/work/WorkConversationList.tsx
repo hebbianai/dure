@@ -13,6 +13,7 @@ import { MemoWorkConversationRow } from "@/components/work/WorkConversationRow";
 import { WorkFinishedBand } from "@/components/work/WorkFinishedBand";
 import { WorkListBand } from "@/components/work/WorkListBand";
 import { WorkListGroup } from "@/components/work/WorkListGroup";
+import { WorkAppRequests } from "@/components/work/WorkAppRequests";
 import { WorkListHead } from "@/components/work/WorkListHead";
 import { WorkMessageMatches } from "@/components/work/WorkMessageMatches";
 import { WorkStarts } from "@/components/work/WorkStarts";
@@ -262,6 +263,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 			className={cn("flex min-h-0 min-w-0 flex-col", className)}
 		>
 			<WorkListHead collapsibleGroupKeys={projected.collapsibleGroupKeys} />
+			<WorkAppRequests />
 			{!found && <WorkStarts starts={starts} />}
 			{isFilteredEmpty ? (
 				<div className="flex flex-col items-start gap-2 px-3 py-3 text-meta text-muted-foreground">

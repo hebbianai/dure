@@ -84,6 +84,20 @@ fn understood_rules<'de, D: serde::Deserializer<'de>>(
         .collect())
 }
 
+// A future condition on one grant must neither broaden that grant nor
+// prevent the desktop from opening unrelated accounts.
+fn understood_servers<'de, D: serde::Deserializer<'de>>(
+    data: D,
+) -> std::result::Result<Vec<super::server::Grant>, D::Error> {
+    let serde_json::Value::Array(items) = serde_json::Value::deserialize(data)? else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value(item).ok())
+        .collect())
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Account {
@@ -102,7 +116,11 @@ pub(super) struct Account {
     pub address: String,
     pub projects: BTreeSet<Project>,
     // Old readers can drop this field. They must never see it as a local grant.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "understood_servers",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub servers: Vec<super::server::Grant>,
     #[serde(
         default,

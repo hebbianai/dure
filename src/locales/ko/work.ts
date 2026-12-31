@@ -432,6 +432,7 @@ export const work: Record<string, string> = {
 	"work.side.team.reviewNotYet": "{reader}가 아직 승인하지 않았습니다: {reason}",
 	"work.side.team.personYes": "내가 {head}를 승인했습니다",
 	"work.side.team.personNotYet": "내가 아직 승인하지 않았습니다: {reason}",
+	"work.appWrite.requests": "앱 요청",
 	"work.appWrite.asked": "{time} 요청",
 	"work.appWrite.offline": "아무것도 보내지 않았습니다. Dure가 다시 연결되면 {button}을 다시 누르세요.",
 	"work.appWrite.serverNames": "에이전트와 프로젝트 이름은 {server}에서 가져옵니다.",

@@ -428,6 +428,7 @@ export const work: Record<string, string> = {
 	"work.side.team.reviewNotYet": "{reader} ainda não aprovou: {reason}",
 	"work.side.team.personYes": "Você aprovou {head}",
 	"work.side.team.personNotYet": "Você ainda não aprovou: {reason}",
+	"work.appWrite.requests": "Solicitações de aplicativos",
 	"work.appWrite.asked": "Pedido feito em {time}",
 	"work.appWrite.offline": "Nada foi enviado. Aguarde até o Dure se reconectar e pressione “{button}” de novo.",
 	"work.appWrite.serverNames": "Os nomes do agente e do projeto vêm de {server}.",

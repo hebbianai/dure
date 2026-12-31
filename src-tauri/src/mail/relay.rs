@@ -391,8 +391,7 @@ where
         // A refusal downgraded to Uncertain on an older stream must not
         // count as delivery of the service's answer.
         let reply = compatible(reply, asking, updates);
-        let confirm = (asking && matches!(reply, Answer::Pending(_)))
-            || matches!(reply, Answer::ToolResult(_) | Answer::Refused(_));
+        let confirm = confirms(asking, &reply);
         send_reply(stream.get_mut(), reply).await?;
         if confirm {
             let _ = delivered.send(());
@@ -401,6 +400,11 @@ where
             return None;
         }
     }
+}
+
+pub(super) fn confirms(asking: bool, reply: &Answer) -> bool {
+    (asking && matches!(reply, Answer::Pending(_)))
+        || matches!(reply, Answer::ToolResult(_) | Answer::Refused(_))
 }
 
 // A sign-in that just ended changes the grants. Deliver the reason first,

@@ -431,6 +431,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.side.team.merged": "Merged, not released yet",
 	"work.side.team.released": "In release {tag}",
 	"work.side.team.stateUnknown": "State unknown",
+	"work.appWrite.requests": "App requests",
 	"work.appWrite.asked": "Requested {time}",
 	"work.appWrite.offline": "Nothing was sent. Wait for Dure to reconnect, then press {button} again.",
 	"work.appWrite.serverNames": "Agent and project names come from {server}.",

@@ -73,7 +73,7 @@ pub struct QueryV1 {
 
 /// The signed desktop checks liveness while a card waits, then asks the
 /// backend to wake just that session. Neither path can authorize a call.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum WriteCheckV1 {
     #[default]

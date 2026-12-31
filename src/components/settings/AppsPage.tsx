@@ -13,6 +13,8 @@ import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { currentLang, listOf, t } from "@/lib/i18n";
 import { customConnect, parseCustomAppAddress, localMailProjects, type AppAction, type AppConnection, mailConnections, mailError, mailProjectOptions, onMailConnectionsChanged } from "@/lib/ipc/mailConnections";
+import { appName, appServerLabel } from "@/lib/agents/appServerLabel";
+import { useSshHostsSectionState } from "@/components/settings/useSshHostsSectionState";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 
 const DESKTOP_SETUP = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -62,20 +64,21 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 	const host = custom ? parseCustomAppAddress(address)?.host : undefined;
 	const recovering = unsaved || removing;
 	const today = useLocalDayTick();
+	const { sshHosts: hosts } = useSshHostsSectionState();
 	const options = mailProjectOptions(connection.projects, projects, connection.rules).map(option => {
 		const remote = option.project.remote;
-		return remote ? { ...option, label: t("settings.apps.onServer", { name: option.label, server: remote.server }) } : option;
+		return remote ? { ...option, label: t("settings.apps.onServer", { name: appName(option.label), server: appServerLabel(remote.target, hosts) }) } : option;
 	});
 	const granted = options.filter(option => option.granted);
 	const available = options.filter(option => !option.granted);
 	const grant = confirm?.grant;
 	const signInHost = confirm?.signInHost;
 	const origin = grant?.project.remote;
-	const paragraphs = origin && [
+	const paragraphs = grant && origin && [
 		t("settings.apps.serverWarning"),
-		t("settings.apps.serverGrant", { project: origin.name, server: origin.server, user: origin.user }),
+		t("settings.apps.serverGrant", { project: appName(grant.projectLabel), server: appServerLabel(origin.target, hosts), user: appName(origin.user) }),
 		t(custom ? "settings.custom.serverQuestion" : issues ? "settings.issues.serverQuestion" : "settings.mail.serverQuestion",
-			{ project: origin.name, server: origin.server, address: host ?? address }),
+			{ project: appName(grant.projectLabel), server: appServerLabel(origin.target, hosts), address: host ?? address }),
 	];
 	const selected = granted.map(option => option.label);
 	const expired = (issues || custom) && needsSignIn;
@@ -156,7 +159,7 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 							{project.remote?.used && (
 								<span className="text-muted-foreground">
 									{t("settings.apps.serverLastUsed", {
-										agent: project.remote.used.agent, server: project.remote.server,
+										agent: appName(project.remote.used.agent), server: appServerLabel(project.remote.target, hosts),
 										time: dayAndClockIn(currentLang(), project.remote.used.at, today),
 									})}
 								</span>

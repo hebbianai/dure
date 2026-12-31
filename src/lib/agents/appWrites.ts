@@ -3,6 +3,10 @@ import { agentManagerBackendProfileId, managedBackendProfileId } from "@/lib/age
 import { type AppWriteRequest, followAppWrites } from "@/lib/ipc/appWrites";
 import type { Agent } from "@/types";
 
+export function appWriteOn(profile: string | undefined, request: AppWriteRequest) {
+	return !!profile && !!request.remote && request.remote.profiles.includes(profile);
+}
+
 export function installAppWrites() {
 	return followAppWrites((appWrites) => {
 		useAgentAttention.setState({ appWrites });
@@ -16,7 +20,7 @@ export function appWriteFor(agent: Agent, request: AppWriteRequest) {
 	if (agent.id !== request.agentId) return false;
 	if (request.remote) {
 		const binding = agent.runtimeBinding;
-		return binding?.runtime === "hmux_managed_v1" && managedBackendProfileId(agent) === request.remote.profile &&
+		return binding?.runtime === "hmux_managed_v1" && appWriteOn(managedBackendProfileId(agent), request) &&
 			binding.sessionId === request.sessionId && binding.workspaceId === request.workspaceId &&
 			agent.interactionProfile?.kind !== "structured_protocol";
 	}

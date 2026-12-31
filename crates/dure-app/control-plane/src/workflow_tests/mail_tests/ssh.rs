@@ -86,7 +86,7 @@ async fn ask(state: &ServiceState, id: &str) -> Result<Value, BackendDispatchErr
 const CUSTOM: &str = "dadadadadadadadadadadadadadadada";
 const ARGUMENT: &str = "private-argument-marker";
 
-async fn write_ticket(state: &Arc<ServiceState>, desktop: &mut Desktop) {
+async fn write_ticket(state: &Arc<ServiceState>, desktop: &mut Desktop, inspect: bool) -> u64 {
     let owner = state.clone();
     let call = tokio::spawn(async move {
         let args = json!({"schemaVersion":1,"session":body()["session"],"connectionId":CUSTOM,
@@ -116,19 +116,24 @@ async fn write_ticket(state: &Arc<ServiceState>, desktop: &mut Desktop) {
     };
     assert_eq!(author, *caller);
     assert_eq!(arguments["text"], ARGUMENT);
-    let ticket = "bc".repeat(16);
+    let ticket = format!("{id:032x}");
     for phase in ["before showing", "after press", "before handoff"] {
-        desktop
-            .send(FromDesktop::Check {
-                id: 3,
-                request: id,
-                check: WriteCheckV1::Current,
-            })
-            .await;
-        assert!(matches!(
-            desktop.next(phase).await,
-            FromServer::Checked { current: true, .. }
-        ));
+        if inspect {
+            desktop
+                .send(FromDesktop::Check {
+                    id: 3,
+                    request: id,
+                    check: WriteCheckV1::Current,
+                })
+                .await;
+            assert!(matches!(
+                desktop.next(phase).await,
+                FromServer::Checked {
+                    current: Some(true),
+                    ..
+                }
+            ));
+        }
         if phase == "before showing" {
             desktop
                 .send(FromDesktop::Answer {
@@ -143,6 +148,24 @@ async fn write_ticket(state: &Arc<ServiceState>, desktop: &mut Desktop) {
         }
     }
     assert_eq!(call.await.unwrap().unwrap()["pending"], ticket);
+    id
+}
+
+async fn still_waiting(desktop: &mut Desktop, request: u64) {
+    desktop
+        .send(FromDesktop::Check {
+            id: 77,
+            request,
+            check: WriteCheckV1::Current,
+        })
+        .await;
+    assert!(matches!(
+        desktop.next("other card").await,
+        FromServer::Checked {
+            id: 77,
+            current: Some(true)
+        }
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -325,7 +348,10 @@ exec '{}' --exact workflow_tests::secret_tests::server::ssh::work_gateway_child 
     .await;
     assert!(matches!(
         one.next("live caller").await,
-        FromServer::Checked { current: true, .. }
+        FromServer::Checked {
+            current: Some(true),
+            ..
+        }
     ));
     one.send(FromDesktop::Answer {
         id,
@@ -337,7 +363,22 @@ exec '{}' --exact workflow_tests::secret_tests::server::ssh::work_gateway_child 
         one.next("read receipt").await,
         FromServer::Received { accepted: true, .. }
     ));
-    write_ticket(&state, &mut one).await;
+    let waiting = write_ticket(&state, &mut one, true).await;
+    let slow = launch(birch.clone());
+    let FromServer::Ask { id, .. } = one.next("slow read").await else {
+        panic!("read")
+    };
+    one.send(FromDesktop::Answer {
+        id,
+        answer: Answer::Retry,
+    })
+    .await;
+    assert!(matches!(
+        one.next("read retry").await,
+        FromServer::Received { accepted: true, .. }
+    ));
+    assert!(slow.await.unwrap().is_err());
+    still_waiting(&mut one, waiting).await;
     let late = launch(birch.clone());
     let FromServer::Ask { id, .. } = one.next("late read").await else {
         panic!("read")
@@ -352,8 +393,69 @@ exec '{}' --exact workflow_tests::secret_tests::server::ssh::work_gateway_child 
     .await;
     assert!(matches!(
         one.next("expired caller").await,
-        FromServer::Checked { current: false, .. }
+        FromServer::Checked {
+            current: Some(false),
+            ..
+        }
     ));
+    one.send(FromDesktop::Answer {
+        id,
+        answer: Answer::Unavailable,
+    })
+    .await;
+    assert!(matches!(
+        one.next("abandoned read").await,
+        FromServer::Received {
+            accepted: false,
+            ..
+        }
+    ));
+    still_waiting(&mut one, waiting).await;
+
+    let slow = write_ticket(&state, &mut one, false).await;
+    state.server_apps.1.store(true, Ordering::SeqCst);
+    one.send(FromDesktop::Check {
+        id: 78,
+        request: slow,
+        check: WriteCheckV1::Waiting,
+    })
+    .await;
+    // The first check is still inspecting its session when this one returns.
+    still_waiting(&mut one, waiting).await;
+    assert!(matches!(
+        one.next("unknown").await,
+        FromServer::Checked {
+            id: 78,
+            current: None
+        }
+    ));
+    one.send(FromDesktop::Finished(slow)).await;
+    for _ in 0..65 {
+        let done = write_ticket(&state, &mut one, false).await;
+        one.send(FromDesktop::Finished(done)).await;
+    }
+    still_waiting(&mut one, waiting).await;
+
+    // Removing access during a read does not label the computer offline.
+    let revoked = launch(birch.clone());
+    assert!(matches!(
+        one.next("revocation").await,
+        FromServer::Ask { .. }
+    ));
+    one.send(FromDesktop::Removed).await;
+    assert!(revoked.await.unwrap().is_err());
+    assert!(ask(&state, &birch).await.is_err());
+    drop(one);
+    let (one, _) = server_apps(
+        &selected,
+        &config,
+        &key,
+        Some(&state.scope_id),
+        &grants,
+        || true,
+    )
+    .await
+    .unwrap();
     drop(one);
     let interrupted = launch(elm.clone());
     assert!(matches!(

@@ -2,6 +2,7 @@
 // client picks and reads the setup file and handles the browser callback.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { appServerTarget } from "@/lib/ipc/appServer";
 import { asRecord } from "@/lib/payloadGuards";
 
 export const onMailConnectionsChanged = (callback: () => void, used: () => void) =>
@@ -18,6 +19,7 @@ export async function mailSupported(): Promise<boolean> {
 export interface MailProject {
 	readonly remote?: {
 		readonly key: string;
+		readonly target: ReturnType<typeof appServerTarget>;
 		readonly server: string;
 		readonly user: string;
 		readonly name: string;
@@ -90,11 +92,12 @@ function readProject(value: unknown): MailProject {
 	if (typeof id !== "string" || !id || typeof scopeId !== "string" || !scopeId ||
 		typeof rootId !== "string" || !rootId || typeof repositoryId !== "string" || !repositoryId) invalid();
 	if (remote === undefined) return { id, scopeId, rootId, repositoryId };
-	const { key, server, user, name, used } = asRecord(remote) ?? {};
+	const { key, server, user, name, used, target } = asRecord(remote) ?? {};
 	if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key) ||
 		typeof server !== "string" || !server || server === "local" || typeof user !== "string" || !user ||
 		typeof name !== "string" || !name) invalid();
-	const details = { key, server, user, name };
+	const details = { key, server, user, name, target: appServerTarget(target, server) };
+	if (details.target.remote.user !== user) invalid();
 	if (used == null) return { id, scopeId, rootId, repositoryId, remote: details };
 	const { agent, at } = asRecord(used) ?? {};
 	if (typeof agent !== "string" || !agent || typeof at !== "number" || !Number.isSafeInteger(at)) invalid();
@@ -179,10 +182,11 @@ export function mailProjectOptions(grants: readonly MailProject[], local: Awaite
 		const others = entries.filter(other => other.key !== key && other.label === label && other.project.remote?.server === project.remote?.server);
 		const fields = ["id", "scopeId", "rootId", "repositoryId"] as const;
 		const detail = fields.filter(field => others.some(other => other.project[field] !== project[field]));
+		const projectLabel = detail.length ? `${label} (${detail.map(field => project[field]).join(" · ")})` : label;
 		return {
-			key, project, granted: granted.has(key),
+			key, project, projectLabel, granted: granted.has(key),
 			rules: rules.filter(rule => projectKey(rule.project) === key),
-			label: detail.length ? `${label} (${detail.map(field => project[field]).join(" · ")})` : label,
+			label: projectLabel,
 		};
 	});
 }

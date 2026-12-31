@@ -75,6 +75,7 @@ enum Status {
 }
 
 struct Card {
+    presented: bool,
     id: String,
     ticket: String,
     proposal: Arc<Proposal>,
@@ -159,6 +160,9 @@ impl Card {
     }
 
     fn end(&mut self, status: Status) {
+        if let Some(remote) = &self.proposal.remote {
+            remote.finished();
+        }
         if self.proposal.updates && !matches!(status, Status::Withdrawn | Status::Disconnected) {
             self.notify = nonce().ok().map(|id| {
                 // Only pre-handoff failures become Changed or Reconnect.
@@ -354,7 +358,7 @@ impl Requests {
         let card = self
             .cards
             .iter_mut()
-            .find(|c| c.id == id && c.status == Status::Waiting)
+            .find(|c| c.id == id && c.presented && c.status == Status::Waiting)
             .ok_or("unavailable")?;
         if !online {
             return Ok(Press::Offline);
@@ -445,6 +449,7 @@ impl Requests {
             .map(|r| r.id.clone());
         let ticket = nonce()?;
         self.cards.push(Card {
+            presented: true,
             id: nonce()?,
             ticket: ticket.clone(),
             tool_changed: self.changed.remove(&(
@@ -478,6 +483,21 @@ impl Requests {
         Ok((Answer::Pending(ticket), watch))
     }
 
+    // A server card can only be shown after its caller has a ticket.
+    fn received(&mut self, ticket: &str, delivered: bool) {
+        if let Some(i) = self
+            .cards
+            .iter()
+            .position(|c| c.ticket == ticket && !c.presented)
+        {
+            if delivered && self.cards[i].status == Status::Waiting {
+                self.cards[i].presented = true;
+            } else if let Some(remote) = &self.cards.remove(i).proposal.remote {
+                remote.finished();
+            }
+        }
+    }
+
     fn views(&self) -> Vec<Value> {
         self.history
             .iter()
@@ -485,6 +505,7 @@ impl Requests {
             .chain(
                 self.cards
                     .iter()
+                    .filter(|c| c.presented)
                     .filter(|c| {
                         c.ended
                             .is_none_or(|(at, _)| c.rule_id.is_none() && at.elapsed() < SHOW)
@@ -825,6 +846,9 @@ pub(super) fn ask(
                     },
                     rule,
                 )?;
+                if remote.is_some() && matches!(answer, Answer::Pending(_)) {
+                    requests.cards.last_mut().ok_or("unavailable")?.presented = false;
+                }
                 let automatic = requests.cards.last().and_then(|card| {
                     let rule_id = card.rule_id.clone()?;
                     Some((card.id.clone(), Arc::clone(&card.proposal), rule_id))
@@ -839,13 +863,27 @@ pub(super) fn ask(
     if !matches!(answer, Answer::Pending(_)) {
         return Ok(answer);
     }
-    changed(app);
-    if let Some((id, proposal, rule_id)) = automatic {
+    if let (Some(origin), Answer::Pending(ticket)) = (remote.cloned(), &answer) {
+        let ticket = ticket.clone();
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let ready =
+                delivered.await.is_ok() && origin.check(relay::Check::Current).await == Some(true);
+            let _ = update_at(&app, Some(&origin.server), |q| {
+                q.received(&ticket, ready);
+                Ok(())
+            });
+            changed(&app);
+        });
+    } else if let Some((id, proposal, rule_id)) = automatic {
+        changed(app);
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let delivered = delivered.await.is_ok();
             let _ = execute(app, id, proposal, Approval::Rule { rule_id, delivered }).await;
         });
+    } else {
+        changed(app);
     }
     if start {
         let app = app.clone();
@@ -895,7 +933,8 @@ async fn watch(app: AppHandle, scope: Scope, remote: Option<Remote>) {
             None => scope.ended(updates).await,
             Some(r) => match r.check(relay::Check::Waiting).await {
                 Some(current) => !current,
-                None => return,
+                None if r.closed() => return,
+                None => continue,
             },
         };
         if ended {
@@ -1168,8 +1207,14 @@ pub(crate) fn app_write_requests(app: AppHandle, webview: Webview) -> Result<Vec
         return Err("unavailable");
     }
     let mut views = vec![];
-    for pool in all(&app)? {
-        views.extend(pool.lock().map_err(|_| STORAGE)?.views())
+    let state = app.state::<Mail>();
+    views.extend(state.requests.lock().map_err(|_| STORAGE)?.views());
+    for (server, pool) in state.remote.lock().map_err(|_| STORAGE)?.clone() {
+        let profiles = json!(server.profiles(&app));
+        for mut row in pool.lock().map_err(|_| STORAGE)?.views() {
+            row["remote"]["profiles"] = profiles.clone();
+            views.push(row);
+        }
     }
     Ok(views)
 }
@@ -1281,7 +1326,7 @@ async fn notice(app: AppHandle, check: relay::Check, id: String, proposal: Arc<P
             },
         ) != Ok(true)
             || proposal.check(check.clone()).await == Some(true)
-            || proposal.remote.is_some()
+            || proposal.remote.as_ref().is_some_and(Remote::closed)
         {
             return;
         }
@@ -1301,6 +1346,32 @@ mod tests {
             panic!("expected a new request");
         };
         ticket
+    }
+
+    #[test]
+    fn a_missing_ticket_receipt_removes_only_the_unseen_request() {
+        let mut q = Requests::default();
+        let _online = q.register(true);
+        let mut first = proposal();
+        first.remote = Some(super::super::server::fixture("Cedar"));
+        let mut other = proposal();
+        other.remote = first.remote.clone();
+        other.caller.agent = AgentIdV1::new("other").unwrap();
+        q.insert(first).unwrap();
+        let waiting = q.cards[0].id.clone();
+        let (Answer::Pending(ticket), _) = q.insert(other).unwrap() else {
+            panic!("pending")
+        };
+        q.cards[1].presented = false;
+        let id = q.cards[1].id.clone();
+        assert!(q.press(&id, Choice::Once).is_err());
+        assert_eq!(q.views().len(), 1);
+        q.received(&ticket, false);
+        assert_eq!(q.cards.len(), 1);
+        assert!(matches!(
+            q.press(&waiting, Choice::Once),
+            Ok(Press::Send(_))
+        ));
     }
 
     #[test]

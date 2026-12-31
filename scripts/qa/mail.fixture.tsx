@@ -1,4 +1,6 @@
 import { createRoot } from "react-dom/client";
+import { WorkAppRequests } from "@/components/work/WorkAppRequests";
+import { WorkListHead } from "@/components/work/WorkListHead";
 import { WorkReviewAsks } from "@/components/work/WorkAgentAsks";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -17,7 +19,9 @@ document.documentElement.lang = lang;
 
 const studio = { id: "studio", scopeId: "personal", rootId: "desk", repositoryId: "art" };
 const garden = { id: "garden", scopeId: "personal", rootId: "home", repositoryId: "trees" };
-const cedar = { ...garden, remote: { key: "1".repeat(64), name: "Garden", server: "Cedar", user: "sprout", used: { agent: "Robin", at: Date.now() } } };
+const target = { source: "ssh" as const, hostId: "server-one", remote: { host: "cedar.example", port: 22, user: "sprout" } };
+useStore.setState({ sshHosts: [{ ...target.remote, name: "Cedar", id: "tree", auth: "auto" }] });
+const cedar = { ...garden, remote: { target, key: "1".repeat(64), name: "Garden", server: "server-one", user: "sprout", used: { agent: "Robin", at: Date.now() } } };
 const onCedar = scene.includes("server");
 const work = { id: "a".repeat(32), name: "Work", address: "work@example.org", projects: scene === "empty" ? [] : [studio], needsSignIn: false, temporary: false, removing: false, unsaved: scene === "recovery" };
 const issuesHost = "mcp.example.com";
@@ -60,7 +64,7 @@ if (write) {
 	useStore.setState({ agents: [editor], projects: [{ id: garden.id, name: "Garden", path: "/garden", kind: "local", isRepo: true }] });
 	useAgentAttention.setState({ appWrites: [{
 		id: "f".repeat(32), agentId: editor.id, projectId: garden.id, sessionId: "session-1", workspaceId: "workspace-1",
-		...(onCedar && { remote: { profile: "Cedar", server: "Cedar", agent: "Robin", project: "Garden" } }),
+		...(onCedar && { remote: { profile: "server-one", profiles: ["server-one", "Cedar"], target, server: "server-one", agent: "Robin", project: "Garden" } }),
 		name: custom.name, address: custom.address,
 		host: "docs.example.org:8443", tool: rule.tool, description: "Adds a comment to a page.",
 		arguments: JSON.stringify({ page: "Spring plans", text: "Ready for review." }, null, 2),
@@ -75,11 +79,22 @@ if (write) {
 const root = document.getElementById("root");
 if (root) createRoot(root).render(
 	<TooltipProvider>
-		{write
+		{scene.startsWith("write-server-list")
+			? <div className="flex h-screen w-72 flex-col border-r bg-sidebar text-foreground"><WorkListHead /><WorkAppRequests /></div>
+			: write
 			? <div className="@container/chat h-screen bg-background py-4 text-foreground"><WorkReviewAsks agent={editor} /></div>
 			: <div className="h-screen overflow-y-auto bg-background text-foreground" style={{ padding: 32 }}><AppsPage targetRule={scene === "custom-rule" ? rule.id : undefined} /></div>}
 	</TooltipProvider>,
 );
+if (scene === "write-server-list-open") {
+	const observer = new MutationObserver(() => {
+		const entry = [...document.querySelectorAll("button")].find(button => button.textContent?.includes(t("work.appWrite.requests")));
+		if (!entry) return;
+		observer.disconnect();
+		entry.click();
+	});
+	observer.observe(document.body, { childList: true, subtree: true });
+}
 if (onCedar && !write) {
 	const observer = new MutationObserver(() => {
 		const row = document.querySelector('section[aria-label="Library"]');

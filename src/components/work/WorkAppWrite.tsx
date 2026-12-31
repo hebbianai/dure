@@ -8,6 +8,8 @@ import { ErrorText } from "@/components/ui/error-text";
 import { useWorkAgentProject } from "@/components/work/useWorkConversations";
 import { currentLang, t, tAround } from "@/lib/i18n";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
+import { appName, appServerLabel } from "@/lib/agents/appServerLabel";
+import { useWorkStartQueueSshHosts } from "@/components/work/useWorkStartQueueAccounts";
 import { answerAppWrite, type AppWriteChoice, type AppWriteRequest } from "@/lib/ipc/appWrites";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
@@ -30,8 +32,10 @@ export function WorkAppWrite({ request, requester, agentName: localName, stack }
 	const { id, name, address, tool, description, status, answeredMs } = request;
 	const checkout = useWorkAgentProject(requester);
 	const { remote } = request;
-	const agent = remote ? t("settings.apps.onServer", { name: remote.agent, server: remote.server }) : localName;
-	const project = remote ? t("settings.apps.onServer", { name: remote.project, server: remote.server })
+	const hosts = useWorkStartQueueSshHosts();
+	const server = remote ? appServerLabel(remote.target, hosts) : "";
+	const agent = remote ? t("settings.apps.onServer", { name: appName(remote.agent), server }) : localName;
+	const project = remote ? t("settings.apps.onServer", { name: appName(remote.project), server })
 		: (checkout?.kind === "local" && checkout.name) || request.projectId;
 	const canSave = !remote && !request.repeat;
 	const heading = useId();
@@ -70,7 +74,7 @@ export function WorkAppWrite({ request, requester, agentName: localName, stack }
 			{status === "waiting" ? (
 				<>
 					<p className="text-status-warn">{beforeAgent}<bdi>{agent}</bdi>{afterAgent}</p>
-					{remote && <p className="text-muted-foreground">{t("work.appWrite.serverNames", { server: remote.server })}</p>}
+					{remote && <p className="text-muted-foreground">{t("work.appWrite.serverNames", { server })}</p>}
 					{request.toolChanged && <p className="text-status-warn">{t("work.appWrite.toolChanged")}</p>}
 					{request.repeat && <p className="text-status-warn">{t("work.appWrite.repeat")}</p>}
 					{description && <div>
@@ -99,7 +103,7 @@ export function WorkAppWrite({ request, requester, agentName: localName, stack }
 			) : (
 				<p role="status" className={status === "uncertain" ? "text-status-warn" : undefined}>
 					{request.saved ? t("work.appWrite.saved") : status === "disconnected" && remote
-						? t("work.appWrite.disconnected", { server: remote.server })
+						? t("work.appWrite.disconnected", { server })
 						: t(`work.appWrite.${status}`, { agent, name })}
 					{answeredMs !== null && (status === "allowed" || status === "denied") && <span className="text-muted-foreground"> · {dayAndClockIn(currentLang(), answeredMs, today)}</span>}
 					{request.saved === false && <span className="block text-status-warn">{t("work.appWrite.notSaved")}</span>}
