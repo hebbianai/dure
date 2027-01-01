@@ -152,10 +152,6 @@ fn edit(
     #[cfg(windows)]
     file.owned_folder()?;
     let _claude = ClaudeFileLock::take(state, deadline)?;
-    // The new file is private there. One that somebody else may have written
-    // would pass for the person's own from then on, and be shared.
-    #[cfg(windows)]
-    only_the_users(read_source("folder-answer".into(), state.into())?)?;
     file.edit_locked(|| {}, change)
 }
 
@@ -582,9 +578,7 @@ fn only_the_users(source: Source) -> Result<Source, String> {
         .version
         .is_some_and(FileGeneration::others_may_change)
     {
-        let folder = source.path.parent().and_then(Path::file_name);
-        let folder = folder.unwrap_or_default().to_string_lossy();
-        return Err(changeable_by_others(&format!("{STATE_FILE} in {folder}")));
+        return Err(changeable_by_others(&crate::name_in_folder(&source.path)));
     }
     Ok(source)
 }

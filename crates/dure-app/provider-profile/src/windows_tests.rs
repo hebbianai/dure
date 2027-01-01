@@ -432,6 +432,35 @@ fn an_answer_is_not_written_into_a_claude_file_others_may_change() {
     assert_eq!(std::fs::read(&state).unwrap(), before);
 }
 
+/// Codex's answer writes a new file too, which an account would start on.
+#[test]
+fn an_answer_is_not_written_into_codex_settings_others_may_change() {
+    let (_root, home, account) = codex_account();
+    let config = home.join(".codex/config.toml");
+    let project = home.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let project = dunce::canonicalize(&project).unwrap();
+    let project = project.to_str().unwrap();
+    for (answer, rights) in [
+        (codex_trust::trust_folder as fn(&Path, &str) -> _, "M"),
+        (codex_trust::untrust_folder, "W"),
+    ] {
+        let before = std::fs::read(&config).unwrap();
+        others(&config, Some(rights));
+        for _ in 0..2 {
+            let refused: String = answer(&config, project).unwrap_err();
+            assert!(refused.starts_with(CHANGEABLE_BY_OTHERS), "{refused}");
+            assert!(refused.contains(" config.toml in .codex. "), "{refused}");
+            assert_eq!(std::fs::read(&config).unwrap(), before);
+            let start = prepare_codex_overlay_for_test(&home, &account, None).unwrap_err();
+            assert!(start.starts_with(CHANGEABLE_BY_OTHERS), "{start}");
+        }
+        others(&config, None);
+        assert_eq!(answer(&config, project), Ok(true));
+    }
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+}
+
 #[test]
 fn a_registered_environment_is_refused_even_when_the_profile_is_readable() {
     let root = tempfile::tempdir().unwrap();

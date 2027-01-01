@@ -783,11 +783,16 @@ fn not_secured(code: &str, label: &str, path: &Path, error: &std::io::Error) -> 
     if !platform::changed_by_others(error) {
         return typed_error(code, format!("secure {label}: {error}"));
     }
+    changeable_by_others(&name_in_folder(path))
+}
+
+/// What a person is told about `path` instead of the whole path.
+fn name_in_folder(path: &Path) -> String {
     let name = |path: Option<&Path>| {
         let name = path.and_then(Path::file_name).unwrap_or_default();
         name.to_string_lossy().into_owned()
     };
-    changeable_by_others(&format!("{} in {}", name(Some(path)), name(path.parent())))
+    format!("{} in {}", name(Some(path)), name(path.parent()))
 }
 
 /// What a person reads about `what`, which isn't a path.

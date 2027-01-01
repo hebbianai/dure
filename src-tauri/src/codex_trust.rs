@@ -593,6 +593,51 @@ mod tests {
         assert_eq!(homes.trusted(), empty);
     }
 
+    /// Every start on an account refuses such settings. An answer in the app
+    /// must not make them look like the person's own.
+    #[cfg(windows)]
+    #[test]
+    fn settings_others_may_change_stay_open_to_them_after_an_answer() {
+        let home = tempfile::tempdir().unwrap();
+        let codex = home.path().join(".codex");
+        let shared = home.path().join("shared");
+        let config = codex.join("config.toml");
+        for folder in [&codex, &shared] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let open = |path: &Path, rights: &str| {
+            let granted = std::process::Command::new("icacls")
+                .arg(path)
+                .args(["/grant", &format!("*S-1-1-0:{rights}")])
+                .output()
+                .unwrap();
+            assert!(granted.status.success());
+        };
+        let others_may_change = || {
+            dure_private_files::Entry::at(&config)
+                .unwrap()
+                .others_may_write()
+        };
+        open(&shared, "(OI)(CI)M");
+        for moved in [false, true] {
+            if moved {
+                std::fs::remove_file(&config).unwrap();
+                std::fs::write(shared.join("config.toml"), EXISTING).unwrap();
+                std::fs::rename(shared.join("config.toml"), &config).unwrap();
+            } else {
+                std::fs::write(&config, EXISTING).unwrap();
+                assert!(!others_may_change());
+                open(&config, "M");
+            }
+            assert!(others_may_change());
+            assert_eq!(
+                ensure_workspace_trusted(home.path(), &home.path().join("project")).unwrap(),
+                CodexWorkspaceTrust::Added
+            );
+            assert!(others_may_change(), "moved: {moved}");
+        }
+    }
+
     #[test]
     fn absolute_path_is_the_only_identity_requirement() {
         let temp = tempfile::tempdir().unwrap();
