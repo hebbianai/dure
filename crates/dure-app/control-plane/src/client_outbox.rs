@@ -321,6 +321,17 @@ async fn send(state: &ServiceState, body: SendBodyV1) -> Result<Value, BackendDi
         .with_message(
             "the computer whose agent started this one doesn't read messages from this backend now",
         )),
+        Err(ClientOutboxSendRefusalV1::RecipientUnsupported)
+            if matches!(request.recipient, ClientOutboxRecipientV1::Relay(_)) =>
+        {
+            Err(BackendDispatchError::terminal(
+                ClientOutboxSendRefusalV1::RecipientUnsupported.code(),
+            )
+            .with_message(
+                "that computer's Dure backend does not support relaying messages to another \
+                 backend yet; update Dure on that computer",
+            ))
+        }
         Err(refusal) => Err(refused(refusal)),
     }
 }
@@ -447,6 +458,10 @@ fn refused(refusal: ClientOutboxSendRefusalV1) -> BackendDispatchError {
         ClientOutboxSendRefusalV1::ClientUnknown => {
             error.with_message("no linked computer has that ID")
         }
+        ClientOutboxSendRefusalV1::RecipientUnsupported => error.with_message(
+            "that computer's Dure backend does not support this recipient form yet; \
+             update Dure on that computer, or use the agent's Agent ID or single-word name",
+        ),
         ClientOutboxSendRefusalV1::Full(full) => error
             .with_details(json!({ "outboxFull": full }))
             .with_message(

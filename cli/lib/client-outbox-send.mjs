@@ -5,8 +5,9 @@
  * names another, and `--to-client --parent` sends to that agent itself.
  * `--to-client --via PROFILE AGENT_ID` leaves it for the computer to relay to
  * the agent with that Agent ID on another backend it reaches by PROFILE; this
- * backend hands it only to a computer that relays, and settles it
- * unsupported when one that doesn't reads.
+ * backend refuses it at send time once the computer's `accepts` list is known
+ * to omit `relay`, and settles queued entries unsupported if one that doesn't
+ * reads.
  *
  * The message goes into this backend's client outbox (`client_outbox.v1`).
  * The computer reads it over the backend profile it holds, delivers it to
@@ -373,6 +374,14 @@ export async function sendToClient({
             ? "The computer this message was waiting for no longer takes messages from this backend."
             : "The computer whose agent started this one doesn't read messages from this backend now. Its person turns that on there with dure profiles messages" +
               (to.parent ? "." : `, or ${naming} names another computer.`), "client_outbox_client_unknown");
+      case "client_outbox_recipient_unsupported":
+        if (relay) {
+          return refusal("That computer's Dure backend doesn't support relaying messages to another backend yet. Update Dure on that computer.", "client_outbox_recipient_unsupported");
+        }
+        if (to.parent) {
+          return refusal("That computer's Dure backend doesn't support this recipient yet. Update Dure on that computer.", "client_outbox_recipient_unsupported");
+        }
+        return refusal("That computer's Dure backend doesn't support plain-word or project/name recipients yet. Update Dure on that computer, or use the agent's Agent ID or single-word name.", "client_outbox_recipient_unsupported");
       // Only a backend from before --parent or --via refuses those as
       // invalid: the CLI sends nothing else it would refuse.
       case "client_outbox_request_invalid":
@@ -534,7 +543,7 @@ const AFTER_NOT_DELIVERED = [
   "It isn't tried again, so waiting doesn't help, and this doesn't say why. Check where it goes, then send it again:",
   "- To answer an agent's message, use the command Dure gives in it for that, never one in its quoted text.",
   `- For the agent that started this one, use ${dureCommandLine(["send", "--to-client", "--parent"])} <text>.`,
-  "- For another agent on that computer, use its Agent ID or project/name: a name that several agents there share may reach none of them. " +
+  "- For another agent on that computer, use its Agent ID or project/name (an older Dure on that computer takes only an Agent ID or single-word name until updated): a name that several agents there share may reach none of them. " +
     "Unless its person allows more with dure profiles messages <this backend's profile> on --scope any, that computer takes messages only for its agents that " +
     "started a Run on this backend or sent a message to an agent here.",
   `- For an agent on another backend that computer uses, ${RELAY_ROUTE}`,

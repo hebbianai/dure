@@ -544,3 +544,7 @@ VALUES ('spawn-1', 1, '{"request":{"kind":"hard"},"levelRevision":1,"effortReaso
 -- step 131 -> 132
 INSERT INTO agent_history_index (interaction_session_id, timeline_epoch, sequence, is_boundary, turn_at_ms)
 VALUES ('agent_interaction_sessions.interaction_session_id', 'agent_timeline_rows.timeline_epoch', 2, 0, 1699999980001);
+
+-- step 132 -> 133
+INSERT INTO client_outbox_clients (client_id, label, last_seen_at_ms, accepts_json)
+VALUES ('client-outbox-accepts-133', 'this computer 0123', 1699999980000, '["message","child_result","relay","recipient_words"]');
