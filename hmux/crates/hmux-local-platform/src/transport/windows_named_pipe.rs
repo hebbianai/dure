@@ -49,6 +49,10 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
 };
 
+mod stream;
+
+pub use stream::PipeStream;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
 const PIPE_DEFAULT_TIMEOUT_MS: u32 = 3_000;

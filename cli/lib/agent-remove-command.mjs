@@ -53,7 +53,7 @@ receipts. Exit 1 means at least one removal failed.
 Stop each Agent and remove its registration and panes for good. Workspaces,
 worktrees and conversation history are preserved, but the Agent cannot restart in
 place, and its manager, children, unread Messages and goal don't follow its
-conversation to another Agent. To end only its session, use dure stop --keep. To
+conversation to another Agent. To end only its session, use dure stop. To
 change its account, use dure runs switch-account and don't stop it first.
 dure runs resume AGENT_ID names its conversation to continue in a new Agent.
 Use project/name for ambiguous names. The first 6 or more characters of an
@@ -167,19 +167,18 @@ async function requestAppStop(appServer, { selector, targetPanelId, agentId, bac
 /** Stops one Agent for good and returns its dure.agent-stop/v1 report. The app,
  * when one runs here, removes an Agent it presents; any other Run is removed
  * through its Run record on the backend `resolveBackend` selects. `dure
- * remove`, a plain `dure stop` and every bulk removal go through here;
- * `command` is the one a refusal tells to repeat for one exact Agent. */
+ * remove` and every bulk removal go through here. */
 export async function collectAgentRemoval(options) {
   if (options.agentId) return removeSelectedAgent(options);
   const { selector: typed, targetPanelId, resolveBackend: selectBackend, registry, backendId,
-    requestBackend = performBackendProfileRequest, command = "remove" } = options;
+    requestBackend = performBackendProfileRequest } = options;
   const selected = new Map();
   const resolveBackend = (id) => {
     if (!selected.has(id)) selected.set(id, Promise.resolve().then(() => selectBackend(id)));
     return selected.get(id);
   };
   const backendOf = (agent) => resolveBackend(agent ? agentNamedBackend(agent) : undefined);
-  const retry = (agentId) => [command, agentId, ...(backendId ? ["--backend", backendId] : []), "--yes"];
+  const retry = (agentId) => ["remove", agentId, ...(backendId ? ["--backend", backendId] : []), "--yes"];
   // A pane means the Agent it shows, by the list alone.
   const now = targetPanelId ? registry : await listedNow({
     registry,
@@ -209,7 +208,7 @@ export async function collectAgentRemoval(options) {
   // Another Agent's exact ID, where the app knows only the Agent named that.
   if (choice && !choice.agent) {
     return agentStopReport(await collectRunRecordRemoval({ selector: typed, appReceipt: appServerMissingReceipt(),
-      resolveBackend: () => backendOf(named[0]), requestBackend, command,
+      resolveBackend: () => backendOf(named[0]), requestBackend,
       environment: options.environment, identify: options.identify }), true);
   }
   const runFallback = {
@@ -227,14 +226,13 @@ export async function collectAgentRemoval(options) {
       ? { ok: false, error: { code: "pane_not_found", message: `No Agent named ${typed} exists.` } }
       : appServerMissingReceipt();
     return agentStopReport(await collectRunRecordRemoval({
-      selector: typed, appReceipt, resolveBackend, requestBackend, command, ...runFallback,
+      selector: typed, appReceipt, resolveBackend, requestBackend, ...runFallback,
     }), true);
   }
   // When any listed name changed, pass the selected Agent's exact ID so the
   // app cannot interpret the word for another Agent.
   const selector = choice?.agent && namesChanged(now) ? choice.agent.id : whole.agentId ?? typed;
-  const targetKnownLocal = options.targetKnownLocal
-    ?? knownLocalTarget({ backendId, choice, registry: now, selector });
+  const targetKnownLocal = knownLocalTarget({ backendId, choice, registry: now, selector });
   return removeSelectedAgent({ ...options, resolveBackend, selector, targetKnownLocal, ...runFallback });
 }
 
@@ -252,7 +250,7 @@ function knownLocalTarget({ backendId, choice, registry, selector, agentId }) {
 }
 
 async function removeSelectedAgent(request) {
-  const { appServer, requestApp = loopbackFetch, selector, agentId, resolveBackend, requestBackend, command,
+  const { appServer, requestApp = loopbackFetch, selector, agentId, resolveBackend, requestBackend,
     registry, strict, scopedBackend, environment = process.env, identify = identifyCaller } = request;
   // The app can't pass a schedule's revision. Confirm it on the owning
   // backend first, then let the app reconcile that receipt and close panes.
@@ -274,7 +272,7 @@ async function removeSelectedAgent(request) {
   }
   if (!unlisted) return agentStopReport(receipt, httpOk);
   return agentStopReport(await collectRunRecordRemoval({ selector, agentId, appReceipt: receipt, resolveBackend,
-    requestBackend, command, registry, strict, scopedBackend, environment, identify }), true);
+    requestBackend, registry, strict, scopedBackend, environment, identify }), true);
 }
 
 class RunRecordStopError extends Error {
@@ -356,7 +354,7 @@ function noRunRecord(appReceipt, backendId, selector) {
  * answer, naming the selected backend, when it has no Run record for the
  * selector. */
 export async function collectRunRecordRemoval({
-  agentId, selector = agentId, appReceipt, resolveBackend, requestBackend = performBackendProfileRequest, command = "remove",
+  agentId, selector = agentId, appReceipt, resolveBackend, requestBackend = performBackendProfileRequest,
   registry, strict = false, scopedBackend = false, environment = process.env, identify, cleanup,
 }) {
   let backend;
@@ -374,7 +372,7 @@ export async function collectRunRecordRemoval({
       return { ok: false, error: { code: "agent_id_not_found",
         message: `No Agent has the exact ID ${agentId} on backend ${backend.profile.id}. Use whole Agent IDs for multiple removals.` } };
     }
-    const retry = (id) => [command, id, "--backend", backend.profile.id, "--yes"];
+    const retry = (id) => ["remove", id, "--backend", backend.profile.id, "--yes"];
     const selection = await selectRunRecord({ page: listed.page, selector, backend, requestBackend, retry });
     if (selection.error) return { ok: false, error: selection.error };
     const run = selection.run;

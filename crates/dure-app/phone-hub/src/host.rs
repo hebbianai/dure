@@ -297,7 +297,7 @@ pub struct RemoteGateway {
 #[cfg(test)]
 #[path = "remote_box_fixtures.rs"]
 pub(crate) mod remote_box_fixtures;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "remote_box_tests.rs"]
 pub(crate) mod remote_box_tests;
 

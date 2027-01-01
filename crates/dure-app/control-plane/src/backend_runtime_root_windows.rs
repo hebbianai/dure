@@ -98,12 +98,18 @@ impl BackendRuntimeRoot {
     /// new one at every start. It is kept before the backend listens there, for
     /// who looks for one that has not published its record yet.
     pub(crate) fn socket_to_serve(&self, generation: &str) -> Result<PathBuf, ControlPlaneError> {
-        let socket = pipe_named(Sha256::new_with_prefix(random_bytes()?));
+        let socket = self.fresh_pipe()?;
         private_record::write_bytes(
             &socket_name_path(&self.durable, generation),
             socket.as_os_str().as_encoded_bytes(),
         )?;
         Ok(socket)
+    }
+
+    /// A pipe nobody served before, and whose name nobody can guess.
+    #[expect(clippy::unused_self, reason = "the other names are the root's too")]
+    pub(crate) fn fresh_pipe(&self) -> Result<PathBuf, ControlPlaneError> {
+        Ok(pipe_named(Sha256::new_with_prefix(random_bytes()?)))
     }
 
     /// Whether a backend's record can name `socket`. Which pipe it is stands

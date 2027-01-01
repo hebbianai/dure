@@ -53,7 +53,7 @@ conversation and whose session ended gets a new session and keeps its name,
 folder, children and inbox. A session that still runs is refused and left
 running. `--new-agent` starts another Agent on the conversation: nothing
 ends the earlier one by itself, and where the receipt can tell which that
-is, it prints the `dure stop AGENT --keep` that does.
+is, it prints the `dure stop AGENT` that does.
 
 **To change an Agent's account, use `dure runs switch-account`, also for a
 lead, and don't stop or remove the Agent first:** a new Agent on its

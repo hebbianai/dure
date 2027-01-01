@@ -624,7 +624,7 @@ exec ${quoted(agyBin)} "$@"
     assert.equal(serverState.serverError, null, `stand-in server error: ${serverState.serverError}`);
     console.log(`${mode} PASS`);
   } finally {
-    if (agent) await dure("stop", agent, "--keep").catch(() => {});
+    if (agent) await dure("stop", agent).catch(() => {});
     if (call) await call("backend.shutdown", { schemaVersion: 2, mode: "stop" }).catch(() => {});
     server.close();
     fs.rmSync(root, { recursive: true, force: true });
