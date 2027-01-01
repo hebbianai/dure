@@ -114,7 +114,7 @@ fn a_rule_cannot_resume_after_removal_or_a_project_switch_during_discovery() {
     book.restrict(&p.connection, |row| row.projects.clear())
         .unwrap();
     assert!(!p.may_send(&book, Some(&new_id)));
-    book.save_restrictions(&p.connection).unwrap();
+    book.save_restrictions().unwrap();
     book.edit(&p.connection, |row| {
         row.projects.insert(p.project.clone());
     })

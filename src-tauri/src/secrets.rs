@@ -122,6 +122,8 @@ pub fn ssh_credential_process_generation_definitely_dead(generation: &str) -> bo
 }
 
 pub fn set_ssh_secret(id: &str, value: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let _interactive = crate::keystore::interactive();
     if value.is_empty() {
         return Err("SSH password is empty".into());
     }
@@ -131,6 +133,8 @@ pub fn set_ssh_secret(id: &str, value: &str) -> Result<(), String> {
 }
 
 pub fn get_ssh_secret(id: &str) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    let _interactive = crate::keystore::interactive();
     match entry(&SecretId::parse(id)?)?.get_password() {
         Ok(value) => Ok(Some(value)),
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -151,6 +155,8 @@ fn copy_source_value(result: Result<String, keyring::Error>) -> Result<String, S
 }
 
 pub fn copy_ssh_secret(source: &str, destination: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let _interactive = crate::keystore::interactive();
     let source = SecretId::parse(source)?;
     let destination = SecretId::parse(destination)?;
     let value = copy_source_value(entry(&source)?.get_password())?;
@@ -160,6 +166,8 @@ pub fn copy_ssh_secret(source: &str, destination: &str) -> Result<(), String> {
 }
 
 pub fn delete_ssh_secret(id: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let _interactive = crate::keystore::interactive();
     match entry(&SecretId::parse(id)?)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(error) => Err(format!(
