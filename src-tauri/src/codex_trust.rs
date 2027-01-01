@@ -128,7 +128,9 @@ fn read_config(path: &Path) -> Result<Option<(String, std::fs::Permissions)>, St
 }
 
 /// Only the user's own regular file under one name is replaced: a new file in
-/// place of a link would leave the file it names behind.
+/// place of a link would leave the file it names behind. On Windows one that
+/// other accounts may change stays too: if it was moved in from a shared
+/// folder, a new file hides that, and their settings pass for the user's.
 fn require_replaceable(path: &Path) -> Result<(), String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -141,11 +143,13 @@ fn require_replaceable(path: &Path) -> Result<(), String> {
         metadata.nlink() == 1 && metadata.uid() == unsafe { libc::geteuid() }
     };
     #[cfg(not(unix))]
-    let own = true;
+    let own = !dure_private_files::Entry::at(path)
+        .map_err(|error| format!("read Codex config.toml failed: {error}"))?
+        .others_may_write();
     if metadata.is_file() && own {
         Ok(())
     } else {
-        Err("Codex config.toml is not the user's own regular file under one name".to_string())
+        Err("Codex config.toml is not the user's own regular file under one name that only they may change".to_string())
     }
 }
 
@@ -593,11 +597,11 @@ mod tests {
         assert_eq!(homes.trusted(), empty);
     }
 
-    /// Every start on an account refuses such settings. An answer in the app
-    /// must not make them look like the person's own.
+    /// Every start on an account refuses such settings. A new file would make
+    /// them look like the person's own.
     #[cfg(windows)]
     #[test]
-    fn settings_others_may_change_stay_open_to_them_after_an_answer() {
+    fn settings_others_may_change_take_no_answer() {
         let home = tempfile::tempdir().unwrap();
         let codex = home.path().join(".codex");
         let shared = home.path().join("shared");
@@ -613,29 +617,27 @@ mod tests {
                 .unwrap();
             assert!(granted.status.success());
         };
-        let others_may_change = || {
-            dure_private_files::Entry::at(&config)
-                .unwrap()
-                .others_may_write()
-        };
+        let trust = || ensure_workspace_trusted(home.path(), &home.path().join("project"));
         open(&shared, "(OI)(CI)M");
         for moved in [false, true] {
             if moved {
-                std::fs::remove_file(&config).unwrap();
                 std::fs::write(shared.join("config.toml"), EXISTING).unwrap();
                 std::fs::rename(shared.join("config.toml"), &config).unwrap();
             } else {
                 std::fs::write(&config, EXISTING).unwrap();
-                assert!(!others_may_change());
                 open(&config, "M");
             }
-            assert!(others_may_change());
-            assert_eq!(
-                ensure_workspace_trusted(home.path(), &home.path().join("project")).unwrap(),
-                CodexWorkspaceTrust::Added
-            );
-            assert!(others_may_change(), "moved: {moved}");
+            for _ in 0..2 {
+                assert!(trust().is_err(), "moved: {moved}");
+                assert_eq!(std::fs::read_to_string(&config).unwrap(), EXISTING);
+                assert!(dure_private_files::Entry::at(&config)
+                    .unwrap()
+                    .others_may_write());
+            }
+            std::fs::remove_file(&config).unwrap();
         }
+        std::fs::write(&config, EXISTING).unwrap();
+        assert_eq!(trust(), Ok(CodexWorkspaceTrust::Added));
     }
 
     #[test]
