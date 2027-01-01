@@ -301,7 +301,7 @@ impl<R: PhoneHubRequests> HostHub<R> {
         Ok(PairingOffer {
             payload: encode(&offer),
             device_id: code.device_id,
-            redeemable_for_ms: code.redeemable_for_ms,
+            redeemable_for_ms: code.redeemable_for_ms.unwrap_or_default(),
         })
     }
 
@@ -783,7 +783,7 @@ mod tests {
         let offer = offered(&script).await.unwrap();
 
         assert_eq!(offer.device_id, "device_1");
-        assert_eq!(offer.redeemable_for_ms, Some(300_000));
+        assert_eq!(offer.redeemable_for_ms, 300_000);
         assert!(offer.payload.starts_with("dure-hub:5?"));
         let read = dure_phone_hub::pairing::decode(&offer.payload).expect("the phone reads it");
         assert_eq!(read.box_label, "Build box");
