@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { collectAgentRemoval, formatAgentRemovalReport, parseAgentEndOptions, stopCallerFields } from "./agent-remove-command.mjs";
-import { describeAgentStake, readAgentStake } from "./agent-stake.mjs";
+import { parseAgentEndOptions, stopCallerFields } from "./agent-remove-command.mjs";
 import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentNamedBackend, agentPlacement, candidateDetails, matchingAgents, placedOnHostOnly }
@@ -9,13 +8,10 @@ import { exactKeys } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { listedNow, listedWord, unconfirmedNameBackend } from "./listed-agent-names.mjs";
 import { checkedChoice, inspectAgentRuntime, resolveRunAgent, runMatchedByName, uncheckedName, wholeAgentId } from "./run-agent-selection.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
 import { CLOUD_NOT_RESUMABLE, cloudResumeRefusal } from "./run-launch.mjs";
 import { shortForm } from "./short-id.mjs";
 
-/** The month from which a plain `dure stop` keeps the Agent (#2424). */
-const STOP_KEEPS_AGENT_FROM = "2027-01";
-const FROM_MONTH = new Intl.DateTimeFormat("en", { month: "long", year: "numeric", timeZone: "UTC" })
-  .format(new Date(`${STOP_KEEPS_AGENT_FROM}-01T00:00:00Z`));
 export const STOP_OPERATION = "agent_runtime.stop";
 /** The backend of an Agent that the app's list places nowhere. */
 const LOCAL_BACKEND = "local";
@@ -23,31 +19,24 @@ const LOCAL_BACKEND = "local";
 const NO_SUCH_PROFILE = new Set(["backend_profiles_selector_invalid", "backend_profiles_selection_not_found"]);
 
 export const AGENT_STOP_HELP = `Usage:
-  dure stop <agent-name-or-id> --keep [--target-panel-id ID] [--backend ID] [--json]
-  dure stop <agent-name-or-id> [--target-panel-id ID] [--backend ID] --yes [--json]
-  dure hmux stop --name <agent-name-or-id> [--keep] [--target-panel-id ID] [--backend ID] [--yes] [--json]
+  dure stop <agent-name-or-id> [--target-panel-id ID] [--backend ID] [--keep] [--json]
+  dure hmux stop --name <agent-name-or-id> [--target-panel-id ID] [--backend ID] [--keep] [--json]
 
-With --keep, end one Agent's session and keep the Agent: its name, manager, children,
-unread Messages and goal. It is listed under Ended until someone removes it, and
-dure runs resume AGENT --confirm-restart starts it again on the same conversation. Its
-children go on, and their results wait in its inbox. Its worktree stays registered to
-it, so reclaiming the worktree needs dure remove AGENT first.
-Without --keep, this still removes the Agent, as dure remove does. From ${FROM_MONTH},
-dure stop keeps the Agent. Use dure remove to remove one; it takes the same options
-and returns the same receipt. Until then a plain stop is refused for an Agent that
-manages others, has an open goal or has unread Messages, and says which.
+End one Agent's session and keep the Agent: its name, manager, children, unread
+Messages and goal. It stays ended until someone removes it, and
+dure runs resume AGENT --confirm-restart starts it again on the same conversation.
+Its children go on, and their results wait in its inbox. Its worktree stays
+registered to it, so reclaiming the worktree needs dure remove AGENT first.
+--keep is the default and is still accepted.
+To remove an Agent and its panes for good, use dure remove.
 To change an Agent's account, use dure runs switch-account AGENT --account ACCOUNT,
 and don't stop it first.
 Use project/name for ambiguous names. --backend selects the backend that runs the Agent
 when the app's Agent list doesn't place it.
-JSON uses dure.agent-stop/v1; a plain stop carries the change as notice. Exit 0 means
-stopped; exit 1 means refused or failed.`;
+JSON uses dure.agent-stop/v1. Exit 0 means stopped; exit 1 means refused or failed.`;
 
 export const parseAgentStopCommand = (args) =>
   parseAgentEndOptions(args, { command: "stop", help: AGENT_STOP_HELP, flags: { "--keep": "keep" } });
-
-const NOTICE = { code: "agent_stop_will_keep_agent", month: STOP_KEEPS_AGENT_FROM,
-  message: `From ${FROM_MONTH}, dure stop keeps the Agent. Use dure remove to remove it.` };
 
 const refusal = (code, message, details) => Object.assign(new Error(message), { code, ...details });
 
@@ -153,11 +142,10 @@ async function stopTarget({ listed, selector, byPane, scopedBackend, registry, r
 const failureOf = (error, backend) => isBackendRequestError(error) ? backendRequestFailure(error, backend?.profile)
   : { code: error.code ?? "agent_stop_failed", message: error.message, ...(error.candidates ? { candidates: error.candidates } : {}) };
 
-/** Ends one Agent's session and keeps the Agent, or, for a plain stop until
- * STOP_KEEPS_AGENT_FROM, removes it unless that would lose something.
- * `backendId` is the --backend given. */
-export async function collectAgentStop({ selector, targetPanelId, keep = false, registry, appServer, backendId,
-  resolveBackend: selectBackend, requestApp, requestBackend = performBackendProfileRequest,
+/** Ends one Agent's session and keeps the Agent. `backendId` is the --backend
+ * given. */
+export async function collectAgentStop({ selector, targetPanelId, registry, backendId,
+  resolveBackend: selectBackend, requestBackend = performBackendProfileRequest,
   environment = process.env, identify }) {
   // One stop selects each backend once, however many of its steps ask.
   const selected = new Map();
@@ -165,13 +153,10 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
     if (!selected.has(id)) selected.set(id, Promise.resolve().then(() => selectBackend(id)));
     return selected.get(id);
   };
-  const base = { apiVersion: "dure.agent-stop/v1", ...(keep ? {} : { notice: NOTICE }) };
+  const base = { apiVersion: "dure.agent-stop/v1" };
   const refuse = (error, details = {}) => ({ ...base, ok: false, ...details, error });
   const on = (backend) => (backend ? ["--backend", backend] : []);
-  const retry = (agentId, backend) => ["stop", agentId, ...(keep ? ["--keep"] : []), ...on(backend), ...(keep ? [] : ["--yes"])];
-  /** The commands for this exact Agent, on the backend asked about it. A name
-   * gets none: the app could take it for another Agent than the one meant. */
-  const commands = (id, backend) => ({ keep: ["stop", id, "--keep", ...on(backend)], remove: ["remove", id, ...on(backend), "--yes"] });
+  const retry = (agentId, backend) => ["stop", agentId, ...on(backend)];
   // The list's Agents go by the names kept now by their backends: --backend
   // when given, otherwise every backend the list places Agents on. A pane
   // means the Agent it shows, by the list alone.
@@ -191,48 +176,21 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
       retry: (agentId) => retry(agentId, backendId) })).catch(() => ({}));
   if (whole.error) return refuse(whole.error);
   selector = whole.agentId ?? selector;
-  let listed;
   let target;
   try {
-    listed = listedTarget({ selector, targetPanelId, registry: now, backendId, retry });
+    const listed = listedTarget({ selector, targetPanelId, registry: now, backendId, retry });
     target = await stopTarget({ listed, selector, byPane: Boolean(targetPanelId),
       scopedBackend: backendId !== undefined, registry: now, resolveBackend, requestBackend, retry });
   } catch (error) {
-    const failure = failureOf(error);
-    if (keep || !isBackendRequestError(error)) return refuse(failure);
-    return listed?.agent ? refuse(unchecked(failure), { next: commands(listed.agent.id, listed.backendId) })
-      : refuse(unchecked(failure, NAME_THE_ID));
+    return refuse(failureOf(error));
   }
   const { backend, agent, error, id, name } = target;
   const named = id && { agent: { id, name } };
-  if (keep) {
-    if (!backend) return refuse({ code: "agent_not_on_backend", message: `No Dure backend runs ${name}, so it can't be stopped and kept.` }, named);
-    return agent ? keepAgent({ backend, requestBackend, base, refuse, named, on, agent, environment, identify }) : refuse(error);
+  if (!backend) {
+    return refuse({ code: "agent_not_on_backend",
+      message: `No Dure backend runs ${name}, so it can't be stopped and kept. Use dure remove to remove it.` }, named);
   }
-  const next = commands(id, backend?.profile.id);
-  // Nothing in the list or on the backend has this name, or only a Run whose
-  // Agent couldn't be read does.
-  if (!id) return refuse(error.candidates || error.code === "run_not_found" ? error : unchecked(error, NAME_THE_ID));
-  if (error && error.code !== "run_not_found") return error.candidates ? refuse(error) : refuse(unchecked(error), { ...named, next });
-  let stake = null;
-  if (backend) {
-    try {
-      stake = await readAgentStake({ agentId: id, backend, requestBackend });
-    } catch (failure) {
-      return refuse(unchecked(failureOf(failure, backend)), { ...named, next });
-    }
-    const atStake = stake && describeAgentStake(stake);
-    if (atStake) {
-      return refuse({ code: "agent_stop_would_lose", message: `${name} ${atStake}. Removing it would lose ` +
-        "that, so nothing was stopped." }, { ...named, stake, next });
-    }
-  }
-  // The Agent just checked, and no other, by its ID.
-  return { ...await collectAgentRemoval({ selector: id, targetPanelId, appServer, requestApp, requestBackend,
-    command: "stop", environment, identify,
-    targetKnownLocal: backend ? backend.profile?.transport?.kind === "local" : undefined,
-    resolveBackend: async () => backend ?? resolveBackend(undefined) }), notice: NOTICE,
-    ...(stake === null ? { stakeUnknown: backend ? "backend_too_old" : "no_backend" } : {}) };
+  return agent ? keepAgent({ backend, requestBackend, base, refuse, named, on, agent, environment, identify }) : refuse(error);
 }
 
 /** End exactly the Agent already checked by the caller. Only a complete
@@ -282,27 +240,14 @@ async function keepAgent({ backend, requestBackend, base, refuse, named, on, age
   }
 }
 
-/** For a refusal that knows the Agent only by the name it was given. */
-const NAME_THE_ID = " To end only its session or to remove it, use its exact Agent ID with dure stop --keep or dure remove.";
-
-const unchecked = ({ code, message }, advice = "") => ({ code: "agent_stop_unchecked", cause: code,
-  message: `Dure couldn't check whether this Agent manages others, has an open goal or has unread messages (${message ?? code}), ` +
-    `so nothing was stopped.${advice}` });
-
-const STAKE_UNKNOWN = {
-  backend_too_old: "This backend is too old to say whether the Agent managed others, had an open goal or had unread messages.",
-  no_backend: "No Dure backend ran this Agent, so Dure couldn't check whether it managed others, had an open goal or had unread messages.",
-};
-
 export function formatAgentStopReport(report, name) {
+  if (!report.ok) {
+    return [`${report.error?.code ?? "agent_stop_failed"}: ${report.error?.message ?? "Agent stop failed"}`,
+      ...formatRunCandidates(report.error?.candidates, { short: true, besides: [name] })].join("\n");
+  }
   const label = report.agent?.name ?? name;
   const command = (words) => dureCommandLine(words);
-  if (report.ok && report.kept) return [`${label} stopped. The Agent is kept, with its manager, children, goal and unread messages.`,
+  return [`${label} stopped. The Agent is kept, with its manager, children, goal and unread messages.`,
     report.next.resume ? `Start it again: ${command(report.next.resume)}` : CLOUD_NOT_RESUMABLE,
     `Remove it: ${command(report.next.remove)}`].join("\n");
-  if (report.next) return [`${report.error.code}: ${report.error.message}`,
-    `End only its session and keep it: ${command(report.next.keep)}`,
-    `Remove it anyway: ${command(report.next.remove)}`].join("\n");
-  return [formatAgentRemovalReport(report, name), ...(report.stakeUnknown ? [STAKE_UNKNOWN[report.stakeUnknown]] : []),
-    ...(report.ok && report.notice ? [report.notice.message] : [])].join("\n");
 }

@@ -287,7 +287,7 @@ export function BackendRemoveDialog({
 						/>
 						{!canStop && (
 							<CopyableCommand
-								command={`dure stop AGENT --keep --backend ${profileId}`}
+								command={`dure stop AGENT --backend ${profileId}`}
 								wrap
 							/>
 						)}

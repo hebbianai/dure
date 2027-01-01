@@ -31,6 +31,17 @@ dure schedule --help
 
 `dure ls` 和 `dure inspect` 还会在 `HOST` 列中显示每个会话的主机所运行的 Dure 版本，使用 `--json` 时位于 `hostBuild`。主机会一直运行它启动时的版本。更新 Dure 后，已经在运行的会话在迁移到新主机之前仍保持该版本，之后修复的问题在它上面依然存在：它的 `HOST` 会标出 `(older)`，表格下方的一行会说明这类会话的数量。`dure hmux rehost --name <project/agent>` 可预览迁移某个智能体（后端支持时，在两轮对话之间重启），加上 `--confirm-restart` 则按预览所示执行。后端返回的行（`--backend`，以及配置了后端时的 `--all-backends`）会显示每个主机的版本但不加标记，因为后端不会告知它安装的是哪个版本。
 
+## 停止或移除智能体
+
+```sh
+dure stop <agent>                # 结束会话并保留智能体
+dure remove <agent> --yes        # 停止并彻底移除智能体
+```
+
+`dure stop` 只结束智能体的会话，保留智能体本身：它的名称、管理者、子级、未读消息和目标都会保留。在被移除之前，它会以已停止状态留在列表中，运行 `dure runs resume <agent> --confirm-restart` 可以在同一对话上重新启动它。它的子级会继续运行，结果会在它的收件箱里等待。它的工作树仍归它登记，因此回收工作树之前需要先运行 `dure remove`（`dure storage` 会说明由哪些智能体占用）。`--keep` 仍然可用，效果相同。
+
+`dure remove` 会停止智能体并彻底移除它的登记和面板，适合已完工的临时工作智能体。工作区、工作树和对话记录都会保留，但不能在原地重新启动该智能体；运行 `dure runs resume <agent-id>` 可查看其对话，以便在新智能体中继续。要更换智能体的账户，请直接使用 `dure runs switch-account`，不要先停止它。`dure hmux stop` 是 `dure stop` 的另一个名称。
+
 ## 等待你启动的智能体
 
 智能体在自己的 Dure 终端面板中运行 `dure run` 时，新的 Run 会把该智能体记录为父级。之后调用方可以一次等待它的所有子级，而不必逐个轮询：

@@ -3,20 +3,21 @@
 ## Stop or remove an agent
 
 ```sh
-dure stop project/lead --keep --json        # end its session, keep the Agent
+dure stop project/lead --json               # end its session, keep the Agent
 dure remove project/worker --yes --json     # stop it and remove it for good
 ```
 
-`dure stop --keep` ends the Agent's session and keeps the Agent: its name,
-manager, children, unread Messages and goal. It is listed under Ended until
+`dure stop` ends the Agent's session and keeps the Agent: its name,
+manager, children, unread Messages and goal. It stays ended until
 someone removes it, and `dure runs resume AGENT --confirm-restart` starts it
 again on the same conversation. Nothing else starts it: not account recovery, a
 message, a deadline or a schedule. Its children go on, and their results wait in
 its inbox. Its worktree stays registered to it, so reclaiming the worktree needs
-`dure remove` first; `dure storage` says which Agent holds it.
+`dure remove` first; `dure storage` says which Agent holds it. `--keep` is still
+accepted and does the same.
 
 When a new agent takes over another's work, end the old one with
-`dure stop OLD --keep`. Until then it can start again beside the new one, for
+`dure stop OLD`. Until then it can start again beside the new one, for
 example when account recovery moves it to another account.
 
 `dure remove` also takes an Agent whose start failed: its Run ends as `failed`, and
@@ -29,10 +30,8 @@ cannot be restarted in place afterwards: `dure runs resume <agent-id>` names its
 conversation for `dure runs resume --conversation`, which continues it in a new
 Agent. Use the exact Agent ID for retries or `project/name` when names repeat.
 
-Always say which of the two you mean: a plain `dure stop` still removes. From
-January 2027, it keeps the Agent. Until then it refuses an Agent that manages
-others, has an open goal or has unread Messages, and says which. Both act on one
-exact Agent, and refuse a name that several Agents share. To change an Agent's
+`dure stop` keeps the Agent, and `dure remove` removes it. Both act on one exact
+Agent, and refuse a name that several Agents share. To change an Agent's
 account, use `dure runs switch-account` and don't stop it.
 The selected Dure app, chosen by `DURE_APP_CHANNEL`, routes each Agent it presents
 to its own backend. A Run the app has not opened, such as a schedule occurrence or
@@ -42,6 +41,6 @@ removed through its Run record on the backend selected by `--backend ID`,
 or Run name from `dure runs list` or `dure schedule runs`. A saved stop that
 names an earlier runtime generation is planned again before it is applied.
 `dure hmux stop` is another name for `dure stop`. Do not inject `/exit` or kill a PID to bypass `dispatch.stop`.
-Read `dure remove --help` and `dure stop --help` for options. Exit 0 with `ok: true` confirms cleanup;
+Read `dure remove --help` and `dure stop --help` for options. Exit 0 with `ok: true` confirms the stop or removal;
 after an uncertain response, retry the same Agent ID to reconcile the saved stop.
 Stopping an Agent does not submit a completion report for its assigned work.

@@ -28,8 +28,8 @@ const NAMED = "is 1 to 512 characters and has no control character";
 
 const RESUME = "To start an agent again with its conversation: dure runs resume AGENT previews, and --confirm-restart does it.";
 const SHOW = "dure runs show AGENT says how an agent stands.";
-const KEEP = "To end an agent's session and keep the agent: dure stop AGENT --keep.";
-const REMOVE = "To remove an agent for good: dure remove AGENT. To end only its session: dure stop AGENT --keep.";
+const KEEP = "To end an agent's session and keep the agent: dure stop AGENT.";
+const REMOVE = "To remove an agent for good: dure remove AGENT. To end only its session: dure stop AGENT.";
 /** What somebody who typed a word `dure runs` doesn't have most likely wants. */
 const ELSEWHERE = Object.freeze({
   restart: RESUME, start: RESUME, wake: RESUME,

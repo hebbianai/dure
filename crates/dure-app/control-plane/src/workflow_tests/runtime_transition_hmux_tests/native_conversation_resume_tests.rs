@@ -421,12 +421,15 @@ async fn a_lead_no_app_showed_is_known_once_it_heard_one_worker() {
     hmux.stop(&worker);
 }
 
-/// `dure stop` (#2424): a lead with a worker is not removed by a plain stop,
-/// and `--keep` ends only its session. Its worker goes on, and the result it
-/// reports meanwhile arrives once the same lead is started again.
+/// `dure stop` (#2424): a plain stop ends only the lead's session and leaves
+/// the Agent ended with its manager, worker, goal and unread Messages (`--keep`
+/// is accepted and does the same). Its worker goes on, the result it reports
+/// arrives once `dure runs resume --confirm-restart` starts the same lead
+/// again, and `dure remove` still removes an Agent.
 #[tokio::test]
 #[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
 async fn a_stopped_lead_keeps_its_worker_and_hears_it_once_it_is_started_again() {
+    use dure_app::AgentGoalStore;
     let unseen = UnseenLead::start().await;
     let UnseenLead {
         hmux, state, lead, ..
@@ -435,6 +438,36 @@ async fn a_stopped_lead_keeps_its_worker_and_hears_it_once_it_is_started_again()
     run["session"] = serde_json::to_value(&unseen.session).unwrap();
     invoke_orchestration(state, "lead-inbox", "run.create", run).await;
     unseen.names_its_conversation();
+    let director = spawn_registered_child(
+        state,
+        json!({ "idempotencyKey": "director-run", "agentName": "director" }),
+    )
+    .await;
+    let director_session = current_generation(state, &director.plan.agent_id).await;
+    crate::workflow_tests::agent_manager_fixture::choose(
+        state,
+        &[lead.as_str()],
+        json!({ "agentId": director.plan.agent_id.as_str() }),
+    )
+    .await
+    .unwrap();
+    state
+        .store
+        .put_agent_goal(
+            &dure_app::AgentGoalPutRequestV1 {
+                schema_version: 1,
+                agent_id: lead.clone(),
+                expected_revision: 0,
+                idempotency_key: "lead-stop-goal".into(),
+                objective: "Finish #2424".into(),
+                status: dure_app::AgentGoalStatusV1::Active,
+                detail: None,
+            },
+            dure_app::AgentGoalWriter::Person,
+            20,
+        )
+        .await
+        .unwrap();
     let child = spawn_registered_child(
         state,
         json!({ "parentAgent": { "agentId": lead.as_str() } }),
@@ -455,31 +488,38 @@ async fn a_stopped_lead_keeps_its_worker_and_hears_it_once_it_is_started_again()
         .await
     };
 
-    let (ok, refused) = dure(&["stop", lead.as_str(), "--yes"]).await;
-    assert!(!ok, "{refused}");
-    assert_eq!(
-        refused["error"]["code"], "agent_stop_would_lose",
-        "{refused}"
-    );
-    assert_eq!(refused["stake"]["manages"], 1);
-    assert_eq!(
-        hmux.session(&unseen.session).lifecycle,
-        hmux_client::SessionLifecycle::Ready
-    );
-
-    let (ok, stopped) = dure(&["stop", lead.as_str(), "--keep"]).await;
+    let (ok, stopped) = dure(&["stop", lead.as_str()]).await;
     assert!(ok, "{stopped}");
     assert_eq!(stopped["kept"], true, "{stopped}");
+    assert!(stopped.get("notice").is_none(), "{stopped}");
     assert_eq!(
         hmux.session(&unseen.session).lifecycle,
         hmux_client::SessionLifecycle::Exited
     );
-    // Asking again after a lost response is the same answer, and an ended lead
-    // still has its worker to lose.
-    assert!(dure(&["stop", lead.as_str(), "--keep"]).await.0);
-    let (ok, refused) = dure(&["stop", lead.as_str(), "--yes"]).await;
-    assert!(!ok, "{refused}");
-    assert_eq!(refused["stake"]["manages"], 1, "{refused}");
+    assert!(matches!(
+        crate::agent_runtime_projection::read_from(&state.store, lead)
+            .await
+            .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Closed {
+            owner: dure_app::AgentRuntimeCloseOwnerV1::RuntimeStop,
+            ..
+        }
+    ));
+    assert_eq!(
+        crate::agent_manager::manager_of(&state.store, lead)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&director.plan.agent_id)
+    );
+    let kept_stake = crate::agent_runtime_stake::read(state, lead).await.unwrap();
+    assert_eq!(kept_stake.manages, 1);
+    assert_eq!(kept_stake.goal, Some(dure_app::AgentGoalStatusV1::Active));
+
+    // `--keep` is still accepted and returns the same answer.
+    let (ok, stopped_again) = dure(&["stop", lead.as_str(), "--keep"]).await;
+    assert!(ok, "{stopped_again}");
+    assert_eq!(stopped_again["kept"], true, "{stopped_again}");
     assert_eq!(
         hmux.session(&worker).lifecycle,
         hmux_client::SessionLifecycle::Ready
@@ -507,12 +547,49 @@ async fn a_stopped_lead_keeps_its_worker_and_hears_it_once_it_is_started_again()
         .await
         .unwrap();
     assert_eq!(unread().await, 1);
-    let (ok, refused) = dure(&["stop", lead.as_str(), "--yes"]).await;
+
+    // Stopping the lead again keeps its manager, worker, goal and unread result.
+    let (ok, stopped_with_unread) = dure(&["stop", lead.as_str()]).await;
+    assert!(ok, "{stopped_with_unread}");
+    assert_eq!(stopped_with_unread["kept"], true, "{stopped_with_unread}");
+    assert!(stopped_with_unread.get("notice").is_none(), "{stopped_with_unread}");
+    assert_eq!(
+        hmux.session(&current).lifecycle,
+        hmux_client::SessionLifecycle::Exited
+    );
+    assert_eq!(
+        crate::agent_manager::manager_of(&state.store, lead)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&director.plan.agent_id)
+    );
+    let after_second_stop = crate::agent_runtime_stake::read(state, lead).await.unwrap();
+    assert_eq!(after_second_stop.manages, 1);
+    assert_eq!(
+        after_second_stop.goal,
+        Some(dure_app::AgentGoalStatusV1::Active)
+    );
+    assert_eq!(after_second_stop.unread_messages, 1);
+
+    // `dure remove` is unchanged and removes the worker.
+    let (ok, removed) = dure(&["remove", child.plan.agent_id.as_str(), "--yes"]).await;
     drop(server);
-    assert!(!ok, "{refused}");
-    assert_eq!(refused["stake"]["unreadMessages"], 1);
-    hmux.stop(&current);
-    hmux.stop(&worker);
+    assert!(ok, "{removed}");
+    assert_eq!(
+        hmux.session(&worker).lifecycle,
+        hmux_client::SessionLifecycle::Exited
+    );
+    assert!(matches!(
+        crate::agent_runtime_projection::read_from(&state.store, &child.plan.agent_id)
+            .await
+            .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Closed {
+            owner: dure_app::AgentRuntimeCloseOwnerV1::AgentRemoval,
+            ..
+        }
+    ));
+    hmux.stop(&director_session);
 }
 
 /// Nothing looked at its Host after it named the conversation. The Host says

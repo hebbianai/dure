@@ -122,7 +122,7 @@ Stay quiet about progress and finished turns: Dure shows those. → person
 
 ## Stop, find or wake an agent
 
-`dure stop NAME --keep` ends its session and keeps the agent, its conversation
+`dure stop NAME` ends its session and keeps the agent, its conversation
 and its unread messages; `dure runs resume NAME --confirm-restart` starts it
 again. `dure remove NAME --yes` is for a temporary worker of yours that has
 finished. → stop

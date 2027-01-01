@@ -23,7 +23,7 @@ async function confirmed(selector, fail) {
       rl.close();
       resolve("");
     });
-    void rl.question(`Stop and remove '${selector}' for good? dure stop --keep ends only its session, and ` +
+    void rl.question(`Stop and remove '${selector}' for good? dure stop ends only its session, and ` +
       "dure runs switch-account changes its account. [y/N] ").then(resolve);
   });
   rl.close();
@@ -47,10 +47,11 @@ export async function runAgentEndCommand(command, args, { loadServer, loadRegist
   }
   const requests = options.ids?.map((agentId) => ({ agentId })) ?? [agentEndRequest(options)];
   const confirmation = options.ids?.join(", ") ?? requests[0].selector;
-  if (!options.keep && !options.yes && !await confirmed(confirmation, fail)) fail("Nothing was stopped or removed.");
+  const removes = command === "remove";
+  if (removes && !options.yes && !await confirmed(confirmation, fail)) fail("Nothing was stopped or removed.");
   const receipts = [];
   for (const request of requests) {
-    const report = await collect({ ...request, ...(options.keep ? { keep: true } : {}), appServer: options.keep ? undefined : loadServer(),
+    const report = await collect({ ...request, ...(removes ? { appServer: loadServer() } : {}),
       registry: request.agentId ? undefined : loadRegistry(), backendId: options.backend, resolveBackend: (placed) => resolveBackend(options.backend ?? placed) });
     if (!report.ok) process.exitCode = 1;
     if (options.json) {

@@ -57,7 +57,7 @@ const observed = {
 	backendProfileId: "local",
 	routeAuthority,
 };
-/** As the backend reads an Agent after About's Stop or `dure stop --keep`. */
+/** As the backend reads an Agent after About's Stop or `dure stop`. */
 const STOPPED: Extract<Observed, { state: "closed" }> = {
 	...observed,
 	state: "closed",

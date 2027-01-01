@@ -147,12 +147,13 @@ function homeWithServer(prefix, port, token, capabilities) {
 // DURE_FAKE_BACKEND_STALE_PLAN=1 the journal starts with a saved plan that
 // names an earlier runtime generation, which apply refuses as stale. Each
 // backend request is logged as one JSON line.
-function scheduledRunBackendFixture(appPort) {
+function scheduledRunBackendFixture(appPort, { supportsStopKeep = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-stop-run-record-"));
   temporaryRoots.push(root);
   if (appPort !== undefined) writeServerConfig(root, appPort, "stop-token");
   const capabilities = ["agent_spawn.list", "dispatch.stop.apply", "dispatch.stop.preview", "dispatch.stop.status",
-    "schedule.occurrences", "schedule.runtime_observation_v1"];
+    "schedule.occurrences", "schedule.runtime_observation_v1",
+    ...(supportsStopKeep ? ["agent_runtime.projection.inspect", "agent_runtime.stop"] : [])];
   writeFileSync(join(root, "backend-profiles.json"), JSON.stringify({
     schemaVersion: 1, kind: "dure.backend_profiles", profiles: [{
       id: "remote-a", default: true,
@@ -212,6 +213,8 @@ const result = {
   "dispatch.stop.preview": () => stop({ status: "planned" }, 1),
   "dispatch.stop.apply": () => request.body.operationId === "dispatch-stop-0" ? undefined
     : stop({ status: "workspace_preserved", runtime: {} }, 3),
+  "agent_runtime.projection.inspect": () => ({ schemaVersion: 1, agentId: request.body.agentId, state: "unmanaged" }),
+  "agent_runtime.stop": () => ({ schemaVersion: 1, stopped: true }),
 }[request.operation]();
 const backend = { id: request.expected.backendId, generation: request.expected.generation,
   protocol: { major: 1, minor: 0 }, capabilities: ${JSON.stringify(capabilities)}, observedAtMs: Date.now() };
@@ -635,7 +638,7 @@ describe("Dure Hmux IDE CLI", () => {
     });
   });
 
-  it("refuses non-interactive hmux stop without --yes and sends no request", async () => {
+  it("refuses non-interactive remove without --yes and sends no request", async () => {
     let requested = false;
     const port = await startAppServer((_incoming, response) => {
       requested = true;
@@ -643,9 +646,9 @@ describe("Dure Hmux IDE CLI", () => {
     });
 
     const { home } = homeWithServer("hebbian-cli-hmux-stop-", port, "stop-token");
-    // runCli는 stdin을 ignore로 열기 때문에 비대화형 경로가 실행된다.
+    // runCli opens stdin as ignore, so the non-interactive confirmation check runs.
     const result = await runCli(
-      ["hmux", "stop", "--name", "victim"],
+      ["remove", "--name", "victim"],
       isolatedEnvironment({ HOME: home }),
     );
 
@@ -980,20 +983,54 @@ describe("Dure Hmux IDE CLI", () => {
     },
   );
 
-  it("a plain stop still removes on a backend too old to check, and says so and what changes", async () => {
-    const root = scheduledRunBackendFixture();
+  it("plain stop and hmux stop keep the Agent without --yes or --keep, and never remove on an older backend", async () => {
+    let appCalled = false;
+    const port = await startAppServer((_incoming, response) => {
+      appCalled = true;
+      respondJson(response, { ok: true });
+    });
+    const root = scheduledRunBackendFixture(port, { supportsStopKeep: true });
     const environment = isolatedEnvironment({ HOME: root.root, DURE_HOME: root.root, DURE_BACKEND_PROFILE: "remote-a",
       PATH: `${root.bin}:${process.env.PATH}`, DURE_FAKE_BACKEND_LOG: root.log });
-    const result = await runCli(["stop", "agent-scheduled-1", "--yes", "--json"], environment);
-    expect(result).toMatchObject({ code: 0, stderr: "" });
-    expect(JSON.parse(result.stdout)).toMatchObject({ apiVersion: "dure.agent-stop/v1", ok: true, stakeUnknown: "backend_too_old",
-      notice: { code: "agent_stop_will_keep_agent" }, dispatchStop: { status: "workspace_preserved" } });
-    expect(readFileSync(root.log, "utf8").trim().split("\n").map((line) => JSON.parse(line).operation))
-      .toEqual(["agent_spawn.list", "agent_spawn.list", "dispatch.stop.status", "dispatch.stop.preview", "dispatch.stop.apply"]);
-    const text = await runCli(["hmux", "stop", "--name", "nightly-review", "--yes"], environment);
-    expect(text.stdout).toContain("stopped and removed");
-    expect(text.stdout).toContain("This backend is too old to say whether the Agent managed others");
-    expect(text.stdout).toContain("From January 2027, dure stop keeps the Agent. Use dure remove to remove it.");
+    for (const args of [
+      ["stop", "agent-scheduled-1", "--json"],
+      ["stop", "agent-scheduled-1", "--keep", "--json"],
+      ["stop", "agent-scheduled-1", "--yes", "--json"],
+      ["hmux", "stop", "--name", "nightly-review", "--json"],
+    ]) {
+      const result = await runCli(args, environment);
+      expect(result).toMatchObject({ code: 0, stderr: "" });
+      const parsed = JSON.parse(result.stdout);
+      expect(parsed).toMatchObject({ apiVersion: "dure.agent-stop/v1", ok: true, kept: true,
+        agent: { id: "agent-scheduled-1", name: "nightly-review" },
+        next: { resume: ["runs", "resume", "agent-scheduled-1", "--backend", "remote-a", "--confirm-restart"],
+          remove: ["remove", "agent-scheduled-1", "--backend", "remote-a", "--yes"] } });
+      expect(parsed).not.toHaveProperty("notice");
+      expect(parsed).not.toHaveProperty("stakeUnknown");
+    }
+    const text = await runCli(["hmux", "stop", "--name", "nightly-review"], environment);
+    expect(text).toMatchObject({ code: 0, stderr: "" });
+    expect(text.stdout).toContain("nightly-review stopped. The Agent is kept");
+    expect(text.stdout).not.toContain("January 2027");
+    expect(appCalled).toBe(false);
+    const ops = readFileSync(root.log, "utf8").trim().split("\n").map((line) => JSON.parse(line).operation);
+    expect(ops).toContain("agent_runtime.stop");
+    expect(ops).not.toContain("dispatch.stop.preview");
+    expect(ops).not.toContain("dispatch.stop.apply");
+
+    // An older backend without agent_runtime.stop refuses instead of falling back to removal.
+    const older = scheduledRunBackendFixture(port);
+    const refused = await runCli(["stop", "agent-scheduled-1", "--json"], isolatedEnvironment({
+      HOME: older.root, DURE_HOME: older.root, DURE_BACKEND_PROFILE: "remote-a",
+      PATH: `${older.bin}:${process.env.PATH}`, DURE_FAKE_BACKEND_LOG: older.log,
+    }));
+    expect(refused.code).toBe(1);
+    expect(JSON.parse(refused.stdout)).toMatchObject({ apiVersion: "dure.agent-stop/v1", ok: false,
+      error: { code: "backend_transport_capability_missing" } });
+    expect(appCalled).toBe(false);
+    const olderOps = readFileSync(older.log, "utf8").trim().split("\n").map((line) => JSON.parse(line).operation);
+    expect(olderOps).not.toContain("dispatch.stop.preview");
+    expect(olderOps).not.toContain("dispatch.stop.apply");
   });
 
   it("prints stop and remove help without a running app", async () => {
@@ -1002,8 +1039,10 @@ describe("Dure Hmux IDE CLI", () => {
     for (const args of [["stop", "--help"], ["hmux", "stop", "--help"]]) {
       const result = await runCli(args, isolatedEnvironment({ HOME: home }));
       expect(result.code).toBe(0);
-      expect(result.stdout).toContain("dure stop <agent-name-or-id> --keep");
+      expect(result.stdout).toContain("dure stop <agent-name-or-id>");
+      expect(result.stdout).toContain("--keep is the default and is still accepted.");
       expect(result.stdout).toContain("dure remove AGENT");
+      expect(result.stdout).not.toContain("January 2027");
     }
     const removal = await runCli(["remove", "--help"], isolatedEnvironment({ HOME: home }));
     expect(removal.code).toBe(0);

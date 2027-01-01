@@ -407,7 +407,7 @@ describe("the plan for removing a backend", () => {
   it("says how to stop an agent on that backend", async () => {
     const sessions = [hmuxSession(1, { provider_id: "claude", health: "healthy" })];
     const report = await computer({ answers: { "sessions.list": { schemaVersion: 1, complete: true, sessions } } }).plan();
-    expect(report.refusal.message).toContain("dure stop <AGENT> --keep --backend build");
+    expect(report.refusal.message).toContain("dure stop <AGENT> --backend build");
   });
 
   const listing = (more) =>

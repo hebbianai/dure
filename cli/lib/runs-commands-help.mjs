@@ -168,7 +168,7 @@ conversation (e.g. on reboot), Dure names it and requires --agent to confirm or
 --new-agent. A backend unable to check starts a new agent and warns in preview
 and stderr. While an agent has the conversation, --name or a different
 --project, --path or --worktree needs --new-agent. The receipt gives dure stop
-AGENT --keep for the earlier agent (continuation.stopEarlier in --json). If
+AGENT for the earlier agent (continuation.stopEarlier in --json). If
 Dure's records name an Agent of another project for that conversation,
 continuing it into a project with a wider allowed account set is refused; where
 no record names the conversation, the start may go on. Like

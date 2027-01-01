@@ -99,7 +99,7 @@ handle and Agent ID still select it, and only a person changes a name a person
 gave.
 
 Being a parent grants nothing more, and stopping a parent stops none of its
-children: after `dure stop PARENT --keep` they go on, and their results wait
+children: after `dure stop PARENT` they go on, and their results wait
 in its inbox.
 
 ## Parent and lifetime
