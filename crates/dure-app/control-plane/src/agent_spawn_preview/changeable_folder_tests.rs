@@ -48,17 +48,18 @@ async fn a_start_says_which_folder_others_may_change_and_what_to_do() {
         "schemaVersion": 1, "providerId": "codex",
         "referenceId": policy.accounts[0].reference_id, "profileDirectoryName": "codex-work"
     });
-    for request in [&registration, &wire] {
+    for (request, disposition) in [
+        (&registration, BackendFailureDispositionV1::RetrySame),
+        (&wire, BackendFailureDispositionV1::Terminal),
+    ] {
         let refused = dispatch(&state, request).await.unwrap_err();
         assert_eq!(refused.code, "credential_changeable_by_others");
-        assert!(
-            refused
-                .message
-                .contains("may change codex-work in accounts. Take their access away"),
-            "{}",
-            refused.message
+        assert_eq!(
+            refused.message,
+            "Other accounts on this computer may change codex-work in accounts. Take their access \
+             away under its Properties, Security, then try again."
         );
-        assert_eq!(refused.disposition, BackendFailureDispositionV1::Terminal);
+        assert_eq!(refused.disposition, disposition);
     }
 
     icacls(&["/remove:g", "*S-1-1-0"]);

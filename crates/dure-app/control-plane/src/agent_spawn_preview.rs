@@ -934,7 +934,13 @@ pub(super) fn account_refusal(refusal: String) -> BackendDispatchError {
         }
         _ => return refused,
     };
-    let refused = refused.with_disposition(BackendFailureDispositionV1::Terminal);
+    let mut refused = refused.with_disposition(BackendFailureDispositionV1::Terminal);
+    // New shows this message as it is, so the code doesn't stand before it.
+    if refused.code == dure_provider_profile::CHANGEABLE_BY_OTHERS
+        && let Some((_, said)) = refused.message.split_once(": ")
+    {
+        refused.message = said.to_owned();
+    }
     match message {
         Some(message) => refused.with_message(message),
         None => refused,

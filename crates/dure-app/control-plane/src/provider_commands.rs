@@ -165,7 +165,9 @@ async fn register(
 
 /// Why `folder` couldn't be registered. The app registers the account a person
 /// picks before it starts an agent there, so a folder that other accounts may
-/// change is refused in the words of a start.
+/// change is refused in the words of a start. Unlike a start, the same request
+/// may be sent again: it succeeds once the person closed the folder, and the app
+/// never repeats one that is refused for good.
 fn registration_refusal(
     state: &ServiceState,
     folder: &str,
@@ -181,7 +183,8 @@ fn registration_refusal(
         })
         .flatten();
     match changeable {
-        Some(refusal) => crate::agent_spawn_preview::account_refusal(refusal),
+        Some(refusal) => crate::agent_spawn_preview::account_refusal(refusal)
+            .with_disposition(BackendFailureDispositionV1::RetrySame),
         None => error.into(),
     }
 }
