@@ -4,7 +4,6 @@ import { KeepWhole } from "@/components/common/KeepWhole";
 import { PairingCodePanel } from "@/components/settings/PairingCodePanel";
 import { ScanStep, Step } from "@/components/settings/PairingSteps";
 import { MobileNotice } from "@/components/settings/PhoneConnectionNotice";
-import { usePairingCodeState } from "@/components/settings/usePairingCodeState";
 import { type OneTimeCodes, useOneTimeCode } from "@/components/settings/useOneTimeCode";
 import { Button } from "@/components/ui/button";
 import { currentHubAlertRules } from "@/lib/hub/alertRules";
@@ -53,10 +52,8 @@ export function ServerPairStep({
 		}),
 		[profileId, name, onLeft],
 	);
-	const { code, failure, drawNew, removePhone } = useOneTimeCode(codes);
 	const readDevices = useCallback(() => devicesOf(profileId), [devicesOf, profileId]);
-	const state = usePairingCodeState(code, readDevices);
-	const taken = state.kind === "taken" || state.kind === "used" || state.kind === "paired";
+	const { code, state, taken, failure, drawNew, removePhone } = useOneTimeCode(codes, readDevices);
 	return (
 		<>
 			<div className="flex flex-col gap-2.5 pt-6">

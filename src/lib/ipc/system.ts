@@ -597,32 +597,22 @@ export const onHubRemovals = (callback: () => void): Promise<UnlistenFn> =>
 export type CodeWithdrawal = "withdrawn" | "redeemed" | "gone";
 
 /** Withdraw an unused code. A phone that used it can finish installing keys. */
-export const hubCodeWithdraw = (deviceId: string, oneTime: boolean) =>
-	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId, oneTime });
+export const hubCodeWithdraw = (deviceId: string) =>
+	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId });
 
 export interface PairingOffer {
-	/** QR로 그릴 문자열. `dure-hub:4?o=…`, or `dure-hub:3?o=…` for older phone
-	 *  apps. */
+	/** The one-time credential for the QR. Never log it. */
 	payload: string;
-	/** The phone's device. {@link hubDeviceRevoke} removes it, or takes back a
-	 *  one-time code nobody has redeemed. */
+	/** The device the hub reserves for the phone that redeems the code. */
 	device_id: string;
-	/** How long a one-time code is good for, and null for the other kind. */
-	redeemable_for_ms: number | null;
+	redeemable_for_ms: number;
 }
 
-/**
- * Draw the pairing code of one phone.
- *
- * A one-time code registers the phone that redeems it. Without `oneTime`, and
- * on a backend that cannot draw one, the device is registered **on each
- * call**, before any phone has the code.
- */
+/** Draw a one-time pairing code for this computer. */
 export const hubPairingOffer = (
 	deviceLabel: string,
 	advertisedAddress: string,
 	relayEndpoint: string,
-	oneTime: boolean,
 	sshHostIds: readonly string[],
 	inviteSsh: boolean,
 ) =>
@@ -630,7 +620,6 @@ export const hubPairingOffer = (
 		deviceLabel,
 		advertisedAddress,
 		relayEndpoint,
-		oneTime,
 		sshHostIds,
 		inviteSsh,
 	});

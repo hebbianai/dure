@@ -64,6 +64,10 @@ pub(super) fn now_ms() -> u64 {
 /// after the code was taken back would stay.
 const LAST_EXCHANGE: Duration = Duration::from_secs(90);
 
+/// How long a code with an invitation may still give a key, from when it was
+/// ready.
+pub(super) const INVITED_FOR: Duration = CODE_LIFETIME.saturating_add(LAST_EXCHANGE);
+
 /// How long to wait before taking back a code the last run left open: until it
 /// ended, `lives` after `ready`. All of `lives` from now if the clock was set
 /// back or a time is missing or nonsense, and never longer. An invitation is
@@ -132,7 +136,7 @@ impl OpenCodes {
                     (drawn, CODE_LIFETIME)
                 } else {
                     let ready = listed.invite_ready_at_ms.get(&id).copied();
-                    (ready, CODE_LIFETIME + LAST_EXCHANGE)
+                    (ready, INVITED_FOR)
                 };
                 // A crash mid-start left only the draw time. This start is
                 // now an upper bound. Keep it across more short runs. If the
