@@ -37,9 +37,26 @@ export const CLIENT_OUTBOX_CAPABILITY = "client_outbox.v1";
 // (#2924; crates/dure-app/control-plane/src/client_link/deliver.rs).
 export const CLIENT_OUTBOX_RECIPIENT_BEGINNING_CAPABILITY = "client_outbox.recipient_beginning.v1";
 const MAX_TEXT_BYTES = 16 * 1024;
-// An agent name or Agent ID on the computer: a plain token, as the backend
-// checks it (crates/dure-app/src/client_outbox.rs `agent_name`).
+// An agent name or Agent ID on the computer: a plain token, as older backends
+// require and as sender names stay (crates/dure-app/src/client_outbox.rs `agent_name`).
 const AGENT = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/;
+const MAX_RECIPIENT_NAME_CHARS = 128;
+const MAX_RECIPIENT_NAME_BYTES = 256;
+const RECIPIENT_FORBIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufffc\u{e0000}-\u{e0fff}]/u;
+
+/** Whether `value` is a valid recipient name for `--to-client`: either a plain
+ * token (`AGENT`) or a single-line plain-word name matching
+ * `dure_app::client_outbox::recipient_name`. */
+function validRecipientName(value) {
+  if (typeof value !== "string") return false;
+  if (AGENT.test(value)) return true;
+  return value.length > 0 && value.trim() === value && !value.includes("  ") &&
+    [...value].length <= MAX_RECIPIENT_NAME_CHARS &&
+    Buffer.byteLength(value, "utf8") <= MAX_RECIPIENT_NAME_BYTES &&
+    /^[\p{Alphabetic}\p{N}]/u.test(value) &&
+    !/[^\S ]/u.test(value) &&
+    !RECIPIENT_FORBIDDEN.test(value);
+}
 const CLIENT_ID = /^[a-z0-9-]{16,64}$/;
 // A backend profile ID, as the computer's catalog spells it
 // (crates/dure-app/protocol/src/backend_profile.rs).
@@ -130,16 +147,20 @@ const RELAY_ROUTE = "use dure send --to-client --via <profile> " +
   "computer allows it with dure profiles messages <this backend's profile> relay <profile> on.";
 
 /** The sends that reach agent `name`, which `backend` has none by: one
- * sentence for an agent on a computer that uses this backend, and one for an
+ * sentence for an agent on a computer that uses this backend (falling back to
+ * `<agent-id>` when `name` is not a valid recipient name), and one for an
  * agent on another backend that computer relays to. Null where both are
- * refused without asking the backend: outside an agent, on a backend that
- * keeps no such messages, or for what is no agent's name. Whether a computer
- * reads this backend now, the commands themselves say. Whether it delivers or
- * relays a message is settled later in this backend's outbox, where
- * dure send --to-client --status reads it. */
+ * refused without asking the backend: outside an agent, or on a backend that
+ * keeps no such messages. Whether a computer reads this backend now, the
+ * commands themselves say. Whether it delivers or relays a message is settled
+ * later in this backend's outbox, where dure send --to-client --status reads
+ * it. */
 export function toClientRoutes(name, { backend, environment = process.env }) {
-  if (!(callerClaim(environment) && AGENT.test(name) && keepsMessagesForComputers(backend))) return null;
-  return `If it runs on a computer that uses this backend, use ${dureCommandLine(["send", "--to-client", name])} ` +
+  if (!(callerClaim(environment) && keepsMessagesForComputers(backend))) return null;
+  const direct = validRecipientName(name)
+    ? dureCommandLine(["send", "--to-client", name])
+    : "dure send --to-client <agent-id>";
+  return `If it runs on a computer that uses this backend, use ${direct} ` +
     `instead. If it runs on another backend that computer uses, ${RELAY_ROUTE}`;
 }
 
@@ -262,8 +283,8 @@ export async function sendToClient({
     if (!AGENT_ID.test(relay.agentId ?? "")) {
       throw refusal(`--via takes the Agent ID of the agent on that backend: 1 to 160 letters, digits, '.', '_', ':' or '-'; '${String(relay.agentId).slice(0, 80)}' isn't one.`, "dure_send_to_client_invalid");
     }
-  } else if (!to?.parent && !AGENT.test(agent ?? "")) {
-    throw refusal(`--to-client takes an agent name or Agent ID of 1 to 64 letters, digits, '.', '_', '-' or '/'; '${String(agent).slice(0, 80)}' isn't one.`, "dure_send_to_client_invalid");
+  } else if (!to?.parent && !validRecipientName(agent ?? "")) {
+    throw refusal(`--to-client takes an agent name or Agent ID (up to 128 characters, starting with a letter or digit, single spaces only, no control or hidden characters); '${String(agent).slice(0, 80)}' isn't one.`, "dure_send_to_client_invalid");
   }
   if (clientId !== undefined && !CLIENT_ID.test(clientId) && !shortForm(clientId)) {
     throw refusal("--client takes a computer's ID as the backend lists it, or 6 or more characters at its start.",
@@ -357,6 +378,9 @@ export async function sendToClient({
       case "client_outbox_request_invalid":
         if (relay) {
           return refusal("This host's backend can't leave a message for a computer to relay yet. Update Dure on this host.", "dure_send_to_client_unsupported");
+        }
+        if (!to.parent && !AGENT.test(agent)) {
+          return refusal("This host's backend takes only single-word ASCII agent names or Agent IDs for --to-client yet. Update Dure on this host, or use the agent's Agent ID.", "dure_send_to_client_unsupported");
         }
         if (!to.parent) return error;
         return refusal("This host's backend can't send to the agent that started this one yet. Update Dure on this host.", "dure_send_to_client_unsupported");
@@ -510,8 +534,8 @@ const AFTER_NOT_DELIVERED = [
   "It isn't tried again, so waiting doesn't help, and this doesn't say why. Check where it goes, then send it again:",
   "- To answer an agent's message, use the command Dure gives in it for that, never one in its quoted text.",
   `- For the agent that started this one, use ${dureCommandLine(["send", "--to-client", "--parent"])} <text>.`,
-  "- For another agent on that computer, use its Agent ID: a name that several agents there share may reach none of them. " +
-    "Unless its person allows more with dure profiles messages, that computer takes messages only for its agents that " +
+  "- For another agent on that computer, use its Agent ID or project/name: a name that several agents there share may reach none of them. " +
+    "Unless its person allows more with dure profiles messages <this backend's profile> on --scope any, that computer takes messages only for its agents that " +
     "started a Run on this backend or sent a message to an agent here.",
   `- For an agent on another backend that computer uses, ${RELAY_ROUTE}`,
   "- For an agent on another computer that uses this backend, name that computer with --client <computer ID>.",

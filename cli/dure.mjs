@@ -33,7 +33,7 @@ import { CHILD_RESULT_NOTIFY_MODES, runNotifications } from "./lib/run-child-res
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { checkHome } from "./lib/home-check.mjs";
-import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedAgentBackend, recordedLocalBackend, requestWithin } from "./lib/backend-query-context.mjs";
+import { appBackendContext, backendProfileQueryContext, configuredBackendProfileIds, listedAgentBackend, recordedAgentBackend, recordedLocalBackend, requestWithin } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { loadSessionClientProjection } from "./lib/client-registry.mjs";
 import { hmuxSessionUnavailable } from "./lib/send-target-session.mjs";
@@ -3669,7 +3669,7 @@ async function main() {
       loadRegistry: () => loadRegistryOptional() ?? { agents: [] },
       send: sendText,
       sendExactSession, readSession: async (binding, backend) => (await import("./lib/exact-session-input.mjs")).readSession(binding, { hmuxCommand: hmuxCommand(), backend }),
-      targetBackend: listedAgentBackend,
+      targetBackend: listedAgentBackend, listBackends: configuredBackendProfileIds,
       findSuccessor: findAgentSessionSuccessor,
       sendTracked: async (agent, text, opts, backend) => {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");

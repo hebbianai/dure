@@ -23,10 +23,10 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use dure_app::{
-    AgentIdV1, AgentRecordV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1,
-    ClientLinkConsentV1, ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkRunV1,
-    ClientLinkScopeV1, ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1,
-    ClientOutboxRecipientV1, DomainStore,
+    AgentIdV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1, ClientLinkConsentV1,
+    ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkRunV1, ClientLinkScopeV1,
+    ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1, ClientOutboxRecipientV1,
+    DomainStore, agent_name_key,
 };
 use tokio::time::Instant;
 
@@ -249,6 +249,10 @@ pub(crate) enum Decision {
 /// Who an entry's recipient is here.
 enum Recipient {
     Agent(AgentIdV1),
+    /// A stopped agent whose close admits a successor (`dure stop --keep`).
+    /// An entry for it waits in its lane when no live namesake exists, and is
+    /// looked up again so a live namesake started meanwhile takes it.
+    Stopped(AgentIdV1),
     /// An agent that may be launching. An entry for it waits in its lane, and
     /// is looked up again: by then its name may go to another agent.
     Launching(AgentIdV1),
@@ -326,7 +330,11 @@ pub(crate) async fn decide(
                 held.recipient = Some(agent_id.clone());
                 agent_id
             }
-            Ok(Recipient::Launching(agent_id) | Recipient::Leaving(agent_id)) => agent_id,
+            Ok(
+                Recipient::Stopped(agent_id)
+                | Recipient::Launching(agent_id)
+                | Recipient::Leaving(agent_id),
+            ) => agent_id,
             Ok(Recipient::NotHere) => {
                 return keep(
                     state,
@@ -589,14 +597,14 @@ async fn recorded_parent(
 }
 
 /// The agent the remote names, as this computer finds it: an exact Agent ID
-/// first, then the one agent with that name, only among agents that run or
-/// can resume, and only those the consent opens up. With none of those, the
-/// one with that name that may be launching, then the one being removed.
-/// When no agent the consent opens up has that name, the beginning of an
-/// Agent ID, as `dure` text shows one (#2924), reaches the one agent the
-/// consent opens up that it fits, whether it runs, may be launching or is
-/// being removed; one that fits several reaches nobody, as one that fits
-/// none does.
+/// first, then the one live agent with that display or given name (preferring
+/// active agents over launching, then stopped-with-keep, then leaving),
+/// and only those the consent opens up. When no direct name matches and the
+/// selector has `project/name`, matching agents are filtered to that project's
+/// display name. When still none matches, the beginning of an Agent ID, as
+/// `dure` text shows one (#2924), reaches the one agent the consent opens up
+/// that it fits, whether it runs, is stopped, may be launching or is being
+/// removed; one that fits several reaches nobody, as one that fits none does.
 /// `Err` when the store can't be read now.
 async fn resolve(
     state: &ServiceState,
@@ -619,10 +627,46 @@ async fn resolve(
             found => return Ok(found),
         }
     }
-    let named_here = state.store.agents_named(named).await.map_err(|_| ())?;
+    let project_split = named.rsplit_once('/').and_then(|(project, local)| {
+        let (project_key, local_key) = (agent_name_key(project), agent_name_key(local));
+        (!project_key.is_empty() && !local_key.is_empty()).then_some((project_key, local))
+    });
+    let (named_here, by_local_name) = state
+        .store
+        .agents_named_with_fallback(named, project_split.as_ref().map(|(_, local)| *local))
+        .await
+        .map_err(|_| ())?;
     let Some(mut fits) = in_scope(state, consent, named_here).await? else {
         return Ok(Recipient::NotHere);
     };
+    if fits.iter().all(Vec::is_empty)
+        && let Some((project_key, _)) = project_split
+        && !by_local_name.is_empty()
+    {
+        let mut in_project = Vec::new();
+        for chunk in by_local_name.chunks(500) {
+            let origins = state.store.agent_origins(chunk).await.map_err(|_| ())?;
+            for origin in origins {
+                if origin
+                    .project_name
+                    .as_deref()
+                    .is_some_and(|display| agent_name_key(display) == project_key)
+                {
+                    in_project.push(origin.agent_id);
+                    if in_project.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
+                        break;
+                    }
+                }
+            }
+            if in_project.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
+                break;
+            }
+        }
+        let Some(project_fits) = in_scope(state, consent, in_project).await? else {
+            return Ok(Recipient::NotHere);
+        };
+        fits = project_fits;
+    }
     if fits.iter().all(Vec::is_empty)
         && let Some(beginning) = agent_id_beginning(named)
     {
@@ -636,34 +680,42 @@ async fn resolve(
             _ => return Ok(Recipient::NotHere),
         };
     }
-    let [found, launching, leaving] = fits;
+    let [active, launching, stopped, leaving] = fits;
     Ok(
-        match (found.as_slice(), launching.as_slice(), leaving.as_slice()) {
-            ([agent_id], _, _) => Recipient::Agent(agent_id.clone()),
-            ([], [agent_id], _) => Recipient::Launching(agent_id.clone()),
-            ([], [], [agent_id]) => Recipient::Leaving(agent_id.clone()),
+        match (
+            active.as_slice(),
+            launching.as_slice(),
+            stopped.as_slice(),
+            leaving.as_slice(),
+        ) {
+            ([agent_id], _, _, _) => Recipient::Agent(agent_id.clone()),
+            ([], [agent_id], _, _) => Recipient::Launching(agent_id.clone()),
+            ([], [], [agent_id], _) => Recipient::Stopped(agent_id.clone()),
+            ([], [], [], [agent_id]) => Recipient::Leaving(agent_id.clone()),
             _ => Recipient::NotHere,
         },
     )
 }
 
-/// The agents among `records` the consent opens up: those that run or can
-/// resume, those that may be launching and those being removed. `None` for
-/// a full page, where more may fit, which then names none of them.
+/// The agents among `agent_ids` the consent opens up: those that run or rest,
+/// those that may be launching, those stopped with a resumable close, and those
+/// being removed. `None` for a full page, where more may fit, which then names
+/// none of them.
 async fn in_scope(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
-    records: Vec<AgentRecordV1>,
-) -> Result<Option<[Vec<AgentIdV1>; 3]>, ()> {
-    if records.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
+    agent_ids: Vec<AgentIdV1>,
+) -> Result<Option<[Vec<AgentIdV1>; 4]>, ()> {
+    if agent_ids.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
         return Ok(None);
     }
-    let mut fits: [Vec<AgentIdV1>; 3] = Default::default();
-    for record in records {
-        match reachable_in_scope(state, consent, record.agent_id).await? {
+    let mut fits: [Vec<AgentIdV1>; 4] = Default::default();
+    for agent_id in agent_ids {
+        match reachable_in_scope(state, consent, agent_id).await? {
             Recipient::Agent(agent_id) => fits[0].push(agent_id),
             Recipient::Launching(agent_id) => fits[1].push(agent_id),
-            Recipient::Leaving(agent_id) => fits[2].push(agent_id),
+            Recipient::Stopped(agent_id) => fits[2].push(agent_id),
+            Recipient::Leaving(agent_id) => fits[3].push(agent_id),
             Recipient::NotHere => {}
         }
     }
@@ -739,7 +791,7 @@ async fn reachable(state: &ServiceState, agent_id: AgentIdV1) -> Result<Recipien
             Recipient::Agent(agent_id)
         }
         AgentRuntimeObservedV1::Closed { owner, .. } if owner.admits_successor() => {
-            Recipient::Agent(agent_id)
+            Recipient::Stopped(agent_id)
         }
         AgentRuntimeObservedV1::Closed { .. } => Recipient::Leaving(agent_id),
         AgentRuntimeObservedV1::Unmanaged if busy => Recipient::Launching(agent_id),

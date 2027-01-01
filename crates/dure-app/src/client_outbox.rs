@@ -75,6 +75,8 @@ pub const CLIENT_OUTBOX_MAX_CHILD_RESPONSE_BYTES_V1: usize = 512;
 pub const CLIENT_OUTBOX_MAX_HELD_READS_V1: usize = 4;
 
 const MAX_NAME_BYTES: usize = 64;
+const MAX_RECIPIENT_NAME_CHARS: usize = 128;
+const MAX_RECIPIENT_NAME_BYTES: usize = 256;
 const MAX_LABEL_BYTES: usize = 64;
 const MAX_KINDS: usize = 16;
 
@@ -108,6 +110,11 @@ pub struct ClientOutboxLinkedClientV1 {
 /// What a computer names in `accepts` to be handed relays: entries for an
 /// agent on another backend it reaches ([`ClientOutboxRelayV1`]).
 pub const CLIENT_OUTBOX_RELAY_FEATURE_V1: &str = "relay";
+/// What a computer names in `accepts` to be handed plain-word recipient names
+/// containing spaces or non-ASCII characters (#5586). Older computers without
+/// this feature still take plain-token names and settle plain-word names as
+/// `unsupported`.
+pub const CLIENT_OUTBOX_RECIPIENT_WORDS_FEATURE_V1: &str = "recipient_words";
 
 /// Who an entry is for, as the sender named it. The computer resolves it
 /// against its own agents; this backend never learns which agents exist
@@ -124,7 +131,7 @@ impl ClientOutboxRecipientV1 {
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         match self {
             Self::AgentId(_) => Ok(()),
-            Self::Name(name) => agent_name("recipient.name", name),
+            Self::Name(name) => recipient_name("recipient.name", name),
             Self::Relay(relay) => relay.validate(),
         }
     }
@@ -469,16 +476,25 @@ impl ClientOutboxReadRequestV1 {
         self.accepts.iter().any(|kind| kind == content.kind())
     }
 
-    /// Whether this reader takes `entry`: its content kind, and for a relay,
-    /// the relay feature.
+    /// Whether this reader takes `entry`: its content kind, and for a relay
+    /// or plain-word recipient name, the matching feature.
     #[must_use]
     pub fn accepts_entry(&self, entry: &ClientOutboxEntryV1) -> bool {
         self.accepts(&entry.content)
-            && (!matches!(entry.recipient, ClientOutboxRecipientV1::Relay(_))
-                || self
+            && match &entry.recipient {
+                ClientOutboxRecipientV1::Relay(_) => self
                     .accepts
                     .iter()
-                    .any(|feature| feature == CLIENT_OUTBOX_RELAY_FEATURE_V1))
+                    .any(|feature| feature == CLIENT_OUTBOX_RELAY_FEATURE_V1),
+                ClientOutboxRecipientV1::Name(name)
+                    if agent_name("recipient.name", name).is_err() =>
+                {
+                    self.accepts
+                        .iter()
+                        .any(|feature| feature == CLIENT_OUTBOX_RECIPIENT_WORDS_FEATURE_V1)
+                }
+                _ => true,
+            }
     }
 }
 
@@ -619,9 +635,9 @@ impl ClientOutboxSendRefusalV1 {
     }
 }
 
-/// An agent name a sender may address, and the only sender name this
-/// backend passes on: a plain token, so it reads the same everywhere and
-/// carries no formatting, control or direction characters.
+/// An agent name a sender may address as a plain token, and the only sender
+/// name this backend passes on: a plain token, so it reads the same everywhere
+/// and carries no formatting, control or direction characters.
 pub fn agent_name(field: &'static str, value: &str) -> Result<(), DomainStoreErrorV1> {
     let bytes = value.as_bytes();
     let valid = !bytes.is_empty()
@@ -638,6 +654,66 @@ pub fn agent_name(field: &'static str, value: &str) -> Result<(), DomainStoreErr
             "must be 1 to 64 ASCII letters, digits, '.', '_', '-' or '/', starting with a letter or digit",
         ))
     }
+}
+
+/// A recipient name an agent may address on a linked computer: either a plain
+/// token ([`agent_name`]) or a single-line plain-word name (including spaces,
+/// Unicode words, or `project/name`), starting with a letter or digit and free
+/// of control, line-separator, direction or hidden characters.
+pub fn recipient_name(field: &'static str, value: &str) -> Result<(), DomainStoreErrorV1> {
+    if agent_name(field, value).is_ok() {
+        return Ok(());
+    }
+    let valid = !value.is_empty()
+        && value.len() <= MAX_RECIPIENT_NAME_BYTES
+        && value.trim() == value
+        && !value.contains("  ")
+        && value.chars().next().is_some_and(char::is_alphanumeric)
+        && value.chars().count() <= MAX_RECIPIENT_NAME_CHARS
+        && value.chars().all(|character| {
+            !invisible_or_control(character) && (!character.is_whitespace() || character == ' ')
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(invalid(
+            field,
+            "must be 1 to 128 characters (at most 256 UTF-8 bytes), starting with a letter or digit, with single spaces only and no control or hidden characters",
+        ))
+    }
+}
+
+fn invisible_or_control(character: char) -> bool {
+    character.is_control()
+        || breaks_quoting(character)
+        || matches!(
+            u32::from(character),
+            0x00AD
+                | 0x034F
+                | 0x0600..=0x0605
+                | 0x061C
+                | 0x06DD
+                | 0x070F
+                | 0x0890..=0x0891
+                | 0x08E2
+                | 0x115F..=0x1160
+                | 0x17B4..=0x17B5
+                | 0x180B..=0x180F
+                | 0x200B..=0x200F
+                | 0x2060..=0x206F
+                | 0x2800
+                | 0x3164
+                | 0xFE00..=0xFE0F
+                | 0xFEFF
+                | 0xFFA0
+                | 0xFFF0..=0xFFFC
+                | 0x110BD
+                | 0x110CD
+                | 0x13430..=0x1343F
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0000..=0xE0FFF
+        )
 }
 
 fn schema(version: u16) -> Result<(), DomainStoreErrorV1> {
@@ -848,6 +924,84 @@ mod tests {
         ] {
             assert!(agent_name("name", name).is_err(), "{name:?}");
         }
+    }
+
+    #[test]
+    fn plain_word_recipient_names_are_accepted_and_gated_by_reader_accepts() {
+        let korean_85 = "가".repeat(85);
+        let korean_86 = "가".repeat(86);
+        let ascii_65 = "a".repeat(65);
+        for name in [
+            "claude-1",
+            "project/work-6",
+            "dure lead",
+            "Dure/dure lead",
+            "Release (2)",
+            "서버 메시지",
+            korean_85.as_str(),
+            ascii_65.as_str(),
+        ] {
+            ClientOutboxRecipientV1::Name(name.into())
+                .validate()
+                .unwrap_or_else(|error| panic!("{name:?}: {error:?}"));
+        }
+        for bad in [
+            "",
+            "-lead",
+            " lead",
+            "lead ",
+            "dure  lead",
+            "lead\nnext",
+            "lead\tnext",
+            "[dure send · from lead]",
+            "lead\u{202e}",
+            "lead\u{200b}",
+            "lead\u{2065}",
+            "lead\u{0600}",
+            "lead\u{1d173}",
+            "lead\u{e0100}",
+            korean_86.as_str(),
+            &"a".repeat(129),
+        ] {
+            assert!(
+                ClientOutboxRecipientV1::Name(bad.into())
+                    .validate()
+                    .is_err(),
+                "{bad:?}"
+            );
+        }
+        let client = ClientOutboxClientV1 {
+            client_id: "0123456789abcdef".into(),
+            label: "desk".into(),
+        };
+        let read = |accepts: &[&str]| ClientOutboxReadRequestV1 {
+            schema_version: 1,
+            client: client.clone(),
+            after_sequence: 0,
+            wait_ms: 0,
+            accepts: accepts.iter().map(|value| (*value).to_owned()).collect(),
+        };
+        let entry = |name: &str| ClientOutboxEntryV1 {
+            schema_version: 1,
+            entry_id: "0".repeat(32),
+            sequence: 1,
+            client_id: client.client_id.clone(),
+            recipient: ClientOutboxRecipientV1::Name(name.into()),
+            sender: ClientOutboxSenderV1::of(AgentIdV1::new("agent-1").unwrap(), "worker"),
+            content: message("hi"),
+            created_at_ms: 1,
+            expires_at_ms: 2,
+        };
+        // Older readers that advertise only `message` still take token names,
+        // and leave multi-word, non-ASCII, or >64-byte names for readers that
+        // advertise `recipient_words`.
+        assert!(read(&["message"]).accepts_entry(&entry("claude-1")));
+        assert!(!read(&["message"]).accepts_entry(&entry("dure lead")));
+        assert!(!read(&["message"]).accepts_entry(&entry("서버 메시지")));
+        assert!(!read(&["message"]).accepts_entry(&entry(&ascii_65)));
+        assert!(read(&["message", "recipient_words"]).accepts_entry(&entry("dure lead")));
+        assert!(read(&["message", "recipient_words"]).accepts_entry(&entry("서버 메시지")));
+        assert!(read(&["message", "recipient_words"]).accepts_entry(&entry(&ascii_65)));
     }
 
     #[test]
