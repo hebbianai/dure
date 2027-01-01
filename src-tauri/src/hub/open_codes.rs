@@ -59,18 +59,30 @@ pub(super) fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
+/// How long a phone that an invitation let in just before its end may take to
+/// get its key: `PAIRING_EXCHANGE_BUDGET` of `hmux-client`. A key that came
+/// after the code was taken back would stay.
+const LAST_EXCHANGE: Duration = Duration::from_secs(90);
+
+/// How long to wait before taking back a code the last run left open: until it
+/// ended, `lives` after `ready`, and never longer than a whole lifetime from
+/// now, also when the clock was set back or a time is missing or nonsense.
+///
 /// Hmux starts its own five minutes at PairingSession::new, after setup
-/// and before printing the payload. The app's 20 s receive timeout starts
-/// only after spawn. Counting from receipt covers the whole startup gap.
-/// A crash before receipt leaves no upper bound earlier than this restart.
-fn recovery_wait(drawn: Option<u64>, ready: Option<u64>, now: u64) -> Duration {
+/// and before printing the payload, by the same clock. The app's 20 s receive
+/// timeout starts only after spawn. Counting from receipt covers the whole
+/// startup gap. A crash before receipt leaves no upper bound earlier than this
+/// restart.
+fn recovery_wait(drawn: Option<u64>, ready: Option<u64>, lives: Duration, now: u64) -> Duration {
     let (Some(drawn), Some(ready)) = (drawn, ready) else {
         return CODE_LIFETIME;
     };
-    if drawn == 0 || ready < drawn {
+    if drawn == 0 || ready < drawn || now < ready {
         return CODE_LIFETIME;
     }
-    CODE_LIFETIME.saturating_sub(Duration::from_millis(now.saturating_sub(ready)))
+    lives
+        .saturating_sub(Duration::from_millis(now - ready))
+        .min(CODE_LIFETIME)
 }
 
 impl OpenCodes {
@@ -117,10 +129,11 @@ impl OpenCodes {
             .into_iter()
             .map(|id| {
                 let drawn = listed.drawn_at_ms.get(&id).copied();
-                let ready = if listed.hub_only.contains(&id) {
-                    drawn
+                let (ready, lives) = if listed.hub_only.contains(&id) {
+                    (drawn, CODE_LIFETIME)
                 } else {
-                    listed.invite_ready_at_ms.get(&id).copied()
+                    let ready = listed.invite_ready_at_ms.get(&id).copied();
+                    (ready, CODE_LIFETIME + LAST_EXCHANGE)
                 };
                 // A crash mid-start left only the draw time. This start is
                 // now an upper bound. Keep it across more short runs. If the
@@ -132,7 +145,7 @@ impl OpenCodes {
                         }
                     });
                 }
-                (id, recovery_wait(drawn, ready, now))
+                (id, recovery_wait(drawn, ready, lives, now))
             })
             .collect())
     }
@@ -154,7 +167,7 @@ mod tests {
     #[test]
     fn recovery_waits_only_for_the_remaining_lifetime() {
         let drawn = 1_800_000_000_000;
-        let wait = |ready, now| recovery_wait(Some(drawn), ready, now);
+        let wait = |ready, now| recovery_wait(Some(drawn), ready, CODE_LIFETIME, now);
         assert_eq!(
             wait(Some(drawn + 500), drawn + 120_000),
             Duration::from_millis(180_500)
@@ -163,7 +176,16 @@ mod tests {
         assert_eq!(wait(Some(drawn), drawn + 600_000), Duration::ZERO);
         assert_eq!(wait(Some(drawn), drawn - 1), CODE_LIFETIME);
         assert_eq!(wait(Some(u64::MAX), drawn), CODE_LIFETIME);
-        assert_eq!(recovery_wait(None, None, drawn), CODE_LIFETIME);
+        assert_eq!(
+            recovery_wait(None, None, CODE_LIFETIME, drawn),
+            CODE_LIFETIME
+        );
+        // A phone that was let in at the last moment still gets its key.
+        let invited =
+            |now| recovery_wait(Some(drawn), Some(drawn), CODE_LIFETIME + LAST_EXCHANGE, now);
+        assert_eq!(invited(drawn + 10_000), CODE_LIFETIME);
+        assert_eq!(invited(drawn + 300_000), LAST_EXCHANGE);
+        assert_eq!(invited(drawn + 390_000), Duration::ZERO);
         // A crash between recording the id and receiving the invitation.
         assert_eq!(wait(None, drawn + 240_000), CODE_LIFETIME);
         // Startup took two minutes. The invitation had five minutes of its own.
@@ -182,7 +204,7 @@ mod tests {
         assert_eq!(codes.left_open(start).unwrap()[0].1, CODE_LIFETIME);
         assert_eq!(
             codes.left_open(start + 240_000).unwrap()[0].1,
-            Duration::from_secs(60)
+            Duration::from_secs(60) + LAST_EXCHANGE
         );
     }
 
@@ -194,7 +216,7 @@ mod tests {
         codes.invite_started("phone").unwrap();
         let drawn = now_ms();
         let mut taken_back = None;
-        for start in [0, 120_000, 240_000] {
+        for start in [0, 120_000, 240_000, 360_000] {
             let restarted = OpenCodes::new(home.path());
             for (id, wait) in restarted.left_open(drawn + start).unwrap() {
                 if wait <= Duration::from_secs(120) {
@@ -203,7 +225,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(taken_back, Some(240_000));
+        assert_eq!(taken_back, Some(360_000));
         assert!(codes.all().unwrap().is_empty());
     }
 
