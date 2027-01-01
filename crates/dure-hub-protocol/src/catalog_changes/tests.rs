@@ -16,6 +16,13 @@ fn list(ids: &[u32]) -> HubCatalog {
     .unwrap()
 }
 
+fn known(reply: &mut HubCatalog) -> &mut Changes {
+    match reply.changes.as_mut() {
+        Some(Received::Known(changes)) => changes,
+        other => panic!("expected changes, not {other:?}"),
+    }
+}
+
 fn deliver(reply: &HubCatalog, base: Option<&HeldCatalog>) -> HeldCatalog {
     let bytes = catalog::encode(reply).unwrap();
     assemble(catalog::read(&mut bytes.as_slice()).unwrap(), base).unwrap()
@@ -30,9 +37,9 @@ fn removed_added_moved_and_cleared_parts_survive_the_wire() {
     assert_eq!(held.catalog, old);
     let mut current = list(&[3, 4, 1]);
     current.layout = None;
-    let (delta, next) = answer(&current, Mark("b".into()), Some(&snapshot)).unwrap();
+    let (mut delta, next) = answer(&current, Mark("b".into()), Some(&snapshot)).unwrap();
     assert_eq!(delta.chat_sessions.len(), 1);
-    let changes = delta.changes.as_ref().unwrap();
+    let changes = known(&mut delta);
     assert_eq!(changes.removed.len(), 1);
     assert!(changes.order.is_some());
     let held = deliver(&delta, Some(&held));
@@ -73,7 +80,7 @@ fn unknown_row_fields_drop_only_on_the_phone() {
     // A newer computer still sees exactly that row and hash.
     let (mut same, _) = answer(&next, Mark("b".into()), Some(&snapshot)).unwrap();
     same.chat_sessions.clear();
-    let changes = same.changes.as_mut().unwrap();
+    let changes = known(&mut same);
     changes.row_hashes.clear();
     changes.check = snapshot.check();
     assert_eq!(deliver(&same, Some(&held)).catalog, next);
@@ -160,4 +167,149 @@ fn only_work_names_its_list_and_debug_withholds_both_secrets() {
     let plain = encode_phone_hello_for("test", HubRequest::Catalog).unwrap();
     let plain: serde_json::Value = frame::read(&mut plain.as_slice(), MAX_HELLO_BYTES).unwrap();
     assert!(plain.get("list_changes").is_none() && plain.get("mark").is_none());
+}
+
+#[test]
+fn changes_this_phone_cannot_read_are_never_a_whole_list() {
+    let (whole, snapshot) = answer(&list(&[1, 2]), Mark("a".into()), None).unwrap();
+    let held = deliver(&whole, None);
+    let (same, _) = answer(&list(&[1, 2]), Mark("b".into()), Some(&snapshot)).unwrap();
+    for (field, later) in [
+        ("removed", json!([{"future_kind": ["box", "1"]}])),
+        ("order", json!([{"future_kind": ["box", "1"]}])),
+        ("layout", json!({"moved": []})),
+        ("rest", json!("later")),
+        ("mark", json!(7)),
+    ] {
+        let mut wire = json!(same);
+        wire["changes"][field] = later;
+        let wire = serde_json::from_value(wire).expect("the list itself stays readable");
+        assert!(assemble(wire, Some(&held)).is_none(), "{field}");
+    }
+}
+
+/// Phones that are out read this form. Its hashes were worked out apart from
+/// this code: SHA-256 over JSON with sorted keys, in base64 without padding.
+/// A change that breaks this test sends every such phone back to whole lists.
+#[test]
+fn the_answer_on_the_wire_stays_as_released() {
+    let pinned = json!({
+        "changes": {
+            "base": "a",
+            "mark": "b",
+            "row_hashes": [
+                "2+WFvYCuaBykMmMR2kRW+UJNySxsi+6QVNMvH7V3uoc",
+                "PaK3GlPo3n5Q0hBATcVxWMyFHutjHgtfgLQqen7ANm0"
+            ],
+            "removed": [
+                {
+                    "chat": [
+                        "box",
+                        "old"
+                    ]
+                }
+            ],
+            "order": [
+                {
+                    "terminal": [
+                        "box",
+                        "w",
+                        "two"
+                    ]
+                },
+                {
+                    "terminal": [
+                        "box",
+                        "w",
+                        "one"
+                    ]
+                },
+                {
+                    "chat": [
+                        "box",
+                        "new"
+                    ]
+                }
+            ],
+            "layout": {
+                "changed": "O3vlLEEuIN8vh4Cz8sL/0O9zSC9TYcPXzLs5QD8Zm+Q"
+            },
+            "rest": "same",
+            "check": "9BVlWbJAOFoQHWp439q8r86VZ7OOet82Hv97g7Gqm8E"
+        },
+        "hub_catalog_version": 5,
+        "now_unix_ms": 2,
+        "sessions": [
+            {
+                "session_id": "one",
+                "session_name": null,
+                "display_title": "Running tests",
+                "workspace_id": "w",
+                "session_class": "agent",
+                "lifecycle": "running",
+                "provider_id": "codex",
+                "runner_principal": "p",
+                "runner_instance": "i",
+                "channel_epoch": "c",
+                "host_instance_id": "h",
+                "terminal_epoch": "t",
+                "capabilities": [],
+                "launch_program": null,
+                "box_id": "box",
+                "box_label": "Laptop"
+            }
+        ],
+        "unreachable": [],
+        "chat_sessions": [
+            {
+                "agent_id": "new",
+                "provider_id": "codex",
+                "box_id": "box",
+                "box_label": "Laptop"
+            }
+        ],
+        "layout": {
+            "placements": {
+                "one": {
+                    "desktop": "Work",
+                    "project": "dure",
+                    "order": 0
+                },
+                "two": {
+                    "desktop": "Work",
+                    "project": "dure",
+                    "order": 1,
+                    "branch": "main"
+                }
+            },
+            "desktop_order": [
+                "Work"
+            ]
+        }
+    });
+    let list = |sessions: serde_json::Value, chats: serde_json::Value| -> HubCatalog {
+        serde_json::from_value(json!({
+            "hub_catalog_version": 5, "now_unix_ms": 2, "unreachable": [],
+            "sessions": sessions, "chat_sessions": chats
+        }))
+        .unwrap()
+    };
+    let now_one = pinned["sessions"][0].clone();
+    let (mut old_one, mut two) = (now_one.clone(), now_one.clone());
+    old_one["display_title"] = json!("Starting");
+    two["session_id"] = json!("two");
+    two["display_title"] = json!("Reading");
+    let new_chat = pinned["chat_sessions"][0].clone();
+    let mut old_chat = new_chat.clone();
+    old_chat["agent_id"] = json!("old");
+    let before = list(json!([old_one, two]), json!([old_chat]));
+    let mut after = list(json!([two, now_one]), json!([new_chat]));
+    after.layout = serde_json::from_value(pinned["layout"].clone()).unwrap();
+
+    let (whole, snapshot) = answer(&before, Mark("a".into()), None).unwrap();
+    let held = deliver(&whole, None);
+    let (reply, _) = answer(&after, Mark("b".into()), Some(&snapshot)).unwrap();
+    assert_eq!(json!(reply), pinned);
+    let received = assemble(serde_json::from_value(pinned).unwrap(), Some(&held)).unwrap();
+    assert_eq!(received.catalog, after);
 }

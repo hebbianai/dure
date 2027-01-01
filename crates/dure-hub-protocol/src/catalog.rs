@@ -1085,7 +1085,7 @@ pub struct UnreachableBox {
 pub struct HubCatalog {
     /// Only for a phone that asked for changes to its saved list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub changes: Option<crate::catalog_changes::Changes>,
+    pub changes: Option<crate::catalog_changes::Received>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_spawn: Option<crate::agent_spawn::AgentSpawnCapability>,
     pub hub_catalog_version: u16,

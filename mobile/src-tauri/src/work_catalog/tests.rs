@@ -51,6 +51,54 @@ fn overlapping_reads_use_their_own_base_in_both_orders() {
 }
 
 #[test]
+fn a_layout_that_goes_back_while_another_read_is_out_is_saved_again() {
+    let cache = Catalogs::default();
+    let snapshot = start(&cache);
+    let begin = || cache.begin("computer", "token", None);
+    let (first, second) = (begin(), begin());
+    let mut moved = json!(sample("b", None).0);
+    moved["layout"]["desktop_order"] = json!(["Elsewhere"]);
+    moved.as_object_mut().unwrap().remove("changes");
+    let moved = serde_json::from_value(moved).unwrap();
+    let (moved, _) = answer(&moved, Mark("b".into()), Some(&snapshot)).unwrap();
+    let mut saved = Vec::new();
+    for (read, wire) in [(&first, moved), (&second, sample("c", Some(&snapshot)).0)] {
+        let held = receive(read, wire);
+        let layout = held.catalog.layout.clone().unwrap();
+        assert!(read.keep(held, || {
+            saved.push(layout.desktop_order);
+            true
+        }));
+    }
+    assert_eq!(saved, [["Elsewhere"], ["Work"]]);
+}
+
+#[test]
+fn changes_this_phone_cannot_read_lead_to_the_whole_list() {
+    let cache = Catalogs::default();
+    let snapshot = start(&cache);
+    let mut later = json!(sample("b", Some(&snapshot)).0);
+    later["changes"]["removed"] = json!([{"future_kind": ["box", "1"]}]);
+    let read = cache.begin("computer", "token", None);
+    let mut asked = Vec::new();
+    let (_, held) = read
+        .fetch(|request| {
+            let whole = matches!(request, Request::Whole);
+            asked.push(whole);
+            let list = if whole {
+                json!({"hub_catalog_version": 5, "sessions": [], "unreachable": []})
+            } else {
+                later.clone()
+            };
+            Ok(((), serde_json::from_value(list).unwrap()))
+        })
+        .unwrap();
+    assert_eq!(asked, [false, true]);
+    assert!(held.catalog.chat_sessions.is_empty());
+    assert!(cache.begin("computer", "token", None).disabled);
+}
+
+#[test]
 fn a_bad_check_retries_once_and_only_this_computer_stops_asking() {
     let cache = Catalogs::default();
     let snapshot = start(&cache);

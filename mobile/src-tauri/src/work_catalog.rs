@@ -119,7 +119,12 @@ impl Read<'_> {
             return false;
         }
         pairing.kept = self.serial;
-        if held.layout_changed || pairing.retry_layout {
+        // Another read may have saved a different layout since this one began.
+        let other_layout = pairing
+            .list
+            .as_ref()
+            .is_none_or(|now| now.catalog.layout != held.catalog.layout);
+        if held.layout_changed || other_layout || pairing.retry_layout {
             pairing.retry_layout = !remember_layout();
         }
         if !disabled {

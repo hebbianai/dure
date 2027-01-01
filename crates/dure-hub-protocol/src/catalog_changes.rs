@@ -52,6 +52,23 @@ pub struct Changes {
     check: String,
 }
 
+/// The part as it arrived. A later computer may send one this phone can't read,
+/// such as a new kind of row. That is a failed check, never an absent part: the
+/// few rows beside it would pass for the whole list.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Received {
+    Known(Changes),
+    Unreadable,
+}
+
+impl<'de> Deserialize<'de> for Received {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let part = serde_json::Value::deserialize(input)?;
+        Ok(serde_json::from_value(part).map_or(Self::Unreadable, Self::Known))
+    }
+}
+
 /// The complete list's identities and hashes in display order. Never holds a row.
 pub struct Snapshot {
     pub mark: Mark,
@@ -221,7 +238,7 @@ pub fn answer(
     }
     changes.check = snapshot.check();
     reply.now_unix_ms = list.now_unix_ms;
-    reply.changes = Some(changes);
+    reply.changes = Some(Received::Known(changes));
     Some((reply, snapshot))
 }
 
@@ -241,12 +258,16 @@ impl HeldCatalog {
 /// Apply to precisely the list named by the request. None asks for a fresh
 /// whole list. An unmarked answer is already whole, even from an older hub.
 pub fn assemble(mut reply: HubCatalog, held: Option<&HeldCatalog>) -> Option<HeldCatalog> {
-    let Some(changes) = reply.changes.take() else {
-        return Some(HeldCatalog {
-            catalog: reply,
-            layout_changed: true,
-            snapshot: None,
-        });
+    let changes = match reply.changes.take() {
+        Some(Received::Known(changes)) => changes,
+        Some(Received::Unreadable) => return None,
+        None => {
+            return Some(HeldCatalog {
+                catalog: reply,
+                layout_changed: true,
+                snapshot: None,
+            });
+        }
     };
     if changes.row_hashes.len() != reply.sessions.len() + reply.chat_sessions.len() {
         return None;
