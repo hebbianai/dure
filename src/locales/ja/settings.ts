@@ -38,6 +38,7 @@ export const settings: Record<string, string> = {
 	"settings.issues.missingSignIn": "保存したログイン情報が見つからず、{address} へのアクセスを取り消せませんでした。課題トラッカーでアクセスを取り消してください。",
 	"settings.apps.unsaved": "Dure がこの変更を保存するまで、アクセスは停止されます。終了後にアクセスが復活しないように、システムのキーストアのロックを解除してください。",
 	"settings.apps.saveNow": "今すぐ保存",
+	"settings.apps.accessSaved": "アクセス権の変更を保存しました",
 	"settings.apps.duplicate": "このアカウントはすでに接続されています。",
 	"settings.apps.unavailable": "アプリの接続を更新できませんでした。もう一度お試しください。",
 	"settings.mail.title": "メール",

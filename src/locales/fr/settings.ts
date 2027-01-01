@@ -38,6 +38,7 @@ export const settings: Record<string, string> = {
 	"settings.issues.missingSignIn": "Les informations de connexion enregistrées sont introuvables. Révoquez l’accès à {address} dans le service de suivi des tickets.",
 	"settings.apps.unsaved": "L’accès est suspendu jusqu’à ce que Dure puisse enregistrer cette modification. Pour éviter que l’accès soit rétabli après avoir quitté Dure, déverrouillez le trousseau du système.",
 	"settings.apps.saveNow": "Enregistrer maintenant",
+	"settings.apps.accessSaved": "Modifications des accès enregistrées",
 	"settings.apps.duplicate": "Ce compte est déjà connecté.",
 	"settings.apps.unavailable": "Impossible de mettre à jour les connexions aux applications. Réessayez.",
 	"settings.mail.title": "Messagerie",

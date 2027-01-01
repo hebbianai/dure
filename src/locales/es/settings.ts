@@ -38,6 +38,7 @@ export const settings: Record<string, string> = {
 	"settings.issues.missingSignIn": "No se encontró el inicio de sesión guardado y no se pudo revocar el acceso a {address}. Revócalo en tu servicio de seguimiento de incidencias.",
 	"settings.apps.unsaved": "El acceso está en pausa hasta que Dure pueda guardar este cambio. Para que no se restablezca al salir, desbloquea el almacén de claves del sistema.",
 	"settings.apps.saveNow": "Guardar ahora",
+	"settings.apps.accessSaved": "Cambios de acceso guardados",
 	"settings.apps.duplicate": "Esta cuenta ya está conectada.",
 	"settings.apps.unavailable": "No se pudieron actualizar las conexiones de las aplicaciones. Inténtalo de nuevo.",
 	"settings.mail.title": "Correo",

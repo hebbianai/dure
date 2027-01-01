@@ -331,6 +331,18 @@ describe("Apps › Issue tracker", () => {
 		expect(screen.queryByText("Garden")).toBeNull();
 	});
 
+	it("distinguishes a saved restriction from a renewal still waiting to be saved", async () => {
+		const pending = { ...tracker, unsaved: true, renewalPending: true };
+		invoke.mockResolvedValueOnce({ issuesHost, connections: [pending] });
+		show();
+		await screen.findByText(t("settings.apps.unsaved"));
+		invoke.mockResolvedValueOnce({ issuesHost, connections: [{ ...pending, unsaved: false }] });
+		await act(async () => listen.mock.calls[0][1]());
+		await screen.findByText(t("settings.apps.accessSaved"));
+		expect(screen.getByText(t("settings.issues.renewal"))).toBeTruthy();
+		expect(screen.getByText(t("common.retry"))).toBeTruthy();
+	});
+
 	it("offers to save a renewed sign-in without blocking disconnect", async () => {
 		invoke.mockResolvedValueOnce({ issuesHost, connections: [{ ...tracker, renewalPending: true }] });
 		show();
@@ -426,6 +438,10 @@ describe("Apps › Add by address", () => {
 			["mail_remove_rule", { id: custom.id, ruleId: rule.id }],
 			["mail_project", { id: custom.id, project: garden, allow: false }],
 		]);
+		action.mockRejectedValueOnce("storage");
+		fireEvent.click(await screen.findByRole("button", { name: t("settings.mail.remove", { project: "Studio" }) }));
+		await screen.findByText(t("settings.mail.storage"));
+		expect(screen.queryByText(t("common.saved"))).toBeNull();
 	});
 
 	it("shows an unsaved removal and retries the save without repeating Remove", async () => {

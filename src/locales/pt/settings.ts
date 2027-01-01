@@ -38,6 +38,7 @@ export const settings: Record<string, string> = {
 	"settings.issues.missingSignIn": "Os dados de login salvos não foram encontrados. Revogue o acesso a {address} no rastreador de problemas.",
 	"settings.apps.unsaved": "O acesso está suspenso até que o Dure consiga salvar esta alteração. Para evitar que o acesso seja restabelecido após sair, desbloqueie o armazenamento de chaves do sistema.",
 	"settings.apps.saveNow": "Salvar agora",
+	"settings.apps.accessSaved": "Alterações de acesso salvas",
 	"settings.apps.duplicate": "Esta conta já está conectada.",
 	"settings.apps.unavailable": "Não foi possível atualizar as conexões dos aplicativos. Tente de novo.",
 	"settings.mail.title": "E-mail",

@@ -41,6 +41,7 @@ export const settingsEnglishTranslations = {
 	"settings.issues.missingSignIn": "Dure couldn’t revoke access to {address} because the saved sign-in was missing. Revoke access in your issue tracker.",
 	"settings.apps.unsaved": "Access is paused until Dure can save this change. To keep it from coming back after you quit, unlock the system key store.",
 	"settings.apps.saveNow": "Save now",
+	"settings.apps.accessSaved": "Access changes saved",
 	"settings.apps.duplicate": "This account is already connected.",
 	"settings.apps.unavailable": "Couldn’t update app connections. Try again.",
 	"settings.mail.title": "Mail",

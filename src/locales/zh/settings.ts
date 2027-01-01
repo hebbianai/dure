@@ -38,6 +38,7 @@ export const settings: Record<string, string> = {
 	"settings.issues.missingSignIn": "找不到保存的登录信息，无法撤销对 {address} 的访问权限。请在问题跟踪器中撤销访问权限。",
 	"settings.apps.unsaved": "在 Dure 保存此更改之前，访问已暂停。为防止退出后访问权限恢复，请解锁系统密钥库。",
 	"settings.apps.saveNow": "立即保存",
+	"settings.apps.accessSaved": "访问权限更改已保存",
 	"settings.apps.duplicate": "此账号已连接。",
 	"settings.apps.unavailable": "无法更新应用连接。请重试。",
 	"settings.mail.title": "邮件",

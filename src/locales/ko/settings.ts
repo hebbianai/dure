@@ -38,6 +38,7 @@ export const settings: Record<string, string> = {
 	"settings.issues.missingSignIn": "저장된 로그인 정보가 없어 {address} 접근 권한을 해제하지 못했습니다. 이슈 트래커에서 권한을 해제하세요.",
 	"settings.apps.unsaved": "Dure가 이 변경 사항을 저장할 때까지 접근이 중지됩니다. 종료한 뒤 접근이 다시 열리지 않게 하려면 시스템 키 저장소의 잠금을 해제하세요.",
 	"settings.apps.saveNow": "지금 저장",
+	"settings.apps.accessSaved": "접근 권한 변경 사항이 저장되었습니다",
 	"settings.apps.duplicate": "이미 연결된 계정입니다.",
 	"settings.apps.unavailable": "앱 연결을 업데이트하지 못했습니다. 다시 시도하세요.",
 	"settings.mail.title": "메일",

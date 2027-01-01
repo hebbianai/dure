@@ -1,5 +1,5 @@
 import { ArrowUpRight, Plus, X } from "lucide-react";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FormField } from "@/components/common/FormField";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingsSection";
@@ -102,7 +102,9 @@ function ConnectionRow({ connection, saved, issuesHost, projects, disabled, conf
 					</Button>
 				)}
 			</SettingRow>
-			{saved && !recovering && !connection.renewalPending && <span role="status" className="text-muted-foreground">{t("common.saved")}</span>}
+			{saved && !recovering && (
+				<span role="status" className="text-muted-foreground">{t(connection.renewalPending ? "settings.apps.accessSaved" : "common.saved")}</span>
+			)}
 			{recovering ? (
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					<span className="text-status-warn">{t(unsaved ? "settings.apps.unsaved" : "settings.mail.removing")}</span>
@@ -201,19 +203,15 @@ function ConnectionRow({ connection, saved, issuesHost, projects, disabled, conf
 }
 
 export function AppsPage({ targetRule }: { targetRule?: string }) {
-	type Apps = NonNullable<Awaited<ReturnType<typeof mailConnections>>>;
-	// Remember which connections needed a save during this visit. Native
-	// changes clear the list while it reloads, and usage can refresh it again.
-	const [{ apps, previouslyUnsaved }, setApps] = useReducer(
-		(previous: { apps?: Apps; previouslyUnsaved: string[] }, apps: Apps | undefined) => ({
-			apps,
-			previouslyUnsaved: apps?.connections
-				.filter(row => row.unsaved || previous.previouslyUnsaved.includes(row.id))
-				.map(row => row.id) ?? previous.previouslyUnsaved,
-		}),
-		{ apps: undefined, previouslyUnsaved: [] },
-	);
+	const [apps, setApps] = useState<NonNullable<Awaited<ReturnType<typeof mailConnections>>>>();
 	const connections = apps?.connections;
+	// Keep the confirmation through passive refreshes, until the next
+	// action on that connection. The native row decides when it is saved.
+	const [previouslyUnsaved, setPreviouslyUnsaved] = useState<string[]>([]);
+	useEffect(() => {
+		const pending = connections?.filter(row => row.unsaved).map(row => row.id);
+		if (pending?.length) setPreviouslyUnsaved(ids => [...new Set([...ids, ...pending])]);
+	}, [connections]);
 	const [local, setProjects] = useState<Projects>();
 	const [servers, setServers] = useState<Projects>([]);
 	const projects = local || servers.length ? [...(local ?? []), ...servers] : undefined;
@@ -316,6 +314,7 @@ export function AppsPage({ targetRule }: { targetRule?: string }) {
 	async function change(action: AppAction) {
 		if (revision !== latest.current) return;
 		const current = "id" in action ? connections?.find(connection => connection.id === action.id) : undefined;
+		if (current && !current.unsaved) setPreviouslyUnsaved(ids => ids.filter(id => id !== current.id));
 		setBusy(true);
 		setCustomError(undefined);
 		setMissing(undefined);
