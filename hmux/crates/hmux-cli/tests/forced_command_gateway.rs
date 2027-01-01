@@ -1517,6 +1517,32 @@ impl AliasLaptop {
         self.pair_known_as(saved, TARGET_TRUST, phone_key)
     }
 
+    /// [`Self::pair`] for a Host saved with its key filed under `known_as`.
+    fn pair_known_as(&self, saved: &SshdLab, known_as: &str, phone_key: &str) -> serde_json::Value {
+        let mut child = self
+            .pair_command(saved, known_as)
+            .args([
+                "start",
+                "--remote-only",
+                "--address",
+                "127.0.0.1",
+                "--print-payload",
+                "--port",
+                "0",
+                "--ttl-seconds",
+                "60",
+                "--host-key",
+            ])
+            .arg(self.qr_metadata_public_key())
+            .arg("--remote-hmux")
+            .arg(&self.remote_hmux)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        redeem_pairing(&mut child, phone_key)
+    }
+
     fn inventory(&self, saved: &SshdLab, known_as: &str) -> PathBuf {
         let inventory = self.home.path().join("inventory.json");
         std::fs::write(
@@ -1545,36 +1571,16 @@ impl AliasLaptop {
         inventory
     }
 
-    /// [`Self::pair`] for a Host saved with its key filed under `known_as`.
-    fn pair_known_as(&self, saved: &SshdLab, known_as: &str, phone_key: &str) -> serde_json::Value {
-        let laptop_home = self.home.path();
+    fn pair_command(&self, saved: &SshdLab, known_as: &str) -> Command {
         let inventory = self.inventory(saved, known_as);
-        let mut child = Command::new(hmux())
-            .env("HOME", laptop_home)
+        let mut command = Command::new(hmux());
+        command
+            .env("HOME", self.home.path())
             .env("HMUX_PAIRING_INVENTORY", &inventory)
             .env("HMUX_PAIRING_DEVICES", &self.devices)
             .env("HMUX_PAIRING_SSH", &self.ssh_wrapper)
-            .args([
-                "pair",
-                "start",
-                "--remote-only",
-                "--address",
-                "127.0.0.1",
-                "--print-payload",
-                "--port",
-                "0",
-                "--ttl-seconds",
-                "60",
-                "--host-key",
-            ])
-            .arg(self.qr_metadata_public_key())
-            .arg("--remote-hmux")
-            .arg(&self.remote_hmux)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        redeem_pairing(&mut child, phone_key)
+            .arg("pair");
+        command
     }
 
     fn qr_metadata_public_key(&self) -> PathBuf {
@@ -2041,6 +2047,94 @@ fn pairing_says_how_to_replace_a_key_known_hosts_holds() {
 
     let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
     assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
+}
+
+fn with_recorded_phone(sessions: &Sessions, use_gateway: impl FnOnce(SshRelay)) {
+    let target = SshdLab::start();
+    let laptop = AliasLaptop::new(&target, &target, &target);
+    laptop.reach_target(&target, &format!("HostKeyAlias {TARGET_TRUST}\n"));
+    let keys = laptop.remote_home.join(".ssh/authorized_keys");
+    std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+    let desktop = format!("{}\n", target.public_key());
+    std::fs::write(&keys, &desktop).unwrap();
+    std::fs::remove_file(target.path("authorized_keys")).unwrap();
+    std::os::unix::fs::symlink(&keys, target.path("authorized_keys")).unwrap();
+
+    let phone = target.path("phone");
+    keygen(&phone, "phone");
+    let public = std::fs::read_to_string(target.path("phone.pub")).unwrap();
+    let key = public.trim().rsplit_once(' ').unwrap().0;
+    let mut record = laptop
+        .pair_command(&target, TARGET_TRUST)
+        .args(["record", "--device-id=phone", "--json", "--forced-command"])
+        .arg(format!(
+            "env HOME={} {}",
+            shell_word(&laptop.remote_home),
+            unfenced_gateway_command(sessions)
+        ))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(record.stdin.take().unwrap(), "{key}").unwrap();
+    let outcome = |output: std::process::Output| {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["outcome"].clone()
+    };
+    assert_eq!(outcome(record.wait_with_output().unwrap()), "recorded");
+    assert_eq!(laptop.installed_keys(), desktop);
+    let switch = |state| {
+        outcome(
+            laptop
+                .pair_command(&target, TARGET_TRUST)
+                .args([
+                    "set-access",
+                    "--device-id=phone",
+                    "--host-id=target",
+                    "--json",
+                    "--set",
+                    state,
+                    "--remote-hmux",
+                ])
+                .arg(&laptop.remote_hmux)
+                .output()
+                .unwrap(),
+        )
+    };
+    assert_eq!(switch("on"), "added");
+    assert!(laptop.installed_keys().contains(key));
+    use_gateway(target.relay_with_key(&phone, "open"));
+    assert_eq!(switch("off"), "removed");
+    assert_eq!(laptop.installed_keys(), desktop);
+}
+
+#[test]
+fn recorded_phone_can_open_a_session_until_switched_off() {
+    let sessions = Sessions::start(&["paired"]);
+    with_recorded_phone(&sessions, |mut relay| {
+        relay.send_frame(hello(sessions.fence(0), AttachMode::Observer));
+        let FrameBody::HelloAck(ack) = relay.next_frame() else {
+            panic!("the recorded key must serve an attach");
+        };
+        assert_eq!(ack.actual_fence, sessions.fence(0));
+    });
+}
+
+#[test]
+fn recorded_phone_can_reach_an_empty_gateway_until_switched_off() {
+    with_recorded_phone(&Sessions::start(&[]), |mut relay| {
+        relay.send_document(LIST_REQUEST);
+        assert!(relay.drain_documents().0.is_empty());
+        assert!(
+            relay.child.wait().unwrap().success(),
+            "{}",
+            relay.diagnostics()
+        );
+    });
 }
 
 #[test]

@@ -18,6 +18,8 @@
 // The control plane's tests write their fixtures the same way.
 #[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
+#[path = "pairing/record.rs"]
+mod record;
 
 use base64::Engine as _;
 use fixture_executable::write_fixture_executable;
@@ -217,6 +219,10 @@ for argument in "$@"; do
   case "$argument" in
     jump-a|jump-copy) destination="kattpish@build.example" ;;
     jump-b)
+      if [ "$FAKE_SECOND_OFFLINE" = yes ]; then
+        echo "ssh: connection timed out" >&2
+        exit 255
+      fi
       destination="kattpish@build.example"
       FAKE_REMOTE_HOME="$FAKE_REMOTE_HOME-b"
       FAKE_KNOWN_HOSTS="$FAKE_KNOWN_HOSTS-b"
@@ -2654,6 +2660,46 @@ fn withdrawing_rejects_unrestricted_laptop_replacements() {
     );
     assert_eq!(read(&f.laptop_authorized_keys()), typing);
     assert_eq!(f.access()["devices"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn withdrawing_by_id_removes_that_pairing_and_keeps_one_with_the_same_name() {
+    let f = Fixture::remote_only();
+    f.pair_build("first", &[]);
+    let pairing = f.start_pairing_with(&[
+        "--remote-only",
+        "--device-id",
+        "second",
+        "--host-ids",
+        "build",
+    ]);
+    let answer = pairing.request(&pairing.signed_request("first", &sample_public_key(8)));
+    assert_eq!(answer["hosts"][0]["installed"], true);
+    assert!(pairing.finish().0);
+    let devices = || {
+        serde_json::from_slice::<serde_json::Value>(&read(&f.devices())).unwrap()["devices"].take()
+    };
+    let second = devices()[1].take();
+    assert_eq!(second["device_id"], "second");
+    assert_eq!(second["device_name"], "first");
+    let result = f
+        .command()
+        .args(["pair", "revoke", "first", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["deviceId"], "first");
+    assert_eq!(report["hosts"][0]["removed"], true);
+    assert_eq!(devices(), serde_json::json!([second]));
+    assert_eq!(
+        std::fs::read_to_string(f.remote_authorized_keys()).unwrap(),
+        format!("{}\n", second["authorized_keys_entry"].as_str().unwrap())
+    );
 }
 
 #[test]
