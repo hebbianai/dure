@@ -463,6 +463,7 @@ fn approval_uses_the_renewed_token_or_stops_if_the_exchange_is_refused() {
     let (mut book, id) = custom_book(address, studio.clone());
     let revision = book.find(&id).unwrap().revision;
     let request = TokenRequest {
+        server: None,
         id: &id,
         service: Service::Custom,
         project: &studio,

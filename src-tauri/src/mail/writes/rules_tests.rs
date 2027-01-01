@@ -428,3 +428,69 @@ fn a_restarted_caller_cannot_skip_a_pause_while_its_first_result_is_unread() {
         assert!(q.cards[1].repeat && q.cards[1].rule_id.is_none());
     }
 }
+
+#[test]
+fn identical_agents_in_other_logins_never_inherit_a_local_rule_denial_or_ticket() {
+    use crate::mail::server;
+    let (mut book, mut p) = setup();
+    let state = Mail::default();
+    for profile in ["Cedar", "Fir"] {
+        let grant = server::test_grant(profile, p.project.clone());
+        state
+            .remote
+            .lock()
+            .unwrap()
+            .insert(grant.server.clone(), Default::default());
+        server::edit(&mut book, &p.connection, &grant.key(), Some(grant)).unwrap();
+    }
+    p.revision = book.find(&p.connection).unwrap().revision;
+    assert!(p.save_after(&mut book, &success(), true));
+    let rule = book
+        .find(&p.connection)
+        .unwrap()
+        .rule(&p.project, &p.tool.name)
+        .unwrap();
+    let propose = |profile| {
+        let mut request = tests::proposal();
+        request.connection = p.connection.clone();
+        request.revision = p.revision;
+        request.remote = Some(server::fixture(profile));
+        assert!(request.current(&book));
+        assert!(!request.matches(rule));
+        let key = &request.remote.as_ref().unwrap().server;
+        let pool = pool(&state, Some(key)).unwrap();
+        let mut queue = pool.lock().unwrap();
+        let live = queue.register(true);
+        let (answer, _) = queue.propose(request, Some(rule)).unwrap();
+        (live, answer)
+    };
+    let (_live, Answer::Pending(ticket)) = propose("Cedar") else {
+        panic!("ticket")
+    };
+    let cedar = server::fixture("Cedar");
+    let fir = server::fixture("Fir");
+    let query = Query {
+        connection_id: p.connection.clone(),
+        project: p.project.clone(),
+        action: Action::WithdrawWrite {
+            caller: p.caller.clone(),
+            ticket,
+        },
+    };
+    assert!(matches!(
+        cancel_at(&state, &query, Some(&fir.server)),
+        Answer::Uncertain
+    ));
+    assert!(matches!(cancel_at(&state, &query, None), Answer::Uncertain));
+    let home = pool(&state, Some(&cedar.server)).unwrap();
+    {
+        let mut q = home.lock().unwrap();
+        let card = &q.cards[0];
+        assert!(card.status == Status::Waiting && card.rule_id.is_none());
+        let id = card.id.clone();
+        assert!(matches!(q.press(&id, Choice::Deny), Ok(Press::Denied)));
+    }
+    assert!(matches!(propose("Cedar").1, Answer::Declined));
+    assert!(matches!(propose("Fir").1, Answer::Pending(_)));
+    assert!(p.matches(rule));
+}

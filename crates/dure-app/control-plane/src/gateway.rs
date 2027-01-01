@@ -127,7 +127,7 @@ where
 }
 
 pub async fn gateway(options: GatewayOptions) -> Result<(), ControlPlaneError> {
-    if options.server_once {
+    if options.server_once || options.server_apps {
         return server_once(options).await;
     }
     gateway_with_io(
@@ -161,7 +161,7 @@ pub(crate) async fn serve_once(
 
     let invalid = || ControlPlaneError::Invalid("Work gateway unavailable");
     if !valid_generation(&options.expected_generation)
-        || !crate::phone_hub::personal_secret::served()
+        || (!options.server_apps && !crate::phone_hub::personal_secret::served())
     {
         return Err(invalid());
     }
@@ -179,6 +179,40 @@ pub(crate) async fn serve_once(
             .ok_or_else(invalid)
     };
     let peer = prove()?;
+    if options.server_apps {
+        use dure_backend_client::{APPS_READY, SERVER_APPS};
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
+        if !crate::control_plane_capabilities()
+            .iter()
+            .any(|c| c == SERVER_APPS)
+        {
+            return Err(invalid());
+        }
+        output.write_all(APPS_READY).await?;
+        output.flush().await?;
+        let mut input = BufReader::new(tokio::io::stdin());
+        let mut line = WipedBytes(Vec::new());
+        timeout(
+            REQUEST_IO_TIMEOUT,
+            (&mut input)
+                .take(crate::MAX_REQUEST_BYTES + 1)
+                .read_until(b'\n', &mut line.0),
+        )
+        .await
+        .map_err(|_| invalid())??;
+        if line.0.len() as u64 > crate::MAX_REQUEST_BYTES
+            || !line.0.ends_with(b"\n")
+            || serde_json::from_slice::<crate::BackendRequest>(&line.0)
+                .ok()
+                .is_none_or(|r| r.operation != dure_app::app_sign_in::server::OPERATION)
+            || prove()? != peer
+        {
+            return Err(invalid());
+        }
+        stream.write_all(&line.0).await?;
+        drop(line);
+        return relay_gateway_watching(stream, input, output, platform::output_closed()).await;
+    }
     output.write_all(SERVER_READY).await?;
     output.flush().await?;
     let mut input = std::fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);

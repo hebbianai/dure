@@ -60,6 +60,10 @@ const nowOpen = (state: { answerAsked: string | null; match: WorkOpenedMatch | n
  * selected one, which a click on a row replaces. None chosen shows the
  * first. */
 interface WorkConversationSelection extends OpenConversations {
+	/** Request IDs selected in Work, including decisions made while open. */
+	appRequests: readonly string[];
+	showAppRequests(ids: readonly string[]): void;
+	leaveAppRequests(): void;
 	/** Until the list shows it, or was read without it. */
 	opening: WorkOpening | null;
 	/** Everything shows, not only what waits and a few more. */
@@ -109,6 +113,9 @@ interface WorkConversationSelection extends OpenConversations {
 
 export const useWorkConversationStore = create<WorkConversationSelection>()((set, get) => ({
 	...NONE_OPEN,
+	appRequests: [],
+	showAppRequests: (ids) => set({ ...NONE_OPEN, opening: null, match: null, answerAsked: null, appRequests: ids }),
+	leaveAppRequests: () => { if (get().appRequests.length) set({ appRequests: [] }); },
 	opening: null,
 	all: false,
 	query: null,
@@ -141,6 +148,7 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	select: (key) =>
 		set((state) => ({
 			...nowOpen(state, withShown(pickOpen(state), key)),
+			appRequests: [],
 			opening: null,
 		})),
 	selectToAnswer: (key) => {
@@ -153,7 +161,7 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	},
 	open: ({ organization, conversation }) => {
 		const opening = { organization, conversation, fresh: true };
-		set({ opening, answerAsked: null, match: null });
+		set({ opening, answerAsked: null, match: null, appRequests: [] });
 		setTimeout(() => {
 			if (get().opening === opening) set({ opening: { ...opening, fresh: false } });
 		}, OPENING_FRESH_MS);
@@ -166,7 +174,7 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	openBeside: (key, at) =>
 		set((state) =>
 			hasRoomBeside(pickOpen(state), key, state.room)
-				? { ...nowOpen(state, withOpenedBeside(pickOpen(state), key, at)), opening: null }
+				? { ...nowOpen(state, withOpenedBeside(pickOpen(state), key, at)), opening: null, appRequests: [] }
 				: state,
 		),
 	fits: (room) => set({ room }),

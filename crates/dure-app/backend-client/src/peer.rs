@@ -129,6 +129,22 @@ pub struct Program {
 }
 
 impl Program {
+    /// An Apps registration is accepted only from our own gateway executable.
+    pub fn is_backend_program(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return std::env::current_exe()
+            .ok()
+            .and_then(|path| path.canonicalize().ok())
+            .and_then(BackendProgram::installed)
+            .is_some_and(|program| program.runs(&self.process));
+        #[cfg(target_os = "macos")]
+        {
+            BackendProgram::Release.runs(&self.process)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        false
+    }
+
     /// Whether `process` is this program's own, so that what was checked of
     /// the one holds for the other.
     pub fn runs_as(&self, process: &Exact) -> bool {

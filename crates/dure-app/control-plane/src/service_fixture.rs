@@ -684,6 +684,7 @@ fn open_service(
             root,
         ),
         mail: Default::default(),
+        server_apps: Default::default(),
         phone_hub: crate::phone_hub::PhoneHubService::new(
             root,
             context.hmux_identity.clone(),

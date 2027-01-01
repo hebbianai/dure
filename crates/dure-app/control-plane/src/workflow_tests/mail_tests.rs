@@ -65,6 +65,16 @@ fn body() -> Value {
 
 async fn connected() -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
     let (root, state) = hosting().await;
+    with_project(root, state).await
+}
+
+#[cfg(target_os = "linux")]
+mod ssh;
+
+async fn with_project(
+    root: TempDir,
+    state: Arc<ServiceState>,
+) -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
     seed_native_owner(&state, "reader", "worker", "work").await;
     let directory = root.path().join("registered");
     dure_private_files::create_private_directory(&directory).unwrap();
@@ -695,6 +705,27 @@ async fn custom_reads_require_the_capability_project_and_same_live_grant() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn report_worker(
+    state: &ServiceState,
+    agent_id: &dure_app::AgentIdV1,
+    authority: &dure_app::AgentCheckpointBindingAuthorityV1,
+) {
+    super::terminal_inbox_tests::report(state, authority, "waiting", ("none", None));
+    // Match the provider and conversation recorded by seed_native_owner.
+    let shown = state
+        .hmux_identity
+        .discovery_root
+        .join("session-worker.json");
+    let mut host: Value = serde_json::from_slice(&fs::read(&shown).unwrap()).unwrap();
+    let agent = state.store.agent(agent_id).await.unwrap().unwrap();
+    host["provider_id"] = json!(agent.provider_id);
+    host["providerConversationIdentity"]["provider_id"] = json!(agent.provider_id);
+    host["providerConversationIdentity"]["conversation_id"] =
+        json!(authority.binding.provider_conversation_id);
+    fs::write(shown, host.to_string()).unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_decision() {
     use dure_app::app_sign_in::relay::{
@@ -836,19 +867,7 @@ async fn custom_writes_bind_each_step_to_the_caller_and_never_accept_an_agent_de
         .await
         .unwrap()
         .unwrap();
-    super::terminal_inbox_tests::report(&state, &authority, "waiting", ("none", None));
-    // Match the provider and conversation recorded by seed_native_owner.
-    let shown = state
-        .hmux_identity
-        .discovery_root
-        .join("session-worker.json");
-    let mut host: Value = serde_json::from_slice(&fs::read(&shown).unwrap()).unwrap();
-    let agent = state.store.agent(&owner.agent).await.unwrap().unwrap();
-    host["provider_id"] = json!(agent.provider_id);
-    host["providerConversationIdentity"]["provider_id"] = json!(agent.provider_id);
-    host["providerConversationIdentity"]["conversation_id"] =
-        json!(authority.binding.provider_conversation_id);
-    fs::write(shown, host.to_string()).unwrap();
+    report_worker(&state, &owner.agent, &authority).await;
     let checked = json!({"schemaVersion":1,"caller":owner,"project":project,"connectionId":ID});
     let check = |input| {
         let mut req = test_request(&state, apps::CHECK_WRITE, &[CAP], input);
