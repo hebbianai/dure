@@ -3860,8 +3860,8 @@ mod tests {
             start().await.map_err(|failure| failure.detail).unwrap();
             assert!(dure_private_files::Entry::at(path).unwrap().owner_only());
         }
-        // Registering closes the folder too. A file moved in from a folder that
-        // others may change is refused before that.
+        // Registering closes the folder. A file moved in from a folder that others
+        // may change still counts as changed by them.
         let shared = platform_home.join("shared");
         let by_hand = accounts.join("codex-moved");
         for path in [&shared, &by_hand] {
@@ -3869,20 +3869,32 @@ mod tests {
         }
         open_to(&shared, Some("M"));
         fs::write(shared.join("config.toml"), "").unwrap();
-        let moved = by_hand.join("config.toml");
-        fs::rename(shared.join("config.toml"), &moved).unwrap();
+        fs::rename(shared.join("config.toml"), by_hand.join("config.toml")).unwrap();
+        let moved = registry
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "codex".into(),
+                reference_id: "acc-moved".into(),
+                profile_directory_name: "codex-moved".into(),
+            })
+            .await
+            .unwrap();
+        let moved = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-moved".into(),
+            credential_generation: Some(moved.credential_generation),
+        };
         for _ in 0..2 {
-            let refused = registry
-                .register(RegisterProviderCredentialProfileBodyV1 {
-                    schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
-                    provider_id: "codex".into(),
-                    reference_id: "acc-moved".into(),
-                    profile_directory_name: "codex-moved".into(),
-                })
-                .await;
-            assert!(refused.is_err());
-            let entry = dure_private_files::Entry::at(&moved).unwrap();
-            assert!(entry.others_may_write());
+            let Err(failure) = registry
+                .prepare_for_launch_with_detail(&codex, &moved)
+                .await
+            else {
+                panic!("started on settings that others may change");
+            };
+            let refused = failure.spawn_preparation_error();
+            assert!(
+                refused.contains(" may change config.toml in codex-moved. "),
+                "{refused}"
+            );
         }
         let sign_in = folder.join("auth.json");
         fs::write(&sign_in, "{}").unwrap();

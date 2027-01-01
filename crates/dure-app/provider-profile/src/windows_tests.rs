@@ -357,12 +357,11 @@ fn a_claude_account_others_may_change_shares_no_server() {
     }
 }
 
-/// A file moved in from elsewhere keeps what others may do with it only until the
-/// account's folder is closed, so it is judged before that.
+/// Closing the account's folder doesn't hide that others may change a file which
+/// was moved in from elsewhere.
 #[test]
 fn a_claude_file_moved_in_from_a_shared_folder_shares_no_server() {
     let (root, home, account) = claude_account();
-    platform::close_directory(&home.join(".dure/accounts"), "account root").unwrap();
     let state = account.join(".claude.json");
     let shared = root.path().join("shared");
     std::fs::create_dir(&shared).unwrap();
@@ -872,8 +871,8 @@ fn nothing_starts_on_settings_that_others_may_change() {
     }
 }
 
-/// A file keeps what its old folder gave others when it is moved, until the new
-/// folder is closed for the first time.
+/// A file that is moved brings along what its old folder gave others. Closing the
+/// new folder doesn't hide that.
 #[test]
 fn what_others_may_change_stays_refused_when_its_folder_is_closed() {
     let (root, home, account) = codex_account();
@@ -892,12 +891,7 @@ fn what_others_may_change_stays_refused_when_its_folder_is_closed() {
             let start = prepare_codex_overlay_for_test(&home, &account, None);
             let checked =
                 crate::close_account_to_others("codex", Some(&home), &dure_home, &account);
-            let registered = crate::account_folder_others_may_change(&dure_home, "codex-work");
-            for refused in [
-                start.map(drop).unwrap_err(),
-                checked.unwrap_err(),
-                registered.unwrap(),
-            ] {
+            for refused in [start.map(drop).unwrap_err(), checked.unwrap_err()] {
                 says_which_folder_and_what_to_do(&refused, &named);
             }
         }

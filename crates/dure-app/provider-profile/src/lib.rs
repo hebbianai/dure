@@ -734,13 +734,6 @@ fn require_multiple_accounts(provider: &str) -> Result<(), String> {
 /// has to take their access away. Clients show its sentence, which has no path.
 pub const CHANGEABLE_BY_OTHERS: &str = "credential_changeable_by_others";
 
-/// Whether an account's `folder` can be closed without hiding that others may
-/// change its settings or its sign-in. Asked before anything else closes it.
-#[cfg(windows)]
-pub fn judge_account_before_closing(folder: &Path) -> Result<(), String> {
-    platform::judge_before_closing(folder)
-}
-
 /// The refusal that names which of the folders the account `name` lies in other
 /// accounts of the computer may change, if one is. Only on Windows does Dure
 /// leave such a folder as it is: elsewhere it takes their access away.
@@ -749,8 +742,7 @@ pub fn account_folder_others_may_change(dure_home: &Path, name: &str) -> Option<
     {
         let accounts = dure_home.join("accounts");
         platform::own_dure_root(dure_home)
-            .and_then(|_| platform::judge_before_closing(&accounts.join(name)))
-            .and_then(|()| platform::close_directory(&accounts, "account root"))
+            .and_then(|_| platform::close_directory(&accounts, "account root"))
             .and_then(|()| platform::close_directory(&accounts.join(name), "profile directory"))
             .err()
             .filter(|refusal| refusal.starts_with(CHANGEABLE_BY_OTHERS))

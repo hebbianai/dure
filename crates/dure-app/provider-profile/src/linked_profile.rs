@@ -33,8 +33,6 @@ pub(super) fn prepare_links(
         })?,
         "account root",
     )?;
-    #[cfg(windows)]
-    platform::judge_before_closing(account_directory)?;
     restrict_mode(&account_root, 0o700).map_err(|error| {
         not_secured(
             "credential_overlay_io",
@@ -64,6 +62,8 @@ pub(super) fn prepare_links(
             &error,
         )
     })?;
+    #[cfg(windows)]
+    platform::own_settings(&account_directory)?;
     platform::close_sign_in(
         &account_directory.join(policy.credential_file_name),
         policy.credential_label,

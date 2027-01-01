@@ -23,8 +23,8 @@ pub use platform::{
 pub use windows::{
     EntryAccess, EntryFacts, PathOwner, WindowsFileFacts, close_entry, closing_command,
     create_junction, create_new_directory, create_new_file, directory_identity, entry_facts,
-    file_facts, final_path, junction_leads_to, open_entry, open_entry_to_close, open_entry_to_own,
-    own_entry,
+    file_facts, final_path, junction_leads_to, keep_entry_access, open_entry, open_entry_to_close,
+    open_entry_to_own, own_entry,
 };
 
 use std::fs::{self, File};

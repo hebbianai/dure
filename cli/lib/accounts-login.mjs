@@ -244,7 +244,7 @@ function makeHome(home, environment, homeDirectory) {
       // so what lies in it is judged first.
       [accounts, { readable: true }], [home, { readable: true }],
       [join(home, "config.toml"), { file: true, readable: true }],
-      [join(home, "auth.json"), { file: true }], [accounts], [home],
+      [join(home, "auth.json"), { file: true }], [home],
     ]);
     if (fs.existsSync(home)) return false;
     createPrivateFolder(home);

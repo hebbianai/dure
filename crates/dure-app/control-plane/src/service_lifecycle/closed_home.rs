@@ -103,6 +103,13 @@ mod tests {
             std::fs::write(file, "text").unwrap();
             assert!(!closed(file));
         }
+        // Moved in from a folder that others may change, it stays theirs to change.
+        let shared = root.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        grant_everyone(&shared, "(OI)(CI)M");
+        std::fs::write(shared.join("settings"), "text").unwrap();
+        let moved = login.with_file_name("settings");
+        std::fs::rename(shared.join("settings"), &moved).unwrap();
 
         assert!(prepare(&home).unwrap().is_empty());
         assert!(closed(&unknown));
@@ -110,6 +117,7 @@ mod tests {
         assert!(!closed(&login));
         assert!(close(&home, true).unwrap().is_empty());
         assert!(closed(&login));
+        assert!(Entry::at(&moved).unwrap().others_may_write());
         for name in MADE_BY_OTHERS {
             assert!(closed(&home.join(name)), "{name}");
         }
