@@ -4,7 +4,9 @@
 // writes there, `dure backend remove` names the same places in its plan, and
 // release-uses.mjs reads which release they name.
 
+import fs from "node:fs";
 import path from "node:path";
+import { closeToOthers } from "./app-control-location.mjs";
 import { LAUNCH_ORCHESTRATION_PROVIDERS } from "./orchestration-launch-integration.mjs";
 
 const PROVIDERS = Object.freeze({
@@ -80,6 +82,21 @@ export function assertSafeTarget(targetPath, providerRoot, explicitRoot) {
     (explicitRoot && resolvedTarget.split(path.sep).filter(Boolean).length < 3)
   ) {
     throw new Error(`integration install root must stay below provider root: ${resolvedTarget}`);
+  }
+}
+
+/**
+ * Refuses a global install on Windows over settings that other accounts of the
+ * computer may change. The install saves them as new files, which would hide
+ * that, and what others wrote would pass for the person's own.
+ */
+export function refuseSettingsOthersMayChange(targets) {
+  if (process.platform !== "win32") return;
+  for (const file of targets.filter(({ staged }) => !staged).flatMap((target) => [target.nativeConfigPath, target.hookPath])) {
+    if (!fs.existsSync(file) || closeToOthers(file, { file: true, readable: true }) !== "changeable") continue;
+    throw new Error(`Other accounts on this computer may change ${file}, so Dure didn't change its agent integration. ` +
+      "Take their access away under its Properties, Security. Check the settings there for anything you didn't add, " +
+      "then try again.");
   }
 }
 

@@ -19,6 +19,7 @@ import {
   ORCHESTRATION_INTEGRATION_PROVIDERS,
   orchestrationIntegrationFiles,
 } from "../cli/lib/orchestration-integration-target.mjs";
+import * as location from "../cli/lib/app-control-location.mjs";
 import { readIntegrationFolders, runRecordedIntegrationAction } from "../cli/lib/integration-folders.mjs";
 import { refreshApprovedIntegrations } from "../cli/lib/orchestration-integration-dependency.mjs";
 import { orchestrationLaunchIntegration } from "../cli/lib/orchestration-launch-integration.mjs";
@@ -1195,6 +1196,90 @@ describe("immutable generic orchestration integration", () => {
     expect(refreshApprovedIntegrations({ ...options, cliScriptPath: newer.cli })).toMatchObject([
       { provider: "claude", state: "unreadable" },
     ]);
+  });
+
+  describe("settings that other accounts of a Windows computer may change", () => {
+    const SETTINGS = [".claude.json", ".claude/settings.json", ".codex/config.toml", ".codex/hooks.json"];
+    const inHome = (root, file) => path.join(root, ...file.split("/"));
+    const says = (root, file) => `Other accounts on this computer may change ${inHome(root, file)}, so Dure didn't change its agent integration.`;
+    const everything = (root) => fs.readdirSync(root, { recursive: true }).map(String).sort()
+      .map((name) => path.join(root, name)).filter((file) => fs.statSync(file).isFile())
+      .map((file) => [file, fs.readFileSync(file, "utf8")]);
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    it.each(SETTINGS)("leaves every file as it is where that is %s, on install, update and refresh", (file) => {
+      const root = fixture();
+      const older = installedCliFixture(root, "0.1.4+older");
+      const newer = installedCliFixture(root, "0.1.4+newer");
+      const homeDirectory = path.join(root, "provider-home");
+      const options = { homeDirectory, dureHome: path.join(root, ".dure"), channel: "stable" };
+      const run = (action, cliScriptPath) =>
+        mutateOrchestrationIntegrations({ ...options, global: true, approval: true, action, cliScriptPath });
+      let stands = "closed";
+      const asked = vi.spyOn(location, "closeToOthers").mockImplementation((where) =>
+        where === inHome(homeDirectory, file) ? stands : "closed");
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+      run("install", older.cli);
+      const before = everything(homeDirectory);
+
+      stands = "changeable";
+      asked.mockClear();
+      for (const action of ["install", "update"]) expect(() => run(action, newer.cli)).toThrow(says(homeDirectory, file));
+      const [theirs, other] = file.includes("claude") ? ["claude", "codex"] : ["codex", "claude"];
+      expect(everything(homeDirectory)).toEqual(before);
+      // It only asks: no file is closed.
+      expect(asked.mock.calls.every(([, how]) => how.file && how.readable)).toBe(true);
+      const refreshed = refreshApprovedIntegrations({ ...options, cliScriptPath: newer.cli });
+      expect(refreshed.find(({ provider }) => provider === theirs)).toMatchObject({
+        state: "failed", reason: expect.stringContaining(says(homeDirectory, file)),
+      });
+      expect(refreshed.find(({ provider }) => provider === other)).toEqual({ provider: other, state: "refreshed" });
+      const own = (entries) => entries.filter(([name]) => path.relative(homeDirectory, name).startsWith(`.${theirs}`));
+      expect(own(everything(homeDirectory))).toEqual(own(before));
+
+      // An answer that can't be read stops nothing.
+      stands = "unknown";
+      expect(run("update", newer.cli).every(({ status }) => status === "current")).toBe(true);
+      // Taking Dure's entries out is never refused.
+      stands = "changeable";
+      expect(run("uninstall", newer.cli).every(({ status }) => status === "removed")).toBe(true);
+    });
+
+    it("asks nothing for a project's own install, or on another system", () => {
+      const root = fixture();
+      const asked = vi.spyOn(location, "closeToOthers").mockReturnValue("changeable");
+      const options = { action: "install", cliScriptPath: CLI, channel: "stable", homeDirectory: root };
+      const platform = (value) => vi.stubGlobal("process", Object.create(process, { platform: { value } }));
+      platform("linux");
+      for (let again = 0; again < 2; again++) mutateOrchestrationIntegrations({ ...options, global: true, approval: true });
+      vi.unstubAllGlobals();
+      platform("win32");
+      const workspaceRoot = path.join(root, "project");
+      fs.mkdirSync(workspaceRoot);
+      for (let again = 0; again < 2; again++) mutateOrchestrationIntegrations({ ...options, global: false, workspaceRoot });
+      expect(asked).not.toHaveBeenCalled();
+    });
+
+    it.runIf(windows)("knows them by their access list (requires Windows)", () => {
+      const root = fixture();
+      const run = (action) => mutateOrchestrationIntegrations({
+        action, cliScriptPath: CLI, channel: "stable", homeDirectory: root, global: true, approval: true,
+      });
+      run("install");
+      const before = everything(root);
+      for (const file of SETTINGS) {
+        const icacls = (...change) =>
+          expect(spawnSync("C:\\Windows\\System32\\icacls.exe", [inHome(root, file), ...change]).status).toBe(0);
+        icacls("/grant", "*S-1-1-0:M");
+        for (let again = 0; again < 2; again++) expect(() => run("update"), file).toThrow(says(root, file));
+        expect(everything(root)).toEqual(before);
+        icacls("/remove:g", "*S-1-1-0");
+      }
+      expect(run("update").every(({ status }) => status === "current")).toBe(true);
+    });
   });
 
   it.skipIf(windows)("records the project folder an install writes into, with its release, until it is uninstalled (Unix folder records)", () => {
