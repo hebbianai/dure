@@ -288,6 +288,7 @@ export function BackendsPage({
 									setSettingUp({ host: row.host, profileId })
 								}
 								onEdit={() => setEditing(row.host)}
+								onLeave={onClose}
 								onForget={(backend) =>
 									startLeaving("forget", backend, row.host)
 								}
@@ -638,7 +639,10 @@ function BackendRow({
 				<WaitingLine backend={backend} server={title} />
 			)}
 			{!removal && (
-				<FailedRunDetails run={run} onEdit={host && onEdit} />
+				<FailedRunDetails
+					run={run}
+					host={host && { id: host.id, onEdit, onLeave: onKeyCard }}
+				/>
 			)}
 			{!removal && children}
 			<NotForgotten profileId={backend.profileId} />
@@ -681,6 +685,7 @@ function HostRow({
 	backend,
 	onSetUp,
 	onEdit,
+	onLeave,
 	onForget,
 	onContinue,
 	onLookAgain,
@@ -691,6 +696,8 @@ function HostRow({
 	backend: BackendStatus | undefined;
 	onSetUp: (profileId: string) => void;
 	onEdit: () => void;
+	/** Settings gives way to the Host's terminal. */
+	onLeave: () => void;
 	onForget: (backend: BackendStatus) => void;
 	/** Goes on with the removal of its backend that stopped. */
 	onContinue: (backend: BackendStatus) => void;
@@ -789,7 +796,7 @@ function HostRow({
 			) : (
 				step && <StepLine step={step} />
 			)}
-			{acting && <FailedRunDetails run={run} onEdit={onEdit} />}
+			{acting && <FailedRunDetails run={run} host={{ id: host.id, onEdit, onLeave }} />}
 			{backend && <NotForgotten profileId={backend.profileId} />}
 			{backend?.kind === "gone" && run?.phase !== "running" && !stopped && halfway?.phase !== "running" && (
 				<LeaveButton ask="forget" onClick={() => onForget(backend)} />

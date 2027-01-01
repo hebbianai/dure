@@ -61,7 +61,12 @@ export function WorkNewBackendLine({
 				)}
 			</div>
 			{step?.command && <CopyableCommand command={step.command} wrap />}
-			{!message && <FailedRunDetails run={run} onEdit={() => setEditing(host)} />}
+			{!message && (
+				<FailedRunDetails
+					run={run}
+					host={{ id: host.id, onEdit: () => setEditing(host), onLeave: close }}
+				/>
+			)}
 			{editing && <AddSshHostDialog existing={editing} onClose={() => setEditing(null)} />}
 			{open && profileId && (
 				<BackendSetupDialog

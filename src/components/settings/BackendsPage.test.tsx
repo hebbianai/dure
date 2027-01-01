@@ -29,6 +29,7 @@ import {
 	readDureBackendRemovalPlan,
 	removeDureBackend,
 } from "@/lib/ipc/dureBackendRemoval";
+import { runAppCommand } from "@/lib/commands/appCommandRunner";
 import {
 	askBackendRemoval,
 	askBackendSetup,
@@ -57,6 +58,7 @@ import type { AutomationSchedule } from "@/lib/automations/scheduleContract";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { SchedulePutIntent } from "@/lib/ipc/dureSchedule";
 
+vi.mock("@/lib/commands/appCommandRunner", () => ({ runAppCommand: vi.fn() }));
 vi.mock("@/lib/platform/externalOpen", () => ({
 	openExternalUrl: vi.fn(async () => {}),
 }));
@@ -1369,7 +1371,11 @@ describe("BackendsPage with SSH Hosts", () => {
 	it("says what to check when the server shows another key", async () => {
 		const dialog = await refusedSetup({ serverKeyRefused: true });
 		expect(dialog.textContent).toContain("isn't the one Dure trusts");
-		expect(dialog.textContent).toMatch(/Press Connect on it under Registered hosts.*Then try again\./);
+		expect(dialog.textContent).toContain("Use Connect to check its new key and replace the old one. Then try again.");
+		expect(within(dialog).queryByRole("button", { name: "Edit host" })).toBeNull();
+		fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+		expect(runAppCommand).toHaveBeenCalledWith({ command: "open-ssh-terminal", hostId: gpu.id });
+		expect(screen.queryByRole("dialog")).toBeNull();
 		expect(dialog.textContent).not.toContain("the CLI's own words");
 	});
 
@@ -1393,7 +1399,7 @@ describe("BackendsPage with SSH Hosts", () => {
 
 	it.each([
 		["a key that was rejected", { login: { reason: "keyRejected" } }, "Check the key file with Edit host", true],
-		["another server key", { serverKeyRefused: true }, "Press Connect on it under Registered hosts in Settings → Servers", false],
+		["another server key", { serverKeyRefused: true }, "Use Connect to check its new key", false],
 	] as const)("pins a saved backend again from its Host after %s", async (_what, refusal, step, edits) => {
 		vi.mocked(updateDureBackend).mockResolvedValueOnce({
 			kind: "refused",
@@ -1407,7 +1413,9 @@ describe("BackendsPage with SSH Hosts", () => {
 		});
 
 		expect(row("build")?.textContent).toContain(step);
-		expect(row("build")?.textContent).toContain("Then use Pin again…");
+		expect(row("build")?.textContent).toContain("Then press Pin again to take the key and sign-in from the Host.");
+		expect(within(row("build") as HTMLElement).queryByRole("button", { name: "Connect" }) !== null).toBe(!edits);
+		expect(screen.queryByRole("button", { name: "How to update it" })).toBeNull();
 		expect(row("build")?.textContent).not.toContain("dure profiles add");
 		expect(screen.queryByRole("button", { name: "Edit host" }) !== null).toBe(edits);
 		expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
@@ -1442,6 +1450,49 @@ describe("BackendsPage with SSH Hosts", () => {
 			fireEvent.click(screen.getByRole("button", { name: "Pin again…" }));
 		});
 		expect(pinDureBackendAgain).toHaveBeenCalledWith("ssh-build", "build");
+	});
+
+	it.each([
+		["a wrong key file", "failed"],
+		["a declined key card", "declined"],
+	])("still offers Pin again… on a server that can't be read after %s", async (_why, ends) => {
+		vi.mocked(updateDureBackend).mockResolvedValueOnce({
+			kind: "refused",
+			code: "backend_install_ssh_failed",
+			message: "the server accepted no key",
+			login: { reason: "other" },
+		});
+		const behind = { profileId: "build", remote, kind: "behind", version: "0.2.1" } as const;
+		await showRead([pinned()], [behind], [build]);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Update" }));
+		});
+		act(() =>
+			useBackendCompatibilityStore.setState({
+				backends: [{ profileId: "build", remote, kind: "unreachable" }],
+			}),
+		);
+		vi.mocked(pinDureBackendAgain).mockClear();
+		if (ends === "declined") {
+			vi.mocked(askOnSshKeyCard).mockResolvedValueOnce({ state: "waiting", fingerprint: "SHA256:new" });
+			vi.mocked(sshKeyCardAnswered).mockResolvedValueOnce("declined");
+		} else
+			vi.mocked(pinDureBackendAgain).mockResolvedValueOnce({
+				kind: "refused",
+				code: "backend_profiles_add_key_unavailable",
+				message: "no such key file",
+			});
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Pin again…" }));
+		});
+
+		expect(pinDureBackendAgain).toHaveBeenCalledTimes(ends === "declined" ? 0 : 1);
+		expect(row("build")?.textContent).toContain(
+			ends === "declined"
+				? "accepted none of this computer's SSH keys"
+				: "The key file this Host uses is missing",
+		);
+		expect(screen.getByRole("button", { name: "Pin again…" })).toBeTruthy();
 	});
 
 	it("says how to pin a refused backend of no Host in the CLI's words", async () => {

@@ -246,11 +246,13 @@ function backendStatusBasis(status: BackendStatus | undefined): string {
 
 /** Whether only pinning a saved backend again from its Host gets past what
  * the run met: its profile keeps the keys it was pinned with, so changing the
- * Host's key, or the one trusted for its server, doesn't reach Update. */
+ * Host's key, or the one trusted for its server, doesn't reach Update. A pin
+ * that failed, for a wrong key file say, is tried again the same way. */
 export const needsHostKeys = (run: BackendActionRun | undefined): boolean =>
 	run?.phase === "failed" &&
 	run.action !== "setup" &&
-	(run.failure === "serverKey" ||
+	(run.action === "pinAgain" ||
+		run.failure === "serverKey" ||
 		(run.failure === "login" && run.login?.reason !== "keyFileOpen"));
 
 /** Whether the run still says what the status doesn't. A server that refused
@@ -365,12 +367,13 @@ useBackendCompatibilityStore.subscribe((state, previous) => {
 	if (state.backends !== previous.backends) forgetRunsOvertaken(state.backends);
 });
 
-/** Forgets `run`, unless another has taken its place since. */
-function dropRun(profileId: string, run: BackendActionRun) {
+/** Forgets `run`, unless another has taken its place since, and puts `back`
+ * the one it took the place of. */
+function dropRun(profileId: string, run: BackendActionRun, back?: BackendActionRun) {
 	useBackendActionStore.setState(({ runs }) => {
 		if (runs[profileId] !== run) return {};
 		const { [profileId]: _dropped, ...rest } = runs;
-		return { runs: rest };
+		return { runs: back ? { ...rest, [profileId]: back } : rest };
 	});
 }
 
@@ -548,7 +551,10 @@ async function runAction<Subject extends BackendActionSubject>(
 	run: RunAction<Subject>,
 	recheck: () => void,
 ): Promise<void> {
-	if (useBackendActionStore.getState().runs[key]?.phase === "running") return;
+	const before = useBackendActionStore.getState().runs[key];
+	if (before?.phase === "running") return;
+	// What only a pin gets past still stands after one that changed nothing.
+	const back = needsHostKeys(before) ? before : undefined;
 	// A stage can arrive after the answer; the run has ended by then.
 	let ended = false;
 	let running: BackendActionRun = { action, basis, phase: "running", progress: null };
@@ -570,7 +576,7 @@ async function runAction<Subject extends BackendActionSubject>(
 	}
 	ended = true;
 	if (outcome.kind === "cancelled") {
-		dropRun(key, running);
+		dropRun(key, running, back);
 		return;
 	}
 	const finished = settled(action, basis, outcome);
@@ -579,6 +585,9 @@ async function runAction<Subject extends BackendActionSubject>(
 		finished.phase === "done" ||
 		(finished.phase === "failed" && backendActionWaits(finished.failure))
 	)
-		setTimeout(() => dropRun(key, finished), MARKING_TIME_MS);
+		setTimeout(
+			() => dropRun(key, finished, finished.phase === "failed" ? back : undefined),
+			MARKING_TIME_MS,
+		);
 	if (outcome.kind === "done") recheck();
 }

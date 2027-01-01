@@ -45,8 +45,8 @@ export function BackendSetupDialog({
 	profileId: string;
 	appVersion: string | undefined;
 	onClose: () => void;
-	/** The Host's key waits on its card, with its fingerprint: the dialog and
-	 * Settings give way to it. */
+	/** The Host's key waits on its card, with its fingerprint, or its terminal
+	 * says how to replace it: the dialog and Settings give way to that. */
 	onKeyCard: () => void;
 }) {
 	// The Host as it is now: Edit host changes it while this is open.
@@ -174,7 +174,7 @@ export function BackendSetupDialog({
 						<RefusalDetails
 							refusal={{ action: "setup", failure, login: check.login }}
 							detail={check.message}
-							onEdit={() => setEditing(host)}
+							host={{ id: host.id, onEdit: () => setEditing(host), onLeave: onKeyCard }}
 						/>
 					)}
 					<p>{t("settings.backends.setup.dialog.account", values)}</p>
