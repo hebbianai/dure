@@ -98,7 +98,7 @@ fn only_the_same_computer_and_token_can_grant_or_withdraw() {
     ));
     for (token, rows) in [("paired-token", None), ("old", Some(&[][..]))] {
         phone.read("one", token, rows);
-        assert_eq!(phone.saved(), [stored.clone()]);
+        assert_eq!(phone.saved(), std::slice::from_ref(&stored));
         assert_eq!(phone.applied(), Some(vec![build()]));
     }
     phone.list("one", &[]);
