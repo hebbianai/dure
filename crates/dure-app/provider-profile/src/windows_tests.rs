@@ -678,6 +678,36 @@ fn an_account_is_closed_or_refused_before_anything_else_starts_on_it() {
     environment().unwrap();
 }
 
+/// What a settings file says can start programs. Closing its folder leaves an
+/// entry that the file alone has.
+#[test]
+fn nothing_starts_on_settings_that_others_may_change() {
+    let (_root, home, account) = codex_account();
+    let start = || prepare_codex_overlay_for_test(&home, &account, None).map(drop);
+    let anything_else = || {
+        let dure_home = home.join(".dure");
+        crate::close_account_to_others("codex", Some(&home), &dure_home, &account)
+    };
+    std::fs::write(home.join(".codex/hooks.json"), "{}").unwrap();
+    start().unwrap();
+    for (settings, named) in [
+        (account.join("config.toml"), "config.toml in codex-work"),
+        (account.join("hooks.json"), "hooks.json in codex-work"),
+        (home.join(".codex/config.toml"), "config.toml in .codex"),
+    ] {
+        let before = std::fs::read(&settings).unwrap();
+        others(&settings, Some("M"));
+        says_which_folder_and_what_to_do(&start().unwrap_err(), named);
+        says_which_folder_and_what_to_do(&anything_else().unwrap_err(), named);
+        assert_eq!(std::fs::read(&settings).unwrap(), before);
+        // Who may only read them doesn't matter.
+        others(&settings, None);
+        others(&settings, Some("RX"));
+        anything_else().unwrap();
+        start().unwrap();
+    }
+}
+
 /// Taking others' access away doesn't help where one of them is the owner.
 #[test]
 fn a_folder_of_another_account_is_refused_for_its_owner() {

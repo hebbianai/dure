@@ -33,7 +33,8 @@ const BLOCKED_LINK = "The account folder has its own files, folders or links whe
 export const CHANGEABLE_BY_OTHERS = "credential_changeable_by_others";
 export const CLOSE_TO_OTHERS = "Look under Properties, Security at .dure and the provider's own folder (.codex or " +
   ".claude) in your user folder, and in .dure at the accounts folder, the account's own folder and the sign-in " +
-  "file in it. Take the other accounts' access away, then run the command again.";
+  "and settings files in it. Take the other accounts' access away, check the settings for anything you didn't " +
+  "add, then run the command again.";
 
 const ACCOUNT_REFUSALS = {
   [MULTIPLE_ACCOUNTS_UNSUPPORTED]: `${ONE_SIGN_IN_ON_WINDOWS} Run the command again without --account.`,

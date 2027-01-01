@@ -800,7 +800,8 @@ fn changeable_by_others(what: &str) -> String {
         CHANGEABLE_BY_OTHERS,
         format!(
             "Other accounts on this computer may change {what}. Take their access away under its \
-             Properties, Security, then try again."
+             Properties, Security. Check the settings there for anything you didn't add, then try \
+             again."
         ),
     )
 }

@@ -59,7 +59,8 @@ async fn a_start_says_which_folder_others_may_change_and_what_to_do() {
         assert_eq!(
             refused.message,
             "Other accounts on this computer may change codex-work in accounts. Take their access \
-             away under its Properties, Security, then try again."
+             away under its Properties, Security. Check the settings there for anything you \
+             didn't add, then try again."
         );
         assert_eq!(refused.disposition, disposition);
     }

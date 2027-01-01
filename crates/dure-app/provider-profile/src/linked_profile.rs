@@ -62,6 +62,8 @@ pub(super) fn prepare_links(
             &error,
         )
     })?;
+    #[cfg(windows)]
+    platform::own_settings(&account_directory)?;
     platform::close_sign_in(
         &account_directory.join(policy.credential_file_name),
         policy.credential_label,
