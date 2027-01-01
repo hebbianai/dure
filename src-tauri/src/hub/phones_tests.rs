@@ -74,6 +74,7 @@ struct Invites<'a> {
     expected_hosts: Vec<String>,
     invited: Mutex<Option<bool>>,
     relay_only: bool,
+    recording: bool,
 }
 
 impl<'a> Invites<'a> {
@@ -90,11 +91,20 @@ impl<'a> Invites<'a> {
             expected_hosts: vec!["build".into()],
             invited: Mutex::new(None),
             relay_only: false,
+            recording: false,
         }
     }
 }
 
 impl SshInvites for Invites<'_> {
+    fn recording(&self) -> bool {
+        self.recording
+    }
+    async fn reserve(&self, id: &str, ids: &[String], _: std::time::Instant) -> bool {
+        assert_eq!(id, "phone-1");
+        assert_eq!(ids, self.expected_hosts);
+        true
+    }
     fn relay_only(&self) -> bool {
         self.relay_only
     }
@@ -159,6 +169,51 @@ impl SshInvites for Invites<'_> {
 
 fn hub(script: &ScriptedBackend) -> BackendHub<&ScriptedBackend> {
     BackendHub::new(script, "stable".to_string())
+}
+
+#[tokio::test]
+async fn only_a_supported_computer_offers_recording_and_the_invite_is_independent() {
+    for (on, backend, full_host, relay_only, flag) in [
+        (false, true, false, false, false),
+        (true, false, false, false, false),
+        (true, true, true, false, false),
+        (true, true, false, false, true),
+        (true, true, false, true, true),
+    ] {
+        let mut status = drawing_codes();
+        if backend {
+            status["features"] = json!(["one_time_codes.v1", "server_key.v1"]);
+        }
+        status["hostHub"] = json!(full_host);
+        let script = ScriptedBackend::default()
+            .then("phone_hub.status", Ok(registered_here()))
+            .then("phone_hub.status", Ok(registered_here()))
+            .then("phone_hub.devices", Ok(listed(json!([]))))
+            .then("phone_hub.status", Ok(status))
+            .then("phone_hub.draw_code", Ok(drawn()));
+        let invites = Invites {
+            relay_only,
+            recording: on,
+            ..Invites::new(&script)
+        };
+        let made = offer(&hub(&script), &invites, request()).await.unwrap();
+        let qr = pairing::decode(&made.payload).unwrap();
+        assert_eq!(qr.server_key_v1, flag);
+        assert_eq!(
+            qr.direct_pairing_payload.as_deref(),
+            (!relay_only).then_some(DIRECT)
+        );
+        if !flag {
+            let old = pairing::offer_for(
+                Some(("192.168.0.11", DIRECT)),
+                &qr.fingerprint,
+                qr.grant,
+                "Studio",
+                (DEFAULT_RELAY_ENDPOINT, "server-1"),
+            );
+            assert_eq!(made.payload, pairing::encode(&old));
+        }
+    }
 }
 
 #[tokio::test]

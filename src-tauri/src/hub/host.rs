@@ -173,6 +173,7 @@ impl AppEffects for Desktop {
 
     fn publish(&self, state: HostState) {
         self.app.state::<HubState>().host.publish(&self.app, state);
+        super::phone_servers::changed(&self.app);
     }
 }
 

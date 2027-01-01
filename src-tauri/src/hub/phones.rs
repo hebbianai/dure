@@ -97,11 +97,23 @@ pub(super) enum Cut {
 /// under the same device id.
 pub(super) trait SshInvites: Sync {
     /// Whether a phone comes to this computer through the relay alone, as on
-    /// Windows (#1954). Then there is no SSH side: codes are drawn without an
-    /// invite, whatever the screen asked for, and no server ever got a key that
-    /// a removal would have to take back. Once such a phone can get keys
-    /// on servers in another way (#5608), a removal has to look for them there.
+    /// Windows (#1954). There is no invitation, but recording can still
+    /// install server keys which a removal has to take back.
     fn relay_only(&self) -> bool;
+    fn recording(&self) -> bool {
+        false
+    }
+    fn takes_keys(&self) -> bool {
+        !self.relay_only() || self.recording()
+    }
+    fn reserve(
+        &self,
+        _id: &str,
+        _ids: &[String],
+        _until: std::time::Instant,
+    ) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
     /// Start the invite and return its payload for the QR.
     fn start(
         &self,
@@ -432,6 +444,7 @@ async fn offer(
     remove_abandoned(host, invites).await;
     // The backend may host existing phones but predate one-time codes.
     // Only a redeemable secret can open an invitation.
+    let before_draw = std::time::Instant::now();
     let Some(granted) = host
         .draw_code(request.device_label)
         .await?
@@ -440,6 +453,15 @@ async fn offer(
         return Err("phone_hub_one_time_codes_unsupported".into());
     };
     let device_id = granted.device_id;
+    let redeemable_for_ms = granted
+        .redeemable_for_ms
+        .unwrap_or(CODE_LIFETIME.as_secs() * 1000);
+    let until = before_draw + CODE_LIFETIME.min(Duration::from_millis(redeemable_for_ms));
+    let record = granted.takes_server_keys
+        && invites.recording()
+        && invites
+            .reserve(&device_id, &request.ssh_host_ids, until)
+            .await;
     let started = async {
         invites.open_code(&device_id, invite)?;
         if !invite {
@@ -463,19 +485,18 @@ async fn offer(
             return Err(error);
         }
     };
-    let offer = pairing::offer_for(
+    let mut offer = pairing::offer_for(
         direct.as_deref().map(|payload| (address, payload)),
         &granted.fingerprint,
         granted.grant,
         &granted.box_label,
         (&registered_at, &server_id),
     );
+    offer.server_key_v1 = record;
     Ok(PairingOffer {
         payload: pairing::encode(&offer),
         device_id,
-        redeemable_for_ms: granted
-            .redeemable_for_ms
-            .unwrap_or(CODE_LIFETIME.as_secs() * 1000),
+        redeemable_for_ms,
     })
 }
 
@@ -682,6 +703,17 @@ impl Hubs for AppHubs<'_> {
 pub(super) struct AppInvites(pub tauri::AppHandle);
 
 impl SshInvites for AppInvites {
+    fn recording(&self) -> bool {
+        use tauri::Manager as _;
+        self.0
+            .state::<super::commands::HubState>()
+            .servers
+            .enabled()
+    }
+    async fn reserve(&self, id: &str, ids: &[String], until: std::time::Instant) -> bool {
+        super::phone_servers::reserve(self.0.clone(), id.to_string(), ids.to_vec(), until).await
+    }
+
     fn relay_only(&self) -> bool {
         cfg!(windows)
     }
@@ -710,7 +742,10 @@ impl SshInvites for AppInvites {
     async fn pairings(&self, device_id: &str, removed_at_ms: u64) -> Result<Vec<String>, String> {
         let (app, device_id) = (self.0.clone(), device_id.to_string());
         tauri::async_runtime::spawn_blocking(move || {
-            crate::mobile_pairing::ssh_pairings_of_phone(&app, &device_id, removed_at_ms)
+            let mut ids =
+                crate::mobile_pairing::ssh_pairings_of_phone(&app, &device_id, removed_at_ms)?;
+            super::phone_servers::only_hub_pairings(&app, &mut ids)?;
+            Ok(ids)
         })
         .await
         .map_err(|error| error.to_string())?
@@ -753,6 +788,11 @@ impl SshInvites for AppInvites {
     }
 
     fn close_code(&self, device_id: &str) -> Result<(), String> {
+        use tauri::Manager as _;
+        self.0
+            .state::<super::commands::HubState>()
+            .servers
+            .cancel(Some(device_id));
         open_codes(&self.0)?.remove(device_id)
     }
 

@@ -41,7 +41,7 @@ const REGISTRY_VERSION: u32 = 1;
 pub(super) const UNMANAGED: &str =
     "A separate entry allows this phone to connect. Remove it manually from authorized_keys.";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct PairedHostRecord {
     pub(crate) id: String,
     pub(crate) name: String,
@@ -97,7 +97,7 @@ impl PairedHostRecord {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct PhoneHost<'a> {
     pub(super) record: &'a PairedHostRecord,
     pub(super) exact: bool,
@@ -488,6 +488,10 @@ pub(super) enum RecordOutcome {
 }
 
 impl DeviceRegistryLease {
+    pub(super) fn release(self) -> DeviceRegistry {
+        self.registry
+    }
+
     pub(super) fn record(
         &mut self,
         device: PairedDevice,

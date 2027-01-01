@@ -282,10 +282,24 @@ pub struct BackendHubStatus {
     pub push_service: Option<ServiceInUse>,
 }
 
+impl BackendHubStatus {
+    pub(super) fn takes_server_keys(&self) -> bool {
+        !self.host_hub
+            && self
+                .hub
+                .features
+                .iter()
+                .any(|feature| feature == "server_key.v1")
+    }
+}
+
 /// What the backend gives one phone, and what its QR says of this computer.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackendPairing {
+    /// From the local status check, never from a pairing response.
+    #[serde(skip)]
+    pub(super) takes_server_keys: bool,
     pub device_id: String,
     /// `token` for a phone that is registered already, `secret` for one that
     /// redeems it.
@@ -447,7 +461,8 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         if !status.hub.features.iter().any(|name| name == ONE_TIME_CODES) {
             return Ok(None);
         }
-        let pairing = draw_code(&self.requests, label).await?;
+        let mut pairing = draw_code(&self.requests, label).await?;
+        pairing.takes_server_keys = status.takes_server_keys();
         self.requests.tell_sidebar_again();
         Ok(Some(pairing))
     }

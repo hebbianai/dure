@@ -55,8 +55,7 @@ pub struct PairingStarted {
 #[derive(Clone, Debug, Serialize)]
 pub struct PairingFinished {
     pub ok: bool,
-    /// CLI가 마지막으로 남긴 사람이 읽을 문장. 우리가 다시 쓰지 않는다 —
-    /// 어느 서버가 왜 실패했는지는 CLI만 알고 있다.
+    /// CLI diagnostics may include SSH destinations or account details.
     pub detail: String,
 }
 
@@ -187,7 +186,7 @@ pub(crate) fn resolve_hmux(app: &tauri::AppHandle) -> Result<std::path::PathBuf,
     resolve_cli(app, crate::hmux::resolve_independent_hmux_cli, Ok)
 }
 
-fn pairing_cli(
+pub(crate) fn pairing_cli(
     app: &tauri::AppHandle,
 ) -> Result<(std::path::PathBuf, crate::hmux::PairingCapabilities), String> {
     resolve_cli(app, crate::hmux::resolve_independent_pairing_cli, |path| {
@@ -230,6 +229,7 @@ pub enum AccessOutcome {
     UpdateRequired,
     Unreachable,
     IdentityChanged,
+    DestinationChanged,
     NotSent,
 }
 
@@ -245,12 +245,16 @@ fn access_command(app: &tauri::AppHandle, verb: &str) -> Result<Command, String>
     Ok(command)
 }
 
-fn access_report<T: serde::de::DeserializeOwned>(command: &mut Command) -> Result<T, String> {
-    let output = command.output().map_err(|error| error.to_string())?;
+pub(crate) fn access_report<T: serde::de::DeserializeOwned>(
+    command: &mut Command,
+) -> Result<T, String> {
+    // Hmux diagnostics may include the destination or account.
+    let failed = || "Could not read the server access result".to_string();
+    let output = command.output().map_err(|_| failed())?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        return Err(failed());
     }
-    serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+    serde_json::from_slice(&output.stdout).map_err(|_| failed())
 }
 
 /// Reads the projection only. No SSH probes or public keys go to the WebView.
@@ -263,7 +267,7 @@ pub fn mobile_pairing_access(app: tauri::AppHandle) -> Result<Vec<PhoneAccess>, 
     access_report::<Report>(&mut access_command(&app, "access")?).map(|report| report.devices)
 }
 
-const ACCESS_CHANGED: &str = "mobile-pairing-access-changed";
+pub(crate) const ACCESS_CHANGED: &str = "mobile-pairing-access-changed";
 
 #[tauri::command]
 pub async fn mobile_pairing_set_access(
@@ -272,27 +276,40 @@ pub async fn mobile_pairing_set_access(
     host_id: String,
     enabled: bool,
 ) -> Result<AccessOutcome, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = one_removal_at_a_time();
+        let command = access_command(&app, "set-access")?;
+        if !crate::hub::phone_servers::may_switch(&app, &device_id, enabled) {
+            return Err("The phone is unavailable".into());
+        }
+        let result = set_access(command, &device_id, &host_id, enabled);
+        if !crate::hub::phone_servers::may_switch(&app, &device_id, enabled) {
+            return Err("The phone is unavailable".into());
+        }
+        crate::hub::phone_servers::switched(&app, &device_id, &host_id);
+        // Another window might show another pairing of this key.
+        let _ = app.emit(ACCESS_CHANGED, ());
+        result
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+pub(crate) fn set_access(
+    mut command: Command,
+    device_id: &str,
+    host_id: &str,
+    enabled: bool,
+) -> Result<AccessOutcome, String> {
     #[derive(Deserialize)]
     struct Report {
         outcome: AccessOutcome,
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = one_removal_at_a_time();
-        if enabled && crate::hub::commands::phone_removal_pending(&app, &device_id) {
-            return Err("The phone is being removed".into());
-        }
-        let mut command = access_command(&app, "set-access")?;
-        command
-            .arg(format!("--device-id={device_id}"))
-            .arg(format!("--host-id={host_id}"))
-            .args(["--set", if enabled { "on" } else { "off" }]);
-        let result = access_report::<Report>(&mut command);
-        // Another window might show another pairing of this key.
-        let _ = app.emit(ACCESS_CHANGED, ());
-        result.map(|report| report.outcome)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    command
+        .arg(format!("--device-id={device_id}"))
+        .arg(format!("--host-id={host_id}"))
+        .args(["--set", if enabled { "on" } else { "off" }]);
+    access_report::<Report>(&mut command).map(|report| report.outcome)
 }
 
 /// Prefer the verified installation. Never substitute the bundle for a broken
@@ -469,7 +486,7 @@ fn pairing_arguments(request: &PairingStartRequest) -> Vec<String> {
     arguments
 }
 
-fn channel_inventory() -> Result<std::path::PathBuf, String> {
+pub(crate) fn channel_inventory() -> Result<std::path::PathBuf, String> {
     crate::app_channel::current()
         .map(|channel| channel.control_dir.join("agents.json"))
         .map_err(|error| format!("Could not locate the current server list: {error}"))
@@ -549,7 +566,7 @@ pub async fn mobile_pairing_start(
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::null());
 
     let mut child = command
         .spawn()
@@ -587,21 +604,11 @@ pub async fn mobile_pairing_start(
     let payload = receiver
         .recv_timeout(std::time::Duration::from_secs(20))
         .map_err(|_| {
-            let mut stderr = String::new();
-            if let Some(mut pipe) = child.stderr.take() {
-                use std::io::Read as _;
-                let _ = pipe.read_to_string(&mut stderr);
-            }
             let _ = child.kill();
-            let detail = stderr.trim();
-            if detail.is_empty() {
-                "hmux pair did not produce a QR code".to_string()
-            } else {
-                format!("hmux pair did not produce a QR code: {detail}")
-            }
+            let _ = child.wait();
+            "hmux pair did not produce a QR code".to_string()
         })?;
 
-    let stderr = child.stderr.take();
     *app.state::<PairingProcess>()
         .running
         .lock()
@@ -620,17 +627,13 @@ pub async fn mobile_pairing_start(
         let Some(status) = wait_for_child(&watcher.state::<PairingProcess>().running) else {
             return;
         };
-        let mut detail = String::new();
-        if let Some(mut pipe) = stderr {
-            use std::io::Read as _;
-            let _ = pipe.read_to_string(&mut detail);
-        }
+        crate::hub::phone_servers::changed(&watcher);
         let _ = watcher.emit(ACCESS_CHANGED, ());
         let _ = watcher.emit(
             "mobile-pairing-finished",
             PairingFinished {
                 ok: status.success(),
-                detail: detail.trim().to_string(),
+                detail: String::new(),
             },
         );
     });
@@ -693,6 +696,7 @@ pub(crate) fn ssh_pairings_of_phone(
     device_id: &str,
     removed_at_ms: u64,
 ) -> Result<Vec<String>, String> {
+    let _guard = one_removal_at_a_time();
     let listing = listed_pairings(&resolve_hmux(app)?)?;
     ssh_pairings_of_device(&listing, device_id, KeysOf::ThePhone { until_ms: removed_at_ms })
 }
@@ -734,7 +738,7 @@ pub(crate) fn take_back_ssh_invite(
 
 /// A removal lists the records first. Of two that list the same one, the
 /// second would fail to find it once the first is done.
-fn one_removal_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn one_removal_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     static REMOVALS: Mutex<()> = Mutex::new(());
     REMOVALS.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -838,7 +842,14 @@ fn remove_each(
         let failures = pairing_revoke_failures(&String::from_utf8_lossy(&revoked.stdout))?;
         // Hmux says so too when a server keeps a key, and keeps its record.
         let explained = !forget_unreachable && failures.iter().any(|row| !row.connection_only);
-        for failure in failures {
+        for mut failure in failures {
+            // The SSH diagnostic can quote the account, address or key path.
+            failure.failure = if failure.connection_only {
+                "Hmux could not check this connection"
+            } else {
+                "Hmux could not confirm removal of the server key"
+            }
+            .into();
             if !all_failures.iter().any(|known| {
                 known.name == failure.name && known.connection_only == failure.connection_only
             }) {
@@ -857,16 +868,13 @@ fn remove_each(
 }
 
 /// What [`list_pairings`] prints.
-fn listed_pairings(binary: &std::path::Path) -> Result<String, String> {
+pub(crate) fn listed_pairings(binary: &std::path::Path) -> Result<String, String> {
     let listing = list_pairings(binary)
         .map_err(|error| format!("Could not read the paired device list: {error}"))?;
     if !listing.status.success() {
-        return Err(format!(
-            "Could not read the paired device list: {}",
-            String::from_utf8_lossy(&listing.stderr).trim()
-        ));
+        return Err("Could not read the paired device list".into());
     }
-    Ok(String::from_utf8_lossy(&listing.stdout).into_owned())
+    String::from_utf8(listing.stdout).map_err(|_| "Could not read the paired device list".into())
 }
 
 /// `hmux pair list --json`. Only the ids are read here, so the servers' keys
@@ -992,6 +1000,7 @@ mod tests {
             "updateRequired",
             "unreachable",
             "identityChanged",
+            "destinationChanged",
             "notSent",
         ] {
             let outcome: AccessOutcome = serde_json::from_value(serde_json::json!(name)).unwrap();
