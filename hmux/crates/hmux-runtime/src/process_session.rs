@@ -904,6 +904,7 @@ mod tests {
     use std::process::{Child, Stdio};
 
     const BACKGROUND_JOB_FIXTURE_ENV: &str = "HMUX_TEST_BACKGROUND_JOB";
+    const UNWAITED_JOB_FIXTURE_ENV: &str = "HMUX_TEST_UNWAITED_JOB";
     const GROUP_CHURN_FIXTURE_ENV: &str = "HMUX_TEST_GROUP_CHURN";
     const DESCENDANT_PID_PREFIX: &str = "HMUX_DESCENDANT_PID=";
     const GROUP_CHURN_READY_MARKER: &str = "HMUX_GROUP_CHURN_READY";
@@ -924,10 +925,21 @@ mod tests {
             Self::with_background_job("sleep 30")
         }
 
+        /// A provider leader that starts a descendant and never waits for it,
+        /// so only whatever adopts it once the leader is gone can reap it.
+        #[cfg(target_os = "linux")]
+        fn with_descendant_it_never_waits_for() -> (Self, libc::pid_t) {
+            Self::spawn_background_job("sleep 30", false)
+        }
+
         /// A provider leader that runs `job` in the background, in its own
-        /// process group without relying on interactive shell job control, and
-        /// the job's process id.
+        /// process group without relying on interactive shell job control,
+        /// and waits for it as a shell does; and the job's process id.
         fn with_background_job(job: &str) -> (Self, libc::pid_t) {
+            Self::spawn_background_job(job, true)
+        }
+
+        fn spawn_background_job(job: &str, leader_waits: bool) -> (Self, libc::pid_t) {
             let mut command = std::process::Command::new(
                 std::env::current_exe().expect("test executable path must be available"),
             );
@@ -943,6 +955,9 @@ mod tests {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
+            if !leader_waits {
+                command.env(UNWAITED_JOB_FIXTURE_ENV, "1");
+            }
             let mut child = Self::spawn_child(command);
             let mut reader = BufReader::new(
                 child
@@ -1207,6 +1222,13 @@ mod tests {
             .expect("background job fixture must write child pid");
         stdout.flush().expect("background job fixture must flush");
         drop(stdout);
+        if std::env::var_os(UNWAITED_JOB_FIXTURE_ENV).is_some() {
+            // Never reaped here: the job is left for whatever adopts it.
+            loop {
+                thread::sleep(Duration::from_secs(60));
+            }
+        }
+        // A leader that waits, as a shell does, reaps its job when it ends.
         let _ = child.wait();
         loop {
             thread::sleep(Duration::from_secs(60));
@@ -1501,7 +1523,11 @@ mod tests {
             unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, enable) },
             0
         );
-        let (provider, descendant) = TestProvider::with_descendant();
+        // A leader that waits for its descendant does so on a thread other
+        // than its main one. The stop reads only the main thread's state, so
+        // that thread can still be running when the descendant is killed,
+        // and reap it before anything adopts it.
+        let (provider, descendant) = TestProvider::with_descendant_it_never_waits_for();
 
         let termination = provider
             .session()
