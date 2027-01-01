@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { configuredBackendProfileIds } from "../cli/lib/backend-query-context.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
@@ -9,6 +10,7 @@ import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { findUnlistedTarget, sendThroughBackend } from "../cli/lib/send-unlisted-target.mjs";
+import { localEndpoint } from "./lib/dure-cli-local-backend-fixture.mjs";
 import {
   SHOW, SLEEP, appendTimelineRow, binding, refusal, runOf, runtimeOf, sendBackend, sessionRow,
 } from "./fixtures/send-backend.mjs";
@@ -654,7 +656,7 @@ describe("what dure send refuses before anything is written", () => {
 
 describe("dure send to an Agent its backend found", () => {
   /** runSendCommand with no app list, so every target is looked up on `f`. */
-  async function command(args, { f = headless(), delivery = null, environment = {} } = {}) {
+  async function command(args, { f = headless(), delivery = null, environment = {}, listBackends } = {}) {
     const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     // A second command in one test reports only its own output.
     stdout.mockClear();
@@ -669,7 +671,8 @@ describe("dure send to an Agent its backend found", () => {
       sendTracked: vi.fn(async (_agent, _text, opts) => ({ sessionId: "session-term", workspaceId: "workspace-term",
         receipt: { kind: "durable_message", interactionId: "message.1", receiptPath: "/private/message.1.json",
           deliveries: [] }, opts })),
-      targetBackend: async () => f.backend, requestBackend: f.requestBackend,
+      targetBackend: async () => f.backend, namedBackend: async () => f.backend, requestBackend: f.requestBackend,
+      ...(listBackends ? { listBackends } : {}),
     };
     await runSendCommand([...args], c);
     return { ...c, failures, f, printed: stdout.mock.calls.join("") };
@@ -1090,6 +1093,93 @@ describe("dure send to an Agent its backend found", () => {
     it("says nothing of an Agent when the backend cannot look one up", async () => {
       expect(await told([], { answers: {
         "agent_spawn.list": new BackendTransportError("backend_transport_capability_missing") } })).toBeUndefined();
+    });
+
+    it.each([
+      ["a multi-word name", "dure lead", "dure send --to-client 'dure lead'"],
+      ["a project/name selector", "dure/lead-mobile", "dure send --to-client dure/lead-mobile"],
+    ])("names --to-client and --via when %s is not found on a backend with a client outbox", async (_case, target, expected) => {
+      const f = headless({ answers: missing });
+      f.backend.profile.expected.capabilities.push(CLIENT_OUTBOX_CAPABILITY);
+      const c = await command([target, "hello"], { f, environment: { DURE_AGENT_ID: "agent-chat" } });
+      expect(c.failures).toHaveLength(1);
+      expect(c.failures[0]).toContain(`If it runs on a computer that uses this backend, use ${expected} instead.`);
+      expect(c.failures[0]).toContain("dure send --to-client --via <profile> <agent-id>");
+      expect(c.sendExactSession).not.toHaveBeenCalled();
+    });
+
+    it("names configured remote backends when an unlisted target is not found on this backend", async () => {
+      const f = headless({ answers: missing });
+      const one = await command(["remote-lead", "hello"], { f, listBackends: () => ["local", "vm-1"] });
+      expect(one.sendExactSession.mock.calls[0][2].notAgent).toContain(
+        "If it runs on configured backend vm-1, use dure send --backend vm-1 remote-lead (or list all with dure ls --all-backends --alive).");
+      const many = await command(["dure lead", "hello"], { f, listBackends: () => ["local", "build-box", "vm-1"] });
+      expect(many.failures).toHaveLength(1);
+      expect(many.failures[0]).toContain(
+        "If it runs on another configured backend (build-box, vm-1), find it with dure ls --all-backends --alive and send with dure send --backend <profile> 'dure lead'.");
+      // More than 5 other configured backends are truncated cleanly.
+      const overflow = await command(["dure lead", "hello"], {
+        f, listBackends: () => ["local", "b1", "b2", "b3", "b4", "b5", "b6", "b7"],
+      });
+      expect(overflow.failures[0]).toContain(
+        "If it runs on another configured backend (b1, b2, b3, b4, b5 and 2 more), find it with dure ls --all-backends --alive and send with dure send --backend <profile> 'dure lead'.");
+      // Leading-dash targets are guarded with --.
+      const dashed = await command(["--", "-weird", "hello"], { f, listBackends: () => ["local", "vm-1"] });
+      expect(dashed.failures[0]).toContain("dure send --backend vm-1 -- -weird");
+      // Explicit --backend suppresses suggestions to try other configured backends.
+      const explicit = await command(["--backend", "local", "dure lead", "hello"], {
+        f, listBackends: () => ["local", "vm-1"],
+      });
+      expect(explicit.failures[0]).not.toContain("configured backend");
+    });
+
+    it("passes the real host environment to listBackends even when targeting another backend", async () => {
+      const remoteF = headless({ answers: missing });
+      remoteF.backend.profile.id = "remote-a";
+      remoteF.backend.profile.transport = { kind: "ssh", host: "remote-a" };
+      const seenEnvs = [];
+      const hostEnv = { DURE_HOME: "/tmp/disposable-dure-home", DURE_AGENT_ID: "agent-host" };
+      const c = await command(["dure lead", "hello"], {
+        f: remoteF,
+        environment: hostEnv,
+        listBackends: (env) => { seenEnvs.push(env); return ["local", "remote-a", "remote-b"]; },
+      });
+      expect(seenEnvs).toEqual([hostEnv]);
+      expect(c.failures[0]).toContain("another configured backend (local, remote-b)");
+    });
+
+    it("reads configuredBackendProfileIds from throwaway DURE_HOME and HOME without touching live home", async () => {
+      const writeCatalog = (dir, ids) => {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        fs.chmodSync(dir, 0o700);
+        const catalogPath = path.join(dir, "backend-profiles.json");
+        fs.writeFileSync(catalogPath, JSON.stringify({
+          schemaVersion: 1,
+          kind: "dure.backend_profiles",
+          profiles: ids.map((id) => ({
+            id,
+            transport: { kind: "local", endpoint: localEndpoint(`/tmp/${id}.sock`) },
+            auth: { kind: "peer" },
+            trust: { kind: "local_peer" },
+            expected: {
+              backendId: `backend-${id}`,
+              generation: "generation:one",
+              protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+              capabilities: [],
+            },
+          })),
+        }), { mode: 0o600 });
+      };
+      const dureEnv = scratchHome();
+      writeCatalog(dureEnv.DURE_HOME, ["local", "vm-a"]);
+      expect(await configuredBackendProfileIds(dureEnv)).toEqual(["local", "vm-a"]);
+
+      if (process.platform !== "win32") {
+        const fakeHome = scratchHome().DURE_HOME;
+        writeCatalog(path.join(fakeHome, ".dure"), ["local", "vm-b"]);
+        expect(await configuredBackendProfileIds({ HOME: fakeHome })).toEqual(["local", "vm-b"]);
+      }
+      expect(await configuredBackendProfileIds({ DURE_HOME: path.join(scratchHome().DURE_HOME, "missing") })).toEqual([]);
     });
 
     // The answer line `dure send 970661a0 <text>` of a message from an agent
