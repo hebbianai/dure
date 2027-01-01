@@ -146,7 +146,7 @@ fn require_replaceable(path: &Path) -> Result<(), String> {
     let own = {
         let entry = dure_private_files::Entry::at(path)
             .map_err(|error| format!("read Codex config.toml failed: {error}"))?;
-        entry.is_this_accounts() && !entry.others_may_write()
+        entry.is_this_accounts() && entry.links() == 1 && !entry.others_may_write()
     };
     if metadata.is_file() && own {
         Ok(())
@@ -671,6 +671,12 @@ mod tests {
                 assert!(!entry().is_this_accounts());
             }
         }
+        let second_name = home.path().join("second-name.toml");
+        std::fs::hard_link(&config, &second_name).unwrap();
+        assert!(trust().is_err());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), EXISTING);
+        assert_eq!(entry().links(), 2);
+        std::fs::remove_file(&second_name).unwrap();
         assert_eq!(trust(), Ok(CodexWorkspaceTrust::Added));
     }
 
