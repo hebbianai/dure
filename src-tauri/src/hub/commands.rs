@@ -86,6 +86,7 @@ pub struct HubState {
     pub(super) host_turns: super::host_hub::HostTurns,
     /// The removed phones this run could not write down.
     unwritten: removed_phones::Unwritten,
+    started: removed_phones::Started,
 }
 
 pub(super) fn hub_root<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
@@ -243,6 +244,13 @@ pub async fn hub_removal_stop(app: tauri::AppHandle, device_id: String) -> Resul
     let invites = phones::AppInvites(app.clone());
     let answer = removed_phones::stop(&invites, &removed, &device_id).await;
     tell_removals(&app);
+    // An acknowledged warning leaves the last look to do.
+    if answer.is_ok() {
+        let asked = app.clone();
+        tauri::async_runtime::spawn(async move {
+            try_to_remove(&asked, &device_id, Asks::TheApp).await;
+        });
+    }
     answer
 }
 
@@ -256,7 +264,7 @@ fn tell_removals(app: &tauri::AppHandle) {
 }
 
 fn removed_phones<'a>(app: &tauri::AppHandle, state: &'a HubState) -> RemovedPhones<'a> {
-    RemovedPhones::new(hub_root(app), &state.unwritten)
+    RemovedPhones::new(hub_root(app), &state.unwritten).in_run_of(state.started.age())
 }
 
 /// End the access of a phone to this computer.
@@ -332,7 +340,6 @@ pub async fn hub_pairing_offer(
     device_label: String,
     advertised_address: String,
     relay_endpoint: String,
-    one_time: bool,
     ssh_host_ids: Vec<String>,
     invite_ssh: Option<bool>,
 ) -> Result<PairingOffer, String> {
@@ -340,7 +347,6 @@ pub async fn hub_pairing_offer(
         device_label,
         advertised_address,
         relay_endpoint,
-        one_time,
         invite_ssh: invite_ssh.unwrap_or(true),
         ssh_host_ids,
     };
@@ -354,16 +360,14 @@ pub async fn hub_pairing_offer(
     if let Err(error) = DrawnPhones::new(&hub_root(&app)?).add(&offer.device_id) {
         eprintln!("[hub] {error}");
     }
-    if let Some(left) = offer.redeemable_for_ms {
-        let left = std::time::Duration::from_millis(left);
-        take_back_later(app, offer.device_id.clone(), left);
-    }
+    let left = std::time::Duration::from_millis(offer.redeemable_for_ms);
+    take_back_later(app, offer.device_id.clone(), left);
     Ok(offer)
 }
 
 /// How long a server that keeps something of a code or a phone is left alone,
 /// first and at most. It may be gone for good.
-const TAKE_BACK_AGAIN: (std::time::Duration, std::time::Duration) = (
+pub(super) const TAKE_BACK_AGAIN: (std::time::Duration, std::time::Duration) = (
     std::time::Duration::from_secs(600),
     std::time::Duration::from_secs(24 * 60 * 60),
 );
@@ -376,7 +380,7 @@ fn take_back_later(app: tauri::AppHandle, device_id: String, wait: std::time::Du
         tokio::time::sleep(wait).await;
         let take_back = || async {
             // What is left once the hub answered is a removal's.
-            withdraw_code(&app, &device_id, true).await.map_or_else(
+            withdraw_code(&app, &device_id).await.map_or_else(
                 |error| {
                     eprintln!("[hub] Could not take back a pairing code: {error}");
                     Tried::Later
@@ -391,7 +395,7 @@ fn take_back_later(app: tauri::AppHandle, device_id: String, wait: std::time::Du
 
 /// Stop the invite of a code no phone is known to have redeemed, and of a phone
 /// that was removed, as the app quits: its QR is gone, and nobody would see who
-/// uses it. The other kind's device is on the list, and its invite goes on.
+/// uses it.
 pub fn stop_open_invites(app: &tauri::AppHandle) {
     let invite = app.state::<crate::mobile_pairing::PairingProcess>();
     let state = app.state::<HubState>();
@@ -426,9 +430,8 @@ pub(super) fn take_back_left_open(app: &tauri::AppHandle) {
 pub async fn hub_code_withdraw(
     app: tauri::AppHandle,
     device_id: String,
-    one_time: Option<bool>,
 ) -> Result<Withdrawal, String> {
-    let outcome = withdraw_code(&app, &device_id, one_time.unwrap_or(false)).await;
+    let outcome = withdraw_code(&app, &device_id).await;
     if stop_invite_after_withdrawal(&outcome) {
         app.state::<crate::mobile_pairing::PairingProcess>()
             .stop_for(&device_id);
@@ -443,21 +446,12 @@ fn stop_invite_after_withdrawal(outcome: &Result<Withdrawal, String>) -> bool {
     outcome.is_err()
 }
 
-async fn withdraw_code(
-    app: &tauri::AppHandle,
-    device_id: &str,
-    one_time: bool,
-) -> Result<Withdrawal, String> {
+async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdrawal, String> {
     // The timer and the closing window can overlap. Read before asking the
     // hub, while the other withdrawal cannot yet have settled this answer.
-    let invited = if one_time {
-        phones::open_codes(app)
-            .and_then(|codes| codes.has_invite(device_id))
-            .unwrap_or(Some(true))
-    } else {
-        // Older pages and legacy registrations always had an invitation.
-        Some(true)
-    };
+    let invited = phones::open_codes(app)
+        .and_then(|codes| codes.has_invite(device_id))
+        .unwrap_or(Some(true));
     let (asked, id) = (app.clone(), device_id.to_string());
     let outcome = host::task(app)?
         .inside(move |route| async move {

@@ -33,7 +33,6 @@ vi.mock("@/lib/settings/mobilePairing", async (original) => ({
 }));
 
 import { t } from "@/lib/i18n";
-import { ONE_TIME_CODES_SINCE } from "@/lib/settings/mobilePairing";
 import { useStore } from "@/store";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { MobileConnectivityPage } from "./MobileConnectivityPage";
@@ -77,7 +76,7 @@ afterEach(() => {
 });
 
 const settle = () => act(async () => {});
-const text = (id: string, values?: Record<string, string>) => screen.queryByText(t(id, values));
+const text = (id: string) => screen.queryByText(t(id));
 
 it("goes straight to a one-time code, though the person has servers", async () => {
 	render(<MobileConnectivityPage />);
@@ -86,22 +85,10 @@ it("goes straight to a one-time code, though the person has servers", async () =
 	fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.install.pairCta") }));
 	await settle();
 
-	expect(ipc.hubPairingOffer).toHaveBeenCalledWith(expect.any(String), "", "", true, [], false);
+	expect(ipc.hubPairingOffer).toHaveBeenCalledWith(expect.any(String), "", "", [], false);
 	expect(screen.queryByRole("img", { name: t("settings.mobile.pair.qrAlt") })).not.toBeNull();
 	expect(ipc.mobilePairingNetworks).not.toHaveBeenCalled();
 	expect(ipc.mobilePairingSupportsHostIds).not.toHaveBeenCalled();
-});
-
-it("offers no code for an older app, and says which version it takes", async () => {
-	render(<MobileConnectivityPage />);
-	await settle();
-	fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.install.pairCta") }));
-	await settle();
-
-	expect(text("settings.mobile.pair.olderApp")).toBeNull();
-	expect(
-		text("settings.mobile.servers.pair.needsVersion", { version: ONE_TIME_CODES_SINCE ?? "" }),
-	).not.toBeNull();
 });
 
 it("says why no code could be drawn, and tries again", async () => {
@@ -111,6 +98,8 @@ it("says why no code could be drawn, and tries again", async () => {
 	fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.install.pairCta") }));
 	await settle();
 	expect(text("settings.mobile.pair.failed")).not.toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: t("common.viewErrorDetails") }));
+	expect(document.body.textContent).toContain("couldn't make a one-time code");
 
 	fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.pair.regenerate") }));
 	await settle();

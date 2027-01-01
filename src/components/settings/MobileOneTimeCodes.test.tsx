@@ -25,6 +25,11 @@ const ipc = vi.hoisted(() => ({
 	hubConnectionOn: vi.fn(),
 }));
 vi.mock("@/lib/ipc", () => ipc);
+const { startCurrentBackend } = vi.hoisted(() => ({ startCurrentBackend: vi.fn() }));
+vi.mock("@/lib/ipc/durePreviousBackend", async (load) => ({
+	...(await load<typeof import("@/lib/ipc/durePreviousBackend")>()),
+	startCurrentBackend,
+}));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
 vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
 	setMaintenanceLaneInterval: (callback: () => void, delay: number) =>
@@ -41,14 +46,11 @@ import { MobileConnectivityPage } from "./MobileConnectivityPage";
 let listed: PairedDevice[];
 /** The codes drawn so far, each for a device of its own. */
 let drawn: number;
-/** Whether the hub can draw one-time codes. */
-let drawsOneTime: boolean;
 
 beforeEach(() => {
 	vi.useFakeTimers({ now: 1_800_000_000_000 });
 	listed = [];
 	drawn = 0;
-	drawsOneTime = true;
 	ipc.hubDevices.mockImplementation(async () => [...listed]);
 	ipc.hubDeviceRevoke.mockImplementation(async (id: string) => {
 		const removed = listed.some((device) => device.device_id === id);
@@ -58,7 +60,6 @@ beforeEach(() => {
 	ipc.hubRemovals.mockResolvedValue([]);
 	ipc.onHubRemovals.mockResolvedValue(() => {});
 	ipc.hubCodeWithdraw.mockImplementation(async (id: string) => {
-		listed = listed.filter((device) => device.device_id !== id || device.redeemed || device.connected);
 		return listed.some((device) => device.device_id === id) ? "redeemed" : "withdrawn";
 	});
 	ipc.hubHostState.mockResolvedValue({ route: "backend", notice: null });
@@ -70,17 +71,11 @@ beforeEach(() => {
 		{ address: "192.168.0.11", interface: "en0", tailnet: false },
 	]);
 	ipc.mobilePairingQr.mockResolvedValue({ size: 1, modules: [true] });
-	ipc.hubPairingOffer.mockImplementation(
-		async (label: string, _address: string, _relay: string, oneTime: boolean) => {
-			drawn += 1;
-			const device_id = `phone-${drawn}`;
-			if (oneTime && drawsOneTime) {
-				return { payload: "dure-hub:4?o=a", device_id, redeemable_for_ms: LIFETIME_MS };
-			}
-			listed.push({ device_id, label });
-			return { payload: "dure-hub:3?o=a", device_id, redeemable_for_ms: null };
-		},
-	);
+	ipc.hubPairingOffer.mockImplementation(async () => ({
+		payload: "fixture",
+		device_id: `phone-${++drawn}`,
+		redeemable_for_ms: LIFETIME_MS,
+	}));
 });
 
 afterEach(() => {
@@ -129,27 +124,29 @@ describe("a one-time pairing code", () => {
 		if (read === "failed") ipc.mobilePairingNetworks.mockRejectedValueOnce("No interfaces");
 		else ipc.mobilePairingNetworks.mockResolvedValue([]);
 		await openPairing();
-		expect(ipc.hubPairingOffer).toHaveBeenCalledWith(expect.any(String), "", "", true, [], false);
+		expect(ipc.mobilePairingNetworks).not.toHaveBeenCalled();
+		expect(ipc.hubPairingOffer).toHaveBeenCalledWith(expect.any(String), "", "", [], false);
 		expect(qr()).not.toBeNull();
 	});
 
 	it("keeps the invitation until the server list has loaded", async () => {
 		vi.spyOn(useStore.persist, "hasHydrated").mockReturnValue(false);
 		await openPairing();
-		expect(ipc.hubPairingOffer.mock.calls[0][5]).toBe(true);
+		expect(ipc.hubPairingOffer.mock.calls[0][4]).toBe(true);
 	});
 
 	it("keeps the invitation when the saved server list could not be read", async () => {
 		vi.spyOn(durableAppStorage, "hydrationReadable").mockReturnValue(false);
 		await openPairing();
-		expect(ipc.hubPairingOffer.mock.calls[0][5]).toBe(true);
+		expect(ipc.hubPairingOffer.mock.calls[0][4]).toBe(true);
 	});
 
 	it("says what it needs and is finished by a phone, not by the person", async () => {
 		await openPairing();
-		expect(ipc.hubPairingOffer.mock.calls[0][3]).toBe(true);
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(1);
 		expect(qr()).not.toBeNull();
-		expect(screen.getByText(/0\.1\.10/)).toBeTruthy();
+		expect(screen.queryByText(/0\.1\.10/)).toBeNull();
+		expect(screen.queryByRole("button", { name: /My app is older|이전 버전 앱/ })).toBeNull();
 		expect(screen.getByText(t("settings.mobile.pair.oneTime", { minutes: 5 }))).toBeTruthy();
 		expect(button("common.done")).toBeNull();
 		expect(screen.getByRole("status").textContent).toContain(
@@ -176,7 +173,7 @@ describe("a one-time pairing code", () => {
 		expect(qr()).toBeNull();
 		expect(button("common.back")).toBeNull();
 		// It would remove the phone that has just paired.
-		expect(button("settings.mobile.pair.olderApp")).toBeNull();
+		expect(button("settings.mobile.pair.regenerate")).toBeNull();
 		expect(button("common.done")?.disabled).toBe(false);
 
 		redeem(true);
@@ -220,7 +217,7 @@ describe("a one-time pairing code", () => {
 		redeem(true);
 		await press("settings.mobile.pair.regenerate");
 
-		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1", true]]);
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1"]]);
 		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
 		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(1);
 		await pass(2000);
@@ -270,14 +267,14 @@ describe("a one-time pairing code", () => {
 	it("takes an unused code back when the dialog closes", async () => {
 		const page = await openPairing();
 		page.unmount();
-		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1", true]]);
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1"]]);
 		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
 	});
 
 	it("takes an unused code back on the way to the first step, and draws another", async () => {
 		await openPairing();
 		await press("common.back");
-		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1", true]]);
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1"]]);
 
 		await press("settings.mobile.install.pairCta");
 		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
@@ -289,7 +286,9 @@ describe("a one-time pairing code", () => {
 		await openPairing();
 		redeem(true);
 		await pass(2000);
+		const before = ipc.hubDevices.mock.calls.length;
 		await press("common.done");
+		expect(ipc.hubDevices).toHaveBeenCalledTimes(before + 1);
 		expect(ipc.hubCodeWithdraw).not.toHaveBeenCalled();
 	});
 
@@ -340,6 +339,7 @@ describe("a one-time pairing code", () => {
 		await press("settings.mobile.pair.regenerate");
 		await press("common.back");
 		await press("settings.mobile.install.pairCta");
+		expect(answers).toHaveLength(1);
 		for (const answer of answers) answer();
 		await pass(2000);
 
@@ -362,7 +362,7 @@ describe("a one-time pairing code", () => {
 
 		drew({ payload: "dure-hub:4?o=a", device_id: "phone-1", redeemable_for_ms: LIFETIME_MS });
 		await pass(0);
-		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1", true]]);
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1"]]);
 
 		await press("settings.mobile.install.pairCta");
 		expect(qr()).not.toBeNull();
@@ -370,6 +370,7 @@ describe("a one-time pairing code", () => {
 	});
 
 	it("draws none for a step that is gone", async () => {
+		vi.spyOn(useStore.persist, "hasHydrated").mockReturnValue(false);
 		let found = (_: unknown) => {};
 		ipc.mobilePairingNetworks.mockImplementationOnce(
 			() =>
@@ -428,45 +429,108 @@ describe("a one-time pairing code", () => {
 		expect(qr()).toBeNull();
 
 		await press("settings.mobile.pair.regenerate");
-		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1", true], ["phone-1", true]]);
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1"], ["phone-1"]]);
 		expect(qr()).not.toBeNull();
 	});
 
-	it("gives an older app the code it reads, and goes back", async () => {
+	it("asks for a backend update instead of offering another kind of code", async () => {
+		ipc.hubPairingOffer.mockRejectedValueOnce("phone_hub_one_time_codes_unsupported");
 		await openPairing();
-		await press("settings.mobile.pair.olderApp");
-		expect(ipc.hubCodeWithdraw).toHaveBeenLastCalledWith("phone-1", true);
+		expect(screen.getByText(t("settings.mobile.pair.updateBackend"))).toBeTruthy();
+		expect(qr()).toBeNull();
+		expect(button("common.done")).toBeNull();
+		expect(button("common.viewErrorDetails")).toBeNull();
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(1);
+		expect(ipc.hubCodeWithdraw).not.toHaveBeenCalled();
 		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
-		expect(ipc.hubPairingOffer.mock.calls[1][3]).toBe(false);
-		expect(ipc.hubPairingOffer.mock.calls[1][5]).toBe(true);
-		expect(screen.queryByText(/0\.1\.10/)).toBeNull();
-		// Its device is listed already, so only the person knows when it is done.
-		await pass(4000);
-		expect(qr()).not.toBeNull();
-		expect(button("common.done")?.disabled).toBe(false);
-
-		// Today's code registered its device when it was drawn, so taking it
-		// back removes that device, as "New code" always has for it.
-		await press("settings.mobile.pair.useOneTime");
-		expect(ipc.hubCodeWithdraw).toHaveBeenLastCalledWith("phone-2", false);
-		expect(ipc.hubPairingOffer.mock.calls[2][3]).toBe(true);
 		expect(listed).toEqual([]);
+		expect(button("common.retry")).toBeNull();
 	});
 
-	/** The app asked for a one-time code and its backend cannot draw one. */
-	it("pairs as before with a backend that draws none", async () => {
-		drawsOneTime = false;
-		const page = await openPairing();
-		expect(qr()).not.toBeNull();
-		expect(screen.queryByText(/0\.1\.10/)).toBeNull();
-		expect(button("settings.mobile.pair.useOneTime")).toBeNull();
-		expect(button("common.done")?.disabled).toBe(false);
+	const USE_THIS = "settings.mobile.connection.useThisAppsBackend";
 
-		// An unused legacy registration ends with the step too.
-		page.unmount();
-		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1", false]]);
-		expect(listed).toEqual([]);
-		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
+	it("starts this app's backend once, and then draws a code", async () => {
+		ipc.hubPairingOffer.mockRejectedValueOnce("phone_hub_one_time_codes_unsupported");
+		startCurrentBackend.mockResolvedValue(undefined);
+		await openPairing();
+		await press(USE_THIS);
+		expect(startCurrentBackend).toHaveBeenCalledTimes(1);
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
+		expect(qr()).not.toBeNull();
+	});
+
+	/** The phone connection goes away while the backend is replaced, and the
+	 *  step closes with it. */
+	it("draws one code if the step closed while the backend started", async () => {
+		let tell: (state: unknown) => void = () => {};
+		ipc.onHubHostState.mockImplementation(async (callback) => {
+			tell = callback;
+			return () => {};
+		});
+		let started = () => {};
+		startCurrentBackend.mockReturnValue(new Promise<void>((resolve) => { started = resolve; }));
+		ipc.hubPairingOffer.mockRejectedValueOnce("phone_hub_one_time_codes_unsupported");
+		await openPairing();
+		await press(USE_THIS);
+		const say = async (route: "waiting" | "backend") => {
+			act(() => tell({ route, notice: null }));
+			await pass(0);
+		};
+		await say("waiting");
+		expect(screen.getByText(t("settings.mobile.connection.waiting"))).toBeTruthy();
+		await say("backend");
+		expect(qr()).not.toBeNull();
+		started();
+		await pass(0);
+		expect(startCurrentBackend).toHaveBeenCalledTimes(1);
+		expect(drawn).toBe(1);
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
+		expect(ipc.hubCodeWithdraw).not.toHaveBeenCalled();
+		expect(qr()).not.toBeNull();
+	});
+
+	it("keeps the sentence and the button if the backend could not start", async () => {
+		ipc.hubPairingOffer.mockRejectedValueOnce("phone_hub_one_time_codes_unsupported");
+		startCurrentBackend.mockRejectedValueOnce("It is in use");
+		await openPairing();
+		await press(USE_THIS);
+		expect(screen.getByText(t("settings.mobile.pair.updateBackend"))).toBeTruthy();
+		expect(screen.getByText(t("settings.mobile.connection.actionFailed"))).toBeTruthy();
+		expect(button(USE_THIS)?.disabled).toBe(false);
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(1);
+		expect(qr()).toBeNull();
+	});
+
+	it("finds a phone that used it after the page stopped showing it", async () => {
+		ipc.hubPairingOffer.mockImplementationOnce(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 12_000));
+			drawn += 1;
+			return { device_id: "phone-1", payload: "fixture", redeemable_for_ms: LIFETIME_MS };
+		});
+		await openPairing();
+		await pass(12_000);
+		expect(qr()).not.toBeNull();
+		await pass(LIFETIME_MS - 8_000);
+		expect(screen.getByText(t("settings.mobile.pair.expired"))).toBeTruthy();
+		redeem(true);
+		await pass(2000);
+		expect(screen.getByRole("status").textContent).toContain("Pixel 11");
+	});
+
+	it("takes a code back at once if its QR could not be drawn", async () => {
+		render(<MobileConnectivityPage />);
+		await pass(0);
+		ipc.mobilePairingQr.mockImplementationOnce(async (payload: string) => {
+			throw new Error(`Cannot draw ${payload}`);
+		});
+		await press("settings.mobile.install.pairCta");
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1"]]);
+		expect(qr()).toBeNull();
+		if (button("common.viewErrorDetails")) await press("common.viewErrorDetails");
+		expect(screen.queryByText(/fixture/)).toBeNull();
+		await press("settings.mobile.pair.regenerate");
+		expect(qr()).not.toBeNull();
+		expect(ipc.hubCodeWithdraw).toHaveBeenCalledTimes(1);
 	});
 });
 
