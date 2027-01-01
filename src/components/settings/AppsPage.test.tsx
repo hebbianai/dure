@@ -139,20 +139,21 @@ describe("Apps › Mail", () => {
 		expect(action).toHaveBeenCalledWith("mail_disconnect", { id: mail.id });
 	});
 
-	it.each([true, false])("retries unsaved access changes before any other action (disconnect %s)", async removing => {
+	it.each([true, false])("keeps Save now available and blocks new grants while saving (disconnect %s)", async removing => {
 		connections = [{ ...mail, removing, unsaved: true, needsSignIn: true }];
 		show();
 		await screen.findByText(t("settings.apps.unsaved"));
 		await screen.findByText("Studio");
-		expect(screen.queryByRole("button", { name: t("settings.mail.remove", { project: "Studio" }) })).toBeNull();
+		const remove = screen.queryByRole("button", { name: t("settings.mail.remove", { project: "Studio" }) });
+		expect(remove === null).toBe(removing);
 		expect(screen.queryByText(t("settings.mail.finish"))).toBeNull();
 		expect(screen.queryByText(t("settings.mail.disconnect"))).toBeNull();
 		expect(screen.queryByText(t("agents.signIn.again"))).toBeNull();
 		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
 		action.mockResolvedValueOnce({ connections: removing ? [] : [mail] });
-		press("common.retry");
+		press("settings.apps.saveNow");
 		if (removing) await screen.findByText(t("settings.mail.setup"));
-		else await screen.findByRole("button", { name: t("settings.mail.remove", { project: "Studio" }) });
+		else await screen.findByText(t("common.saved"));
 		expect(action).toHaveBeenCalledWith("mail_retry", { id: mail.id });
 	});
 
@@ -330,6 +331,18 @@ describe("Apps › Issue tracker", () => {
 		expect(screen.queryByText("Garden")).toBeNull();
 	});
 
+	it("distinguishes a saved restriction from a renewal still waiting to be saved", async () => {
+		const pending = { ...tracker, unsaved: true, renewalPending: true };
+		invoke.mockResolvedValueOnce({ issuesHost, connections: [pending] });
+		show();
+		await screen.findByText(t("settings.apps.unsaved"));
+		invoke.mockResolvedValueOnce({ issuesHost, connections: [{ ...pending, unsaved: false }] });
+		await act(async () => listen.mock.calls[0][1]());
+		await screen.findByText(t("settings.apps.accessSaved"));
+		expect(screen.getByText(t("settings.issues.renewal"))).toBeTruthy();
+		expect(screen.getByText(t("common.retry"))).toBeTruthy();
+	});
+
 	it("offers to save a renewed sign-in without blocking disconnect", async () => {
 		invoke.mockResolvedValueOnce({ issuesHost, connections: [{ ...tracker, renewalPending: true }] });
 		show();
@@ -398,6 +411,39 @@ describe("Apps › Add by address", () => {
 		expect(action).not.toHaveBeenCalled();
 	});
 
+	it("allows another restriction while pending and reports recovery without pressing Save now", async () => {
+		const pending = { ...granted, unsaved: true };
+		connections = [pending];
+		show();
+		await screen.findByText(t("settings.apps.unsaved"));
+		expect(screen.getByRole("button", { name: t("settings.apps.saveNow") })).toBeTruthy();
+		action.mockResolvedValueOnce({ connections: [{ ...pending, rules: [] }] });
+		press("common.remove");
+		await waitFor(() => expect(screen.queryByText(rule.tool)).toBeNull());
+		const latest = { ...pending, rules: [], projects: [studio] };
+		action.mockResolvedValueOnce({ connections: [latest] });
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mail.remove", { project: "Garden" }) }));
+		await waitFor(() => expect(screen.queryByText("Garden")).toBeNull());
+		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
+		connections = [{ ...latest, unsaved: false }];
+		await act(async () => listen.mock.calls[0][1]());
+		await screen.findByText(t("common.saved"));
+		await act(async () => listen.mock.calls[0][1]({ payload: "usage" }));
+		expect(screen.getByText(t("common.saved"))).toBeTruthy();
+		await act(async () => listen.mock.calls[0][1]());
+		await screen.findByText(t("common.saved"));
+		expect(screen.queryByText(t("settings.apps.saveNow"))).toBeNull();
+		expect(screen.queryByText(rule.tool)).toBeNull();
+		expect(action.mock.calls).toEqual([
+			["mail_remove_rule", { id: custom.id, ruleId: rule.id }],
+			["mail_project", { id: custom.id, project: garden, allow: false }],
+		]);
+		action.mockRejectedValueOnce("storage");
+		fireEvent.click(await screen.findByRole("button", { name: t("settings.mail.remove", { project: "Studio" }) }));
+		await screen.findByText(t("settings.mail.storage"));
+		expect(screen.queryByText(t("common.saved"))).toBeNull();
+	});
+
 	it("shows an unsaved removal and retries the save without repeating Remove", async () => {
 		connections = [granted];
 		show();
@@ -407,7 +453,7 @@ describe("Apps › Add by address", () => {
 		await screen.findByText(t("settings.apps.unsaved"));
 		expect(screen.queryByText(rule.tool)).toBeNull();
 		action.mockResolvedValueOnce({ connections: [{ ...granted, rules: [] }] });
-		press("common.retry");
+		press("settings.apps.saveNow");
 		await screen.findByText(t("settings.custom.ask"));
 		expect(action.mock.calls).toEqual([
 			["mail_remove_rule", { id: custom.id, ruleId: rule.id }],
