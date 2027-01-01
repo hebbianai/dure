@@ -207,6 +207,12 @@ test("a directory that is not ready says what to run on the host, for each provi
   }
 });
 
+test("a directory that other accounts may change says where to take their access away", async () => {
+  const f = fixture(() => { throw remoteError("credential_changeable_by_others"); });
+  assert.equal(await runAccountsCommand(["register", "codex", "--dir", "codex-work", "--backend", "vm"], f.options), false);
+  assert.match(f.errors[0], /may change what codex-work uses\. Look under Properties, Security/u);
+});
+
 test("a directory the app already registered points at its existing account ID", async () => {
   const f = fixture(() => { throw remoteError("provider_credential_profile_conflict"); });
   assert.equal(await runAccountsCommand(["register", "codex", "--dir", "codex-app",

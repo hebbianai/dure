@@ -233,7 +233,7 @@ impl AgentUnfinished {
         }
     }
 
-    fn worktree_generation(&self, agent_id: &AgentIdV1) -> u64 {
+    pub(crate) fn worktree_generation(&self, agent_id: &AgentIdV1) -> u64 {
         self.worktree_generations
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

@@ -15,7 +15,9 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { SIGN_IN_ID, validAnswer, validProfileDirectory, validSignInName } from "./contracts/provider-sign-in.mjs";
 import { formatRegisteredAccounts, onThisComputer, readRegisteredAccounts, SIGN_IN_PROVIDERS, wordList } from "./recovery-accounts.mjs";
-import { MULTIPLE_ACCOUNTS_UNSUPPORTED, ONE_SIGN_IN_ON_WINDOWS } from "./spawn-credential-refusal.mjs";
+import {
+  CHANGEABLE_BY_OTHERS, CLOSE_TO_OTHERS, MULTIPLE_ACCOUNTS_UNSUPPORTED, ONE_SIGN_IN_ON_WINDOWS,
+} from "./spawn-credential-refusal.mjs";
 
 const HELP_ARGUMENTS = new Set(["help", "--help", "-h"]);
 // A catalog entry's configEnv is what gives its provider separate accounts.
@@ -143,6 +145,9 @@ you open Settings → Agents, the new-agent dialog or an agent's account menu.`;
 function registerGuidance({ code, remoteCode }, { providerId, directory }, profile, platform) {
   if ((remoteCode ?? code) === MULTIPLE_ACCOUNTS_UNSUPPORTED) return ONE_SIGN_IN_ON_WINDOWS;
   const backendId = profile?.id;
+  if (remoteCode === CHANGEABLE_BY_OTHERS) {
+    return `Other accounts on backend ${backendId}'s computer may change what ${directory} uses. ${CLOSE_TO_OTHERS}`;
+  }
   // Its own sign-in would sign the person's own login in, not the folder's. On
   // Windows the steps by hand don't close the folder; Dure's sign-in does.
   if (remoteCode === "provider_credential_profile_unavailable" && (PROVIDERS[providerId]?.accountsThroughDure ||

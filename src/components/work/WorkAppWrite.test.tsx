@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { WorkReviewAsks } from "@/components/work/WorkAgentAsks";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { WorkAppRequestColumn, WorkAppRequests } from "@/components/work/WorkAppRequests";
+import { ServerAppAsks, WorkReviewAsks } from "@/components/work/WorkAgentAsks";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
@@ -31,14 +33,15 @@ const allow = () => screen.getByRole("button", { name: t("agents.chat.allow") })
 beforeEach(() => {
 	vi.useFakeTimers();
 	answer.mockReset().mockResolvedValue(true);
-	useStore.setState({ agents: [agent], projects: [{ id: agent.projectId, name: "Garden", kind: "local", isRepo: true, path: "/garden" }] });
+	useStore.setState({ sshHosts: [{ id: "ssh-cedar", name: "Cedar", host: "cedar.example", port: 22, user: "sprout", auth: "auto" }], agents: [agent], projects: [{ id: agent.projectId, name: "Garden", kind: "local", isRepo: true, path: "/garden" }] });
 	useAgentAttention.setState({ appWrites: [request] });
 });
 afterEach(() => {
 	cleanup();
+	useWorkConversationStore.getState().leaveAppRequests();
 	vi.useRealTimers();
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
-	useStore.setState({ agents: [], projects: [] });
+	useStore.setState({ agents: [], projects: [], sshHosts: [] });
 });
 
 it("shows service text as data and names the local agent, project and full address", () => {
@@ -237,4 +240,60 @@ it("keeps only completed automatic calls after a local agent restarts", () => {
 	expect(screen.queryByRole("button", { name: t("agents.chat.allowAlways") })).toBeNull();
 	rerender(<WorkReviewAsks agent={{ ...agent, runtimeBinding: managedBindingFixture({ backendProfileId: "server" }) }} />);
 	expect(container.textContent).toBe("");
+});
+
+it("keeps a server card in its own session, with one-time access and distinct outcomes for a lost connection", () => {
+	const remote = { agent: "Robin", project: "Garden", server: "cedar", profile: "cedar", profiles: ["cedar", "alternate"], target: { source: "ssh" as const, hostId: "cedar", remote: { host: "cedar.example", port: 22, user: "sprout" } } };
+	const target = { ...agent, runtimeBinding: managedBindingFixture({ backendProfileId: "alternate" }) };
+	update({ remote });
+	const { container, rerender } = render(<WorkReviewAsks agent={agent} />);
+	expect(container.textContent).toBe("");
+	rerender(<WorkReviewAsks agent={{ ...agent, runtimeBinding: managedBindingFixture({ backendProfileId: "pine" }) }} />);
+	expect(container.textContent).toBe("");
+	rerender(<WorkReviewAsks agent={target} />);
+	expect(container.textContent).toContain(t("settings.apps.onServer", { name: "\u2068Robin\u2069", server: "\u2068Cedar\u2069" }));
+	expect(container.textContent).toContain(t("settings.apps.onServer", { name: "\u2068Garden\u2069", server: "\u2068Cedar\u2069" }));
+	expect(container.textContent).toContain(t("work.appWrite.serverNames", { server: "\u2068Cedar\u2069" }));
+	expect(screen.queryByRole("button", { name: t("agents.chat.allowAlways") })).toBeNull();
+	expect(allow()).toBeTruthy();
+	update({ remote, status: "disconnected", answeredMs: 3000 });
+	expect(screen.getByRole("status").textContent).toBe(t("work.appWrite.disconnected", { server: "\u2068Cedar\u2069" }));
+	update({ remote, status: "uncertain", answeredMs: 3000 });
+	expect(screen.getByRole("status").textContent).toBe(t("work.appWrite.uncertain"));
+});
+
+it("keeps every waiting request reachable without a conversation and follows a decision elsewhere", () => {
+	const remote = { agent: "Robin", project: "Garden", server: "cedar", profile: "cedar", profiles: ["cedar", "alternate"], target: { source: "ssh" as const, hostId: "cedar", remote: { host: "cedar.example", port: 22, user: "sprout" } } };
+	const other = { ...request, remote, id: "b".repeat(32), agentId: "away" };
+	useAgentAttention.setState({ appWrites: [request, other] });
+	render(<WorkAppRequests />);
+	const row = screen.getByRole("button", { name: `${t("work.appWrite.requests")} 2` });
+	fireEvent.click(row);
+	expect(row.getAttribute("aria-current")).toBe("true");
+	render(<WorkAppRequestColumn />);
+	expect(screen.getByRole("region", { name: t("work.appWrite.requests") }).textContent).toContain("Robin");
+	expect(screen.getAllByRole("button", { name: t("agents.chat.allow") })).toHaveLength(2);
+	act(() => useAgentAttention.setState({ appWrites: [request, { ...other, status: "denied", answeredMs: 222 }] }));
+	expect(screen.getByRole("status").textContent).toContain(t("work.appWrite.denied"));
+	expect(allow()).toBeTruthy();
+	expect(answer).not.toHaveBeenCalled();
+	act(() => useAgentAttention.setState({ appWrites: [{ ...other, status: "sending" }] }));
+	expect(row.isConnected).toBe(false);
+	expect(useWorkConversationStore.getState().appRequests).toContain(other.id);
+	act(() => useAgentAttention.setState({ appWrites: [{ ...other, status: "uncertain", answeredMs: 333 }] }));
+	expect(screen.getByRole("status").textContent).toContain(t("work.appWrite.uncertain"));
+	expect(useWorkConversationStore.getState().appRequests).toContain(other.id);
+	// The next desktop snapshot after the outcome's 12 seconds.
+	act(() => useAgentAttention.setState({ appWrites: [] }));
+	expect(useWorkConversationStore.getState().appRequests).toEqual([]);
+});
+
+it("shows a card in a server conversation before this computer has a matching terminal record", () => {
+	const remote = { agent: "Robin", project: "Garden", server: "cedar", profile: "cedar", profiles: ["cedar", "alternate"], target: { source: "ssh" as const, hostId: "cedar", remote: { host: "cedar.example", port: 22, user: "sprout" } } };
+	update({ remote });
+	const { container, rerender } = render(<ServerAppAsks profile="fir" agentId={agent.id} />);
+	expect(container.textContent).toBe("");
+	rerender(<ServerAppAsks profile="alternate" agentId={agent.id} />);
+	expect(container.textContent).toContain("Robin");
+	expect(allow()).toBeTruthy();
 });

@@ -30,15 +30,18 @@ const BLOCKED_LINK = "The account folder has its own files, folders or links whe
   "Sign in separately with dure accounts add PROVIDER --name NEW_NAME on the same backend. " +
   "Start a new Run with --account NEW_ID and omit --idempotency-key or use a new key.";
 
+export const CHANGEABLE_BY_OTHERS = "credential_changeable_by_others";
+export const CLOSE_TO_OTHERS = "Look under Properties, Security at .codex and .dure in your user folder, and in " +
+  ".dure at the accounts folder, the account's own folder and its auth.json. Take the other accounts' access " +
+  "away, then run the command again.";
+
 const ACCOUNT_REFUSALS = {
   [MULTIPLE_ACCOUNTS_UNSUPPORTED]: `${ONE_SIGN_IN_ON_WINDOWS} Run the command again without --account.`,
   credential_overlay_wrong_type: BLOCKED_LINK,
   credential_overlay_wrong_target: BLOCKED_LINK,
   // The app shows the backend's own sentence, which names the folder.
-  credential_changeable_by_others: "Other accounts on this computer may change what this account uses, so nothing " +
-    "was started. Look under Properties, Security at .codex and .dure in your user folder, and in .dure at the " +
-    "accounts folder, the account's own folder and its auth.json. Take the other accounts' access away, then run " +
-    "the command again.",
+  [CHANGEABLE_BY_OTHERS]: "Other accounts on this computer may change what this account uses, so nothing " +
+    `was started. ${CLOSE_TO_OTHERS}`,
   credential_overlay_io: "Dure couldn't inspect the account's shared folders. Check that the backend user can " +
     "read and enter both the provider's and the account's folders, then try again.",
   credential_overlay_source_untrusted: "Dure couldn't verify the provider's shared files. Check that the backend " +

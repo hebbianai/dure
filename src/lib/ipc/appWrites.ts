@@ -2,15 +2,17 @@
 // and the decision, never a tool, an address or edited arguments.
 import { invoke } from "@tauri-apps/api/core";
 import { isAppId, isAppToolName, parseCustomAppAddress } from "@/lib/ipc/mailConnections";
+import { appServerTarget } from "@/lib/ipc/appServer";
 import { asRecord } from "@/lib/payloadGuards";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 
-const statuses = ["waiting", "sending", "allowed", "denied", "withdrawn", "reconnect", "refused", "changed", "noAccess", "uncertain"] as const;
+const statuses = ["waiting", "sending", "allowed", "denied", "withdrawn", "disconnected", "reconnect", "refused", "changed", "noAccess", "uncertain"] as const;
 
 export type AppWriteChoice = "deny" | "once" | "always";
 
 export interface AppWriteRequest {
+	readonly remote?: { readonly profile: string; readonly profiles: readonly string[]; readonly target: ReturnType<typeof appServerTarget>; readonly server: string; readonly agent: string; readonly project: string };
 	readonly id: string;
 	readonly agentId: string;
 	readonly projectId: string;
@@ -37,13 +39,24 @@ export interface AppWriteRequest {
 function request(value: unknown): AppWriteRequest {
 	const {
 		id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args,
-		askedMs, answeredMs, repeat, destructive, toolChanged, ruleId, saved, status: state,
+		askedMs, answeredMs, repeat, destructive, toolChanged, ruleId, saved, status: state, remote: origin,
 	} = asRecord(value) ?? {};
+	let remote: AppWriteRequest["remote"];
+	if (origin != null) {
+		const { profile, profiles, target, server, agent, project } = asRecord(origin) ?? {};
+		if (typeof profile !== "string" || !profile || profile === "local" || typeof server !== "string" || !server ||
+			typeof agent !== "string" || !agent || typeof project !== "string" || !project || ruleId !== null || saved !== null) {
+			throw new TypeError("Invalid server app action");
+		}
+		if (!Array.isArray(profiles) || !profiles.every(id => typeof id === "string" && id && id !== "local"))
+			throw new TypeError("Invalid app server profiles");
+		remote = { profile, profiles, target: appServerTarget(target, profile), server, agent, project };
+	} else if (state === "disconnected") throw new TypeError("Missing app server");
 	const status = statuses.find((s) => s === state);
 	const target = typeof address === "string" && parseCustomAppAddress(address);
 	if (!isAppId(id) ||
 		typeof agentId !== "string" || !agentId || typeof projectId !== "string" || !projectId ||
-		typeof sessionId !== "string" || !sessionId || typeof workspaceId !== "string" || !workspaceId ||
+		typeof sessionId !== "string" || !sessionId.trim() || typeof workspaceId !== "string" || !workspaceId.trim() ||
 		!target || target.host !== host || target.address !== address || typeof name !== "string" || !name ||
 		!isAppToolName(tool) ||
 		typeof description !== "string" || typeof args !== "string" || !args ||
@@ -56,7 +69,7 @@ function request(value: unknown): AppWriteRequest {
 		throw new TypeError("Invalid app action");
 	return {
 		id, agentId, projectId, sessionId, workspaceId, host, address, name, tool, description, arguments: args,
-		askedMs, status, answeredMs, repeat, destructive, toolChanged, ruleId, saved,
+		...(remote && { remote }), askedMs, status, answeredMs, repeat, destructive, toolChanged, ruleId, saved,
 	};
 }
 
@@ -68,7 +81,10 @@ export function followAppWrites(show: (requests: AppWriteRequest[]) => void) {
 		const pass = ++latest;
 		try {
 			const rows = await invoke<unknown>("app_write_requests");
-			if (!disposed && pass === latest) show(Array.isArray(rows) ? rows.map(request) : []);
+			if (!disposed && pass === latest) show(Array.isArray(rows) ? rows.flatMap(row => {
+				// A malformed origin must not hide unrelated decisions.
+				try { return [request(row)]; } catch { return []; }
+			}) : []);
 		} catch {
 			// Never present stale approval buttons after a failed read.
 			if (!disposed && pass === latest) show([]);

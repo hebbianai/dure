@@ -195,6 +195,16 @@ fn an_event_that_differs_only_in_what_it_measured_is_the_same_again() {
 }
 
 #[test]
+fn loop_panics_are_counted_per_task_across_retry_delays() {
+    let panic = |task, seconds| background_loop_panicked(task, Duration::from_secs(seconds));
+    let first = panic(BackgroundLoop::PullRequests, 1);
+    assert_eq!(first.field("task"), Some(&Value::from("pull_requests")));
+    assert_eq!(first.field("retry_after"), Some(&Value::from(1000)));
+    assert!(first.repeats(&panic(BackgroundLoop::PullRequests, 2)));
+    assert!(!first.repeats(&panic(BackgroundLoop::Schedules, 1)));
+}
+
+#[test]
 fn request_deadline_exceeded_logs_known_operation_elapsed_and_fixed_code() {
     let named = |operation| {
         BackendOperation::of(

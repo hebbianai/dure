@@ -31,7 +31,7 @@ static CHANGED: Notify = Notify::const_new();
 const IO: Duration = Duration::from_secs(5);
 // Well below the backend's 20-second relay deadline so a slow service returns
 // retry without tearing down the stream for mail or the issue tracker.
-const READ_DEADLINE: Duration = Duration::from_secs(12);
+pub(super) const READ_DEADLINE: Duration = Duration::from_secs(12);
 
 pub(super) fn supported() -> bool {
     use crate::keystore::{Class, Keystore};
@@ -304,7 +304,9 @@ async fn serve(
             local().is_some_and(|current| profile.same_connection_identity(&current))
                 && program.prove(inner, path).as_ref() == Some(&peer)
         },
-        move |query, deadline, delivered| super::read(&owner, query, deadline, &live, delivered),
+        move |query, deadline, delivered| {
+            super::read(&owner, query, deadline, &live, None, delivered)
+        },
     )
     .await
 }
@@ -389,8 +391,7 @@ where
         // A refusal downgraded to Uncertain on an older stream must not
         // count as delivery of the service's answer.
         let reply = compatible(reply, asking, updates);
-        let confirm = (asking && matches!(reply, Answer::Pending(_)))
-            || matches!(reply, Answer::ToolResult(_) | Answer::Refused(_));
+        let confirm = confirms(asking, &reply);
         send_reply(stream.get_mut(), reply).await?;
         if confirm {
             let _ = delivered.send(());
@@ -399,6 +400,11 @@ where
             return None;
         }
     }
+}
+
+pub(super) fn confirms(asking: bool, reply: &Answer) -> bool {
+    (asking && matches!(reply, Answer::Pending(_)))
+        || matches!(reply, Answer::ToolResult(_) | Answer::Refused(_))
 }
 
 // A sign-in that just ended changes the grants. Deliver the reason first,

@@ -39,17 +39,29 @@ async fn a_start_says_which_folder_others_may_change_and_what_to_do() {
     };
     icacls(&["/grant", "*S-1-1-0:(OI)(CI)M"]);
 
-    let refused = dispatch(&state, &wire).await.unwrap_err();
-    assert_eq!(refused.code, "credential_changeable_by_others");
-    assert!(
-        refused
-            .message
-            .contains("may change codex-work in accounts. Take their access away"),
-        "{}",
-        refused.message
-    );
-    assert_eq!(refused.disposition, BackendFailureDispositionV1::Terminal);
+    // New in the app registers the account first, the command line doesn't.
+    let register = "provider_credential_profile.register";
+    let mut registration = orchestration_backend_request(&state, "register", "", Value::Null);
+    registration.operation = register.into();
+    registration.expected.required_capabilities = vec![register.into()];
+    registration.body = json!({
+        "schemaVersion": 1, "providerId": "codex",
+        "referenceId": policy.accounts[0].reference_id, "profileDirectoryName": "codex-work"
+    });
+    for request in [&registration, &wire] {
+        let refused = dispatch(&state, request).await.unwrap_err();
+        assert_eq!(refused.code, "credential_changeable_by_others");
+        assert!(
+            refused
+                .message
+                .contains("may change codex-work in accounts. Take their access away"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(refused.disposition, BackendFailureDispositionV1::Terminal);
+    }
 
     icacls(&["/remove:g", "*S-1-1-0"]);
+    dispatch(&state, &registration).await.unwrap();
     dispatch(&state, &wire).await.unwrap();
 }

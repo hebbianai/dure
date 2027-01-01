@@ -25,6 +25,13 @@ const customApps = {
   about: "Settings › Apps with an MCP host preview, project access and rule removal, a registration refusal and a separate sign-in host prompt",
 };
 
+const serverApps = {
+  page: "scripts/qa/mail.fixture.html",
+  scenes: ["server-grant", "server-used", "write-server", "write-server-list", "write-server-list-open", "write-server-disconnected", "write-server-uncertain"]
+    .flatMap((scene) => [scene, scene + "-ko"]),
+  about: "Apps access for one project on a server, its last use and a one-time decision in Work",
+};
+
 const appWrites = {
   page: "scripts/qa/mail.fixture.html",
   scenes: ["write-waiting", "write-tool-changed", "write-saved", "write-unsaved", "write-automatic", "write-automatic-refused", "write-automatic-uncertain", "write-allowed", "write-denied", "write-withdrawn", "write-reconnect", "write-refused", "write-uncertain", "write-repeat", "custom-granted"]
@@ -192,6 +199,10 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
     about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
   },
+  "apps-server": { ...serverApps, viewport: { width: 720, height: 480 },
+    viewportForScene: (scene) => scene.includes("list-open") ? { width: 1000, height: 540 } : undefined },
+  "apps-server-narrow": { ...serverApps, viewport: { width: 390, height: 540 },
+    viewportForScene: (scene) => scene.includes("list-open") ? { width: 614, height: 540 } : undefined },
   "apps-write": { ...appWrites, viewport: { width: 720, height: 690 } },
   "apps-write-narrow": { ...appWrites, viewport: { width: 390, height: 750 } },
   "apps-custom": { ...customApps, viewport: { width: 740, height: 740 } },

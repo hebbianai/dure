@@ -1149,7 +1149,7 @@ async fn secret_alert_names_the_card_but_its_notice_has_no_words() {
     assert_eq!(answer, dure_hub_protocol::notice::HubNoticeAnswer::gone());
 }
 
-fn check_files(path: &Path, marker: &[u8]) {
+pub(super) fn check_files(path: &Path, marker: &[u8]) {
     for entry in fs::read_dir(path).unwrap() {
         let entry = entry.unwrap();
         let kind = entry.file_type().unwrap();
