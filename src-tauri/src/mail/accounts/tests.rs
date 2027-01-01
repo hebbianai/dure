@@ -690,6 +690,27 @@ fn a_failed_add_grants_nothing_and_a_failed_remove_stops_calls_until_retry() {
 }
 
 #[test]
+fn one_save_finishes_all_pending_restrictions_in_the_current_index() {
+    let (mut book, id) = custom_book("https://notes.example/mcp", project("studio"));
+    let mail = book.rows()[0].id.clone();
+    book.save_rule(&id, rule("studio")).unwrap();
+    book.store.refuse_write.set(true);
+    book.remove_rule(&id, &rule("studio").id).unwrap();
+    book.restrict(&mail, |row| row.projects.clear()).unwrap();
+    assert!(book.save_restrictions(&mail).is_err());
+    assert!(book.find(&id).unwrap().unsaved && book.find(&mail).unwrap().unsaved);
+    let generation = book.current.generation;
+    book.store.refuse_write.set(false);
+    book.save_restrictions(&mail).unwrap();
+    assert!(book.find(&id).unwrap().active());
+    assert!(!book.find(&mail).unwrap().unsaved);
+    assert_eq!(book.current.generation, generation + 1);
+    let reopened = Accounts::open(book.store).unwrap();
+    assert!(reopened.find(&id).unwrap().rules.is_empty());
+    assert!(reopened.find(&mail).unwrap().projects.is_empty());
+}
+
+#[test]
 fn an_older_desktop_can_read_and_resave_the_index_without_widening_access() {
     #[derive(Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]

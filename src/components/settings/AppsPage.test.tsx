@@ -398,6 +398,31 @@ describe("Apps › Add by address", () => {
 		expect(action).not.toHaveBeenCalled();
 	});
 
+	it("allows another restriction while pending and reports recovery without pressing Retry", async () => {
+		const pending = { ...granted, unsaved: true };
+		connections = [pending];
+		show();
+		await screen.findByText(t("settings.apps.unsaved"));
+		expect(screen.getByRole("button", { name: t("common.retry") })).toBeTruthy();
+		action.mockResolvedValueOnce({ connections: [{ ...pending, rules: [] }] });
+		press("common.remove");
+		await waitFor(() => expect(screen.queryByText(rule.tool)).toBeNull());
+		const latest = { ...pending, rules: [], projects: [studio] };
+		action.mockResolvedValueOnce({ connections: [latest] });
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mail.remove", { project: "Garden" }) }));
+		await waitFor(() => expect(screen.queryByText("Garden")).toBeNull());
+		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
+		connections = [{ ...latest, unsaved: false }];
+		await act(async () => listen.mock.calls[0][1]());
+		await screen.findByText(t("common.saved"));
+		expect(screen.queryByText(t("common.retry"))).toBeNull();
+		expect(screen.queryByText(rule.tool)).toBeNull();
+		expect(action.mock.calls).toEqual([
+			["mail_remove_rule", { id: custom.id, ruleId: rule.id }],
+			["mail_project", { id: custom.id, project: garden, allow: false }],
+		]);
+	});
+
 	it("shows an unsaved removal and retries the save without repeating Remove", async () => {
 		connections = [granted];
 		show();
