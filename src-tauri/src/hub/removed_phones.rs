@@ -496,7 +496,7 @@ pub(super) async fn attempt(
     match (done, is_saved()) {
         (_, false) => Tried::Soon,
         (false, true) => Tried::Later,
-        // No key can come late where no server gets one.
+        // Only where this computer has an SSH side.
         (true, true) if removed.looks_again && !hubs.invites().relay_only() => Tried::Later,
         (true, true) if needs_acknowledgement => Tried::Done,
         (true, true) => {
