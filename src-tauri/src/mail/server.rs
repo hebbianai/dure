@@ -178,7 +178,18 @@ fn name(value: &str) -> Option<String> {
     Some(writes::visible(value))
 }
 
-async fn catalog(app: &AppHandle, proof: &ProvenServer) -> Option<Vec<Grant>> {
+struct Catalog {
+    scope: String,
+    rows: Vec<Grant>,
+}
+
+impl Catalog {
+    fn contains(&self, project: &Project) -> bool {
+        self.rows.iter().any(|row| &row.project == project)
+    }
+}
+
+async fn catalog(app: &AppHandle, proof: &ProvenServer) -> Option<Catalog> {
     let server = Server::of(proof)?;
     let (_, reply) = server_apps(
         &proof.selected,
@@ -196,7 +207,8 @@ async fn catalog(app: &AppHandle, proof: &ProvenServer) -> Option<Vec<Grant>> {
         return None;
     }
     let mut seen = BTreeSet::new();
-    rows.iter()
+    let rows = rows
+        .iter()
         .map(|row| {
             let project = Project {
                 id: dure_app::ProjectIdV1::new(row["id"].as_str()?).ok()?,
@@ -220,7 +232,11 @@ async fn catalog(app: &AppHandle, proof: &ProvenServer) -> Option<Vec<Grant>> {
                 used: None,
             })
         })
-        .collect()
+        .collect::<Option<_>>()?;
+    Some(Catalog {
+        scope: scope.into(),
+        rows,
+    })
 }
 
 pub(super) async fn choices(app: &AppHandle) -> Vec<Grant> {
@@ -242,8 +258,8 @@ pub(super) async fn choices(app: &AppHandle) -> Vec<Grant> {
     }
     let mut result = vec![];
     while let Some(job) = jobs.join_next().await {
-        if let Ok(Some(rows)) = job {
-            result.extend(rows)
+        if let Ok(Some(catalog)) = job {
+            result.extend(catalog.rows)
         }
     }
     result.sort_by(|a, b| (&a.profile, &a.name).cmp(&(&b.profile, &b.name)));
@@ -333,7 +349,7 @@ pub(super) fn start(app: AppHandle) {
                         Route::Proved(profile) => profile,
                         Route::Missing => continue,
                         Route::Replaced => {
-                            remove_stale(&app, &server, &[]);
+                            remove_stale(&app, &server, Change::ServerReplaced);
                             continue;
                         }
                     };
@@ -387,28 +403,41 @@ pub(super) fn start(app: AppHandle) {
     });
 }
 
-// A confirmed replacement retires a grant. Failure to reach the server
-// is not evidence of replacement.
-fn remove_stale(app: &AppHandle, server: &Server, rows: &[Grant]) {
+// Failure to reach a server is neither a replacement nor an empty catalog.
+enum Change<'a> {
+    ServerReplaced,
+    Catalog(&'a Catalog),
+}
+
+fn remove_stale(app: &AppHandle, server: &Server, change: Change<'_>) {
     let _ = crate::keystore::without_prompts(|| {
-        access(app, relay::changed, |book| {
-            let stale =
-                |g: &Grant| &g.server == server && !rows.iter().any(|r| r.project == g.project);
-            let ids = book
-                .rows()
-                .iter()
-                .filter(|row| row.servers.iter().any(stale))
-                .map(|r| r.id.clone())
-                .collect::<Vec<_>>();
-            if ids.is_empty() {
-                return Ok(());
-            }
-            for id in ids {
-                book.restrict(&id, |row| row.servers.retain(|g| !stale(g)))?;
-            }
-            book.save_restrictions()
-        })
+        super::with_accounts(app, |book| reconcile(book, server, change))
     });
+}
+
+fn reconcile(book: &mut Accounts<impl Vault>, server: &Server, change: Change<'_>) -> Result<()> {
+    let stale = |g: &Grant| {
+        &g.server == server
+            && match change {
+                Change::ServerReplaced => true,
+                Change::Catalog(catalog) => {
+                    g.project.scope_id == catalog.scope && !catalog.contains(&g.project)
+                }
+            }
+    };
+    let ids = book
+        .rows()
+        .iter()
+        .filter(|row| row.servers.iter().any(stale))
+        .map(|r| r.id.clone())
+        .collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    for id in ids {
+        book.restrict(&id, |row| row.servers.retain(|g| !stale(g)))?;
+    }
+    book.save_restrictions()
 }
 
 async fn connect(
@@ -417,8 +446,8 @@ async fn connect(
     proof: &ProvenServer,
     stopped: &tokio::sync::watch::Receiver<()>,
 ) -> Option<()> {
-    let rows = catalog(app, proof).await?;
-    remove_stale(app, key, &rows);
+    let catalog = catalog(app, proof).await?;
+    remove_stale(app, key, Change::Catalog(&catalog));
     let (grants, versions): (Vec<_>, Versions) = access(
         app,
         || {},
@@ -432,9 +461,7 @@ async fn connect(
                         let projects: BTreeSet<_> = a
                             .servers
                             .iter()
-                            .filter(|g| {
-                                &g.server == key && rows.iter().any(|r| r.project == g.project)
-                            })
+                            .filter(|g| &g.server == key && catalog.contains(&g.project))
                             .map(|g| g.project.clone())
                             .collect();
                         (!projects.is_empty()).then(|| relay::Grant {
@@ -450,7 +477,9 @@ async fn connect(
         },
     )
     .ok()?;
-    let scope = grants.first()?.projects.first()?.scope_id.clone();
+    if grants.is_empty() {
+        return None;
+    }
     let computer = tokio::task::spawn_blocking(dure_phone_hub::host::this_box_label)
         .await
         .ok()?;
@@ -478,7 +507,7 @@ async fn connect(
         &proof.selected,
         &RuntimeConfig::default(),
         &proof.key,
-        Some(&scope),
+        Some(&catalog.scope),
         &json!(&open),
         || current(app, proof) && still_granted(),
     )
@@ -497,7 +526,7 @@ async fn connect(
         stream,
         still_granted,
         proof,
-        &rows,
+        &catalog.rows,
         &snapshot,
         &registration,
     )
@@ -903,6 +932,38 @@ mod tests {
             scope_id: "scope".into(),
             repository_id: "repo".into(),
         }
+    }
+
+    #[test]
+    fn reconnect_only_retires_missing_projects_in_the_answering_backend() {
+        let (mut book, id) = custom_book("https://library.example/mcp", project());
+        let first = test_grant("Cedar", project());
+        let mut second = first.clone();
+        second.profile = "Fir".into();
+        second.project.scope_id = "other".into();
+        for grant in [&first, &second] {
+            edit(&mut book, &id, &grant.key(), Some(grant.clone())).unwrap();
+        }
+
+        let mut catalog = Catalog {
+            scope: first.project.scope_id.clone(),
+            rows: vec![first.clone()],
+        };
+        let revision = book.find(&id).unwrap().revision;
+        reconcile(&mut book, &first.server, Change::Catalog(&catalog)).unwrap();
+        let row = book.find(&id).unwrap();
+        assert!(row.allows(Service::Custom, &second.project, Some(&first.server)));
+        assert!(row.allows(Service::Custom, &first.project, Some(&first.server)));
+        assert_eq!(row.revision, revision);
+
+        catalog.rows.clear();
+        reconcile(&mut book, &first.server, Change::Catalog(&catalog)).unwrap();
+        let row = book.find(&id).unwrap();
+        assert!(!row.allows(Service::Custom, &first.project, Some(&first.server)));
+        assert!(row.allows(Service::Custom, &second.project, Some(&first.server)));
+
+        reconcile(&mut book, &first.server, Change::ServerReplaced).unwrap();
+        assert!(book.find(&id).unwrap().servers.is_empty());
     }
 
     #[test]
