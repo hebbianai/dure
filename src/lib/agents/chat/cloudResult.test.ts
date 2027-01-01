@@ -34,6 +34,9 @@ describe("readCloudResult", () => {
 		const many = read([first, "b".repeat(64)], 23);
 		expect(many).toContain("23 commits (aaaaaaaa, bbbbbbbb");
 		expect(many).toContain(audience);
+		const ids = ["a", "b", "c", "d"].map((letter) => letter.repeat(40));
+		expect(read(ids)).toContain("4 commits (aaaaaaaa, bbbbbbbb, cccccccc, …)");
+		expect(read(ids.slice(0, 3))).toContain("3 commits (aaaaaaaa, bbbbbbbb, cccccccc)");
 		expect(read(["person@example.org"])).toBeUndefined();
 	});
 
