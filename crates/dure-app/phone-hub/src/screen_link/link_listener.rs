@@ -86,3 +86,42 @@ fn accept(
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_link;
+    use super::*;
+    use std::io::{Read as _, Write as _};
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+
+    /// Programs that connect and say nothing hold no more than their share of
+    /// threads, and only for a moment. Whoever speaks then is taken.
+    #[test]
+    fn only_so_many_silent_connections_are_waited_for() {
+        let address = test_link::address(Path::new(""), "silent");
+        let (taken, accepted) = channel();
+        let listener =
+            LinkListener::start(&address, move |stream| taken.send(stream).unwrap()).unwrap();
+        let connect = || LinkStream::connect(&address).unwrap();
+        let mut waited_for: Vec<_> = (0..MAX_UNNAMED).map(|_| connect()).collect();
+
+        let mut one_more = connect();
+        assert_eq!(one_more.read(&mut [0]).unwrap(), 0, "it is let go at once");
+        assert!(waited_for.iter().all(|stream| !stream.has_ended()));
+
+        for silent in &mut waited_for {
+            assert_eq!(silent.read(&mut [0]).unwrap(), 0, "and these in time");
+        }
+        let nobody = accepted.recv_timeout(Duration::ZERO).unwrap_err();
+        assert_eq!(nobody, RecvTimeoutError::Timeout);
+
+        let mut speaks = connect();
+        speaks.write_all(&[7]).unwrap();
+        let mut said = [0];
+        accepted.recv().unwrap().read_exact(&mut said).unwrap();
+        assert_eq!(said, [7]);
+
+        drop(listener);
+        assert!(LinkStream::connect(&address).is_err(), "nobody listens");
+    }
+}

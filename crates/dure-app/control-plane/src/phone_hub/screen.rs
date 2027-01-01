@@ -352,5 +352,10 @@ mod tests {
             #[cfg(windows)]
             assert!(attach(&at).is_err(), "the pipe is gone");
         }
+        host.listen();
+        let at = host.status();
+        host.close();
+        assert_eq!(host.status(), Value::Null);
+        assert!(attach(&at).is_err(), "it takes no screen any more");
     }
 }
