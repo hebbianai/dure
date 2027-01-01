@@ -13,7 +13,7 @@ use tokio::sync::{Mutex, Notify, Semaphore, oneshot};
 use tokio::task::JoinSet;
 
 use crate::agent_runtime_transition_apply::deferred::idle;
-use crate::backend_log::event::StartStep;
+use crate::backend_log::event::{BackgroundLoop, StartStep};
 use crate::hub_run_record::{EndingSignals, HubLaunch, HubRun};
 use crate::installation_identity::descriptor_records_installation;
 use crate::{generation_lock, previous_backend, private_record, replacement, start_gate};
@@ -353,37 +353,15 @@ impl PreparedControlPlane {
         start.leave();
 
         let state = Arc::clone(&runtime.state);
-        let mut background_tasks = JoinSet::new();
-        background_tasks.spawn(crate::dispatch_deadlines::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(crate::interaction_wake::retry_loop(Arc::clone(&state)));
-        background_tasks.spawn(crate::agent_runtime_at_rest::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(crate::agent_compaction::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(crate::child_result_delivery::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(crate::first_prompt::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(crate::pull_requests::follow::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(crate::pull_requests::review::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(crate::agent_lifecycle::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(crate::agent_start_queue::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(crate::workflow_graph::runtime::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(agent_runtime_recovery::run(Arc::clone(&state)));
+        let mut background_tasks = background_loops(&state);
+        // These finish once the work left by the previous backend is done.
         background_tasks.spawn(crate::chat_host_move::run_loop(Arc::clone(&state)));
-        background_tasks.spawn(crate::managed_rehost_recovery::run(Arc::clone(&state)));
-        background_tasks.spawn(idle::run(Arc::clone(&state)));
         background_tasks.spawn(replacement::finish(Arc::clone(&state)));
-        background_tasks.spawn(crate::client_link::keep_links(Arc::clone(&state)));
-        background_tasks.spawn(prune_worktree_trust_hourly(Arc::clone(&state)));
         let held = Arc::clone(&state);
         background_tasks.spawn(async move {
             // What stays is forgotten when an app next lists the questions.
             let _ = crate::folder_questions::forget_ended(&held).await;
         });
-        background_tasks.spawn(crate::agent_conversation::continuation::run(Arc::clone(
-            &state,
-        )));
         // Not among the background tasks: it is told to close and runs to its
         // end, so a hand-over it has begun is never cut off.
         let mut phone_hub = JoinSet::new();
@@ -438,8 +416,7 @@ impl PreparedControlPlane {
         runtime.socket.close();
         connections.abort_all();
         while connections.join_next().await.is_some() {}
-        background_tasks.abort_all();
-        while background_tasks.join_next().await.is_some() {}
+        background_tasks.shutdown().await;
         // The relay link stops and is joined before the host lock goes, so a
         // replacement's registration is the relay's route. The shutdown after
         // it finds nothing hosted, unless the task ended without letting go.
@@ -1043,6 +1020,65 @@ async fn prepare_control_plane(
     })
 }
 
+fn background_loops(state: &Arc<ServiceState>) -> JoinSet<()> {
+    let mut tasks = JoinSet::new();
+    macro_rules! start {
+        ($name:ident, $run:path) => {{
+            let state = Arc::clone(state);
+            tasks.spawn(supervise(BackgroundLoop::$name, async move || {
+                $run(Arc::clone(&state)).await
+            }));
+        }};
+    }
+    start!(DispatchDeadlines, crate::dispatch_deadlines::run_loop);
+    start!(InteractionWake, crate::interaction_wake::retry_loop);
+    start!(AgentRuntimeAtRest, crate::agent_runtime_at_rest::run_loop);
+    start!(AgentCompaction, crate::agent_compaction::run_loop);
+    start!(ChildResultDelivery, crate::child_result_delivery::run_loop);
+    start!(StorageWarning, crate::storage_warning::run_loop);
+    start!(FirstPrompt, crate::first_prompt::run_loop);
+    start!(PullRequests, crate::pull_requests::run_loop);
+    start!(PullRequestFollow, crate::pull_requests::follow::run_loop);
+    start!(PullRequestReview, crate::pull_requests::review::run_loop);
+    start!(AgentLifecycle, crate::agent_lifecycle::run_loop);
+    start!(Schedules, schedule_runtime::run_loop);
+    start!(AgentStartQueue, crate::agent_start_queue::run_loop);
+    start!(ScheduleLifecycle, schedule_runtime::lifecycle::run_loop);
+    start!(WorkflowGraph, crate::workflow_graph::runtime::run_loop);
+    start!(AgentRuntimeRecovery, agent_runtime_recovery::run);
+    start!(ManagedRehostRecovery, crate::managed_rehost_recovery::run);
+    start!(Idle, idle::run);
+    start!(ClientLinks, crate::client_link::keep_links);
+    start!(WorktreeTrust, prune_worktree_trust_hourly);
+    start!(ChatContinuation, agent_conversation::continuation::run);
+    tasks
+}
+
+/// Keep the loop and its wait in the same task so shutdown cancels either.
+/// Only a panic retries. A normal return ends the task.
+async fn supervise(task: BackgroundLoop, mut run: impl AsyncFnMut()) {
+    use futures_util::FutureExt;
+    use std::panic::AssertUnwindSafe;
+
+    const FIRST: Duration = Duration::from_secs(1);
+    const MAX: Duration = Duration::from_secs(60);
+    let mut delay = FIRST;
+    loop {
+        let started = tokio::time::Instant::now();
+        if AssertUnwindSafe(run()).catch_unwind().await.is_ok() {
+            return;
+        }
+        if started.elapsed() >= MAX {
+            delay = FIRST;
+        }
+        crate::backend_log::record(crate::backend_log::event::background_loop_panicked(
+            task, delay,
+        ));
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(MAX);
+    }
+}
+
 /// Takes back the trust of worktrees removed outside Dure, and what the person
 /// took back in agy, at the backend's start and hourly.
 async fn prune_worktree_trust_hourly(state: Arc<ServiceState>) {
@@ -1060,6 +1096,36 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panicked_loop_restarts_and_stops_with_the_backend() {
+        let mut tasks = JoinSet::new();
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let mut first = true;
+        tasks.spawn(supervise(BackgroundLoop::PullRequests, async move || {
+            started.send(tokio::time::Instant::now()).unwrap();
+            assert!(!std::mem::take(&mut first), "first attempt failed");
+            std::future::pending::<()>().await;
+        }));
+        let first = starts.recv().await.unwrap();
+        let second = starts.recv().await.expect("loop did not restart");
+        assert_eq!(second - first, Duration::from_secs(1));
+        tasks.shutdown().await;
+        assert_eq!(starts.recv().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeated_panics_back_off_until_a_normal_return() {
+        let mut attempts = 0;
+        let started = tokio::time::Instant::now();
+        supervise(BackgroundLoop::Schedules, async || {
+            attempts += 1;
+            assert!(attempts >= 4, "retry");
+        })
+        .await;
+        assert_eq!(attempts, 4);
+        assert_eq!(started.elapsed(), Duration::from_secs(1 + 2 + 4));
+    }
 
     fn descriptor(
         root: &Path,
