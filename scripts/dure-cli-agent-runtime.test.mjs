@@ -288,6 +288,11 @@ describe("headless runtime command", () => {
     result.conversationHolder.name = "--quiet";
     expect((await get()).heldWake.message)
       .toContain("dure stop --backend selected -- --quiet");
+    // Unlisted Runs can take precedence over a unique name in the app.
+    for (const kind of ["agent", "spawn"]) {
+      result.conversationHolder.name = `${kind}-${"a".repeat(32)}`;
+      expect((await get()).heldWake.message).toContain("dure stop agent-2 --backend selected");
+    }
   });
 
   it("shows where a stopped Agent's conversation continued without claiming it still runs", async () => {

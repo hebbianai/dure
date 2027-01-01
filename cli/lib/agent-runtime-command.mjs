@@ -29,7 +29,7 @@ import {
   parseBackgroundProcesses,
   sameAgentExecutionProfile,
 } from "./contracts/agent-runtime.mjs";
-import { agentDisplayName, matchingAgents } from "./client-registry.mjs";
+import { agentDisplayName, agentMayRunOn, matchingAgents } from "./client-registry.mjs";
 import { heldWake as heldRefusal } from "./contracts/conversation-writer-reasons.mjs";
 import { hasLaunchSelection, invalidLaunchSelection } from "./run-launch-selection.mjs";
 import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
@@ -38,9 +38,8 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
 import { ownLoginPending, parkedCheckWords, refusalLabel, withSourceBusyGuidance,
   withSwitchTargetGuidance } from "./runtime-source-busy.mjs";
-import { agentMayRunOn } from "./client-registry.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
-import { shortForm } from "./short-id.mjs";
+import { idBeginning, shortForm } from "./short-id.mjs";
 
 const REPAIR_INTENT_INSPECT = "agent_runtime.repair_intent.inspect.v1";
 
@@ -361,6 +360,8 @@ export async function collectAgentRuntimeCommand({
   }
   if (isDureBackendProfileIdV1(backend.profile.id)) base.backendProfileId = backend.profile.id;
   const selectsHolder = ({ agentId: holderId, name }) => {
+    // An exact ID of an unlisted Run takes precedence over this name.
+    if (idBeginning(name)) return false;
     const registry = loadAgentList?.();
     if (registry?.state !== "available") return false;
     const matches = matchingAgents(registry, name);

@@ -81,9 +81,10 @@ function requestRunPage({ backend, requestBackend, selector, cursor }) {
 
 /** The backend runtime observation of one Agent, with the whole runtime get
  * report as `runtime`, or the error reading it. */
-export async function inspectAgentRuntime({ backend, requestBackend, deadlineMs }, agentId) {
+export async function inspectAgentRuntime({ backend, requestBackend, deadlineMs, registry }, agentId) {
   const report = await collectAgentRuntimeCommand({ args: ["get", agentId],
-    resolveBackend: async () => backend, requestBackend, ...(deadlineMs === undefined ? {} : { deadlineMs }) });
+    resolveBackend: async () => backend, requestBackend, loadAgentList: () => registry,
+    ...(deadlineMs === undefined ? {} : { deadlineMs }) });
   return report.ok ? { observation: report.result, runtime: report } : { error: report.error };
 }
 
@@ -756,7 +757,7 @@ async function resolveAgentWithoutRun({ selector, retry, registry, projected, ba
         "that runs it with --backend."
       : `The app's name projection is unavailable to resolve ${selector}. Select a Run name or an exact Agent ID.` } };
   }
-  const inspect = (agentId) => inspectAgentRuntime({ backend, requestBackend }, agentId);
+  const inspect = (agentId) => inspectAgentRuntime({ backend, requestBackend, registry }, agentId);
   let bySession = false;
   let sessionLookup = false;
   let direct;
