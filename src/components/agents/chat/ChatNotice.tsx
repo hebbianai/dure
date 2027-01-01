@@ -149,7 +149,7 @@ function noticeLook(notice: AgentNoticeV1) {
 }
 
 /** What a notice says at a glance. */
-function NoticeLine({
+export function NoticeLine({
 	notice,
 	markdown,
 	waiting = false,

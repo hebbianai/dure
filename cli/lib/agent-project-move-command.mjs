@@ -226,7 +226,7 @@ export function formatAgentProjectMove(report, reference) {
     ...(move ? [`From: ${shortId(move.sourceWorkspace.projectId)} — ${move.sourceWorkspace.rootPath}`,
       `To: ${shortId(move.targetProject.projectId)} — ${move.targetWorkspace.rootPath}`,
       `Conversation: ${report.plan.providerConversationRef}`, "Project files are preserved. This restarts an idle or stopped provider in the destination folder. Original checkout claims remain retained."] : []),
-    ...(report.error ? [`${refusalLabel(report.error)}: ${namedMessage(report.error.message ?? "Move refused", reference)}`] : []),
+    ...(report.error ? [`${refusalLabel(report.error)}: ${namedMessage(report.error, reference, "Move refused")}`] : []),
     ...(report.continuation && report.state !== "completed" ? nextSteps(report, reference) : []),
   ], reference).join("\n");
 }

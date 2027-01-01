@@ -1,4 +1,4 @@
-import { CornerUpLeft, X, Zap } from "lucide-react";
+import { Copy, CornerUpLeft, X, Zap } from "lucide-react";
 import {
 	Component,
 	createRef,
@@ -10,7 +10,9 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { QueuedNotice } from "@/components/agents/chat/ChatNotice";
+import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
+import { NoticeLine, QueuedNotice } from "@/components/agents/chat/ChatNotice";
+import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { useHeldFor } from "@/components/agents/chat/useHeldFor";
 import { useChatCompaction, useQuietProgressNowMs } from "@/components/team/useAgentNow";
 import { Button } from "@/components/ui/button";
@@ -19,10 +21,13 @@ import { IconButton } from "@/components/ui/icon-button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { Titled } from "@/components/ui/tooltip";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import { EMPTY_CHAT_DRAFT } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import { composerQueue } from "@/lib/agents/chat/composerQueue";
+import { chatDraftIsEmpty, handedOverDraftText, workDraftFiles } from "@/lib/agents/chat/workMessageDraft";
 import { QUEUED_WITHOUT_TURN_MS, queuedUntilRunning } from "@/lib/agents/chat/queuedUntilRunning";
 import { restedFor } from "@/lib/agents/restedFor";
 import { t } from "@/lib/i18n";
+import { copyTextToClipboard, showCopyFailure } from "@/lib/platform/clipboardWrite";
 import { compactDuration } from "@/lib/ui/moment";
 import { rememberRowPosition } from "@/lib/ui/rememberRowPosition";
 
@@ -82,6 +87,92 @@ class QueueList extends Component<QueueListProps> {
 			</div>
 		);
 	}
+}
+
+function MoreQueuedMessages({ session }: { session: AgentChatSessionView }) {
+	if (session.queuedMoreAfter == null) return null;
+	return (
+		<Button
+			type="button"
+			size="xs"
+			variant="ghost"
+			disabled={session.loadingQueued}
+			onClick={() => void session.loadMoreQueued().catch(() => {})}
+		>
+			{t("agents.chat.queuedMore")}
+		</Button>
+	);
+}
+
+function UnsentInput({ children, copy, discard, remove }: {
+	children: ReactNode;
+	copy?: () => void;
+	discard: string;
+	remove?: () => void;
+}) {
+	return (
+		<div className="flex items-start gap-1">
+			<div data-selectable className="min-w-0 flex-1 whitespace-pre-wrap break-words">{children}</div>
+			{copy && (
+				<IconButton title={t("common.copy")} onClick={copy}>
+					<Copy aria-hidden="true" />
+				</IconButton>
+			)}
+			<IconButton title={discard} disabled={!remove} onClick={remove}>
+				<X aria-hidden="true" />
+			</IconButton>
+		</div>
+	);
+}
+
+/** The conversation moved. Its old queue and draft stay here, without a
+ * composer that could send them. Only a copy reads the full queued input. */
+export function UnsentChatInputs({ session }: { session: AgentChatSessionView }) {
+	const labelId = useId();
+	const { draft, moving, updateDraft } = useAgentChatDraft(session.draftIdentity);
+	const { rows } = composerQueue(session.queuedMessages, session.pendingQueueEdits);
+	const hasDraft = !chatDraftIsEmpty(draft);
+	if (!hasDraft && !rows.length) return null;
+	const draftText = handedOverDraftText(draft);
+	const copyQueued = async (id: string) => {
+		try {
+			const input = await session.readQueuedMessage?.(id);
+			if (input) await copyTextToClipboard(input);
+			else showCopyFailure();
+		} catch {
+			showCopyFailure();
+		}
+	};
+	return (
+		<div className="flex flex-col gap-1 px-1 pt-0.5 text-[0.92em] text-muted-foreground">
+			<span id={labelId}>{t("agents.chat.unsent")}</span>
+			<QueueList labelId={labelId} rows={rows}>
+				{hasDraft && (
+					<UnsentInput
+						copy={draftText ? () => void copyTextToClipboard(draftText) : undefined}
+						discard={t("agents.chat.discardDraft")}
+						remove={moving ? undefined : () => updateDraft((current) => current === draft ? EMPTY_CHAT_DRAFT : current)}
+					>
+						{draft.text}
+						<ChatComposerAttachments attachments={[...workDraftFiles(draft), ...draft.attachments]} />
+					</UnsentInput>
+				)}
+				{rows.map(({ clientMessageId, preview, notice }) => (
+					<UnsentInput
+						key={clientMessageId}
+						copy={() => void copyQueued(clientMessageId)}
+						discard={t("agents.chat.queuedRemove")}
+						remove={session.sending ? undefined : () => void session.dequeueMessage(clientMessageId).catch(() => {})}
+					>
+						{notice && (notice.kind === "child_results" || notice.kind === "remote_message")
+							? <NoticeLine notice={notice} markdown={preview} />
+							: preview}
+					</UnsentInput>
+				))}
+				<MoreQueuedMessages session={session} />
+			</QueueList>
+		</div>
+	);
 }
 
 export function ChatComposerQueue({
@@ -227,17 +318,7 @@ export function ChatComposerQueue({
 							</div>
 						),
 					)}
-					{!closed && session.queuedMoreAfter != null && (
-						<Button
-							type="button"
-							size="xs"
-							variant="ghost"
-							disabled={session.loadingQueued}
-							onClick={() => void session.loadMoreQueued().catch(() => {})}
-						>
-							{t("agents.chat.queuedMore")}
-						</Button>
-					)}
+					{!closed && <MoreQueuedMessages session={session} />}
 				</QueueList>
 			)}
 			{/* The action is an icon control (owner call 2026-08-31 —

@@ -393,7 +393,42 @@ async fn a_wake_held_by_another_session_names_it_once_and_leaves_it_alone() {
     };
     let observed = serde_json::to_value(inspect().await.unwrap()).unwrap();
     assert_eq!(observed["conversationHolderSessionId"], session);
+    assert!(observed.get("conversationHolder").is_none());
+    // The writer may be visible before its Agent publishes the binding.
+    let mut owner = state.store.agent(agent).await.unwrap().unwrap();
+    owner.agent_id = dure_app::AgentIdV1::new("agent-holder").unwrap();
+    owner.display_name = "Release notes".into();
+    state.store.upsert_agent(&owner).await.unwrap();
+    let generation = dure_app::WorkflowSessionGenerationV1 {
+        session_id: session.into(),
+        workspace_id: "another-workspace".into(),
+        provider_id: owner.provider_id.clone(),
+        runner_principal: "principal".into(),
+        runner_instance: "instance".into(),
+        channel_epoch: "1".into(),
+        host_instance_id: "host".into(),
+        terminal_epoch: "terminal".into(),
+    };
+    let binding = crate::service_fixture::rehost::runtime_transition_target_authority(
+        &owner.agent_id,
+        &generation,
+        1,
+        "account",
+        10,
+    );
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&binding)
+        .await
+        .unwrap();
+    let named = serde_json::to_value(inspect().await.unwrap()).unwrap();
+    let expected = json!({"agentId": "agent-holder", "name": "Release notes"});
+    assert_eq!(named["conversationHolder"], expected);
     let refusal = wake(&state, "new-wake", body).await.unwrap_err();
+    assert_eq!(
+        refusal.details.as_ref().unwrap()["conversationHolder"],
+        expected
+    );
     assert_eq!(refusal.code, HELD);
     assert_eq!(
         refusal.details.unwrap()["conversationHolderSessionId"],

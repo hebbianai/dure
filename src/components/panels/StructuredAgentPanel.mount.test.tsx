@@ -13,6 +13,7 @@ import type { ComponentProps, ReactNode } from "react";
 import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentKey } from "@/lib/work/conversationList";
 import { providerDefaultRemoteLoginCmd } from "@/lib/agents/providers";
 import type { BackendSignInActions } from "@/components/agents/useBackendSignIn";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
@@ -74,6 +75,8 @@ const mocks = vi.hoisted(() => ({
 	openAgentSessionWindow: vi.fn(async () => {}),
 	followApprovedPlan: vi.fn(),
 	resumeRuntimeRepair: vi.fn(async () => {}),
+	reveal: vi.fn(),
+	openRow: vi.fn(),
 	openCommand: vi.fn(),
 	noteProviderSignedIn: vi.fn(),
 	openProviderSignIn: vi.fn(() => true),
@@ -122,6 +125,11 @@ vi.mock(
 vi.mock("@/components/agents/chat/useAgentChatSession", () => ({
 	useAgentChatSession: mocks.chatHook,
 }));
+vi.mock("@/lib/agents/nextUpNavigation", async (original) => ({
+	...(await original<object>()),
+	revealAgent: mocks.reveal,
+}));
+vi.mock("@/lib/work/openWorkRow", () => ({ openWorkRow: mocks.openRow }));
 vi.mock("@/lib/agents/agentCredentialTransition", () => ({
 	requestAgentCredentialTransition: vi.fn(),
 }));
@@ -789,6 +797,46 @@ describe("StructuredAgentPanel mount", () => {
 			newConversation: true,
 			conversationFailure: null,
 		});
+	});
+
+	it("opens only the holder the Chat pane still names when its large window asks", async () => {
+		const holder = agentFixture({ id: "agent-2", displayName: "Release notes" });
+		const wake = {
+			operationId: "wake-1", routeAuthority: testDureBackendRouteAuthority("local", "backend-1"),
+			conversationHolderSessionId: holder.sessionId,
+			conversationHolder: { agentId: holder.id, name: "backend-name" },
+		};
+		const before = useStore.getState().agents;
+		useStore.setState({ agents: [agent, holder], agentRuntimeRepair: { [agent.id]: wake } });
+		try {
+			render(
+				<StructuredAgentPanel
+					agent={agent}
+					profile={profile}
+					panelProps={panelProps}
+					launchSelection={launchSelection}
+					onRuntimeInvalidated={vi.fn()}
+					switchCredential={vi.fn()}
+					switchToNativeTerminal={vi.fn()}
+				/>,
+			);
+			const open = () => mocks.published!.surface.run({ kind: "open_conversation_holder", holderId: holder.id });
+			expect(mocks.published?.surface.presentation.runtimeRepair?.conversationHolder?.name).toBe(holder.displayName);
+			await open();
+			expect(mocks.reveal).toHaveBeenCalledExactlyOnceWith(holder.id);
+			const remote = { ...holder, interactionProfile: { ...profile, backendProfileId: "remote" } };
+			act(() => useStore.setState({ agents: [agent, remote, holder] }));
+			await open();
+			expect(mocks.openRow).toHaveBeenCalledWith({ key: agentKey("local", holder.id) });
+			await expect(mocks.published!.surface.run({
+				kind: "remove_superseded_agent", holderId: holder.id,
+			})).rejects.toMatchObject({ code: "client_chat_pane_action_unavailable" });
+			act(() => useStore.setState({ agentRuntimeRepair: {} }));
+			await expect(open()).rejects.toMatchObject({ code: "client_chat_pane_action_unavailable" });
+			expect(mocks.reveal).toHaveBeenCalledOnce();
+		} finally {
+			act(() => useStore.setState({ agents: before, agentRuntimeRepair: {} }));
+		}
 	});
 
 	it("publishes a runtime change that did not start the session, and resumes it for its large window", async () => {

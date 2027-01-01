@@ -171,7 +171,7 @@ export const commandOn = (args, backend) => dureCommandLine([...args,
 function nextStep(agentId, observation, backend) {
   const wake = agentRuntimeWakeTarget(observation);
   if (wake) return wakeStep(agentId, wake, backend);
-  if (observation?.state === "transitioning") return agentRuntimeSourceUnavailableReason(observation);
+  if (observation?.state === "transitioning") return agentRuntimeSourceUnavailableReason(observation, backend?.profile?.id);
   return `See it with dure runs show ${agentId}.`;
 }
 

@@ -175,6 +175,9 @@ pub(super) async fn drive_prepared_with_repeat(
                 )));
             }
             AgentRuntimeTransitionStateV1::SourceStopped => {
+                if Box::pin(held_wake::already_continued(state, &transition)).await? {
+                    return Ok(TransitionDriveOutcome::Superseded);
+                }
                 let target = held_wake::watch(
                     state,
                     &transition,

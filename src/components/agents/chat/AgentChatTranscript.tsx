@@ -19,7 +19,9 @@ import {
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ChatLoginContext } from "@/components/agents/chat/ChatGoOnByItself";
 import { ChatAttachmentTargetContext } from "@/components/agents/chat/ChatAttachmentTargetContext";
-import { KeptClear } from "@/components/agents/chat/ChatComposerShell";
+import { CHAT_COMPOSER_BOX, ChatComposerPlace, KeptClear } from "@/components/agents/chat/ChatComposerShell";
+import { ChatRuntimeRepairNotice, type ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
+import { UnsentChatInputs } from "@/components/agents/chat/ChatComposerQueue";
 import {
 	type ProviderHistoryGaps,
 	ProviderHistoryGapContext,
@@ -73,7 +75,8 @@ export function AgentChatTranscript({
 	shimmer = true,
 	recovery,
 	offersModelPicker = false,
-	composerClosed = false,
+	composerClosed: locked = false,
+	runtimeRepair,
 	boxesFailedTurn = false,
 	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	children,
@@ -96,6 +99,9 @@ export function AgentChatTranscript({
 	/** Whether the surface closes the composer below, so a failed turn does
 	 * not offer to send its message again either. */
 	composerClosed?: boolean;
+	/** A writer can hold a wake before the first page arrives. A continued
+	 * conversation replaces this Agent's composer even with a page. */
+	runtimeRepair?: ChatRuntimeRepairView;
 	/** Whether the latest failed turn stands in a box here, with its ways on.
 	 * Work has that box over its message box instead. */
 	boxesFailedTurn?: boolean;
@@ -105,6 +111,8 @@ export function AgentChatTranscript({
 	children?: ReactNode;
 }) {
 	useMountedCount("chats");
+	const continued = !!runtimeRepair?.continuedIn;
+	const composerClosed = continued || locked;
 	const visible = useWorkspaceVisible();
 	const readyReported = useRef(false);
 	const storePage = session.page;
@@ -225,6 +233,20 @@ export function AgentChatTranscript({
 		onReady?.();
 	}, [onReady, page, session.phase]);
 
+	const notice = runtimeRepair && (continued || (!page && runtimeRepair.conversationHolderSessionId)) && (
+		<ChatComposerPlace>
+			<div className={`mx-auto w-full max-w-3xl ${CHAT_COMPOSER_BOX}`}>
+				<ChatRuntimeRepairNotice view={runtimeRepair} disabled={locked} />
+				{continued && <UnsentChatInputs session={session} />}
+			</div>
+		</ChatComposerPlace>
+	);
+	const withNotice = (status: ReactNode) => notice ? (
+		<div className="flex h-full flex-col">
+			<div className="min-h-0 flex-1 overflow-y-auto">{status}</div>
+			{notice}
+		</div>
+	) : status;
 	if (
 		!page &&
 		updatingData &&
@@ -232,18 +254,18 @@ export function AgentChatTranscript({
 			session.phase === "connecting" ||
 			session.phase === "error")
 	) {
-		return <LoadingStatus size="sm" label={t("common.backend.updatingData")} />;
+		return withNotice(<LoadingStatus size="sm" label={t("common.backend.updatingData")} />);
 	}
 	const wait = session.backendWait;
 	const words = wait && wait !== "waiting" ? backendWaitWords(wait, session.backendServer) : undefined;
-	if (!page && !starting && wait === "busy") return <PanelStatus role="status">{words}</PanelStatus>;
+	if (!page && !starting && wait === "busy") return withNotice(<PanelStatus role="status">{words}</PanelStatus>);
 	if (!page && (starting || wait === "waiting" || (!wait && (session.phase === "detached" || session.phase === "connecting")))) {
-		return (
+		return withNotice(
 			<PanelStatus role="status">{t("agents.chat.connecting")}</PanelStatus>
 		);
 	}
 	if (!page && (session.phase === "error" || wait === "unreachable")) {
-		return (
+		return withNotice(
 			<PanelStatus role="alert">
 				<div className="flex flex-col items-center gap-3">
 					<span>
@@ -266,7 +288,7 @@ export function AgentChatTranscript({
 		);
 	}
 	if (!page) {
-		return (
+		return withNotice(
 			<PanelStatus role="alert">{t("agents.chat.loadFailed")}</PanelStatus>
 		);
 	}
@@ -299,8 +321,8 @@ export function AgentChatTranscript({
 				</LoadingRow>
 			)}
 			<ChatTurnFailureSurfaceProvider
-				recovery={recovery}
-				offersModelPicker={offersModelPicker}
+				recovery={continued ? undefined : recovery}
+				offersModelPicker={!continued && offersModelPicker}
 				resend={canResend ? resend : undefined}
 				heldDeleted={failedTurnHeldDeleted(session)}
 				goOn={goOn}
@@ -331,7 +353,7 @@ export function AgentChatTranscript({
 								onLoadOlder={
 									storePage?.hasMore ? session.loadOlder : loadOlderHistory
 								}
-								renderPending={renderPending}
+								renderPending={continued ? undefined : renderPending}
 							/>
 						</ChatLoginContext.Provider>
 						</ChatCloudQuestionContext.Provider>
@@ -339,7 +361,7 @@ export function AgentChatTranscript({
 						</ChatCloudStepOwner.Provider>
 					</ChatAttachmentTargetContext.Provider>
 				</ProviderHistoryGapContext.Provider>
-				<KeptClear className="flex flex-col">{children}</KeptClear>
+				<KeptClear className="flex flex-col">{notice || children}</KeptClear>
 			</ChatTurnFailureSurfaceProvider>
 		</div>
 	);

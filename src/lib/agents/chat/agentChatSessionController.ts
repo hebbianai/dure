@@ -386,6 +386,10 @@ export class AgentChatSessionController {
 		this.update({ actionError: undefined });
 	}
 
+	readQueuedMessage(clientMessageId: string): Promise<string> {
+		return this.submissions.readQueuedMessage(clientMessageId);
+	}
+
 	async dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,

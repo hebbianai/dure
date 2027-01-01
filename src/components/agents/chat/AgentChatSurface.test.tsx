@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
+import { presentAgentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type {
 	AgentTimelineLiveTextV1,
@@ -26,6 +27,7 @@ import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import { heldLiveText } from "@/test/chatLiveTextFixture";
 import { previousBackendFixture } from "@/test/previousBackendFixture";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
 const mocks = vi.hoisted(() => ({
 	copyTextToClipboard: vi.fn(async () => true),
@@ -448,6 +450,66 @@ describe("AgentChatSurface", () => {
 		expect(
 			screen.queryByRole("button", { name: t("agents.chat.scrollToLatest") }),
 		).not.toBeNull();
+	});
+
+	it("shows a held wake before its first page arrives, including on a backend that has only a session ID", () => {
+		const value = session();
+		value.page = undefined;
+		value.phase = "connecting";
+		const openHolder = vi.fn();
+		const draw = (conversationHolder?: { agentId: string; name: string }) => (
+			<AgentChatSurface session={value} runtimeRepair={{
+				...presentAgentRuntimeRepair({
+					operationId: "wake-1", routeAuthority: testDureBackendRouteAuthority("local", "generation-1"),
+					conversationHolderSessionId: "session-held", conversationHolder,
+				}, { steps: [], resuming: false }),
+				run: vi.fn(),
+				openHolder,
+			}} />
+		);
+		const { rerender } = render(draw());
+		expect(screen.getByText(t("agents.chat.runtimeRepair.heldWakeUnnamed"))).toBeTruthy();
+		expect(screen.queryByText(/session-held/)).toBeNull();
+		value.phase = "error";
+		value.error = "History unavailable";
+		rerender(draw({ agentId: "agent-2", name: "Writer" }));
+		expect(screen.getByRole("alert").textContent).toContain(value.error);
+		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
+		expect(value.retryConnection).toHaveBeenCalledOnce();
+		fireEvent.click(screen.getByRole("button", { name: t("work.recoveryRisk.openAgent", { name: "Writer" }) }));
+		expect(openHolder).toHaveBeenCalledExactlyOnceWith("agent-2");
+	});
+
+	it("keeps the old Chat's unsent queue and draft for copy or discard after continuing elsewhere", async () => {
+		const value = session();
+		const full = `Check the release notes. ${"More detail. ".repeat(80)}`;
+		value.queuedMessages = [{ clientMessageId: "queued-1", sequence: 1, preview: "Check the release notes." }];
+		value.readQueuedMessage = vi.fn(async () => full);
+		useStore.getState().updateChatDraft(value.draftIdentity, () => ({ text: "Review the draft", attachments: [] }));
+		render(<AgentChatSurface session={value} runtimeRepair={{
+			...presentAgentRuntimeRepair({
+				operationId: "stop-1", routeAuthority: testDureBackendRouteAuthority("local", "generation-1"),
+				continuedIn: { agentId: "agent-2", name: "Writer" },
+			}, { steps: [], resuming: false }),
+			run: vi.fn(), openHolder: vi.fn(), removeSource: vi.fn(),
+		}} />);
+		expect(screen.getByText(t("terminal.recovery.continuesBody", { name: "Writer" }))).toBeTruthy();
+		expect(screen.getByText(t("agents.chat.unsent"))).toBeTruthy();
+		expect(screen.queryByText(t("agents.chat.queuedUntilRunning"))).toBeNull();
+		expect(screen.queryByRole("textbox")).toBeNull();
+		const queue = within(screen.getByText("Check the release notes.").parentElement!);
+		const draft = within(screen.getByText("Review the draft").parentElement!);
+		fireEvent.click(queue.getByRole("button", { name: t("common.copy") }));
+		await waitFor(() => expect(mocks.copyTextToClipboard).toHaveBeenCalledWith(full));
+		expect(value.dequeueMessage).not.toHaveBeenCalled();
+		fireEvent.click(draft.getByRole("button", { name: t("common.copy") }));
+		expect(mocks.copyTextToClipboard).toHaveBeenCalledWith("Review the draft");
+		fireEvent.click(draft.getByRole("button", { name: t("agents.chat.discardDraft") }));
+		expect(screen.queryByText("Review the draft")).toBeNull();
+		fireEvent.click(queue.getByRole("button", { name: t("agents.chat.queuedRemove") }));
+		expect(value.dequeueMessage).toHaveBeenCalledExactlyOnceWith("queued-1");
+		expect(value.send).not.toHaveBeenCalled();
+		expect(value.resumeProvider).not.toHaveBeenCalled();
 	});
 
 	it("keeps Connecting while waiting for the first page", () => {
