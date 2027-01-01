@@ -167,6 +167,19 @@ export async function mailConnections(action: AppAction) {
 	return { connections: rows, issuesHost, missingSignIn, unconfirmedRevocation, confirmSignInHost };
 }
 
+// The IDE project ID and the backend's registered project are different
+// namespaces. Only the desktop can match this terminal's project and SSH
+// proof to its grants, including expired connections.
+export async function terminalApps(agentId: string, profile: string, session: { sessionId: string; workspaceId: string }) {
+	const list = await mailConnections({ command: "mail_connections" });
+	const candidates = list?.connections.filter(row => !row.removing && !row.unsaved &&
+		row.projects.some(project => Boolean(project.remote) === (profile !== "local")));
+	if (!candidates?.length) return [];
+	const ids = await invoke<unknown>("mail_agent_connections", { agentId, profile, session });
+	if (!Array.isArray(ids) || !ids.every(isAppId)) invalid();
+	return candidates.filter(row => ids.includes(row.id));
+}
+
 export async function localMailProjects(servers = false) {
 	const response = servers ? await invoke<unknown>("mail_projects", { servers }) : await invoke<unknown>("mail_projects");
 	const { projects, complete } = asRecord(response) ?? {};
@@ -180,7 +193,7 @@ export async function localMailProjects(servers = false) {
 
 // A project can be recreated with its old ID. Keep the original grant
 // removable without borrowing the new project's name or identity.
-export const projectKey = ({ id, scopeId, rootId, repositoryId, remote }: MailProject) =>
+const projectKey = ({ id, scopeId, rootId, repositoryId, remote }: MailProject) =>
 	JSON.stringify([id, scopeId, rootId, repositoryId, remote?.key]);
 
 export function mailProjectOptions(grants: readonly MailProject[], local: Awaited<ReturnType<typeof localMailProjects>> = [], rules: readonly AppRule[] = []) {

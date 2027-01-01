@@ -8,23 +8,26 @@ import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { t } from "@/lib/i18n";
 import {
-	type AppConnection, mailConnections, mailError, parseCustomAppAddress, watchMailConnections,
+	type AppConnection, mailConnections, mailError, parseCustomAppAddress, terminalApps, watchMailConnections,
 } from "@/lib/ipc/mailConnections";
-import { type AppTerminal, terminalApps } from "@/lib/work/workSideApps";
 import type { Agent } from "@/types";
 
 export function WorkSideApps({ agent }: { agent: Agent }) {
 	const binding = agent.runtimeBinding;
 	const profile = managedBackendProfileId(agent);
-	if (agent.interactionProfile || binding?.runtime !== "hmux_managed_v1" || !profile) return null;
-	return <TerminalApps key={agentRuntimePresentationOwnerKey(agent)} agentId={agent.id} binding={binding} profile={profile} />;
+	if (agent.interactionProfile || binding?.runtime !== "hmux_managed_v1" || !profile ||
+		(binding.source === "local") !== (profile === "local")) return null;
+	return <TerminalApps key={agentRuntimePresentationOwnerKey(agent)} agentId={agent.id}
+		sessionId={binding.sessionId} workspaceId={binding.workspaceId} profile={profile} />;
 }
 
-function TerminalApps({ agentId, binding, profile }: {
+function TerminalApps({ agentId, sessionId, workspaceId, profile }: {
 	agentId: string;
-	binding: AppTerminal;
+	sessionId: string;
+	workspaceId: string;
 	profile: string;
 }) {
+	const [missing, setMissing] = useState<string>();
 	const [revision, setRevision] = useState(0);
 	const [rows, setRows] = useState<AppConnection[]>([]);
 	useEffect(() => watchMailConnections(() => {
@@ -34,31 +37,34 @@ function TerminalApps({ agentId, binding, profile }: {
 	useEffect(() => {
 		if (!revision) return;
 		let current = true;
-		async function load() {
-			const list = await mailConnections({ command: "mail_connections" });
-			if (!current || !list) return;
-			const apps = await terminalApps(agentId, binding, profile, list.connections);
-			if (current) setRows(apps);
-		}
-		// Older or unavailable desktops and backends have no grants to show.
-		void load().catch(() => { if (current) setRows([]); });
+		void terminalApps(agentId, profile, { sessionId, workspaceId }).then(
+			apps => { if (current) setRows(apps); },
+			() => { if (current) setRows([]); },
+		);
 		return () => { current = false; };
-	}, [agentId, binding, profile, revision]);
-	if (!rows.length) return null;
+	}, [agentId, sessionId, workspaceId, profile, revision]);
+	function refresh(address?: string) {
+		if (address) setMissing(address);
+		setRevision(n => n + 1);
+	}
+	if (!rows.length && !missing) return null;
 	const multiple = rows.filter(row => row.service === "mail").length > 1;
 	return (
 		<section aria-label={t("settings.nav.apps")} className="text-xs">
 			<h3 className="mb-1 font-medium text-muted-foreground">{t("settings.nav.apps")}</h3>
+			{missing && <p role="status" className="text-status-warn [overflow-wrap:anywhere]">
+				{t("settings.issues.missingSignIn", { address: missing })}
+			</p>}
 			<ul>
 				{rows.map(row => (
-					<AppRow key={row.id} row={row} multiple={multiple} refresh={() => setRevision(n => n + 1)} />
+					<AppRow key={row.id} row={row} multiple={multiple} refresh={refresh} />
 				))}
 			</ul>
 		</section>
 	);
 }
 
-function AppRow({ row, multiple, refresh }: { row: AppConnection; multiple: boolean; refresh: () => void }) {
+function AppRow({ row, multiple, refresh }: { row: AppConnection; multiple: boolean; refresh: (missing?: string) => void }) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const [confirm, setConfirm] = useState(false);
@@ -75,7 +81,7 @@ function AppRow({ row, multiple, refresh }: { row: AppConnection; multiple: bool
 			const result = await mailConnections({ command: "mail_reconnect", id: row.id, signInHost });
 			setConfirm(false);
 			setSignInHost(result?.confirmSignInHost);
-			if (result && !result.confirmSignInHost) refresh();
+			if (result && !result.confirmSignInHost) refresh(result.missingSignIn ? row.address : undefined);
 		} catch (failure) {
 			setError(mailError(failure));
 		} finally {

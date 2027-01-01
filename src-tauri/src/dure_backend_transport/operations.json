@@ -166,6 +166,7 @@
 		"agent_conversation.start_turn": "agent_conversation.start_turn",
 		"agent_conversation.steer_turn": "agent_conversation.steer_turn",
 		"agent_runtime.conversation_account.inspect": "agent_runtime.projection.inspect",
+		"apps.project.v1": "apps.project.v1",
 		"backend.scope": "backend.scope.v1",
 		"folder_trust.give": "folder_trust.signed.v1",
 		"folder_trust.give_projects": "folder_trust.projects.v1",

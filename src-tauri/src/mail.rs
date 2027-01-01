@@ -450,6 +450,70 @@ pub(crate) async fn mail_connections(app: AppHandle, webview: Webview) -> Result
     settings(app, webview, |_| Ok(SettingsOutcome::Ok)).await
 }
 
+// The backend sees only the terminal identity. Match its registered
+// project to this desktop's grants, never to a server-supplied account.
+#[tauri::command]
+pub(crate) async fn mail_agent_connections(
+    app: AppHandle,
+    webview: Webview,
+    profile: String,
+    agent_id: dure_app::AgentIdV1,
+    session: dure_app::AgentSpawnParentV1,
+) -> Result<Vec<ConnectionIdV1>> {
+    use crate::dure_backend_transport::{app_root, DureBackendTransportState};
+    use dure_backend_client::{route_authority, DureBackendRouteV1};
+
+    if !mail_supported(webview) {
+        return Err("unavailable");
+    }
+    let route = DureBackendRouteV1::Selected {
+        profile_id: Some(profile.clone()),
+    };
+    let answer = app
+        .state::<DureBackendTransportState>()
+        .request(
+            &app_root().map_err(|_| "unavailable")?,
+            &route,
+            "apps.project.v1",
+            json!({"schemaVersion":1, "agentId":agent_id, "session":session}),
+            None,
+        )
+        .await
+        .map_err(|_| "unavailable")?;
+    if answer.result["schemaVersion"] != 1 {
+        return Err("unavailable");
+    }
+    let project: relay::Project =
+        serde_json::from_value(answer.result["project"].clone()).map_err(|_| "unavailable")?;
+    let (selected, server) = if profile == "local" {
+        (relay::local().ok_or("unavailable")?, None)
+    } else {
+        let proof = server::proof_for(&app, &profile).ok_or("unavailable")?;
+        let server = server::Server::of(&proof).ok_or("unavailable")?;
+        (proof.selected, Some(server))
+    };
+    if !answer
+        .route_authority
+        .same_route(&route_authority::authority_for(&selected))
+    {
+        return Err("unavailable");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        with_accounts(&app, |book| {
+            Ok(book
+                .rows()
+                .iter()
+                .filter(|row| {
+                    !row.removing && !row.unsaved && row.granted(&project, server.as_ref())
+                })
+                .map(|row| row.id.clone())
+                .collect())
+        })
+    })
+    .await
+    .map_err(|_| "unavailable")?
+}
+
 #[tauri::command]
 pub(crate) async fn mail_connect(
     app: AppHandle,

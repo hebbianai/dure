@@ -30,7 +30,6 @@ import { conversationKey } from "@/lib/team/teamModel";
 import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 import { withAppAgents } from "@/lib/work/directConversationView";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
-import { agentRuntimeBackendEnvelope, agentRuntimeProjectionContext, nativeRuntimeReceipt } from "@/test/dureAgentRuntimeFixtures";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
 import { issueTitles, teamProgress } from "./work-side.fixture-issues";
@@ -291,21 +290,10 @@ const aboutApps = scene.startsWith("about-apps");
 bridge.invoke = (cmd, args) => {
 	if (aboutApps) {
 		if (cmd === "mail_connections") return Promise.resolve(apps);
-		if (cmd === "mail_projects") return Promise.resolve({ complete: true, projects: [{ project: appProject, name: project.name }] });
+		if (cmd === "mail_agent_connections") return Promise.resolve(apps.connections.map(row => row.id));
 		if (cmd === "mail_reconnect" && (args as { id: string }).id === second.id) {
 			second.needsSignIn = false;
 			return Promise.resolve(apps);
-		}
-		if (cmd === "dure_backend_request" && (args as { operation: string }).operation === "agent_runtime.projection.inspect") {
-			const receipt = nativeRuntimeReceipt({ kind: "provider_default" });
-			const authority = receipt.authority.authority;
-			Object.assign(authority, loginFix.runtimeBinding?.stopFence, { runtimeWorkspaceId: "workspace-dure" });
-			Object.assign(authority.binding, { agentId: loginFix.id, sessionId: loginFix.sessionId });
-			receipt.agentId = loginFix.id;
-			return Promise.resolve({
-				...agentRuntimeBackendEnvelope(),
-				result: { schemaVersion: 1, state: "stable", receipt, projectionContext: agentRuntimeProjectionContext(loginFix.id) },
-			});
 		}
 	}
 	if (cmd === "read_provider_conversation_transcript") {

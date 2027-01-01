@@ -95,8 +95,11 @@ async fn run(app: &AppHandle) {
     }
 }
 
-fn local() -> Option<SelectedProfile> {
-    selected_profile(&app_root().ok()?, &RuntimeConfig::default(), Some("local")).ok()
+pub(super) fn local() -> Option<SelectedProfile> {
+    let selected =
+        selected_profile(&app_root().ok()?, &RuntimeConfig::default(), Some("local")).ok()?;
+    selected.profile.transport.local_address()?;
+    Some(selected)
 }
 
 async fn read(

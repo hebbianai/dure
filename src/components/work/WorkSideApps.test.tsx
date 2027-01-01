@@ -6,10 +6,9 @@ import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { WorkSideApps } from "./WorkSideApps";
 
-const { invoke, listen, inspect } = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), inspect: vi.fn() }));
+const { invoke, listen } = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>(), invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
-vi.mock("@/lib/agents/agentRuntimeProjectionInspection", () => ({ inspectAgentRuntimeProjection: inspect }));
 
 const agent = managedAgentFixture({ projectId: "window-project" });
 const studio = { id: "studio", scopeId: "personal", rootId: "desk", repositoryId: "art" };
@@ -17,21 +16,18 @@ const mail = { id: "a".repeat(32), name: "Office", address: "work@example.org", 
 	needsSignIn: false, temporary: false, removing: false };
 const expired = { ...mail, id: "b".repeat(32), name: "Personal", address: "home@example.org", needsSignIn: true };
 const custom = { ...expired, service: "custom", address: "https://notes.example.org/mcp", name: "Library" };
-const runtime = { state: "stable", interactionProfile: "native_cli", sessionId: agent.sessionId,
-	workspaceId: "workspace-1", routeAuthority: testDureBackendRouteAuthority("backend", "1"),
-	projectionContext: { workspace: { projectId: "studio" } } };
+const grants = vi.fn();
 const reconnect = () => screen.getByRole("button", { name: t("work.new.reconnect") });
 const action = vi.fn();
 let connections: unknown[];
-let project: typeof studio & { remote?: unknown };
+
 beforeEach(() => {
 	connections = [mail, expired];
-	project = studio;
 	listen.mockResolvedValue(() => {});
-	inspect.mockResolvedValue(runtime);
+	grants.mockResolvedValue([mail.id, expired.id]);
 	invoke.mockImplementation(async (command, args) => {
-		if (command === "mail_connections") return { connections };
-		if (command === "mail_projects") return { complete: true, projects: [{ project, name: "Studio" }] };
+		if (command === "mail_connections") return { connections, issuesHost: "issues.example.org" };
+		if (command === "mail_agent_connections") return grants(args);
 		return action(command, args);
 	});
 });
@@ -56,34 +52,33 @@ it("shows only this terminal's grants, naming each mailbox and reconnecting the 
 	expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("matches the current catalog, ignores usage, and hides the section on revocation", async () => {
-	connections = [mail, { ...expired, removing: true }, { ...expired, unsaved: true },
-		...Object.keys(studio).map(field => ({ ...expired, projects: [{ ...studio, [field]: "old" }] }))];
+it("shows only granted IDs, ignores usage, and hides the section on revocation", async () => {
+	connections = [mail, expired];
+	grants.mockResolvedValue([mail.id]);
 	render(<WorkSideApps agent={agent} />);
 	await screen.findByText(t("settings.mail.title"));
 	expect(screen.queryByText(mail.name)).toBeNull();
 	expect(screen.queryByRole("button")).toBeNull();
 	const changed = listen.mock.calls[0][1];
 	await act(async () => changed({ payload: "usage" }));
-	expect(inspect).toHaveBeenCalledTimes(1);
+	expect(grants).toHaveBeenCalledTimes(1);
 	connections = [];
 	await act(async () => changed({}));
 	expect(screen.queryByRole("region")).toBeNull();
 });
 
-it("checks the server profile, login and grant key without falling back to a local project of the same ID", async () => {
+it("uses the terminal profile even when another profile granted access without falling back to a local project of the same ID", async () => {
 	const authority = testDureBackendRouteAuthority("backend", "1", "server");
 	const remote = { server: "server", name: "Studio", target: authority.target, user: "dure", key: "1".repeat(64) };
-	project = { ...studio, remote };
+	const project = { ...studio, remote };
 	connections = [mail, { ...custom, projects: [], serverProjects: [project] },
-		{ ...expired, projects: [], serverProjects: [{ ...studio, remote: { ...remote, key: "2".repeat(64) } }] }];
-	inspect.mockResolvedValue({ ...runtime, routeAuthority: authority });
+		{ ...expired, id: "c".repeat(32), projects: [], serverProjects: [{ ...studio, remote: { ...remote, key: "2".repeat(64) } }] }];
+	grants.mockResolvedValue([custom.id]);
 	const onServer = managedAgentFixture({ runtimeBinding: { ...managedBindingFixture(), source: "ssh", hostId: "host",
-		backendProfileId: "server", createIdempotencyKey: "key", commandBridgeNonce: "nonce" } });
+		backendProfileId: "alias", createIdempotencyKey: "key", commandBridgeNonce: "nonce" } });
 	render(<WorkSideApps agent={onServer} />);
 	await screen.findByText(custom.name);
-	expect(inspect).toHaveBeenCalledWith({ agentId: agent.id, backendProfileId: "server" });
-	expect(invoke).toHaveBeenCalledWith("mail_projects", { servers: true });
+	expect(grants).toHaveBeenCalledWith({ agentId: agent.id, profile: "alias", session: { sessionId: "session-1", workspaceId: "workspace-1" } });
 	expect(screen.queryByText(t("settings.mail.title"))).toBeNull();
 });
 
@@ -107,14 +102,30 @@ it("warns about choosing projects again and requires consent for a different sig
 	expect(action).toHaveBeenLastCalledWith("mail_reconnect", { id: custom.id, signInHost: "login.example.org" });
 });
 
+it("keeps the revocation warning after the replaced tracker disappears", async () => {
+	const tracker = { ...expired, service: "issues", name: "Studio", address: "studio.example.org" };
+	connections = [tracker];
+	render(<WorkSideApps agent={agent} />);
+	await screen.findByText(t("settings.issues.title"));
+	fireEvent.click(reconnect());
+	action.mockImplementation(() => {
+		connections = [];
+		listen.mock.calls[0][1]({});
+		return { connections, missingSignIn: true };
+	});
+	fireEvent.click(screen.getByRole("button", { name: t("agents.signIn.again") }));
+	await screen.findByText(t("settings.issues.missingSignIn", { address: tracker.address }));
+	expect(screen.queryByText(t("settings.issues.title"))).toBeNull();
+});
+
 it("drops an old read when a different terminal or Chat replaces the agent", async () => {
-	let finish!: (value: typeof runtime) => void;
-	inspect.mockReturnValueOnce(new Promise<typeof runtime>(resolve => { finish = resolve; }));
+	let finish!: (value: string[]) => void;
+	grants.mockRejectedValue("unavailable").mockReturnValueOnce(new Promise<string[]>(resolve => { finish = resolve; }));
 	const view = render(<WorkSideApps agent={agent} />);
-	await waitFor(() => expect(inspect).toHaveBeenCalledTimes(1));
+	await waitFor(() => expect(grants).toHaveBeenCalledTimes(1));
 	view.rerender(<WorkSideApps agent={managedAgentFixture({ runtimeBinding: managedBindingFixture({ sessionId: "next" }) })} />);
-	await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
-	await act(async () => finish(runtime));
+	await waitFor(() => expect(grants).toHaveBeenCalledTimes(2));
+	await act(async () => finish([mail.id]));
 	expect(screen.queryByRole("region")).toBeNull();
 	view.rerender(<WorkSideApps agent={{ ...agent, interactionProfile: { schemaVersion: 1, kind: "structured_protocol",
 		backendProfileId: "local", interactionSessionId: "chat" } }} />);
