@@ -16,7 +16,6 @@ use dure_phone_hub::server::CatalogSource;
 use dure_phone_hub::test_phone;
 use serde_json::{json, Value};
 use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 
 struct NoSessions;
@@ -860,8 +859,12 @@ async fn the_record_is_private_and_small() {
     .await;
 
     let file = home.path().join(FILE);
-    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     let written = std::fs::read_to_string(&file).unwrap();
     assert!(
         !written.contains(&lost.token) && written.len() < 2_000,
