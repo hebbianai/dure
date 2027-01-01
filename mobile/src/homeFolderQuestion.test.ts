@@ -138,6 +138,12 @@ describe("the folder card", () => {
 		expect(folderCardKey(there!)).not.toBe(folderCardKey(own!));
 	});
 
+	it("breaks a path of a computer that runs Windows between its folders too", () => {
+		const path = draw([{ ...asked, folder: "C:\\Users\\dev\\My Work" }]).querySelector(".folder-ask__path");
+		const names = [...(path?.querySelectorAll(".folder-ask__name") ?? [])].map((name) => name.textContent);
+		expect(names).toEqual(["C:\\", "Users\\", "dev\\", "My Work"]);
+	});
+
 	it("breaks the path only between folders", () => {
 		const path = draw([{ ...asked, folder: "/Users/dev/northwind-traders/My Work" }]).querySelector(".folder-ask__path");
 		expect([...(path?.querySelectorAll(".folder-ask__name") ?? [])].map((name) => name.textContent)).toEqual([
