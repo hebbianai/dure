@@ -118,10 +118,9 @@ pub(super) trait SshInvites: Sync {
     /// Whether a phone comes to this computer through the relay alone, as on
     /// Windows (#1954). Then there is no SSH side: only one-time codes without an
     /// invite are drawn, whatever the screen asked for, and no server ever got a
-    /// key that a removal would have to take back.
-    fn relay_only(&self) -> bool {
-        false
-    }
+    /// key that a removal would have to take back. Once such a phone can get keys
+    /// on servers in another way (#5608), a removal has to look for them there.
+    fn relay_only(&self) -> bool;
     /// Start the invite and return its payload for the QR.
     fn start(
         &self,

@@ -795,6 +795,30 @@ async fn a_computer_without_an_ssh_side_waits_for_no_keys() {
         assert!(keys.asked().is_empty());
     }
 
+    // What an earlier try left open is settled by the next one, and stopping
+    // asks for no keys either.
+    for stopped in [false, true] {
+        let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
+        let removed = RemovedPhones::new(in_home(&home), &unwritten);
+        remove(&removed, lost(vec![]), cut()).await.unwrap();
+        let before = Keys {
+            unlisted: Some("Hmux did not start"),
+            ..Keys::default()
+        };
+        for (keys, tried) in [(&before, Tried::Later), (&keys, Tried::Done)] {
+            if stopped && tried == Tried::Done {
+                stop(&keys, &removed, "phone-1").await.unwrap();
+            } else {
+                let servers = Servers::with(keys);
+                let (app, sure) = (Asks::TheApp, certificate());
+                let answered = attempt(&servers, &removed, "phone-1", app, cut(), sure).await;
+                assert_eq!(answered, tried);
+            }
+        }
+        assert!(removed.ids().is_empty());
+        assert!(keys.asked().is_empty());
+    }
+
     // Nor does a code nobody used leave anything, whatever its record says.
     let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
     let removed = RemovedPhones::new(in_home(&home), &unwritten);

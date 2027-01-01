@@ -1142,6 +1142,10 @@ impl PhoneHost for Named<'_> {
 }
 
 impl SshInvites for &Recorded {
+    fn relay_only(&self) -> bool {
+        false
+    }
+
     async fn start(
         &self,
         _address: &str,
