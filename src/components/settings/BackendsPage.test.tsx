@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as system from "@/lib/ipc/system";
 import * as hostPhones from "@/lib/ipc/hostPhones";
 import { useServerPhones } from "./useServerPhones";
-import { setLang } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import {
 	checkDureBackendSetup,
 	pinDureBackendAgain,
@@ -29,6 +29,7 @@ import {
 	readDureBackendRemovalPlan,
 	removeDureBackend,
 } from "@/lib/ipc/dureBackendRemoval";
+import { runAppCommand } from "@/lib/commands/appCommandRunner";
 import {
 	askBackendRemoval,
 	askBackendSetup,
@@ -57,6 +58,7 @@ import type { AutomationSchedule } from "@/lib/automations/scheduleContract";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { SchedulePutIntent } from "@/lib/ipc/dureSchedule";
 
+vi.mock("@/lib/commands/appCommandRunner", () => ({ runAppCommand: vi.fn() }));
 vi.mock("@/lib/platform/externalOpen", () => ({
 	openExternalUrl: vi.fn(async () => {}),
 }));
@@ -196,6 +198,10 @@ const COPY_LINGERING = "Copy sudo loginctl enable-linger $USER";
 
 const hostRow = (hostId: string) =>
 	document.querySelector<HTMLElement>(`[data-backend-host-row="${hostId}"]`);
+const buttonsOf = (hostId: string) =>
+	within(hostRow(hostId) as HTMLElement)
+		.queryAllByRole("button")
+		.map((button) => button.textContent);
 
 describe("a backend another page sent the person to", () => {
 	const two = ["build-vm", "gpu-box"].map((profileId) => ({
@@ -798,11 +804,11 @@ describe("BackendsPage with SSH Hosts", () => {
 			),
 		).toEqual(["ssh-gpu", "ssh-laptop"]);
 		expect(hostRow("ssh-gpu")?.textContent).toBe("GPUNo backendSet up…");
-		// A password Host says why, whole, and offers nothing.
+		// A password Host says why, whole, and offers to change it.
 		expect(hostRow("ssh-laptop")?.textContent).toContain(
 			"Signs in with a password, which only this app holds.",
 		);
-		expect(hostRow("ssh-laptop")?.querySelector("button")).toBeNull();
+		expect(buttonsOf("ssh-laptop")).toEqual(["Edit host"]);
 	});
 
 	const keyless: BackendStatus = {
@@ -919,6 +925,19 @@ describe("BackendsPage with SSH Hosts", () => {
 			"Its backend was set up for the address it had before.",
 		);
 		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
+	});
+
+	it("says why a Host whose backend is gone can't have another, and offers to forget it", async () => {
+		await showRead(
+			[pinned()],
+			[{ profileId: "build", remote, kind: "gone" }],
+			[{ ...build, auth: "password" }],
+		);
+
+		const text = hostRow("ssh-build")?.textContent;
+		expect(text).toContain("No backend there any more");
+		expect(text).toContain(t("settings.backends.host.password"));
+		expect(buttonsOf("ssh-build")).toEqual(["Edit host", "Forget it on this computer…"]);
 	});
 
 	it("offers Set up, as the profile it has, on a Host whose backend is gone, and no messages", async () => {
@@ -1311,6 +1330,200 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(screen.getByRole("button", { name: "Setting up…" })).toBeTruthy();
 		// The button and the stage say it; the row's word for no backend waits.
 		expect(hostRow("ssh-gpu")?.textContent).not.toContain("No backend");
+	});
+
+	const refusedSetup = async (refusal: object) => {
+		vi.mocked(checkDureBackendSetup).mockResolvedValue({
+			kind: "refused",
+			code: "backend_install_ssh_failed",
+			message: "the CLI's own words",
+			...refusal,
+		});
+		await showRead([], [], [gpu]);
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		const dialog = await screen.findByRole("dialog");
+		await within(dialog).findByRole("button", { name: "Try again" });
+		return dialog;
+	};
+
+	it("offers another key file when the server refused this one, and checks again once it's saved", async () => {
+		const dialog = await refusedSetup({ login: { reason: "keyRejected" } });
+		expect(dialog.textContent).toContain("The server accepted none of this computer's SSH keys.");
+		expect(dialog.textContent).toContain("Check the key file with Edit host");
+		expect(dialog.textContent).not.toContain("the CLI's own words");
+		expect(dialog.textContent).not.toContain("Check that it's on");
+
+		fireEvent.click(within(dialog).getByRole("button", { name: "Edit host" }));
+		const edit = screen.getByRole("dialog", { name: "Edit SSH Host" });
+		vi.mocked(checkDureBackendSetup).mockClear();
+		fireEvent.click(within(edit).getByRole("button", { name: "Cancel" }));
+		expect(checkDureBackendSetup).toHaveBeenCalledWith(gpu.id, expect.any(String));
+	});
+
+	it("gives the command that closes a key file its own line to copy", async () => {
+		const command = "icacls 'C:\\keys\\lab' /inheritance:r";
+		const dialog = await refusedSetup({ login: { reason: "keyFileOpen", keyFile: "C:\\keys\\lab", command } });
+		expect(dialog.textContent).toContain("can open the key file C:\\keys\\lab, so ssh doesn't use it");
+		expect(within(dialog).getByRole("button", { name: /icacls/ }).textContent).toBe(command);
+		expect(within(dialog).queryByRole("button", { name: "Edit host" })).toBeNull();
+	});
+
+	it("says what to check when the server shows another key", async () => {
+		const dialog = await refusedSetup({ serverKeyRefused: true });
+		expect(dialog.textContent).toContain("isn't the one Dure trusts");
+		expect(dialog.textContent).toContain("Use Connect to check its new key and replace the old one. Then try again.");
+		expect(within(dialog).queryByRole("button", { name: "Edit host" })).toBeNull();
+		fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+		expect(runAppCommand).toHaveBeenCalledWith({ command: "open-ssh-terminal", hostId: gpu.id });
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(dialog.textContent).not.toContain("the CLI's own words");
+	});
+
+	it("keeps the CLI's words under Details for a refused sign-in it gives no case for", async () => {
+		const dialog = await refusedSetup({ login: { reason: "other" } });
+		expect(within(dialog).getByText("the CLI's own words").closest("details")).not.toBeNull();
+	});
+
+	it("checks the Host as it was saved, and edits that one again", async () => {
+		const dialog = await refusedSetup({ login: { reason: "keyRejected" } });
+		fireEvent.click(within(dialog).getByRole("button", { name: "Edit host" }));
+		act(() => useStore.setState({ sshHosts: [{ ...gpu, user: "mina" }] }));
+		fireEvent.click(within(screen.getByRole("dialog", { name: "Edit SSH Host" })).getByRole("button", { name: "Cancel" }));
+
+		const again = await screen.findByRole("dialog");
+		await within(again).findByRole("button", { name: "Edit host" });
+		expect(again.textContent).toContain("Anyone who can log in as mina");
+		fireEvent.click(within(again).getByRole("button", { name: "Edit host" }));
+		expect(screen.getByDisplayValue("mina")).toBeTruthy();
+	});
+
+	it.each([
+		["a key that was rejected", { login: { reason: "keyRejected" } }, "Check the key file with Edit host", true],
+		["another server key", { serverKeyRefused: true }, "Use Connect to check its new key", false],
+	] as const)("pins a saved backend again from its Host after %s", async (_what, refusal, step, edits) => {
+		vi.mocked(updateDureBackend).mockResolvedValueOnce({
+			kind: "refused",
+			code: "backend_install_ssh_failed",
+			message: "run dure profiles add build --host ssh-build",
+			...refusal,
+		});
+		await showRead([pinned()], [{ profileId: "build", remote, kind: "behind", version: "0.2.1" }], [build]);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Update" }));
+		});
+
+		expect(row("build")?.textContent).toContain(step);
+		expect(row("build")?.textContent).toContain("Then press Pin again to take the key and sign-in from the Host.");
+		expect(within(row("build") as HTMLElement).queryByRole("button", { name: "Connect" }) !== null).toBe(!edits);
+		expect(screen.queryByRole("button", { name: "How to update it" })).toBeNull();
+		expect(row("build")?.textContent).not.toContain("dure profiles add");
+		expect(screen.queryByRole("button", { name: "Edit host" }) !== null).toBe(edits);
+		expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Pin again…" }));
+		});
+		expect(pinDureBackendAgain).toHaveBeenCalledWith("ssh-build", "build");
+	});
+
+	it("keeps Pin again… once the server that refused can't be read either", async () => {
+		vi.mocked(updateDureBackend).mockResolvedValueOnce({
+			kind: "refused",
+			code: "backend_install_ssh_failed",
+			message: "another account owns the key file",
+			login: { reason: "other" },
+		});
+		const behind = { profileId: "build", remote, kind: "behind", version: "0.2.1" } as const;
+		await showRead([pinned()], [behind], [build]);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Update" }));
+		});
+		act(() =>
+			useBackendCompatibilityStore.setState({
+				backends: [{ profileId: "build", remote, kind: "unreachable" }],
+			}),
+		);
+
+		expect(row("build")?.textContent).toContain("accepted none of this computer's SSH keys");
+		expect(screen.getByText("another account owns the key file").closest("details")).not.toBeNull();
+		expect(screen.getByRole("button", { name: "Edit host" })).toBeTruthy();
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Pin again…" }));
+		});
+		expect(pinDureBackendAgain).toHaveBeenCalledWith("ssh-build", "build");
+	});
+
+	it.each([
+		["a wrong key file", "failed"],
+		["a declined key card", "declined"],
+	])("still offers Pin again… on a server that can't be read after %s", async (_why, ends) => {
+		vi.mocked(updateDureBackend).mockResolvedValueOnce({
+			kind: "refused",
+			code: "backend_install_ssh_failed",
+			message: "the server accepted no key",
+			login: { reason: "other" },
+		});
+		const behind = { profileId: "build", remote, kind: "behind", version: "0.2.1" } as const;
+		await showRead([pinned()], [behind], [build]);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Update" }));
+		});
+		act(() =>
+			useBackendCompatibilityStore.setState({
+				backends: [{ profileId: "build", remote, kind: "unreachable" }],
+			}),
+		);
+		vi.mocked(pinDureBackendAgain).mockClear();
+		if (ends === "declined") {
+			vi.mocked(askOnSshKeyCard).mockResolvedValueOnce({ state: "waiting", fingerprint: "SHA256:new" });
+			vi.mocked(sshKeyCardAnswered).mockResolvedValueOnce("declined");
+		} else
+			vi.mocked(pinDureBackendAgain).mockResolvedValueOnce({
+				kind: "refused",
+				code: "backend_profiles_add_key_unavailable",
+				message: "no such key file",
+			});
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Pin again…" }));
+		});
+
+		expect(pinDureBackendAgain).toHaveBeenCalledTimes(ends === "declined" ? 0 : 1);
+		expect(row("build")?.textContent).toContain(
+			ends === "declined"
+				? "accepted none of this computer's SSH keys"
+				: "The key file this Host uses is missing",
+		);
+		expect(screen.getByRole("button", { name: "Pin again…" })).toBeTruthy();
+	});
+
+	it("says how to pin a refused backend of no Host in the CLI's words", async () => {
+		vi.mocked(repinDureBackend).mockResolvedValueOnce({
+			kind: "refused",
+			code: "backend_profiles_add_ssh_failed",
+			message: "run dure profiles add vm",
+			serverKeyRefused: true,
+		});
+		show([{ profileId: "vm", remote, kind: "replaced" }]);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Pin again" }));
+		});
+		expect(row("vm")?.textContent).toContain("isn't the one Dure trusts");
+		expect(screen.getByText("run dure profiles add vm").closest("details")).not.toBeNull();
+		expect(screen.getByRole("button", { name: "Pin again" })).toBeTruthy();
+	});
+
+	it("keeps ssh's own ending under Details when the server didn't answer", async () => {
+		const why = "dure@gpu:22: ssh did not finish before its deadline";
+		vi.mocked(checkDureBackendSetup).mockResolvedValue({
+			kind: "refused",
+			code: "backend_install_ssh_failed",
+			message: why,
+		});
+		await showRead([], [], [gpu]);
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+
+		const dialog = await screen.findByRole("dialog");
+		expect((await within(dialog).findByText(why)).closest("details")).not.toBeNull();
+		expect(dialog.textContent).toContain("Check that it's on");
 	});
 
 	it("says why the Host can't take this release, and its row keeps the reason", async () => {
@@ -1861,9 +2074,12 @@ describe("BackendsPage with SSH Hosts", () => {
 			);
 		});
 
-		it("asks to forget, from removing its Host, a backend that nobody can look at any more", async () => {
+		it.each([
+			["one that can have another", build],
+			["one that signs in with a password", { ...build, auth: "password" }],
+		] as const)("asks to forget, from removing its Host, %s, a backend that nobody can look at any more", async (_host, host) => {
 			askBackendRemoval("ssh-build");
-			await showRead([pinned()], [{ profileId: "build", remote, kind: "gone" }], [build]);
+			await showRead([pinned()], [{ profileId: "build", remote, kind: "gone" }], [host]);
 			expect(screen.getByRole("dialog").textContent).toContain(
 				"Forget the backend on Build box here?",
 			);
@@ -1880,10 +2096,18 @@ describe("BackendsPage with SSH Hosts", () => {
 		});
 	});
 
-	it("lists no Host in the Windows app", async () => {
+	it("offers Set up in the Windows app, and to edit a Host that follows an SSH config alias", async () => {
 		setDesktopPlatform("windows");
-		await showRead([], [], [gpu]);
-		expect(hostRow("ssh-gpu")).toBeNull();
+		const alias: SshHostConfig = { ...build, sshConfigAlias: "build", followsSshConfig: true };
+		await showRead([], [], [gpu, alias]);
+		expect(hostRow("ssh-gpu")?.textContent).toContain("Set up");
+		expect(hostRow("ssh-build")?.textContent).toContain("Follows an SSH config alias");
+		expect(buttonsOf("ssh-build")).toEqual(["Edit host"]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Edit host" }));
+		const dialog = within(screen.getByRole("dialog"));
+		expect(dialog.getByText("Edit SSH Host")).toBeTruthy();
+		expect(dialog.getByDisplayValue("Build box")).toBeTruthy();
 	});
 
 	describe("a server's ID that this app hasn't pinned (#3460)", () => {

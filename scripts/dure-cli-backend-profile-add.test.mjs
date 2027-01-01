@@ -29,6 +29,7 @@ import {
 import {
   BACKEND_PROFILES_KIND,
   BACKEND_SETUP_GUIDE,
+  backendProfilesErrorReport,
   loadBackendProfiles,
   selectBackendProfile,
 } from "../cli/lib/backend-profiles.mjs";
@@ -631,6 +632,7 @@ describe("dure profiles add", () => {
     const again = await refusal(repinSshBackendProfile({ profileId: request.profileId }, dependencies(root, rejected)));
     expect(again.message).toContain("dure profiles add vm-1 --host host-vm1");
     expect(again.message).not.toContain(keyPath);
+    expect(backendProfilesErrorReport(again).error.login).toEqual({ reason: "keyRejected" });
   });
 
   it("says that a server shows another key, and how a saved profile takes the new one", async () => {
@@ -638,6 +640,7 @@ describe("dure profiles add", () => {
     const request = { profileId: "vm-1", hostId: HOST.id };
     const other = remoteHost({ shell: { kind: "nonzero", code: 255, serverKeyRefused: true } });
     const adding = await refusal(addSshBackendProfile(request, dependencies(root, other)));
+    expect(backendProfilesErrorReport(adding).error).toMatchObject({ code: "backend_profiles_add_ssh_failed", serverKey: "refused" });
     expect(adding.message).toContain("server's key isn't the one Dure trusts");
     expect(adding.message).toMatch(/run the same command again\.$/);
     await addSshBackendProfile(request, dependencies(root, remoteHost()));

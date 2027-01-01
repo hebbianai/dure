@@ -202,6 +202,33 @@ fn a_setup_refused_by_the_profile_step_keeps_that_code() {
 }
 
 #[test]
+fn a_refused_login_stays_one_when_its_command_is_not_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    for (command, passed) in [("icacls key", Some("icacls key")), ("one\\ntwo", None)] {
+        let refused = format!(
+            r#"{{"schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.install.error","error":{{"code":"backend_install_ssh_failed","message":"no","login":{{"reason":"keyFileOpen","keyFile":"C:/key","command":"{command}"}}}}}}"#
+        );
+        let (_, result) =
+            stages_of_action(BackendAction::Setup, &fake_cli(dir.path(), "", &refused, 2));
+        let login = result.unwrap_err().login.unwrap();
+        assert_eq!(login.reason.as_deref(), Some("keyFileOpen"));
+        assert_eq!(login.key_file.as_deref(), Some("C:/key"));
+        assert_eq!(login.command.as_deref(), passed);
+    }
+}
+
+#[test]
+fn another_server_key_reaches_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = r#"{"schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.install.error","error":{"code":"backend_install_ssh_failed","message":"no","serverKey":"refused"}}"#;
+    let (_, result) = stages_of_action(BackendAction::Setup, &fake_cli(dir.path(), "", refused, 2));
+    assert_eq!(
+        serde_json::to_value(result.unwrap_err()).unwrap(),
+        serde_json::json!({"code": "backend_install_ssh_failed", "message": "no", "serverKeyRefused": true})
+    );
+}
+
+#[test]
 fn an_install_answers_only_a_release_it_names_as_a_token() {
     let dir = tempfile::tempdir().unwrap();
     let report = |version: &str| {

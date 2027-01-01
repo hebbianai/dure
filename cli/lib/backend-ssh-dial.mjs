@@ -81,33 +81,60 @@ function passedOver(profile, identityPath) {
     : DEFAULT_KEYS.map((name) => join(homedir(), ".ssh", name)).filter((path) => existsSync(path));
   for (const key of keys) {
     const refused = refusedKeyFile(key);
-    if (refused) return refused;
+    if (refused) return { ...refused, keyFile: key };
   }
   return undefined;
 }
 
+/** Why the server took no key and what to do about it, for a terminal, and
+ * `login`, the same for a client that words it itself: which case it was
+ * (`other` when only the explanation says it), and the key file with the
+ * command that closes it where others may open it. */
 function loginFailure(profile, references, { identityPath }) {
   const refused = passedOver(profile, identityPath);
-  if (refused?.command) return `${refused.why} Close it in PowerShell, then try again: ${refused.command}`;
-  let advice;
-  if (refused) {
-    advice = refused.why;
-  } else if (profile.auth.kind === "identity_file") {
-    advice = "The server rejected the selected key. Check Key file for this Host and the server's authorized keys.";
-  } else if (agentRuns()) {
-    advice = "The server accepted no key. Dure tried the ssh-agent and the default keys in ~/.ssh. " +
-      "Choose Key file for this Host, or use ssh-add to load a key with a passphrase.";
-  } else if (WINDOWS && process.env.SSH_AUTH_SOCK !== undefined) {
-    advice = "SSH_AUTH_SOCK names a key agent that Windows' ssh can't reach, and the server accepted none of the default keys in ~/.ssh. " +
-      "Choose Key file for this Host, or unset SSH_AUTH_SOCK, so that ssh asks Windows' OpenSSH Authentication Agent service.";
-  } else {
-    advice = "No ssh-agent is running here, and the server accepted none of the default keys in ~/.ssh. " +
+  if (refused?.command) {
+    return {
+      explanation: `${refused.why} Close it in PowerShell, then try again: ${refused.command}`,
+      login: { reason: "keyFileOpen", keyFile: refused.keyFile, command: refused.command },
+    };
+  }
+  const { reason, advice } = refused ? { reason: "other", advice: refused.why } : loginAdvice(profile);
+  return {
+    explanation: references.hostLink
+      ? `${advice} After changing the Host, refresh this profile with ${addsProfile(profile, references)}.`
+      : advice,
+    login: { reason },
+  };
+}
+
+function loginAdvice(profile) {
+  if (profile.auth.kind === "identity_file") {
+    return {
+      reason: "keyRejected",
+      advice: "The server rejected the selected key. Check Key file for this Host and the server's authorized keys.",
+    };
+  }
+  if (agentRuns()) {
+    return {
+      reason: "noKeyAccepted",
+      advice: "The server accepted no key. Dure tried the ssh-agent and the default keys in ~/.ssh. " +
+        "Choose Key file for this Host, or use ssh-add to load a key with a passphrase.",
+    };
+  }
+  if (WINDOWS && process.env.SSH_AUTH_SOCK !== undefined) {
+    return {
+      reason: "agentUnreachable",
+      advice: "SSH_AUTH_SOCK names a key agent that Windows' ssh can't reach, and the server accepted none of the default keys in ~/.ssh. " +
+        "Choose Key file for this Host, or unset SSH_AUTH_SOCK, so that ssh asks Windows' OpenSSH Authentication Agent service.",
+    };
+  }
+  return {
+    reason: "noAgent",
+    advice: "No ssh-agent is running here, and the server accepted none of the default keys in ~/.ssh. " +
       (WINDOWS
         ? "Choose Key file for this Host, or start Windows' OpenSSH Authentication Agent service and load a key using ssh-add."
-        : "Choose Key file for this Host, or start an ssh-agent and load a key with a passphrase using ssh-add.");
-  }
-  if (!references.hostLink) return advice;
-  return `${advice} After changing the Host, refresh this profile with ${addsProfile(profile, references)}.`;
+        : "Choose Key file for this Host, or start an ssh-agent and load a key with a passphrase using ssh-add."),
+  };
 }
 
 /** A server that shows another key than the pinned ones shows it again at the
@@ -132,6 +159,10 @@ export const sshFailureDetails = (exchange) => ({
   ...(exchange.loginDenied && { login: "denied" }),
   ...(exchange.serverKeyRefused && { serverKey: "refused" }),
 });
+
+/** What a server that is on refused, for a client that words it itself. */
+export const sshRefusal = (exchange) =>
+  exchange?.serverKeyRefused ? { serverKey: "refused" } : exchange?.login && { login: exchange.login };
 
 /** Whether `describeSshFailure` says why ssh failed and what to do. */
 export const isExplained = (exchange) => exchange?.explanation !== undefined;
@@ -227,7 +258,7 @@ export async function exchangeOverSshProfile(
     return {
       ...(exchange ?? { kind: "unavailable" }),
       destination,
-      ...(exchange?.loginDenied && { explanation: loginFailure(profile, references, material) }),
+      ...(exchange?.loginDenied && loginFailure(profile, references, material)),
       ...(exchange?.serverKeyRefused && { explanation: serverKeyRefused(profile, references) }),
     };
   } finally {

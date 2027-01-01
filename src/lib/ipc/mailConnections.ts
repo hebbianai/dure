@@ -5,8 +5,20 @@ import { listen } from "@tauri-apps/api/event";
 import { appServerTarget } from "@/lib/ipc/appServer";
 import { asRecord } from "@/lib/payloadGuards";
 
-export const onMailConnectionsChanged = (callback: () => void, used: () => void) =>
-	listen("mail-connections-changed", event => event?.payload === "usage" ? used() : callback());
+// Subscribe before the first read so a grant change cannot fall between them.
+export function watchMailConnections(refresh: () => void, { used, remote }: { used?: () => void; remote?: boolean } = {}) {
+	let active = true;
+	const read = () => { if (active) refresh(); };
+	const unlisten = listen("mail-connections-changed", event => {
+		if (event?.payload === "usage") used?.();
+		else if (event?.payload !== "server" || remote) read();
+	});
+	void unlisten.then(read, read);
+	return () => {
+		active = false;
+		void unlisten.then(stop => stop(), () => {});
+	};
+}
 
 export async function mailSupported(): Promise<boolean> {
 	try {
@@ -127,7 +139,8 @@ function readConnection(value: unknown): AppConnection {
 }
 
 export type AppAction =
-	| { command: "mail_connections" | "issues_connect" }
+	| { command: "mail_connections"; passive?: true }
+	| { command: "issues_connect" }
 	| { command: "custom_connect"; address: string; signInHost?: string }
 	| { command: "mail_connect"; name: string | null }
 	| { command: "mail_reconnect"; id: string; signInHost?: string }
@@ -153,6 +166,19 @@ export async function mailConnections(action: AppAction) {
 	if (rows.filter(row => row.service === "custom").length > 16) invalid();
 	if (issues.length > 1 || (issues.length && !issuesHost)) invalid();
 	return { connections: rows, issuesHost, missingSignIn, unconfirmedRevocation, confirmSignInHost };
+}
+
+// The IDE project ID and the backend's registered project are different
+// namespaces. Only the desktop can match this terminal's project and SSH
+// proof to its grants, including expired connections.
+export async function terminalApps(agentId: string, profile: string, session: { sessionId: string; workspaceId: string }) {
+	const list = await mailConnections({ command: "mail_connections", passive: true });
+	const candidates = list?.connections.filter(row => !row.removing && !row.unsaved &&
+		row.projects.some(project => Boolean(project.remote) === (profile !== "local")));
+	if (!candidates?.length) return [];
+	const ids = await invoke<unknown>("mail_agent_connections", { agentId, profile, session });
+	if (!Array.isArray(ids) || !ids.every(isAppId)) invalid();
+	return candidates.filter(row => ids.includes(row.id));
 }
 
 export async function localMailProjects(servers = false) {

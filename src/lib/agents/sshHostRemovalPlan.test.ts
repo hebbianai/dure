@@ -17,10 +17,6 @@ import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
-const platform = vi.hoisted(() => ({ hasBackends: true }));
-vi.mock("@/lib/platform/backendHostRows", () => ({
-	hostsCanHaveBackends: () => platform.hasBackends,
-}));
 const catalog = vi.hoisted(() => ({
 	profiles: [] as unknown[],
 	/** What the next read alone answers. */
@@ -76,7 +72,6 @@ afterEach(() => {
 	catalog.once = undefined;
 	catalog.unreadable = false;
 	catalog.reads = 0;
-	platform.hasBackends = true;
 });
 
 describe("the Chat agents removing a Host takes", () => {
@@ -155,16 +150,6 @@ describe("the Chat agents removing a Host takes", () => {
 		const plan = await readSshHostRemovalPlan("ssh-build");
 		expect(plan.agents.map(({ id }) => id)).toEqual(["there"]);
 		expect(catalog.reads).toBe(2);
-	});
-
-	it("don't keep a Host in the Windows app, which has no backend profiles to read (#4302)", async () => {
-		arrange();
-		useStore.setState({ agents: [] });
-		platform.hasBackends = false;
-		// The app there has no such command, so any read fails.
-		catalog.unreadable = true;
-		const plan = await readSshHostRemovalPlan("ssh-build");
-		await expect(assertSshHostRemovalBackends(plan)).resolves.toBeUndefined();
 	});
 
 	it("are not looked for by address alone while the links can't be read: there is no plan (#4302)", async () => {

@@ -168,6 +168,49 @@ async fn caller(
     })
 }
 
+// About asks for a project, never for accounts or an app call. Only the
+// desktop can match it to a grant, including one awaiting a new sign-in.
+pub(super) const PROJECT: &str = "apps.project.v1";
+
+pub(super) async fn terminal_project(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Target {
+        schema_version: u16,
+        agent_id: AgentIdV1,
+        session: AgentSpawnParentV1,
+    }
+    let target = Target::deserialize(body).map_err(|_| unavailable())?;
+    let agent = target.agent_id;
+    if target.schema_version != 1
+        || !private_by_construction(FEATURES)
+        || !matches!(current_binding(state, &agent).await, CurrentBinding::Terminal(bound) if bound == target.session)
+    {
+        return Err(unavailable());
+    }
+    let record = state
+        .store
+        .agent(&agent)
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(unavailable)?;
+    let workspace = state
+        .store
+        .workspace(&record.workspace_id)
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(unavailable)?;
+    let project = project_of(state, &agent, &workspace)
+        .await
+        .ok_or_else(unavailable)?;
+    Ok(json!({"schemaVersion":1, "project":project}))
+}
+
 pub(super) async fn project_of(
     state: &ServiceState,
     agent: &AgentIdV1,

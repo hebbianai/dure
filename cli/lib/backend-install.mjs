@@ -38,7 +38,7 @@ import {
   withRegisteredSshHost,
 } from "./backend-profile-add.mjs";
 import { BACKEND_REPLACEMENT_EFFECT, backendReplacementLimits } from "./backend-release-record.mjs";
-import { describeSshFailure, isExplained } from "./backend-ssh-dial.mjs";
+import { describeSshFailure, isExplained, sshRefusal } from "./backend-ssh-dial.mjs";
 import { removalPausedSchedules } from "./backend-stops.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
 import { releaseCleanupLines } from "./backend-releases-command.mjs";
@@ -148,13 +148,14 @@ const SOURCE_BUILD_REFUSALS = new Set([
 ]);
 
 class BackendInstallError extends Error {
-  constructor(code, { detail, message = MESSAGES[code], cause } = {}) {
+  constructor(code, { detail, message = MESSAGES[code], refused, cause } = {}) {
     const stated = detail === undefined ? message : `${message}: ${detail}`;
     super(
       SOURCE_BUILD_REFUSALS.has(code) ? `${stated}. ${SOURCE_BUILD_FALLBACK}` : stated,
       { cause },
     );
     this.code = code;
+    this.refused = refused;
     this.name = "BackendInstallError";
   }
 }
@@ -165,7 +166,9 @@ function fail(code, options) {
 
 function failSsh(exchange) {
   const detail = describeSshFailure(exchange);
-  fail("backend_install_ssh_failed", isExplained(exchange) ? { message: detail } : { detail });
+  fail("backend_install_ssh_failed", isExplained(exchange)
+    ? { message: detail, refused: sshRefusal(exchange) }
+    : { detail });
 }
 
 function runScript(run, script, deadlineMs, maxResponseBytes = MAX_OUTPUT_BYTES) {
@@ -806,7 +809,7 @@ export function updateSshBackend(request, given) {
 export function backendInstallErrorReport(error) {
   const typed =
     error instanceof BackendInstallError || error instanceof ReleaseDownloadError
-      ? { code: error.code, message: error.message }
+      ? { code: error.code, message: error.message, ...error.refused }
       : backendProfileAddErrorReport(error).error;
   return {
     schemaVersion: 1,

@@ -36,7 +36,6 @@ vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
 	...(await original<typeof import("@/lib/ipc/dureBackendProfiles")>()),
 	listDureBackendProfilesIfAny: profiles.list,
 }));
-vi.mock("@/lib/platform/backendHostRows", () => ({ hostsCanHaveBackends: () => true }));
 vi.mock("@/lib/hub/alertRules", () => ({
 	currentHubAlertRules: () => ({ managedAgentDone: true, agentMessages: true }),
 }));

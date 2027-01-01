@@ -199,6 +199,7 @@ pub(super) fn named(operation: &str) -> BackendOperation {
                 "agent_runtime.idle.inspect",
                 agent_runtime_resting::OPERATION,
                 agent_compaction::hand_off::OPERATION,
+                apps::PROJECT,
                 agent_compaction::OPERATION,
                 agent_compaction::handover::OPERATION,
                 agent_turn_model::OPERATION,
