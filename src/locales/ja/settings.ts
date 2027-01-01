@@ -630,6 +630,7 @@ export const settings: Record<string, string> = {
 	"settings.general.appUpdates.betaDesc": "新しいバージョンをビルドされしだい受け取ります。オフにすると、ベータで検証されたバージョンだけを受け取り、安定版により新しいバージョンが出るまでDureはこのバージョンのままです。",
 	"settings.mobile.subtitle": "スマホにアプリを入れ、このコンピュータとペアリングする 2 ステップです。",
 	"settings.mobile.subtitleWithServers": "スマホにアプリを入れ、直接接続するサーバーを選んでから、このコンピュータとペアリングします。",
+	"settings.mobile.subtitleThroughComputer": "スマホにアプリを入れ、このコンピュータとペアリングする 2 ステップです。このコンピュータの電源が入っている間、スマホはここを経由してサーバーにつながります。",
 	"settings.mobile.step.counter": "{index}/{total}",
 	"settings.mobile.install.heading": "アプリを入れてペアリング",
 	"settings.mobile.install.step1": "スマホのプラットフォームを選ぶと、QR がそのインストールページに変わります。",

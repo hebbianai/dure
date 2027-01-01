@@ -342,6 +342,7 @@ pub async fn hub_pairing_offer(
         relay_endpoint,
         one_time,
         invite_ssh: invite_ssh.unwrap_or(true),
+        relay_only: cfg!(windows),
         ssh_host_ids,
     };
     let asked = app.clone();

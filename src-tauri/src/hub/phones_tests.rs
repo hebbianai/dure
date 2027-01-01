@@ -42,6 +42,7 @@ fn request() -> PairingRequest {
         relay_endpoint: String::new(),
         one_time: false,
         invite_ssh: true,
+        relay_only: false,
         ssh_host_ids: vec!["build".into()],
     }
 }
@@ -290,6 +291,49 @@ async fn a_relay_only_code_needs_no_address_and_leaves_no_removal() {
         ));
         assert!(removed.ids().is_empty());
     }
+}
+
+/// On Windows a phone comes through the relay alone (#1954). What the screen
+/// asked for doesn't matter: the older kind of code, an invite, an address.
+#[tokio::test]
+async fn a_computer_reached_through_the_relay_alone_draws_no_other_code() {
+    for asked in [request(), one_time()] {
+        let script = ScriptedBackend::default()
+            .then("phone_hub.status", Ok(registered_here()))
+            .then("phone_hub.status", Ok(registered_here()))
+            .then("phone_hub.devices", Ok(listed(json!([]))))
+            .then("phone_hub.status", Ok(drawing_codes()))
+            .then("phone_hub.draw_code", Ok(drawn()));
+        let invites = Invites::new(&script);
+        let asked = PairingRequest {
+            relay_only: true,
+            ..asked
+        };
+        let made = offer(&hub(&script), &invites, asked).await.expect("a code");
+        let read = dure_hub_protocol::offer::decode(&made.payload).expect("the phone reads it");
+        assert!(matches!(read.grant, OfferGrant::Secret(_)));
+        assert!(read.direct_pairing_payload.is_none());
+        assert_eq!(read.endpoint, "computer.invalid:0");
+        assert_eq!(*invites.asked.lock().unwrap(), ["hub only phone-1"]);
+    }
+}
+
+#[tokio::test]
+async fn it_registers_no_phone_when_the_backend_draws_no_code() {
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.devices", Ok(listed(json!([]))))
+        .then("phone_hub.status", Ok(registered_here()));
+    let invites = Invites::new(&script);
+    let asked = PairingRequest {
+        relay_only: true,
+        ..one_time()
+    };
+    let refused = offer(&hub(&script), &invites, asked).await.err();
+    assert_eq!(refused.as_deref(), Some(NO_CODE));
+    assert!(!script.operations().contains(&"phone_hub.pair"));
+    assert!(invites.asked.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

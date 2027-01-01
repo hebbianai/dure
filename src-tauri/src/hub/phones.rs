@@ -46,6 +46,7 @@ pub(super) const SERVERS_LEFT_WITHIN: Duration = Duration::from_secs(20);
 
 const NO_ADDRESS: &str =
     "Could not find a network address the phone can use to reach this computer";
+const NO_CODE: &str = "This computer couldn't make a one-time code. Restart Dure and try again";
 const WAITING: &str = "The phone connection isn't ready yet. Try again in a moment";
 
 /// A hub that serves this app's phones.
@@ -209,6 +210,9 @@ pub(super) struct PairingRequest {
     pub one_time: bool,
     /// False only when the screen knows this computer has no SSH servers.
     pub invite_ssh: bool,
+    /// A phone comes here through the relay alone, as on Windows (#1954): only
+    /// a one-time code without an SSH invite, whatever the screen asked for.
+    pub relay_only: bool,
     pub ssh_host_ids: Vec<String>,
 }
 
@@ -423,7 +427,8 @@ async fn offer(
     request: PairingRequest,
 ) -> Result<PairingOffer, String> {
     let address = request.advertised_address.trim();
-    let invite = request.invite_ssh || !request.one_time;
+    let asks_for_code = request.one_time || request.relay_only;
+    let invite = !request.relay_only && (request.invite_ssh || !asks_for_code);
     if invite && address.is_empty() {
         return Err(NO_ADDRESS.into());
     }
@@ -444,7 +449,7 @@ async fn offer(
         return Err(WAITING.to_string());
     };
 
-    let drawn = if request.one_time {
+    let drawn = if asks_for_code {
         remove_abandoned(host, invites).await;
         host.draw_code(request.device_label.clone()).await?
     } else {
@@ -454,6 +459,7 @@ async fn offer(
     // invite records the same id, so one removal later reaches both.
     let granted = match drawn {
         Some(code) => code,
+        None if request.relay_only => return Err(NO_CODE.into()),
         None if address.is_empty() => return Err(NO_ADDRESS.into()),
         None => host.register(request.device_label).await?,
     };

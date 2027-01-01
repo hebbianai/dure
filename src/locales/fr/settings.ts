@@ -630,6 +630,7 @@ export const settings: Record<string, string> = {
 	"settings.general.appUpdates.betaDesc": "Les nouvelles versions dès qu’elles sont compilées. Désactivé : seulement les versions éprouvées en bêta ; Dure garde cette version jusqu’à ce que Stable en ait une plus récente.",
 	"settings.mobile.subtitle": "Deux étapes : installer l'app sur le téléphone, puis l'appairer à cet ordinateur.",
 	"settings.mobile.subtitleWithServers": "Installez l'app sur le téléphone, choisissez les serveurs accessibles directement, puis appairez-le à cet ordinateur.",
+	"settings.mobile.subtitleThroughComputer": "Deux étapes : installer l'app sur le téléphone, puis l'appairer à cet ordinateur. Tant que cet ordinateur est allumé, le téléphone atteint vos serveurs en passant par lui.",
 	"settings.mobile.step.counter": "{index}/{total}",
 	"settings.mobile.install.heading": "Installez l'app et appairez-la.",
 	"settings.mobile.install.step1": "Choisissez la plateforme du téléphone — le QR bascule vers cette page d'installation.",
