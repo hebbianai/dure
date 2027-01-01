@@ -26,7 +26,7 @@
 //! avoid: a copy of the credential that outlives the moment at the desk.
 
 use super::devices::{DeviceRegistry, PairedDevice};
-use super::entry::{AuthorizedKeyEntry, PhonePublicKey};
+use super::entry::PhonePublicKey;
 use super::installer::SshExecInstaller;
 use super::inventory::{self, InventoryHost};
 use super::qr;
@@ -141,23 +141,21 @@ pub(crate) fn run(args: PairOfflineArgs, json: bool) -> super::CommandResult {
         .map_err(|refusal| CliError(format!("generated key was refused: {}", refusal.detail())))?;
 
     let device_id = uuid::Uuid::new_v4().to_string();
-    let key_entry = AuthorizedKeyEntry::build(&key, &args.forced_command, &device_id)
-        .map_err(|refusal| CliError(format!("could not build the entry: {}", refusal.detail())))?;
-
     let home = dirs::home_dir().ok_or_else(|| CliError("no home directory".into()))?;
     let mut registry = DeviceRegistry::acquire(DeviceRegistry::default_path()?, None)?;
 
     // Durable before the first destructive edit, exactly as in the online flow.
     // More important here: no phone is waiting, so a half-installed fleet has
     // nobody to report to except this record.
-    let mut device = PairedDevice {
-        device_id: device_id.clone(),
-        device_name: args.device_name.clone(),
-        fingerprint: key.fingerprint().to_string(),
-        authorized_keys_entry: key_entry.line().to_string(),
-        paired_at_unix_ms: super::unix_millis(SystemTime::now()),
-        hosts: hosts.iter().map(super::pending_record).collect(),
-    };
+    let mut device = PairedDevice::new(
+        device_id.clone(),
+        args.device_name.clone(),
+        &key,
+        &args.forced_command,
+        SystemTime::now(),
+        &hosts,
+    )
+    .map_err(|refusal| CliError(format!("could not build the entry: {}", refusal.detail())))?;
     registry.persist(&device).map_err(|error| {
         CliError(format!(
             "nothing was installed: pairing refuses to distribute a key it could not record for \
@@ -170,15 +168,8 @@ pub(crate) fn run(args: PairOfflineArgs, json: bool) -> super::CommandResult {
     let mut sealed_hosts = Vec::with_capacity(hosts.len());
     let mut failures = Vec::new();
     for (index, host) in hosts.iter().enumerate() {
-        let outcome = super::install_host(
-            &mut registry,
-            &mut device,
-            index,
-            host,
-            key_entry.line(),
-            &installer,
-            None,
-        );
+        let outcome =
+            super::install_host(&mut registry, &mut device, index, host, &installer, None);
         match outcome {
             super::HostInstallResult::Installed => {
                 match device.hosts[index].host_key_fingerprint.clone() {

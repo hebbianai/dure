@@ -18,6 +18,8 @@
 // The control plane's tests write their fixtures the same way.
 #[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
+#[path = "pairing/record.rs"]
+mod record;
 
 use base64::Engine as _;
 use fixture_executable::write_fixture_executable;
@@ -217,6 +219,10 @@ for argument in "$@"; do
   case "$argument" in
     jump-a|jump-copy) destination="kattpish@build.example" ;;
     jump-b)
+      if [ "$FAKE_SECOND_OFFLINE" = yes ]; then
+        echo "ssh: connection timed out" >&2
+        exit 255
+      fi
       destination="kattpish@build.example"
       FAKE_REMOTE_HOME="$FAKE_REMOTE_HOME-b"
       FAKE_KNOWN_HOSTS="$FAKE_KNOWN_HOSTS-b"

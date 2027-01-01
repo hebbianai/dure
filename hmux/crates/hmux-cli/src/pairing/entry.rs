@@ -83,6 +83,27 @@ pub(crate) struct PhonePublicKey {
 }
 
 impl PhonePublicKey {
+    /// The hub sends the bare RFC 8709 key, with no options or comment.
+    pub(super) fn parse_record(input: &str) -> Result<Self, KeyRefusal> {
+        refuse_private_key_material(input.as_bytes())?;
+        let line = input.strip_suffix('\n').unwrap_or(input);
+        let invalid = KeyRefusal::Malformed("expected one bare ssh-ed25519 public key");
+        let Some(encoded) = line.strip_prefix("ssh-ed25519 ") else {
+            return Err(invalid);
+        };
+        let base64 = base64::engine::general_purpose::STANDARD;
+        let Ok(blob) = base64.decode(encoded) else {
+            return Err(invalid);
+        };
+        if blob.len() != 51
+            || !blob.starts_with(b"\0\0\0\x0bssh-ed25519\0\0\0\x20")
+            || base64.encode(&blob) != encoded
+        {
+            return Err(invalid);
+        }
+        Ok(Self::from_blob("ssh-ed25519", encoded, &blob))
+    }
+
     /// Parses `<algorithm> <base64> [comment]`, discarding the comment.
     ///
     /// The comment is dropped rather than preserved because it is attacker-
@@ -117,14 +138,18 @@ impl PhonePublicKey {
                 "the public key body does not describe the algorithm it claims",
             ));
         }
-        Ok(Self {
+        Ok(Self::from_blob(algorithm, encoded, &blob))
+    }
+
+    fn from_blob(algorithm: &str, encoded: &str, blob: &[u8]) -> Self {
+        Self {
             algorithm: algorithm.to_string(),
             encoded: encoded.to_string(),
             fingerprint: format!(
                 "SHA256:{}",
-                base64::engine::general_purpose::STANDARD_NO_PAD.encode(Sha256::digest(&blob))
+                base64::engine::general_purpose::STANDARD_NO_PAD.encode(Sha256::digest(blob))
             ),
-        })
+        }
     }
 
     pub(crate) fn fingerprint(&self) -> &str {
@@ -225,8 +250,10 @@ pub(super) fn pairing_options(command: &str) -> String {
 /// Comment naming the paired device, so `grep` on a server answers "whose key
 /// is this" without consulting the laptop that installed it.
 pub(crate) fn device_comment(device_id: &str) -> String {
-    format!("hmux-pairing:{device_id}")
+    format!("{DEVICE_MARKER}{device_id}")
 }
+
+pub(super) const DEVICE_MARKER: &str = "hmux-pairing:";
 
 /// Escapes a value for an `authorized_keys` `command="…"` option.
 ///
