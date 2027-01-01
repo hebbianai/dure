@@ -167,6 +167,35 @@ fn allow(state: &ServiceState) {
     Arc::get_mut(connection).unwrap().projects.insert(project);
 }
 
+#[tokio::test]
+async fn about_reads_only_the_bound_terminals_registered_project() {
+    let (_root, state, calls) = connected().await;
+    let target = json!({"schemaVersion":1,"agentId":"reader","session":body()["session"]});
+    let request = |body| {
+        serde_json::from_value(test_request(&state, apps::PROJECT, &[apps::PROJECT], body)).unwrap()
+    };
+    let answer = dispatch(&state, &request(target.clone())).await.unwrap();
+    allow(&state);
+    let expected = state
+        .mail
+        .read()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .projects
+        .first()
+        .unwrap()
+        .clone();
+    assert_eq!(answer, json!({"schemaVersion":1,"project":expected}));
+    for field in ["sessionId", "workspaceId"] {
+        let mut stale = target.clone();
+        stale["session"][field] = json!("old");
+        assert!(dispatch(&state, &request(stale)).await.is_err());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
 async fn direct(state: &ServiceState) {
     personal(
         state,

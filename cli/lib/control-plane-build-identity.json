@@ -112,6 +112,7 @@
       "apps.custom.v1",
       "apps.issues.v1",
       "apps.list.v1",
+      "apps.project.v1",
       "apps.read.v1",
       "apps.search.v1",
       "apps.withdraw.v1",

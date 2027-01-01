@@ -394,7 +394,7 @@ export function SettingsDialog({
               {page === "terminal" && <TerminalPage />}
               {page === "shortcuts" && <ShortcutsPage />}
               {page === "notifications" && <NotificationsPage />}
-              {page === "apps" && <AppsPage targetRule={destination.appRuleId} />}
+              {page === "apps" && <AppsPage targetConnection={destination.appConnectionId} targetRule={destination.appRuleId} />}
               {page === "mobile" && (
                 <MobileConnectivityPage
                   onShowBackend={id => {

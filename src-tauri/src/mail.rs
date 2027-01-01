@@ -44,6 +44,7 @@ fn clear_renewal_lock(id: &ConnectionIdV1) {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum SettingsOutcome {
     Ok,
+    PassiveRead,
     Cancelled,
     MissingSignIn,
     UnconfirmedRevocation,
@@ -465,14 +466,16 @@ async fn settings(
         return Err("unavailable");
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let (missing, unconfirmed, confirm_host) = match action(&app)? {
-            SettingsOutcome::Ok => (false, false, None),
+        let outcome = action(&app)?;
+        let passive = outcome == SettingsOutcome::PassiveRead;
+        let (missing, unconfirmed, confirm_host) = match outcome {
+            SettingsOutcome::Ok | SettingsOutcome::PassiveRead => (false, false, None),
             SettingsOutcome::Cancelled => return Ok(Value::Null),
             SettingsOutcome::MissingSignIn => (true, false, None),
             SettingsOutcome::UnconfirmedRevocation => (false, true, None),
             SettingsOutcome::ConfirmSignInHost(host) => (false, false, Some(host)),
         };
-        with_accounts(&app, |book| {
+        let read = |book: &mut Accounts<SystemSignIns>| {
             let connections: Vec<_> = book
                 .rows()
                 .iter()
@@ -499,15 +502,118 @@ async fn settings(
                 reply["confirmSignInHost"] = json!(host);
             }
             Ok(reply)
-        })
+        };
+        if passive {
+            crate::keystore::without_prompts(|| with_accounts(&app, read))
+        } else {
+            with_accounts(&app, read)
+        }
     })
     .await
     .map_err(|_| "unavailable")?
 }
 
 #[tauri::command]
-pub(crate) async fn mail_connections(app: AppHandle, webview: Webview) -> Result<Value> {
-    settings(app, webview, |_| Ok(SettingsOutcome::Ok)).await
+pub(crate) async fn mail_connections(
+    app: AppHandle,
+    webview: Webview,
+    passive: Option<bool>,
+) -> Result<Value> {
+    settings(app, webview, move |_| {
+        Ok(if passive == Some(true) {
+            SettingsOutcome::PassiveRead
+        } else {
+            SettingsOutcome::Ok
+        })
+    })
+    .await
+}
+
+// The backend sees only the terminal identity. Match its registered
+// project to this desktop's grants, never to a server-supplied account.
+#[tauri::command]
+pub(crate) async fn mail_agent_connections(
+    app: AppHandle,
+    webview: Webview,
+    profile: String,
+    agent_id: dure_app::AgentIdV1,
+    session: dure_app::AgentSpawnParentV1,
+) -> Result<Vec<ConnectionIdV1>> {
+    use crate::dure_backend_transport::{app_root, DureBackendTransportState};
+    use dure_backend_client::{route_authority, DureBackendRouteV1};
+
+    if !mail_supported(webview) {
+        return Err("unavailable");
+    }
+    let transport = app.state::<DureBackendTransportState>();
+    let body = json!({"schemaVersion":1, "agentId":agent_id, "session":session});
+    let operation = "apps.project.v1";
+    let (answer, server) = if profile == "local" {
+        let route = DureBackendRouteV1::Selected {
+            profile_id: Some(profile),
+        };
+        let answer = transport
+            .request(
+                &app_root().map_err(|_| "unavailable")?,
+                &route,
+                operation,
+                body,
+                None,
+            )
+            .await
+            .map_err(|_| "unavailable")?;
+        let local = relay::local().ok_or("unavailable")?;
+        if !answer
+            .route_authority
+            .same_route(&route_authority::authority_for(&local))
+        {
+            return Err("unavailable");
+        }
+        (answer.result, None)
+    } else {
+        // A profile may pin several machines. Only the connection that
+        // answers this read can prove which one's grants to show.
+        let proof = server::proof_for(&app, &profile).ok_or("unavailable")?;
+        let machine = transport
+            .one_machine(&profile)
+            .await
+            .map_err(|_| "unavailable")?;
+        if !machine.matches_server(&proof) {
+            return Err("unavailable");
+        }
+        let answer = machine
+            .request_result(operation, body)
+            .await
+            .map_err(|_| "unavailable")?;
+        if !server::current(&app, &proof) {
+            return Err("unavailable");
+        }
+        (
+            answer,
+            Some(server::Server::of(&proof).ok_or("unavailable")?),
+        )
+    };
+    if answer["schemaVersion"] != 1 {
+        return Err("unavailable");
+    }
+    let project: relay::Project =
+        serde_json::from_value(answer["project"].clone()).map_err(|_| "unavailable")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::keystore::without_prompts(|| {
+            with_accounts(&app, |book| {
+                Ok(book
+                    .rows()
+                    .iter()
+                    .filter(|row| {
+                        !row.removing && !row.unsaved && row.granted(&project, server.as_ref())
+                    })
+                    .map(|row| row.id.clone())
+                    .collect())
+            })
+        })
+    })
+    .await
+    .map_err(|_| "unavailable")?
 }
 
 #[tauri::command]
