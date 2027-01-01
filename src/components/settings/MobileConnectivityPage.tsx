@@ -39,7 +39,7 @@ import { ServerPhones } from "@/components/settings/ServerPhones";
 import { StillBeingRemoved } from "@/components/settings/StillBeingRemoved";
 import { usePairingCodeState } from "@/components/settings/usePairingCodeState";
 import { useRemovals } from "@/components/settings/useRemovals";
-import { useServerPhones } from "@/components/settings/useServerPhones";
+import { knownToHaveNoSshServers, useServerPhones } from "@/components/settings/useServerPhones";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { Segmented } from "@/components/ui/segmented";
@@ -224,7 +224,7 @@ export function MobileConnectivityPage({
 		setOffer(undefined);
 		leaving.current = (async () => {
 			try {
-				const outcome = await hubCodeWithdraw(code.deviceId);
+				const outcome = await hubCodeWithdraw(code.deviceId, code.endsAt !== undefined);
 				if (outcome === "redeemed" && code.endsAt !== undefined) {
 					offerRef.current = { ...code, used: true };
 					setOffer(offerRef.current);
@@ -268,7 +268,13 @@ export function MobileConnectivityPage({
 			if (!pairing.current) return;
 			setDrawing("drawing");
 			const oneTime = ONE_TIME_CODES_SINCE !== undefined && !olderAppRef.current;
-			const networks = await mobilePairingNetworks();
+			// Even an empty selection needs the phone's key for later access.
+			const inviteSsh = !oneTime || !knownToHaveNoSshServers();
+			// An older backend may still need an address for its invitation.
+			const networks = await mobilePairingNetworks().catch((error) => {
+				if (inviteSsh) throw error;
+				return [];
+			});
 			if (!alive.current || !pairing.current) return;
 			const asked = momentNow();
 			const made = await hubPairingOffer(
@@ -279,6 +285,7 @@ export function MobileConnectivityPage({
 				"",
 				oneTime,
 				sshHostIds,
+				inviteSsh,
 			);
 			const answered = momentNow();
 			const left = made.redeemable_for_ms;
@@ -286,7 +293,7 @@ export function MobileConnectivityPage({
 			try {
 				matrix = await mobilePairingQr(made.payload);
 			} catch (cause) {
-				await hubCodeWithdraw(made.device_id);
+				await hubCodeWithdraw(made.device_id, left !== null);
 				throw cause;
 			}
 			offerRef.current = {

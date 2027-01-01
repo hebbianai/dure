@@ -660,7 +660,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.earlierRights": "手机已有的连接可能仍保留之前的权限。",
 	"settings.mobile.access.failed": "无法确认密钥是否已更改。",
 	"settings.mobile.access.readFailed": "无法读取这台电脑上的手机密钥。",
-	"settings.mobile.access.noKey": "这台电脑上没有这部手机的 SSH 密钥。",
+	"settings.mobile.access.noKey": "这台电脑上没有这部手机的 SSH 密钥。请重新配对这部手机。",
 	"settings.mobile.pair.serversChanged": "服务器列表已更改。请返回并重新选择。",
 	"settings.mobile.pair.failed": "无法获取配对码。请重试。",
 	"settings.mobile.devices.removeFailed": "无法确认手机是否已移除。",

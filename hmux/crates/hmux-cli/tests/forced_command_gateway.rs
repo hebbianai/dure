@@ -1142,6 +1142,119 @@ fn the_default_pairing_forced_command_serves_a_real_ssh_client() {
     );
 }
 
+/// A phone can redeem just the SSH invitation in a code the hub never saw.
+/// Exercise the desktop's list and revoke commands against the very file sshd
+/// uses, including its atomic replacement.
+#[test]
+fn taking_back_an_invitation_only_removes_its_own_key() {
+    let server = tempfile::tempdir().unwrap();
+    let home = server.path();
+    std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+    std::os::unix::fs::symlink(hmux(), home.join(".local/bin/hmux")).unwrap();
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    let keys = home.join(".ssh/authorized_keys");
+    let lab = SshdLab::start_with_extra(
+        None,
+        &format!(
+            "SetEnv HOME={0} DURE_HOME={0}/dure HMUX_DISCOVERY_ROOT={0}/discovery\n",
+            home.display()
+        ),
+    );
+    std::fs::remove_file(lab.path("authorized_keys")).unwrap();
+    std::os::unix::fs::symlink(&keys, lab.path("authorized_keys")).unwrap();
+    lab.authorize_line(&lab.public_key());
+
+    // A single target. Use the lab's private config and known_hosts directly.
+    let laptop = AliasLaptop::new(&lab, &lab, &lab);
+    laptop.reach_target(&lab, &format!("HostKeyAlias {TARGET_TRUST}\n"));
+    let inventory = laptop.inventory(&lab, TARGET_TRUST);
+    let pair = || {
+        let mut command = Command::new(hmux());
+        command
+            .env("HOME", laptop.home.path())
+            .env("DURE_HOME", laptop.home.path().join("dure"))
+            .env("HMUX_DISCOVERY_ROOT", laptop.home.path().join("discovery"))
+            .env("HMUX_PAIRING_DEVICES", &laptop.devices)
+            .env("HMUX_PAIRING_SSH", &laptop.ssh_wrapper)
+            .arg("pair");
+        command
+    };
+    let invite = |id: &str| {
+        keygen(&lab.path(id), id);
+        let public = std::fs::read_to_string(lab.path(&format!("{id}.pub"))).unwrap();
+        let mut child = pair()
+            .args([
+                "start",
+                "--address",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--ttl-seconds",
+                "300",
+                "--print-payload",
+                "--writable",
+                "--remote-only",
+                "--device-id",
+                id,
+                "--inventory",
+            ])
+            .arg(&inventory)
+            .args(["--host-ids=target", "--host-key"])
+            .arg(laptop.qr_metadata_public_key())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let answer = redeem_pairing(&mut child, public.trim());
+        assert_eq!(answer["status"], "paired");
+        assert_eq!(answer["device_id"], id);
+        assert_eq!(answer["hosts"][0]["installed"], true);
+        public.split_whitespace().nth(1).unwrap().to_owned()
+    };
+    let other = invite("other");
+    let unused = invite("unused");
+    let before = std::fs::read_to_string(&keys).unwrap();
+    assert!(before.contains(&unused) && before.contains(&other));
+
+    let open_session = |id: &str| {
+        let mut session = lab.relay_with_key(&lab.path(id), "ignored-by-the-forced-command");
+        session.send_document(LIST_REQUEST);
+        session.drain_documents();
+        assert!(
+            session.child.wait().unwrap().success(),
+            "the SSH gateway session must succeed"
+        );
+    };
+    open_session("unused");
+    let listing = pair()
+        .args(["list", "--no-key-check", "--json"])
+        .output()
+        .unwrap();
+    assert!(listing.status.success());
+    let listed: serde_json::Value = serde_json::from_slice(&listing.stdout).unwrap();
+    let device = listed["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["device_id"] == "unused")
+        .unwrap();
+    let revoked = pair()
+        .args([
+            "revoke",
+            device["device_id"].as_str().unwrap(),
+            "--json",
+            "--inventory",
+        ])
+        .arg(&inventory)
+        .output()
+        .unwrap();
+    assert!(revoked.status.success());
+    let after = std::fs::read_to_string(&keys).unwrap();
+    assert!(!after.contains(&unused));
+    assert!(after.contains(&other));
+    open_session("other");
+}
+
 /// Runs the real `hmux pair start`, pairs this lab's key, and returns the
 /// `authorized_keys` line the installer wrote.
 fn pair_one_device(lab: &SshdLab, home: &Path) -> String {
@@ -1404,10 +1517,8 @@ impl AliasLaptop {
         self.pair_known_as(saved, TARGET_TRUST, phone_key)
     }
 
-    /// [`Self::pair`] for a Host saved with its key filed under `known_as`.
-    fn pair_known_as(&self, saved: &SshdLab, known_as: &str, phone_key: &str) -> serde_json::Value {
-        let laptop_home = self.home.path();
-        let inventory = laptop_home.join("inventory.json");
+    fn inventory(&self, saved: &SshdLab, known_as: &str) -> PathBuf {
+        let inventory = self.home.path().join("inventory.json");
         std::fs::write(
             &inventory,
             serde_json::to_vec(&serde_json::json!({
@@ -1431,6 +1542,13 @@ impl AliasLaptop {
             .unwrap(),
         )
         .unwrap();
+        inventory
+    }
+
+    /// [`Self::pair`] for a Host saved with its key filed under `known_as`.
+    fn pair_known_as(&self, saved: &SshdLab, known_as: &str, phone_key: &str) -> serde_json::Value {
+        let laptop_home = self.home.path();
+        let inventory = self.inventory(saved, known_as);
         let mut child = Command::new(hmux())
             .env("HOME", laptop_home)
             .env("HMUX_PAIRING_INVENTORY", &inventory)

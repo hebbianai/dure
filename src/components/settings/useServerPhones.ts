@@ -8,7 +8,16 @@ import {
 	type ServerPhonesRead,
 	type UnconfirmedRemoval,
 } from "@/lib/settings/serverPhones";
-import { useStore } from "@/store";
+import { durableAppStorage, useStore } from "@/store";
+
+/** Read at draw time. The initial empty list is also what a failed read leaves. */
+export function knownToHaveNoSshServers() {
+	return (
+		useStore.persist.hasHydrated() &&
+		durableAppStorage.hydrationReadable() &&
+		useStore.getState().sshHosts.length === 0
+	);
+}
 
 /** The phones each server had when it last answered, while the app runs, by
  *  backend profile: a server that can't be reached still shows them. */

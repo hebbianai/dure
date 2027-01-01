@@ -33,32 +33,35 @@ pub use dure_hub_protocol::offer::{
     encode, is_fingerprint, is_hub_offer,
 };
 
+const RELAY_ONLY_ENDPOINT: &str = "computer.invalid:0";
+
 /// The code of this computer's hub, which registered with `relay`
 /// (`(endpoint, server_id)`), for `grant`. A code is drawn only once the hub
 /// has registered: a phone reaches the hub nowhere else.
 ///
-/// It names `address` with port 0. A phone uses that host only as the TLS
-/// server name, and the SSH invitation it carries (`direct_pairing_payload`)
-/// names the same address.
+/// A phone uses the host only as the TLS server name. Only a one-time
+/// code may omit the SSH invitation and its address together.
 #[must_use]
 pub fn offer_for(
-    address: &str,
+    invitation: Option<(&str, &str)>,
     fingerprint: &str,
     grant: OfferGrant,
     box_label: &str,
     relay: (&str, &str),
-    direct_pairing_payload: &str,
 ) -> HubOffer {
     let (relay_endpoint, server_id) = relay;
     HubOffer {
         // No phone dials it: the hub listens nowhere but at the relay.
-        endpoint: format!("{address}:0"),
+        endpoint: invitation.map_or_else(
+            || RELAY_ONLY_ENDPOINT.to_owned(),
+            |(address, _)| format!("{address}:0"),
+        ),
         fingerprint: fingerprint.to_string(),
         grant,
         box_label: box_label.to_string(),
         relay_endpoint: Some(relay_endpoint.to_string()),
         server_id: Some(server_id.to_string()),
-        direct_pairing_payload: Some(direct_pairing_payload.to_string()),
+        direct_pairing_payload: invitation.map(|(_, payload)| payload.to_owned()),
         host: HostPairing::default(),
     }
 }
@@ -150,6 +153,20 @@ mod tests {
         assert_eq!(round_tripped, offer());
     }
 
+    #[test]
+    fn a_relay_only_code_names_no_network_interface() {
+        let made = offer_for(
+            None,
+            &offer().fingerprint,
+            OfferGrant::Secret("S".repeat(43)),
+            "Studio",
+            ("relay.example:8787", "server-1"),
+        );
+        let read = decode(&encode(&made)).expect("the phone reads a relay-only code");
+        assert_eq!(read.endpoint, "computer.invalid:0");
+        assert!(read.direct_pairing_payload.is_none());
+    }
+
     /// 진짜 인증서의 지문이 통과해야 한다. 손으로 만든 픽스처만 시험하면
     /// `is_fingerprint` 가 실제 값과 어긋나도 알 수 없다.
     #[test]
@@ -159,12 +176,11 @@ mod tests {
         let device = mint_token("phone".into(), "폰".into()).unwrap();
 
         let made = offer_for(
-            "192.168.0.7",
+            Some(("192.168.0.7", direct_pairing())),
             &certificate.fingerprint(),
             OfferGrant::Token(device.token.clone()),
             "내 노트북",
             ("relay.example:8787", "server-1"),
-            direct_pairing(),
         );
 
         let read = decode(&encode(&made)).expect("진짜 지문이 통과해야 한다");

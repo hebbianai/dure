@@ -29,7 +29,7 @@ use dure_phone_hub::app_host::task::HostTask;
 use dure_phone_hub::file_diff::PendingFileDiff;
 use dure_phone_hub::git_status::PendingGitStatus;
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
-use dure_phone_hub::pairing_codes::{Withdrawal, CODE_LIFETIME};
+use dure_phone_hub::pairing_codes::Withdrawal;
 use dure_phone_hub::provider_move::PendingProviderMove;
 use dure_phone_hub::push::ServiceInUse;
 use dure_phone_hub::screen_link::desktop::DesktopScreen;
@@ -321,7 +321,7 @@ pub(super) fn gave_up(app: &tauri::AppHandle, device_id: &str, removed: Option<C
 /// Creates one complete phone pairing offer.
 ///
 /// This is the single setup boundary: it starts the hub when needed,
-/// registers the relay, and embeds the direct SSH/Tailscale inventory invite.
+/// registers the relay, and embeds the SSH invite when needed.
 /// A QR is never returned before the relay is actually reachable.
 ///
 /// The screen takes a one-time code back once it stops showing it
@@ -334,12 +334,14 @@ pub async fn hub_pairing_offer(
     relay_endpoint: String,
     one_time: bool,
     ssh_host_ids: Vec<String>,
+    invite_ssh: Option<bool>,
 ) -> Result<PairingOffer, String> {
     let request = phones::PairingRequest {
         device_label,
         advertised_address,
         relay_endpoint,
         one_time,
+        invite_ssh: invite_ssh.unwrap_or(true),
         ssh_host_ids,
     };
     let asked = app.clone();
@@ -374,7 +376,7 @@ fn take_back_later(app: tauri::AppHandle, device_id: String, wait: std::time::Du
         tokio::time::sleep(wait).await;
         let take_back = || async {
             // What is left once the hub answered is a removal's.
-            withdraw_code(&app, &device_id).await.map_or_else(
+            withdraw_code(&app, &device_id, true).await.map_or_else(
                 |error| {
                     eprintln!("[hub] Could not take back a pairing code: {error}");
                     Tried::Later
@@ -404,10 +406,10 @@ pub fn stop_open_invites(app: &tauri::AppHandle) {
 /// phones it was removing. An invite it could not stop, because it crashed, has
 /// ended by the time a code is taken back.
 pub(super) fn take_back_left_open(app: &tauri::AppHandle) {
-    match phones::open_codes(app).and_then(|codes| codes.all()) {
+    match phones::open_codes(app).and_then(|codes| codes.left_open(super::open_codes::now_ms())) {
         Ok(left) => {
-            for device_id in left {
-                take_back_later(app.clone(), device_id, CODE_LIFETIME);
+            for (device_id, wait) in left {
+                take_back_later(app.clone(), device_id, wait);
             }
         }
         Err(error) => eprintln!("[hub] {error}"),
@@ -424,8 +426,9 @@ pub(super) fn take_back_left_open(app: &tauri::AppHandle) {
 pub async fn hub_code_withdraw(
     app: tauri::AppHandle,
     device_id: String,
+    one_time: Option<bool>,
 ) -> Result<Withdrawal, String> {
-    let outcome = withdraw_code(&app, &device_id).await;
+    let outcome = withdraw_code(&app, &device_id, one_time.unwrap_or(false)).await;
     if stop_invite_after_withdrawal(&outcome) {
         app.state::<crate::mobile_pairing::PairingProcess>()
             .stop_for(&device_id);
@@ -440,7 +443,21 @@ fn stop_invite_after_withdrawal(outcome: &Result<Withdrawal, String>) -> bool {
     outcome.is_err()
 }
 
-async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdrawal, String> {
+async fn withdraw_code(
+    app: &tauri::AppHandle,
+    device_id: &str,
+    one_time: bool,
+) -> Result<Withdrawal, String> {
+    // The timer and the closing window can overlap. Read before asking the
+    // hub, while the other withdrawal cannot yet have settled this answer.
+    let invited = if one_time {
+        phones::open_codes(app)
+            .and_then(|codes| codes.has_invite(device_id))
+            .unwrap_or(Some(true))
+    } else {
+        // Older pages and legacy registrations always had an invitation.
+        Some(true)
+    };
     let (asked, id) = (app.clone(), device_id.to_string());
     let outcome = host::task(app)?
         .inside(move |route| async move {
@@ -450,7 +467,13 @@ async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdr
     let left = {
         let state = app.state::<HubState>();
         let invites = phones::AppInvites(app.clone());
-        removed_phones::settle_code(&invites, &removed_phones(app, &state), device_id, outcome)
+        removed_phones::settle_code(
+            &invites,
+            &removed_phones(app, &state),
+            device_id,
+            outcome,
+            invited,
+        )
     };
     if left {
         go_on_removing_after_one_try(app, device_id).await;
