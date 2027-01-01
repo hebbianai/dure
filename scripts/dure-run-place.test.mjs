@@ -58,6 +58,8 @@ describe("dure run --cloud-if-possible", () => {
     [{ reason: "unpublished", files: 3, commits: 0 }, "3 changed files aren't pushed, so the cloud wouldn't see them."],
     [{ reason: "unpublished", files: 0, commits: 1 }, "1 commit isn't pushed, so the cloud wouldn't see it."],
     [{ reason: "unpublished", files: 1, commits: 2 }, "1 changed file and 2 commits aren't pushed, so the cloud wouldn't see them."],
+    [{ reason: "branch", name: "main", ahead: 0, behind: 0 }, "the cloud starts from main, but this checkout is on another branch."],
+    [{ reason: "branch", name: "main", ahead: 0, behind: 1 }, "the cloud starts from main, which has 1 commit that this checkout doesn't have."],
     [{ reason: "branch", name: "main", ahead: 2, behind: 0 }, "the cloud starts from main, which doesn't have 2 commits of this checkout."],
     [{ reason: "branch", name: "main", ahead: 1, behind: 3 },
       "the cloud starts from main, which doesn't have 1 commit of this checkout and has 3 commits that this checkout doesn't have."],

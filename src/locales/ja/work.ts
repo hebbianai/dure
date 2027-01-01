@@ -331,7 +331,7 @@ export const work: Record<string, string> = {
 	"work.place.why.commit": "コミット 1 件がプッシュされていないため、クラウドからは見えません。",
 	"work.place.why.commits": "コミット {commits} 件がプッシュされていないため、クラウドからは見えません。",
 	"work.place.why.filesAndCommits": "変更したファイルとコミットがプッシュされていないため、クラウドからは見えません。",
-	"work.place.why.branch": "クラウドは {branch} から始めますが、このフォルダーはその最新のコミットではありません。",
+	"work.place.why.branch": "クラウドは {branch} から始めますが、このフォルダーでは別のブランチかコミットを使っています。",
 	"work.place.why.account": "「{account}」アカウントは以前このプロジェクトをクラウドで実行しましたが、Dure が自動で選ぶことはできません。使うには、開始時にこのアカウントと {cloud} を選んでください。",
 	"work.place.why.room": "このプロジェクトを {cloud} で実行できるアカウントに、残りのあるものがありません。",
 	"work.place.why.unmeasured": "アカウントのプランにどれだけ残っているか分かりません。自分でクラウドに送っていないタスクは、有料の追加使用量を使いません。",

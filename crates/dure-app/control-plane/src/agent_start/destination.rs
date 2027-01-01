@@ -9,7 +9,7 @@ use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentSpawnPreviewIntentV1, AgentSpawnWorktreePolicyV1,
     OperationIdV1, ProviderIdV1, ProviderRecoveryStore,
 };
-use dure_source_control::{Budget, GitReader};
+use dure_source_control::{Budget, GitReader, ReadFailure};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -101,8 +101,7 @@ enum Why {
     Unpublished { files: usize, commits: usize },
     /// Git doesn't know which branch GitHub starts from.
     DefaultBranch,
-    /// Pushed, but this checkout isn't at the branch the cloud starts from:
-    /// it has `ahead` commits of its own and lacks `behind`.
+    /// Another branch can be intentional even at the same commit.
     Branch {
         name: String,
         ahead: usize,
@@ -593,7 +592,7 @@ fn published_beside(root: &Path, folder: &Path) -> Result<(), Why> {
     pushed(&git)
 }
 
-/// Whether the cloud would see the project as it is here.
+/// Whether starting in the cloud would miss work or ignore a branch choice.
 fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
     let git = reader(root);
     let read = |arguments: &[&str]| git.read(arguments).map(|out| out.trim().to_owned());
@@ -610,13 +609,22 @@ fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
         .ok()
         .filter(|name| read(&["rev-parse", "--verify", "--quiet", name]).is_ok())
         .ok_or(Why::DefaultBranch)?;
+    let name = branch
+        .strip_prefix("refs/remotes/origin/")
+        .ok_or(Why::DefaultBranch)?;
     let ahead = count(&git, &["rev-list", "--count", &format!("{branch}..HEAD")])?;
     let behind = count(&git, &["rev-list", "--count", &format!("HEAD..{branch}")])?;
-    if ahead == 0 && behind == 0 {
+    let matches = match read(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]) {
+        Ok(head) => head.strip_prefix("refs/heads/") == Some(name),
+        // A detached checkout may pin an older commit on purpose.
+        Err(ReadFailure::Exited { code: Some(1), .. }) => behind == 0,
+        Err(_) => return Err(Why::Unreadable),
+    };
+    if ahead == 0 && matches {
         return Ok(());
     }
     Err(Why::Branch {
-        name: branch.trim_start_matches("refs/remotes/origin/").to_owned(),
+        name: name.to_owned(),
         ahead,
         behind,
     })
@@ -654,11 +662,16 @@ mod tests {
     }
 
     #[test]
-    fn a_project_goes_to_the_cloud_only_as_the_cloud_would_see_it() {
+    fn the_cloud_can_start_from_a_newer_default_branch() {
+        check_published("main");
+        check_published("release/stable");
+    }
+
+    fn check_published(name: &str) {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         assert_eq!(published(root, true), Err(Why::Repository), "no repository");
-        git(root, &["init", "-q", "-b", "main"]);
+        git(root, &["init", "-q", "-b", name]);
         commit(root, "one");
         assert_eq!(published(root, true), Err(Why::Repository), "no origin");
         git(
@@ -677,20 +690,22 @@ mod tests {
         );
         let unpublished = |files, commits| Err(Why::Unpublished { files, commits });
         assert_eq!(published(root, true), unpublished(0, 1));
-        git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let target = format!("refs/remotes/origin/{name}");
+        git(root, &["update-ref", &target, "HEAD"]);
         assert_eq!(published(root, true), Err(Why::DefaultBranch), "no guess");
         assert_eq!(published(root, false), Ok(()));
         let default = |name: &str| {
             let target = format!("refs/remotes/origin/{name}");
             git(root, &["symbolic-ref", "refs/remotes/origin/HEAD", &target]);
         };
-        default("main");
+        default(name);
         assert_eq!(published(root, true), Ok(()));
 
         std::fs::write(root.join("one"), "changed").unwrap();
         std::fs::write(root.join("new"), "new").unwrap();
         assert_eq!(published(root, true), unpublished(2, 0));
         commit(root, "two");
+        assert_eq!(published(root, true), unpublished(0, 1));
         std::fs::write(root.join("new"), "again").unwrap();
         assert_eq!(published(root, true), unpublished(1, 1), "both are said");
 
@@ -705,11 +720,31 @@ mod tests {
                 behind,
             })
         };
-        assert_eq!(published(root, true), branch("main", 1, 0));
-        // The repository's own default branch counts, whatever its name.
+        assert_eq!(published(root, true), branch(name, 1, 0));
+        git(root, &["update-ref", &target, "HEAD"]);
+        git(root, &["reset", "-q", "--hard", "HEAD~1"]);
+        assert_eq!(published(root, true), Ok(()), "{name} is only behind");
+        std::fs::write(root.join("one"), "changed").unwrap();
+        assert_eq!(published(root, true), unpublished(1, 0));
+        git(root, &["checkout", "-q", "--", "one"]);
+        std::fs::write(root.join("new"), "untracked").unwrap();
+        assert_eq!(published(root, true), unpublished(1, 0));
+        std::fs::remove_file(root.join("new")).unwrap();
+
+        commit(root, "diverged");
+        git(root, &["update-ref", "refs/remotes/origin/other", "HEAD"]);
+        assert_eq!(published(root, true), branch(name, 1, 1));
+        git(root, &["checkout", "-q", "--detach", &target]);
+        assert_eq!(published(root, true), Ok(()));
+        git(root, &["checkout", "-q", "--detach", "HEAD~1"]);
+        assert_eq!(published(root, true), branch(name, 0, 1));
+
+        git(root, &["checkout", "-qb", "feature"]);
+        assert_eq!(published(root, true), branch(name, 0, 1));
+        git(root, &["reset", "-q", "--hard", &target]);
+        assert_eq!(published(root, true), branch(name, 0, 0));
         default("feature");
         assert_eq!(published(root, true), Ok(()));
-        // An older checkout isn't what the cloud would work on.
         git(root, &["checkout", "-q", "--detach", "HEAD~1"]);
         assert_eq!(published(root, true), branch("feature", 0, 1));
     }

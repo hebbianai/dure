@@ -331,7 +331,7 @@ export const work: Record<string, string> = {
 	"work.place.why.commit": "hay 1 commit sin subir y la nube no lo vería.",
 	"work.place.why.commits": "hay {commits} commits sin subir y la nube no los vería.",
 	"work.place.why.filesAndCommits": "hay archivos modificados y commits sin subir y la nube no los vería.",
-	"work.place.why.branch": "la nube empieza desde {branch} y esta carpeta no está en su último commit.",
+	"work.place.why.branch": "la nube empieza desde {branch} y esta carpeta usa otra rama u otro commit.",
 	"work.place.why.account": "la cuenta “{account}” ya ejecutó este proyecto en la nube, pero Dure no puede elegirla por su cuenta. Para usarla, elígela junto con {cloud} al iniciar.",
 	"work.place.why.room": "ninguna cuenta que pueda ejecutar este proyecto en {cloud} tiene margen.",
 	"work.place.why.unmeasured": "Dure no sabe cuánto queda del plan de la cuenta, y una tarea que no envías tú a la nube nunca gasta uso de pago.",

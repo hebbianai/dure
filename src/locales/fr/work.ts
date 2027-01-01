@@ -331,7 +331,7 @@ export const work: Record<string, string> = {
 	"work.place.why.commit": "1 commit n'est pas poussé, le cloud ne le verrait donc pas.",
 	"work.place.why.commits": "{commits} commits ne sont pas poussés, le cloud ne les verrait donc pas.",
 	"work.place.why.filesAndCommits": "des fichiers modifiés et des commits ne sont pas poussés, le cloud ne les verrait donc pas.",
-	"work.place.why.branch": "le cloud part de {branch}, et ce dossier n'est pas à son dernier commit.",
+	"work.place.why.branch": "le cloud part de {branch}, et ce dossier utilise une autre branche ou un autre commit.",
 	"work.place.why.account": "le compte « {account} » a déjà exécuté ce projet dans le cloud, mais Dure ne peut pas le choisir de lui-même. Pour l'utiliser, choisissez-le avec {cloud} au démarrage.",
 	"work.place.why.room": "aucun compte capable d'exécuter ce projet dans {cloud} n'a de marge.",
 	"work.place.why.unmeasured": "Dure ne sait pas ce qu'il reste du forfait du compte, et une tâche que vous n'envoyez pas vous-même dans le cloud n'utilise jamais d'usage payant.",

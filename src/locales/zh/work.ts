@@ -331,7 +331,7 @@ export const work: Record<string, string> = {
 	"work.place.why.commit": "有 1 个提交未推送，云端看不到它。",
 	"work.place.why.commits": "有 {commits} 个提交未推送，云端看不到它们。",
 	"work.place.why.filesAndCommits": "有已更改的文件和提交未推送，云端看不到它们。",
-	"work.place.why.branch": "云端从 {branch} 开始，而此文件夹不在该分支的最新提交上。",
+	"work.place.why.branch": "云端从 {branch} 开始，而此文件夹使用的是其他分支或提交。",
 	"work.place.why.account": "账号“{account}”以前在云端运行过该项目，但 Dure 不能自行选择它。要使用它，请在启动时选择该账号和 {cloud}。",
 	"work.place.why.room": "能在 {cloud} 中运行该项目的账号都没有余量了。",
 	"work.place.why.unmeasured": "Dure 不知道该账号的套餐还剩多少用量；不是你亲自发送到云端的任务绝不会使用付费用量。",

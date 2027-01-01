@@ -331,7 +331,7 @@ export const work: Record<string, string> = {
 	"work.place.why.commit": "커밋 1개가 푸시되지 않아 클라우드에서 볼 수 없습니다.",
 	"work.place.why.commits": "커밋 {commits}개가 푸시되지 않아 클라우드에서 볼 수 없습니다.",
 	"work.place.why.filesAndCommits": "바뀐 파일과 커밋이 푸시되지 않아 클라우드에서 볼 수 없습니다.",
-	"work.place.why.branch": "클라우드는 {branch}에서 시작하는데, 이 폴더는 그 브랜치의 최신 커밋이 아닙니다.",
+	"work.place.why.branch": "클라우드는 {branch}에서 시작하는데, 이 폴더는 다른 브랜치나 커밋을 사용합니다.",
 	"work.place.why.account": "“{account}” 계정이 전에 이 프로젝트를 클라우드에서 실행했지만 Dure가 알아서 고를 수는 없습니다. 쓰려면 시작할 때 이 계정과 {cloud}를 직접 고르세요.",
 	"work.place.why.room": "이 프로젝트를 {cloud}에서 실행할 수 있는 계정 중 사용량이 남은 계정이 없습니다.",
 	"work.place.why.unmeasured": "계정의 요금제에 남은 사용량을 알 수 없습니다. 직접 클라우드로 보내지 않은 작업에는 추가 요금이 드는 사용량을 쓰지 않습니다.",

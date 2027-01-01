@@ -20,6 +20,13 @@ fn git(root: &Path, arguments: &[&str]) {
     assert!(done.success(), "{arguments:?}");
 }
 
+fn publish_main(folder: &Path) {
+    git(folder, &["branch", "-M", "main"]);
+    git(folder, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let head = "refs/remotes/origin/HEAD";
+    git(folder, &["symbolic-ref", head, "refs/remotes/origin/main"]);
+}
+
 async fn place(state: &ServiceState, key: &str, provider: &str, login: &Value) -> Value {
     ask_place(state, key, provider, login, json!({})).await
 }
@@ -230,9 +237,7 @@ async fn a_start_from_the_phone_follows_the_choice() {
         folder,
         &["remote", "add", "origin", "https://github.com/owner/name"],
     );
-    git(folder, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    let head = "refs/remotes/origin/HEAD";
-    git(folder, &["symbolic-ref", head, "refs/remotes/origin/main"]);
+    publish_main(folder);
     let earlier = json!({ "worktree": { "kind": "cloud", "environmentId": "ws~asenvcfg_saved" },
         "executionProfile": login, "interactionPreference": null });
     apply_registered_child(&state, earlier, Some("First")).await;
@@ -355,8 +360,7 @@ async fn a_phone_starts_a_refused_task_here_only_with_proof() {
     }
 }
 
-/// A task goes to Codex Cloud once the cloud sees the project as it is here
-/// and an earlier task of the project ran there with the same login.
+/// Codex Cloud needs a published checkout and a prior run with the same login.
 #[tokio::test]
 async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
     let (root, mut state, _, _) = backend().await;
@@ -389,9 +393,7 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
     let unpublished = place(&state, "a", "codex", &login).await;
     assert_eq!(unpublished["why"]["reason"], "unpublished");
     assert_eq!(unpublished["why"]["files"], 0);
-    git(folder, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    let head = "refs/remotes/origin/HEAD";
-    git(folder, &["symbolic-ref", head, "refs/remotes/origin/main"]);
+    publish_main(folder);
     assert_eq!(place(&state, "a", "codex", &login).await, why("unused"));
 
     let child = apply_registered_child(
@@ -431,6 +433,8 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
     assert_eq!(sent["kind"], "cloud");
     assert_eq!(sent["setFor"], "owner/name");
     assert_eq!(sent["leftPercent"], 60);
+    let current = place(&state, "current", "codex", &login).await;
+    assert_eq!(current["kind"], "cloud");
     // The choice publishes nothing: a commit that isn't on GitHub stays here.
     git(folder, &["config", "user.name", "Dure QA"]);
     git(folder, &["config", "user.email", "qa@example.invalid"]);
@@ -440,7 +444,9 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
         unnamed(&state, "a", &login).await,
         json!({ "kind": "here", "why": unpushed })
     );
+    git(folder, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     git(folder, &["reset", "-q", "--soft", "HEAD~1"]);
+    assert_eq!(place(&state, "behind", "codex", &login).await, current);
     // New asks nothing where the answer is yes.
     assert_eq!(offer(&state, "codex", &login, true).await, Value::Null);
     // An agent's own worktree in the project is another checkout: what is only
