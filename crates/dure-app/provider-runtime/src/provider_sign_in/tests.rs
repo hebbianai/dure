@@ -2,11 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-#[cfg(unix)]
 use std::time::Duration;
 
 use dure_app_sqlite::SqliteDomainStore;
@@ -116,9 +113,9 @@ fn target(provider_id: &str, directory: &str) -> SignInTarget {
     }
 }
 
-#[cfg(unix)]
 fn launch(provider_id: &str, executable: PathBuf, home: &Path) -> SignInLaunch {
     // Production prepares every account as an owner-only directory.
+    #[cfg(unix)]
     fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
     let state_root = match provider_id {
         "antigravity" => "DURE_ANTIGRAVITY_CONFIG_DIR",
@@ -138,7 +135,6 @@ fn launch(provider_id: &str, executable: PathBuf, home: &Path) -> SignInLaunch {
     }
 }
 
-#[cfg(unix)]
 async fn start(
     sign_ins: &ProviderSignIns,
     provider_id: &str,
@@ -155,13 +151,11 @@ async fn start(
 }
 
 /// What names `sign_in` in a read, answer or cancel.
-#[cfg(unix)]
 fn id(sign_in: &ProviderSignInV1) -> (&str, &str) {
     (&sign_in.provider_id, sign_in.sign_in_id.as_deref().unwrap())
 }
 
 /// Reads until `done` holds, waiting for each change.
-#[cfg(unix)]
 async fn read_until(
     sign_ins: &ProviderSignIns,
     started: &ProviderSignInV1,
@@ -222,6 +216,50 @@ fn gone(pid: &str) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     false
+}
+
+/// npm installs Codex as a script, which Windows starts only through Node.
+#[cfg(windows)]
+#[tokio::test]
+async fn npms_codex_signs_an_account_in() {
+    let root = tempfile::tempdir().unwrap();
+    let executable = root
+        .path()
+        .join("npm/node_modules/@openai/codex/bin/codex.js");
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    let approved = root.path().join("approved");
+    let script = r#"
+const fs = require("fs"), path = require("path");
+console.log("1. Open this link in your browser and sign in to your account\n   https://auth.openai.com/codex/device\n\n2. Enter this one-time code (expires in 15 minutes)\n   ZML1-2ZVMR\n");
+setInterval(() => {
+  if (!fs.existsSync(APPROVED)) return;
+  fs.writeFileSync(path.join(process.env.CODEX_HOME, "auth.json"), "{}\n");
+  process.exit(0);
+}, 20);
+"#
+    .replace("APPROVED", &json!(approved).to_string());
+    fs::write(&executable, script).unwrap();
+    let login = root.path().join("codex-work");
+    dure_private_files::create_private_directory(&login).unwrap();
+
+    let sign_ins = ProviderSignIns::default();
+    let started = start(&sign_ins, "codex", "codex-work", executable, &login).await;
+    let waiting = read_until(&sign_ins, &started, |state| {
+        state.stage == SignInStageV1::Failed || state.code.is_some()
+    })
+    .await;
+    assert_eq!(waiting.failure, None);
+    assert_eq!(waiting.code.as_deref(), Some("ZML1-2ZVMR"));
+    fs::write(&approved, "").unwrap();
+    let ended = read_until(&sign_ins, &started, |state| {
+        !matches!(
+            state.stage,
+            SignInStageV1::Starting | SignInStageV1::WaitingForPerson
+        )
+    })
+    .await;
+    assert_eq!(ended.failure, None);
+    assert!(login.join("auth.json").is_file());
 }
 
 #[cfg(unix)]
