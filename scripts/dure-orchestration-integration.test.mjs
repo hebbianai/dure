@@ -1330,6 +1330,33 @@ describe("immutable generic orchestration integration", () => {
       expect(fs.readFileSync(copy, "utf8")).toBe(content);
     });
 
+    it("leaves a file as it is where its copy can't be kept from others, and says only that", () => {
+      const root = fixture();
+      const run = (action) => mutateOrchestrationIntegrations({
+        action, cliScriptPath: CLI, channel: "stable", homeDirectory: root, global: true, approval: true,
+      });
+      let stands = "closed";
+      vi.spyOn(location, "closeToOthers").mockImplementation((where, { made }) =>
+        made && where.includes("hooks.json") ? "unknown" : made ? "closed" : stands);
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+      run("install");
+      const codex = (entries) => entries.filter(([name]) => name.includes(".codex"));
+      const before = codex(everything(root));
+      stands = "changeable";
+      let said = "";
+      try {
+        run("uninstall");
+      } catch (error) {
+        said = error.message;
+      }
+      const file = inHome(root, ".codex/hooks.json");
+      expect(said.startsWith(`${file} wasn't changed: Dure couldn't keep other accounts out of ${file}.as-it-was-`)).toBe(true);
+      expect(codex(everything(root))).toEqual(before);
+      expect(folders(root)).toEqual([]);
+      // Claude's were out before.
+      expect(fs.readFileSync(inHome(root, ".claude.json"), "utf8")).not.toContain("dure-orchestration");
+    });
+
     it("asks nothing for a project's own install, or on another system", () => {
       const root = fixture();
       const asked = vi.spyOn(location, "closeToOthers").mockReturnValue("changeable");

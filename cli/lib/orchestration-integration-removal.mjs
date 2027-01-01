@@ -463,7 +463,7 @@ function keepingOthersAccess(files, work) {
       const folder = `${file}${AS_IT_WAS}${process.pid}-${crypto.randomUUID()}`;
       fs.mkdirSync(folder);
       inPlace.set(file, { folder, copy: path.join(folder, path.basename(file)), hasCopy: false, isWhole: true });
-      closeMadeFolder(folder);
+      closeMadeFolder(folder, file);
     }
     return work(inPlace);
   } finally {

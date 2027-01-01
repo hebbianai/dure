@@ -89,10 +89,11 @@ export function assertSafeTarget(targetPath, providerRoot, explicitRoot) {
 export const othersMayChange = (file) => process.platform === "win32" && fs.existsSync(file) &&
   closeToOthers(file, { file: true, readable: true }) === "changeable";
 
-/** Closes the empty `folder` Dure just made to other accounts of a Windows computer. */
-export function closeMadeFolder(folder) {
+/** Closes the empty `folder` Dure just made for a copy of `file` to other
+ * accounts of a Windows computer. */
+export function closeMadeFolder(folder, file) {
   if (process.platform !== "win32" || closeToOthers(folder, { made: true }) === "closed") return;
-  throw new Error(`nothing was removed: Dure couldn't keep other accounts out of ${folder}`);
+  throw new Error(`${file} wasn't changed: Dure couldn't keep other accounts out of ${folder}, where it keeps a copy meanwhile`);
 }
 
 /**
