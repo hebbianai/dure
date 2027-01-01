@@ -415,8 +415,7 @@ pub(super) fn settle_code(
         outcome != Withdrawal::Redeemed && invited.unwrap_or(outcome == Withdrawal::Withdrawn);
     if left {
         removed.begin(RemovedPhone::code(device_id));
-        // The hub already withdrew any unused registration from an older
-        // app. A connected phone would have answered Redeemed.
+        // A code is in no list, so there is nothing to save.
         removed.is_cut(device_id, Cut::Saved);
     }
     // Until this is written down, the open code stands for it at the next start.
