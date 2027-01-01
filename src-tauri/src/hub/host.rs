@@ -311,15 +311,15 @@ fn show_widths(app: &AppHandle, widths: Option<Snapshot>) {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::super::backend_hub::script::status;
     use super::*;
-    use std::os::unix::net::UnixStream;
     use dure_hub_protocol::{frame, HubGitStatusResult};
     use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
     use dure_phone_hub::roundtrip::RoundTrip as _;
     use dure_phone_hub::screen_link::server_messages::ServerMessages;
+    use dure_phone_hub::screen_link::test_link;
     use dure_phone_hub::screen_link::wire::{
         self, RemoteAttachAnswer, RemoteAttachRequest, RoundTripRequest,
     };
@@ -462,7 +462,7 @@ mod tests {
                 screen.serves().iter().any(|kind| kind == serves),
                 "{serves}"
             );
-            let (mut hub, stream) = UnixStream::pair().unwrap();
+            let (mut hub, stream) = test_link::pair();
             hub.write_all(question).unwrap();
             screen.answer(serves, stream);
             hub

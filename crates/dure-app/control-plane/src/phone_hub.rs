@@ -1137,7 +1137,9 @@ impl PhoneHubService {
             STATUS => {
                 expect_schema(body)?;
                 self.open_home(hosting);
-                hosting.screen.listen();
+                if PHONES {
+                    hosting.screen.listen();
+                }
                 Ok(status(hosting, &self.push))
             }
             ENABLE | START_OVER if !PHONES => {
@@ -1607,7 +1609,9 @@ impl PhoneHubService {
         let (kept, switch) = (Arc::clone(&hosting.kept), hosting.kept_switch());
         let _ = tokio::task::spawn_blocking(move || kept.follow(switch)).await;
         self.open_home(&mut hosting);
-        hosting.screen.listen();
+        if PHONES {
+            hosting.screen.listen();
+        }
         self.refresh_team(&mut hosting).await;
         let mut hosted = self.hosting.lock().await;
         self.hold_readers(Some(&hosting));

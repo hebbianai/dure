@@ -10,8 +10,9 @@
 //!   person's home folder, or in a temporary folder only this account can
 //!   write to; never in Dure's home, and never through a part whose name
 //!   starts with a dot;
-//! - a plain file of this account with one name, through no link from `/` on:
-//!   an agent can put one where its folder was;
+//! - a plain file of this account with one name, through no link from `/` on,
+//!   or from its drive or share on Windows: an agent can put one where its
+//!   folder was;
 //! - once, as the answer first comes in: later the file at the path may be
 //!   another one.
 //!
@@ -24,6 +25,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -31,7 +33,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dure_app::DomainStore as _;
-use dure_private_files::{Entry, FileId, open_owned_file_judged};
+use dure_private_files::{Entry, FileId, check_file_name, open_owned_file_judged};
 use dure_team::file::{MAX_FILE_BYTES, MAX_FILE_NAME_BYTES, check_named};
 use dure_team::id::{AttachmentId, ClientId};
 use dure_team_sqlite::Staged;
@@ -404,6 +406,9 @@ struct Places {
     /// The folders for temporary files. Others can put things in some, such
     /// as the shared `/tmp`.
     temporary: Vec<PathBuf>,
+    /// On Windows, what an agent may call these places, each with the name the
+    /// disk keeps for it.
+    called: Vec<(PathBuf, PathBuf)>,
     /// The person's home folder: no place, though one may be in it.
     home: FileId,
     /// Nothing in it is sent, wherever it is.
@@ -414,25 +419,92 @@ struct Places {
 #[derive(Debug, Eq, PartialEq)]
 struct Found {
     path: PathBuf,
-    /// How deep its place is below `/`.
+    /// How deep its place is below `/`, its drive or its share.
     place: usize,
     /// The same of the temporary folder it is in.
     temporary: Option<usize>,
 }
 
-/// `path` by the name that goes through none of the links macOS keeps at `/`.
+/// `path` by the name that goes through none of the links macOS keeps at `/`,
+/// and on Windows without the prefix of a long path where it needs none.
 fn real(path: &Path) -> PathBuf {
     let linked =
         cfg!(target_os = "macos") && (path.starts_with("/tmp") || path.starts_with("/var"));
     match path.strip_prefix("/") {
         Ok(below) if linked => Path::new("/private").join(below),
-        _ => path.to_path_buf(),
+        _ => dunce::simplified(path).to_path_buf(),
     }
 }
 
-/// How many folders below `/` it is.
+/// A path on a drive as Git Bash writes it on Windows: `/c/work` for `C:\work`.
+fn of_git_bash(path: &Path) -> Option<PathBuf> {
+    let mut parts = path.components();
+    let (Component::RootDir, Component::Normal(drive)) = (parts.next()?, parts.next()?) else {
+        return None;
+    };
+    let drive = drive.to_str()?;
+    let is_drive = drive.len() == 1 && drive.starts_with(|name: char| name.is_ascii_alphabetic());
+    is_drive.then(|| Path::new(&format!("{drive}:\\")).join(parts.as_path()))
+}
+
+/// `folder` by the names the disk keeps: where the account's name is long,
+/// Windows gives `%TEMP%`, and with it a project in there, with a short one
+/// (`PERSON~1`). Only short names may differ. Where a link leads to it, it stays
+/// as it is, and the walk refuses the link.
+fn in_full(folder: &Path) -> PathBuf {
+    // Without a separator at its end, which could ask for what is behind a link.
+    let folder: PathBuf = folder.components().collect();
+    let kept = through_no_link(&folder).and_then(|seen| long_name(&folder, seen));
+    kept.unwrap_or(folder)
+}
+
+/// Which folder is at `folder`, if no link leads to it.
+fn through_no_link(folder: &Path) -> Option<FileId> {
+    let plain = |folder: &Path| Entry::at(folder).ok().filter(|entry| !entry.is_link());
+    let seen = plain(folder)?.id();
+    folder
+        .ancestors()
+        .all(|folder| plain(folder).is_some())
+        .then_some(seen)
+}
+
+/// The long name of `folder`, as long as it is still the one that was `seen`:
+/// a link can have been put in its place since.
+fn long_name(folder: &Path, seen: FileId) -> Option<PathBuf> {
+    let kept = dunce::canonicalize(folder).ok()?;
+    let is_short = |part: &OsStr| part.as_encoded_bytes().contains(&b'~');
+    let mut parts = folder.components().zip(kept.components());
+    let only_longer = folder.components().count() == kept.components().count()
+        && parts.all(|(given, kept)| {
+            is_short(given.as_os_str()) || same_name(given.as_os_str(), kept.as_os_str())
+        });
+    let found = Entry::at(&kept).ok()?;
+    (only_longer && !found.is_link() && found.id() == seen).then_some(kept)
+}
+
+/// How many folders below `/`, its drive or its share it is.
 fn depth(path: &Path) -> usize {
-    path.components().count().saturating_sub(1)
+    let named = |part: &Component<'_>| matches!(part, Component::Normal(_));
+    path.components().filter(named).count()
+}
+
+/// Whether two names are one, on Windows in any case.
+fn same_name(one: &OsStr, other: &OsStr) -> bool {
+    match (one.to_str(), other.to_str()) {
+        (Some(one), Some(other)) if cfg!(windows) => one.to_lowercase() == other.to_lowercase(),
+        _ => one == other,
+    }
+}
+
+/// What of `path` is below `folder`, by its words alone.
+fn below<'a>(path: &'a Path, folder: &Path) -> Option<&'a Path> {
+    let mut parts = path.components();
+    for part in folder.components() {
+        if !same_name(parts.next()?.as_os_str(), part.as_os_str()) {
+            return None;
+        }
+    }
+    Some(parts.as_path())
 }
 
 impl Places {
@@ -440,7 +512,10 @@ impl Places {
     /// in them.
     fn of(allowed: &Allowed) -> Option<Self> {
         let home = crate::person_home::folder()?;
-        let temporary = [std::env::temp_dir(), PathBuf::from("/tmp")];
+        let mut temporary = vec![std::env::temp_dir()];
+        if cfg!(not(windows)) {
+            temporary.push(PathBuf::from("/tmp"));
+        }
         Self::among(
             allowed.working.as_deref(),
             &temporary,
@@ -455,14 +530,30 @@ impl Places {
         home: &Path,
         dure_home: &Path,
     ) -> Option<Self> {
-        let in_full = std::fs::canonicalize(home).ok()?;
+        let homes = [dunce::canonicalize(home).ok()?, real(home)];
+        let mut called = Vec::new();
+        let mut place = |folder: &Path| {
+            let given = real(folder);
+            if !cfg!(windows) {
+                return given;
+            }
+            let kept = in_full(&given);
+            called.push((given, kept.clone()));
+            kept
+        };
         // A working folder that holds the home folder is no work's.
-        let working = working.map(real).filter(|folder| {
-            folder.is_absolute() && !in_full.starts_with(folder) && !real(home).starts_with(folder)
+        let working = working.map(&mut place).filter(|folder| {
+            folder.is_absolute() && homes.iter().all(|home| below(home, folder).is_none())
         });
+        let temporary: Vec<_> = temporary.iter().map(|folder| place(folder)).collect();
+        if let Some(kept) = temporary.first().filter(|_| cfg!(windows)) {
+            // In Git Bash `/tmp` is the person's temporary folder.
+            called.push((PathBuf::from("/tmp"), kept.clone()));
+        }
         Some(Self {
             working,
-            temporary: temporary.iter().map(|folder| real(folder)).collect(),
+            temporary,
+            called,
             home: Entry::behind(home).ok()?.id(),
             dure_home: Entry::behind(dure_home).ok()?.id(),
         })
@@ -470,9 +561,15 @@ impl Places {
 
     /// Which place `path` is in, by its words alone.
     fn find(&self, path: &str) -> Result<Found, NotSent> {
-        let path = Path::new(path);
+        let path = real(Path::new(path));
+        let path = of_git_bash(&path).filter(|_| cfg!(windows)).unwrap_or(path);
+        let called = self.called.iter();
+        let kept = called
+            .filter_map(|(called, kept)| Some((depth(called), kept.join(below(&path, called)?))))
+            .max_by_key(|(depth, _)| *depth);
+        let path = kept.map_or(path, |(_, kept)| kept);
         let path = if path.is_absolute() {
-            real(path)
+            path
         } else {
             let working = self.working.as_ref().ok_or(NotSent::Outside)?;
             working.join(path)
@@ -481,27 +578,35 @@ impl Places {
         if path.components().any(up) {
             return Err(NotSent::Outside);
         }
-        let place = self
+        let (place, below_it) = self
             .working
             .iter()
             .chain(&self.temporary)
-            .filter(|place| path.starts_with(place))
-            .max_by_key(|place| depth(place))
+            .filter_map(|place| Some((place, below(&path, place)?)))
+            .max_by_key(|(place, _)| depth(place))
             .ok_or(NotSent::Outside)?;
-        let below = path.strip_prefix(place).map_err(|_| NotSent::Outside)?;
         let hidden = |part: Component<'_>| part.as_os_str().as_encoded_bytes().starts_with(b".");
-        if below.components().any(hidden) {
+        if below_it.components().any(hidden) {
             return Err(NotSent::Hidden);
         }
-        if below.as_os_str().is_empty() {
+        // Windows reads some names as another one or as a device. With those go a
+        // few that no file of a person's may have either, such as one that starts
+        // with a space.
+        let taken_as_written = |part: Component<'_>| {
+            let name = part.as_os_str().to_str();
+            name.is_some_and(|name| check_file_name(name).is_ok())
+        };
+        if below_it.as_os_str().is_empty()
+            || (cfg!(windows) && !below_it.components().all(taken_as_written))
+        {
             return Err(NotSent::NotPlain);
         }
         let temporary = self.temporary.iter();
-        let temporary = temporary.filter(|folder| path.starts_with(folder));
+        let temporary = temporary.filter(|folder| below(&path, folder).is_some());
         Ok(Found {
             place: depth(place),
             temporary: temporary.map(|folder| depth(folder)).max(),
-            path,
+            path: place.join(below_it),
         })
     }
 }
@@ -532,9 +637,9 @@ impl Found {
             }
             Ok(())
         };
-        let root = Path::new("/");
-        let below = self.path.strip_prefix(root).map_err(|_| NotSent::Outside)?;
-        let file = open_owned_file_judged(root, below, judge);
+        let named = |part: &Component<'_>| matches!(part, Component::Normal(_));
+        let (below, root): (PathBuf, PathBuf) = self.path.components().partition(named);
+        let file = open_owned_file_judged(&root, &below, judge);
         let file = file.map_err(|error| match (why.get(), error.kind()) {
             (Some(why), _) => why,
             (None, io::ErrorKind::NotFound) => NotSent::Missing,
@@ -572,11 +677,11 @@ impl Found {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use dure_private_files::{create_private_directory, link_folder};
     use std::fs;
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     /// A person's home, Dure's home in it, a project and a shared temporary
     /// folder.
@@ -589,11 +694,11 @@ mod tests {
         fn new() -> Self {
             let base = tempfile::tempdir().unwrap();
             let root = dunce::canonicalize(base.path()).unwrap();
-            for folder in ["home/dure", "home/project/out", "shared/mine"] {
+            for folder in ["home/dure", "home/project/out", "shared"] {
                 fs::create_dir_all(root.join(folder)).unwrap();
             }
-            mode(&root.join("shared"), 0o1777);
-            mode(&root.join("shared/mine"), 0o700);
+            for_others(&root.join("shared"), true);
+            create_private_directory(&root.join("shared/mine")).unwrap();
             Self { _base: base, root }
         }
 
@@ -618,8 +723,34 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Lets every account put things in `folder`, or only this one.
+    fn for_others(folder: &Path, open: bool) {
+        #[cfg(unix)]
+        mode(folder, if open { 0o1777 } else { 0o700 });
+        #[cfg(windows)]
+        {
+            let change = if open {
+                ["/grant", "*S-1-1-0:(OI)(CI)M"]
+            } else {
+                ["/remove:g", "*S-1-1-0"]
+            };
+            let mut icacls = std::process::Command::new("icacls");
+            let done = icacls.arg(folder).args(change).output().unwrap();
+            assert!(done.status.success(), "{done:?}");
+        }
+    }
+
+    fn link_file(target: &str, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(target, link).unwrap();
     }
 
     fn open(places: &Places, path: &str) -> Result<(), NotSent> {
@@ -639,8 +770,11 @@ mod tests {
         assert_eq!(computer.open("out"), Err(NotSent::NotPlain));
         fs::write(computer.path("home/project/empty"), "").unwrap();
         assert_eq!(computer.open("empty"), Err(NotSent::Empty));
-        computer.write("home/project/a:b.png");
-        assert_eq!(computer.open("a:b.png"), Err(NotSent::Named));
+        #[cfg(unix)]
+        {
+            computer.write("home/project/a:b.png");
+            assert_eq!(computer.open("a:b.png"), Err(NotSent::Named));
+        }
         let large = File::create(computer.path("home/project/large")).unwrap();
         large.set_len(MAX_FILE_BYTES + 1).unwrap();
         assert_eq!(computer.open("large"), Err(NotSent::TooLarge));
@@ -725,8 +859,8 @@ mod tests {
     fn a_link_or_a_second_name_is_refused() {
         let computer = Computer::new();
         let secret = computer.write("home/notes.txt");
-        symlink(&secret, computer.path("home/project/link.txt")).unwrap();
-        symlink(computer.path("home"), computer.path("home/project/up")).unwrap();
+        link_file(&secret, &computer.path("home/project/link.txt"));
+        link_folder(&computer.path("home"), &computer.path("home/project/up")).unwrap();
         fs::hard_link(&secret, computer.path("home/project/second.txt")).unwrap();
         for path in ["link.txt", "up/notes.txt", "second.txt"] {
             assert_eq!(computer.open(path), Err(NotSent::NotPlain), "{path}");
@@ -746,7 +880,7 @@ mod tests {
             fs::create_dir_all(computer.path(working)).unwrap();
             let places = computer.places(working);
             fs::rename(computer.path(swapped), computer.path("home/before")).unwrap();
-            symlink(computer.path("home/keys"), computer.path(swapped)).unwrap();
+            link_folder(&computer.path("home/keys"), &computer.path(swapped)).unwrap();
             assert_eq!(open(&places, "id"), Err(NotSent::NotPlain), "{working}");
             fs::remove_dir_all(computer.path("home/before")).unwrap();
         }
@@ -757,26 +891,35 @@ mod tests {
         let computer = Computer::new();
         let loose = computer.write("shared/chart.png");
         assert_eq!(computer.open(&loose), Err(NotSent::Shared));
-        fs::create_dir_all(computer.path("shared/open/inner")).unwrap();
+        create_private_directory(&computer.path("shared/open")).unwrap();
+        create_private_directory(&computer.path("shared/open/inner")).unwrap();
         let inner = computer.write("shared/open/inner/chart.png");
-        for (bits, expected) in [
-            (0o777, Err(NotSent::Shared)),
-            (0o770, Err(NotSent::Shared)),
-            (0o755, Ok(())),
-        ] {
-            mode(&computer.path("shared/open"), bits);
-            assert_eq!(computer.open(&inner), expected, "{bits:o}");
+        let folder = computer.path("shared/open");
+        let check = |expected: Result<(), NotSent>, how: &str| {
+            assert_eq!(computer.open(&inner), expected, "{how}");
             // The same for an agent that works there.
             let places = computer.places("shared/open/inner");
-            assert_eq!(open(&places, "chart.png"), expected, "{bits:o}");
+            assert_eq!(open(&places, "chart.png"), expected, "{how}");
+        };
+        for_others(&folder, true);
+        check(Err(NotSent::Shared), "open");
+        for_others(&folder, false);
+        check(Ok(()), "closed");
+        #[cfg(unix)]
+        {
+            mode(&folder, 0o770);
+            check(Err(NotSent::Shared), "770");
+            mode(&folder, 0o755);
+            check(Ok(()), "755");
         }
         let places = computer.places("shared");
         assert_eq!(open(&places, "chart.png"), Err(NotSent::Shared));
         // This account's own temporary folder, as `$TMPDIR` is on macOS.
-        mode(&computer.path("shared"), 0o700);
+        for_others(&computer.path("shared"), false);
         assert_eq!(computer.open(&loose), Ok(()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn both_names_of_the_shared_temporary_folder_are_one() {
         let computer = Computer::new();
@@ -838,7 +981,10 @@ mod tests {
     fn a_file_in_the_real_temporary_folders_is_found_by_every_name() {
         let computer = Computer::new();
         let (home, dure_home) = (computer.path("home"), computer.path("home/dure"));
-        let temporary = [std::env::temp_dir(), PathBuf::from("/tmp")];
+        let mut temporary = vec![std::env::temp_dir()];
+        if cfg!(unix) {
+            temporary.push(PathBuf::from("/tmp"));
+        }
         let places = Places::among(None, &temporary, &home, &dure_home).unwrap();
         for folder in &temporary {
             // Only this account can write to it, as `mktemp -d` makes one.
@@ -853,6 +999,185 @@ mod tests {
                 .map(|folder| open(&places, folder.join("chart.png").to_str().unwrap()));
             fs::remove_dir_all(&named).unwrap();
             assert_eq!(opened, [Ok(()), Ok(())], "{named:?} {in_full:?}");
+        }
+    }
+
+    /// `path` as Git Bash writes it, in other letters, and with slashes.
+    #[cfg(windows)]
+    fn other_ways(path: &str) -> [String; 4] {
+        let (drive, below) = path.split_once(":\\").unwrap();
+        let below = below.replace('\\', "/");
+        [
+            format!("/{}/{below}", drive.to_lowercase()),
+            format!("{drive}:/{below}"),
+            path.to_uppercase(),
+            // Behind this prefix Windows takes no `/`.
+            format!(r"\\?\{}", path.replace('/', "\\")),
+        ]
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_is_found_however_an_agent_on_windows_writes_it() {
+        let computer = Computer::new();
+        let whole = computer.write("home/project/out/chart.png");
+        let notes = computer.write("home/notes.txt");
+        for path in other_ways(&whole) {
+            assert_eq!(computer.open(&path), Ok(()), "{path}");
+        }
+        assert_eq!(computer.open("OUT\\Chart.PNG"), Ok(()));
+        for path in other_ways(&notes) {
+            assert_eq!(computer.open(&path), Err(NotSent::Outside), "{path}");
+        }
+        // Git Bash's name for the temporary folder, and a short name of it.
+        let shared = computer.path("shared");
+        computer.write("shared/mine/chart.png");
+        assert_eq!(computer.open("/tmp/mine/chart.png"), Ok(()));
+        assert_eq!(
+            computer.open("/tmp/../home/notes.txt"),
+            Err(NotSent::Outside)
+        );
+        let long = computer.path("a long name for a folder");
+        fs::rename(&shared, &long).unwrap();
+        let Some(short) = short_name(&long) else {
+            return; // this drive keeps none
+        };
+        let (home, dure_home) = (computer.path("home"), computer.path("home/dure"));
+        let places = Places::among(None, std::slice::from_ref(&short), &home, &dure_home).unwrap();
+        for folder in [&short, &long] {
+            let chart = folder.join("mine").join("chart.png");
+            assert_eq!(open(&places, chart.to_str().unwrap()), Ok(()), "{chart:?}");
+        }
+        // A project in there, which the agent's start names by the short name.
+        computer.write("a long name for a folder/mine/out.txt");
+        let (working, shared) = (short.join("mine"), std::slice::from_ref(&short));
+        let places = Places::among(Some(&working), shared, &home, &dure_home).unwrap();
+        for path in [
+            "out.txt",
+            working.join("out.txt").to_str().unwrap(),
+            long.join("mine").join("out.txt").to_str().unwrap(),
+        ] {
+            assert_eq!(open(&places, path), Ok(()), "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_short_name_does_not_send_what_is_hidden() {
+        let computer = Computer::new();
+        let git = computer.path("home/project/.git");
+        fs::create_dir_all(&git).unwrap();
+        computer.write("home/project/.git/config");
+        let env = computer.write("home/project/.environment");
+        for (hidden, below) in [(git.as_path(), "/config"), (Path::new(&env), "")] {
+            let Some(short) = short_name(hidden) else {
+                return; // this drive keeps none
+            };
+            let short = short.file_name().unwrap().to_str().unwrap();
+            assert!(!short.starts_with('.'), "{short}");
+            let short = format!("{short}{below}");
+            assert_eq!(computer.open(&short), Err(NotSent::NotPlain), "{short}");
+        }
+    }
+
+    /// The name of `path` in eight letters, if its drive keeps one.
+    #[cfg(windows)]
+    fn short_name(path: &Path) -> Option<PathBuf> {
+        use std::os::windows::process::CommandExt as _;
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.raw_arg(format!(
+            r#"/d /c for %i in ("{}") do @echo %~si"#,
+            path.display()
+        ));
+        let said = String::from_utf8(cmd.output().unwrap().stdout).unwrap();
+        let short = PathBuf::from(said.trim());
+        assert!(short.exists(), "{said}");
+        (short.file_name() != path.file_name()).then_some(short)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_name_windows_reads_as_another_is_not_sent() {
+        let computer = Computer::new();
+        let whole = computer.write("home/project/chart.png");
+        fs::write(format!("{whole}:hidden"), "hidden").unwrap();
+        for path in [
+            "chart.png.",
+            "chart.png ",
+            "chart.png:hidden",
+            "chart.png::$DATA",
+            "NUL",
+            "out\\COM1.txt",
+        ] {
+            // By its words alone, before the disk is asked.
+            let found = computer.places("home/project").find(path);
+            assert_eq!(found, Err(NotSent::NotPlain), "{path}");
+        }
+        for path in [
+            "C:chart.png",
+            "\\chart.png",
+            r"\\.\NUL",
+            r"\\?\GLOBALROOT\chart.png",
+            r"\\server\share\chart.png",
+        ] {
+            assert_eq!(computer.open(path), Err(NotSent::Outside), "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_link_to_the_temporary_folder_is_not_followed() {
+        let computer = Computer::new();
+        computer.write("home/project/chart.png");
+        let link = computer.path("temporary");
+        link_folder(&computer.path("home/project"), &link).unwrap();
+        let (home, dure_home) = (computer.path("home"), computer.path("home/dure"));
+        // As Windows gives `%TEMP%`, and without the separator at its end.
+        for given in [link.join(""), link.clone()] {
+            let places = Places::among(None, &[given], &home, &dure_home).unwrap();
+            for path in [link.join("chart.png").to_str().unwrap(), "/tmp/chart.png"] {
+                assert_eq!(open(&places, path), Err(NotSent::NotPlain), "{path}");
+            }
+            let behind = computer.path("home/project/chart.png");
+            let behind = open(&places, behind.to_str().unwrap());
+            assert_eq!(behind, Err(NotSent::Outside));
+        }
+    }
+
+    #[test]
+    fn a_folder_swapped_for_a_link_between_two_looks_is_not_followed() {
+        let computer = Computer::new();
+        // With a `~` its name may be a short one, of any folder beside it.
+        let (folder, beside) = (computer.path("work~1"), computer.path("beside"));
+        for folder in [&folder, &beside] {
+            fs::create_dir(folder).unwrap();
+        }
+        let seen = through_no_link(&folder).unwrap();
+        assert_eq!(long_name(&folder, seen), Some(folder.clone()));
+        fs::remove_dir(&folder).unwrap();
+        link_folder(&beside, &folder).unwrap();
+        assert_eq!(long_name(&folder, seen), None);
+        assert_eq!(through_no_link(&folder), None);
+        assert_eq!(in_full(&folder.join("")), folder);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_home_folder_by_another_name_is_no_working_folder() {
+        let computer = Computer::new();
+        computer.write("home/notes.txt");
+        let (home, dure_home) = (computer.path("home"), computer.path("home/dure"));
+        let refused = |other: &Path, home: &Path, dure_home: &Path| {
+            let places = Places::among(Some(other), &[], home, dure_home).unwrap();
+            // By its words alone, before the disk is asked.
+            assert_eq!(places.find("notes.txt"), Err(NotSent::Outside), "{other:?}");
+        };
+        let other = PathBuf::from(home.to_str().unwrap().to_uppercase());
+        refused(&other, &home, &dure_home);
+        let long = computer.path("a person with a long name");
+        fs::rename(&home, &long).unwrap();
+        if let Some(short) = short_name(&long) {
+            refused(&short, &long, &long.join("dure"));
         }
     }
 

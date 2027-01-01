@@ -101,7 +101,7 @@ impl Answers for Desktop {
         }
     }
 
-    fn answer(&self, serves: &str, stream: UnixStream) {
+    fn answer(&self, serves: &str, stream: LinkStream) {
         match serves {
             wire::SERVER_MESSAGES => server_messages::answer_request(stream, self.0.as_ref()),
             wire::SERVER_MESSAGES_WATCH => server_messages::answer_watch(stream, self.0.as_ref()),
@@ -225,7 +225,7 @@ fn an_app_is_told_what_a_phone_reads_only_where_it_takes_that() {
             serves.push(wire::SERVER_MESSAGES_READS.into());
             serves
         }
-        fn answer(&self, serves: &str, stream: UnixStream) {
+        fn answer(&self, serves: &str, stream: LinkStream) {
             self.0.answer(serves, stream);
         }
         fn remote_rows(&self, host_id: &str, within: Duration) -> Result<ListedBox, String> {
@@ -267,7 +267,7 @@ fn a_targeted_reply_on_a_server_goes_only_to_an_app_that_checks_answers() {
             serves.push(wire::SERVER_MESSAGES_ANSWERS.into());
             serves
         }
-        fn answer(&self, serves: &str, stream: UnixStream) {
+        fn answer(&self, serves: &str, stream: LinkStream) {
             self.0.answer(serves, stream);
         }
         fn remote_rows(&self, host_id: &str, within: Duration) -> Result<ListedBox, String> {
@@ -618,7 +618,7 @@ fn a_secret_for_another_computer_stops_here_before_the_app_or_ssh() {
         fn serves(&self) -> Vec<String> {
             self.0.serves()
         }
-        fn answer(&self, serves: &str, stream: UnixStream) {
+        fn answer(&self, serves: &str, stream: LinkStream) {
             self.1.fetch_add(1, Ordering::SeqCst);
             self.0.answer(serves, stream);
         }

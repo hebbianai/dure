@@ -119,6 +119,23 @@ async fn windows_registers_no_phone_ahead() {
     let body = json!({ "schemaVersion": 1, "label": "phone" });
     let refused = service.dispatch(PAIR, &body).await.unwrap_err();
     assert_eq!(refused.code, CODES_ONLY);
+
+/// While phones can't come to a computer, nothing is opened there for an app to
+/// attach to: neither as the backend starts to host nor when it is asked.
+#[tokio::test]
+async fn an_app_has_somewhere_to_attach_only_where_phones_can_come() {
+    let dure_home = crate::fixture_files::private_root();
+    let service = hosting(dure_home.path()).await;
+    let opened = {
+        let hosting = service.hosting.lock().await;
+        hosting.as_ref().unwrap().screen.status() != Value::Null
+    };
+    assert_eq!(opened, PHONES);
+    for _ in 0..2 {
+        let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+        assert_eq!(status["screen"] != Value::Null, PHONES, "{status}");
+    }
+
 }
 
 /// The status names where this hub's alerts go, as the Dure home says at
