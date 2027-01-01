@@ -7,6 +7,7 @@ use crate::pairing::{self, PairedHost};
 use crate::server_store::{self, ServerDocument, ServerEntry};
 use crate::CommandError;
 use dure_hub_protocol::catalog::DirectHost;
+use std::collections::HashSet;
 use std::path::Path;
 
 #[derive(Debug, serde::Serialize)]
@@ -60,22 +61,32 @@ pub(crate) fn receive(
     if computer.direct_hosts.as_deref() == Some(rows) {
         return false;
     }
-    if apply(servers, keys, computer, rows.iter().zip(hosts)).is_err() {
+    let Ok(left) = apply(servers, keys, computer, rows.iter().zip(hosts)) else {
+        return false;
+    };
+    let taken = rows.iter().filter(|row| !left.contains(&row.id)).cloned();
+    let taken = Some(taken.collect());
+    if computer.direct_hosts == taken {
         return false;
     }
-    computer.direct_hosts = Some(rows.to_vec());
+    computer.direct_hosts = taken;
     true
 }
 
+/// The IDs whose servers stay another computer's.
 fn apply<'a>(
     servers: &Path,
     keys: &Path,
     computer: &HubEntry,
     hosts: impl Iterator<Item = (&'a DirectHost, PairedHost)>,
-) -> Result<(), CommandError> {
+) -> Result<HashSet<String>, CommandError> {
     let mut document = server_store::load(servers)?;
     let before = document.clone();
-    let (incoming, gone) = changes(&mut document, computer, hosts);
+    let Changes {
+        incoming,
+        gone,
+        left,
+    } = changes(&mut document, computer, hosts);
     if !incoming.is_empty() {
         let device = crate::pairing_identity(keys)?;
         crate::store_attach_keys(keys, &incoming, &device)?;
@@ -88,21 +99,30 @@ fn apply<'a>(
         server_store::save(servers, &document)?;
         crate::bump_host_labels_revision();
     }
-    Ok(())
+    Ok(left)
+}
+
+struct Changes {
+    incoming: Vec<ServerEntry>,
+    gone: Vec<String>,
+    left: HashSet<String>,
 }
 
 /// Drop only this computer's withdrawn grants. An invitation may have
 /// installed entries before we ever received a list from the computer. After a
 /// pairing that sent the key, the servers of an earlier one arrive one by one,
-/// so only a server that a list has shown since can be withdrawn.
+/// so a server stays until a list has spoken about it.
 fn changes<'a>(
     document: &mut ServerDocument,
     computer: &HubEntry,
     hosts: impl Iterator<Item = (&'a DirectHost, PairedHost)>,
-) -> (Vec<ServerEntry>, Vec<String>) {
+) -> Changes {
     let mut incoming = Vec::new();
-    let mut granted = std::collections::HashSet::new();
+    let mut left = HashSet::new();
+    let mut listed = HashSet::new();
+    let mut granted = HashSet::new();
     for (row, host) in hosts {
+        listed.insert(row.id.as_str());
         if !host.can_adopt(true) {
             continue;
         }
@@ -110,31 +130,41 @@ fn changes<'a>(
         if entry.validate().is_err() {
             continue;
         }
-        granted.insert(row.id.as_str());
         let held = document.servers.iter().find(|server| server.id == host.id);
-        if held.is_some_and(|server| !server.paired) {
-            continue;
-        }
+        // An ID can come from an alias that two computers use for different
+        // servers. Only the one computer on record may name another account.
+        let own = |server: &ServerEntry| {
+            entry.is_same_account(server) || server.granted_by == [computer.id.as_str()]
+        };
         let unchanged = match &computer.direct_hosts {
             Some(previous) => previous.contains(row),
-            // Nobody changed anything here, so another computer's server
-            // under this ID stays.
-            None => held.is_some_and(|server| {
-                server.granted_by.contains(&computer.id) || !entry.is_same_account(server)
-            }),
+            None => {
+                held.is_some_and(|server| server.granted_by.contains(&computer.id) && own(server))
+            }
         };
-        if !unchanged {
+        if !unchanged && held.is_some_and(|server| server.paired && !own(server)) {
+            left.insert(row.id.clone());
+            continue;
+        }
+        granted.insert(row.id.as_str());
+        if !unchanged && held.is_none_or(|server| server.paired) {
             incoming.push(entry);
         }
     }
     let gone = server_store::take_back_where(document, &computer.id, false, |server| {
-        let shown = computer
-            .direct_hosts
-            .as_ref()
-            .is_none_or(|previous| previous.iter().any(|row| row.id == server.id));
-        server.paired && shown && !granted.contains(server.id.as_str())
+        let id = server.id.as_str();
+        let spoken = listed.contains(id)
+            || computer
+                .direct_hosts
+                .as_ref()
+                .is_none_or(|previous| previous.iter().any(|row| row.id == id));
+        server.paired && spoken && !granted.contains(id)
     });
-    (incoming, gone)
+    Changes {
+        incoming,
+        gone,
+        left,
+    }
 }
 
 #[cfg(test)]

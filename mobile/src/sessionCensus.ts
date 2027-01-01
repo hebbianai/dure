@@ -117,6 +117,8 @@ export function createSessionCensus(options: {
   epoch: () => number;
   /** Work or an open chat needs the listing itself. */
   home: () => boolean;
+  /** Home itself is what the person sees, so a notice can be drawn there. */
+  homeInFront: () => boolean;
   /** A conversation shown alone needs the incoming card and count, even
    * when no screen needs the listing itself. */
   incoming?: () => boolean;
@@ -135,6 +137,8 @@ export function createSessionCensus(options: {
   /** The Hubs only; `fresh` after this phone changed something there. */
   hubs: (read?: { fresh?: boolean }) => Promise<void>;
   paired: (probe: HubProbe) => void;
+  /** The banner was drawn, so its failures aren't told again. */
+  noticeShown: (notice: string | Notice) => void;
   /** Redraw the list at its next quiet deadline without reading a Hub. */
   finishAt: (deadline: number | undefined) => void;
   sync: () => void;
@@ -419,7 +423,8 @@ export function createSessionCensus(options: {
       }
       const hubErrors = { ...current.hubErrors, [hub.id]: lastHubFailure(current.hubErrors[hub.id], failure) };
       const hubs = withHubOfflineSince(current.hubs, hub.id, probe ? undefined : failure, Date.now());
-      const banner = probe && !hub.account && notices.read(probe, current.banner);
+      // Elsewhere nobody would see it. The first list back on Home says what still fails.
+      const banner = probe && !hub.account && options.homeInFront() && notices.read(probe, current.banner);
       const patch = {
         ...(banner ? { banner } : {}),
         ...(hubs ? { hubs } : {}),
@@ -521,7 +526,7 @@ export function createSessionCensus(options: {
   return {
     refresh: () => read(true),
     hubs: (hubs) => read(false, hubs?.fresh),
-    paired: notices.paired,
+    paired: notices.paired, noticeShown: notices.shown,
     finishAt, sync, dispose,
   };
 }

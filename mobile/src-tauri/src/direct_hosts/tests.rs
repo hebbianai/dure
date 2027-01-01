@@ -212,15 +212,23 @@ fn a_computers_own_server_keeps_its_id_until_it_is_gone() {
 
 #[test]
 fn a_computer_that_names_another_account_leaves_a_shared_server_to_the_others() {
-    let phone = Phone::new();
-    phone.list("one", &[build()]);
-    phone.list("two", &[build()]);
-    assert_eq!(phone.saved()[0].granted_by.len(), 2);
-    phone.list("two", &[theirs()]);
-    assert_eq!(
-        phone.saved(),
-        [pairing::to_entry(&build().into(), Some("one"))]
-    );
+    for invited in [false, true] {
+        let phone = Phone::new();
+        if invited {
+            let mut stored = pairing::to_entry(&build().into(), Some("one"));
+            stored.granted_by.push("two".into());
+            server_store::upsert(&phone.servers(), stored).unwrap();
+        } else {
+            phone.list("one", &[build()]);
+            phone.list("two", &[build()]);
+        }
+        assert_eq!(phone.saved()[0].granted_by.len(), 2);
+        phone.list("two", &[theirs()]);
+        assert_eq!(
+            phone.saved(),
+            [pairing::to_entry(&build().into(), Some("one"))]
+        );
+    }
 }
 
 #[test]

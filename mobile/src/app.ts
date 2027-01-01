@@ -1047,7 +1047,7 @@ export function startApp(root: HTMLElement): () => void {
     root,
     current: () => state,
     epoch: () => connectionEpoch,
-    home: needsListing,
+    home: needsListing, homeInFront: () => toList(state.screen) && homeVisible(),
     incoming: () => alone() !== undefined,
     detached: () => dispose(),
     publish: publishHome,
@@ -1184,6 +1184,7 @@ export function startApp(root: HTMLElement): () => void {
         workspace.node.isConnected ? workspace.node : null,
       );
     }
+    if (state.banner) sessionCensus.noticeShown(state.banner);
 
     // The screen a swipe leaves stays under it until its navigation is done.
     const held = slide.from(state.screen) && !home;

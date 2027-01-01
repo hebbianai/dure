@@ -66,33 +66,39 @@ export function pairedNotice(probe: HubProbe): ToastModel | undefined {
 
 /** Only a redemption in this app run starts feedback. A background key request never does. */
 export function createServerNotices() {
-  const pairings = new Map<string, { seen: Set<string>; notice?: ToastModel; count: number }>();
+  /** `told`: failures whose notice was drawn. `named`: the servers in `notice`, with their names. */
+  const pairings = new Map<string, { told: Set<string>; named: Map<string, string>; notice?: ToastModel }>();
   return {
     paired(probe: HubProbe) {
-      if (probe.sent_server_key) pairings.set(probe.id, { seen: new Set(), count: 0 });
+      if (probe.sent_server_key) pairings.set(probe.id, { told: new Set(), named: new Map() });
       else pairings.delete(probe.id);
     },
+    /** What to draw after a computer's list. Read it only where a notice can be drawn. */
     read(probe: HubProbe, visible?: string | Notice): ToastModel | undefined {
       const pairing = pairings.get(probe.id);
       if (!pairing) return undefined;
-      const failed = [];
-      for (const row of probe.failed_servers ?? []) {
-        if (pairing.seen.has(row.id)) continue;
-        pairing.seen.add(row.id);
-        failed.push(row.label);
-      }
-      if (!failed.length) return undefined;
-      // Dismissal ends the visible count, but the servers remain remembered.
-      pairing.count = (visible && visible === pairing.notice ? pairing.count : 0) + failed.length;
+      const up = visible !== undefined && visible === pairing.notice;
+      // A notice that is up keeps the servers it told of.
+      const named = new Map([...pairing.named].filter(([id]) => up && pairing.told.has(id)));
+      for (const { id, label } of probe.failed_servers ?? []) if (!pairing.told.has(id)) named.set(id, label);
+      if (!named.size || (up && named.size === pairing.named.size && [...named.keys()].every((id) => pairing.named.has(id))))
+        return undefined;
       const computer = probe.box_label;
+      const [server] = named.values();
+      pairing.named = named;
       pairing.notice = {
         tone: "destructive",
         updateKey: probe.id,
-        title: pairing.count === 1
-          ? t("pairing.notice.serverAccessFailed", { server: failed[0], computer })
-          : t("pairing.notice.severalServerAccessFailed", { count: pairing.count, computer }),
+        title: named.size === 1
+          ? t("pairing.notice.serverAccessFailed", { server, computer })
+          : t("pairing.notice.severalServerAccessFailed", { count: named.size, computer }),
       };
       return pairing.notice;
+    },
+    /** The notice was drawn. Until then, its servers are still to be told. */
+    shown(notice: string | Notice) {
+      for (const pairing of pairings.values())
+        if (pairing.notice === notice) for (const id of pairing.named.keys()) pairing.told.add(id);
     },
   };
 }
