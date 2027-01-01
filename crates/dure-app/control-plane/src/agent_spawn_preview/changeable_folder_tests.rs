@@ -1,8 +1,10 @@
 //! A start on an account whose folder other accounts of the computer may change.
 use dure_app::ProviderIdV1;
 use dure_app::ProviderRecoveryStore as _;
+use dure_backend_client::test_support::grant_everyone;
 use serde_json::{Value, json};
 
+use crate::managed_structured_runtime::cloud::preflight_resume;
 use crate::service_fixture::orchestration_backend_request;
 use crate::workflow_tests::agent_recovery_tests::{logins_signed_in, recovery_pool_fixture};
 use crate::workflow_tests::child_result_delivery_tests::register_child_project;
@@ -62,17 +64,33 @@ async fn a_start_says_which_folder_others_may_change_and_what_to_do() {
         assert_eq!(refused.disposition, disposition);
     }
 
-    // A turn in the cloud starts Codex on the account without a launch.
-    let codex = ProviderIdV1::new("codex").unwrap();
-    let refused = state
-        .credential_profiles
-        .resolve_bound_to_start(&codex, &policy.accounts[0].execution_profile())
-        .await
-        .unwrap_err();
-    let sentence = refused.changeable_by_others().unwrap();
-    assert!(sentence.contains("codex-work in accounts"), "{sentence}");
-
     icacls(&["/remove:g", "*S-1-1-0"]);
+
+    // A cloud Agent goes on without a launch. Only its sign-in is open here.
+    let sign_in = folder.join("auth.json");
+    std::fs::write(&sign_in, "sign-in").unwrap();
+    grant_everyone(&sign_in, "M");
+    let source = dure_app::AgentRuntimeSelectionV1 {
+        schema_version: 1,
+        agent_id: dure_app::AgentIdV1::new("agent-cloud").unwrap(),
+        provider_id: ProviderIdV1::new("codex").unwrap(),
+        interaction_profile: dure_app::AgentInteractionProfileV1::StructuredProtocol,
+        execution_profile: policy.accounts[0].execution_profile(),
+        permission_mode: dure_app::ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+        revision: 1,
+        selected_by_operation_id: None,
+        updated_at_ms: 1,
+    };
+    let thread = Some("889433a9-049b-4b5a-af2f-8a8be49e0a34");
+    let refused = preflight_resume(&state, &source, thread).await.unwrap_err();
+    assert!(
+        refused.message.contains("auth.json in codex-work"),
+        "{refused:?}"
+    );
+    std::fs::remove_file(&sign_in).unwrap();
+
     dispatch(&state, &registration).await.unwrap();
     dispatch(&state, &wire).await.unwrap();
 }

@@ -228,9 +228,9 @@ function closeAccount(places) {
 
 /**
  * Makes `home` when it is missing, and answers whether it did. On Windows a
- * mode closes nothing, so an account's folder in Dure's gets a closed list. One
- * that is there already is closed as a start on the account closes it, and
- * refused where other accounts may change what it uses: settings of theirs
+ * mode closes nothing, so an account's folder in Dure's gets a closed list. What
+ * is there already is closed as a start on the account closes it, and refused
+ * where other accounts may change what the account uses: settings of theirs
  * would decide where the sign-in goes.
  */
 function makeHome(home, environment, homeDirectory) {
@@ -238,13 +238,11 @@ function makeHome(home, environment, homeDirectory) {
   const accounts = join(dure, "accounts");
   const place = relative(accounts, home);
   if (process.platform === "win32" && place && !/^\.\.(?:[\\/]|$)/u.test(place) && !isAbsolute(place)) {
-    if (fs.existsSync(home)) {
-      closeAccount([
-        [dure, { readable: true }], [join(homeDirectory, ".codex"), { readable: true }],
-        [accounts], [home], [join(home, "auth.json"), { file: true }],
-      ]);
-      return false;
-    }
+    closeAccount([
+      [dure, { readable: true }], [join(homeDirectory, ".codex"), { readable: true }],
+      [accounts], [home], [join(home, "auth.json"), { file: true }],
+    ]);
+    if (fs.existsSync(home)) return false;
     createPrivateFolder(home);
     return true;
   }

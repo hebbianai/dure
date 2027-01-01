@@ -225,18 +225,29 @@ posix("a newly created home has nothing to lose", () => {
 test.skipIf(process.platform !== "win32")("no sign-in starts on what others may change, and what they can read is closed", () => {
   const f = fixture();
   const dure = join(f.root, ".dure");
+  const own = join(f.root, ".codex");
+  fs.mkdirSync(own, { recursive: true });
   const icacls = (path, ...args) => {
     const ran = spawnSync("icacls", [path, ...args], { encoding: "utf8" });
     assert.equal(ran.status, 0, ran.stderr);
     return ran.stdout;
   };
-  for (const [path, inside] of [[dure, "(OI)(CI)"], [f.home, "(OI)(CI)"], [f.auth, ""]]) {
+  for (const [path, inside] of [[dure, "(OI)(CI)"], [own, "(OI)(CI)"], [f.home, "(OI)(CI)"], [f.auth, ""]]) {
     icacls(path, "/grant", `*S-1-1-0:${inside}M`);
     const refused = f.run("success");
     assert.equal(refused.status, 2);
     assert.match(refused.stderr, /^Other accounts on this computer may change what this account uses/u);
     icacls(path, "/remove:g", "*S-1-1-0");
   }
+  // No folder is made for a new account where others may put theirs.
+  const accounts = dirname(f.home);
+  icacls(accounts, "/grant", "*S-1-1-0:(OI)(CI)M");
+  const work = f.env.CODEX_HOME;
+  f.env.CODEX_HOME = join(accounts, "codex-new");
+  assert.match(f.run("success").stderr, /^Other accounts on this computer may change/u);
+  assert.ok(!fs.existsSync(f.env.CODEX_HOME));
+  f.env.CODEX_HOME = work;
+  icacls(accounts, "/remove:g", "*S-1-1-0");
   icacls(f.home, "/grant", "*S-1-1-0:(OI)(CI)R");
   icacls(f.auth, "/grant", "*S-1-1-0:R");
   assert.doesNotMatch(f.run("success").stderr, /Other accounts|make sure/u);
@@ -552,9 +563,11 @@ posix("Windows uses ProgramData, ignores legacy managed settings and names Crede
 posix.each([
   ["changeable", ".dure", /^Other accounts on this computer may change what this account uses/u],
   ["changeable", "auth.json", /^Other accounts on this computer may change what this account uses/u],
+  ["changeable", ".codex", /^Other accounts on this computer may change what this account uses/u],
   ["unknown", "codex-work", /^Dure couldn't make sure that only you can open .*codex-work, so it didn't start the sign-in/u],
 ])("Windows starts no sign-in where the answer is %s for %s", async (stands, name, says) => {
   const f = fixture();
+  fs.mkdirSync(join(f.root, ".codex"));
   const asked = [];
   vi.spyOn(location, "closeToOthers").mockImplementation((path, { file = false, readable = false } = {}) => {
     asked.push([basename(path), file, readable]);
@@ -573,7 +586,7 @@ posix.each([
   assert.match(errors[0], says);
   assert.equal(started.mock.calls.length, 0);
   if (name === "auth.json") {
-    assert.deepEqual(asked, [[".dure", false, true], ["accounts", false, false], ["codex-work", false, false],
+    assert.deepEqual(asked, [[".dure", false, true], [".codex", false, true], ["accounts", false, false], ["codex-work", false, false],
       ["auth.json", true, false]]);
   }
 });
