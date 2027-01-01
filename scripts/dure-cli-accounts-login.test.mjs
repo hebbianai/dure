@@ -97,7 +97,9 @@ if (END === "crash") process.kill(process.pid, "SIGKILL");
     } else assert.ok(fs.readFileSync(auth).equals(old));
   }
   const run = (END, ...args) => spawnSync(process.execPath, [...cli, ...args], {
-    env: { ...env, END }, cwd: root, encoding: "utf8", input: "interactive", timeout: 10000,
+    env: { ...env, END }, cwd: root, encoding: "utf8", input: "interactive",
+    // PowerShell says who may open a folder, and starts slowly in a new home folder.
+    timeout: process.platform === "win32" ? 60_000 : 10_000,
   });
   return { root, home, env, auth, old, check, call, run };
 }
@@ -254,7 +256,7 @@ test.skipIf(process.platform !== "win32")("no sign-in starts on what others may 
   icacls(f.auth, "/grant", "*S-1-1-0:R");
   assert.doesNotMatch(f.run("success").stderr, /Other accounts|make sure/u);
   for (const path of [f.home, f.auth]) assert.doesNotMatch(icacls(path), /Everyone/u);
-});
+}, 240_000);
 
 test("accounts login is local, interactive and Codex only", () => {
   assert.match(ACCOUNTS_HELP, /dure accounts login codex \[--device-auth\]/u);
