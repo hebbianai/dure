@@ -467,12 +467,14 @@ fn a_session_here_gets_nothing_more_from_a_removed_phone() {
 }
 
 /// A program that runs `script`.
+#[cfg(unix)]
 fn program_of(path: &std::path::Path, script: &str) {
     crate::fixture_executable::write_fixture_executable(path, format!("#!/bin/sh\n{script}\n"));
 }
 
 /// A removed phone's terminal on this computer ends at once too, also where its gateway
 /// pays its input no mind.
+#[cfg(unix)]
 #[test]
 fn a_removed_phones_terminal_here_is_ended_by_the_hub() {
     let folder = tempfile::tempdir().unwrap();
@@ -608,12 +610,12 @@ fn attach_outcome_for_wrong_program_is_absent_for_an_older_phone() {
     failed(ask_outcome(&hub, BOX_ID), "verify");
 }
 
-fn local_failure(script: Option<&str>, code: &str) {
+/// What the phone hears when the program of this computer's gateway is the one
+/// that `put` leaves at the path it is given.
+fn local_failure(put: impl FnOnce(&std::path::Path), code: &str) {
     let folder = tempfile::tempdir().unwrap();
     let program = folder.path().join("gateway");
-    if let Some(script) = script {
-        program_of(&program, script);
-    }
+    put(&program);
     let hub = TestHub::start(|services| HubServices {
         gateway: Some(crate::server::GatewayProcess::new(
             BOX_ID.into(),
@@ -627,17 +629,19 @@ fn local_failure(script: Option<&str>, code: &str) {
 
 #[test]
 fn attach_outcome_for_a_missing_program() {
-    local_failure(None, "capabilities");
+    local_failure(|_| {}, "capabilities");
 }
 
+#[cfg(unix)]
 #[test]
 fn attach_outcome_for_a_silent_program() {
-    local_failure(Some("exec sleep 30"), "capabilities");
+    local_failure(|at| program_of(at, "exec sleep 30"), "capabilities");
 }
 
+#[cfg(unix)]
 #[test]
 fn attach_outcome_when_the_gateway_cannot_start_after_the_probe() {
-    local_failure(Some(r#"chmod -x "$0""#), "start");
+    local_failure(|at| program_of(at, r#"chmod -x "$0""#), "start");
 }
 
 #[test]

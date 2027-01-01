@@ -1,7 +1,9 @@
 //! What a second local account, and this account with other rights, can do to
 //! a private pipe. For a machine that is thrown away: they make local accounts.
 
-use super::{PipeStream, WindowsNamedPipeListener, create_server_end, open_client_end};
+use super::{
+    PipeStream, WindowsNamedPipeListener, create_server_end, is_pipe_busy, open_client_end,
+};
 use crate::local_peer_identity::{
     PeerIdentityError, verify_named_pipe_same_user, verify_named_pipe_server_same_user,
 };
@@ -194,7 +196,8 @@ try {
 $open = New-Object IO.Pipes.PipeSecurity
 $everyone = New-Object Security.Principal.SecurityIdentifier("S-1-1-0")
 $open.AddAccessRule((New-Object IO.Pipes.PipeAccessRule($everyone, "FullControl", "Allow")))
-$server = New-Object IO.Pipes.NamedPipeServerStream($Theirs, [IO.Pipes.PipeDirection]::InOut, 10, "Byte", "None", 0, 0, $open)
+# One for each of the two clients that come.
+$servers = 1..2 | ForEach-Object { New-Object IO.Pipes.NamedPipeServerStream($Theirs, [IO.Pipes.PipeDirection]::InOut, 10, "Byte", "None", 0, 0, $open) }
 [IO.File]::WriteAllText("$Base\said.txt", $said + "done")
 while (-not (Test-Path "$Base\enough")) { Start-Sleep -Milliseconds 100 }
 '@ | Set-Content "$Base\inner.ps1"
@@ -306,6 +309,17 @@ fn both_ends_of_streams(
     deadline: Instant,
 ) -> (io::ErrorKind, io::ErrorKind) {
     let mut listener = WindowsNamedPipeListener::bind(&ours).unwrap();
+    // On a thread of its own: each client the other program makes needs an end.
+    let to_client = std::thread::spawn(move || {
+        loop {
+            let accepted = listener.accept_before(Some(deadline)).unwrap();
+            match accepted.into_stream_before(deadline).unwrap_err().kind() {
+                // The one that saw whose the pipe is, and left.
+                io::ErrorKind::UnexpectedEof => {}
+                refused => return refused,
+            }
+        }
+    });
     let to_server = loop {
         match PipeStream::connect(&theirs).unwrap_err().kind() {
             io::ErrorKind::NotFound if Instant::now() < deadline => {
@@ -315,16 +329,16 @@ fn both_ends_of_streams(
         }
     };
     // It says something all the same, as a client would that checks nothing.
-    let client = open_client_end(&theirs).unwrap();
-    exchange(&client, true);
-    let to_client = loop {
-        let accepted = listener.accept_before(Some(deadline)).unwrap();
-        match accepted.into_stream_before(deadline).unwrap_err().kind() {
-            // The one that saw whose the pipe is, and left.
-            io::ErrorKind::UnexpectedEof => {}
-            refused => break refused,
+    let client = loop {
+        match open_client_end(&theirs) {
+            Err(error) if is_pipe_busy(&error) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            opened => break opened.unwrap(),
         }
     };
+    exchange(&client, true);
+    let to_client = to_client.join().unwrap();
     (to_server, to_client)
 }
 
