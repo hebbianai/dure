@@ -205,53 +205,61 @@ pub(super) async fn recover_wake(
         .with_discovery_root(&root);
     let changed = checkpoint.request_digest != digest;
     let conversation = request.conversation_identity().cloned();
-    let provider = request.provider_id().to_owned();
-    let (chain, live) = tokio::task::spawn_blocking(move || {
-        let read = || resolve_successor_chain(&root, &launch).map_err(|_| recovery_pending());
-        let mut resolved = if changed {
-            prepare_chain_reconciliation(&root, &launch).map_err(|_| recovery_pending())?
-        } else {
-            read()?
+    let provider = configuration.provider.kind.id();
+    let requested = ManagedCreateReconcileRequest::new(
+        request.idempotency_key(),
+        request.session_id(),
+        request.workspace_id(),
+    )
+    .map_err(|_| recovery_pending())?;
+    let chain = tokio::task::spawn_blocking(move || -> Result<_, Error> {
+        let read = || {
+            let resolved = if changed {
+                prepare_chain_reconciliation(&root, &launch)
+            } else {
+                resolve_successor_chain(&root, &launch)
+            }
+            .map_err(|_| recovery_pending())?;
+            // The checkpoint may name a successor, but never another Agent's launch.
+            let belongs = match &resolved {
+                Chain::NotFound => requested == launch,
+                Chain::Completed { chain, .. }
+                | Chain::Retiring { chain, .. }
+                | Chain::TerminalWithoutSuccessor { chain, .. }
+                | Chain::Pending { chain }
+                | Chain::UnbornSuccessor { chain, .. } => chain.identities().contains(&requested),
+            };
+            if !belongs {
+                return Err(recovery_pending());
+            }
+            if let Chain::Completed { chain, receipt } = &resolved {
+                let evidence = completed_generation_evidence(&root, chain.effective())
+                    .map_err(|_| recovery_pending())?
+                    .ok_or_else(recovery_pending)?;
+                if evidence.receipt() != receipt.as_ref()
+                    || receipt.provider_id() != provider
+                    || receipt.discovery_root() != root
+                    || evidence.conversation_identity() != conversation.as_ref()
+                {
+                    return Err(recovery_pending());
+                }
+            }
+            Ok(resolved)
         };
+        let mut resolved = read()?;
+        if resolved
+            .reconcile_completed_exit(&root)
+            .map_err(|_| wake_pending(DISCOVERY_UNAVAILABLE))?
+        {
+            resolved = read()?;
+        }
         if changed && let Chain::Pending { chain } | Chain::Retiring { chain, .. } = &resolved {
             // A late broker and reconciliation can finish the same receipt.
             // Only the durable result authorizes adoption or another launch.
             let _ = creator.reconcile_identity(chain.effective().clone());
             resolved = read()?;
         }
-        let Chain::Completed { chain, receipt } = &resolved else {
-            return Ok((resolved, None));
-        };
-        let evidence = completed_generation_evidence(&root, chain.effective())
-            .map_err(|_| recovery_pending())?
-            .ok_or_else(recovery_pending)?;
-        if evidence.receipt() != receipt.as_ref()
-            || receipt.provider_id() != provider
-            || receipt.discovery_root() != root
-            || evidence.conversation_identity() != conversation.as_ref()
-        {
-            return Err(recovery_pending());
-        }
-        match CreatedManagedSession::from_completed_receipt(receipt.as_ref().clone()) {
-            Ok(live)
-                if !live
-                    .session()
-                    .descriptor()
-                    .process_session_cleanup_incomplete() =>
-            {
-                Ok((resolved, Some(live)))
-            }
-            Err(error) if error.is_session_absent() => {
-                evidence
-                    .reconcile_archived_exit()
-                    .map_err(|_| wake_pending(DISCOVERY_UNAVAILABLE))?;
-                match read()? {
-                    over @ Chain::TerminalWithoutSuccessor { .. } => Ok((over, None)),
-                    _ => Err(wake_pending(DISCOVERY_UNAVAILABLE)),
-                }
-            }
-            _ => Err(wake_pending(DISCOVERY_UNAVAILABLE)),
-        }
+        Ok(resolved)
     })
     .await
     .map_err(|_| recovery_pending())??;
@@ -263,21 +271,20 @@ pub(super) async fn recover_wake(
                 receipt.session_id(),
                 receipt.idempotency_key(),
             )?;
-            let live = live.ok_or_else(recovery_pending)?;
+            let live = CreatedManagedSession::from_completed_receipt(*receipt)
+                .map_err(|_| wake_pending(DISCOVERY_UNAVAILABLE))?;
             let descriptor = live.session().descriptor();
-            let driver = if descriptor.lifecycle == hmux_client::SessionLifecycle::Ready {
-                if receipt.permission_mode() != request.permission_mode()
-                    || !request
-                        .required_host_capabilities()
-                        .all(|cap| descriptor.lists_capability(cap))
-                {
-                    return Err(recovery_pending());
-                }
-                Some(descriptor.clone())
-            } else {
-                None // Exited. Hmux owns the advance.
-            };
-            (next, driver)
+            // An exit that raced the read above must be retired on retry
+            // before allowing a different command to advance the chain.
+            if descriptor.lifecycle != hmux_client::SessionLifecycle::Ready
+                || live.receipt().permission_mode() != request.permission_mode()
+                || !request
+                    .required_host_capabilities()
+                    .all(|cap| descriptor.lists_capability(cap))
+            {
+                return Err(recovery_pending());
+            }
+            (next, Some(descriptor.clone()))
         }
         Chain::NotFound | Chain::TerminalWithoutSuccessor { .. } => {
             // Hmux proves that no generation can still use the old command.
@@ -293,6 +300,7 @@ pub(super) async fn recover_wake(
         }
         // A starting Host or a legacy release without receipt inputs still
         // needs the original broker or a proven exit.
+        Chain::Retiring { .. } if changed => return Err(recovery_pending()),
         Chain::Pending { .. } | Chain::UnbornSuccessor { .. } if changed => {
             return Err(wake_pending(WAITING_FOR_RECEIPT));
         }

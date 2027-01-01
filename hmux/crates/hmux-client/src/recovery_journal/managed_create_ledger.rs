@@ -761,12 +761,12 @@ struct ManagedCreateSuccessorDigestRecord {
 /// writers preserve evidence they do not understand.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ManagedProviderReleaseGuardShard {
+struct ManagedReleaseShard<T> {
     schema_version: u16,
-    records: BTreeMap<String, ManagedProviderReleaseGuardRecord>,
+    records: BTreeMap<String, T>,
 }
 
-impl Default for ManagedProviderReleaseGuardShard {
+impl<T> Default for ManagedReleaseShard<T> {
     fn default() -> Self {
         Self {
             schema_version: PROVIDER_RELEASE_GUARD_SCHEMA_VERSION,
@@ -1160,8 +1160,6 @@ enum ManagedCreateLedgerRecordState {
         host_process: ProcessDescriptor,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         starting_generation: Option<Box<ManagedStartingGeneration>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        receipt_policy: Option<Box<ManagedCreateReceiptPolicy>>,
     },
     Completed {
         receipt: String,
@@ -1188,6 +1186,7 @@ enum ManagedCreateLedgerRecordState {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedCreateReceiptPolicy {
+    launch_fingerprint: String,
     pub provider_id: String,
     pub permission_mode: hmux_runtime_contract::PermissionMode,
     pub required_host_capabilities: Vec<String>,
@@ -1232,7 +1231,7 @@ pub struct ManagedCreateLaunchedGenerationEvidence {
     host_process: ProcessDescriptor,
     conversation_identity: Option<ProviderConversationIdentitySeed>,
     starting_generation: Option<ManagedStartingGeneration>,
-    pub receipt_policy: Option<Box<ManagedCreateReceiptPolicy>>,
+    pub receipt_policy: Option<ManagedCreateReceiptPolicy>,
 }
 
 impl ManagedCreateLaunchedGenerationEvidence {
@@ -1434,7 +1433,6 @@ fn reconcile_record_state(
         ManagedCreateLedgerRecordState::LaunchReleased {
             host_process,
             starting_generation,
-            ..
         } => Ok(ManagedCreateReconcileLedgerState::LaunchReleased {
             reservation: reservation(),
             host_process: host_process.clone(),
@@ -1986,8 +1984,8 @@ pub fn resolve_successor_chain(
 
 /// A changed launcher cannot replay an immutable successor command. Admit
 /// the reserved target under its original policy so ordinary identity-only
-/// reconciliation can prove absence and abandon it. Metadata admission checks
-/// the predecessor under lock without taking a conversation writer claim.
+/// reconciliation can prove absence and abandon it. Ordinary admission
+/// follows the predecessor's writer handoff and refuses a competing writer.
 /// This never allocates an edge, spawns a Host or closes the successor slot.
 #[cfg(any(feature = "local-runtime", test))]
 pub fn prepare_chain_reconciliation(
@@ -2070,20 +2068,14 @@ fn resolve_successor_chain_with_mode(
             // A retained edge can predate its target record.
             drop(node);
             let policy = edge.policy_digests.as_ref();
-            reservation::prepare_request_metadata(
+            reserve_successor_with_rehost_recipe_and_conversation(
                 discovery_root,
-                (
-                    current.workspace_id(),
-                    current.session_id(),
-                    current.idempotency_key(),
-                ),
+                current.workspace_id(),
+                current.session_id(),
+                current.idempotency_key(),
                 successor_canonical_request_digest(edge),
-                ManagedCreateLineageContext {
-                    canonical_rehost_recipe: policy
-                        .and_then(|p| p.canonical_rehost_recipe.as_deref()),
-                    conversation_identity: policy.and_then(|p| p.conversation_identity.as_ref()),
-                    admission: ManagedCreateLineageAdmission::Successor,
-                },
+                policy.and_then(|p| p.canonical_rehost_recipe.as_deref()),
+                policy.and_then(|p| p.conversation_identity.as_ref()),
             )
             .map_err(|error| error.to_string())?;
             return Ok(ManagedCreateSuccessorChainResolution::Pending {
@@ -4427,7 +4419,6 @@ pub fn checkpoint_starting_generation_exact(
         ManagedCreateLedgerRecordState::LaunchReleased {
             host_process,
             starting_generation,
-            receipt_policy,
         } if *host_process == generation.host_process => {
             if starting_generation
                 .as_ref()
@@ -4440,7 +4431,6 @@ pub fn checkpoint_starting_generation_exact(
             ManagedCreateLedgerRecordState::LaunchReleased {
                 host_process: host_process.clone(),
                 starting_generation: Some(Box::new(generation)),
-                receipt_policy: receipt_policy.clone(),
             }
         }
         ManagedCreateLedgerRecordState::LaunchReleased { .. } => {
@@ -4538,16 +4528,21 @@ pub fn launched_generation_evidence(
     let ManagedCreateLedgerRecordState::LaunchReleased {
         host_process,
         starting_generation,
-        receipt_policy,
     } = &record.state
     else {
         return Ok(None);
     };
+    let path = receipt_policy_path(&directory, shard_index(&record_key)?);
+    let mut policies = read_release_shard::<ManagedCreateReceiptPolicy>(&path)?;
+    let fingerprint = provider_release_launch_fingerprint(record)?;
     Ok(Some(ManagedCreateLaunchedGenerationEvidence {
         host_process: host_process.clone(),
         conversation_identity: record.conversation_identity.clone(),
         starting_generation: starting_generation.as_deref().cloned(),
-        receipt_policy: receipt_policy.clone(),
+        receipt_policy: policies
+            .records
+            .remove(&record_key)
+            .filter(|policy| policy.launch_fingerprint == fingerprint),
     }))
 }
 
@@ -4630,14 +4625,7 @@ impl ManagedCreateLedgerReservation {
         if self.record.request_digest != request_admission::create_request_digest(request)? {
             return Err("managed create release changed the reserved request".into());
         }
-        self.release(Some(Box::new(ManagedCreateReceiptPolicy {
-            provider_id: request.provider_id().to_owned(),
-            permission_mode: request.permission_mode(),
-            required_host_capabilities: request
-                .required_host_capabilities()
-                .map(str::to_owned)
-                .collect(),
-        })))
+        self.release(Some(request))
     }
 
     pub fn release_with_barrier_proof(&mut self) -> Result<(), String> {
@@ -4650,7 +4638,7 @@ impl ManagedCreateLedgerReservation {
     /// inert, or `LaunchReleased` with its matching recovery proof.
     fn release(
         &mut self,
-        receipt_policy: Option<Box<ManagedCreateReceiptPolicy>>,
+        request: Option<&hmux_runtime_contract::ManagedCreateRequest>,
     ) -> Result<(), String> {
         let ManagedCreateLedgerRecordState::SpawnReserved { host_process } = &self.record.state
         else {
@@ -4663,7 +4651,6 @@ impl ManagedCreateLedgerReservation {
         next.state = ManagedCreateLedgerRecordState::LaunchReleased {
             host_process: host_process.clone(),
             starting_generation: None,
-            receipt_policy,
         };
         let launch_fingerprint = provider_release_launch_fingerprint(&next)?;
         let _lock = acquire_shard_lock(&self.lock_path)?;
@@ -4698,7 +4685,7 @@ impl ManagedCreateLedgerReservation {
             );
         }
         let guard_path = provider_release_guard_path(&self.directory, index);
-        let mut guards = read_provider_release_guard_shard_or_default(&guard_path)?;
+        let mut guards = read_release_shard(&guard_path)?;
         validate_provider_release_guard_shard(&guards, index)?;
         if guards.records.len() >= MAX_SHARD_RECORDS
             && !guards.records.contains_key(&self.record_key)
@@ -4707,6 +4694,26 @@ impl ManagedCreateLedgerReservation {
                 "hmux_managed_provider_release_guard_capacity: shard reached {MAX_SHARD_RECORDS} logical sessions"
             ));
         }
+        // Older runtimes rewrite create shards without unknown fields and
+        // reject additions to release guards. Keep the receipt inputs in a
+        // sibling shard under the same lock, fenced to this exact release.
+        if let Some(request) = request {
+            let path = receipt_policy_path(&self.directory, index);
+            let mut policies = read_release_shard(&path)?;
+            policies.records.insert(
+                self.record_key.clone(),
+                ManagedCreateReceiptPolicy {
+                    launch_fingerprint: launch_fingerprint.clone(),
+                    provider_id: request.provider_id().to_owned(),
+                    permission_mode: request.permission_mode(),
+                    required_host_capabilities: request
+                        .required_host_capabilities()
+                        .map(str::to_owned)
+                        .collect(),
+                },
+            );
+            write_release_shard(&self.directory, &path, &policies)?;
+        }
         guards.records.insert(
             self.record_key.clone(),
             ManagedProviderReleaseGuardRecord {
@@ -4714,7 +4721,7 @@ impl ManagedCreateLedgerReservation {
                 launch_fingerprint,
             },
         );
-        write_provider_release_guard_shard(&self.directory, &guard_path, &guards)?;
+        write_release_shard(&self.directory, &guard_path, &guards)?;
         shard.records.insert(self.record_key.clone(), next.clone());
         write_shard(&self.directory, &self.shard_path, &shard)?;
         self.record = next;
@@ -5018,7 +5025,7 @@ fn matching_provider_release_guard(
     if !private_path_exists(&path)? {
         return Ok(false);
     }
-    let guards = read_provider_release_guard_shard_or_default(&path)?;
+    let guards = read_release_shard(&path)?;
     validate_provider_release_guard_shard(&guards, index)?;
     let Some(guard) = guards.records.get(record_key) else {
         return Ok(false);
@@ -5064,15 +5071,12 @@ fn is_exact_host_starting_checkpoint(
             ManagedCreateLedgerRecordState::LaunchReleased {
                 host_process: broker_host,
                 starting_generation: None,
-                receipt_policy: broker_policy,
             },
             ManagedCreateLedgerRecordState::LaunchReleased {
                 host_process: current_host,
                 starting_generation: Some(generation),
-                receipt_policy: current_policy,
             },
         ) if broker_host == current_host && generation.host_process() == current_host
-            && broker_policy == current_policy
     )
 }
 
@@ -5210,7 +5214,6 @@ fn update_retirement_record(
         ManagedCreateLedgerRecordState::LaunchReleased {
             host_process,
             starting_generation,
-            ..
         } => {
             validate_uncompleted_generation(
                 discovery_root,
@@ -6529,6 +6532,10 @@ fn shard_paths(directory: &Path, record_key: &str) -> Result<(PathBuf, PathBuf),
     ))
 }
 
+fn receipt_policy_path(directory: &Path, index: usize) -> PathBuf {
+    directory.join(format!("receipt_policy_{index:02x}.json"))
+}
+
 fn provider_release_guard_path(directory: &Path, index: usize) -> PathBuf {
     directory.join(format!("provider_release_guard_{index:02x}.json"))
 }
@@ -6929,7 +6936,6 @@ fn validate_record(
         ManagedCreateLedgerRecordState::LaunchReleased {
             host_process,
             starting_generation,
-            ..
         } => {
             validate_process(host_process)?;
             if let Some(starting) = starting_generation {
@@ -7274,17 +7280,9 @@ fn validate_shard(shard: &ManagedCreateLedgerShard, expected_index: usize) -> Re
 }
 
 fn validate_provider_release_guard_shard(
-    shard: &ManagedProviderReleaseGuardShard,
+    shard: &ManagedReleaseShard<ManagedProviderReleaseGuardRecord>,
     expected_index: usize,
 ) -> Result<(), String> {
-    if shard.schema_version != PROVIDER_RELEASE_GUARD_SCHEMA_VERSION
-        || shard.records.len() > MAX_SHARD_RECORDS
-    {
-        return Err(
-            "hmux_managed_provider_release_guard_invalid: shard schema or capacity changed"
-                .to_string(),
-        );
-    }
     for (key, guard) in &shard.records {
         if shard_index(key)? != expected_index
             || guard.schema_version != PROVIDER_RELEASE_GUARD_SCHEMA_VERSION
@@ -7327,11 +7325,11 @@ fn read_shard_or_default(path: &Path) -> Result<ManagedCreateLedgerShard, String
         .map_err(|_| "hmux_managed_create_ledger_invalid: shard is malformed".to_string())
 }
 
-fn read_provider_release_guard_shard_or_default(
+fn read_release_shard<T: serde::de::DeserializeOwned>(
     path: &Path,
-) -> Result<ManagedProviderReleaseGuardShard, String> {
+) -> Result<ManagedReleaseShard<T>, String> {
     if !private_path_exists(path)? {
-        return Ok(ManagedProviderReleaseGuardShard::default());
+        return Ok(ManagedReleaseShard::default());
     }
     let file = open_private_existing(path, "managed provider release guard shard")?;
     let metadata = file.metadata().map_err(|_| {
@@ -7349,8 +7347,17 @@ fn read_provider_release_guard_shard_or_default(
     if payload.len() as u64 > MAX_SHARD_BYTES {
         return Err("hmux_managed_provider_release_guard_capacity: shard is too large".to_string());
     }
-    serde_json::from_slice(&payload)
-        .map_err(|_| "hmux_managed_provider_release_guard_invalid: shard is malformed".to_string())
+    let shard: ManagedReleaseShard<T> = serde_json::from_slice(&payload).map_err(|_| {
+        "hmux_managed_provider_release_guard_invalid: shard is malformed".to_string()
+    })?;
+    if shard.schema_version != PROVIDER_RELEASE_GUARD_SCHEMA_VERSION
+        || shard.records.len() > MAX_SHARD_RECORDS
+    {
+        return Err(
+            "hmux_managed_provider_release_guard_invalid: shard schema or capacity changed".into(),
+        );
+    }
+    Ok(shard)
 }
 
 fn read_successor_shard_or_default(
@@ -7486,11 +7493,14 @@ fn write_bounded_successor_shard(
     write_result
 }
 
-fn write_provider_release_guard_shard(
+fn write_release_shard<T: Serialize>(
     directory: &Path,
     path: &Path,
-    shard: &ManagedProviderReleaseGuardShard,
+    shard: &ManagedReleaseShard<T>,
 ) -> Result<(), String> {
+    if shard.records.len() > MAX_SHARD_RECORDS {
+        return Err("hmux_managed_provider_release_guard_capacity: too many records".into());
+    }
     let payload = serde_json::to_vec(shard).map_err(|_| {
         "hmux_managed_provider_release_guard_failed: shard serialization failed".to_string()
     })?;

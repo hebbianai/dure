@@ -134,3 +134,45 @@ fn a_late_broker_returns_the_receipt_recovered_while_it_waited() {
     });
     fixture.release(live.session().descriptor());
 }
+
+#[test]
+fn an_exit_exposes_the_successor_reserved_before_the_source_retired() {
+    let fixture = RefreshFixture::new("exited-before-retirement");
+    let root = &fixture.discovery_root;
+    let source = fixture.source();
+    let launch = identity(&fixture.request);
+    fixture.programs.let_go();
+    fixture.wait_for_exited(&source);
+    fixture.programs.hold();
+    let old = with_another_permission_mode(&fixture.request);
+    let (cut, _) = run_managed_create_advance(
+        root,
+        &fixture.cwd,
+        &old,
+        Some("after_successor_intent_before_source_retirement"),
+    );
+    assert_eq!(cut.code(), Some(86));
+    let chain = managed_create_ledger::prepare_chain_reconciliation(root, &launch).unwrap();
+    assert!(chain.reconcile_completed_exit(root).unwrap());
+    let managed_create_ledger::ManagedCreateSuccessorChainResolution::Pending { chain } =
+        managed_create_ledger::prepare_chain_reconciliation(root, &launch).unwrap()
+    else {
+        panic!("expected the original successor reservation");
+    };
+    assert_ne!(chain.effective(), &launch);
+    let creator = fixture.creator();
+    assert!(matches!(
+        creator
+            .reconcile_identity(chain.effective().clone())
+            .unwrap(),
+        ManagedCreateIdentityResolution::AbandonedBeforeCompletion
+    ));
+    let next = advanced(
+        creator
+            .create_or_reconcile_and_advance(fixture.request.clone())
+            .unwrap(),
+    );
+    assert_ne!(next.session_id, source.session_id);
+    assert_ne!(next.session_id, chain.effective().session_id());
+    fixture.release(&next);
+}

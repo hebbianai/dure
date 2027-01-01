@@ -236,18 +236,38 @@ async fn a_late_launch_receipt_is_adopted_without_stopping_the_host() {
 
 #[tokio::test]
 async fn a_completed_launch_that_exited_before_the_update_advances_once() {
-    recover_exited_launch(false).await;
+    recover_exited_launch(ExitCase::Current, "provider_exit").await;
 }
 
 #[tokio::test]
 async fn an_archived_exit_before_the_update_advances_once() {
-    recover_exited_launch(true).await;
+    recover_exited_launch(ExitCase::Archived, "provider_exit").await;
 }
 
-async fn recover_exited_launch(archive: bool) {
+#[tokio::test]
+async fn an_exited_launch_with_incomplete_cleanup_can_still_wake() {
+    recover_exited_launch(
+        ExitCase::Current,
+        "provider_exit; process_session_cleanup_incomplete",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn wake_finishes_the_retirement_interrupted_before_archival() {
+    recover_exited_launch(ExitCase::Interrupted, "provider_exit").await;
+}
+
+enum ExitCase {
+    Current,
+    Archived,
+    Interrupted,
+}
+
+async fn recover_exited_launch(case: ExitCase, reason: &str) {
     use hmux_host::local_discovery::{DiscoveryManifest, ExitedManifest};
     use hmux_host::provider_epoch::{ExitTombstone, ProviderExitKind};
-    let (_root, chat, state, wake) = interrupted(true).await;
+    let (_root, mut chat, state, wake) = interrupted(true).await;
     let _guard = state
         .agent_operations
         .acquire(&chat.selection.agent_id)
@@ -271,7 +291,7 @@ async fn recover_exited_launch(archive: bool) {
                         final_output_seq: ready.ready_output_seq,
                         exit_code: Some(0),
                         platform_status: None,
-                        reason: "provider_exit".into(),
+                        reason: reason.into(),
                     },
                     exit_kind: ProviderExitKind::Normal,
                     created_unix_ms: 4,
@@ -283,19 +303,41 @@ async fn recover_exited_launch(archive: bool) {
             },
         )
         .unwrap();
-    if archive {
+    if matches!(case, ExitCase::Interrupted) {
+        use hmux_client::recovery_journal::managed_create_ledger::{
+            ManagedCreateSuccessorChainResolution as Chain, resolve_successor_chain,
+        };
+        let files = runtime_files(&chat.manager.configuration, &chat.binding).unwrap();
+        let launch = hmux_client::ManagedCreateReconcileRequest::new(
+            files.idempotency_key,
+            files.session_id,
+            &chat.descriptor.workspace_id,
+        )
+        .unwrap();
+        // While the Host still owns its lifetime lock, the first attempt
+        // checkpoints the exact exit but cannot finalize retirement.
+        let chain = resolve_successor_chain(root, &launch).unwrap();
+        assert!(chain.reconcile_completed_exit(root).unwrap());
+        assert!(matches!(
+            resolve_successor_chain(root, &launch).unwrap(),
+            Chain::Retiring { .. }
+        ));
+    }
+    if !matches!(case, ExitCase::Current) {
         let generation = session.read_manifest().unwrap().generation();
         session
             .retire_exited_current(&chat.host, &generation)
             .unwrap();
         assert!(!session.manifest_path().exists());
     }
-    let (_host, receipt) = publish_target(
+    let (host, receipt) = publish_target(
         root,
         &chat.descriptor.workspace_id,
         "codex-chat-successor",
         "codex-create-successor",
     );
+    // The old Host has exited and released its lifetime lock.
+    chat.host = host;
     frame(
         &chat.hmux_runtime.with_extension("advance"),
         &hmux_client::ManagedCreateAdvanceBrokerResponse::Advanced(Box::new(receipt)),
@@ -664,7 +706,7 @@ async fn a_changed_launch_reconciles_a_pre_spawn_reservation_before_any_replay()
 }
 
 #[tokio::test]
-async fn a_matching_launch_cannot_resume_a_different_conversation() {
+async fn wake_rejects_another_agents_launch_or_another_conversation() {
     use hmux_client::{ManagedCreateRequest, PermissionMode, ProviderConversationIdentitySeed};
 
     let (_root, chat, state, _wake) = interrupted(true).await;
@@ -675,32 +717,41 @@ async fn a_matching_launch_cannot_resume_a_different_conversation() {
     let configuration = &chat.manager.configuration;
     let files = runtime_files(configuration, &chat.binding).unwrap();
     let workspace = &chat.descriptor.workspace_id;
-    let request = ManagedCreateRequest::new(
-        &files.idempotency_key,
-        &files.session_id,
-        workspace,
-        CODEX_PROVIDER_ID,
-        PermissionMode::Default,
-        chat.base(),
-        vec!["new-launcher".into()],
-        24,
-        80,
-    )
-    .unwrap()
-    .with_conversation_identity(
-        ProviderConversationIdentitySeed::new(CODEX_PROVIDER_ID, "other-thread").unwrap(),
-    )
-    .unwrap();
     let prior = fs::read(&files.managed_create_identity).unwrap();
-    let result = managed_create_checkpoint::recover_wake(
-        configuration,
-        workspace,
-        &files,
-        &request,
-        &digest("another launch"),
-    )
-    .await;
-    assert!(result.is_err());
+    for (key, session, thread) in [
+        (
+            files.idempotency_key.as_str(),
+            files.session_id.as_str(),
+            "other-thread",
+        ),
+        ("other-create", "other-session", "thread-left"),
+    ] {
+        let request = ManagedCreateRequest::new(
+            key,
+            session,
+            workspace,
+            CODEX_PROVIDER_ID,
+            PermissionMode::Default,
+            chat.base(),
+            vec!["new-launcher".into()],
+            24,
+            80,
+        )
+        .unwrap()
+        .with_conversation_identity(
+            ProviderConversationIdentitySeed::new(CODEX_PROVIDER_ID, thread).unwrap(),
+        )
+        .unwrap();
+        let result = managed_create_checkpoint::recover_wake(
+            configuration,
+            workspace,
+            &files,
+            &request,
+            &digest("another launch"),
+        )
+        .await;
+        assert!(result.is_err());
+    }
     assert_eq!(fs::read(&files.managed_create_identity).unwrap(), prior);
     assert!(chat.hmux_calls().is_empty());
     assert_eq!(chat.asked("thread/resume"), 0);

@@ -34,7 +34,8 @@ pub(super) fn completed_conversation_writer_has_exited(
         "hmux_managed_create_ledger_invalid: conversation writer receipt has no generation fence"
             .to_string()
     })?;
-    if receipt.workspace_id() != record.workspace_id
+    if receipt.idempotency_key() != record.idempotency_key
+        || receipt.workspace_id() != record.workspace_id
         || receipt.session_id() != record.session_id
         || receipt.discovery_root() != discovery_root
         || record
@@ -120,30 +121,49 @@ fn completed_manifest(
 }
 
 #[cfg(feature = "local-runtime")]
-impl super::ManagedCreateCompletedGenerationEvidence {
-    /// After a missing discovery lookup, let ordinary exact retirement record
-    /// the archived exit permanently. Only a re-read of the ledger authorizes
-    /// advance; a missing or unreadable tombstone changes nothing.
-    pub fn reconcile_archived_exit(&self) -> Result<(), String> {
+impl super::ManagedCreateSuccessorChainResolution {
+    /// Finish an exact observed exit, including a retry between checkpoint
+    /// and finalization. Retirement compares the stop owner under lock, so
+    /// an observed exit cannot take over another stop. Re-read the chain
+    /// after an attempt, since retirement may expose a reserved successor.
+    pub fn reconcile_completed_exit(&self, root: &Path) -> Result<bool, String> {
         use crate::{
             ExitedSessionRetirementGeneration, ExitedSessionRetirementMode,
             ExitedSessionRetirementTarget, LocalSession, LocalSessionCatalog,
         };
-
-        let receipt = self.receipt();
+        let historical;
+        let receipt = match self {
+            Self::Completed { receipt, .. } => receipt.as_ref(),
+            Self::Retiring { chain, .. } => {
+                let launch = chain.effective();
+                let Some(receipt) = super::historical_create_receipt(
+                    root,
+                    launch.workspace_id(),
+                    launch.session_id(),
+                )?
+                else {
+                    return Ok(false);
+                };
+                if receipt.idempotency_key() != launch.idempotency_key() {
+                    return Err("retiring launch changed identity".into());
+                }
+                historical = receipt;
+                &historical
+            }
+            _ => return Ok(false),
+        };
+        if receipt.discovery_root() != root {
+            return Err("completed launch changed discovery root".into());
+        }
         let fence = receipt
             .generation_fence()
             .ok_or("missing managed create generation")?;
-        let root = receipt.discovery_root();
         let Some(manifest @ DiscoveryManifest::Exited(_)) =
             completed_manifest(root, receipt, fence)?
         else {
-            return Ok(());
+            return Ok(false);
         };
         let session = LocalSession::from_manifest(manifest).map_err(|error| error.to_string())?;
-        if session.descriptor().process_session_cleanup_incomplete() {
-            return Ok(());
-        }
         let generation = ExitedSessionRetirementGeneration::from_descriptor(session.descriptor())
             .map_err(|error| error.to_string())?;
         let target =
@@ -152,7 +172,7 @@ impl super::ManagedCreateCompletedGenerationEvidence {
         LocalSessionCatalog::new(root)
             .retire_exited_sessions(vec![target], ExitedSessionRetirementMode::Apply)
             .map_err(|error| error.to_string())?;
-        Ok(())
+        Ok(true)
     }
 }
 

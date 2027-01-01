@@ -330,10 +330,14 @@ where
         }
     }
     drop(lineage_reservation);
-    if let (Some(admission), Some(identity)) = (
-        conversation_writer_admission.as_mut(),
-        conversation_identity,
-    ) {
+    // Following a terminal ancestor must not take the writer back from
+    // its successor. Only a generation that can still run needs a claim.
+    if !conversation_writer_is_released(&record)
+        && let (Some(admission), Some(identity)) = (
+            conversation_writer_admission.as_mut(),
+            conversation_identity,
+        )
+    {
         admission.commit(identity, conversation_owner)?;
     }
     match record.state.clone() {
@@ -379,7 +383,6 @@ where
         ManagedCreateLedgerRecordState::LaunchReleased {
             host_process,
             starting_generation,
-            ..
         } => Ok(ManagedCreateLedgerState::LaunchReleased {
             reservation: ManagedCreateLedgerReservation {
                 directory,

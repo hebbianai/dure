@@ -86,9 +86,9 @@ fn release_guard_is_durable_before_launch_release_record() {
         record.state,
         ManagedCreateLedgerRecordState::SpawnReserved { .. }
     ));
-    let guards = read_provider_release_guard_shard_or_default(&provider_release_guard_path(
-        &directory, index,
-    ))
+    let guards = read_release_shard::<ManagedProviderReleaseGuardRecord>(
+        &provider_release_guard_path(&directory, index),
+    )
     .unwrap();
     assert!(guards.records.contains_key(&record_key));
 
@@ -132,7 +132,6 @@ fn guardless_legacy_launch_release_never_inherits_a_stale_guard() {
     legacy_release.state = ManagedCreateLedgerRecordState::LaunchReleased {
         host_process: process(102),
         starting_generation: None,
-        receipt_policy: None,
     };
     reservation.publish_forward(legacy_release).unwrap();
     assert!(matches!(
