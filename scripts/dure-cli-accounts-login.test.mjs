@@ -9,6 +9,7 @@ import { afterEach, test, vi } from "vitest";
 import * as location from "../cli/lib/app-control-location.mjs";
 import * as programs from "../cli/lib/program-launch.mjs";
 import { ACCOUNTS_HELP, parseAccountsCommand, runAccountsCommand } from "../cli/lib/accounts-command.mjs";
+import { CODEX_SETTINGS } from "../cli/lib/accounts-login.mjs";
 import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
 
 const roots = [];
@@ -249,13 +250,15 @@ test.skipIf(process.platform !== "win32")("no sign-in starts on what others may 
   const shared = join(f.root, "shared");
   fs.mkdirSync(shared);
   icacls(shared, "/grant", "*S-1-1-0:(OI)(CI)M");
-  fs.writeFileSync(join(shared, "config.toml"), "");
-  fs.rmSync(join(f.home, "config.toml"));
-  fs.renameSync(join(shared, "config.toml"), join(f.home, "config.toml"));
-  for (let again = 0; again < 2; again++) {
-    assert.match(f.run("success").stderr, /^Other accounts on this computer may change/u);
+  for (const name of ["config.toml", "hooks.json"]) {
+    fs.writeFileSync(join(shared, name), "");
+    fs.rmSync(join(f.home, name), { force: true });
+    fs.renameSync(join(shared, name), join(f.home, name));
+    for (let again = 0; again < 2; again++) {
+      assert.match(f.run("success").stderr, /^Other accounts on this computer may change/u, name);
+    }
+    fs.rmSync(join(f.home, name));
   }
-  fs.rmSync(join(f.home, "config.toml"));
   fs.writeFileSync(join(f.home, "config.toml"), "");
   // No folder is made for a new account where others may put theirs.
   const accounts = dirname(f.home);
@@ -271,6 +274,12 @@ test.skipIf(process.platform !== "win32")("no sign-in starts on what others may 
   assert.doesNotMatch(f.run("success").stderr, /Other accounts|make sure/u);
   for (const path of [f.home, f.auth]) assert.doesNotMatch(icacls(path), /Everyone/u);
 }, 240_000);
+
+test("the command line judges the same settings files of Codex's as the backend", () => {
+  const source = fs.readFileSync(new URL("../crates/dure-app/provider-profile/src/kept_settings.rs", import.meta.url), "utf8");
+  const files = /CODEX_FILES: [^=]*= &\[(.*?)\n\];/su.exec(source)[1];
+  assert.deepEqual([...files.matchAll(/name: "([^"]+)"/gu)].map(([, name]) => name).sort(), [...CODEX_SETTINGS].sort());
+});
 
 test("accounts login is local, interactive and Codex only", () => {
   assert.match(ACCOUNTS_HELP, /dure accounts login codex \[--device-auth\]/u);
@@ -587,7 +596,7 @@ posix.each([
 ])("Windows starts no sign-in where the answer is %s for %s", async (stands, name, says) => {
   const f = fixture();
   fs.mkdirSync(join(f.root, ".codex"));
-  fs.writeFileSync(join(f.home, "config.toml"), "");
+  for (const settings of ["config.toml", "hooks.json"]) fs.writeFileSync(join(f.home, settings), "");
   const asked = [];
   vi.spyOn(location, "closeToOthers").mockImplementation((path, { file = false, readable = false } = {}) => {
     asked.push([basename(path), file, readable]);
@@ -607,7 +616,7 @@ posix.each([
   assert.equal(started.mock.calls.length, 0);
   if (name === "auth.json") {
     assert.deepEqual(asked, [[".dure", false, true], [".codex", false, true], ["accounts", false, true], ["codex-work", false, true],
-      ["config.toml", true, true], ["auth.json", true, false]]);
+      ["config.toml", true, true], ["hooks.json", true, true], ["auth.json", true, false]]);
   }
 });
 
