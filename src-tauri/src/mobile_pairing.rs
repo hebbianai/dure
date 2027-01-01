@@ -390,10 +390,12 @@ pub fn network_choices() -> Result<Vec<NetworkChoice>, String> {
         .map_err(|error| format!("Could not read this computer's network addresses: {error}"))
 }
 
-/// Reading them on Windows is still to be written, and the phone page says so.
+const NOT_ON_WINDOWS: &str = "Dure can't connect a phone on Windows yet";
+
+/// Windows offers a phone none of its addresses: it comes through the relay.
 #[cfg(windows)]
 pub fn network_choices() -> Result<Vec<NetworkChoice>, String> {
-    Err("Dure can't connect a phone on Windows yet".to_string())
+    Err(NOT_ON_WINDOWS.to_string())
 }
 
 /// The interface addresses a phone could reach. Apart from the tailnet ones they
@@ -526,6 +528,10 @@ pub async fn mobile_pairing_start(
     app: tauri::AppHandle,
     request: PairingStartRequest,
 ) -> Result<PairingStarted, String> {
+    // It waits for the phone on an open port, which Windows never gets (#1954).
+    if cfg!(windows) {
+        return Err(NOT_ON_WINDOWS.to_string());
+    }
     let state = app.state::<PairingProcess>();
     // 새로 시작하기 전에 이전 것을 반드시 죽인다. 두 리스너가 동시에 돌면
     // 화면의 QR이 어느 쪽 토큰인지 알 수 없다.

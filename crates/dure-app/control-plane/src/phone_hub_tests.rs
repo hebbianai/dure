@@ -110,6 +110,17 @@ async fn a_backend_that_does_not_host_answers_nothing() {
     }
 }
 
+/// Windows draws only one-time codes, also before phones can come there.
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_registers_no_phone_ahead() {
+    let dure_home = crate::fixture_files::private_root();
+    let service = hosting(dure_home.path()).await;
+    let body = json!({ "schemaVersion": 1, "label": "phone" });
+    let refused = service.dispatch(PAIR, &body).await.unwrap_err();
+    assert_eq!(refused.code, CODES_ONLY);
+}
+
 /// The status names where this hub's alerts go, as the Dure home says at
 /// the time: the official service, also for a backend the CLI started, the
 /// one the home names, or that file when it cannot be used (#660). The file
