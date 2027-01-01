@@ -440,12 +440,6 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         .await
     }
 
-    pub async fn pair(&self, label: &str) -> Result<BackendPairing, BackendHubError> {
-        let pairing = self.call("phone_hub.pair", json!({ "label": label })).await?;
-        self.requests.tell_sidebar_again();
-        Ok(pairing)
-    }
-
     /// Draw a code that registers the phone that redeems it. `None` when this
     /// backend predates them.
     pub async fn draw_code(&self, label: &str) -> Result<Option<BackendPairing>, BackendHubError> {
@@ -830,13 +824,11 @@ mod tests {
         let refused = || Err(BackendHubError::failed("phone_hub_storage_failed", "full"));
         let script = ScriptedBackend::default()
             .then("phone_hub.enable", Err(BackendHubError::NotHosted))
-            .then("phone_hub.pair", refused())
             .then("phone_hub.status", Ok(drawing))
             .then("phone_hub.draw_code", refused())
             .then("phone_hub.enable", Ok(status(relay)));
         let hub = hub(&script);
         assert!(hub.enable("relay:1").await.is_err());
-        assert!(hub.pair("phone").await.is_err());
         assert!(hub.draw_code("phone").await.is_err());
         assert_eq!(script.told_again.load(Ordering::Relaxed), 0);
         hub.enable("relay:1").await.unwrap();

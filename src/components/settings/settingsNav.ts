@@ -92,7 +92,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
       })] : []),
       page("mobile", Smartphone, t("settings.nav.phone"), {
         mobile: [t("settings.mobilePairing.title"), t("settings.mobile.install.pairCta"), t("settings.mobile.devices.title"),
-          t("settings.mobile.devices.revoke"), t("settings.mobile.pair.useOneTime"), "QR"],
+          t("settings.mobile.devices.revoke"), t("settings.mobile.pair.regenerate"), "QR"],
       }),
       ...(team ? [page("workspaces", Users, t("team.flows.settings.title"), {
         workspaces: [t("team.space.title"), t("team.flows.settings.members"),

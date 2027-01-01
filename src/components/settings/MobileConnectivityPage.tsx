@@ -17,7 +17,7 @@
  */
 
 import { ArrowRight, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { DeviceList } from "@/components/settings/PairedDeviceList";
@@ -37,7 +37,7 @@ import {
 import { ServerPairStep } from "@/components/settings/ServerPairStep";
 import { ServerPhones } from "@/components/settings/ServerPhones";
 import { StillBeingRemoved } from "@/components/settings/StillBeingRemoved";
-import { usePairingCodeState } from "@/components/settings/usePairingCodeState";
+import { type OneTimeCodes, useOneTimeCode } from "@/components/settings/useOneTimeCode";
 import { useRemovals } from "@/components/settings/useRemovals";
 import { knownToHaveNoSshServers, useServerPhones } from "@/components/settings/useServerPhones";
 import { Button } from "@/components/ui/button";
@@ -66,11 +66,7 @@ import {
 	type MobilePlatform,
 	type MobileStage,
 	MOBILE_INSTALL_URL,
-	ONE_TIME_CODES_SINCE,
-	type PairingCode,
 	mobilePageBody,
-	momentAfter,
-	momentNow,
 	pairingNeedsUpdate,
 	preferredPairingAddress,
 	type PushServiceLine,
@@ -84,14 +80,6 @@ import {
 import { cn } from "@/lib/utils";
 import { WholeWords } from "@/components/ui/whole-words";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
-
-/** The code on screen. Keep its identity until the hub confirms withdrawal. */
-interface Offer extends PairingCode {
-	matrix: QrMatrix;
-	payload: string;
-	/** How long a one-time code was good for when it was drawn. */
-	lifetimeMinutes?: number;
-}
 
 export function MobileConnectivityPage({
 	onShowBackend,
@@ -111,22 +99,15 @@ export function MobileConnectivityPage({
 	const [error, setError] = useState<string | undefined>();
 	/** Why the last device read failed. */
 	const [readError, setReadError] = useState<string | undefined>();
-	const [offer, setOffer] = useState<Offer | undefined>();
 	const [needsUpdate, setNeedsUpdate] = useState(false);
 	const checked = useRef(false);
-	const [offerError, setOfferError] = useState<string | undefined>();
-	/** The phone app is from before one-time codes. `mintOffer` reads the ref,
-	 *  for the reason `offerRef` gives. */
-	const [olderApp, setOlderApp] = useState(false);
-	const olderAppRef = useRef(false);
 	/** The server a phone is being paired with, in place of this computer. */
 	const [pairingServer, setPairingServer] = useState<PhoneServer | undefined>();
 	const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
 	// The choice is fixed when the person continues, including for replacement codes.
 	const [sshHostIds, setSshHostIds] = useState<string[]>([]);
 	const servers = useServerPhones(SERVER_PHONES_SINCE !== undefined);
-	/** The servers to ask when a phone of this computer is removed. A ref, for
-	 *  the reason `offerRef` gives. */
+	/** Keep removal callbacks stable as each server's list changes. */
 	const serversOf = useRef<(deviceId: string) => AskedServer[]>(() => []);
 	serversOf.current = (deviceId) => {
 		const phone = devices.find(({ device_id }) => device_id === deviceId);
@@ -138,20 +119,6 @@ export function MobileConnectivityPage({
 	/** The phone that is being removed here: no other row is pressed meanwhile. */
 	const [revoking, setRevoking] = useState<string | undefined>();
 	const alive = useRef(true);
-	/**
-	 * 제안의 사본과 "만드는 중" 표시.
-	 *
-	 * `mintOffer`가 상태를 **의존성으로** 읽으면 제안이 바뀔 때마다 새 함수가
-	 * 되고, 그것을 실행하는 2단계의 effect가 다시 돈다 — 코드 재생성 한 번이
-	 * 기기 두 개를 등록했다. 신원이 고정된 함수가 ref로 현재 값을 본다.
-	 */
-	const offerRef = useRef<Offer | undefined>(undefined);
-	const minting = useRef(false);
-	const [drawing, setDrawing] = useState<"withdrawing" | "drawing">();
-	/** Whether a code that finishes drawing can still be shown. */
-	const pairing = useRef(false);
-	/** The code of a step that was left, while it is taken back. */
-	const leaving = useRef<Promise<boolean> | undefined>(undefined);
 
 	const load = useCallback(async () => {
 		try {
@@ -210,157 +177,20 @@ export function MobileConnectivityPage({
 		}
 	}, [removals, readServer]);
 
-	const finishPairing = useCallback(() => {
-		offerRef.current = undefined;
-		setOffer(undefined);
-		setExcluded(new Set());
-		setStage(undefined);
-	}, []);
-
-	// Back and New code can overlap. Keep one withdrawal in flight, and
-	// keep its identity for a retry if the hub does not answer.
-	const withdraw = useCallback((code: Offer, replace = false) => {
-		if (leaving.current) return leaving.current;
-		setOffer(undefined);
-		leaving.current = (async () => {
-			try {
-				const outcome = await hubCodeWithdraw(code.deviceId, code.endsAt !== undefined);
-				if (outcome === "redeemed" && code.endsAt !== undefined) {
-					offerRef.current = { ...code, used: true };
-					setOffer(offerRef.current);
-					return true;
-				}
-				if (outcome === "redeemed" && alive.current) {
-					// Older hubs report every registration as redeemed. Only an
-					// explicit replacement removes one, after a successful read.
-					const listed = await hubDevices();
-					const phone = listed.find(({ device_id }) => device_id === code.deviceId);
-					if (replace && phone && phone.connected === undefined) {
-						await removeHere(code.deviceId);
-					} else {
-						setDevices(listed);
-					}
-					if (phone?.connected) {
-						finishPairing();
-						return true;
-					}
-				}
-				offerRef.current = undefined;
-				return false;
-			} finally {
-				leaving.current = undefined;
-			}
-		})();
-		return leaving.current;
-	}, [finishPairing, removeHere]);
-
-	const mintOffer = useCallback(async (replace = false) => {
-		if (minting.current || (offerRef.current?.used && !replace)) return;
-		minting.current = true;
-		setOfferError(undefined);
-		try {
-			const previous = offerRef.current;
-			if (previous || leaving.current) {
-				setDrawing("withdrawing");
-				const pending = previous ? withdraw(previous, replace) : leaving.current;
-				if (await pending) return;
-			}
-			if (!pairing.current) return;
-			setDrawing("drawing");
-			const oneTime = ONE_TIME_CODES_SINCE !== undefined && !olderAppRef.current;
-			// Even an empty selection needs the phone's key for later access.
-			const inviteSsh = !oneTime || !knownToHaveNoSshServers();
-			// An older backend may still need an address for its invitation.
-			const networks = await mobilePairingNetworks().catch((error) => {
-				if (inviteSsh) throw error;
-				return [];
-			});
-			if (!alive.current || !pairing.current) return;
-			const asked = momentNow();
-			const made = await hubPairingOffer(
-				t("settings.hubRelay.defaultDeviceName"),
-				preferredPairingAddress(networks),
-				// 빈 문자열이면 백엔드가 기본 릴레이를 쓴다. 고를 것이 하나뿐이라
-				// 화면에서 묻지 않는다.
-				"",
-				oneTime,
-				sshHostIds,
-				inviteSsh,
-			);
-			const answered = momentNow();
-			const left = made.redeemable_for_ms;
-			let matrix: QrMatrix;
-			try {
-				matrix = await mobilePairingQr(made.payload);
-			} catch (cause) {
-				await hubCodeWithdraw(made.device_id, left !== null);
-				throw cause;
-			}
-			offerRef.current = {
-				deviceId: made.device_id,
-				matrix,
-				payload: made.payload,
-				...(left !== null && {
-					endsAt: momentAfter(asked, left),
-					takenUntil: momentAfter(answered, left),
-					lifetimeMinutes: Math.round(left / 60_000),
-				}),
-			};
-			if (!pairing.current) await withdraw(offerRef.current);
-			else setOffer(offerRef.current);
-		} catch (cause) {
-			if (alive.current) {
-				if (pairingNeedsUpdate(String(cause))) setNeedsUpdate(true);
-				setOfferError(String(cause));
-			}
-		} finally {
-			minting.current = false;
-			setDrawing(undefined);
-		}
-	}, [withdraw, sshHostIds]);
-
-	const openPairing = useCallback(() => {
-		pairing.current = true;
-		void mintOffer();
-		return (usedId?: string) => {
-			pairing.current = false;
-			const code = offerRef.current;
-			if (!code || code.used) return;
-			if (code.deviceId === usedId) {
-				if (alive.current) {
-					finishPairing();
-					void load();
-				}
-				return;
-			}
-			void withdraw(code).catch((cause) => setOfferError(String(cause)));
-		};
-	}, [finishPairing, load, mintOffer, withdraw]);
-
-	/** Remove a phone. It gets in here no more as soon as this is done, whatever
-	 *  its servers say. One that could not be removed stays on the list. */
-	const revoke = ({ device_id: deviceId, label }: PairedDevice) => {
-		if (revoking) return;
+	/** Both the list and the pairing step remove phones here. */
+	const revoke = useCallback(async (deviceId: string, label: string) => {
 		setRevoking(deviceId);
 		setError(undefined);
-		void (async () => {
-			let removed = false;
-			try {
-				await removeHere(deviceId, label);
-				removed = true;
-			} catch (cause) {
-				if (alive.current) setError(String(cause));
-			}
+		try {
+			await removeHere(deviceId, label);
+		} catch (cause) {
+			if (alive.current) setError(String(cause));
+			throw cause;
+		} finally {
 			await load();
 			if (alive.current) setRevoking(undefined);
-			// The phone that used the code on screen is gone, so is the code.
-			if (removed && alive.current && offerRef.current?.deviceId === deviceId) {
-				offerRef.current = undefined;
-				setOffer(undefined);
-				if (pairing.current) void mintOffer();
-			}
-		})();
-	};
+		}
+	}, [load, removeHere]);
 
 	const { sshHosts } = servers;
 	const hasServers = sshHosts.length > 0;
@@ -381,7 +211,6 @@ export function MobileConnectivityPage({
 	// A pending replacement already captured the old IDs. Only the same
 	// choice can return to its step before the hub has answered.
 	const changed = ids.length !== sshHostIds.length || ids.some((id) => !sshHostIds.includes(id));
-	const busy = drawing === "drawing" || (drawing === "withdrawing" && changed);
 	const missing = sshHostIds.some((id) => !sshHosts.some((host) => host.id === id));
 	const beginPairing = () => {
 		setSshHostIds(ids);
@@ -404,7 +233,47 @@ export function MobileConnectivityPage({
 		readFailed: readError !== undefined,
 	});
 
-	if (detectDesktopPlatform() === "windows")
+	const windows = detectDesktopPlatform() === "windows";
+	const codes = useMemo<OneTimeCodes>(() => ({
+		async draw(isOpen) {
+			// Even an empty selection needs the phone's key for later access.
+			const inviteSsh = !knownToHaveNoSshServers();
+			const networks = inviteSsh ? await mobilePairingNetworks() : [];
+			if (!isOpen()) return;
+			try {
+				return await hubPairingOffer(
+					t("settings.hubRelay.defaultDeviceName"),
+					preferredPairingAddress(networks),
+					"",
+					sshHostIds,
+					inviteSsh,
+				);
+			} catch (cause) {
+				if (isOpen() && pairingNeedsUpdate(String(cause))) setNeedsUpdate(true);
+				throw cause;
+			}
+		},
+		withdraw: hubCodeWithdraw,
+		remove: revoke,
+	}), [revoke, sshHostIds]);
+	const pairingHere = body === "pair" && !missing && !pairingServer && !windows;
+	const pairing = useOneTimeCode(pairingHere ? codes : undefined);
+	const finishPairing = useCallback(() => {
+		setExcluded(new Set());
+		setStage(undefined);
+	}, []);
+	// A server disappeared or the hub stopped serving after a phone paired.
+	// Return to the list when it comes back, without offering another code.
+	useEffect(() => {
+		if (stage === "pair" && !pairingHere && pairing.taken) {
+			finishPairing();
+			reload();
+		}
+	}, [stage, pairingHere, pairing.taken, finishPairing, reload]);
+	const { drawing } = pairing;
+	const busy = drawing === "drawing" || (drawing === "withdrawing" && changed);
+
+	if (windows)
 		return (
 			<>
 				<PageTitle title={t("settings.nav.phone")} />
@@ -432,7 +301,7 @@ export function MobileConnectivityPage({
 
 	// The connection turns on as the code appears. Keep its note by the
 	// actions so losing the line doesn't move the step counter.
-	const connectionNote = body !== "notice" && loaded && !readError && devices.length === 0 && !offer && (
+	const connectionNote = body !== "notice" && loaded && !readError && devices.length === 0 && !pairing.code && (
 		<ConnectionOffNote route={host.route} />
 	);
 	return (
@@ -479,7 +348,9 @@ export function MobileConnectivityPage({
 					onShowUpdates={onShowUpdates}
 					adding={busy && !hasServers}
 					onAdd={start}
-					onRevoke={revoke}
+					onRevoke={({ device_id, label }) => {
+						if (!revoking) void revoke(device_id, label).catch(() => {});
+					}}
 					revoking={revoking}
 				/>
 			) : body === "install" ? (
@@ -521,26 +392,13 @@ export function MobileConnectivityPage({
 			) : (
 				<PairStep
 					total={steps}
-					offer={offer}
-					error={offerError}
+					pairing={pairing}
 					missing={missing}
-					olderApp={olderApp}
-					onOpen={openPairing}
-					onNew={() => mintOffer(true)}
 					onComputerOnly={sshHostIds.length ? () => setSshHostIds([]) : undefined}
 					onShowUpdates={onShowUpdates}
-					onRemove={revoke}
-					onOlderApp={(older) => {
-						if (minting.current) return;
-						olderAppRef.current = older;
-						setOlderApp(older);
-						void mintOffer(true);
-					}}
 					onBack={() => setStage(hasServers ? "servers" : undefined)}
 					onDone={async () => {
-						if (!(await load())) return;
-						// The user finishes after confirming the connection on the phone.
-						finishPairing();
+						if (await load()) finishPairing();
 					}}
 				/>
 			)}
@@ -730,59 +588,24 @@ function RuntimeNotice({
 	);
 }
 
-/** The page owns the offer. This last step displays it. */
 function PairStep({
 	total,
-	offer,
-	error,
+	pairing: { code, state, taken, failure, drawNew, removePhone },
 	missing,
-	olderApp,
-	onOpen,
-	onNew,
 	onComputerOnly,
 	onShowUpdates,
-	onOlderApp,
-	onRemove,
 	onBack,
 	onDone,
 }: {
 	total: number;
-	offer: Offer | undefined;
-	error: string | undefined;
+	pairing: ReturnType<typeof useOneTimeCode>;
 	missing: boolean;
-	/** The person asked for the code of an older phone app. */
-	olderApp: boolean;
-	/** The step is on screen, until the function it returns runs. */
-	onOpen: () => (usedId?: string) => void;
-	/** Draw another code. */
-	onNew: () => Promise<void>;
 	onComputerOnly?: () => void;
 	onShowUpdates?: () => void;
-	onOlderApp: (older: boolean) => void;
-	/** Remove the phone that used the code; a new code follows. */
-	onRemove: (device: PairedDevice) => void;
 	onBack: () => void;
 	onDone: () => void;
 }) {
-	const state = usePairingCodeState(offer);
-	// A phone the list already identified may still be installing its keys,
-	// even if the hub can no longer answer when the step closes.
-	const taken = state.kind === "used" || state.kind === "paired";
-	const usedId = useEffectEvent(() => taken ? state.device.device_id : undefined);
-	useEffect(() => {
-		if (missing) return;
-		const close = onOpen();
-		return () => close(usedId());
-	}, [onOpen, missing]);
-
-	// A backend may draw the other kind than the one asked for.
-	const oneTime = offer
-		? offer.endsAt !== undefined
-		: ONE_TIME_CODES_SINCE !== undefined && !olderApp;
-	// Older hubs do not report connections for legacy codes. The person
-	// can still confirm on the phone and finish here.
-	const canFinish = oneTime ? taken : offer !== undefined;
-	const waitingForPhone = oneTime && offer !== undefined && state.kind === "open";
+	const error = failure?.action === "draw" ? String(failure.cause) : undefined;
 	const back = (
 		<Button variant="ghost" size="lg" onClick={onBack}>
 			<ArrowRight data-icon="inline-start" className="rotate-180" />
@@ -794,13 +617,18 @@ function PairStep({
 		return (
 			<>
 				<StepHeading index={total} total={total} title={t("settings.mobile.pair.heading")} />
-				{!changed && error && pairingNeedsUpdate(error) ? (
+				{!changed && error === "phone_hub_one_time_codes_unsupported" ? (
+					<MobileNotice
+						sentence={t("settings.mobile.pair.updateBackend")}
+						action={{ label: t("common.retry"), run: drawNew }}
+					/>
+				) : !changed && error && pairingNeedsUpdate(error) ? (
 					<RuntimeNotice details={error} onShowUpdates={onShowUpdates} onComputerOnly={onComputerOnly} />
 				) : (
 					<MobileNotice
 						sentence={changed ? t("settings.mobile.pair.serversChanged") : t("settings.mobile.pair.failed")}
 						details={error}
-						action={changed ? undefined : { label: t("settings.mobile.pair.regenerate"), run: onNew }}
+						action={changed ? undefined : { label: t("settings.mobile.pair.regenerate"), run: drawNew }}
 					/>
 				)}
 				<div className="mt-auto flex pt-8">{back}</div>
@@ -817,8 +645,6 @@ function PairStep({
 				description={t("settings.mobile.pair.desc")}
 			/>
 			<div className="flex flex-wrap items-start gap-10">
-				{/* Once a phone has used the code the steps are behind the person, and
-				    asking for another kind of code would remove that phone. */}
 				<ol
 					className={cn(
 						"flex min-w-[min(100%,14rem)] flex-1 list-none flex-col gap-6",
@@ -827,55 +653,27 @@ function PairStep({
 				>
 					<Step index={1}>
 						<p>{t("settings.mobile.pair.step1")}</p>
-						{taken ? null : oneTime ? (
-							<SentenceWithLink
-								sentence={t("settings.mobile.pair.needsVersion", {
-									version: ONE_TIME_CODES_SINCE ?? "",
-								})}
-								link={t("settings.mobile.pair.olderApp")}
-								onClick={() => onOlderApp(true)}
-							/>
-						) : (
-							olderApp && (
-								<SentenceWithLink
-									sentence={t("settings.mobile.pair.forOlderApp")}
-									link={t("settings.mobile.pair.useOneTime")}
-									onClick={() => onOlderApp(false)}
-								/>
-							)
-						)}
 					</Step>
 					<ScanStep />
 					<Step index={3}>
-						<p>
-							{oneTime
-								? t("settings.mobile.pair.step3OneTime")
-								: t("settings.mobile.pair.step3")}
-						</p>
-						{offer?.lifetimeMinutes !== undefined && state.kind === "open" && (
+						<p>{t("settings.mobile.pair.step3OneTime")}</p>
+						{code && state.kind === "open" && (
 							<p className="text-xs text-muted-foreground">
-								{t("settings.mobile.pair.oneTime", { minutes: offer.lifetimeMinutes })}
+								{t("settings.mobile.pair.oneTime", { minutes: code.lifetimeMinutes })}
 							</p>
 						)}
 					</Step>
 				</ol>
-				<PairingCodePanel
-					code={offer}
-					state={state}
-					onNew={onNew}
-					onRemove={() => {
-						if (state.kind === "used" || state.kind === "paired") onRemove(state.device);
-					}}
-				/>
+				<PairingCodePanel code={code} state={state} onNew={drawNew} onRemove={removePhone} />
 			</div>
 			<div className="mt-auto flex items-center justify-between gap-4 pt-8">
 				{/* A phone has used the code, so there is nothing to go back to. */}
 				{taken ? <span /> : back}
-				{canFinish ? (
+				{taken ? (
 					<Button size="lg" onClick={onDone}>
 						{t("common.done")}
 					</Button>
-				) : waitingForPhone ? (
+				) : code && state.kind === "open" ? (
 					<p
 						role="status"
 						aria-live="polite"

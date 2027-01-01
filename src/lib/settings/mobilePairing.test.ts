@@ -62,7 +62,8 @@ describe("splitAroundPlaceholder", () => {
 });
 
 describe("pairingCodeState", () => {
-	const code = { deviceId: "phone-1", endsAt: { wallMs: 1000, monoMs: 50 } };
+	const endsAt = { wallMs: 1000, monoMs: 50 };
+	const code = { deviceId: "phone-1", endsAt, takenUntil: endsAt };
 	const device = (connected: boolean) => ({
 		device_id: "phone-1",
 		label: "Pixel 11",
@@ -97,25 +98,12 @@ describe("pairingCodeState", () => {
 		});
 	});
 
-	/** Its device is on the list before any phone has the code. */
-	it("learns nothing from the list about a code that is not one-time", () => {
-		const listed = { device_id: "phone-1", label: "My phone" };
-		expect(pairingCodeState({ deviceId: "phone-1" }, [listed], true)).toEqual({ kind: "open" });
-	});
-
-	it("shows a legacy phone only after the hub confirms a connection", () => {
-		const legacy = { deviceId: "phone-1" };
-		const phone = { device_id: "phone-1", label: "My phone", connected: true };
-		expect(pairingCodeState(legacy, [{ ...phone, connected: false }], false)).toEqual({ kind: "open" });
-		expect(pairingCodeState(legacy, [phone], false)).toEqual({ kind: "paired", device: phone });
-	});
-
 	/** A clock set back, or a computer that slept, never keeps a code alive. */
 	it("ends a code on whichever clock gets there first", () => {
 		expect(codeEnded(code, { wallMs: 999, monoMs: 49 })).toBe(false);
 		expect(codeEnded(code, { wallMs: 1000, monoMs: 0 })).toBe(true);
 		expect(codeEnded(code, { wallMs: 0, monoMs: 50 })).toBe(true);
-		expect(codeEnded({ deviceId: "phone-1" }, { wallMs: 9e12, monoMs: 9e12 })).toBe(false);
+		expect(codeEnded(code, { wallMs: 9e12, monoMs: 9e12 })).toBe(true);
 	});
 
 	it("stops looking once nothing can change, or the phone stayed quiet", () => {

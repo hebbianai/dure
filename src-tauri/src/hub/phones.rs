@@ -9,12 +9,8 @@
 //! removed loses its hub token first, and then what servers hold of it
 //! ([`super::removed_phones`]).
 //!
-//! # Two kinds of code
-//!
-//! A one-time code registers the phone that redeems it (`pairing_codes.rs` in
-//! `dure-phone-hub`). Phone apps from before them need the other kind, which
-//! holds the token of a device registered when the code is drawn. It is also
-//! what a backend from before them draws. It always carries an SSH invite.
+//! The hub reserves a device id when it draws a one-time code. Only the
+//! phone that redeems the code is registered.
 
 use super::backend_hub::{BackendHub, BackendPairing, PhoneHubRequests};
 use super::host_hub::{HostHub, OnHost};
@@ -53,13 +49,11 @@ pub(super) trait PhoneHost: Send + Sync {
     fn relay(&self) -> impl Future<Output = Result<RelayStatus, String>> + Send;
     /// Register with `endpoint` again. It drops every phone for a moment.
     fn dial_relay(&self, endpoint: &str) -> impl Future<Output = Result<(), String>> + Send;
-    /// Register a phone now and return its token.
-    fn register(&self, label: String) -> impl Future<Output = Result<Granted, String>> + Send;
     /// Draw a one-time code. `None` when this hub cannot.
     fn draw_code(
         &self,
         label: String,
-    ) -> impl Future<Output = Result<Option<Granted>, String>> + Send;
+    ) -> impl Future<Output = Result<Option<BackendPairing>, String>> + Send;
     /// Take back the one-time code drawn for `device_id`, unless a phone has
     /// redeemed it.
     fn withdraw_code(
@@ -97,18 +91,6 @@ pub(super) enum Cut {
     /// While that hub runs. It could not write it down yet, and the next one
     /// would let the phone in again.
     Unsaved,
-}
-
-/// What a hub lets one phone in with.
-pub(super) struct Granted {
-    /// The phone's device: registered already, or once it redeems the code.
-    pub device_id: String,
-    pub grant: OfferGrant,
-    /// How long the hub takes a one-time code from now. None for a token.
-    pub redeemable_for: Option<Duration>,
-    /// The certificate the phone pins.
-    pub fingerprint: String,
-    pub box_label: String,
 }
 
 /// The SSH side of a pairing: a phone gets keys on the person's servers too,
@@ -196,17 +178,14 @@ pub struct PairingOffer {
     /// The phone's device. The screen removes it, or takes the code back, with
     /// this id. Until a phone redeems a one-time code it is not on the list.
     pub device_id: String,
-    /// How long a one-time code is good for. Absent for the other kind, whose
-    /// device is on the list already.
-    pub redeemable_for_ms: Option<u64>,
+    /// How long the hub accepts this code.
+    pub redeemable_for_ms: u64,
 }
 
 pub(super) struct PairingRequest {
     pub device_label: String,
     pub advertised_address: String,
     pub relay_endpoint: String,
-    /// Draw a one-time code if the hub can.
-    pub one_time: bool,
     /// False only when the screen knows this computer has no SSH servers.
     pub invite_ssh: bool,
     pub ssh_host_ids: Vec<String>,
@@ -423,7 +402,7 @@ async fn offer(
     request: PairingRequest,
 ) -> Result<PairingOffer, String> {
     let address = request.advertised_address.trim();
-    let invite = request.invite_ssh || !request.one_time;
+    let invite = request.invite_ssh;
     if invite && address.is_empty() {
         return Err(NO_ADDRESS.into());
     }
@@ -444,50 +423,34 @@ async fn offer(
         return Err(WAITING.to_string());
     };
 
-    let drawn = if request.one_time {
-        remove_abandoned(host, invites).await;
-        host.draw_code(request.device_label.clone()).await?
-    } else {
-        None
-    };
-    // The hub names the device first. Its id names this pairing, and the SSH
-    // invite records the same id, so one removal later reaches both.
-    let granted = match drawn {
-        Some(code) => code,
-        None if address.is_empty() => return Err(NO_ADDRESS.into()),
-        None => host.register(request.device_label).await?,
+    remove_abandoned(host, invites).await;
+    // The backend may host existing phones but predate one-time codes.
+    // Only a redeemable secret can open an invitation.
+    let Some(granted) = host
+        .draw_code(request.device_label)
+        .await?
+        .filter(|code| matches!(code.grant, OfferGrant::Secret(_)))
+    else {
+        return Err("phone_hub_one_time_codes_unsupported".into());
     };
     let device_id = granted.device_id;
-    let one_time = matches!(granted.grant, OfferGrant::Secret(_));
     let started = async {
-        if one_time {
-            invites.open_code(&device_id, invite)?;
-            if !invite {
-                return Ok(None);
-            }
-        }
-        if address.is_empty() {
-            return Err(NO_ADDRESS.to_string());
+        invites.open_code(&device_id, invite)?;
+        if !invite {
+            return Ok(None);
         }
         let payload = invites
             .start(address, &device_id, request.ssh_host_ids)
             .await?;
-        if one_time {
-            // The id was saved first. Without the second write, recovery
-            // waits a full lifetime from restart.
-            let _ = invites.invite_started(&device_id);
-        }
+        // Without this second write recovery waits a full lifetime from restart.
+        let _ = invites.invite_started(&device_id);
         Ok(Some(payload))
     };
     let direct = match started.await {
         Ok(payload) => payload,
         Err(error) => {
-            if one_time {
-                // Nobody saw its QR. If this fails, the next start settles it.
-                let _ = invites.close_code(&device_id);
-            }
-            // Without a QR nobody can use the device; left in the list it
-            // would be a ghost the person has to remove.
+            // Nobody saw its QR. If this fails, the next start settles it.
+            let _ = invites.close_code(&device_id);
             if let Err(cleanup) = host.revoke(&device_id).await {
                 eprintln!("[hub] Could not remove the unused device again: {cleanup}");
             }
@@ -505,8 +468,8 @@ async fn offer(
         payload: pairing::encode(&offer),
         device_id,
         redeemable_for_ms: granted
-            .redeemable_for
-            .map(|left| u64::try_from(left.as_millis()).unwrap_or(u64::MAX)),
+            .redeemable_for_ms
+            .unwrap_or(CODE_LIFETIME.as_secs() * 1000),
     })
 }
 
@@ -619,25 +582,6 @@ where
     }
 }
 
-impl From<BackendPairing> for Granted {
-    fn from(pairing: BackendPairing) -> Self {
-        Self {
-            device_id: pairing.device_id,
-            redeemable_for: match pairing.grant {
-                OfferGrant::Secret(_) => Some(
-                    pairing
-                        .redeemable_for_ms
-                        .map_or(CODE_LIFETIME, Duration::from_millis),
-                ),
-                OfferGrant::Token(_) => None,
-            },
-            grant: pairing.grant,
-            fingerprint: pairing.fingerprint,
-            box_label: pairing.box_label,
-        }
-    }
-}
-
 impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
     async fn relay(&self) -> Result<RelayStatus, String> {
         self.status()
@@ -653,17 +597,9 @@ impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
             .map_err(|error| error.to_string())
     }
 
-    async fn register(&self, label: String) -> Result<Granted, String> {
-        self.pair(&label)
-            .await
-            .map(Granted::from)
-            .map_err(|error| error.to_string())
-    }
-
-    async fn draw_code(&self, label: String) -> Result<Option<Granted>, String> {
+    async fn draw_code(&self, label: String) -> Result<Option<BackendPairing>, String> {
         BackendHub::draw_code(self, &label)
             .await
-            .map(|code| code.map(Granted::from))
             .map_err(|error| error.to_string())
     }
 
