@@ -42,7 +42,6 @@ fn request() -> PairingRequest {
         relay_endpoint: String::new(),
         one_time: false,
         invite_ssh: true,
-        relay_only: false,
         ssh_host_ids: vec!["build".into()],
     }
 }
@@ -82,6 +81,7 @@ struct Invites<'a> {
     asked: Mutex<Vec<String>>,
     expected_hosts: Vec<String>,
     invited: Mutex<Option<bool>>,
+    relay_only: bool,
 }
 
 impl<'a> Invites<'a> {
@@ -97,11 +97,16 @@ impl<'a> Invites<'a> {
             asked: Mutex::new(Vec::new()),
             expected_hosts: vec!["build".into()],
             invited: Mutex::new(None),
+            relay_only: false,
         }
     }
 }
 
 impl SshInvites for Invites<'_> {
+    fn relay_only(&self) -> bool {
+        self.relay_only
+    }
+
     async fn start(
         &self,
         address: &str,
@@ -304,11 +309,8 @@ async fn a_computer_reached_through_the_relay_alone_draws_no_other_code() {
             .then("phone_hub.devices", Ok(listed(json!([]))))
             .then("phone_hub.status", Ok(drawing_codes()))
             .then("phone_hub.draw_code", Ok(drawn()));
-        let invites = Invites::new(&script);
-        let asked = PairingRequest {
-            relay_only: true,
-            ..asked
-        };
+        let mut invites = Invites::new(&script);
+        invites.relay_only = true;
         let made = offer(&hub(&script), &invites, asked).await.expect("a code");
         let read = dure_hub_protocol::offer::decode(&made.payload).expect("the phone reads it");
         assert!(matches!(read.grant, OfferGrant::Secret(_)));
@@ -325,12 +327,9 @@ async fn it_registers_no_phone_when_the_backend_draws_no_code() {
         .then("phone_hub.status", Ok(registered_here()))
         .then("phone_hub.devices", Ok(listed(json!([]))))
         .then("phone_hub.status", Ok(registered_here()));
-    let invites = Invites::new(&script);
-    let asked = PairingRequest {
-        relay_only: true,
-        ..one_time()
-    };
-    let refused = offer(&hub(&script), &invites, asked).await.err();
+    let mut invites = Invites::new(&script);
+    invites.relay_only = true;
+    let refused = offer(&hub(&script), &invites, one_time()).await.err();
     assert_eq!(refused.as_deref(), Some(NO_CODE));
     assert!(!script.operations().contains(&"phone_hub.pair"));
     assert!(invites.asked.lock().unwrap().is_empty());

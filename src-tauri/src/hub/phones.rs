@@ -115,6 +115,13 @@ pub(super) struct Granted {
 /// The SSH side of a pairing: a phone gets keys on the person's servers too,
 /// under the same device id.
 pub(super) trait SshInvites: Sync {
+    /// Whether a phone comes to this computer through the relay alone, as on
+    /// Windows (#1954). Then there is no SSH side: only one-time codes without an
+    /// invite are drawn, whatever the screen asked for, and no server ever got a
+    /// key that a removal would have to take back.
+    fn relay_only(&self) -> bool {
+        false
+    }
     /// Start the invite and return its payload for the QR.
     fn start(
         &self,
@@ -210,9 +217,6 @@ pub(super) struct PairingRequest {
     pub one_time: bool,
     /// False only when the screen knows this computer has no SSH servers.
     pub invite_ssh: bool,
-    /// A phone comes here through the relay alone, as on Windows (#1954): only
-    /// a one-time code without an SSH invite, whatever the screen asked for.
-    pub relay_only: bool,
     pub ssh_host_ids: Vec<String>,
 }
 
@@ -427,8 +431,9 @@ async fn offer(
     request: PairingRequest,
 ) -> Result<PairingOffer, String> {
     let address = request.advertised_address.trim();
-    let asks_for_code = request.one_time || request.relay_only;
-    let invite = !request.relay_only && (request.invite_ssh || !asks_for_code);
+    let relay_only = invites.relay_only();
+    let asks_for_code = request.one_time || relay_only;
+    let invite = !relay_only && (request.invite_ssh || !asks_for_code);
     if invite && address.is_empty() {
         return Err(NO_ADDRESS.into());
     }
@@ -459,7 +464,7 @@ async fn offer(
     // invite records the same id, so one removal later reaches both.
     let granted = match drawn {
         Some(code) => code,
-        None if request.relay_only => return Err(NO_CODE.into()),
+        None if relay_only => return Err(NO_CODE.into()),
         None if address.is_empty() => return Err(NO_ADDRESS.into()),
         None => host.register(request.device_label).await?,
     };
@@ -746,6 +751,10 @@ impl Hubs for AppHubs<'_> {
 pub(super) struct AppInvites(pub tauri::AppHandle);
 
 impl SshInvites for AppInvites {
+    fn relay_only(&self) -> bool {
+        cfg!(windows)
+    }
+
     async fn start(
         &self,
         address: &str,

@@ -17,6 +17,8 @@ const ipc = vi.hoisted(() => ({
 	hubRemovalStop: vi.fn(),
 	hubRemovals: vi.fn(),
 	onHubRemovals: vi.fn(),
+	onMobilePairingAccess: vi.fn(),
+	mobilePairingAccess: vi.fn(),
 	mobilePairingNetworks: vi.fn(),
 	mobilePairingQr: vi.fn(),
 	mobilePairingSupportsHostIds: vi.fn(),
@@ -113,4 +115,13 @@ it("says why no code could be drawn, and tries again", async () => {
 	fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.pair.regenerate") }));
 	await settle();
 	expect(screen.queryByRole("img", { name: t("settings.mobile.pair.qrAlt") })).not.toBeNull();
+});
+
+it("lists a paired phone without asking about keys on servers", async () => {
+	listed = [{ device_id: "phone-1", label: "Pixel 11" }];
+	render(<MobileConnectivityPage />);
+	await settle();
+	expect(screen.queryByText("Pixel 11")).not.toBeNull();
+	expect(screen.queryByText("Lab")).toBeNull();
+	expect(ipc.mobilePairingAccess).not.toHaveBeenCalled();
 });

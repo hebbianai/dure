@@ -630,7 +630,7 @@ export const settings: Record<string, string> = {
 	"settings.general.appUpdates.betaDesc": "新版本一构建好就获取。关闭后只获取在测试版中验证过的版本；在稳定版有更新的版本之前，Dure 保持当前版本。",
 	"settings.mobile.subtitle": "两步：在手机上安装应用，然后与这台电脑配对。",
 	"settings.mobile.subtitleWithServers": "在手机上安装应用，选择可直接连接的服务器，然后与这台电脑配对。",
-	"settings.mobile.subtitleThroughComputer": "两步：在手机上安装应用，然后与这台电脑配对。这台电脑开着时，手机通过它连接你的服务器。",
+	"settings.mobile.subtitleThroughComputer": "两步：在手机上安装应用，然后与这台电脑配对。这台电脑开着时，手机可以通过它连接服务器。",
 	"settings.mobile.step.counter": "{index}/{total}",
 	"settings.mobile.install.heading": "获取应用并配对。",
 	"settings.mobile.install.step1": "选择手机平台 — 二维码会切换到对应的安装页面。",
