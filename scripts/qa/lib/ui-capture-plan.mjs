@@ -50,6 +50,12 @@ const chatContext = {
   about: "Chat composer with conversation context usage and its tooltip",
 };
 
+const chatWake = {
+  page: "scripts/qa/chat-next-turn-settings.fixture.html",
+  scenes: ["held", "continued"],
+  about: "A Chat waiting for another Agent and one continued in that Agent",
+};
+
 const chatQueue = {
   page: "scripts/qa/chat-next-turn-settings.fixture.html",
   scenes: ["queue-3", "queue-12", "queue-12-open", "queue-120-open", "queue-notice"],
@@ -393,6 +399,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
+  "chat-wake": { ...chatWake, viewport: { width: 860, height: 360 } },
+  "chat-wake-narrow": { ...chatWake, viewport: { width: 320, height: 400 } },
   "chat-queue": { ...chatQueue, viewport: { width: 760, height: 480 } },
   "chat-queue-narrow": { ...chatQueue, viewport: { width: 320, height: 400 } },
   "work-digest": {

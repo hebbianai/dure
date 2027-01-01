@@ -23,6 +23,9 @@ import {
 	useAgentRuntimeRepair,
 } from "@/components/agents/chat/useAgentRuntimeRepair";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { openAgentRemovalDialog } from "@/lib/agents/agentRemovalDialog";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
+import { openConversationAgent } from "@/lib/sessions/managed/unlistedConversationHolder";
 import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import {
 	isSwitchReplaceable,
@@ -63,6 +66,7 @@ import {
 } from "@/lib/agents/keepCurrentLogin";
 import { agentRuntimeTransitionRefusal } from "@/lib/ipc/dureAgentRuntime";
 import { publishAgentSessionChatPane } from "@/lib/workspace/window/agentSessionWindowChatPane";
+import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
 import { useNamedPaneAction } from "@/components/workspace/useNamedPaneAction";
 import { AgentPluginClaimStatus } from "@/components/plugins/AgentPluginClaimStatus";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
@@ -758,6 +762,20 @@ export function StructuredAgentPanel({
 					)
 						throw new StructuredAgentPaneRefusal();
 					runtimeRepair.resume();
+					return;
+				case "open_conversation_holder": {
+					const notice = runtimeRepair?.presentation;
+					const holder = notice?.conversationHolder ?? notice?.supersededBy;
+					if (holder?.agentId !== command.holderId) throw new StructuredAgentPaneRefusal();
+					if (largeView) await bringWindowForward();
+					await openConversationAgent(holder.agentId, profile.backendProfileId, revealAgent);
+					return;
+				}
+				case "remove_superseded_agent":
+					if (runtimeRepair?.presentation.supersededBy?.agentId !== command.holderId)
+						throw new StructuredAgentPaneRefusal();
+					if (largeView) await bringWindowForward();
+					openAgentRemovalDialog(agent);
 					return;
 				case "sign_in": {
 					// A remote backend's login signs in on the surface that asks.

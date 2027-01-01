@@ -23,6 +23,7 @@ import "@/index.css";
 const scene = new URLSearchParams(location.search).get("scene") ?? "waiting";
 const claudeScene = scene.startsWith("claude-");
 const contextScene = scene.startsWith("context-");
+const wakeScene = scene === "held" || scene === "continued";
 const queueScene = scene.startsWith("queue-");
 const turnRunning =
 	queueScene ||
@@ -312,6 +313,25 @@ function useOpenScene() {
 	}, []);
 }
 
+const holder = { agentId: "agent-2", name: "Release notes" };
+const wake = {
+	change: null,
+	cause: null,
+	check: null,
+	account: null,
+	previousAccount: null,
+	steps: [],
+	resuming: false,
+	resumeFailed: false,
+	resumeReason: null,
+	details: "session: session-0123456789abcdef0123456789abcdef\noperation: wake-1",
+	run: () => {},
+	openHolder: () => {},
+	...(scene === "held"
+		? { conversationHolderSessionId: "session-0123456789abcdef0123456789abcdef", conversationHolder: holder }
+		: { supersededBy: holder, removeSource: () => {} }),
+};
+
 function Pane() {
 	const launch = useLaunch();
 	// The pane owns the pills its composer shows (#2718).
@@ -328,12 +348,13 @@ function Pane() {
 		>
 			<div
 				className="border-x border-border"
-				style={{ height: "100%", width: contextScene || queueScene ? "100%" : narrow ? 380 : 760 }}
+				style={{ height: "100%", width: contextScene || queueScene || wakeScene ? "100%" : narrow ? 380 : 760 }}
 				data-chat-fixture-pane
 			>
 				<AgentChatSurface
 					session={session}
-					launchSelection={pills}
+					launchSelection={wakeScene ? undefined : pills}
+					{...(wakeScene && { runtimeRepair: wake })}
 					typography={{ fontSize: 13, lineHeight: 1.5 }}
 				/>
 			</div>

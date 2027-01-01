@@ -3,6 +3,8 @@
 //! session may have ended during recovery's backoff.
 use super::*;
 use crate::backend_log::{self, event};
+use crate::host_pass::ConversationAgent;
+use dure_app::{AgentSpawnJournalStore, AgentTimelineStore};
 use hmux_client::recovery_journal::managed_create_ledger::conversation_writer_holder;
 use hmux_client::{ManagedCreateReconcileRequest, ProviderConversationIdentitySeed};
 use hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE as HELD;
@@ -153,10 +155,63 @@ pub(super) fn clear(state: &ServiceState, step: &AgentRuntimeTransitionRecordV1)
     }
 }
 
-pub(super) async fn session(
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Holder {
+    conversation_holder_session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conversation_holder: Option<ConversationAgent>,
+}
+
+async fn owner(
     state: &ServiceState,
     step: &AgentRuntimeTransitionRecordV1,
-) -> Option<String> {
+    claim: &ManagedCreateReconcileRequest,
+) -> Option<AgentIdV1> {
+    let session = claim.session_id();
+    let workspace = claim.workspace_id();
+    let owners =
+        crate::agent_runtime_session_lookup::session_owners(state, session, Some(workspace), 2)
+            .await?;
+    match owners.as_slice() {
+        [owner] => return Some(owner.binding.agent_id.clone()),
+        [] => {}
+        _ => return None,
+    }
+    // Chat relays have no terminal binding. Require the exact relay named
+    // by the current interaction, even if several Agents share the thread.
+    let provider = step.intent.target_provider_id();
+    let conversation = step.intent.provider_conversation_ref.as_option()?;
+    let mut found = None;
+    for id in state
+        .store
+        .agents_recorded_on_conversation(provider, conversation)
+        .await
+        .ok()?
+    {
+        if id == step.intent.source.agent_id {
+            continue;
+        }
+        if let Some(binding) = state.store.agent_interaction_for_agent(&id).await.ok()?
+            && binding.provider_conversation_ref.as_deref() == Some(conversation)
+            && state
+                .structured_runtimes
+                .recorded_relay(&binding)
+                .as_deref()
+                == Some(session)
+            && state.store.agent(&id).await.ok()??.workspace_id.as_str() == workspace
+            && found.replace(id).is_some()
+        {
+            return None;
+        }
+    }
+    found
+}
+
+pub(super) async fn holder(
+    state: &ServiceState,
+    step: &AgentRuntimeTransitionRecordV1,
+) -> Option<Holder> {
     let seen = {
         let recorded = state.held_wakes.0.lock().ok()?;
         let blocked = recorded.get(&step.intent.operation_id)?;
@@ -168,26 +223,46 @@ pub(super) async fn session(
     if writer(state, step).await? != seen {
         return None;
     }
-    Some(seen.session_id().to_owned())
+    let agent = match owner(state, step, &seen).await {
+        Some(id) if id != step.intent.source.agent_id => ConversationAgent::named(state, id).await,
+        _ => None,
+    };
+    Some(Holder {
+        conversation_holder_session_id: seen.session_id().to_owned(),
+        conversation_holder: agent,
+    })
 }
 
-pub(super) fn session_for_operation(
-    state: &ServiceState,
-    operation: &OperationIdV1,
-) -> Option<String> {
-    let recorded = state.held_wakes.0.lock().ok()?;
-    Some(
-        recorded
-            .get(operation)?
-            .holder
-            .as_ref()?
-            .session_id()
-            .to_owned(),
-    )
-}
-
-pub(super) fn refusal(session: &str) -> crate::BackendDispatchError {
+pub(super) fn refusal(holder: &Holder) -> crate::BackendDispatchError {
     crate::BackendDispatchError::terminal(HELD)
-        .with_message(&format!("Session {session} holds this conversation. When its work is done, stop that session and keep the conversation so this Agent can wake."))
-        .with_details(serde_json::json!({ "conversationHolderSessionId": session }))
+        .with_message(
+            "Another session is using this conversation. This agent continues once it stops.",
+        )
+        .with_details(serde_json::json!(holder))
+}
+
+/// Only an explicit continuation has a spawn receipt as the successor
+/// of the transition this close stopped. It survives both sessions.
+pub(super) async fn continued_in(
+    state: &ServiceState,
+    close: &dure_app::AgentRuntimeCloseRecordV1,
+) -> Option<ConversationAgent> {
+    let stopped = close.intent.stopped_transition.as_ref()?;
+    let step = state
+        .store
+        .agent_runtime_transition(&stopped.operation_id)
+        .await
+        .ok()??;
+    let operation = step.superseded_by_operation_id?;
+    let receipt = state.store.agent_spawn_receipt(&operation).await.ok()??;
+    let next = receipt.plan.agent_id;
+    if crate::agent_runtime_projection::read_unwaited(state, &next)
+        .await
+        .ok()?
+        .0
+        .is_removed()
+    {
+        return None;
+    }
+    ConversationAgent::named(state, next).await
 }

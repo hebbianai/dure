@@ -20,6 +20,8 @@ pub(crate) enum AgentRuntimeInspectObservationV1 {
         source: AgentRuntimeSourceSnapshotV1,
         /// Whether an explicit successor may restart this source in place.
         closed_by: dure_app::AgentRuntimeCloseOwnerV1,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        superseded_by: Option<crate::host_pass::ConversationAgent>,
         /// The conversation the stopped source retained, if it started one.
         #[serde(skip_serializing_if = "Option::is_none")]
         provider_conversation_ref: Option<String>,
@@ -36,8 +38,8 @@ pub(crate) enum AgentRuntimeInspectObservationV1 {
         target_failure: Option<AgentRuntimeTargetFailureV1>,
         #[serde(skip_serializing_if = "Option::is_none")]
         deferred_target: Option<dure_app::AgentRuntimeDeferredTargetV1>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        conversation_holder_session_id: Option<String>,
+        #[serde(flatten)]
+        holder: Option<held_wake::Holder>,
         /// Since when it rests, for one that hibernated and that nothing has
         /// woken (#3928).
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,6 +77,8 @@ pub(crate) enum AgentRuntimeProjectionInspectObservationV1 {
         source: AgentRuntimeSourceSnapshotV1,
         closed_by: dure_app::AgentRuntimeCloseOwnerV1,
         #[serde(skip_serializing_if = "Option::is_none")]
+        superseded_by: Option<crate::host_pass::ConversationAgent>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         provider_conversation_ref: Option<String>,
     },
     Transitioning {
@@ -91,8 +95,8 @@ pub(crate) enum AgentRuntimeProjectionInspectObservationV1 {
         target_failure: Option<AgentRuntimeTargetFailureV1>,
         #[serde(skip_serializing_if = "Option::is_none")]
         deferred_target: Option<dure_app::AgentRuntimeDeferredTargetV1>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        conversation_holder_session_id: Option<String>,
+        #[serde(flatten)]
+        holder: Option<held_wake::Holder>,
         /// Since when it rests, for one that hibernated and that nothing has
         /// woken (#3928).
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -156,6 +160,11 @@ async fn inspect_observed(
                 stage: close.state,
                 source: AgentRuntimeSourceSnapshotV1::from(&close.intent.source),
                 closed_by: owner,
+                superseded_by: if owner.admits_successor() {
+                    held_wake::continued_in(state, &close).await
+                } else {
+                    None
+                },
                 provider_conversation_ref: close
                     .intent
                     .source_authority
@@ -170,7 +179,7 @@ async fn inspect_observed(
             schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
             agent_id,
             resting_since_ms,
-            conversation_holder_session_id: held_wake::session(state, &transition).await,
+            holder: held_wake::holder(state, &transition).await,
             operation_id: transition.intent.operation_id,
             stage: transition.state,
             journal_revision: transition.journal_revision,
@@ -258,6 +267,7 @@ async fn project_inspection(
             stage,
             source,
             closed_by,
+            superseded_by,
             provider_conversation_ref,
         } => Ok(AgentRuntimeProjectionInspectObservationV1::Closed {
             schema_version,
@@ -269,6 +279,7 @@ async fn project_inspection(
             stage,
             source,
             closed_by,
+            superseded_by,
             provider_conversation_ref,
         }),
         AgentRuntimeInspectObservationV1::Transitioning {
@@ -281,7 +292,7 @@ async fn project_inspection(
             target_execution_profile,
             target_failure,
             deferred_target,
-            conversation_holder_session_id,
+            holder,
             resting_since_ms,
             provider_conversation_ref,
         } => {
@@ -300,7 +311,7 @@ async fn project_inspection(
                 target_execution_profile,
                 target_failure,
                 deferred_target,
-                conversation_holder_session_id,
+                holder,
                 resting_since_ms,
                 provider_conversation_ref,
             })

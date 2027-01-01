@@ -155,7 +155,7 @@ export async function collectRunAccountSwitch({
       typeof recorded !== "string" || !recorded.trim()) {
     return failure("account_switch_source_unavailable", observation.state === "stable"
       ? "Account switching requires an exact provider conversation, and this runtime has none to preserve."
-      : `Account switching requires a stable or stopped runtime. ${agentRuntimeSourceUnavailableReason(observation)}`);
+      : `Account switching requires a stable or stopped runtime. ${agentRuntimeSourceUnavailableReason(observation, backend.profile.id)}`);
   }
   const { profiles, profile, accountLabel, error: targetError } = await readSwitchTarget({
     providerId: run.providerId, requested, backend, requestBackend });

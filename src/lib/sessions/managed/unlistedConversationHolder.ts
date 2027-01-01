@@ -19,6 +19,21 @@ export function tellUnlistedConversationHolder(
 	}: ManagedConversationUnlistedHolderError,
 	show: (agentId: string) => void,
 ): void {
+	showErrorToast(message, {
+		action: {
+			label: t("terminal.recovery.showAgent", { name: agentName }),
+			run: () => void openConversationAgent(agentId, backendProfileId, show),
+		},
+	});
+}
+
+/** Open the exact Agent on the backend that identified it, even if the
+ * app has not listed its Run yet. */
+export async function openConversationAgent(
+	agentId: string,
+	backendProfileId: string,
+	show: (agentId: string) => void,
+): Promise<void> {
 	const listed = () => {
 		const { agents, projects } = useStore.getState();
 		return (
@@ -26,24 +41,16 @@ export function tellUnlistedConversationHolder(
 				.kind === "match"
 		);
 	};
-	const open = async () => {
-		if (!listed()) {
-			await listUnlistedAgent(agentId, {
-				work: {
-					profile: backendProfileId,
-					// The app can't list two Agents of one ID.
-					current: () =>
-						!useStore.getState().agents.some(({ id }) => id === agentId),
-				},
-			}).catch(() => false);
-		}
-		if (listed()) show(agentId);
-		else await openWorkRow({ key: agentKey(backendProfileId, agentId) });
-	};
-	showErrorToast(message, {
-		action: {
-			label: t("terminal.recovery.showAgent", { name: agentName }),
-			run: () => void open(),
-		},
-	});
+	if (!listed()) {
+		await listUnlistedAgent(agentId, {
+			work: {
+				profile: backendProfileId,
+				// The app can't list two Agents of one ID.
+				current: () =>
+					!useStore.getState().agents.some(({ id }) => id === agentId),
+			},
+		}).catch(() => false);
+	}
+	if (listed()) show(agentId);
+	else await openWorkRow({ key: agentKey(backendProfileId, agentId) });
 }

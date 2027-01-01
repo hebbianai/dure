@@ -19,7 +19,8 @@ import {
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ChatLoginContext } from "@/components/agents/chat/ChatGoOnByItself";
 import { ChatAttachmentTargetContext } from "@/components/agents/chat/ChatAttachmentTargetContext";
-import { KeptClear } from "@/components/agents/chat/ChatComposerShell";
+import { CHAT_COMPOSER_BOX, ChatComposerPlace, KeptClear } from "@/components/agents/chat/ChatComposerShell";
+import { ChatRuntimeRepairNotice, type ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import {
 	type ProviderHistoryGaps,
 	ProviderHistoryGapContext,
@@ -73,7 +74,8 @@ export function AgentChatTranscript({
 	shimmer = true,
 	recovery,
 	offersModelPicker = false,
-	composerClosed = false,
+	composerClosed: locked = false,
+	runtimeRepair,
 	boxesFailedTurn = false,
 	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	children,
@@ -96,6 +98,9 @@ export function AgentChatTranscript({
 	/** Whether the surface closes the composer below, so a failed turn does
 	 * not offer to send its message again either. */
 	composerClosed?: boolean;
+	/** A writer can hold a wake before the first page arrives. A continued
+	 * conversation replaces this Agent's composer even with a page. */
+	runtimeRepair?: ChatRuntimeRepairView;
 	/** Whether the latest failed turn stands in a box here, with its ways on.
 	 * Work has that box over its message box instead. */
 	boxesFailedTurn?: boolean;
@@ -105,6 +110,8 @@ export function AgentChatTranscript({
 	children?: ReactNode;
 }) {
 	useMountedCount("chats");
+	const continued = !!runtimeRepair?.supersededBy;
+	const composerClosed = continued || locked;
 	const visible = useWorkspaceVisible();
 	const readyReported = useRef(false);
 	const storePage = session.page;
@@ -225,6 +232,14 @@ export function AgentChatTranscript({
 		onReady?.();
 	}, [onReady, page, session.phase]);
 
+	const notice = runtimeRepair && (continued || (!page && runtimeRepair.conversationHolderSessionId)) && (
+		<ChatComposerPlace>
+			<div className={`mx-auto w-full max-w-3xl ${CHAT_COMPOSER_BOX}`}>
+				<ChatRuntimeRepairNotice view={runtimeRepair} disabled={locked} />
+			</div>
+		</ChatComposerPlace>
+	);
+	if (!page && notice) return <div className="flex h-full flex-col justify-end">{notice}</div>;
 	if (
 		!page &&
 		updatingData &&
@@ -299,8 +314,8 @@ export function AgentChatTranscript({
 				</LoadingRow>
 			)}
 			<ChatTurnFailureSurfaceProvider
-				recovery={recovery}
-				offersModelPicker={offersModelPicker}
+				recovery={continued ? undefined : recovery}
+				offersModelPicker={!continued && offersModelPicker}
 				resend={canResend ? resend : undefined}
 				heldDeleted={failedTurnHeldDeleted(session)}
 				goOn={goOn}
@@ -331,7 +346,7 @@ export function AgentChatTranscript({
 								onLoadOlder={
 									storePage?.hasMore ? session.loadOlder : loadOlderHistory
 								}
-								renderPending={renderPending}
+								renderPending={continued ? undefined : renderPending}
 							/>
 						</ChatLoginContext.Provider>
 						</ChatCloudQuestionContext.Provider>
@@ -339,7 +354,7 @@ export function AgentChatTranscript({
 						</ChatCloudStepOwner.Provider>
 					</ChatAttachmentTargetContext.Provider>
 				</ProviderHistoryGapContext.Provider>
-				<KeptClear className="flex flex-col">{children}</KeptClear>
+				<KeptClear className="flex flex-col">{notice || children}</KeptClear>
 			</ChatTurnFailureSurfaceProvider>
 		</div>
 	);

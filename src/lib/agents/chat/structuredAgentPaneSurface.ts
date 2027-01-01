@@ -31,6 +31,8 @@ import {
 import type { ModelGroups } from "@/lib/usage/registeredLoginUsage";
 import type { Provider } from "@/types";
 import { preparationCheck } from "../../../../cli/lib/contracts/agent-login-failures.mjs";
+import { isConversationAgent } from "../../../../cli/lib/contracts/conversation-writer-reasons.mjs";
+import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 
 import { t } from "@/lib/i18n";
 
@@ -209,6 +211,8 @@ export type StructuredAgentPaneCommand =
 	/** The Agent's login was signed in again on its backend, in the dialog of
 	 * the surface that says so. */
 	| { readonly kind: "signed_in" }
+	| { readonly kind: "open_conversation_holder"; readonly holderId: string }
+	| { readonly kind: "remove_superseded_agent"; readonly holderId: string }
 	| { readonly kind: "resume_runtime_repair" };
 
 /** What a command reports back instead of throwing: a refused View switch
@@ -534,6 +538,8 @@ function parseRuntimeRepair(
 		!hasOnlyKeys(candidate, [
 			"change",
 			"conversationHolderSessionId",
+			"conversationHolder",
+			"supersededBy",
 			"cause",
 			"check",
 			"account",
@@ -559,6 +565,10 @@ function parseRuntimeRepair(
 		!Array.isArray(candidate.steps) ||
 		(candidate.conversationHolderSessionId !== undefined &&
 			(!safeOpaqueId(candidate.conversationHolderSessionId) || candidate.steps.length > 0)) ||
+		(candidate.conversationHolder !== undefined &&
+			(!candidate.conversationHolderSessionId || !isConversationAgent(candidate.conversationHolder))) ||
+		(candidate.supersededBy !== undefined &&
+			(candidate.conversationHolderSessionId || !isConversationAgent(candidate.supersededBy) || candidate.steps.length > 0)) ||
 		candidate.steps.length > AGENT_RUNTIME_REPAIR_STEPS.length ||
 		!candidate.steps.every((step) => oneOf(AGENT_RUNTIME_REPAIR_STEPS, step)) ||
 		typeof candidate.resuming !== "boolean" ||
@@ -572,6 +582,8 @@ function parseRuntimeRepair(
 		...(candidate.conversationHolderSessionId && {
 			conversationHolderSessionId: candidate.conversationHolderSessionId,
 		}),
+		...(candidate.conversationHolder && { conversationHolder: candidate.conversationHolder }),
+		...(candidate.supersededBy && { supersededBy: candidate.supersededBy }),
 		cause: candidate.cause,
 		check: candidate.check as string | null,
 		account: candidate.account as string | null,
@@ -662,6 +674,11 @@ export function parseStructuredAgentPaneCommand(
 	if (PLAIN_COMMANDS.has(kind)) {
 		return hasOnlyKeys(candidate, ["kind"])
 			? ({ kind } as StructuredAgentPaneCommand)
+			: undefined;
+	}
+	if (kind === "open_conversation_holder" || kind === "remove_superseded_agent") {
+		return hasOnlyKeys(candidate, ["kind", "holderId"]) && isDureDomainIdV1(candidate.holderId)
+			? { kind, holderId: candidate.holderId }
 			: undefined;
 	}
 	if (kind === "switch_account") {

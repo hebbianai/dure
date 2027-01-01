@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
+import { presentAgentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type {
 	AgentTimelineLiveTextV1,
@@ -26,6 +27,7 @@ import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import { heldLiveText } from "@/test/chatLiveTextFixture";
 import { previousBackendFixture } from "@/test/previousBackendFixture";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
 const mocks = vi.hoisted(() => ({
 	copyTextToClipboard: vi.fn(async () => true),
@@ -448,6 +450,29 @@ describe("AgentChatSurface", () => {
 		expect(
 			screen.queryByRole("button", { name: t("agents.chat.scrollToLatest") }),
 		).not.toBeNull();
+	});
+
+	it("shows a held wake before its first page arrives, including on a backend that has only a session ID", () => {
+		const value = session();
+		value.page = undefined;
+		value.phase = "connecting";
+		const openHolder = vi.fn();
+		const draw = (conversationHolder?: { agentId: string; name: string }) => (
+			<AgentChatSurface session={value} runtimeRepair={{
+				...presentAgentRuntimeRepair({
+					operationId: "wake-1", routeAuthority: testDureBackendRouteAuthority("local", "generation-1"),
+					conversationHolderSessionId: "session-held", conversationHolder,
+				}, { steps: [], resuming: false }),
+				run: vi.fn(),
+				openHolder,
+			}} />
+		);
+		const { rerender } = render(draw());
+		expect(screen.getByText(t("agents.chat.runtimeRepair.heldWakeUnnamed"))).toBeTruthy();
+		expect(screen.queryByText(/session-held/)).toBeNull();
+		rerender(draw({ agentId: "agent-2", name: "Writer" }));
+		fireEvent.click(screen.getByRole("button", { name: t("work.recoveryRisk.openAgent", { name: "Writer" }) }));
+		expect(openHolder).toHaveBeenCalledExactlyOnceWith("agent-2");
 	});
 
 	it("keeps Connecting while waiting for the first page", () => {

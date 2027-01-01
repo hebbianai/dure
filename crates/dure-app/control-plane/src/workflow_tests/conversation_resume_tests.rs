@@ -477,6 +477,83 @@ async fn spawn_resumes_any_other_claude_conversation_at_the_root() {
     starts_at(&below, request).await;
 }
 
+async fn request_chat_wake(state: &ServiceState) -> AgentIdV1 {
+    let agent = AgentIdV1::new("agent-earlier").unwrap();
+    let provider = ProviderIdV1::new("codex").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent.clone(),
+            provider_id: provider.clone(),
+            display_name: "Earlier".into(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    initialize_structured_source_with_conversation(
+        state,
+        agent.clone(),
+        provider,
+        Some(CONVERSATION),
+    )
+    .await;
+    let asleep = put_to_rest(state, &agent, "rest").await;
+    state
+        .store
+        .authorize_agent_runtime_transition_wake(&dure_app::AgentRuntimeTransitionWakeRequestV1 {
+            schema_version: 1,
+            operation_id: asleep.intent.operation_id,
+            expected_journal_revision: asleep.journal_revision,
+            wake_operation_id: OperationIdV1::new("wake-earlier").unwrap(),
+            woken_at_ms: asleep.updated_at_ms + 1,
+        })
+        .await
+        .unwrap();
+    agent
+}
+
+async fn assert_wake_ended(state: &ServiceState, earlier: &AgentIdV1, resumed: &Value) {
+    assert!(
+        !state
+            .store
+            .agent_runtime_incomplete_recovery_candidates()
+            .await
+            .unwrap()
+            .contains(earlier)
+    );
+    assert!(
+        !state
+            .store
+            .agent_runtime_startup_recovery_candidates()
+            .await
+            .unwrap()
+            .contains(earlier)
+    );
+    let observation = agent_runtime_transition_apply::inspect_projection(
+        state,
+        agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 {
+            schema_version: 1,
+            agent_id: earlier.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let observed = serde_json::to_value(observation).unwrap();
+    assert_eq!(observed["state"], "closed");
+    assert_eq!(observed["stage"], "stopped");
+    assert_eq!(observed["providerConversationRef"], CONVERSATION);
+    assert_eq!(
+        observed["supersededBy"]["agentId"],
+        resumed["receipt"]["plan"]["agentId"]
+    );
+    assert_eq!(
+        observed["supersededBy"]["name"],
+        resumed["receipt"]["plan"]["request"]["agentName"]
+    );
+}
+
 #[tokio::test]
 async fn spawn_refuses_a_held_conversation_and_the_same_apply_resumes_after_it_exits() {
     let (_root, state, launcher, _) = fixture(vec![
@@ -486,6 +563,7 @@ async fn spawn_refuses_a_held_conversation_and_the_same_apply_resumes_after_it_e
     .await;
     let _repository = register_resume_project(&state).await;
 
+    let earlier = request_chat_wake(&state).await;
     let (preview, refused) = preview_and_apply(&state, "resume-held").await;
     // The CLI reads this exact retryable shape as a refusal.
     assert_eq!(refused["receipt"]["state"], "retry_required", "{refused}");
@@ -506,6 +584,14 @@ async fn spawn_refuses_a_held_conversation_and_the_same_apply_resumes_after_it_e
         "a refused resume must not publish a binding for the conversation"
     );
 
+    assert!(
+        state
+            .store
+            .agent_runtime_incomplete_recovery_candidates()
+            .await
+            .unwrap()
+            .contains(&earlier)
+    );
     // Once the holder exits, the same retry key continues the same plan.
     let (_, resumed) = preview_and_apply(&state, "resume-held").await;
     assert_eq!(resumed["receipt"]["state"], "succeeded", "{resumed}");
@@ -515,6 +601,7 @@ async fn spawn_refuses_a_held_conversation_and_the_same_apply_resumes_after_it_e
     );
     let launches = launcher.requests();
     assert_eq!(launches.len(), 2);
+    assert_wake_ended(&state, &earlier, &resumed).await;
     assert_eq!(launches[0].session_id, launches[1].session_id);
     assert!(
         launches
@@ -570,6 +657,7 @@ async fn conversation_resume_uses_real_hmux() {
     // contend only once the holder's provider has really started.
     started_providers(&arguments, 1).await;
 
+    let earlier = request_chat_wake(&state).await;
     let (contender_preview, refused) = preview_and_apply(&state, "resume-contender").await;
     assert_eq!(
         stage_error(&refused["receipt"]),
@@ -633,6 +721,7 @@ async fn conversation_resume_uses_real_hmux() {
     );
     hmux.stop(&contender_generation);
     real_hmux::RealHmux::assert_exited(&contender_session).await;
+    assert_wake_ended(&state, &earlier, &resumed).await;
 }
 
 /// Wait until `count` fixture providers have recorded their arguments.

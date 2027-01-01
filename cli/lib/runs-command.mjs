@@ -371,7 +371,7 @@ export async function collectRunsCommand({
     }
     if (action === "show") {
       const ended = shutdownFor(runtime);
-      const refused = ended ?? await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, runtime.result);
+      const refused = ended ?? runtime.heldWake ?? await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, runtime.result);
       const parent = resolved.run?.parentAgent && withSelector(registry, { agentId: resolved.run.parentAgent.agentId });
       const manager = await collectAgentManager({ agentId: selected.agentId, backend, resolveAppBackend, requestBackend,
         named: (entry) => withSelector(registry, entry) });

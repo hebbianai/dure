@@ -242,30 +242,41 @@ describe("headless runtime command", () => {
     expect(formatAgentRuntimeCommand(report)).not.toContain("resting");
   });
 
-  it("names the session holding a requested Chat wake and how to release it", async () => {
+  it("names the Agent holding a requested Chat wake and quotes the stop command on its backend", async () => {
     const result = {
       schemaVersion: 1, state: "transitioning", agentId: "agent-1",
       projectionContext: agentRuntimeProjectionContext(), operationId: "hibernate-1",
       journalRevision: 3, stage: "source_stopped", targetInteractionProfile: "structured_protocol",
       targetExecutionProfile: { kind: "provider_default" }, deferredTarget: { state: "requested" },
       conversationHolderSessionId: "session-held",
+      conversationHolder: { agentId: "agent-2", name: "Review $(next)" },
     };
     const get = (changes) => collectAgentRuntimeCommand({
       args: ["get", "agent-1"], resolveBackend: async () => ({ profile: { id: "selected" } }),
       requestBackend: async () => ({ result: { ...result, ...changes } }),
     });
     const report = await get();
-    expect(formatAgentRuntimeCommand(report)).toContain("Session session-held");
-    expect(formatAgentRuntimeCommand(report)).toContain("stop that session");
-    expect(formatAgentRuntimeCommand(report)).not.toContain("Wake:");
+    const text = formatAgentRuntimeCommand(report);
+    expect(text).toContain("Review $(next) is using this conversation. This agent continues once Review $(next) stops.");
+    expect(text).toContain("dure stop 'Review $(next)' --backend selected");
+    expect(text).not.toMatch(/session-held|Wake:/);
+    expect(report.heldWake).toMatchObject({ sessionId: "session-held", holder: result.conversationHolder });
     for (const changes of [{ stage: "target_started" }, { conversationHolderSessionId: "bad\nidentity" }]) {
-      expect(formatAgentRuntimeCommand(await get(changes))).not.toContain("stop that session");
+      expect((await get(changes)).heldWake).toBeUndefined();
     }
-    const refused = (conversationHolderSessionId) => remoteRefusalDetails({}, {
-      code: "hmux_managed_conversation_writer_conflict", message: "private", details: { conversationHolderSessionId },
+    const refused = (details) => remoteRefusalDetails({ id: "selected" }, {
+      code: "hmux_managed_conversation_writer_conflict", message: "private", details,
     });
-    expect(refused("session-held").remoteMessage).toBe(report.heldWake.message);
-    expect(refused("bad\nidentity").remoteMessage).toBeUndefined();
+    expect(refused(result).remoteMessage).toBe(report.heldWake.message);
+    expect(refused({ ...result, conversationHolderSessionId: "bad\nidentity" }).remoteMessage).toBeUndefined();
+    for (const conversationHolder of [undefined, { agentId: "agent-2", name: "bad\nname" },
+      { agentId: "invalid ID", name: "Review" }, { agentId: "agent-1", name: "Self" }]) {
+      const fallback = await get({ conversationHolder });
+      expect(fallback.heldWake.message).toBe("Another session is using this conversation. This agent continues once it stops.");
+      expect(refused({ ...result, conversationHolder }).remoteMessage).toBe(fallback.heldWake.message);
+    }
+    expect((await get({ conversationHolder: { agentId: "agent-2", name: "--quiet" } })).heldWake.message)
+      .toContain("dure stop --backend selected -- --quiet");
   });
 
   it.each(["local", "ssh"])("uses journal-fenced hibernate and wake over %s without a second cleanup path", async (kind) => {

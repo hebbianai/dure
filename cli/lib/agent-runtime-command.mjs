@@ -447,7 +447,7 @@ export async function collectAgentRuntimeCommand({
       return { ...base, ok: true, backend: response.backend, result,
         continuation: { finish, ...(!local && { onExecutionHost: true }) } };
     }
-    const heldWake = agentRuntimeHeldWake(result);
+    const heldWake = agentRuntimeHeldWake(result, base.backendProfileId);
     return { ...base, ok: true, backend: response.backend, result, ...(heldWake && { heldWake }) };
   } catch (error) {
     const failed = backendRequestFailure(error, backend.profile);

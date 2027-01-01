@@ -283,8 +283,8 @@ export function agentRuntimeTerminalSession(
   value: unknown,
 ): { readonly sessionId: string; readonly workspaceId: string } | undefined;
 
-export function agentRuntimeHeldWake(value: unknown): ReturnType<typeof import("./conversation-writer-reasons.mjs").heldWake>;
-export function agentRuntimeSourceUnavailableReason(value: unknown): string;
+export function agentRuntimeHeldWake(value: unknown, backendId?: string): ReturnType<typeof import("./conversation-writer-reasons.mjs").heldWake>;
+export function agentRuntimeSourceUnavailableReason(value: unknown, backendId?: string): string;
 export function agentConversationResumeArgs(
   conversationId: unknown,
   projectionContext: unknown,

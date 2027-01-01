@@ -568,7 +568,7 @@ async fn insert(
     Ok(())
 }
 
-async fn update(
+pub(crate) async fn update(
     connection: &mut SqliteConnection,
     current: &AgentRuntimeCloseRecordV1,
     next: &AgentRuntimeCloseRecordV1,

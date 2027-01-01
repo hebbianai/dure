@@ -1,5 +1,6 @@
 import { switchAccountArgs } from "./run-account-target.mjs";
 import { dureCommandLine, quoteArgument } from "./dure-command-line.mjs";
+import { isConversationAgent } from "./contracts/conversation-writer-reasons.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { nameOrShortId, shortId } from "./short-id.mjs";
 
@@ -10,7 +11,7 @@ const whole = (id) => id;
 export function namedAgent(value) {
   if (!isDureDomainIdV1(value?.agentId)) return undefined;
   const { agentId, name } = value;
-  return { agentId, name: typeof name === "string" && name.trim() && !/\p{Cc}/u.test(name) ? name : agentId };
+  return { agentId, name: isConversationAgent(value) ? name : agentId };
 }
 
 export const holderLabel = ({ agentId, name }) => name === agentId ? agentId : `${name} [${agentId}]`;
