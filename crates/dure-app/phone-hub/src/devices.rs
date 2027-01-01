@@ -16,20 +16,23 @@
 //! 가 되고, 그 기록을 못 읽으면 취소가 풀린다. 취소는 실패해도 안전한 쪽으로
 //! 기울어야 하므로, 남길 것만 적고 통째로 바꿔 쓴다.
 
-use super::identity::{self, DeviceToken, IdentityError, Redeemed};
+use super::identity::{
+    self, DeviceToken, IdentityError, Redeemed, ServerKeyFacts, ServerKeySource,
+};
 use super::push::{AlertState, PushApi};
 use super::trouble::{HubTrouble, ListStep, report};
+use dure_hub_protocol::catalog::{DirectHost, MAX_DIRECT_HOSTS, MAX_DIRECT_HOSTS_BYTES};
 use dure_hub_protocol::held_hosts::HeldHost;
 use dure_hub_protocol::push::{PushGrant, PushSubscription};
 use dure_hub_protocol::redemption::KnownAs;
+use dure_hub_protocol::server_key::ServerKey;
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// The phone hub's folder in the Dure home. The backend hosts it; the app
-/// writes one thing there ([`DeviceRegistry::decide_answers`]).
+/// The backend and the app share this directory in the Dure home.
 pub const HOME_DIRECTORY: &str = "phone-hub";
 
 const DEVICES_FILE: &str = "hub-devices.json";
@@ -185,6 +188,13 @@ pub struct PairedDevice {
     /// each before it alerts the phone too (#2247).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_hosts: Vec<HeldHost>,
+    /// Only the local app needs the key. The list also goes to the WebView.
+    #[serde(skip)]
+    pub server_key: Option<ServerKey>,
+    #[serde(skip)]
+    pub direct_hosts: Option<Vec<DirectHost>>,
+    #[serde(default, skip_serializing_if = "ServerKeyFacts::is_empty")]
+    pub servers: ServerKeyFacts,
     /// When it was paired. Absent for one paired before Dure kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired_at_ms: Option<u64>,
@@ -303,6 +313,7 @@ impl DeviceRegistry {
             .load()?
             .into_iter()
             .map(|device| PairedDevice {
+                direct_hosts: self.direct_hosts(&device),
                 connected: Some(device.has_connected()),
                 answers_declined: device.answers_declined,
                 answers_allowed: match device.answers_allowed_at_ms {
@@ -319,6 +330,8 @@ impl DeviceRegistry {
                 redeemed: device.redeemed,
                 known_as: device.known_as,
                 held_hosts: device.held_hosts,
+                server_key: device.server_key,
+                servers: device.servers,
             })
             .collect())
     }
@@ -339,7 +352,7 @@ impl DeviceRegistry {
         label: String,
         at_ms: u64,
         redemption: String,
-        known_as: Option<KnownAs>,
+        phone: &super::pairing_codes::Phone<'_>,
     ) -> Result<DeviceToken, IdentityError> {
         self.add(DeviceToken {
             redeemed: Some(Redeemed {
@@ -347,7 +360,16 @@ impl DeviceRegistry {
                 connected: false,
             }),
             redemption: Some(redemption),
-            known_as,
+            servers: ServerKeyFacts {
+                source: phone.public_key.map(|_| ServerKeySource::Redemption),
+                sends_server_key: phone.sends_server_key.then_some(true),
+                ..ServerKeyFacts::default()
+            },
+            server_key: phone.public_key.cloned(),
+            known_as: phone
+                .known_as
+                .filter(|known| known.is_well_formed())
+                .cloned(),
             ..identity::mint_token(device_id, label)?
         })
     }
@@ -365,22 +387,127 @@ impl DeviceRegistry {
     /// Record the first connection. False means the device was removed
     /// before this connection acquired the same writer lock as withdrawal.
     pub fn record_connection(&self, device_id: &str) -> Result<bool, IdentityError> {
+        self.record_greeting(device_id, None)
+    }
+
+    pub(super) fn record_greeting(
+        &self,
+        device_id: &str,
+        sends_server_key: Option<bool>,
+    ) -> Result<bool, IdentityError> {
         let _guard = self.writer()?;
         let mut list = self.snapshot()?;
-        match list
-            .devices
-            .iter_mut()
-            .find(|device| device.device_id == device_id)
-        {
-            Some(device) if !device.has_connected() => match device.redeemed.as_mut() {
-                Some(redeemed) => redeemed.connected = true,
-                None => device.connected = true,
-            },
-            Some(_) => return Ok(true),
-            None => return Ok(false),
+        let Some(device) = list.devices.iter_mut().find(|d| d.device_id == device_id) else {
+            return Ok(false);
+        };
+        let flag = sends_server_key.or(device.servers.sends_server_key);
+        if device.has_connected() && device.servers.sends_server_key == flag {
+            return Ok(true);
+        }
+        device.servers.sends_server_key = flag;
+        match device.redeemed.as_mut() {
+            Some(redeemed) => redeemed.connected = true,
+            None => device.connected = true,
         }
         self.save(&list)?;
         Ok(true)
+    }
+
+    /// Only the computer asks, and only a one-time pairing may answer.
+    pub fn ask_server_key(&self, device_id: &str, ask: bool) -> Result<bool, IdentityError> {
+        let _guard = self.writer()?;
+        let mut list = self.snapshot()?;
+        let Some(device) = list.devices.iter_mut().find(|d| d.device_id == device_id) else {
+            return Ok(false);
+        };
+        if ask && (device.redeemed.is_none() || device.server_key.is_some()) {
+            return Ok(false);
+        }
+        if device.servers.needs_server_key != ask {
+            device.servers.needs_server_key = ask;
+            self.save(&list)?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn save_server_key(
+        &self,
+        token: &str,
+        key: ServerKey,
+    ) -> Result<bool, IdentityError> {
+        let _guard = self.writer()?;
+        let mut list = self.snapshot()?;
+        let Ok(device) = paired(token, &mut list.devices) else {
+            return Ok(false);
+        };
+        if device.redeemed.is_none() {
+            return Ok(false);
+        }
+        let saved = match &device.server_key {
+            Some(first) if first == &key => return Ok(true),
+            Some(_) if device.servers.refused => return Ok(false),
+            Some(_) => {
+                device.servers.refused = true;
+                false
+            }
+            None if !device.servers.needs_server_key => return Ok(false),
+            None => {
+                device.server_key = Some(key);
+                device.servers.source = Some(ServerKeySource::Later);
+                device.servers.needs_server_key = false;
+                true
+            }
+        };
+        self.save(&list)?;
+        Ok(saved)
+    }
+
+    // Every connection reads the registry. Keep up to 256 KiB per phone
+    // beside it, bound to the token even if a device id is reused.
+    fn hosts_path(&self, device: &DeviceToken) -> PathBuf {
+        self.root()
+            .join(format!("direct-hosts-{}.json", token_digest(&device.token)))
+    }
+
+    /// A partial replacement could take a working server off the phone.
+    pub fn save_direct_hosts(
+        &self,
+        device_id: &str,
+        hosts: &[DirectHost],
+    ) -> Result<bool, IdentityError> {
+        if hosts.len() > MAX_DIRECT_HOSTS || !hosts.iter().all(DirectHost::is_well_formed) {
+            return Ok(false);
+        }
+        let bytes =
+            serde_json::to_vec(hosts).map_err(|_| IdentityError::Corrupt("Invalid server list"))?;
+        if bytes.len() > MAX_DIRECT_HOSTS_BYTES {
+            return Ok(false);
+        }
+        let _guard = self.writer()?;
+        let list = self.snapshot()?;
+        let Some(device) = list.devices.iter().find(|d| d.device_id == device_id) else {
+            return Ok(false);
+        };
+        self.write_private(&self.hosts_path(device), &bytes)?;
+        Ok(true)
+    }
+
+    pub(super) fn direct_hosts(&self, device: &DeviceToken) -> Option<Vec<DirectHost>> {
+        let bytes = dure_private_files::read_owned_file(
+            &self.hosts_path(device),
+            MAX_DIRECT_HOSTS_BYTES as u64,
+        )
+        .ok()?;
+        let rows: Vec<DirectHost> = serde_json::from_slice(&bytes).ok()?;
+        (rows.len() <= MAX_DIRECT_HOSTS && rows.iter().all(DirectHost::is_well_formed))
+            .then_some(rows)
+    }
+
+    fn forget_hosts(&self, removed: &[DeviceToken]) {
+        for device in removed {
+            // A missing file is normal. A failed unlink must never block revocation.
+            let _ = std::fs::remove_file(self.hosts_path(device));
+        }
     }
 
     /// The person allowed this phone to answer for them, or didn't. It stays
@@ -429,6 +556,7 @@ impl DeviceRegistry {
             return Ok(false);
         }
         self.save(&list)?;
+        self.forget_hosts(&removed);
         Ok(true)
     }
 
@@ -454,6 +582,7 @@ impl DeviceRegistry {
             self.unsaved()
                 .extend(removed.iter().map(|device| token_digest(&device.token)));
         }
+        self.forget_hosts(&removed);
         Ok(removed)
     }
 
@@ -870,6 +999,72 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_server_lists_say_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phone = registry.register("Phone".into()).unwrap();
+        let path = registry.hosts_path(&phone);
+        assert!(registry.save_direct_hosts(&phone.device_id, &[]).unwrap());
+        assert_eq!(registry.direct_hosts(&phone), Some(Vec::new()));
+        for bad in ["{", "[{}]", "null"] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(registry.direct_hosts(&phone).is_none());
+        }
+        #[cfg(unix)]
+        {
+            let other = root.path().join("other");
+            std::fs::rename(&path, &other).unwrap();
+            std::fs::write(&other, "[]").unwrap();
+            std::os::unix::fs::symlink(&other, &path).unwrap();
+            assert!(registry.direct_hosts(&phone).is_none());
+        }
+    }
+
+    #[test]
+    fn a_later_versions_server_key_costs_no_phone_its_pairing() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let redeemed = serde_json::json!({"at_ms":100,"connected":true});
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
+        let file = serde_json::json!({"hub_devices_version":1, "devices":[
+            {"device_id":"later", "token":"t", "label":"Phone", "redeemed":redeemed,
+             "server_key":{"kind":"another"}, "servers":{"source":"another","refused":true}},
+            {"device_id":"today", "token":"u", "label":"Phone", "redeemed":redeemed,
+             "server_key":key, "servers":{"source":"redemption"}},
+        ]});
+        std::fs::write(&registry.path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let phones = registry.list(None).unwrap();
+        assert_eq!(phones.len(), 2);
+        assert!(phones[0].server_key.is_none() && phones[0].servers.refused);
+        assert_eq!(phones[0].servers.source, None);
+        assert!(phones[1].server_key.as_ref().unwrap().as_str() == key);
+        assert_eq!(phones[1].servers.source, Some(ServerKeySource::Redemption));
+        // What can't be read never counts as the key that came with the code.
+        assert!(registry.ask_server_key("later", true).unwrap());
+        assert!(registry.save_server_key("t", key.parse().unwrap()).unwrap());
+        let phones = registry.list(None).unwrap();
+        assert_eq!(phones[0].servers.source, Some(ServerKeySource::Later));
+    }
+
+    #[test]
+    fn rewriting_an_untouched_pairing_adds_no_server_fields() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let original = serde_json::json!({
+            "device_id":"device_1", "token":"t", "label":"Phone",
+            "redeemed":{"at_ms":100,"connected":true}, "redemption":"digest",
+            "paired_at_ms":100, "answers_allowed_at_ms":101
+        });
+        let file = serde_json::json!({"hub_devices_version":1, "devices":[original]});
+        std::fs::write(&registry.path, serde_json::to_vec(&file).unwrap()).unwrap();
+        registry.register("other".into()).unwrap();
+        let rewritten: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&registry.path).unwrap()).unwrap();
+        assert_eq!(rewritten["devices"][0], original);
+    }
+
+    #[test]
     fn a_registered_device_survives_a_restart() {
         let root = tempfile::tempdir().unwrap();
         let minted = DeviceRegistry::new(root.path())
@@ -1128,6 +1323,9 @@ mod tests {
                 alerts: Some(AlertState::Off),
                 known_as: None,
                 held_hosts: Vec::new(),
+                server_key: None,
+                direct_hosts: None,
+                servers: ServerKeyFacts::default(),
                 paired_at_ms: None,
                 answers_allowed: None,
                 answers_declined: false,
@@ -1259,6 +1457,9 @@ mod tests {
             alerts: None,
             known_as: None,
             held_hosts: Vec::new(),
+            server_key: None,
+            direct_hosts: None,
+            servers: ServerKeyFacts::default(),
             paired_at_ms: None,
             answers_allowed: None,
             answers_declined: false,

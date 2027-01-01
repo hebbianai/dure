@@ -10,6 +10,9 @@ fn hub() -> TestHub {
     TestHub::start(|services| services)
 }
 
+#[path = "server_key_tests.rs"]
+mod server_keys;
+
 fn named(name: &str) -> RedemptionId {
     name.to_string().into()
 }
@@ -26,6 +29,7 @@ fn redeem(
         redemption_id: named(name),
         device_label: label.into(),
         known_as: None,
+        public_key: None,
     };
     let mut tls = hub.send(&hello::encode_hello_for(secret, request).unwrap());
     let ack = hello::read_ack(&mut tls)?;
@@ -302,6 +306,8 @@ fn a_redemption_keeps_who_the_phone_is_at_the_computer_that_drew_the_code() {
         let phone = Phone {
             label: "Pixel",
             known_as: Some(said),
+            sends_server_key: false,
+            public_key: None,
         };
         let device = codes
             .redeem(

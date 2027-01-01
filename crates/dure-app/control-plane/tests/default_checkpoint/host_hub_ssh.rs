@@ -109,6 +109,7 @@ fn redeem(code: &Value, known_as: KnownAs) -> String {
         redemption_id: "pixel-redemption".to_string().into(),
         device_label: "Pixel".into(),
         known_as: Some(known_as),
+        public_key: None,
     };
     let greeting = hello::encode_hello_for(&field("secret"), request).unwrap();
     tls.write_all(&greeting).and_then(|()| tls.flush()).unwrap();

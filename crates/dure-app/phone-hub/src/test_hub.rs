@@ -48,6 +48,8 @@ impl CatalogSource for NoSessions {
         HubCatalog {
             boxes: Vec::new(),
             held_hosts: false,
+            needs_server_key: false,
+            direct_hosts: None,
             chat_sessions: Vec::new(),
             changes: None,
             hub_catalog_version: HUB_CATALOG_VERSION,
@@ -117,7 +119,8 @@ impl TestHub {
                     root.path().to_path_buf(),
                 ),
             )
-            .redeeming(Arc::clone(&codes)),
+            .redeeming(Arc::clone(&codes))
+            .accepting_server_keys(),
         );
         // A real relay counts how often one address dials one computer
         // (`dure_relay::DIAL_RATE`), which the relay's own tests check. A test

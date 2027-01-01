@@ -247,6 +247,8 @@ mod tests {
         let mut catalog = HubCatalog {
             boxes: Vec::new(),
             held_hosts: false,
+            needs_server_key: false,
+            direct_hosts: None,
             chat_sessions: vec![
                 chat("following", true, None),
                 chat("no-branch", true, None),

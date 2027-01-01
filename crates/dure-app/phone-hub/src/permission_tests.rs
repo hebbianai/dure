@@ -92,6 +92,7 @@ kinds! {
     UpdatePushSubscriptionV1 => ChangeItsEntry,
     UpdatePushSubscriptionV2 => ChangeItsEntry,
     HeldHostsV1 => ChangeItsEntry,
+    ServerKeyV1 => ChangeItsEntry,
     StageSessionFileV1 => Write,
     StageSessionFileV2 => Write,
     Catalog => Read,

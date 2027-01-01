@@ -33,6 +33,7 @@ use super::devices::DeviceRegistry;
 use super::identity::{DeviceToken, IdentityError, Redeemed, random_token};
 use super::listener::{self, TlsConnection};
 use dure_hub_protocol::redemption::{self, KnownAs, RedemptionId};
+use dure_hub_protocol::server_key::ServerKey;
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
 use std::sync::{Mutex, MutexGuard};
@@ -264,10 +265,7 @@ impl PairingCodes {
                     label,
                     now.unix_ms(),
                     repeat,
-                    phone
-                        .known_as
-                        .filter(|known_as| known_as.is_well_formed())
-                        .cloned(),
+                    phone,
                 )?;
                 code.redeemed_by = Some(name.clone());
                 Ok(device)
@@ -346,6 +344,8 @@ fn redemption_digest(secret: &str, name: &RedemptionId) -> String {
 pub(super) struct Phone<'a> {
     pub(super) label: &'a str,
     pub(super) known_as: Option<&'a KnownAs>,
+    pub(super) public_key: Option<&'a ServerKey>,
+    pub(super) sends_server_key: bool,
 }
 
 #[cfg(test)]
@@ -355,6 +355,8 @@ impl<'a> Phone<'a> {
         Self {
             label,
             known_as: None,
+            public_key: None,
+            sends_server_key: false,
         }
     }
 }

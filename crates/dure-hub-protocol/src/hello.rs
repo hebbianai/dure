@@ -98,6 +98,9 @@ pub struct HubHello {
     /// the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tells_held_hosts: bool,
+    /// Only these phones need their server list with the catalog.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sends_server_key: bool,
     /// This phone reads structured failed-turn reasons on catalog rows.
     /// Absent on older phones, ignored by older hubs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -980,6 +983,21 @@ pub enum HubRequest {
         /// that predates it ignores it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         known_as: Option<crate::redemption::KnownAs>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::server_key::optional"
+        )]
+        public_key: Option<crate::server_key::ServerKey>,
+    },
+    /// Answer a request from this phone's computer. An unreadable key gets saved=false.
+    ServerKeyV1 {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::server_key::optional"
+        )]
+        public_key: Option<crate::server_key::ServerKey>,
     },
     /// Ask one question of a team organization this hub hosts (`team.rs`).
     ///
@@ -1138,6 +1156,7 @@ impl std::fmt::Debug for HubHello {
             .field("request", &self.request)
             .field("removal_notice", &self.removal_notice)
             .field("tells_held_hosts", &self.tells_held_hosts)
+            .field("sends_server_key", &self.sends_server_key)
             .field("shows_turn_failures", &self.shows_turn_failures)
             .field("reads_no_capabilities", &self.reads_no_capabilities)
             .field("list_changes", &self.list_changes)
@@ -1287,6 +1306,7 @@ fn encode_greeting(
             request,
             removal_notice: from_the_phone_app,
             tells_held_hosts: from_the_phone_app,
+            sends_server_key: false,
         },
         MAX_HELLO_BYTES,
     )
@@ -2567,6 +2587,7 @@ mod tests {
                 request: HubRequest::Catalog,
                 removal_notice: false,
                 tells_held_hosts: false,
+                sends_server_key: false,
                 shows_turn_failures: false,
                 reads_no_capabilities: false,
                 list_changes: false,
@@ -2622,6 +2643,7 @@ mod tests {
             },
             removal_notice: true,
             tells_held_hosts: true,
+            sends_server_key: false,
             shows_turn_failures: false,
             reads_no_capabilities: false,
             list_changes: false,

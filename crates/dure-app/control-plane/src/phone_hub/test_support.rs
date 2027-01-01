@@ -183,6 +183,15 @@ impl Phone {
         name: &str,
         known_as: Option<KnownAs>,
     ) -> Result<Self, HelloError> {
+        Self::redeeming_with_key(code, name, known_as, None).await
+    }
+
+    pub(crate) async fn redeeming_with_key(
+        code: &Value,
+        name: &str,
+        known_as: Option<KnownAs>,
+        public_key: Option<dure_hub_protocol::server_key::ServerKey>,
+    ) -> Result<Self, HelloError> {
         let (phone, name) = (Self(code.clone()), name.to_string());
         let token = phone
             .blocking(move |phone| {
@@ -190,6 +199,7 @@ impl Phone {
                     redemption_id: name.clone().into(),
                     device_label: name,
                     known_as,
+                    public_key,
                 };
                 let transport = test_phone::through_relay(
                     phone.field("relayEndpoint"),

@@ -155,6 +155,8 @@ mod tests {
         HubCatalog {
             boxes: Vec::new(),
             held_hosts: false,
+            needs_server_key: false,
+            direct_hosts: None,
             changes: None,
             hub_catalog_version: HUB_CATALOG_VERSION,
             now_unix_ms: None,

@@ -104,6 +104,7 @@ impl From<HelloError> for HandshakeError {
 pub struct AuthenticatedHello<'a> {
     pub device: &'a DeviceToken,
     pub request: HubRequest,
+    pub sends_server_key: bool,
     pub shows_turn_failures: bool,
     pub reads_no_capabilities: bool,
     pub list_changes: bool,
@@ -136,6 +137,7 @@ pub fn authenticate(
     Ok(AuthenticatedHello {
         device,
         request: hello.request,
+        sends_server_key: hello.sends_server_key,
         shows_turn_failures: hello.shows_turn_failures,
         reads_no_capabilities: hello.reads_no_capabilities,
         list_changes: hello.list_changes,

@@ -61,6 +61,7 @@ pub fn offer_for(
         box_label: box_label.to_string(),
         relay_endpoint: Some(relay_endpoint.to_string()),
         server_id: Some(server_id.to_string()),
+        server_key_v1: false,
         direct_pairing_payload: invitation.map(|(_, payload)| payload.to_owned()),
         host: HostPairing::default(),
     }
@@ -90,6 +91,7 @@ pub fn offer_for_host(
         box_label: label.to_string(),
         relay_endpoint: Some(relay_endpoint.to_string()),
         server_id: Some(server_id.to_string()),
+        server_key_v1: false,
         direct_pairing_payload: None,
         host: HostPairing {
             field_version: Some(HOST_PAIRING_FIELDS),
@@ -116,6 +118,7 @@ mod tests {
             box_label: "내 노트북".into(),
             relay_endpoint: Some("relay.example:8787".into()),
             server_id: Some("server-1".into()),
+            server_key_v1: false,
             direct_pairing_payload: Some(direct_pairing().into()),
             host: HostPairing::default(),
         }

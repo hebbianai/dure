@@ -1013,6 +1013,7 @@ mod tests {
             box_label: "내 노트북".into(),
             relay_endpoint: Some("relay.example:8787".into()),
             server_id: Some("server-1".into()),
+            server_key_v1: false,
             direct_pairing_payload: Some(
                 "hmux-pair:1?a=192.168.0.7&p=47821&t=dGVzdC10b2tlbi12YWx1ZS1oZXJlLTMyLWJ5dGVz&k=ssh-ed25519&f=abcdEFGH-_1234abcdEFGH-_1234abcdEFGH-_123&e=1800000000000"
                     .into(),
