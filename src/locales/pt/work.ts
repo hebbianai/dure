@@ -331,7 +331,7 @@ export const work: Record<string, string> = {
 	"work.place.why.commit": "1 commit não foi enviado, então a nuvem não o veria.",
 	"work.place.why.commits": "{commits} commits não foram enviados, então a nuvem não os veria.",
 	"work.place.why.filesAndCommits": "arquivos alterados e commits não foram enviados, então a nuvem não os veria.",
-	"work.place.why.branch": "a nuvem parte de {branch}, e esta pasta usa outro branch ou commit.",
+	"work.place.why.branch": "a nuvem parte de {branch}, e esta pasta não está no commit mais recente dela.",
 	"work.place.why.account": "a conta “{account}” já executou este projeto na nuvem, mas o Dure não pode escolhê-la sozinho. Para usá-la, escolha-a com {cloud} ao iniciar.",
 	"work.place.why.room": "nenhuma conta que possa executar este projeto em {cloud} tem margem.",
 	"work.place.why.unmeasured": "Dure não sabe quanto resta do plano da conta, e uma tarefa que você não envia à nuvem nunca usa uso pago.",

@@ -636,6 +636,7 @@ export const settingsEnglishTranslations = {
 	"settings.general.appUpdates.betaDesc": "New versions as soon as they're built. Off: only versions proven on Beta; Dure keeps this version until Stable has a newer one.",
 	"settings.mobile.subtitle": "Two steps: install the app on your phone, then pair it with this computer.",
 	"settings.mobile.subtitleWithServers": "Install the app on your phone, choose which servers it can reach directly, then pair it with this computer.",
+	"settings.mobile.subtitleThroughComputer": "Two steps: install the app on your phone, then pair it with this computer. While this computer is on, your phone can reach servers through it.",
 	"settings.mobile.step.counter": "{index}/{total}",
 	"settings.mobile.install.heading": "Get the app and pair it.",
 	"settings.mobile.install.step1": "Pick your phone's platform — the QR switches to that install page.",

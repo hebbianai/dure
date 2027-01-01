@@ -55,13 +55,10 @@ function whyHere(why, { providerId, executionProfile, backend }) {
     case "unchecked": return "Dure couldn't check whether the cloud can run it.";
     case "default_branch": return "Git doesn't know which branch the cloud starts from. For the next time, run git remote set-head origin --auto.";
     case "unpublished": return unpublished(why);
-    case "branch": {
-      const difference = [
-        why.ahead > 0 && `doesn't have ${counted(why.ahead, "commit", "commits")} of this checkout`,
-        why.behind > 0 && `has ${counted(why.behind, "commit", "commits")} that this checkout doesn't have`,
-      ].filter(Boolean).join(" and ");
-      return `the cloud starts from ${why.name}, ${difference ? `which ${difference}` : "but this checkout is on another branch"}.`;
-    }
+    case "branch": return `the cloud starts from ${why.name}, which ${[
+      why.ahead > 0 && `doesn't have ${counted(why.ahead, "commit", "commits")} of this checkout`,
+      why.behind > 0 && `has ${counted(why.behind, "commit", "commits")} that this checkout doesn't have`,
+    ].filter(Boolean).join(" and ")}.`;
     case "account": return `account “${why.id}” ran this project in the cloud before, but Dure can't choose it by itself. To use it there: ` +
       dureCommandLine(["run", "--cloud", "--account", why.id]);
     case "room": return `no ${providerId === "codex" ? "Codex" : "Claude"} account that can run this project in the cloud has room.`;

@@ -9,7 +9,7 @@ use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentSpawnPreviewIntentV1, AgentSpawnWorktreePolicyV1,
     OperationIdV1, ProviderIdV1, ProviderRecoveryStore,
 };
-use dure_source_control::{Budget, GitReader, ReadFailure};
+use dure_source_control::{Budget, GitReader};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -101,7 +101,9 @@ enum Why {
     Unpublished { files: usize, commits: usize },
     /// Git doesn't know which branch GitHub starts from.
     DefaultBranch,
-    /// Another branch can be intentional even at the same commit.
+    /// Pushed, but this checkout isn't at the branch the cloud starts from:
+    /// it has `ahead` commits of its own and lacks `behind`. Lacking some is
+    /// no reason on that branch itself.
     Branch {
         name: String,
         ahead: usize,
@@ -592,7 +594,8 @@ fn published_beside(root: &Path, folder: &Path) -> Result<(), Why> {
     pushed(&git)
 }
 
-/// Whether starting in the cloud would miss work or ignore a branch choice.
+/// Whether the cloud would see the project as it is here, or a newer state of
+/// the same branch.
 fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
     let git = reader(root);
     let read = |arguments: &[&str]| git.read(arguments).map(|out| out.trim().to_owned());
@@ -614,13 +617,13 @@ fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
         .ok_or(Why::DefaultBranch)?;
     let ahead = count(&git, &["rev-list", "--count", &format!("{branch}..HEAD")])?;
     let behind = count(&git, &["rev-list", "--count", &format!("HEAD..{branch}")])?;
-    let matches = match read(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]) {
-        Ok(head) => head.strip_prefix("refs/heads/") == Some(name),
-        // A detached checkout may pin an older commit on purpose.
-        Err(ReadFailure::Exited { code: Some(1), .. }) => behind == 0,
-        Err(_) => return Err(Why::Unreadable),
+    // An older commit on another branch, or on none, can be a choice. On the
+    // default branch it only waits for the next pull.
+    let on_default = || {
+        read(&["symbolic-ref", "--quiet", "HEAD"])
+            .is_ok_and(|head| head.strip_prefix("refs/heads/") == Some(name))
     };
-    if ahead == 0 && matches {
+    if ahead == 0 && (behind == 0 || on_default()) {
         return Ok(());
     }
     Err(Why::Branch {
@@ -742,7 +745,7 @@ mod tests {
         git(root, &["checkout", "-qb", "feature"]);
         assert_eq!(published(root, true), branch(name, 0, 1));
         git(root, &["reset", "-q", "--hard", &target]);
-        assert_eq!(published(root, true), branch(name, 0, 0));
+        assert_eq!(published(root, true), Ok(()), "the same commit");
         default("feature");
         assert_eq!(published(root, true), Ok(()));
         git(root, &["checkout", "-q", "--detach", "HEAD~1"]);

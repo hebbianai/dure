@@ -1389,7 +1389,7 @@ export const en: Record<string, string> = {
   "talk.place.why.commit": "1 commit isn't pushed, so the cloud wouldn't see it.",
   "talk.place.why.commits": "{commits} commits aren't pushed, so the cloud wouldn't see them.",
   "talk.place.why.filesAndCommits": "changed files and commits aren't pushed, so the cloud wouldn't see them.",
-  "talk.place.why.branch": "the cloud starts from {branch}, and the project's folder uses a different branch or commit.",
+  "talk.place.why.branch": "the cloud starts from {branch}, and the project's folder isn't at its newest commit.",
   "talk.place.why.account": "the account “{account}” ran this project in the cloud before, but Dure can't choose it by itself. To use it, pick it for the task.",
   "talk.place.why.room": "no account that can run this project in {cloud} has room.",
   "talk.place.why.unmeasured": "Dure can't tell how much of its plan the account has left, and a task you don't send to the cloud yourself never uses paid usage.",
