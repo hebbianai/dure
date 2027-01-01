@@ -332,6 +332,7 @@ own_ids! {
 
     /// A managed session.
     SessionId(id: str => id) {
+        "antigravity-chat-" => Ending::Hex(24),
         "claude-chat-" => Ending::Hex(24),
         "codex-chat-" => Ending::Hex(24),
         "opencode-chat-" => Ending::Hex(24),
@@ -1180,8 +1181,8 @@ log_events! {
         code: Option<SystemCode>,
     );
 
-    /// Another session holds the conversation a Chat is waking on.
-    chat_wake_held(agent: Option<AgentId>, change: Option<ChangeId>, session: Option<SessionId>, cause: Option<Reason>);
+    /// A Chat wake has not started. A confirmed writer is named when known.
+    chat_wake_blocked(agent: Option<AgentId>, change: Option<ChangeId>, session: Option<SessionId>, cause: Option<Reason>);
 
     /// A Chat's runtime could not be attached, to the provider that was
     /// running it or to one started for it, after `waited`. `step` is how far

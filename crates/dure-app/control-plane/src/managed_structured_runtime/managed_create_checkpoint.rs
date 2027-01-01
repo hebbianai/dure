@@ -175,48 +175,70 @@ pub(super) fn resolve_managed_create_checkpoint(
 /// before either its receipt or TargetStarted reached the backend. Follow
 /// only the exact binding's durable create chain. A conversation match
 /// alone conveys no ownership of a session.
-pub(super) async fn completed_transition_driver(
+pub(super) async fn recover_wake(
     configuration: &super::ManagedStructuredRuntimeConfiguration,
     workspace_id: &str,
     files: &RuntimeFiles,
+    digest: &str,
 ) -> Result<Option<hmux_client::SessionDescriptor>, Error> {
-    use hmux_client::{
-        ManagedCreateChainResolution, ManagedCreateReconcileRequest, ManagedSessionCreator,
+    use super::recovery_pending;
+    use hmux_client::recovery_journal::managed_create_ledger::{
+        ManagedCreateSuccessorChainResolution as Chain, resolve_successor_chain,
     };
+    use hmux_client::{CreatedManagedSession, ManagedCreateReconcileRequest};
 
-    let Some(checkpoint) = read_checkpoint(files, workspace_id)? else {
-        return Ok(None);
-    };
-    let root =
+    let checkpoint = read_checkpoint(files, workspace_id)?.ok_or_else(recovery_pending)?;
+    let launch =
         ManagedCreateReconcileRequest::new(&files.idempotency_key, &files.session_id, workspace_id)
-            .map_err(|_| conflict())?;
-    let creator = ManagedSessionCreator::new(&configuration.hmux_runtime)
-        .with_discovery_root(&configuration.discovery_root);
-    let result = tokio::task::spawn_blocking(move || creator.resolve_successor_chain(root))
+            .map_err(|_| recovery_pending())?;
+    let root = configuration.discovery_root.clone();
+    let chain = tokio::task::spawn_blocking(move || resolve_successor_chain(&root, &launch))
         .await
-        .map_err(|_| super::recovery_pending())?;
-    let Ok(ManagedCreateChainResolution::Existing(existing)) = result else {
-        // No completed generation to attach. Only the original, fenced
-        // create-or-reconcile can settle an unfinished launch or advance it.
-        return Ok(None);
-    };
-    let receipt = existing.receipt();
-    if receipt.provider_id() != configuration.provider.kind.id() {
-        return Err(super::recovery_pending());
-    }
-    let effective = checkpoint.with_effective_identity(
-        files,
-        workspace_id,
-        receipt.session_id(),
-        receipt.idempotency_key(),
-    )?;
-    if effective != checkpoint {
-        if read_checkpoint(files, workspace_id)?.as_ref() != Some(&checkpoint) {
-            return Err(super::recovery_pending());
+        .map_err(|_| recovery_pending())?
+        .map_err(|_| recovery_pending())?;
+    let (next, driver) = match chain {
+        Chain::Completed { receipt, .. } => {
+            if receipt.provider_id() != configuration.provider.kind.id()
+                || receipt.discovery_root() != configuration.discovery_root
+            {
+                return Err(recovery_pending());
+            }
+            let next = checkpoint.with_effective_identity(
+                files,
+                workspace_id,
+                receipt.session_id(),
+                receipt.idempotency_key(),
+            )?;
+            // A completed receipt may outlive its generation. Only Hmux can
+            // authorize an advance past it if it can no longer be opened.
+            let driver = CreatedManagedSession::from_completed_receipt(*receipt)
+                .ok()
+                .map(|live| live.session().descriptor().clone());
+            (next, driver)
         }
-        write_checkpoint(files, &effective).map_err(|_| super::recovery_pending())?;
+        Chain::NotFound | Chain::TerminalWithoutSuccessor { .. } => {
+            // Hmux proves that no generation can still use the old command.
+            // Keep the same launch identity even across a launcher update.
+            let mut next = checkpoint.clone();
+            if matches!(
+                next.status,
+                ManagedCreateIdentityCheckpointStatusV1::Prepared { .. }
+            ) {
+                digest.clone_into(&mut next.request_digest);
+            }
+            (next, None)
+        }
+        // Let the original, fenced create settle unfinished launches. A
+        // changed command cannot replace them on a guess.
+        _ => return Ok(None),
+    };
+    if next != checkpoint {
+        if read_checkpoint(files, workspace_id)?.as_ref() != Some(&checkpoint) {
+            return Err(recovery_pending());
+        }
+        write_checkpoint(files, &next).map_err(|_| recovery_pending())?;
     }
-    Ok(Some(existing.session().descriptor().clone()))
+    Ok(driver)
 }
 
 pub(super) fn prepare_managed_create_checkpoint(

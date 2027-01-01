@@ -1,4 +1,4 @@
-//! Remember which wake Hmux refused so retries of the same step log once.
+//! Remember a blocked wake so retries of the same step log once.
 //! Hmux still owns the writer claim. Recheck it even for a read: the other
 //! session may have ended during recovery's backoff.
 use super::*;
@@ -10,7 +10,13 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 #[derive(Default)]
-pub(crate) struct HeldWakes(Mutex<BTreeMap<OperationIdV1, (i64, ManagedCreateReconcileRequest)>>);
+pub(crate) struct HeldWakes(Mutex<BTreeMap<OperationIdV1, Blocked>>);
+
+#[derive(Clone, PartialEq)]
+struct Blocked {
+    revision: i64,
+    holder: Option<ManagedCreateReconcileRequest>,
+}
 
 async fn writer(
     state: &ServiceState,
@@ -28,61 +34,137 @@ async fn writer(
         .ok()?
 }
 
-pub(super) async fn note(
+// Never write an arbitrary provider diagnostic, login or command to the log.
+fn cause(code: &str) -> &'static str {
+    use crate::managed_structured_runtime::{CREATE_REJECTED, RECOVERY_REQUIRED};
+    [
+        HELD,
+        CREATE_REJECTED,
+        RECOVERY_REQUIRED,
+        "managed_provider_recovery_pending",
+        "managed_provider_attach_pending",
+        "managed_provider_unavailable",
+        "managed_provider_source_busy",
+        "managed_provider_stop_failed",
+        "managed_provider_launch_failed",
+        "agent_runtime_structured_profile_unavailable",
+        "agent_runtime_transition_conflict",
+        "agent_runtime_transition_request_invalid",
+        "agent_runtime_transition_store_failed",
+    ]
+    .into_iter()
+    .find(|known| *known == code)
+    .unwrap_or("target_start_failed")
+}
+
+pub(super) async fn watch<T>(
     state: &ServiceState,
     step: &AgentRuntimeTransitionRecordV1,
-    result: &Result<AgentRuntimeTransitionRecordV1, TargetStartFailure>,
-) {
-    if step.deferred_target.is_none()
-        || step.intent.target_interaction_profile != AgentInteractionProfileV1::StructuredProtocol
+    start: impl Future<Output = Result<Option<T>, TargetStartFailure>>,
+) -> Result<Option<T>, TargetStartFailure> {
+    if !matches!(
+        step.deferred_target,
+        Some(dure_app::AgentRuntimeDeferredTargetV1::Requested { .. })
+    ) || step.intent.target_interaction_profile != AgentInteractionProfileV1::StructuredProtocol
     {
-        return;
+        return start.await;
     }
+    // A worker that never returns also excludes the Agent from future scans.
+    // Report it without cancelling a launch or releasing the Agent's lock.
+    tokio::pin!(start);
+    let result = tokio::select! {
+        result = &mut start => result,
+        () = tokio::time::sleep(std::time::Duration::from_secs(60)) => {
+            note(state,step,"target_start_still_waiting",None);
+            start.await
+        }
+    };
+    match &result {
+        Ok(Some(_)) => clear(state, step),
+        Ok(None) => note(state, step, "target_effects_deferred", None),
+        Err(TargetStartFailure::RepairRequired { failure, .. }) => {
+            let reason = if failure.kind.is_login_failure() {
+                "target_login_failed"
+            } else {
+                cause(&failure.provider_code)
+            };
+            note(state, step, reason, None);
+        }
+        Err(TargetStartFailure::Retryable(code)) => {
+            let holder = if code == HELD {
+                writer(state, step).await
+            } else {
+                None
+            };
+            note(state, step, cause(code), holder);
+        }
+    }
+    result
+}
+
+fn note(
+    state: &ServiceState,
+    step: &AgentRuntimeTransitionRecordV1,
+    reason: &'static str,
+    holder: Option<ManagedCreateReconcileRequest>,
+) {
     let operation = &step.intent.operation_id;
     let agent = &step.intent.source.agent_id;
-    let held = matches!(result, Err(TargetStartFailure::Retryable(code)) if code == HELD);
-    let holder = if held {
-        writer(state, step).await
-    } else {
-        None
-    };
     let Ok(mut recorded) = state.held_wakes.0.lock() else {
         return;
     };
-    if let Some(holder) = holder {
-        let observation = (step.journal_revision, holder);
-        if recorded.get(operation) == Some(&observation) {
-            return;
-        }
-        if recorded
-            .get(operation)
-            .is_none_or(|(revision, _)| *revision != step.journal_revision)
-        {
-            backend_log::record(event::chat_wake_held(
-                event::AgentId::of(agent),
-                event::ChangeId::of(operation),
-                event::SessionId::of(observation.1.session_id()),
-                event::Reason::of(HELD),
-            ));
-        }
-        recorded.insert(operation.clone(), observation);
-    } else if recorded.remove(operation).is_none() {
+    let observation = Blocked {
+        revision: step.journal_revision,
+        holder,
+    };
+    if recorded.get(operation) == Some(&observation) {
         return;
     }
+    if recorded
+        .get(operation)
+        .is_none_or(|seen| seen.revision != step.journal_revision)
+    {
+        backend_log::record(event::chat_wake_blocked(
+            event::AgentId::of(agent),
+            event::ChangeId::of(operation),
+            observation
+                .holder
+                .as_ref()
+                .and_then(|seen| event::SessionId::of(seen.session_id())),
+            event::Reason::of(reason),
+        ));
+    }
+    recorded.insert(operation.clone(), observation);
     state.agent_runtime_changes.announce(agent);
+}
+
+pub(super) fn clear(state: &ServiceState, step: &AgentRuntimeTransitionRecordV1) {
+    if let Ok(mut recorded) = state.held_wakes.0.lock()
+        && recorded.remove(&step.intent.operation_id).is_some()
+    {
+        state
+            .agent_runtime_changes
+            .announce(&step.intent.source.agent_id);
+    }
 }
 
 pub(super) async fn session(
     state: &ServiceState,
     step: &AgentRuntimeTransitionRecordV1,
 ) -> Option<String> {
-    let (revision, seen) = state
+    let Blocked {
+        revision,
+        holder: Some(seen),
+    } = state
         .held_wakes
         .0
         .lock()
         .ok()?
         .get(&step.intent.operation_id)?
-        .clone();
+        .clone()
+    else {
+        return None;
+    };
     if revision != step.journal_revision || writer(state, step).await? != seen {
         return None;
     }
@@ -94,7 +176,14 @@ pub(super) fn session_for_operation(
     operation: &OperationIdV1,
 ) -> Option<String> {
     let recorded = state.held_wakes.0.lock().ok()?;
-    Some(recorded.get(operation)?.1.session_id().to_owned())
+    Some(
+        recorded
+            .get(operation)?
+            .holder
+            .as_ref()?
+            .session_id()
+            .to_owned(),
+    )
 }
 
 pub(super) fn refusal(session: &str) -> crate::BackendDispatchError {

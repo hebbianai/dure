@@ -735,7 +735,7 @@ const repairObservations = new Map<string, number>();
  * A newly parked change is recorded once the backend's intent for it names
  * which change it was (`unknown` if that cannot be read), so the ways on
  * are never offered for a change not yet named. */
-function beginRepairObservation(agentId: string) {
+export function beginRepairObservation(agentId: string) {
 	const sequence = (repairObservations.get(agentId) ?? 0) + 1;
 	repairObservations.set(agentId, sequence);
 	const newest = () => repairObservations.get(agentId) === sequence;

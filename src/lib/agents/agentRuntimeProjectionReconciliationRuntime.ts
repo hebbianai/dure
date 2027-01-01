@@ -15,6 +15,7 @@ import {
 	projectAgentRuntimeAtRest,
 	projectAgentRuntimeTransition,
 } from "@/lib/agents/agentRuntimeStoreProjector";
+import { beginRepairObservation } from "@/lib/agents/agentRuntimeTransitionAction";
 import { convergeUnmanagedAgentSuccessor } from "@/lib/agents/agentRuntimeUnmanagedSuccessor";
 import { subscribeHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControlPlaneCensusFeed";
 import {
@@ -340,8 +341,32 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 	const readOnce = async (
 		source: ProjectionSource,
 	): Promise<ReconciliationRead> => {
+		const { agentId, backendProfileId } = source;
+		// A different session can take or release the conversation without
+		// settling the wake. Keep the visible notice current on each read.
+		const inspect = () => {
+			const notice = dependencies.snapshot().agentRuntimeRepair[agentId];
+			if (
+				!notice ||
+				!("conversationHolderSessionId" in notice) ||
+				notice.routeAuthority.profileId !== backendProfileId
+			)
+				return dependencies.inspect(source);
+			const observe = beginRepairObservation(agentId);
+			return dependencies.inspect(source).then((current) => {
+				if (
+					current.state !== "stable" &&
+					current.agentId === agentId &&
+					current.backendProfileId === backendProfileId &&
+					isCurrent(source) &&
+					dependencies.snapshot().agentRuntimeRepair[agentId] === notice
+				)
+					observe(current);
+				return current;
+			});
+		};
 		const observation = await observeRuntimeConvergence(
-			{ inspect: () => dependencies.inspect(source) },
+			{ inspect },
 			source.agentId,
 			{
 				maxInspections: PASSIVE_RUNTIME_INSPECTION_LIMIT,

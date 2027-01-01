@@ -94,6 +94,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "hmux-command.mjs",
   "process-interrupt.mjs",
   "contracts/conversation-sharing-refusal.mjs",
+  "contracts/conversation-writer-reasons.mjs",
   "contracts/account-preparation-check.mjs",
   "contracts/move-background-details.mjs",
   "short-id.mjs",
