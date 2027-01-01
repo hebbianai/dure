@@ -99,8 +99,10 @@ pub struct HubEntry {
     /// ([`crate::held_hosts`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub told_hosts: Vec<HeldHost>,
-    /// Last list applied from this computer. An older build drops it on
-    /// rewrite, so the next list preserves existing grants as after an invitation.
+    /// Last list applied from this computer, empty once it took this phone's
+    /// key with the code. None after an invitation, whose servers the first
+    /// list leaves as they are. An older build drops it on rewrite: the next
+    /// list then does the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_hosts: Option<Vec<dure_hub_protocol::catalog::DirectHost>>,
     /// When this phone first found nobody at the relay for this hub since its

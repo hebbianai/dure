@@ -92,7 +92,10 @@ pub(crate) fn pair<G>(
             }
             let token = redeem(offer, secret, device_label, known_as, public_key)
                 .map_err(|error| client_error(&error))?;
-            let entry = entry_for(offer, token);
+            let mut entry = entry_for(offer, token);
+            // No invitation brings the servers up to date here, so every one
+            // the computer lists is new, also one from an earlier pairing.
+            entry.direct_hosts = sent_server_key.then(Vec::new);
             keep(entry.clone(), None)?;
             let mut probe = list(entry).or_else(|error| {
                 // The device was reset meanwhile: the computer is not saved any

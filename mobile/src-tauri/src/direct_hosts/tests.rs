@@ -168,6 +168,24 @@ fn an_invitation_or_a_manual_entry_survives_the_first_list() {
 }
 
 #[test]
+fn pairing_again_with_the_key_brings_a_server_up_to_date() {
+    let phone = Phone::new();
+    let mut stored = pairing::to_entry(&PairedHost::from(build()), Some("one"));
+    stored.host_key_fingerprint = dure_hub_protocol::fingerprint::of_der(b"before");
+    server_store::upsert(&phone.servers(), stored.clone()).unwrap();
+    hub_store::change_locked(&phone.hubs(), |document| {
+        document.hubs[0].direct_hosts = Some(vec![]);
+        true
+    });
+    // The computer is still setting its servers up.
+    phone.list("one", &[]);
+    assert_eq!(phone.saved(), [stored]);
+    phone.list("one", &[build()]);
+    let pinned = phone.saved().remove(0).host_key_fingerprint;
+    assert_eq!(Some(pinned), build().host_key_fingerprint);
+}
+
+#[test]
 fn loopbacks_never_count_as_failed_or_added() {
     let phone = Phone::new();
     for (host, installed, pinned) in [

@@ -270,6 +270,8 @@ fn only_a_redemption_that_sent_the_key_skips_the_invitation() {
         let sent = flag && kept && !token;
         assert_eq!(probe.sent_server_key, sent);
         assert_eq!(invitation.is_none(), sent);
+        let applied = phone.saved().remove(0).direct_hosts;
+        assert_eq!(applied, sent.then(Vec::new));
         if !sent {
             assert!(invitation == code.direct_pairing_payload);
         }
