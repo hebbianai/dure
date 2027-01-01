@@ -25,12 +25,12 @@ pub(crate) fn raise(_: &std::path::Path, _: std::time::Instant) -> Connections {
 
 #[cfg(not(unix))]
 #[derive(Clone, Default)]
-pub(crate) struct Watch;
+pub(crate) struct Watch {}
 
 #[cfg(not(unix))]
 impl Watch {
     pub(crate) fn start() -> Self {
-        Self
+        Self {}
     }
 
     pub(crate) fn check(&self) {}

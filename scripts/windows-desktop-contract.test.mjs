@@ -327,6 +327,15 @@ describe("Windows desktop build gate", () => {
     expect(read(sshTest)).toMatch(/^#\[test\]$/m);
   });
 
+  test("tests every night that pairing a phone opens no port on Windows (#1954)", () => {
+    const { steps } = YAML.parse(read(".github/workflows/windows-desktop-build.yml")).jobs.build;
+    const step = steps.find(({ run }) => run?.includes("--package hmux-cli"));
+
+    expect(step.run).toMatch(/--test pairing_on_windows$/);
+    expect(step.if).toBe("${{ !cancelled() && inputs.native-tests }}");
+    expect(read("hmux/crates/hmux-cli/tests/pairing_on_windows.rs")).toMatch(/^#\[test\]$/m);
+  });
+
   // `pnpm app:windows:verify` runs these on a Windows machine, and no check
   // did: both went red unseen (#3951). The nightly job runs the same two, after
   // everything that proves the installer.

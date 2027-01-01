@@ -69,7 +69,7 @@ use crate::CliError;
 use base64::Engine as _;
 use clap::Subcommand;
 use devices::{DeviceRegistry, DeviceRegistryLease, PairedDevice, PairedHostRecord};
-use entry::{AuthorizedKeyEntry, PhonePublicKey};
+use entry::PhonePublicKey;
 use hmux_client::online_pairing::{
     HostAnswer, MAX_REQUEST_BYTES, MIN_NONCE_BYTES, PAIRING_DEADLINE_ELAPSED,
     PAIRING_EXCHANGE_BUDGET, PAIRING_PROTOCOL_VERSION, PairedAnswer, PairingRequest,
@@ -93,6 +93,9 @@ pub(crate) type CommandResult = Result<(), Box<dyn Error>>;
 pub(crate) enum PairCommand {
     /// Show a pairing QR and accept one proven request.
     Start(PairStartArgs),
+
+    /// Record one Ed25519 public key from stdin without installing it.
+    Record(PairRecordArgs),
 
     /// List paired devices and where their keys were installed.
     List(PairListArgs),
@@ -135,6 +138,7 @@ pub(crate) enum PairCommand {
 pub(crate) fn execute(command: PairCommand, json: bool) -> CommandResult {
     match command {
         PairCommand::Start(args) => start(args, json),
+        PairCommand::Record(args) => record(args),
         PairCommand::Offline(args) => offline::run(args, json),
         PairCommand::List(args) => list(&args, json),
         PairCommand::Access(args) => access::list(args),
@@ -178,61 +182,8 @@ pub(crate) struct PairStartArgs {
     #[arg(long, default_value_t = 22)]
     pub(crate) laptop_ssh_port: u16,
 
-    /// Forced command written into every authorized_keys entry.
-    #[arg(long, value_name = "COMMAND", default_value = entry::DEFAULT_FORCED_COMMAND)]
-    pub(crate) forced_command: String,
-
-    /// Let the paired phone type, not only watch — and start sessions.
-    ///
-    /// Carries `--allow-create` with it (owner, 2026-09-04): a phone that may
-    /// type is a phone that drives that box, and one that may type but not
-    /// start still cannot begin anything while the laptop sleeps. The narrow
-    /// middle is still reachable through `--forced-command`.
-    ///
-    /// Off by default, and that default is the interesting part. Observer
-    /// authority is recoverable from the desk: whatever the phone does, the
-    /// owner still owns the keyboard. Controller authority is a *lease*, and
-    /// the Host grants exactly one with no way to take it back — so a phone
-    /// holding it is a terminal the owner cannot type into until the phone
-    /// gives it up. `mobile-gateway` bounds that by releasing the lease after
-    /// the relayed client goes silent, which turns "until the phone gives it
-    /// up" into a known number of minutes rather than a promise about iOS.
-    ///
-    /// Refuses to combine with `--forced-command`: the writable line is one
-    /// exact string that `hmux-client` owns, and hand-writing a near-miss is
-    /// the drift `gateway_invocation` exists to prevent.
-    ///
-    /// What enforces this ceiling is sshd, not us: the pinned line wins because
-    /// sshd discards whatever the client asked to run. On a host that serves
-    /// the session itself and never reads `authorized_keys` — Tailscale SSH is
-    /// the case this repository has already hit — the client's own string runs
-    /// and this flag decides nothing. Narrowing there is an sshd-side job.
-    #[arg(long, conflicts_with = "forced_command")]
-    pub(crate) writable: bool,
-
-    /// Let the paired phone **start** a session on each server, not only reach
-    /// the ones already running.
-    ///
-    /// Implied by `--writable`, which is the flag to reach for: a phone that
-    /// may type is a phone that drives that box, and one that may type but not
-    /// start cannot begin anything while the laptop sleeps. On its own this
-    /// flag gives a phone that can start a session it may only watch, which is
-    /// rarely what anybody wants.
-    ///
-    /// Off by default for the same reason `--writable` is: starting a process
-    /// is a larger authority than reaching one, and a lost phone would carry it
-    /// to every server this pairing touched. On is the answer for somebody who
-    /// wants to begin work from the phone while the laptop is asleep — the
-    /// laptop being awake is an availability property, not a security one.
-    ///
-    /// One flag for the whole pairing: this run writes the line on every
-    /// selected server, so the choice is made once rather than per box. It is
-    /// still revocable in one action with `hmux pair revoke`.
-    ///
-    /// Refuses to combine with `--forced-command` for the same reason
-    /// `--writable` does — the line is one exact string `hmux-client` owns.
-    #[arg(long, conflicts_with = "forced_command")]
-    pub(crate) allow_create: bool,
+    #[command(flatten)]
+    rights: PairingRights,
 
     /// File this pairing under an identity the caller already minted.
     ///
@@ -264,6 +215,87 @@ pub(crate) struct PairStartArgs {
     /// captured it. On screen inside a QR it is gone when the terminal clears.
     #[arg(long)]
     pub(crate) print_payload: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct PairRecordArgs {
+    #[arg(long, value_name = "ID")]
+    device_id: String,
+
+    #[arg(long, value_name = "NAME", default_value = "phone")]
+    device_name: String,
+
+    /// Move a different invitation key to this unused ID for later revocation.
+    #[arg(long, value_name = "ID")]
+    set_aside: Option<String>,
+
+    #[command(flatten)]
+    rights: PairingRights,
+}
+
+#[derive(Debug, clap::Args)]
+struct PairingRights {
+    /// Forced command written into every authorized_keys entry.
+    #[arg(long, value_name = "COMMAND", default_value = entry::DEFAULT_FORCED_COMMAND)]
+    forced_command: String,
+
+    /// Let the paired phone type, not only watch — and start sessions.
+    ///
+    /// Carries `--allow-create` with it (owner, 2026-09-04): a phone that may
+    /// type is a phone that drives that box, and one that may type but not
+    /// start still cannot begin anything while the laptop sleeps. The narrow
+    /// middle is still reachable through `--forced-command`.
+    ///
+    /// Off by default, and that default is the interesting part. Observer
+    /// authority is recoverable from the desk: whatever the phone does, the
+    /// owner still owns the keyboard. Controller authority is a *lease*, and
+    /// the Host grants exactly one with no way to take it back — so a phone
+    /// holding it is a terminal the owner cannot type into until the phone
+    /// gives it up. `mobile-gateway` bounds that by releasing the lease after
+    /// the relayed client goes silent, which turns "until the phone gives it
+    /// up" into a known number of minutes rather than a promise about iOS.
+    ///
+    /// Refuses to combine with `--forced-command`: the writable line is one
+    /// exact string that `hmux-client` owns, and hand-writing a near-miss is
+    /// the drift `gateway_invocation` exists to prevent.
+    ///
+    /// What enforces this ceiling is sshd, not us: the pinned line wins because
+    /// sshd discards whatever the client asked to run. On a host that serves
+    /// the session itself and never reads `authorized_keys` — Tailscale SSH is
+    /// the case this repository has already hit — the client's own string runs
+    /// and this flag decides nothing. Narrowing there is an sshd-side job.
+    #[arg(long, conflicts_with = "forced_command")]
+    writable: bool,
+
+    /// Let the paired phone **start** a session on each server, not only reach
+    /// the ones already running.
+    ///
+    /// Implied by `--writable`, which is the flag to reach for: a phone that
+    /// may type is a phone that drives that box, and one that may type but not
+    /// start cannot begin anything while the laptop sleeps. On its own this
+    /// flag gives a phone that can start a session it may only watch, which is
+    /// rarely what anybody wants.
+    ///
+    /// Off by default for the same reason `--writable` is: starting a process
+    /// is a larger authority than reaching one, and a lost phone would carry it
+    /// to every server this pairing touched. On is the answer for somebody who
+    /// wants to begin work from the phone while the laptop is asleep — the
+    /// laptop being awake is an availability property, not a security one.
+    ///
+    /// One flag for the whole pairing: this run writes the line on every
+    /// selected server, so the choice is made once rather than per box. It is
+    /// still revocable in one action with `hmux pair revoke`.
+    ///
+    /// Refuses to combine with `--forced-command` for the same reason
+    /// `--writable` does — the line is one exact string `hmux-client` owns.
+    #[arg(long, conflicts_with = "forced_command")]
+    allow_create: bool,
+}
+
+impl PairingRights {
+    fn command(&self) -> String {
+        pairing_forced_command(self.writable, self.allow_create, &self.forced_command)
+    }
 }
 
 /// `hmux pair list`.
@@ -298,6 +330,41 @@ pub(crate) struct PairRevokeArgs {
     /// The hmux to invoke on each remote server.
     #[arg(long, value_name = "COMMAND", default_value = installer::DEFAULT_REMOTE_HMUX)]
     pub(crate) remote_hmux: String,
+}
+
+fn record(args: PairRecordArgs) -> CommandResult {
+    parse_assigned_device_id(&args.device_id)?;
+    if let Some(id) = &args.set_aside {
+        parse_assigned_device_id(id)
+            .map_err(|_| CliError("--set-aside must be a valid device ID".into()))?;
+    }
+    if args.device_name.len() > MAX_REQUEST_BYTES {
+        return Err(CliError("Device name exceeds the pairing request limit".into()).into());
+    }
+    entry::refuse_private_key_material(args.device_name.as_bytes())
+        .map_err(|error| CliError(error.detail().into()))?;
+
+    // One byte beyond the 80-byte key and optional LF detects extra input.
+    let mut input = String::new();
+    std::io::stdin().take(82).read_to_string(&mut input)?;
+    let key =
+        PhonePublicKey::parse_record(&input).map_err(|error| CliError(error.detail().into()))?;
+    let mut registry = DeviceRegistry::acquire(DeviceRegistry::default_path()?, None)?;
+    let device = PairedDevice::new(
+        args.device_id,
+        args.device_name,
+        &key,
+        &args.rights.command(),
+        SystemTime::now(),
+        &[],
+    )
+    .map_err(|error| CliError(error.detail().into()))?;
+    let (outcome, moved) = registry.record(device, args.set_aside)?;
+    cli_println!(
+        "{}",
+        serde_json::json!({"schemaVersion": 1, "outcome": outcome, "setAside": moved})
+    )?;
+    Ok(())
 }
 
 /// Runs a pairing window: render the QR, accept one proven request, stop.
@@ -415,8 +482,7 @@ pub(crate) fn start(args: PairStartArgs, json: bool) -> CommandResult {
     let this_laptop_pin = (!args.remote_only).then_some(fingerprint.display);
     let installer = SshExecInstaller::new(home, args.remote_hmux, this_laptop_pin);
 
-    let forced_command =
-        pairing_forced_command(args.writable, args.allow_create, &args.forced_command);
+    let forced_command = args.rights.command();
     let terms = PairingTerms {
         forced_command: &forced_command,
         device_id: assigned_device_id.as_deref(),
@@ -701,7 +767,14 @@ fn complete_pairing<I: AuthorizedKeyInstaller>(
              already installed",
         );
     }
-    let key_entry = match AuthorizedKeyEntry::build(&key, terms.forced_command, &device_id) {
+    let mut device = match PairedDevice::new(
+        device_id.clone(),
+        device_name,
+        &key,
+        terms.forced_command,
+        accepted_at,
+        hosts,
+    ) {
         Ok(built) => built,
         Err(refusal) => {
             return PairingResponse::refused(refusal.reason(), refusal.detail());
@@ -713,14 +786,6 @@ fn complete_pairing<I: AuthorizedKeyInstaller>(
     // now hold the key is already named, so `hmux pair revoke` can reach it.
     // Installing first and recording second would produce exactly the
     // unrevocable key this feature exists to avoid.
-    let mut device = PairedDevice {
-        device_id: device_id.clone(),
-        device_name,
-        fingerprint: key.fingerprint().to_string(),
-        authorized_keys_entry: key_entry.line().to_string(),
-        paired_at_unix_ms: unix_millis(accepted_at),
-        hosts: hosts.iter().map(pending_record).collect(),
-    };
     if let Err(error) = registry.persist(&device) {
         return registry_unwritable_response(&error);
     }
@@ -732,7 +797,6 @@ fn complete_pairing<I: AuthorizedKeyInstaller>(
             &mut device,
             index,
             host,
-            key_entry.line(),
             installer,
             Some(deadline),
         );
@@ -810,10 +874,10 @@ fn install_host<I: AuthorizedKeyInstaller>(
     device: &mut PairedDevice,
     host_index: usize,
     host: &InventoryHost,
-    entry: &str,
     installer: &I,
     deadline: Option<&dyn PairingDeadline>,
 ) -> HostInstallResult {
+    let entry = &device.authorized_keys_entry;
     let request = ApplyRequest::pairing(entry, registry.recorded_options(entry));
     let mut record_identity = |fingerprint: &str| {
         device.hosts[host_index].host_key_fingerprint = Some(fingerprint.to_owned());
