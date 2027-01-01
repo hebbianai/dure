@@ -1,6 +1,5 @@
 import { ArrowUpRight, Plus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { AppSignInHost } from "@/components/common/AppSignInHost";
 import { FormField } from "@/components/common/FormField";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingsSection";
@@ -109,17 +108,15 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 						{t(unsaved ? "common.retry" : "settings.mail.finish")}
 					</Button>
 				</div>
-			) : signInHost ? (
-				<AppSignInHost host={host ?? address} signInHost={signInHost} busy={disabled}
-					onCancel={() => ask()} onConfirm={() => change({ command: "mail_reconnect", id, signInHost })} />
 			) : confirm ? (
 				<InlineConfirmRow wholeQuestion busy={disabled}
-					question={grant ? paragraphs?.join(" ") ?? t(custom ? "settings.custom.grant" : issues ? "settings.issues.grant" : "settings.mail.grant",
+					question={signInHost ? t("settings.custom.signInHost", { host: host ?? address, signInHost })
+						: grant ? paragraphs?.join(" ") ?? t(custom ? "settings.custom.grant" : issues ? "settings.issues.grant" : "settings.mail.grant",
 							{ project: grant.label, address: host ?? address }) : disconnect}
-					confirmVariant={grant ? "default" : "destructive"}
-					confirmLabel={t(grant ? "settings.mail.add" : "settings.mail.disconnect")}
+					confirmVariant={signInHost || grant ? "default" : "destructive"}
+					confirmLabel={t(signInHost ? "settings.custom.continue" : grant ? "settings.mail.add" : "settings.mail.disconnect")}
 					onCancel={() => ask()}
-					onConfirm={() => change(grant ? { command: "mail_project", id, project: grant.project, allow: true } : { command: "mail_disconnect", id })}>
+					onConfirm={() => change(signInHost ? { command: "mail_reconnect", id, signInHost } : grant ? { command: "mail_project", id, project: grant.project, allow: true } : { command: "mail_disconnect", id })}>
 					{paragraphs?.map(text => <span className="mb-2 block last:mb-0" key={text}>{text}</span>)}
 				</InlineConfirmRow>
 			) : (
@@ -138,7 +135,7 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 							<span className="text-status-warn">{custom ? t("settings.custom.ended") : issues && shown.length
 								? t("settings.issues.endedProjects", { projects: listOf(shown) })
 								: t(issues ? "settings.issues.ended" : "settings.mail.ended")}</span>
-							<Button size="sm" variant="outline" disabled={disabled} onClick={() => change({ command: "mail_reconnect", id })}>
+							<Button data-app-connection={id} size="sm" variant="outline" disabled={disabled} onClick={() => change({ command: "mail_reconnect", id })}>
 								{t("agents.signIn.again")}
 							</Button>
 						</div>
@@ -201,7 +198,7 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 	);
 }
 
-export function AppsPage({ targetRule }: { targetRule?: string }) {
+export function AppsPage({ targetRule, targetConnection }: { targetRule?: string; targetConnection?: string }) {
 	const [apps, setApps] = useState<NonNullable<Awaited<ReturnType<typeof mailConnections>>>>();
 	const connections = apps?.connections;
 	const [local, setProjects] = useState<Projects>();
@@ -226,16 +223,18 @@ export function AppsPage({ targetRule }: { targetRule?: string }) {
 	const followed = useRef<string | undefined>(undefined);
 	const ruleGone = targetRule && connections && !connections.some(row => row.rules.some(rule => rule.id === targetRule));
 	useEffect(() => {
-		// Follow a Work entry once, after loading the rules. A later refresh
-		// must not move focus back or target a replacement with the same name.
-		if (!targetRule || followed.current === targetRule || !connections) return;
-		const target = Array.from(root.current?.querySelectorAll<HTMLElement>("[data-app-rule]") ?? [])
-			.find(row => row.dataset.appRule === targetRule);
+		// Follow the exact link once. A refresh must not steal focus or
+		// target a replacement with the same name.
+		const id = targetConnection ?? targetRule;
+		if (!id || followed.current === id || !connections) return;
+		const attribute = targetConnection ? "data-app-connection" : "data-app-rule";
+		const target = Array.from(root.current?.querySelectorAll<HTMLElement>(`[${attribute}]`) ?? [])
+			.find(row => row.getAttribute(attribute) === id);
 		if (!target) return;
-		followed.current = targetRule;
+		followed.current = id;
 		target.scrollIntoView?.({ block: "center" });
 		target.focus({ preventScroll: true });
-	}, [targetRule, connections]);
+	}, [targetRule, targetConnection, connections]);
 	useEffect(() => {
 		let current = true;
 		function refresh() {
@@ -415,7 +414,10 @@ export function AppsPage({ targetRule }: { targetRule?: string }) {
 							}} />
 					</FormField>
 					{connectSignInHost ? (
-						<AppSignInHost busy={busy} host={connectSignInHost.host} signInHost={connectSignInHost.signInHost}
+						<InlineConfirmRow wholeQuestion busy={busy}
+							question={t("settings.custom.signInHost", { host: connectSignInHost.host, signInHost: connectSignInHost.signInHost })}
+							confirmVariant="default"
+							confirmLabel={t("settings.custom.continue")}
 							onCancel={() => setConnectSignInHost(undefined)}
 							onConfirm={() => void change({ command: "custom_connect", address: connectSignInHost.address, signInHost: connectSignInHost.signInHost })} />
 					) : (

@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
+import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { WorkSideApps } from "./WorkSideApps";
@@ -82,40 +83,21 @@ it("uses the terminal profile even when another profile granted access without f
 	expect(screen.queryByText(t("settings.mail.title"))).toBeNull();
 });
 
-it("warns about choosing projects again and requires consent for a different sign-in host", async () => {
-	connections = [custom];
-	render(<WorkSideApps agent={agent} />);
-	await screen.findByText(custom.name);
-	fireEvent.click(reconnect());
-	expect(screen.getByRole("alertdialog").textContent).toContain("notes.example.org");
-	expect(action).not.toHaveBeenCalled();
-	action.mockResolvedValueOnce({ connections, confirmSignInHost: "login.example.org" });
-	fireEvent.click(screen.getByRole("button", { name: t("agents.signIn.again") }));
-	await screen.findByText(t("settings.custom.signInHost", { host: "notes.example.org", signInHost: "login.example.org" }));
-	expect(action).toHaveBeenCalledTimes(1);
-	action.mockImplementation(() => {
-		connections = [{ ...custom, id: "c".repeat(32), needsSignIn: false, projects: [] }];
-		return { connections };
-	});
-	fireEvent.click(screen.getByRole("button", { name: t("settings.custom.continue") }));
-	await waitFor(() => expect(screen.queryByRole("region")).toBeNull());
-	expect(action).toHaveBeenLastCalledWith("mail_reconnect", { id: custom.id, signInHost: "login.example.org" });
-});
-
-it("keeps the revocation warning after the replaced tracker disappears", async () => {
-	const tracker = { ...expired, service: "issues", name: "Studio", address: "studio.example.org" };
-	connections = [tracker];
-	render(<WorkSideApps agent={agent} />);
-	await screen.findByText(t("settings.issues.title"));
-	fireEvent.click(reconnect());
-	action.mockImplementation(() => {
-		connections = [];
-		listen.mock.calls[0][1]({});
-		return { connections, missingSignIn: true };
-	});
-	fireEvent.click(screen.getByRole("button", { name: t("agents.signIn.again") }));
-	await screen.findByText(t("settings.issues.missingSignIn", { address: tracker.address }));
-	expect(screen.queryByText(t("settings.issues.title"))).toBeNull();
+it.each([
+	custom,
+	{ ...expired, service: "issues", name: "Studio", address: "studio.example.org" },
+])("opens Settings at the expired $service connection without starting sign-in", async row => {
+	connections = [row];
+	const open = vi.fn();
+	const stop = onOpenSettings(open);
+	try {
+		render(<WorkSideApps agent={agent} />);
+		fireEvent.click(await screen.findByRole("button", { name: t("work.new.reconnect") }));
+		expect(open).toHaveBeenCalledWith("apps", { appConnectionId: row.id });
+		expect(action).not.toHaveBeenCalled();
+	} finally {
+		stop();
+	}
 });
 
 it("drops an old read when a different terminal or Chat replaces the agent", async () => {

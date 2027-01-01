@@ -372,6 +372,16 @@ describe("Apps › Add by address", () => {
 		expect(screen.queryByText(t("common.remove"))).toBeNull();
 	});
 
+	it("focuses Sign in again for the exact expired connection from About without signing in", async () => {
+		const expired = { ...custom, needsSignIn: true };
+		connections = [{ ...expired, id: "e".repeat(32) }, expired];
+		render(<TooltipProvider><AppsPage targetConnection={expired.id} /></TooltipProvider>);
+		const buttons = await screen.findAllByRole("button", { name: t("agents.signIn.again") });
+		expect(buttons).toHaveLength(2);
+		expect(document.activeElement).toBe(buttons[1]);
+		expect(action).not.toHaveBeenCalled();
+	});
+
 	it("opens the exact rule from Work and removes only that rule without changing the project", async () => {
 		const other = { ...rule, id: "f".repeat(32), project: studio };
 		const both = { ...granted, rules: [other, rule] };
