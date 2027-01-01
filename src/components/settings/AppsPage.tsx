@@ -1,5 +1,6 @@
 import { ArrowUpRight, Plus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { AppSignInHost } from "@/components/common/AppSignInHost";
 import { FormField } from "@/components/common/FormField";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingsSection";
@@ -12,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { currentLang, listOf, t } from "@/lib/i18n";
-import { customConnect, parseCustomAppAddress, localMailProjects, type AppAction, type AppConnection, mailConnections, mailError, mailProjectOptions, onMailConnectionsChanged } from "@/lib/ipc/mailConnections";
+import { customConnect, parseCustomAppAddress, localMailProjects, type AppAction, type AppConnection, mailConnections, mailError, mailProjectOptions, watchMailConnections } from "@/lib/ipc/mailConnections";
 import { appName, appServerLabel } from "@/lib/agents/appServerLabel";
 import { useSshHostsSectionState } from "@/components/settings/useSshHostsSectionState";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
@@ -108,15 +109,17 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 						{t(unsaved ? "common.retry" : "settings.mail.finish")}
 					</Button>
 				</div>
+			) : signInHost ? (
+				<AppSignInHost host={host ?? address} signInHost={signInHost} busy={disabled}
+					onCancel={() => ask()} onConfirm={() => change({ command: "mail_reconnect", id, signInHost })} />
 			) : confirm ? (
 				<InlineConfirmRow wholeQuestion busy={disabled}
-					question={signInHost ? t("settings.custom.signInHost", { host: host ?? address, signInHost })
-						: grant ? paragraphs?.join(" ") ?? t(custom ? "settings.custom.grant" : issues ? "settings.issues.grant" : "settings.mail.grant",
+					question={grant ? paragraphs?.join(" ") ?? t(custom ? "settings.custom.grant" : issues ? "settings.issues.grant" : "settings.mail.grant",
 							{ project: grant.label, address: host ?? address }) : disconnect}
-					confirmVariant={signInHost || grant ? "default" : "destructive"}
-					confirmLabel={t(signInHost ? "settings.custom.continue" : grant ? "settings.mail.add" : "settings.mail.disconnect")}
+					confirmVariant={grant ? "default" : "destructive"}
+					confirmLabel={t(grant ? "settings.mail.add" : "settings.mail.disconnect")}
 					onCancel={() => ask()}
-					onConfirm={() => change(signInHost ? { command: "mail_reconnect", id, signInHost } : grant ? { command: "mail_project", id, project: grant.project, allow: true } : { command: "mail_disconnect", id })}>
+					onConfirm={() => change(grant ? { command: "mail_project", id, project: grant.project, allow: true } : { command: "mail_disconnect", id })}>
 					{paragraphs?.map(text => <span className="mb-2 block last:mb-0" key={text}>{text}</span>)}
 				</InlineConfirmRow>
 			) : (
@@ -249,17 +252,16 @@ export function AppsPage({ targetRule }: { targetRule?: string }) {
 		}
 		// Last use changes no grants. Keep the confirmation in place.
 		let usage = 0;
-		const unlisten = onMailConnectionsChanged(refresh, () => {
+		const stop = watchMailConnections(refresh, () => {
 			const seen = latest.current;
 			const read = ++usage;
 			void mailConnections({ command: "mail_connections" }).then(list => {
 				if (current && read === usage && list && seen === latest.current) setApps(list);
 			}, () => {});
 		});
-		void unlisten.then(refresh, refresh);
 		return () => {
 			current = false;
-			void unlisten.then(stop => stop(), () => {});
+			stop();
 		};
 	}, []);
 
@@ -413,10 +415,7 @@ export function AppsPage({ targetRule }: { targetRule?: string }) {
 							}} />
 					</FormField>
 					{connectSignInHost ? (
-						<InlineConfirmRow wholeQuestion busy={busy}
-							question={t("settings.custom.signInHost", { host: connectSignInHost.host, signInHost: connectSignInHost.signInHost })}
-							confirmVariant="default"
-							confirmLabel={t("settings.custom.continue")}
+						<AppSignInHost busy={busy} host={connectSignInHost.host} signInHost={connectSignInHost.signInHost}
 							onCancel={() => setConnectSignInHost(undefined)}
 							onConfirm={() => void change({ command: "custom_connect", address: connectSignInHost.address, signInHost: connectSignInHost.signInHost })} />
 					) : (

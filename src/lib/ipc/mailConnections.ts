@@ -5,8 +5,20 @@ import { listen } from "@tauri-apps/api/event";
 import { appServerTarget } from "@/lib/ipc/appServer";
 import { asRecord } from "@/lib/payloadGuards";
 
-export const onMailConnectionsChanged = (callback: () => void, used: () => void) =>
-	listen("mail-connections-changed", event => event?.payload === "usage" ? used() : callback());
+// Subscribe before the first read so a grant change cannot fall between them.
+export function watchMailConnections(refresh: () => void, used?: () => void) {
+	let active = true;
+	const read = () => { if (active) refresh(); };
+	const unlisten = listen("mail-connections-changed", event => {
+		if (event?.payload === "usage") used?.();
+		else read();
+	});
+	void unlisten.then(read, read);
+	return () => {
+		active = false;
+		void unlisten.then(stop => stop(), () => {});
+	};
+}
 
 export async function mailSupported(): Promise<boolean> {
 	try {
@@ -168,7 +180,7 @@ export async function localMailProjects(servers = false) {
 
 // A project can be recreated with its old ID. Keep the original grant
 // removable without borrowing the new project's name or identity.
-const projectKey = ({ id, scopeId, rootId, repositoryId, remote }: MailProject) =>
+export const projectKey = ({ id, scopeId, rootId, repositoryId, remote }: MailProject) =>
 	JSON.stringify([id, scopeId, rootId, repositoryId, remote?.key]);
 
 export function mailProjectOptions(grants: readonly MailProject[], local: Awaited<ReturnType<typeof localMailProjects>> = [], rules: readonly AppRule[] = []) {
