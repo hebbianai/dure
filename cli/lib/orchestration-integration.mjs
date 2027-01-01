@@ -31,6 +31,7 @@ import {
   dureHomeOf,
   RECEIPT,
   orchestrationIntegrationProviders,
+  refuseSettingsOthersMayChange,
   selectedProviders,
   targetFor,
 } from "./orchestration-integration-target.mjs";
@@ -344,6 +345,10 @@ export function mutateOrchestrationIntegrations(options) {
         ),
       });
     });
+  }
+  // Every provider's files first, so that a refusal leaves none half done.
+  if (options.global) {
+    refuseSettingsOthersMayChange(providers.map(([provider, adapter]) => targetFor({ ...options, provider, adapter })));
   }
   return providers.map(([provider, adapter]) => {
     const target = targetFor({ ...options, provider, adapter });

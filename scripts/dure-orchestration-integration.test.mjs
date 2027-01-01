@@ -19,6 +19,7 @@ import {
   ORCHESTRATION_INTEGRATION_PROVIDERS,
   orchestrationIntegrationFiles,
 } from "../cli/lib/orchestration-integration-target.mjs";
+import * as location from "../cli/lib/app-control-location.mjs";
 import { readIntegrationFolders, runRecordedIntegrationAction } from "../cli/lib/integration-folders.mjs";
 import { refreshApprovedIntegrations } from "../cli/lib/orchestration-integration-dependency.mjs";
 import { orchestrationLaunchIntegration } from "../cli/lib/orchestration-launch-integration.mjs";
@@ -1195,6 +1196,259 @@ describe("immutable generic orchestration integration", () => {
     expect(refreshApprovedIntegrations({ ...options, cliScriptPath: newer.cli })).toMatchObject([
       { provider: "claude", state: "unreadable" },
     ]);
+  });
+
+  describe("settings that other accounts of a Windows computer may change", () => {
+    const SETTINGS = [".claude.json", ".claude/settings.json", ".codex/config.toml", ".codex/hooks.json"];
+    const inHome = (root, file) => path.join(root, ...file.split("/"));
+    const says = (root, file) => `Other accounts on this computer may change ${inHome(root, file)}, so Dure didn't change its agent integration.`;
+    const everything = (root) => fs.readdirSync(root, { recursive: true }).map(String).sort()
+      .map((name) => path.join(root, name)).filter((file) => fs.statSync(file).isFile())
+      .map((file) => [file, fs.readFileSync(file, "utf8")]);
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    it.each(SETTINGS)("leaves every file as it is where that is %s, on install, update and refresh", (file) => {
+      const root = fixture();
+      const older = installedCliFixture(root, "0.1.4+older");
+      const newer = installedCliFixture(root, "0.1.4+newer");
+      const homeDirectory = path.join(root, "provider-home");
+      const options = { homeDirectory, dureHome: path.join(root, ".dure"), channel: "stable" };
+      const run = (action, cliScriptPath) =>
+        mutateOrchestrationIntegrations({ ...options, global: true, approval: true, action, cliScriptPath });
+      let stands = "closed";
+      const asked = vi.spyOn(location, "closeToOthers").mockImplementation((where) =>
+        where === inHome(homeDirectory, file) ? stands : "closed");
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+      run("install", older.cli);
+      const before = everything(homeDirectory);
+
+      stands = "changeable";
+      asked.mockClear();
+      for (const action of ["install", "update"]) expect(() => run(action, newer.cli)).toThrow(says(homeDirectory, file));
+      const [theirs, other] = file.includes("claude") ? ["claude", "codex"] : ["codex", "claude"];
+      expect(everything(homeDirectory)).toEqual(before);
+      // It only asks: no file is closed.
+      expect(asked.mock.calls.every(([, how]) => how.file && how.readable)).toBe(true);
+      const refreshed = refreshApprovedIntegrations({ ...options, cliScriptPath: newer.cli });
+      expect(refreshed.find(({ provider }) => provider === theirs)).toMatchObject({
+        state: "failed", reason: expect.stringContaining(says(homeDirectory, file)),
+      });
+      expect(refreshed.find(({ provider }) => provider === other)).toEqual({ provider: other, state: "refreshed" });
+      const own = (entries) => entries.filter(([name]) => path.relative(homeDirectory, name).startsWith(`.${theirs}`));
+      expect(own(everything(homeDirectory))).toEqual(own(before));
+
+      // An answer that can't be read stops nothing.
+      stands = "unknown";
+      expect(run("update", newer.cli).every(({ status }) => status === "current")).toBe(true);
+      // Taking Dure's entries out is never refused, and hides nothing either.
+      stands = "changeable";
+      const files = SETTINGS.map((name) => inHome(homeDirectory, name));
+      const same = (earlier) => files.map((name, at) => fs.statSync(name).ino === earlier[at]);
+      const earlier = files.map((name) => fs.statSync(name).ino);
+      expect(run("uninstall", newer.cli).every(({ status }) => status === "removed")).toBe(true);
+      expect(same(earlier)).toEqual(SETTINGS.map((name) => name === file));
+      for (const name of files) expect(fs.readFileSync(name, "utf8")).not.toContain("dure-orchestration");
+    });
+
+    // Stops a write into a file that is there, as a full disk does, with the file damaged.
+    const stopWrites = (stops) => {
+      const [open, write] = [fs.openSync, fs.writeFileSync];
+      const written = new Map();
+      vi.spyOn(fs, "openSync").mockImplementation((file, flags, ...rest) => {
+        const descriptor = open(file, flags, ...rest);
+        written.set(descriptor, flags === "r+" ? file : undefined);
+        return descriptor;
+      });
+      vi.spyOn(fs, "writeFileSync").mockImplementation((file, content, ...rest) => {
+        const name = written.get(file);
+        if (name === undefined || !stops(name)) return write(file, content, ...rest);
+        write(file, "damaged");
+        throw new Error("ENOSPC: no space left on device, write");
+      });
+    };
+    const withoutCopies = (entries) => entries.filter(([name]) => !name.includes(".before-dure-"));
+    const folders = (root) => fs.readdirSync(root, { recursive: true }).map(String).filter((name) => path.basename(name).includes(".as-it-was-"));
+
+    it.each(SETTINGS)("has %s as it was after a write that stops halfway, and asks Windows before it takes Claude's lock", (file) => {
+      const root = fixture();
+      const run = (action) => mutateOrchestrationIntegrations({
+        action, cliScriptPath: CLI, channel: "stable", homeDirectory: root, global: true, approval: true,
+      });
+      const lock = path.join(root, ".claude.json.lock");
+      let stands = "closed";
+      const asked = vi.spyOn(location, "closeToOthers").mockImplementation((where, { made }) => {
+        expect(fs.existsSync(lock)).toBe(false);
+        return made ? "closed" : stands;
+      });
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+      run("install");
+      const before = withoutCopies(everything(root));
+      stands = "changeable";
+
+      // The old content goes back, into this file and those written before it.
+      let left = 1;
+      const held = [];
+      stopWrites((name) => {
+        if (name === inHome(root, ".claude.json")) held.push(fs.existsSync(lock));
+        return name === inHome(root, file) && left-- > 0;
+      });
+      expect(() => run("uninstall")).toThrow(`${inHome(root, file)} couldn't be written (ENOSPC: no space left on device, write). It holds what it held before`);
+      const provider = (entries) => entries.filter(([name]) => path.relative(root, name).startsWith(file.slice(0, 6)));
+      expect(provider(withoutCopies(everything(root)))).toEqual(provider(before));
+      expect(folders(root)).toEqual([]);
+      if (file.includes("claude")) expect(held).toContain(true);
+      expect(held).not.toContain(false);
+      expect(asked.mock.calls.filter(([, { made }]) => made)).toHaveLength(SETTINGS.length);
+    });
+
+    it.each(SETTINGS)("names the copy of %s where the old content can't be put back either", (file) => {
+      const root = fixture();
+      const run = (action) => mutateOrchestrationIntegrations({
+        action, cliScriptPath: CLI, channel: "stable", homeDirectory: root, global: true, approval: true,
+      });
+      let stands = "closed";
+      vi.spyOn(location, "closeToOthers").mockImplementation((_, { made }) => (made ? "closed" : stands));
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+      run("install");
+      const content = fs.readFileSync(inHome(root, file), "utf8");
+      stands = "changeable";
+      stopWrites((name) => name === inHome(root, file));
+      let said = "";
+      try {
+        run("uninstall");
+      } catch (error) {
+        said = error.message;
+      }
+      expect(said).toContain("may be damaged. What it held before is in ");
+      const [folder, ...others] = folders(root);
+      expect(others).toEqual([]);
+      const copy = path.join(root, folder, path.basename(file));
+      expect(said).toContain(copy);
+      expect(fs.readFileSync(copy, "utf8")).toBe(content);
+    });
+
+    it("leaves a file as it is where its copy can't be kept from others, and says only that", () => {
+      const root = fixture();
+      const run = (action) => mutateOrchestrationIntegrations({
+        action, cliScriptPath: CLI, channel: "stable", homeDirectory: root, global: true, approval: true,
+      });
+      let stands = "closed";
+      vi.spyOn(location, "closeToOthers").mockImplementation((where, { made }) =>
+        made && where.includes("hooks.json") ? "unknown" : made ? "closed" : stands);
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+      run("install");
+      const codex = (entries) => entries.filter(([name]) => name.includes(".codex"));
+      const before = codex(everything(root));
+      stands = "changeable";
+      let said = "";
+      try {
+        run("uninstall");
+      } catch (error) {
+        said = error.message;
+      }
+      const file = inHome(root, ".codex/hooks.json");
+      expect(said.startsWith(`${file} wasn't changed: Dure couldn't keep other accounts out of ${file}.as-it-was-`)).toBe(true);
+      expect(codex(everything(root))).toEqual(before);
+      expect(folders(root)).toEqual([]);
+      // Claude's were out before.
+      expect(fs.readFileSync(inHome(root, ".claude.json"), "utf8")).not.toContain("dure-orchestration");
+    });
+
+    it("asks nothing for a project's own install, or on another system", () => {
+      const root = fixture();
+      const asked = vi.spyOn(location, "closeToOthers").mockReturnValue("changeable");
+      const options = { action: "install", cliScriptPath: CLI, channel: "stable", homeDirectory: root };
+      const platform = (value) => vi.stubGlobal("process", Object.create(process, { platform: { value } }));
+      platform("linux");
+      for (let again = 0; again < 2; again++) mutateOrchestrationIntegrations({ ...options, global: true, approval: true });
+      vi.unstubAllGlobals();
+      platform("win32");
+      const workspaceRoot = path.join(root, "project");
+      fs.mkdirSync(workspaceRoot);
+      for (let again = 0; again < 2; again++) mutateOrchestrationIntegrations({ ...options, global: false, workspaceRoot });
+      expect(asked).not.toHaveBeenCalled();
+    });
+
+    it.runIf(windows)("knows them by their access list (requires Windows)", () => {
+      const root = fixture();
+      const run = (action) => mutateOrchestrationIntegrations({
+        action, cliScriptPath: CLI, channel: "stable", homeDirectory: root, global: true, approval: true,
+      });
+      run("install");
+      const before = everything(root);
+      const icacls = (file, ...change) =>
+        expect(spawnSync("C:\\Windows\\System32\\icacls.exe", [inHome(root, file), ...change]).status).toBe(0);
+      for (const file of SETTINGS) {
+        icacls(file, "/grant", "*S-1-1-0:M");
+        for (let again = 0; again < 2; again++) expect(() => run("update"), file).toThrow(says(root, file));
+        expect(everything(root)).toEqual(before);
+        icacls(file, "/remove:g", "*S-1-1-0");
+      }
+      expect(run("update").every(({ status }) => status === "current")).toBe(true);
+      // Taking it out and putting it in again is no way around it.
+      const shared = path.join(root, "shared");
+      fs.mkdirSync(shared);
+      icacls("shared", "/grant", "*S-1-1-0:(OI)(CI)M");
+      const ways = {
+        "others may change it": (file) => icacls(file, "/grant", "*S-1-1-0:M"),
+        "it was moved in from a folder others may change": (file) => {
+          fs.writeFileSync(path.join(shared, "moved"), fs.readFileSync(inHome(root, file)));
+          fs.renameSync(path.join(shared, "moved"), inHome(root, file));
+        },
+        "another account owns it": (file) => icacls(file, "/setowner", "*S-1-5-18"),
+      };
+      for (const [way, change] of Object.entries(ways)) {
+        for (const file of SETTINGS) change(file);
+        expect(() => run("update"), way).toThrow(says(root, SETTINGS[0]));
+        expect(run("uninstall").every(({ status }) => status === "removed"), way).toBe(true);
+        for (const file of SETTINGS) {
+          expect(location.closeToOthers(inHome(root, file), { file: true, readable: true }), `${way}: ${file}`).toBe("changeable");
+          expect(fs.readFileSync(inHome(root, file), "utf8")).not.toContain("dure-orchestration");
+        }
+        expect(() => run("install"), way).toThrow(says(root, SETTINGS[0]));
+        for (const file of SETTINGS) {
+          const content = fs.readFileSync(inHome(root, file));
+          fs.rmSync(inHome(root, file));
+          fs.writeFileSync(inHome(root, file), content);
+        }
+        expect(run("install").every(({ status }) => status === "current"), way).toBe(true);
+      }
+    });
+
+    it.runIf(windows)("keeps who may change a file after a write that stops, and its copy to this account (requires Windows)", () => {
+      const root = fixture();
+      const run = (action) => mutateOrchestrationIntegrations({
+        action, cliScriptPath: CLI, channel: "stable", homeDirectory: root, global: true, approval: true,
+      });
+      const stands = (file, readable) => location.closeToOthers(file, { file: true, readable });
+      run("install");
+      // Everything in the home is open, and so is what is made there.
+      expect(spawnSync("C:\\Windows\\System32\\icacls.exe", [root, "/grant", "*S-1-1-0:(OI)(CI)M"]).status).toBe(0);
+      const file = inHome(root, ".claude/settings.json");
+      const content = fs.readFileSync(file, "utf8");
+      let left = 1;
+      stopWrites((name) => name === file && left-- > 0);
+      expect(() => run("uninstall")).toThrow("It holds what it held before");
+      expect(fs.readFileSync(file, "utf8")).toBe(content);
+      for (const name of SETTINGS) expect(stands(inHome(root, name), true), name).toBe("changeable");
+      expect(folders(root)).toEqual([]);
+
+      left = Infinity;
+      expect(() => run("uninstall")).toThrow("What it held before is in ");
+      const copy = path.join(root, folders(root)[0], "settings.json");
+      expect(fs.readFileSync(copy, "utf8")).toBe(content);
+      // Nobody else can read it either: there is nothing to close.
+      const started = [];
+      const runs = (program, ...rest) => {
+        started.push(path.basename(program));
+        return spawnSync(program, ...rest);
+      };
+      expect(location.closeToOthers(copy, { file: true, run: runs })).toBe("closed");
+      expect(started).toEqual(["powershell.exe"]);
+    });
   });
 
   it.skipIf(windows)("records the project folder an install writes into, with its release, until it is uninstalled (Unix folder records)", () => {
