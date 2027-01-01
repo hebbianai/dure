@@ -186,6 +186,46 @@ fn pairing_again_with_the_key_brings_a_server_up_to_date() {
 }
 
 #[test]
+fn pairing_again_keeps_a_server_until_a_list_has_shown_it() {
+    let phone = Phone::new();
+    let other = DirectHost {
+        id: "other".into(),
+        ..build()
+    };
+    phone.list("one", &[build(), other.clone()]);
+    let mut named = phone.saved().remove(1);
+    named.label = "My name".into();
+    named.label_given = true;
+    server_store::upsert(&phone.servers(), named).unwrap();
+    hub_store::change_locked(&phone.hubs(), |document| {
+        document.hubs[0].direct_hosts = Some(vec![]);
+        true
+    });
+    let kept = || {
+        let saved = phone.saved();
+        let other = saved.iter().find(|server| server.id == "other")?;
+        assert!(identity_store::has_key(
+            &phone.keys(),
+            "other",
+            KeyRole::Attach
+        ));
+        Some(other.label.clone())
+    };
+    // The computer sets its servers up one by one.
+    phone.list("one", &[build()]);
+    assert_eq!(kept().as_deref(), Some("My name"));
+    phone.list("one", &[build(), other]);
+    assert_eq!(kept().as_deref(), Some("My name"));
+    phone.list("one", &[build()]);
+    assert_eq!(kept(), None);
+    assert!(!identity_store::has_key(
+        &phone.keys(),
+        "other",
+        KeyRole::Attach
+    ));
+}
+
+#[test]
 fn loopbacks_never_count_as_failed_or_added() {
     let phone = Phone::new();
     for (host, installed, pinned) in [
