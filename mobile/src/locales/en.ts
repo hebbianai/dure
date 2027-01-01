@@ -131,6 +131,7 @@ export const en: Record<string, string> = {
   "new.projectAccounts.notAllowed": "{account} isn't one of {project}'s accounts. Choose another account.",
   "new.cloud.ifPossible": "{cloud} if possible",
   "new.cloud.otherwise": "Otherwise {computer}",
+  "new.folder.nameRefused": "That folder name can't be used on {computer}. Choose another one.",
   "new.cloud.picked": "{cloud} can't use the {picks} you picked.",
   "new.cloud.pick.model": "model",
   "new.cloud.pick.effort": "effort",

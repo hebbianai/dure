@@ -597,8 +597,8 @@ export const onHubRemovals = (callback: () => void): Promise<UnlistenFn> =>
 export type CodeWithdrawal = "withdrawn" | "redeemed" | "gone";
 
 /** Withdraw an unused code. A phone that used it can finish installing keys. */
-export const hubCodeWithdraw = (deviceId: string) =>
-	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId });
+export const hubCodeWithdraw = (deviceId: string, oneTime: boolean) =>
+	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId, oneTime });
 
 export interface PairingOffer {
 	/** QR로 그릴 문자열. `dure-hub:4?o=…`, or `dure-hub:3?o=…` for older phone
@@ -624,6 +624,7 @@ export const hubPairingOffer = (
 	relayEndpoint: string,
 	oneTime: boolean,
 	sshHostIds: readonly string[],
+	inviteSsh: boolean,
 ) =>
 	invoke<PairingOffer>("hub_pairing_offer", {
 		deviceLabel,
@@ -631,6 +632,7 @@ export const hubPairingOffer = (
 		relayEndpoint,
 		oneTime,
 		sshHostIds,
+		inviteSsh,
 	});
 
 /** Where this app's phone connection lives, as the host task last published it. */

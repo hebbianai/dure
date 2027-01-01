@@ -421,7 +421,7 @@ export async function updateAgentLaunchSelection(
 }
 
 /** Stops an agent's session while keeping the agent, its conversation, and its
- * folder — the exact `agent_runtime.stop` operation `dure stop --keep` uses.
+ * folder — the exact `agent_runtime.stop` operation `dure stop` uses.
  * Never guesses `local` for an SSH agent whose backend profile is unknown. */
 export async function stopAndKeepAgent(
 	agent: Agent,

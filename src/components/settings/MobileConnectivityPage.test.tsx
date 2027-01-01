@@ -29,7 +29,7 @@ const {
 		hubHostState: vi.fn(async (): Promise<HubHostState> => ({ route: "backend", notice: null })),
 		onHubHostState: vi.fn(async (_callback: (state: HubHostState) => void) => () => {}),
 		hubPairingOffer: vi.fn(
-			async (_label: string, _address: string, _relay: string, _oneTime: boolean, _sshHostIds: string[]) => ({
+			async (_label: string, _address: string, _relay: string, _oneTime: boolean, _sshHostIds: string[], _inviteSsh: boolean) => ({
 				payload: "dure-hub:3?o=abc",
 				device_id: "phone-1",
 				redeemable_for_ms: null as number | null,
@@ -412,6 +412,7 @@ describe("SSH servers for the next phone", () => {
 		fireEvent.click(button);
 		await code();
 		expect(hubPairingOffer.mock.calls[0][4]).toEqual([]);
+		expect(hubPairingOffer.mock.calls[0][5]).toBe(true);
 	});
 
 	it("keeps the server list scrollable without fading names", async () => {
@@ -439,6 +440,7 @@ describe("SSH servers for the next phone", () => {
 		fireEvent.click(button);
 		await code();
 		expect(hubPairingOffer.mock.calls.map((args) => args[4])).toEqual([[]]);
+		expect(hubPairingOffer.mock.calls[0][5]).toBe(true);
 		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
 		await screen.findByText(t("settings.mobile.pair.updateRuntime"));
 		expect(mobilePairingSupportsHostIds).toHaveBeenCalledTimes(1);
@@ -553,7 +555,7 @@ describe("SSH servers for the next phone", () => {
 		expect(screen.getByRole("status").textContent).toContain(t("settings.mobile.qr.building"));
 		await act(async () => finish());
 		expect(button.disabled).toBe(false);
-		expect(hubCodeWithdraw).toHaveBeenCalledWith("older");
+		expect(hubCodeWithdraw).toHaveBeenCalledWith("older", false);
 		fireEvent.click(button);
 		await code();
 		expect(hubPairingOffer.mock.calls[1][4]).toEqual(["def", "ghi"]);
@@ -576,7 +578,7 @@ describe("SSH servers for the next phone", () => {
 		expect(button.disabled).toBe(true);
 		expect(button.getAttribute("aria-busy")).toBe("true");
 		await act(async () => finish());
-		expect(hubCodeWithdraw).toHaveBeenCalledWith("late");
+		expect(hubCodeWithdraw).toHaveBeenCalledWith("late", false);
 		expect(button.disabled).toBe(false);
 	});
 
@@ -611,7 +613,7 @@ describe("SSH servers for the next phone", () => {
 		await code();
 		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
 		await next();
-		expect(hubCodeWithdraw).toHaveBeenCalledWith("phone-1");
+		expect(hubCodeWithdraw).toHaveBeenCalledWith("phone-1", false);
 		fireEvent.click(box("Build"));
 		hubPairingOffer.mockRejectedValueOnce("hmux_pairing_update_required");
 		fireEvent.click(await next());
@@ -712,7 +714,7 @@ describe("SSH servers for the next phone", () => {
 		act(() => useStore.setState({ sshHosts: hosts.slice(1) }));
 		await screen.findByText(t("settings.mobile.pair.serversChanged"));
 		expect(screen.queryByRole("img", { name: t("settings.mobile.pair.qrAlt") })).toBeNull();
-		expect(hubCodeWithdraw).toHaveBeenCalledWith("phone-1");
+		expect(hubCodeWithdraw).toHaveBeenCalledWith("phone-1", false);
 		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
 		fireEvent.click(await next());
 		await code();
@@ -871,8 +873,8 @@ describe("설정 → 모바일", () => {
 		fireEvent.click(screen.getByRole("button", { name: /코드 재생성/ }));
 		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(2));
 		expect(hubCodeWithdraw.mock.calls).toEqual([
-			["phone-1"],
-			["phone-1"],
+			["phone-1", false],
+			["phone-1", false],
 		]);
 	});
 
@@ -923,8 +925,9 @@ describe("설정 → 모바일", () => {
 		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(1));
 		// 테일넷 주소가 먼저 왔지만 폰이 닿는 것은 랜 주소다.
 		expect(hubPairingOffer.mock.calls[0][1]).toBe("192.168.0.11");
-		// No released phone redeems a one-time code yet (#1407).
-		expect(hubPairingOffer.mock.calls[0][3]).toBe(false);
+		// Keep the address available if an older backend draws the other kind.
+		expect(hubPairingOffer.mock.calls[0][3]).toBe(true);
+		expect(hubPairingOffer.mock.calls[0][5]).toBe(false);
 		expect(await screen.findByText("휴대폰에서 Dure Mobile을 여세요.")).toBeTruthy();
 	});
 
@@ -1034,7 +1037,7 @@ describe("설정 → 모바일", () => {
 
 		expect(await screen.findByText("휴대폰에서 Dure Mobile을 여세요.")).toBeTruthy();
 		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(2));
-		expect(hubCodeWithdraw).toHaveBeenCalledWith("phone-1");
+		expect(hubCodeWithdraw).toHaveBeenCalledWith("phone-1", false);
 	});
 
 	/** 코드 재생성은 새 기기를 등록한다 — 앞의 것은 지우고 간다. */
@@ -1047,7 +1050,7 @@ describe("설정 → 모바일", () => {
 		fireEvent.click(screen.getByRole("button", { name: /코드 재생성/ }));
 
 		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(2));
-		expect(hubCodeWithdraw).toHaveBeenCalledWith("phone-1");
+		expect(hubCodeWithdraw).toHaveBeenCalledWith("phone-1", false);
 	});
 
 	/** 목록에서 '다른 장치와 페어링'은 설치 단계를 건너뛰고 코드로 간다. */

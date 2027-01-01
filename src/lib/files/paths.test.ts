@@ -8,6 +8,7 @@ import {
 	pathKey,
 	pathKeyInFolder,
 	pathLastFolders,
+	pathParts,
 	pathParentName,
 	trimTrailingSlash,
 	withoutTrailingSlash,
@@ -65,6 +66,14 @@ describe("a Windows path", () => {
 		expect(isAbsolutePath("\\\\server\\share\\repo")).toBe(true);
 		expect(isAbsolutePath("C:relative")).toBe(false);
 		expect(isAbsolutePath("relative/path")).toBe(false);
+	});
+
+	it("is taken apart into its names, which put together are the path", () => {
+		const apart = (path: string) => pathParts(path).map(({ name, separator }) => `${name}${separator}`);
+		expect(apart("C:\\work\\My app\\src/a.ts")).toEqual(["C:\\", "work\\", "My app\\", "src/", "a.ts"]);
+		expect(apart("\\\\server\\share")).toEqual(["\\", "\\", "server\\", "share"]);
+		expect(apart("/work/odd\\name")).toEqual(["/", "work/", "odd\\name"]);
+		expect(apart("src/a\\b.ts")).toEqual(["src/", "a\\b.ts"]);
 	});
 
 	it("is told from a name that holds a backslash", () => {

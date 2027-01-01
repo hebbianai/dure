@@ -21,6 +21,13 @@ export function pathNames(path: string): string[] {
 	return path.split(isWindowsPath(path) ? /[\\/]/ : "/").filter(Boolean);
 }
 
+/** A path by its names, each with the separator after it: put together they
+ *  are the path, whole. */
+export function pathParts(path: string): { name: string; separator: string }[] {
+	const parts = path.split(isWindowsPath(path) ? /([\\/])/ : /(\/)/);
+	return parts.flatMap((name, at) => (at % 2 ? [] : [{ name, separator: parts[at + 1] ?? "" }]));
+}
+
 /** What every spelling of one folder has in common, to compare and never to
  *  show. On Windows Git writes `/` where others write `\`, an earlier Dure
  *  kept the long form (`\\?\C:\…`), and capital letters make no difference. */

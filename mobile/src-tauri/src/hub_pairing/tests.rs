@@ -265,6 +265,24 @@ fn a_one_time_code_becomes_the_token_the_computer_issues() {
     assert_eq!(desk.greetings[1].1, HubRequest::Catalog);
 }
 
+#[test]
+fn a_computer_without_an_ssh_invitation_pairs_without_a_server_error() {
+    let hub = TestHub::start();
+    let phone = Phone::new();
+    let drawn = HubOffer {
+        endpoint: "computer.invalid:0".into(),
+        direct_pairing_payload: None,
+        ..hub.one_time_code()
+    };
+    let scanned = offer::decode(&offer::encode(&drawn)).expect("one-time code");
+    assert!(scanned.direct_pairing_payload.is_none());
+    let probe = phone.pair(&scanned).expect("paired through the relay");
+    assert!(probe.list_error.is_none());
+    assert!(probe.direct_pairing.is_none());
+    assert!(probe.direct_pairing_error.is_none());
+    assert_eq!(phone.saved()[0].endpoint, "computer.invalid:0");
+}
+
 /// Another phone was first, or the code expired: the hub closes on both the
 /// same way. The person needs a new code, not "this device was revoked".
 #[test]

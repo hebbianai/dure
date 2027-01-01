@@ -369,6 +369,14 @@ fn record(args: PairRecordArgs) -> CommandResult {
 
 /// Runs a pairing window: render the QR, accept one proven request, stop.
 pub(crate) fn start(args: PairStartArgs, json: bool) -> CommandResult {
+    // A phone comes to a Windows computer through the relay. Opening a port
+    // there would also ask the person about the firewall (#1954).
+    if cfg!(windows) {
+        return Err(CliError(
+            "pairing over this computer's network isn't available on Windows".into(),
+        )
+        .into());
+    }
     let home = dirs::home_dir().ok_or_else(|| {
         CliError("pairing could not resolve this account's home directory".into())
     })?;

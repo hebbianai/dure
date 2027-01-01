@@ -14,8 +14,7 @@
 //! A one-time code registers the phone that redeems it (`pairing_codes.rs` in
 //! `dure-phone-hub`). Phone apps from before them need the other kind, which
 //! holds the token of a device registered when the code is drawn. It is also
-//! what a backend from before them draws. It goes once the phone release that
-//! redeems codes is out (#1407).
+//! what a backend from before them draws. It always carries an SSH invite.
 
 use super::backend_hub::{BackendHub, BackendPairing, PhoneHubRequests};
 use super::host_hub::{HostHub, OnHost};
@@ -146,7 +145,9 @@ pub(super) trait SshInvites: Sync {
     ) -> impl Future<Output = Result<Vec<PairingRevokeFailure>, String>> + Send;
     /// Write down that a one-time code was drawn for the device, before its
     /// invite starts ([`OpenCodes`]).
-    fn open_code(&self, device_id: &str) -> Result<(), String>;
+    fn open_code(&self, device_id: &str, invite_ssh: bool) -> Result<(), String>;
+    /// Record when we know the invitation has started.
+    fn invite_started(&self, device_id: &str) -> Result<(), String>;
     /// The code is settled: a phone redeemed it, or what is left of it is on
     /// record as a removal ([`super::removed_phones`]).
     fn close_code(&self, device_id: &str) -> Result<(), String>;
@@ -206,6 +207,8 @@ pub(super) struct PairingRequest {
     pub relay_endpoint: String,
     /// Draw a one-time code if the hub can.
     pub one_time: bool,
+    /// False only when the screen knows this computer has no SSH servers.
+    pub invite_ssh: bool,
     pub ssh_host_ids: Vec<String>,
 }
 
@@ -419,10 +422,11 @@ async fn offer(
     invites: &impl SshInvites,
     request: PairingRequest,
 ) -> Result<PairingOffer, String> {
-    let address = match request.advertised_address.trim() {
-        "" => return Err(NO_ADDRESS.to_string()),
-        address => address.to_string(),
-    };
+    let address = request.advertised_address.trim();
+    let invite = request.invite_ssh || !request.one_time;
+    if invite && address.is_empty() {
+        return Err(NO_ADDRESS.into());
+    }
     let relay_endpoint = match request.relay_endpoint.trim() {
         "" => DEFAULT_RELAY_ENDPOINT,
         endpoint => endpoint,
@@ -450,15 +454,30 @@ async fn offer(
     // invite records the same id, so one removal later reaches both.
     let granted = match drawn {
         Some(code) => code,
+        None if address.is_empty() => return Err(NO_ADDRESS.into()),
         None => host.register(request.device_label).await?,
     };
     let device_id = granted.device_id;
     let one_time = matches!(granted.grant, OfferGrant::Secret(_));
     let started = async {
         if one_time {
-            invites.open_code(&device_id)?;
+            invites.open_code(&device_id, invite)?;
+            if !invite {
+                return Ok(None);
+            }
         }
-        invites.start(&address, &device_id, request.ssh_host_ids).await
+        if address.is_empty() {
+            return Err(NO_ADDRESS.to_string());
+        }
+        let payload = invites
+            .start(address, &device_id, request.ssh_host_ids)
+            .await?;
+        if one_time {
+            // The id was saved first. Without the second write, recovery
+            // waits a full lifetime from restart.
+            let _ = invites.invite_started(&device_id);
+        }
+        Ok(Some(payload))
     };
     let direct = match started.await {
         Ok(payload) => payload,
@@ -476,12 +495,11 @@ async fn offer(
         }
     };
     let offer = pairing::offer_for(
-        &address,
+        direct.as_deref().map(|payload| (address, payload)),
         &granted.fingerprint,
         granted.grant,
         &granted.box_label,
         (&registered_at, &server_id),
-        &direct,
     );
     Ok(PairingOffer {
         payload: pairing::encode(&offer),
@@ -780,8 +798,12 @@ impl SshInvites for AppInvites {
         .map_err(|error| error.to_string())?
     }
 
-    fn open_code(&self, device_id: &str) -> Result<(), String> {
-        open_codes(&self.0)?.add(device_id)
+    fn open_code(&self, device_id: &str, invite_ssh: bool) -> Result<(), String> {
+        open_codes(&self.0)?.add(device_id, invite_ssh)
+    }
+
+    fn invite_started(&self, device_id: &str) -> Result<(), String> {
+        open_codes(&self.0)?.invite_started(device_id)
     }
 
     fn close_code(&self, device_id: &str) -> Result<(), String> {
