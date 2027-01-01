@@ -448,13 +448,27 @@ fn of_git_bash(path: &Path) -> Option<PathBuf> {
 }
 
 /// `folder` by the names the disk keeps: Windows gives `%TEMP%` with a short
-/// one (`PERSON~1`) where the account's is long. As it is if a link leads to it,
-/// which is then refused.
+/// one (`PERSON~1`) where the account's is long. Nothing else may differ. Where
+/// a link leads to it, it stays as it is, and the walk refuses the link.
 fn in_full(folder: &Path) -> PathBuf {
+    // With a separator at its end, as `%TEMP%` has one, a link would be looked
+    // through.
+    let folder: PathBuf = folder.components().collect();
     let is_no_link = |folder: &Path| Entry::at(folder).is_ok_and(|entry| !entry.is_link());
+    let only_longer = |kept: &PathBuf| {
+        let is_short = |part: &OsStr| part.as_encoded_bytes().contains(&b'~');
+        kept.components().count() == folder.components().count()
+            && folder
+                .components()
+                .zip(kept.components())
+                .all(|(given, kept)| {
+                    let given = given.as_os_str();
+                    is_short(given) || same_name(given, kept.as_os_str())
+                })
+    };
     let found = folder.ancestors().all(is_no_link);
-    let found = found.then(|| dunce::canonicalize(folder).ok()).flatten();
-    found.unwrap_or_else(|| folder.to_path_buf())
+    let kept = found.then(|| dunce::canonicalize(&folder).ok()).flatten();
+    kept.filter(only_longer).unwrap_or(folder)
 }
 
 /// How many folders below `/`, its drive or its share it is.
@@ -463,15 +477,19 @@ fn depth(path: &Path) -> usize {
     path.components().filter(named).count()
 }
 
-/// What of `path` is below `folder`, by its words alone: on Windows in any case.
-fn below<'a>(path: &'a Path, folder: &Path) -> Option<&'a Path> {
-    let same = |one: &OsStr, other: &OsStr| match (one.to_str(), other.to_str()) {
+/// Whether two names are one, on Windows in any case.
+fn same_name(one: &OsStr, other: &OsStr) -> bool {
+    match (one.to_str(), other.to_str()) {
         (Some(one), Some(other)) if cfg!(windows) => one.to_lowercase() == other.to_lowercase(),
         _ => one == other,
-    };
+    }
+}
+
+/// What of `path` is below `folder`, by its words alone.
+fn below<'a>(path: &'a Path, folder: &Path) -> Option<&'a Path> {
     let mut parts = path.components();
     for part in folder.components() {
-        if !same(parts.next()?.as_os_str(), part.as_os_str()) {
+        if !same_name(parts.next()?.as_os_str(), part.as_os_str()) {
             return None;
         }
     }
@@ -557,7 +575,9 @@ impl Places {
         if below_it.components().any(hidden) {
             return Err(NotSent::Hidden);
         }
-        // Windows reads some names as another one, or as a device.
+        // Windows reads some names as another one or as a device. With those go a
+        // few that no file of a person's may have either, such as one that starts
+        // with a space.
         let taken_as_written = |part: Component<'_>| {
             let name = part.as_os_str().to_str();
             name.is_some_and(|name| check_file_name(name).is_ok())
@@ -1063,7 +1083,9 @@ mod tests {
             "NUL",
             "out\\COM1.txt",
         ] {
-            assert_eq!(computer.open(path), Err(NotSent::NotPlain), "{path}");
+            // By its words alone, before the disk is asked.
+            let found = computer.places("home/project").find(path);
+            assert_eq!(found, Err(NotSent::NotPlain), "{path}");
         }
         for path in [
             "C:chart.png",
@@ -1084,13 +1106,27 @@ mod tests {
         let link = computer.path("temporary");
         link_folder(&computer.path("home/project"), &link).unwrap();
         let (home, dure_home) = (computer.path("home"), computer.path("home/dure"));
-        let places = Places::among(None, std::slice::from_ref(&link), &home, &dure_home).unwrap();
-        for path in [link.join("chart.png").to_str().unwrap(), "/tmp/chart.png"] {
-            assert_eq!(open(&places, path), Err(NotSent::NotPlain), "{path}");
+        // As Windows gives `%TEMP%`, and without the separator at its end.
+        for given in [link.join(""), link.clone()] {
+            let places = Places::among(None, &[given], &home, &dure_home).unwrap();
+            for path in [link.join("chart.png").to_str().unwrap(), "/tmp/chart.png"] {
+                assert_eq!(open(&places, path), Err(NotSent::NotPlain), "{path}");
+            }
+            let behind = computer.path("home/project/chart.png");
+            let behind = open(&places, behind.to_str().unwrap());
+            assert_eq!(behind, Err(NotSent::Outside));
         }
-        let behind = computer.path("home/project/chart.png");
-        let behind = open(&places, behind.to_str().unwrap());
-        assert_eq!(behind, Err(NotSent::Outside));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_home_folder_in_other_letters_is_no_working_folder() {
+        let computer = Computer::new();
+        computer.write("home/notes.txt");
+        let (home, dure_home) = (computer.path("home"), computer.path("home/dure"));
+        let other = PathBuf::from(home.to_str().unwrap().to_uppercase());
+        let places = Places::among(Some(&other), &[], &home, &dure_home).unwrap();
+        assert_eq!(open(&places, "notes.txt"), Err(NotSent::Outside));
     }
 
     #[tokio::test]
