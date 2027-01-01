@@ -2326,6 +2326,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::orchestration::message_progress::CREATE_DELIVERY_EVENT_CURSOR_INDEX,
     crate::work_levels::CREATE_WORK_LEVELS,
     crate::work_levels::CREATE_START_CHOICES,
+    crate::client_outbox::ADD_CLIENTS_ACCEPTS,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4679,6 +4680,22 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     132,
                     &[crate::agent_history_index::CREATE],
                     "migrate_v131_to_v132",
+                )
+                .await?;
+            }
+            132 => {
+                let mut statements = Vec::new();
+                if !table_column_exists(pool, "client_outbox_clients", "accepts_json").await? {
+                    statements.push(crate::client_outbox::ADD_CLIENTS_ACCEPTS);
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    132,
+                    133,
+                    &statements,
+                    "migrate_v132_to_v133",
                 )
                 .await?;
             }

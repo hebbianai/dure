@@ -2715,3 +2715,6 @@ CREATE TABLE IF NOT EXISTS agent_history_index (
     FOREIGN KEY (interaction_session_id, timeline_epoch, sequence)
         REFERENCES agent_timeline_rows(interaction_session_id, timeline_epoch, sequence) ON DELETE CASCADE
 ) WITHOUT ROWID;
+
+-- step 132 -> 133 (oldest reader 53, oldest writer 53)
+ALTER TABLE client_outbox_clients ADD COLUMN accepts_json TEXT;
