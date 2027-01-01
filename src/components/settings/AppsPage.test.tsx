@@ -391,7 +391,7 @@ describe("Apps › Add by address", () => {
 		render(<TooltipProvider><AppsPage targetConnection={expired.id} /></TooltipProvider>);
 		const buttons = await screen.findAllByRole("button", { name: t("agents.signIn.again") });
 		expect(buttons).toHaveLength(2);
-		expect(document.activeElement).toBe(buttons[1]);
+		await waitFor(() => expect(document.activeElement).toBe(buttons[1]));
 		expect(action).not.toHaveBeenCalled();
 	});
 
