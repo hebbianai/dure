@@ -388,7 +388,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.status.shared": "アドレス重複",
 	"settings.backends.status.ambiguous": "未選択",
 	"settings.backends.host.password": "このアプリだけが持つパスワードでサインインします。バックエンドを設定するには、鍵ファイルか SSH エージェントを使ってください。",
-	"settings.backends.host.ssh_config": "SSH 設定のエイリアスを使いますが、Windows ではバックエンドがまだ対応していません。設定するには、サーバーを実際のアドレスで追加してください。",
+	"settings.backends.host.ssh_config": "SSH 設定のエイリアスを使っています。Windows 版 Dure では、まだエイリアス経由でバックエンドを設定できません。設定するには、このホストを編集してアドレスを手動で入力してください。",
 	"settings.backends.host.unreadable": "今はこのコンピューターのバックエンドプロファイルを読めないため、このホストにバックエンドがあるかわかりません。",
 	"settings.backends.serverId.first": "このサーバーの ID はまだ確認されていないため、スマートフォンの許可やフォルダーの信頼など、このアプリでの回答はサーバーに届きません。自分で設定したサーバーであれば確認してください。",
 	"settings.backends.serverId.id": "サーバーの ID が変わったため、スマートフォンの許可やフォルダーの信頼など、このアプリでの回答はサーバーに届きません。サーバーを設定し直した場合だけ確認してください。",

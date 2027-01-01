@@ -162,6 +162,17 @@ describe("the rows of Settings → Backends", () => {
 		]);
 	});
 
+	it("says why a Host whose backend is gone can't have one again", () => {
+		const password: SshHostConfig = { ...BUILD, auth: "password" };
+		const rows = backendHostRows(
+			[status("build", "gone")],
+			read(profile("build", "build.example.test", "ssh-build")),
+			[password],
+			[],
+		);
+		expect(summary(rows)).toEqual([["ssh-build", { kind: "blocked", reason: "password" }]]);
+	});
+
 	it("offers Set up again, as the profile it has, on a Host whose backend is gone, before the quiet Hosts", () => {
 		expect(
 			summary(

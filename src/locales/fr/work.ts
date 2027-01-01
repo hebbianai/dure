@@ -359,7 +359,7 @@ export const work: Record<string, string> = {
 	"work.new.offline": "{host} est hors ligne",
 	"work.new.needsBackend": "Un backend Dure est nécessaire pour exécuter des agents sur {host}.",
 	"work.new.backendPassword": "La connexion à {host} se fait par mot de passe. Dure ne peut donc pas y configurer de backend. Pour y remédier, connectez-vous avec une clé.",
-	"work.new.backendSshConfig": "{host} suit un alias de la configuration SSH, donc Dure pour Windows ne peut pas encore y configurer de backend. Pour changer cela, ajoutez le serveur avec sa propre adresse.",
+	"work.new.backendSshConfig": "{host} suit un alias de la configuration SSH, donc Dure pour Windows ne peut pas encore y configurer de backend. Pour changer cela, modifiez cet hôte et saisissez son adresse à la main.",
 	"work.new.startInTerminal": "Démarrer dans un terminal",
 	"work.new.terminalCheckout": "Pour démarrer dans un terminal, choisissez le dossier lui-même ou un nouveau worktree à partir du commit actuel.",
 	"work.new.serverSignInRetry": "Ensuite, réessayez pour envoyer votre message.",

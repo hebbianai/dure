@@ -388,7 +388,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.status.shared": "地址重复",
 	"settings.backends.status.ambiguous": "未选定",
 	"settings.backends.host.password": "它用只有此应用保存的密码登录。要设置后端，请为它改用密钥文件或 SSH 代理。",
-	"settings.backends.host.ssh_config": "它使用 SSH 配置中的别名，而 Windows 上的后端暂不支持别名。要设置后端，请用服务器的实际地址添加它。",
+	"settings.backends.host.ssh_config": "它使用 SSH 配置中的别名，而 Windows 版 Dure 暂时无法通过别名设置后端。要设置后端，请编辑此主机并手动输入地址。",
 	"settings.backends.host.unreadable": "现在无法读取这台计算机的后端配置，因此无法判断这台主机是否有后端。",
 	"settings.backends.serverId.first": "此应用尚未确认这台服务器的 ID，因此你在这里的回答（例如允许手机或信任文件夹）不会送达它。如果这台服务器是你设置的，请确认。",
 	"settings.backends.serverId.id": "这台服务器报告了新的 ID，因此你在这里的回答（例如允许手机或信任文件夹）不会送达它。仅在你重新设置过这台服务器时才确认。",

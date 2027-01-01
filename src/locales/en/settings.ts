@@ -394,7 +394,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.status.shared": "Address shared",
 	"settings.backends.status.ambiguous": "Not chosen",
 	"settings.backends.host.password": "Signs in with a password, which only this app holds. To set up a backend, use a key file or the SSH agent for it.",
-	"settings.backends.host.ssh_config": "Follows an SSH config alias, which backends can't do on Windows yet. To set one up, add the server by its own address.",
+	"settings.backends.host.ssh_config": "Follows an SSH config alias, and Dure on Windows can't set up a backend through one yet. To set one up, edit this host and enter its address by hand.",
 	"settings.backends.host.unreadable": "This computer's backend profiles can't be read now, so it can't tell whether this Host has a backend.",
 	"settings.backends.serverId.first": "This app hasn't confirmed this server's ID yet, so answers you give here, such as allowing a phone or trusting a folder, don't reach it. Confirm it if you set this server up.",
 	"settings.backends.serverId.id": "This server reports a new ID, so answers you give here, such as allowing a phone or trusting a folder, don't reach it. Confirm it only if you set the server up again.",

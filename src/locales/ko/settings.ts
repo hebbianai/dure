@@ -391,7 +391,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.status.shared": "주소 겹침",
 	"settings.backends.status.ambiguous": "고르지 않음",
 	"settings.backends.host.password": "이 앱만 가진 비밀번호로 로그인합니다. 백엔드를 설정하려면 키 파일이나 SSH 에이전트를 쓰세요.",
-	"settings.backends.host.ssh_config": "SSH 설정의 별칭을 따르는데, Windows에서는 아직 백엔드가 별칭을 쓸 수 없습니다. 백엔드를 설정하려면 서버를 실제 주소로 추가하세요.",
+	"settings.backends.host.ssh_config": "SSH 설정의 별칭을 따릅니다. Windows용 Dure는 아직 별칭을 통해 백엔드를 설정할 수 없습니다. 설정하려면 이 호스트를 편집해 주소를 직접 입력하세요.",
 	"settings.backends.host.unreadable": "지금은 이 컴퓨터의 백엔드 프로필을 읽을 수 없어, 이 호스트에 백엔드가 있는지 알 수 없습니다.",
 	"settings.backends.serverId.first": "아직 확인하지 않은 서버 ID라서 이 앱에서 한 답(휴대폰 허용, 폴더 신뢰 등)이 이 서버에 전달되지 않습니다. 직접 설정한 서버라면 확인하세요.",
 	"settings.backends.serverId.id": "서버의 ID가 바뀌어서 이 앱에서 한 답(휴대폰 허용, 폴더 신뢰 등)이 이 서버에 전달되지 않습니다. 서버를 다시 설정한 경우에만 확인하세요.",

@@ -126,13 +126,18 @@ export function backendHostRows(
 			const offersSetup =
 				backend.kind === "gone" ||
 				(UNANSWERED.has(backend.kind) && host && settingUp(host.id));
-			return offersSetup && host && !whyNoBackend(host)
-				? row(host, {
-						kind: "offer",
-						profileId: backend.profileId,
-						note: { reason: "gone" },
-					})
-				: { kind: "backend", backend, host };
+			if (!offersSetup || !host) return { kind: "backend", backend, host };
+			const reason = whyNoBackend(host);
+			return row(
+				host,
+				reason
+					? { kind: "blocked", reason }
+					: {
+							kind: "offer",
+							profileId: backend.profileId,
+							note: { reason: "gone" },
+						},
+			);
 		},
 	);
 	if (catalog.kind === "reading") return backendRows;
