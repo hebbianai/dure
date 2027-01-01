@@ -101,4 +101,47 @@ describe("folder browser flow", () => {
 			current?.stage.kind === "ready" ? current.stage.path : undefined,
 		).toBe("/Users/new");
 	});
+
+	it.each([
+		{
+			code: "invalid_folder_name",
+			detail: "what the computer says",
+			said: "That folder name can't be used on mac-mini. Choose another one.",
+		},
+		{
+			code: "folder_unavailable",
+			detail: "what the computer says",
+			said: "what the computer says",
+		},
+	])("keeps the typed name and says why: $code", async ({ code, detail, said }) => {
+		let current: FolderBrowserScreen | undefined;
+		const keep = (screen: FolderBrowserScreen) => {
+			current = screen;
+		};
+		const flow = createFolderBrowserFlow({
+			browse: async () => ({
+				ok: true,
+				path: "C:\\Users\\me",
+				entries: [],
+				detail: null,
+				code: null,
+			}),
+			create: async () => ({ ok: false, path: null, entries: [], detail, code }),
+			close: vi.fn(),
+			choose: vi.fn(),
+			show: keep,
+			remember: keep,
+			current: () => current,
+			describeError: (error) => (error as Error).message,
+		});
+		flow.open(hub, [{ id: "h1", label: "mac-mini" }]);
+		await vi.waitFor(() => expect(current?.stage.kind).toBe("ready"));
+		keep({ ...current!, create: { name: "work:new", busy: false } });
+		flow
+			.render(current!)
+			.querySelector<HTMLButtonElement>(".folder-create__button--primary")
+			?.click();
+		await vi.waitFor(() => expect(current?.create?.error).toBe(said));
+		expect(current?.create).toMatchObject({ name: "work:new", busy: false });
+	});
 });
