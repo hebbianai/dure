@@ -105,6 +105,7 @@ pub struct AuthenticatedHello<'a> {
     pub device: &'a DeviceToken,
     pub request: HubRequest,
     pub shows_turn_failures: bool,
+    pub reads_no_capabilities: bool,
     pub takes: crate::agent_chat::PhoneTakes,
     pub agent_load_v1: bool,
 }
@@ -134,6 +135,7 @@ pub fn authenticate(
         device,
         request: hello.request,
         shows_turn_failures: hello.shows_turn_failures,
+        reads_no_capabilities: hello.reads_no_capabilities,
         takes: crate::agent_chat::PhoneTakes {
             chat_diffs: hello.shows_chat_diffs,
             chat_context: hello.shows_chat_context,
