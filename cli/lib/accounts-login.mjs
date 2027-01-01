@@ -240,8 +240,11 @@ function makeHome(home, environment, homeDirectory) {
   if (process.platform === "win32" && place && !/^\.\.(?:[\\/]|$)/u.test(place) && !isAbsolute(place)) {
     closeAccount([
       [dure, { readable: true }], [join(homeDirectory, ".codex"), { readable: true }],
-      [accounts], [home], [join(home, "config.toml"), { file: true, readable: true }],
-      [join(home, "auth.json"), { file: true }],
+      // Closing a folder ends the access a file brought along from another one,
+      // so what lies in it is judged first.
+      [accounts, { readable: true }], [home, { readable: true }],
+      [join(home, "config.toml"), { file: true, readable: true }],
+      [join(home, "auth.json"), { file: true }], [accounts], [home],
     ]);
     if (fs.existsSync(home)) return false;
     createPrivateFolder(home);

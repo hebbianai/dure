@@ -25,6 +25,11 @@ pub(super) fn close_directory(_path: &Path, _label: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// Setting a folder's mode leaves the files in it as they are.
+pub(super) fn judge_before_closing(_folder: &Path) -> Result<(), String> {
+    Ok(())
+}
+
 /// Closing what another account may change is refused on Windows only.
 pub(super) fn changed_by_others(_error: &std::io::Error) -> bool {
     false

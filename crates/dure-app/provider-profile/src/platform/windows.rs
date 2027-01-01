@@ -130,6 +130,31 @@ pub(super) fn own_settings(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether others may change a settings file or the sign-in in `folder`, asked
+/// before the folder is closed. A file moved in from another folder brings that
+/// folder's access along. Closing ends it, and what others wrote would pass for
+/// this account's own. A folder that others may change isn't closed at all, and
+/// its own refusal names it.
+pub(super) fn judge_before_closing(folder: &Path) -> Result<(), String> {
+    if !Entry::at(folder)
+        .is_ok_and(|entry| entry.is_this_accounts() && !entry.others_may_write_inside())
+    {
+        return Ok(());
+    }
+    own_settings(folder)?;
+    for policy in [&CODEX_OVERLAY_POLICY, &CLAUDE_OVERLAY_POLICY] {
+        let sign_in = folder.join(policy.credential_file_name);
+        if Entry::at(&sign_in).is_ok_and(|entry| entry.others_may_write()) {
+            let folder = folder.file_name().unwrap_or_default().to_string_lossy();
+            return Err(changeable_by_others(&format!(
+                "{} in {folder}",
+                policy.credential_file_name
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Closes the folder of accounts, `account` in it and its sign-in, or says which
 /// of them or of its settings other accounts may change, before a program is
 /// started on them that isn't a launch.
@@ -138,13 +163,13 @@ pub(super) fn close_account(
     account: &Path,
     policy: &OverlayPolicy,
 ) -> Result<(), String> {
+    judge_before_closing(account)?;
     for (label, path) in [
         ("account root", account_root),
         ("profile directory", account),
     ] {
         close_directory(path, label)?;
     }
-    own_settings(account)?;
     close_sign_in(
         &account.join(policy.credential_file_name),
         policy.credential_label,

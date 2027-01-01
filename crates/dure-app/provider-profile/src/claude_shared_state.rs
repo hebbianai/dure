@@ -27,7 +27,8 @@ use super::claude_file_lock::ClaudeFileLock;
 use super::left_undone::{self, LeftUndone};
 use super::{
     FaultInjection, FileGeneration, OverlayTransaction, ProfileLock, atomic_replace_regular_file,
-    changeable_by_others, lock_profile, lock_profile_until, platform::close_directory,
+    changeable_by_others, lock_profile, lock_profile_until,
+    platform::{close_directory, judge_before_closing},
     require_owned_real_directory, typed_error,
 };
 use dure_private_files::{Entry, open_without_following};
@@ -517,7 +518,8 @@ fn places(
         }
         let path = entry.path();
         if let Err(error) = require_owned_real_directory(&path, "profile")
-            .and_then(|_| close_directory(&path, "profile directory"))
+            .and_then(|_| judge_before_closing(&path))
+            .and_then(|()| close_directory(&path, "profile directory"))
         {
             left_out.push(error);
             continue;

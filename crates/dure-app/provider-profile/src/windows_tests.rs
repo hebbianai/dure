@@ -357,6 +357,32 @@ fn a_claude_account_others_may_change_shares_no_server() {
     }
 }
 
+/// A file moved in from elsewhere keeps what others may do with it only until the
+/// account's folder is closed, so it is judged before that.
+#[test]
+fn a_claude_file_moved_in_from_a_shared_folder_shares_no_server() {
+    let (root, home, account) = claude_account();
+    platform::close_directory(&home.join(".dure/accounts"), "account root").unwrap();
+    let state = account.join(".claude.json");
+    let shared = root.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    others(&shared, Some("M"));
+    std::fs::copy(&state, shared.join("state")).unwrap();
+    std::fs::remove_file(&state).unwrap();
+    std::fs::rename(shared.join("state"), &state).unwrap();
+    for _ in 0..2 {
+        start_on_the_own_login(&home);
+        assert_eq!(servers(&home), ["own"]);
+        assert!(Entry::at(&state).unwrap().others_may_write());
+    }
+    // Made anew by the person, it takes its access from the account's folder.
+    let servers_there = std::fs::read(&state).unwrap();
+    std::fs::remove_file(&state).unwrap();
+    std::fs::write(&state, servers_there).unwrap();
+    start_on_the_own_login(&home);
+    assert_eq!(servers(&home), ["own", "work"]);
+}
+
 /// The same holds for the folders all accounts lie in and for the person's own
 /// file.
 #[test]
@@ -844,6 +870,41 @@ fn nothing_starts_on_settings_that_others_may_change() {
         anything_else().unwrap();
         start().unwrap();
     }
+}
+
+/// A file keeps what its old folder gave others when it is moved, until the new
+/// folder is closed for the first time.
+#[test]
+fn what_others_may_change_stays_refused_when_its_folder_is_closed() {
+    let (root, home, account) = codex_account();
+    let dure_home = home.join(".dure");
+    let shared = root.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    others(&shared, Some("M"));
+    for name in ["config.toml", "auth.json"] {
+        std::fs::write(shared.join(name), "").unwrap();
+        let moved = account.join(name);
+        std::fs::rename(shared.join(name), &moved).unwrap();
+        assert!(Entry::at(&moved).unwrap().others_may_write());
+        let named = format!("{name} in codex-work");
+        // Once more each: what was refused isn't closed meanwhile.
+        for _ in 0..2 {
+            let start = prepare_codex_overlay_for_test(&home, &account, None);
+            let checked =
+                crate::close_account_to_others("codex", Some(&home), &dure_home, &account);
+            let registered = crate::account_folder_others_may_change(&dure_home, "codex-work");
+            for refused in [
+                start.map(drop).unwrap_err(),
+                checked.unwrap_err(),
+                registered.unwrap(),
+            ] {
+                says_which_folder_and_what_to_do(&refused, &named);
+            }
+        }
+        assert!(Entry::at(&moved).unwrap().others_may_write());
+        std::fs::remove_file(moved).unwrap();
+    }
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
 }
 
 /// Its owner can always change it again, so taking the access away doesn't help.
