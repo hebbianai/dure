@@ -579,18 +579,41 @@ async fn the_default_login_and_an_account_reach_the_probe_on_windows() {
 }
 
 /// A copy of a marketplace that was left behind two hours ago.
-#[cfg(windows)]
 fn abandon(copy: &Path) {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     std::fs::create_dir_all(copy).unwrap();
-    let folder = std::fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(copy)
-        .unwrap();
+    #[cfg(unix)]
+    let folder = std::fs::File::open(copy).unwrap();
+    #[cfg(windows)]
+    let folder = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        open.open(copy).unwrap()
+    };
     let left = SystemTime::now() - 2 * MARKETPLACE_STAGING_ABANDONED_AFTER;
     folder.set_modified(left).unwrap();
+}
+
+/// The copies fill the disk of an account Codex isn't started on, too.
+#[tokio::test]
+async fn abandoned_copies_go_from_an_account_whose_links_cannot_be_made() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let default = home.join(".codex");
+    std::fs::create_dir(&default).unwrap();
+    let account = unstarted_account(home);
+    std::fs::create_dir(account.join("skills")).unwrap();
+    std::fs::write(account.join("skills/own"), b"").unwrap();
+    let copy = account.join(".tmp/marketplaces/.staging/marketplace-upgrade-a");
+    abandon(&copy);
+    let missing = LaunchCommand {
+        executable: home.join("missing"),
+        environment: Default::default(),
+    };
+    let read = read_profile(&missing, "1.2.3", home, &default, true, &account).await;
+    assert_eq!(read.unwrap_err(), UNAVAILABLE);
+    assert!(!copy.exists());
 }
 
 #[cfg(unix)]
