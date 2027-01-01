@@ -294,7 +294,7 @@ fn one_of_two_programs_of_an_account() {
     exchange(&server, false);
     let to_client = verify_named_pipe_same_user(server.as_raw_handle());
     let streams = [us, other].map(|name| address(&format!("{name}-stream")));
-    let (stream_to_server, stream_to_client) = both_ends_of_streams(streams, deadline);
+    let (stream_to_server, stream_to_client, _client) = both_ends_of_streams(streams, deadline);
     let said = format!(
         "server: {to_server:?}\nclient: {to_client:?}\nstream to the server: {stream_to_server:?}\nstream to the client: {stream_to_client:?}\ndone"
     );
@@ -304,10 +304,11 @@ fn one_of_two_programs_of_an_account() {
 }
 
 /// What a stream makes of the other program as its server, and as its client.
+/// The last is the client this program is there, for as long as it is looked at.
 fn both_ends_of_streams(
     [ours, theirs]: [PathBuf; 2],
     deadline: Instant,
-) -> (io::ErrorKind, io::ErrorKind) {
+) -> (io::ErrorKind, io::ErrorKind, OwnedHandle) {
     let mut listener = WindowsNamedPipeListener::bind(&ours).unwrap();
     // On a thread of its own: each client the other program makes needs an end.
     let to_client = std::thread::spawn(move || {
@@ -339,7 +340,7 @@ fn both_ends_of_streams(
     };
     exchange(&client, true);
     let to_client = to_client.join().unwrap();
-    (to_server, to_client)
+    (to_server, to_client, client)
 }
 
 #[test]
