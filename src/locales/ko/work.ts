@@ -359,7 +359,7 @@ export const work: Record<string, string> = {
 	"work.new.offline": "{host}: 오프라인",
 	"work.new.needsBackend": "{host}에서 에이전트를 실행하려면 Dure 백엔드가 필요합니다.",
 	"work.new.backendPassword": "비밀번호로 로그인하는 {host}에는 Dure 백엔드를 설정할 수 없습니다. 키로 로그인하도록 바꾸면 설정할 수 있습니다.",
-	"work.new.backendWindows": "Windows용 Dure는 아직 {host}에 백엔드를 설정할 수 없습니다.",
+	"work.new.backendSshConfig": "SSH 설정의 별칭을 따르는 호스트({host})에는 Windows용 Dure가 아직 백엔드를 설정할 수 없습니다. 바꾸려면 서버를 실제 주소로 추가하세요.",
 	"work.new.startInTerminal": "터미널에서 시작",
 	"work.new.terminalCheckout": "터미널에서 시작하려면 폴더 자체를 사용하거나 현재 커밋에서 새 워크트리를 만드세요.",
 	"work.new.serverSignInRetry": "그런 다음 다시 시도하면 메시지를 보냅니다.",

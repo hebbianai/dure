@@ -20,7 +20,6 @@ import { t } from "@/lib/i18n";
 import { readClientLinkConsents } from "@/lib/ipc/dureClientLinkConsents";
 import { asRecord } from "@/lib/payloadGuards";
 import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
-import { hostsCanHaveBackends } from "@/lib/platform/backendHostRows";
 import { messagesOnFor } from "@/lib/settings/backendRelays";
 import {
 	forgetMessagesStopped,
@@ -122,8 +121,6 @@ export async function assertSshHostRemovalBackends(
 	plan: SshHostRemovalPlan,
 ): Promise<void> {
 	const { agents, backendProfileIds, projects } = plan.scope;
-	// Where no Host has a backend, no profile can be one's.
-	if (!backendProfileIds && !hostsCanHaveBackends()) return;
 	const profiles = await removalProfiles();
 	if (!backendProfileIds) return;
 	const current = new Set(

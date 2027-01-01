@@ -1880,10 +1880,13 @@ describe("BackendsPage with SSH Hosts", () => {
 		});
 	});
 
-	it("lists no Host in the Windows app", async () => {
+	it("offers Set up in the Windows app, except on a Host that follows an SSH config alias", async () => {
 		setDesktopPlatform("windows");
-		await showRead([], [], [gpu]);
-		expect(hostRow("ssh-gpu")).toBeNull();
+		const alias: SshHostConfig = { ...build, sshConfigAlias: "build", followsSshConfig: true };
+		await showRead([], [], [gpu, alias]);
+		expect(hostRow("ssh-gpu")?.textContent).toContain("Set up");
+		expect(hostRow("ssh-build")?.textContent).toContain("Follows an SSH config alias");
+		expect(hostRow("ssh-build")?.querySelector("button")).toBeNull();
 	});
 
 	describe("a server's ID that this app hasn't pinned (#3460)", () => {

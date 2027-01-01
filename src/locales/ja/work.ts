@@ -359,7 +359,7 @@ export const work: Record<string, string> = {
 	"work.new.offline": "{host}はオフラインです",
 	"work.new.needsBackend": "{host} でエージェントを実行するには、Dure バックエンドが必要です。",
 	"work.new.backendPassword": "{host} にはパスワードでログインしているため、Dure はバックエンドを設定できません。鍵でログインするように変更すると設定できます。",
-	"work.new.backendWindows": "Windows 版 Dure では、まだ {host} にバックエンドを設定できません。",
+	"work.new.backendSshConfig": "{host} は SSH 設定のエイリアスを使うため、Windows 版 Dure ではまだバックエンドを設定できません。設定するには、サーバーを実際のアドレスで追加してください。",
 	"work.new.startInTerminal": "ターミナルで開始",
 	"work.new.terminalCheckout": "ターミナルで開始するには、フォルダ自体か、現在のコミットから作成する新しいワークツリーを選んでください。",
 	"work.new.serverSignInRetry": "その後、もう一度試すとメッセージが送信されます。",

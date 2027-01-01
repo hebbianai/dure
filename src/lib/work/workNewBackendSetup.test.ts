@@ -30,7 +30,7 @@ it("offers the profile chosen for the host, including when it needs setting up a
 		{ reason: "shared", twin: "Other" },
 	] as const) {
 		const chosen = row({ kind: "offer", profileId: "build-2", note });
-		expect(workNewBackendSetup(place, chosen, undefined, true)).toEqual({
+		expect(workNewBackendSetup(place, chosen, undefined)).toEqual({
 			host,
 			message: "work.new.needsBackend",
 			profileId: "build-2",
@@ -52,23 +52,24 @@ it("keeps the current step without a button until setup finishes, and offers ano
 		detail: "full",
 	};
 	for (const run of [running, done])
-		expect(workNewBackendSetup(place, offer, run, true)).toEqual({ host, run });
-	expect(workNewBackendSetup(place, offer, failed, true)).toEqual({
+		expect(workNewBackendSetup(place, offer, run)).toEqual({ host, run });
+	expect(workNewBackendSetup(place, offer, failed)).toEqual({
 		host,
 		run: failed,
 		profileId: "build-2",
 	});
 });
 
-it("explains password sign-in and the Windows limit without offering setup", () => {
+it("explains password sign-in and an SSH config alias on Windows without offering setup", () => {
 	const password = row({ kind: "blocked", reason: "password" });
-	expect(workNewBackendSetup(place, password, undefined, true)).toEqual({
+	expect(workNewBackendSetup(place, password, undefined)).toEqual({
 		host,
 		message: "work.new.backendPassword",
 	});
-	expect(workNewBackendSetup(place, offer, undefined, false)).toEqual({
+	const alias = row({ kind: "blocked", reason: "ssh_config" });
+	expect(workNewBackendSetup(place, alias, undefined)).toEqual({
 		host,
-		message: "work.new.backendWindows",
+		message: "work.new.backendSshConfig",
 	});
 });
 
@@ -80,7 +81,7 @@ it("stays silent on this computer, in the cloud, and for an answer about a previ
 		{ hostId: "ssh-other" },
 	] as const)
 		expect(
-			workNewBackendSetup(choices, offer, undefined, true),
+			workNewBackendSetup(choices, offer, undefined),
 		).toBeUndefined();
 });
 
@@ -97,9 +98,6 @@ it("says nothing while checking, without a readable catalog, or for a backend ev
 		},
 		{ kind: "backend", host, backend: { ...backend, kind: "unreachable" } },
 	] as const) {
-		for (const supported of [true, false])
-			expect(
-				workNewBackendSetup(place, answer, undefined, supported),
-			).toBeUndefined();
+		expect(workNewBackendSetup(place, answer, undefined)).toBeUndefined();
 	}
 });

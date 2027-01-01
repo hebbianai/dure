@@ -358,7 +358,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.new.offline": "{host} is offline",
 	"work.new.needsBackend": "{host} needs a Dure backend before agents can run there.",
 	"work.new.backendPassword": "{host} signs in with a password, so Dure can't set up a backend there. To change that, sign in to it with a key.",
-	"work.new.backendWindows": "Dure on Windows can't set up a backend on {host} yet.",
+	"work.new.backendSshConfig": "{host} follows an SSH config alias, so Dure on Windows can't set up a backend there yet. To change that, add the server by its own address.",
 	"work.new.startInTerminal": "Start in a terminal",
 	"work.new.terminalCheckout": "Choose the folder itself or a new worktree from the current commit to start in a terminal.",
 	"work.new.serverSignInRetry": "Then try again to send your message.",

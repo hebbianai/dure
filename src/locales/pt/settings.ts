@@ -388,6 +388,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.status.shared": "Endereço compartilhado",
 	"settings.backends.status.ambiguous": "Não escolhido",
 	"settings.backends.host.password": "Entra com uma senha que só este aplicativo guarda. Para configurar um backend, use um arquivo de chave ou o agente SSH.",
+	"settings.backends.host.ssh_config": "Segue um alias da configuração SSH, o que os backends ainda não fazem no Windows. Para configurar um, adicione o servidor pelo próprio endereço.",
 	"settings.backends.host.unreadable": "Agora não é possível ler os perfis de backend deste computador, então não dá para saber se este host tem um.",
 	"settings.backends.serverId.first": "Este aplicativo ainda não confirmou o ID deste servidor, então as respostas que você dá aqui, como permitir um celular ou confiar em uma pasta, não chegam a ele. Confirme se você configurou este servidor.",
 	"settings.backends.serverId.id": "Este servidor informa um ID novo, então as respostas que você dá aqui, como permitir um celular ou confiar em uma pasta, não chegam a ele. Confirme somente se você configurou o servidor de novo.",

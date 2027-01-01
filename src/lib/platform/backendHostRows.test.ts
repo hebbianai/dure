@@ -3,6 +3,7 @@ import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import {
 	type BackendCatalog,
 	backendHostRows,
+	whyNoBackend,
 } from "@/lib/platform/backendHostRows";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
@@ -66,6 +67,16 @@ const summary = (rows: ReturnType<typeof backendHostRows>) =>
 			? [row.backend.profileId, row.host?.id]
 			: [row.host.id, row.setup],
 	);
+
+it("refuses an SSH config alias on Windows alone, and a password everywhere", () => {
+	const alias = { ...BUILD, sshConfigAlias: "build", followsSshConfig: true } as const;
+	expect(whyNoBackend(alias, "windows")).toBe("ssh_config");
+	expect(whyNoBackend(alias, "linux")).toBeUndefined();
+	// Only imported from there: it is dialled as saved.
+	expect(whyNoBackend({ ...BUILD, followsSshConfig: undefined }, "windows")).toBeUndefined();
+	expect(whyNoBackend(LAPTOP, "windows")).toBe("password");
+	expect(whyNoBackend(LAPTOP, "macos")).toBe("password");
+});
 
 describe("the rows of Settings → Backends", () => {
 	it("names each backend after its Host, then lists the Hosts without one", () => {
