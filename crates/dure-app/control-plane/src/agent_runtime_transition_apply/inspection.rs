@@ -21,7 +21,7 @@ pub(crate) enum AgentRuntimeInspectObservationV1 {
         /// Whether an explicit successor may restart this source in place.
         closed_by: dure_app::AgentRuntimeCloseOwnerV1,
         #[serde(skip_serializing_if = "Option::is_none")]
-        superseded_by: Option<crate::host_pass::ConversationAgent>,
+        continued_in: Option<crate::host_pass::ConversationAgent>,
         /// The conversation the stopped source retained, if it started one.
         #[serde(skip_serializing_if = "Option::is_none")]
         provider_conversation_ref: Option<String>,
@@ -77,7 +77,7 @@ pub(crate) enum AgentRuntimeProjectionInspectObservationV1 {
         source: AgentRuntimeSourceSnapshotV1,
         closed_by: dure_app::AgentRuntimeCloseOwnerV1,
         #[serde(skip_serializing_if = "Option::is_none")]
-        superseded_by: Option<crate::host_pass::ConversationAgent>,
+        continued_in: Option<crate::host_pass::ConversationAgent>,
         #[serde(skip_serializing_if = "Option::is_none")]
         provider_conversation_ref: Option<String>,
     },
@@ -160,7 +160,7 @@ async fn inspect_observed(
                 stage: close.state,
                 source: AgentRuntimeSourceSnapshotV1::from(&close.intent.source),
                 closed_by: owner,
-                superseded_by: if owner.admits_successor() {
+                continued_in: if owner.admits_successor() {
                     held_wake::continued_in(state, &close).await
                 } else {
                     None
@@ -267,7 +267,7 @@ async fn project_inspection(
             stage,
             source,
             closed_by,
-            superseded_by,
+            continued_in,
             provider_conversation_ref,
         } => Ok(AgentRuntimeProjectionInspectObservationV1::Closed {
             schema_version,
@@ -279,7 +279,7 @@ async fn project_inspection(
             stage,
             source,
             closed_by,
-            superseded_by,
+            continued_in,
             provider_conversation_ref,
         }),
         AgentRuntimeInspectObservationV1::Transitioning {

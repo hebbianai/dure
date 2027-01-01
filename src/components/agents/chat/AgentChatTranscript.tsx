@@ -21,6 +21,7 @@ import { ChatLoginContext } from "@/components/agents/chat/ChatGoOnByItself";
 import { ChatAttachmentTargetContext } from "@/components/agents/chat/ChatAttachmentTargetContext";
 import { CHAT_COMPOSER_BOX, ChatComposerPlace, KeptClear } from "@/components/agents/chat/ChatComposerShell";
 import { ChatRuntimeRepairNotice, type ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
+import { UnsentChatInputs } from "@/components/agents/chat/ChatComposerQueue";
 import {
 	type ProviderHistoryGaps,
 	ProviderHistoryGapContext,
@@ -110,7 +111,7 @@ export function AgentChatTranscript({
 	children?: ReactNode;
 }) {
 	useMountedCount("chats");
-	const continued = !!runtimeRepair?.supersededBy;
+	const continued = !!runtimeRepair?.continuedIn;
 	const composerClosed = continued || locked;
 	const visible = useWorkspaceVisible();
 	const readyReported = useRef(false);
@@ -236,6 +237,7 @@ export function AgentChatTranscript({
 		<ChatComposerPlace>
 			<div className={`mx-auto w-full max-w-3xl ${CHAT_COMPOSER_BOX}`}>
 				<ChatRuntimeRepairNotice view={runtimeRepair} disabled={locked} />
+				{continued && <UnsentChatInputs session={session} />}
 			</div>
 		</ChatComposerPlace>
 	);

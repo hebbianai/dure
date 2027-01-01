@@ -863,9 +863,9 @@ function parseInspectResult(
 			stage: result.stage,
 			...(closedBy !== undefined ? { closedBy } : {}),
 			...(result.stage === "stopped" && closedBy === "runtime_stop" &&
-				isConversationAgent(result.supersededBy) &&
-				result.supersededBy.agentId !== expectedAgentId &&
-				{ supersededBy: result.supersededBy }),
+				isConversationAgent(result.continuedIn) &&
+				result.continuedIn.agentId !== expectedAgentId &&
+				{ continuedIn: result.continuedIn }),
 			...(providerConversationRef !== undefined
 				? { providerConversationRef }
 				: {}),

@@ -43,7 +43,7 @@ import { formatWaitingMessages, readWaitingMessages } from "./agent-waiting-mess
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
-import { exactRunRetry, formatSupersededRefusal, namedAgent, namedMessage, openHolder, runCommandLine, runReference, supersededMessage, withAgentId } from "./run-reference.mjs";
+import { continuedMessage, exactRunRetry, formatSupersededRefusal, namedAgent, namedMessage, openHolder, runCommandLine, runReference, supersededMessage, withAgentId } from "./run-reference.mjs";
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
 import { isPermissionOverride } from "./contracts/permission-resolution.mjs";
@@ -236,7 +236,7 @@ export async function collectRunsCommand({
     // Switch and resume act on the Agent's runtime, read once more where it
     // showed none.
     const resolved = Object.hasOwn(NO_RUNTIME_CODES, action)
-      ? await runtimeToActOn({ resolved: found, backend, requestBackend }) : found;
+      ? await runtimeToActOn({ resolved: found, backend, requestBackend, registry }) : found;
     if (resolved.error) return failure(resolved.error);
     // App-launched, resumed and imported Agents have no spawn receipt; the
     // backend runtime projection still owns their account and recovery.
@@ -350,7 +350,7 @@ export async function collectRunsCommand({
     const launch = action === "show" && resolved.run
       ? await collectRunLaunch({ run: resolved.run, backend, requestBackend }) : {};
     const runtime = resolved.runtime ?? await collectAgentRuntimeCommand({
-      args: ["get", selected.agentId], resolveBackend: async () => backend, requestBackend });
+      args: ["get", selected.agentId], resolveBackend: async () => backend, requestBackend, loadAgentList: () => registry });
     if (!runtime.ok) return failure(runtime.error, owner());
     if (action === "open" && !selected.operationId) {
       const presentation = await presentRuntime({ agent: selected, currentRuntime: runtime.result,
@@ -375,12 +375,13 @@ export async function collectRunsCommand({
       const parent = resolved.run?.parentAgent && withSelector(registry, { agentId: resolved.run.parentAgent.agentId });
       const manager = await collectAgentManager({ agentId: selected.agentId, backend, resolveAppBackend, requestBackend,
         named: (entry) => withSelector(registry, entry) });
-      const supersededBy = namedAgent(runtime.result.supersededBy);
-      const [turnModel] = supersededBy ? [] : await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
+      const supersededBy = runtime.result.state === "stable" && namedAgent(runtime.result.supersededBy);
+      const { continuedIn } = runtime;
+      const [turnModel] = supersededBy || continuedIn ? [] : await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
         ...launch, ...manager, ...(selected.followChecks && { reviewsSupported: supportsReviews(backend) }),
         ...await readWaitingMessages(backend, selected.agentId, { requestBackend }),
-        ...(supersededBy && { supersededBy }), ...(turnModel && { turnModel }), ...(refused && { resumeRefusal: refused }),
+        ...(supersededBy && { supersededBy }), ...(continuedIn && { continuedIn }), ...(turnModel && { turnModel }), ...(refused && { resumeRefusal: refused }),
         ...(!ended && runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
@@ -572,7 +573,7 @@ function runsReportText(report, nowMs) {
   if (report.accountSwitch) return formatRunAccountSwitch(report.accountSwitch, reference);
   if (report.action === "queue") return formatRunsQueueCommand(report);
   if (!report.ok) return withAgentId([
-    `${report.error.remoteCode ?? report.error.code}: ${namedMessage(report.error.message ?? "Run request failed", reference)}`,
+    `${report.error.remoteCode ?? report.error.code}: ${namedMessage(report.error, reference, "Run request failed")}`,
     ...formatRunCandidates(report.error.candidates, { short: true }),
     ...(report.recovery?.continuation ? formatRunRecovery(report.recovery, reference) : []),
   ], reference).join("\n");
@@ -619,7 +620,7 @@ const livenessCell = ({ liveness, restingSinceMs }, nowMs) =>
   liveness === "resting" ? restingFor(restingSinceMs, nowMs) : liveness ?? "unknown";
 
 function formatRun(report, reference, nowMs) {
-  const { run, runtime, parentSelector, manager } = report;
+  const { run, runtime, parentSelector, manager, supersededBy, continuedIn } = report;
   const source = runtime.receipt?.authority?.authority;
   // Sessions and workspaces are taken by their short IDs (short-id.mjs); the
   // Agent's ID is shown as its reference says, and the operation whole, as
@@ -632,7 +633,7 @@ function formatRun(report, reference, nowMs) {
   const hasRuntime = runtime.state !== "unmanaged";
   const applying = runtime.pendingNativeRehost?.state === "applying";
   return withAgentId([
-    ...(report.supersededBy ? [`${reference.name}: ${supersededMessage(report.supersededBy)}`] : hasRuntime ? [
+    ...(supersededBy || continuedIn ? [`${reference.name}: ${supersededBy ? supersededMessage(supersededBy) : continuedMessage(continuedIn)}`] : hasRuntime ? [
       `${reference.name}: ${applying ? "applying" : runtimeStateLabel(runtime)} runtime selection`,
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
@@ -650,7 +651,7 @@ function formatRun(report, reference, nowMs) {
       ...(run.sendDelivery ? [`Send delivery: ${run.sendDelivery} (dure send uses only its durable inbox)`] : []),
     ] : ["No Run record: launched, resumed or imported by the app."]),
     ...formatAgentManager(report, show),
-    ...(report.supersededBy ? [openHolder(report.supersededBy, reference)] : hasRuntime ? [
+    ...(supersededBy || continuedIn ? [openHolder(supersededBy ?? continuedIn, reference)] : hasRuntime ? [
       `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
       ...(report.resumeRefusal?.code === "provider_service_ended" ? [] : nativeRehostLines(runtime.pendingNativeRehost, report.continuation)),
       ...(report.resumeRefusal ? [report.resumeRefusal.message] : [

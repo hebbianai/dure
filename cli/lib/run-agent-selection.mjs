@@ -822,11 +822,11 @@ function agentWithoutRun(candidate, observation) {
  * still has none keeps the selection's refusal; for one with a Run record,
  * `runtime` shows whether it still has none.
  */
-export async function runtimeToActOn({ resolved, backend, requestBackend }) {
+export async function runtimeToActOn({ resolved, backend, requestBackend, registry }) {
   const { run, agent, unmanaged } = resolved;
   if (resolved.error && !unmanaged) return resolved;
   const read = () => collectAgentRuntimeCommand({ args: ["get", (run ?? agent ?? unmanaged).agentId],
-    resolveBackend: async () => backend, requestBackend });
+    resolveBackend: async () => backend, requestBackend, loadAgentList: () => registry });
   let runtime = resolved.runtime ?? await read();
   if (!unmanaged && runtime.ok && runtime.result.state === "unmanaged") runtime = await read();
   if (!unmanaged) return { ...resolved, runtime };

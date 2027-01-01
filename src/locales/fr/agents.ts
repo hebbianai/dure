@@ -343,6 +343,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.queuedWaitingFor": "{count} messages en attente, le plus ancien a {duration}",
 	"agents.chat.queuedUntilRunning": "Envoyé quand cette session tournera de nouveau",
 	"agents.chat.queuedRemove": "Supprimer le message en attente",
+	"agents.chat.unsent": "Messages non envoyés",
+	"agents.chat.discardDraft": "Supprimer le brouillon",
 	"agents.chat.contextUsed": "Contexte utilisé à {percent} %",
 	"agents.chat.contextTokens": "{used} jetons sur {capacity} dans cette conversation",
 	"agents.chat.composerLabel": "Envoyer un message à l’agent",

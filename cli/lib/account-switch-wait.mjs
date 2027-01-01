@@ -115,7 +115,7 @@ export function switchWithoutBackgroundWork({ agentId, mode, ids = [], processes
 /** What --when-idle prints while it waits, for each reason it waits on. */
 export function formatAccountSwitchWaiting(event, reference) {
   return [`${reference.name}: waiting to switch to account ${event.accountLabel ?? event.account} until the session is idle`,
-    `${refusalLabel(event.error)}: ${namedMessage(event.error.message, reference)}`,
+    `${refusalLabel(event.error)}: ${namedMessage(event.error, reference)}`,
     ...(event.withoutWork ? ["To switch without that work, press Ctrl-C and run: " + dureCommandLine(event.withoutWork),
       `The session then loses it and any wakeup it set. ${event.backgroundProcesses
         ? `Dure stops these processes it started: ${processNames(event.backgroundProcesses)}. ${event.moreBackgroundProcesses

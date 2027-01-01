@@ -62,7 +62,7 @@ type ConversationNotice = {
 	readonly from?: never;
 } & (
 	| { readonly conversationHolderSessionId: string; readonly conversationHolder?: ConversationAgent }
-	| { readonly supersededBy: ConversationAgent }
+	| { readonly continuedIn: ConversationAgent }
 );
 
 export type AgentRuntimeNotice = AgentRuntimeRepair | ConversationNotice;
@@ -70,7 +70,7 @@ export type AgentRuntimeNotice = AgentRuntimeRepair | ConversationNotice;
 /** Where this conversation can be opened, if the backend named an Agent. */
 export function conversationAgent(notice: AgentRuntimeNotice | undefined) {
 	if (!notice || "failureKind" in notice) return undefined;
-	return "supersededBy" in notice ? notice.supersededBy : notice.conversationHolder;
+	return "continuedIn" in notice ? notice.continuedIn : notice.conversationHolder;
 }
 
 /** What a Chat surface shows of a parked change, as plain JSON a large
@@ -79,7 +79,7 @@ export function conversationAgent(notice: AgentRuntimeNotice | undefined) {
 export interface AgentRuntimeRepairPresentationV1 {
 	readonly conversationHolderSessionId?: string;
 	readonly conversationHolder?: ConversationAgent;
-	readonly supersededBy?: ConversationAgent;
+	readonly continuedIn?: ConversationAgent;
 	readonly change: AgentRuntimeRepairChange | null;
 	readonly cause: AgentRuntimeRepairCause | null;
 	/** The check of the account's folder behind a `sign_in` cause, when the
@@ -340,8 +340,8 @@ export function presentAgentRuntimeRepair(
 			? repair.conversationHolderSessionId
 			: undefined;
 		return {
-			...("supersededBy" in repair
-				? { supersededBy: named(repair.supersededBy) }
+			...("continuedIn" in repair
+				? { continuedIn: named(repair.continuedIn) }
 				: {
 						conversationHolderSessionId: session,
 						...(repair.conversationHolder && { conversationHolder: named(repair.conversationHolder) }),
@@ -420,7 +420,7 @@ export function sameAgentRuntimeRepair(
 		const a = conversationAgent(left);
 		const b = conversationAgent(right);
 		if (a?.agentId !== b?.agentId || a?.name !== b?.name) return false;
-		if ("supersededBy" in left) return "supersededBy" in right;
+		if ("continuedIn" in left) return "continuedIn" in right;
 		return "conversationHolderSessionId" in right &&
 			left.conversationHolderSessionId === right.conversationHolderSessionId;
 	}

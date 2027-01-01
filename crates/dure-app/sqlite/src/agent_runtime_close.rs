@@ -316,16 +316,24 @@ impl crate::SqliteDomainStore {
                     entity: "agent runtime close",
                     id: request.operation_id.as_str().into(),
                 })?;
-            let next = advance_agent_runtime_close_v1(&current, request)?;
-            if next == current {
-                return Ok(current);
-            }
-            update(&mut connection, &current, &next, resting_turn).await?;
-            Ok(next)
+            advance_on(&mut connection, &current, request, resting_turn).await
         }
         .await;
         finish_transaction(&mut connection, "advance_agent_runtime_close", result).await
     }
+}
+
+pub(crate) async fn advance_on(
+    connection: &mut SqliteConnection,
+    current: &AgentRuntimeCloseRecordV1,
+    request: &AgentRuntimeCloseAdvanceRequestV1,
+    resting_turn: Option<&RestingTurn>,
+) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
+    let next = advance_agent_runtime_close_v1(current, request)?;
+    if next != *current {
+        update(connection, current, &next, resting_turn).await?;
+    }
+    Ok(next)
 }
 
 pub(crate) async fn close(
@@ -568,7 +576,7 @@ async fn insert(
     Ok(())
 }
 
-pub(crate) async fn update(
+async fn update(
     connection: &mut SqliteConnection,
     current: &AgentRuntimeCloseRecordV1,
     next: &AgentRuntimeCloseRecordV1,

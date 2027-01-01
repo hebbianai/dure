@@ -13,7 +13,7 @@ import { registeredAccountLabel } from "./registered-account-profiles.mjs";
 import { readSwitchTarget, switchAccountArgs, switchLimitMessage } from "./run-account-target.mjs";
 import { runCommandLine, sentence } from "./run-reference.mjs";
 import { AGENT_RUNTIME_AT_REST_CAPABILITY, agentExecutionProfile, agentRuntimeChangeOutcome, agentRuntimeLaunchSelectionWith,
-  agentRuntimeLaunchSource, agentRuntimeRepairTarget, agentRuntimeRestartableClosedSource, agentRuntimeSelectionChange,
+  agentRuntimeHeldWake, agentRuntimeLaunchSource, agentRuntimeRepairTarget, agentRuntimeRestartableClosedSource, agentRuntimeSelectionChange,
   agentRuntimeSourceUnavailableReason, agentRuntimeTargetCheck, agentRuntimeTargetFailure, parseAgentRuntimeAtRest,
   sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingParked, sharingUnsupported } from "./account-conversation-sharing.mjs";
@@ -114,6 +114,9 @@ export async function collectRunAccountSwitch({
   const superseded = supersededRefusal(observation);
   if (superseded) return { ...superseded, agentId: run.agentId, providerId: run.providerId,
     account: requested, execution: "refused" };
+  const heldWake = agentRuntimeHeldWake(observation, backend.profile.id);
+  if (heldWake) return { ok: false, error: heldWake, agentId: run.agentId, providerId: run.providerId,
+    account: requested, execution: "not_requested" };
   // A stopped close is restarted from its retained source with the selected
   // account; the backend resumes that source's conversation, as in the app.
   const closed = agentRuntimeRestartableClosedSource(observation);

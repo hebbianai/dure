@@ -196,7 +196,7 @@ export type DureAgentRuntimeInspectResultV1 =
 			/** Whether an explicit successor may restart this source in place.
 			 * Omitted by rolling legacy backends. */
 			closedBy?: "runtime_stop" | "agent_removal";
-			supersededBy?: ConversationAgent;
+			continuedIn?: ConversationAgent;
 			/** The conversation the stopped source retained, if it started one. */
 			providerConversationRef?: string;
 			/** Present on current backends. Their absence identifies a rolling

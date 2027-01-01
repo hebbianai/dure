@@ -103,12 +103,12 @@ export function ChatRuntimeRepairNotice({
 		sign_in: signInLabel ?? t("agents.chat.recovery.signIn"),
 		choose_account: t("agents.chat.runtimeRepair.chooseAccount"),
 	};
-	const { conversationHolder, supersededBy } = view;
-	const holder = conversationHolder ?? supersededBy;
+	const { conversationHolder, continuedIn } = view;
+	const holder = conversationHolder ?? continuedIn;
 	const title = (
 		<span data-selectable className="block break-words">
-			{supersededBy
-				? t("terminal.recovery.continuesBody", { name: supersededBy.name })
+			{continuedIn
+				? t("terminal.recovery.continuesBody", { name: continuedIn.name })
 				: conversationHolder
 					? t("agents.chat.runtimeRepair.heldWake", { name: conversationHolder.name })
 					: view.conversationHolderSessionId
@@ -122,21 +122,21 @@ export function ChatRuntimeRepairNotice({
 				<Button
 					type="button"
 					size="xs"
-					variant="attention"
+					variant={continuedIn ? "outline" : "attention"}
 					wrap
 					onClick={() => view.openHolder?.(holder.agentId)}
 				>
 					{t("work.recoveryRisk.openAgent", { name: holder.name })}
 				</Button>
 			)}
-			{supersededBy && view.removeSource && (
+			{continuedIn && view.removeSource && (
 				<Button
 					type="button"
 					size="xs"
 					variant="outline"
 					wrap
 					disabled={disabled}
-					onClick={() => view.removeSource?.(supersededBy.agentId)}
+					onClick={() => view.removeSource?.(continuedIn.agentId)}
 				>
 					{t("common.remove")}
 				</Button>
@@ -154,7 +154,7 @@ export function ChatRuntimeRepairNotice({
 					{label[step]}
 				</Button>
 			))}
-			{!supersededBy && (
+			{!continuedIn && (
 				<>
 					<CopyFailureDetailsButton details={details} />
 					<ViewFailureDetailsButton
@@ -167,7 +167,12 @@ export function ChatRuntimeRepairNotice({
 	);
 	return (
 		<>
-			<ChatAlert tone="warn" surface="strip" role="status">
+			<ChatAlert
+				tone={continuedIn ? "neutral" : "warn"}
+				surface="strip"
+				role="status"
+				className="last:border-b-0 last:pb-0.5"
+			>
 				{/* The change's sentence keeps the strip's width, and the controls sit
 				    beside the words under it while both fit, and under them
 				    otherwise: a sign-in names an account and a computer, which can
@@ -195,7 +200,7 @@ export function ChatRuntimeRepairNotice({
 				)}
 			</ChatAlert>
 			{/* Below the strip, so opening it moves none of the strip's controls. */}
-			{detailsOpen && !supersededBy && (
+			{detailsOpen && !continuedIn && (
 				<div className="border-b border-glass-hairline px-1 pt-1 pb-1.5">
 					<FailureDetailsPanel details={details} />
 				</div>

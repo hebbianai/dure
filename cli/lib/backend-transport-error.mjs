@@ -273,6 +273,7 @@ export function remoteRefusalDetails(profile, error, readProviderRefusal) {
     ...integrationRefusalDetails(error.details),
     ...environmentRecipeRefusalDetails(error.details),
     ...(remoteMessage ? { remoteMessage } : {}),
+    ...(held?.holder && held.code === error.code ? { conversationHolderSessionId: held.sessionId, conversationHolder: held.holder } : {}),
     // Who else can sign in to a Windows computer whose folder was refused.
     ...(error.code === "backend_project_root_writable_by_others" && error.details?.otherAccount &&
       safeShortLabel(error.details.otherAccount) ? { otherAccount: error.details.otherAccount } : {}),

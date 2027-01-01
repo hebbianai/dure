@@ -206,7 +206,7 @@ export function formatConversationAgentResume(report) {
     // The steps that ran say how they went and what continues exactly them.
     ...(accountSwitch ? [formatRunAccountSwitch(accountSwitch, reference)] : [
       ...(report.error ? [`${report.error.remoteCode ?? report.error.code}: ` +
-        namedMessage(report.error.message ?? "Resume failed", reference)] : []),
+        namedMessage(report.error, reference, "Resume failed")] : []),
       ...(report.error?.code === SHARING_NOT_AGREED ? [...sharingLines(report),
         `Apply and agree: ${dureCommandLine(report.continuation.apply.filter((word) => word !== "--json"))}`] : []),
       ...(report.state !== "preview" && recovery?.continuation ? formatRunRecovery(recovery, reference) : []),

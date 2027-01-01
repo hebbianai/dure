@@ -741,9 +741,9 @@ function beginRepairObservation(agentId: string) {
 	const newest = () => repairObservations.get(agentId) === sequence;
 	return (observation: DureAgentRuntimeInspectResultV1 | undefined) => {
 		if (!newest()) return;
-		if (observation?.state === "closed" && observation.supersededBy) {
-			const { operationId, routeAuthority, supersededBy } = observation;
-			recordAgentRuntimeRepair(agentId, { operationId, routeAuthority, supersededBy });
+		if (observation?.state === "closed" && observation.continuedIn) {
+			const { operationId, routeAuthority, continuedIn } = observation;
+			recordAgentRuntimeRepair(agentId, { operationId, routeAuthority, continuedIn });
 			return;
 		}
 		if (

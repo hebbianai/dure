@@ -225,10 +225,10 @@ export function agentRuntimeWakeTarget(value) {
 
 /** An already requested Chat wake can wait for another session. This is
  * read-only evidence, never permission to start or stop a session. */
-export function agentRuntimeHeldWake(value, backendId) {
+export function agentRuntimeHeldWake(value, backendId, selectsHolder) {
   return value?.schemaVersion === 1 && value.state === "transitioning" && value.stage === "source_stopped" &&
     value.targetInteractionProfile === "structured_protocol" && value.deferredTarget?.state === "requested"
-    ? heldWake(value, backendId) : undefined;
+    ? heldWake(value, backendId, selectsHolder) : undefined;
 }
 
 /** Since when a runtime that agentRuntimeWakeTarget can wake has rested;

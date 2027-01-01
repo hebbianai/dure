@@ -347,6 +347,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.queuedWaitingFor": "메시지 {count}개 대기 중, 가장 오래된 메시지는 {duration}째",
 	"agents.chat.queuedUntilRunning": "이 세션이 다시 실행되면 전송됩니다",
 	"agents.chat.queuedRemove": "대기 메시지 삭제",
+	"agents.chat.unsent": "보내지 않은 메시지",
+	"agents.chat.discardDraft": "초안 삭제",
 	"agents.chat.contextUsed": "컨텍스트 {percent}% 사용",
 	"agents.chat.contextTokens": "이 대화에서 {capacity} 중 {used} 토큰",
 	"agents.chat.composerLabel": "에이전트에게 메시지 보내기",

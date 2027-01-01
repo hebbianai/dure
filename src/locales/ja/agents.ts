@@ -344,6 +344,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.queuedWaitingFor": "メッセージ{count}件が待機中、最長で{duration}",
 	"agents.chat.queuedUntilRunning": "このセッションが再び動き出すと送信されます",
 	"agents.chat.queuedRemove": "待機メッセージを削除",
+	"agents.chat.unsent": "未送信のメッセージ",
+	"agents.chat.discardDraft": "下書きを削除",
 	"agents.chat.contextUsed": "コンテキストを{percent}%使用",
 	"agents.chat.contextTokens": "この会話で{capacity}トークン中{used}トークンを使用",
 	"agents.chat.composerLabel": "エージェントにメッセージを送る",

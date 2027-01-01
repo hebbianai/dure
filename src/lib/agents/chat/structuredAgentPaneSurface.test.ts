@@ -80,12 +80,12 @@ describe("structured Agent pane presentation", () => {
 			...presentation, runtimeRepair: { ...runtimeRepair, steps: ["resume"] },
 		})).toBeUndefined();
 		expect(parseStructuredAgentPanePresentation({
-			...presentation, runtimeRepair: { ...runtimeRepair, supersededBy: conversationHolder },
+			...presentation, runtimeRepair: { ...runtimeRepair, continuedIn: conversationHolder },
 		})).toBeUndefined();
 		const continued = presentAgentRuntimeRepair({
 			operationId: "stop-1",
 			routeAuthority: testDureBackendRouteAuthority("local", "generation-1"),
-			supersededBy: conversationHolder,
+			continuedIn: conversationHolder,
 		}, { steps: [], resuming: false });
 		expect(parseStructuredAgentPanePresentation({
 			...presentation, runtimeRepair: continued,

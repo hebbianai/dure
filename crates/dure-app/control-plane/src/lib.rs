@@ -2630,6 +2630,7 @@ async fn apply_agent_spawn_once(
             .any(|stage| stage.stage == dure_app::AgentSpawnStageV1::RuntimeLaunch)
     {
         for agent in earlier {
+            state.held_wakes.forget(&agent);
             agent_runtime_changes::announce(state, &agent).await;
         }
     }

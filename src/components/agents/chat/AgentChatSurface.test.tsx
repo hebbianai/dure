@@ -475,6 +475,38 @@ describe("AgentChatSurface", () => {
 		expect(openHolder).toHaveBeenCalledExactlyOnceWith("agent-2");
 	});
 
+	it("keeps the old Chat's unsent queue and draft for copy or discard after continuing elsewhere", async () => {
+		const value = session();
+		const full = `Check the release notes. ${"More detail. ".repeat(80)}`;
+		value.queuedMessages = [{ clientMessageId: "queued-1", sequence: 1, preview: "Check the release notes." }];
+		value.readQueuedMessage = vi.fn(async () => full);
+		useStore.getState().updateChatDraft(value.draftIdentity, () => ({ text: "Review the draft", attachments: [] }));
+		render(<AgentChatSurface session={value} runtimeRepair={{
+			...presentAgentRuntimeRepair({
+				operationId: "stop-1", routeAuthority: testDureBackendRouteAuthority("local", "generation-1"),
+				continuedIn: { agentId: "agent-2", name: "Writer" },
+			}, { steps: [], resuming: false }),
+			run: vi.fn(), openHolder: vi.fn(), removeSource: vi.fn(),
+		}} />);
+		expect(screen.getByText(t("terminal.recovery.continuesBody", { name: "Writer" }))).toBeTruthy();
+		expect(screen.getByText(t("agents.chat.unsent"))).toBeTruthy();
+		expect(screen.queryByText(t("agents.chat.queuedUntilRunning"))).toBeNull();
+		expect(screen.queryByRole("textbox")).toBeNull();
+		const queue = within(screen.getByText("Check the release notes.").parentElement!);
+		const draft = within(screen.getByText("Review the draft").parentElement!);
+		fireEvent.click(queue.getByRole("button", { name: t("common.copy") }));
+		await waitFor(() => expect(mocks.copyTextToClipboard).toHaveBeenCalledWith(full));
+		expect(value.dequeueMessage).not.toHaveBeenCalled();
+		fireEvent.click(draft.getByRole("button", { name: t("common.copy") }));
+		expect(mocks.copyTextToClipboard).toHaveBeenCalledWith("Review the draft");
+		fireEvent.click(draft.getByRole("button", { name: t("agents.chat.discardDraft") }));
+		expect(screen.queryByText("Review the draft")).toBeNull();
+		fireEvent.click(queue.getByRole("button", { name: t("agents.chat.queuedRemove") }));
+		expect(value.dequeueMessage).toHaveBeenCalledExactlyOnceWith("queued-1");
+		expect(value.send).not.toHaveBeenCalled();
+		expect(value.resumeProvider).not.toHaveBeenCalled();
+	});
+
 	it("keeps Connecting while waiting for the first page", () => {
 		const value = session();
 		value.page = undefined;

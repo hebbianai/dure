@@ -351,7 +351,7 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 			if (
 				current.state !== "stable" &&
 				((current.state === "transitioning" && current.conversationHolderSessionId) ||
-					(current.state === "closed" && current.supersededBy) ||
+					(current.state === "closed" && current.continuedIn) ||
 					(notice && !("failureKind" in notice))) &&
 				current.agentId === agentId &&
 				current.backendProfileId === backendProfileId &&

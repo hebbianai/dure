@@ -1,6 +1,6 @@
 import { switchAccountArgs } from "./run-account-target.mjs";
 import { dureCommandLine, quoteArgument } from "./dure-command-line.mjs";
-import { isConversationAgent } from "./contracts/conversation-writer-reasons.mjs";
+import { CONVERSATION_WRITER_REASONS, isConversationAgent } from "./contracts/conversation-writer-reasons.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { nameOrShortId, shortId } from "./short-id.mjs";
 
@@ -19,6 +19,8 @@ export const holderLabel = ({ agentId, name }) => name === agentId ? agentId : `
 export const supersededMessage = (holder) =>
   `This run is superseded. Agent ${holderLabel(holder)} now runs this conversation.`;
 
+export const continuedMessage = (agent) => `This conversation continued in ${holderLabel(agent)}.`;
+
 export const openHolder = (holder, { backendId }) =>
   `Open: ${runCommandLine({ selector: holder.agentId, backendId }, "open")} --space <space-id>`;
 
@@ -26,7 +28,7 @@ export const formatSupersededRefusal = (report, reference) =>
   withAgentId([`${reference.name}: ${report.error.message}`, openHolder(report.supersededBy, reference)], reference).join("\n");
 
 export function supersededRefusal(observation) {
-  const supersededBy = namedAgent(observation.supersededBy);
+  const supersededBy = observation.state === "stable" ? namedAgent(observation.supersededBy) : undefined;
   return supersededBy && { ok: false, state: "refused", supersededBy,
     // Refusal harm (repeat): resuming or switching a superseded run record starts a second live agent on the same provider conversation.
     error: { code: "conversation_session_running", message: supersededMessage(supersededBy) } };
@@ -62,9 +64,13 @@ export const runCommandLine = ({ selector, backendId }, action, ...options) =>
 /** A backend's text as a sentence, for words that follow it. */
 export const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
 
-/** An error for text. Messages are composed with the exact Agent ID. */
-export const namedMessage = (message, { agentId, selector }) =>
-  agentId ? message.replaceAll(agentId, quoteArgument(selector)) : message;
+/** Only replace references to the selected Agent. A writer conflict
+ * names the other Agent, whose name could itself contain the selected ID. */
+export function namedMessage(error, { agentId, selector }, fallback) {
+  const message = error.message ?? fallback;
+  return agentId && !CONVERSATION_WRITER_REASONS.includes(error.remoteCode ?? error.code)
+    ? message.replaceAll(agentId, quoteArgument(selector)) : message;
+}
 
 /** Whether `line` carries `agentId`: whole, or as `show` gives it as one
  * word of a command, since a Session line shows the same short ID. */

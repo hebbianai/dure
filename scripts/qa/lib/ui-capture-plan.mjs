@@ -52,7 +52,7 @@ const chatContext = {
 
 const chatWake = {
   page: "scripts/qa/chat-next-turn-settings.fixture.html",
-  scenes: ["held", "continued"],
+  scenes: ["held", "continued", "continued-unsent"],
   about: "A Chat waiting for another Agent and one continued in that Agent",
 };
 

@@ -938,8 +938,11 @@ describe("AgentChatSessionController", () => {
 			await vi.waitFor(() =>
 				expect(controller.getSnapshot().phase).toBe("ready"),
 			);
-			await controller.queueMessage("late edit");
+			const text = "late edit".repeat(120);
+			await controller.queueMessage(text);
 			const id = controller.getSnapshot().queuedMessages[0].clientMessageId;
+			expect(await controller.readQueuedMessage(id)).toBe(text);
+			expect(fixture.transport.cancelQueuedTurn).not.toHaveBeenCalled();
 			const receipt = await fixture.transport.cancelQueuedTurn(
 				{
 					schemaVersion: 1,
@@ -959,6 +962,7 @@ describe("AgentChatSessionController", () => {
 			await vi.waitFor(() =>
 				expect(controller.getSnapshot().pendingQueueEdits).toHaveLength(1),
 			);
+			expect(await controller.readQueuedMessage(id)).toBe(text);
 			storedSubmissions.delete(agentChatSubmissionKey(input));
 			changed();
 			await vi.waitFor(() =>

@@ -251,8 +251,12 @@ describe("headless runtime command", () => {
       conversationHolderSessionId: "session-held",
       conversationHolder: { agentId: "agent-2", name: "Review $(next)" },
     };
+    const context = {
+      resolveBackend: async () => ({ profile: { id: "selected" } }),
+      loadAgentList: () => ({ state: "available", agents: [{ id: "agent-2", name: result.conversationHolder.name }] }),
+    };
     const get = (changes) => collectAgentRuntimeCommand({
-      args: ["get", "agent-1"], resolveBackend: async () => ({ profile: { id: "selected" } }),
+      ...context, args: ["get", "agent-1"],
       requestBackend: async () => ({ result: { ...result, ...changes } }),
     });
     const report = await get();
@@ -267,7 +271,13 @@ describe("headless runtime command", () => {
     const refused = (details) => remoteRefusalDetails({ id: "selected" }, {
       code: "hmux_managed_conversation_writer_conflict", message: "private", details,
     });
-    expect(refused(result).remoteMessage).toBe(report.heldWake.message);
+    // The transport has no name registry. The CLI can select by name once it checks its own list.
+    expect(refused(result).remoteMessage).toContain("dure stop agent-2 --backend selected");
+    const wake = await collectAgentRuntimeCommand({
+      ...context, args: ["wake", "agent-1"], expectedRevision: 3, operationId: "hibernate-1",
+      requestBackend: async () => { throw new BackendTransportError("backend_transport_remote_error", { details: refused(result) }); },
+    });
+    expect(wake.error.message).toBe(report.heldWake.message);
     expect(refused({ ...result, conversationHolderSessionId: "bad\nidentity" }).remoteMessage).toBeUndefined();
     for (const conversationHolder of [undefined, { agentId: "agent-2", name: "bad\nname" },
       { agentId: "invalid ID", name: "Review" }, { agentId: "agent-1", name: "Self" }]) {
@@ -275,8 +285,24 @@ describe("headless runtime command", () => {
       expect(fallback.heldWake.message).toBe("Another session is using this conversation. This agent continues once it stops.");
       expect(refused({ ...result, conversationHolder }).remoteMessage).toBe(fallback.heldWake.message);
     }
-    expect((await get({ conversationHolder: { agentId: "agent-2", name: "--quiet" } })).heldWake.message)
+    result.conversationHolder.name = "--quiet";
+    expect((await get()).heldWake.message)
       .toContain("dure stop --backend selected -- --quiet");
+  });
+
+  it("shows where a stopped Agent's conversation continued without claiming it still runs", async () => {
+    const result = { schemaVersion: 1, state: "closed", agentId: "agent-1", stage: "stopped", closedBy: "runtime_stop",
+      operationId: "stop-1", projectionContext: agentRuntimeProjectionContext(),
+      source: { selectionRevision: 3, interactionProfile: "structured_protocol" },
+      continuedIn: { agentId: "agent-2", name: "New Agent" } };
+    const report = await collectAgentRuntimeCommand({
+      args: ["get", "agent-1"], resolveBackend: async () => ({ profile: { id: "selected" } }),
+      requestBackend: async () => ({ result }),
+    });
+    const text = formatAgentRuntimeCommand(report);
+    expect(text).toContain("This conversation continued in New Agent");
+    expect(text).toContain("dure runs open agent-2 --backend selected");
+    expect(text).not.toMatch(/now runs|superseded|dure stop/);
   });
 
   it.each(["local", "ssh"])("uses journal-fenced hibernate and wake over %s without a second cleanup path", async (kind) => {

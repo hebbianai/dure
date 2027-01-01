@@ -20,7 +20,7 @@ export function isConversationAgent(value) {
 
 /** The same hold on a wake, whether reported by inspection or a refusal.
  * An older backend reports only a session. Keep it for details, never as a stop selector. */
-export function heldWake(value, backendId) {
+export function heldWake(value, backendId, selectsHolder) {
   const { conversationHolderSessionId: sessionId, conversationHolder: holder, agentId } = value ?? {};
   if (!isHmuxOpaqueId(sessionId)) return undefined;
   const [code] = CONVERSATION_WRITER_REASONS;
@@ -29,8 +29,11 @@ export function heldWake(value, backendId) {
   }
   const { name } = holder;
   const backend = isDureBackendProfileIdV1(backendId) ? ["--backend", backendId] : [];
-  const stop = name.startsWith("-") || name === "help"
-    ? ["stop", ...backend, "--", name] : ["stop", name, ...backend];
+  // A display name can itself be another Agent's ID. Only suggest it
+  // where the client's own selector finds this Agent alone.
+  const selector = name !== agentId && selectsHolder?.(holder) ? name : holder.agentId;
+  const stop = selector.startsWith("-") || selector === "help"
+    ? ["stop", ...backend, "--", selector] : ["stop", selector, ...backend];
   return { code, sessionId, holder: { agentId: holder.agentId, name },
     message: `${name} is using this conversation. This agent continues once ${name} stops.\nStop: ${dureCommandLine(stop)}` };
 }

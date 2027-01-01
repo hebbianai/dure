@@ -194,7 +194,7 @@ it("opens the named writer in Work and offers to remove only the superseded Chat
 		} })
 		.mockResolvedValueOnce({ ...wire, result: {
 			...projection, state: "closed", stage: "stopped", operationId: "stop-1",
-			closedBy: "runtime_stop", supersededBy: conversationHolder,
+			closedBy: "runtime_stop", continuedIn: conversationHolder,
 			source: { selectionRevision: 1, interactionProfile: "structured_protocol", launchSelection: { permissionMode: "default" } },
 		} });
 	const client = createDureAgentRuntimeClient({ invokeCommand });

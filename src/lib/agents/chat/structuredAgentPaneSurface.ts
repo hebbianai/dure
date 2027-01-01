@@ -539,7 +539,7 @@ function parseRuntimeRepair(
 			"change",
 			"conversationHolderSessionId",
 			"conversationHolder",
-			"supersededBy",
+			"continuedIn",
 			"cause",
 			"check",
 			"account",
@@ -567,8 +567,8 @@ function parseRuntimeRepair(
 			(!safeOpaqueId(candidate.conversationHolderSessionId) || candidate.steps.length > 0)) ||
 		(candidate.conversationHolder !== undefined &&
 			(!candidate.conversationHolderSessionId || !isConversationAgent(candidate.conversationHolder))) ||
-		(candidate.supersededBy !== undefined &&
-			(candidate.conversationHolderSessionId || !isConversationAgent(candidate.supersededBy) || candidate.steps.length > 0)) ||
+		(candidate.continuedIn !== undefined &&
+			(candidate.conversationHolderSessionId || !isConversationAgent(candidate.continuedIn) || candidate.steps.length > 0)) ||
 		candidate.steps.length > AGENT_RUNTIME_REPAIR_STEPS.length ||
 		!candidate.steps.every((step) => oneOf(AGENT_RUNTIME_REPAIR_STEPS, step)) ||
 		typeof candidate.resuming !== "boolean" ||
@@ -583,7 +583,7 @@ function parseRuntimeRepair(
 			conversationHolderSessionId: candidate.conversationHolderSessionId,
 		}),
 		...(candidate.conversationHolder && { conversationHolder: candidate.conversationHolder }),
-		...(candidate.supersededBy && { supersededBy: candidate.supersededBy }),
+		...(candidate.continuedIn && { continuedIn: candidate.continuedIn }),
 		cause: candidate.cause,
 		check: candidate.check as string | null,
 		account: candidate.account as string | null,

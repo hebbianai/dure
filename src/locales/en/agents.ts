@@ -345,6 +345,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.queuedWaitingFor": "{count} messages waiting, the oldest for {duration}",
 	"agents.chat.queuedUntilRunning": "Sends once this session runs again",
 	"agents.chat.queuedRemove": "Discard queued message",
+	"agents.chat.unsent": "Unsent messages",
+	"agents.chat.discardDraft": "Discard draft",
 	"agents.chat.composerLabel": "Message the agent",
 	"agents.chat.composerPlaceholder": "Ask the agent…",
 	"agents.chat.connecting": "Connecting to Chat…",

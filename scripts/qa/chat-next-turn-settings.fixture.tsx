@@ -23,7 +23,7 @@ import "@/index.css";
 const scene = new URLSearchParams(location.search).get("scene") ?? "waiting";
 const claudeScene = scene.startsWith("claude-");
 const contextScene = scene.startsWith("context-");
-const wakeScene = scene === "held" || scene === "continued";
+const wakeScene = scene === "held" || scene.startsWith("continued");
 const queueScene = scene.startsWith("queue-");
 const turnRunning =
 	queueScene ||
@@ -165,8 +165,8 @@ if (contextScene && scene !== "context-none") {
 }
 
 const queuedMessages: AgentQueuedInputV1[] = [];
-if (queueScene) {
-	const count = scene === "queue-notice" ? 12 : Number(scene.split("-")[1]);
+if (queueScene || scene === "continued-unsent") {
+	const count = scene === "continued-unsent" ? 1 : scene === "queue-notice" ? 12 : Number(scene.split("-")[1]);
 	const since = Date.now() - 5 * 60_000;
 	for (let i = 0; i < count; i++) {
 		const clientMessageId = `follow-up-${i}`;
@@ -329,7 +329,7 @@ const wake = {
 	openHolder: () => {},
 	...(scene === "held"
 		? { conversationHolderSessionId: "session-0123456789abcdef0123456789abcdef", conversationHolder: holder }
-		: { supersededBy: holder, removeSource: () => {} }),
+		: { continuedIn: holder, removeSource: () => {} }),
 };
 
 function Pane() {

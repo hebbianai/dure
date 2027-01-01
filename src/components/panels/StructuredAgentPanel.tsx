@@ -765,14 +765,14 @@ export function StructuredAgentPanel({
 					return;
 				case "open_conversation_holder": {
 					const notice = runtimeRepair?.presentation;
-					const holder = notice?.conversationHolder ?? notice?.supersededBy;
+					const holder = notice?.conversationHolder ?? notice?.continuedIn;
 					if (holder?.agentId !== command.holderId) throw new StructuredAgentPaneRefusal();
 					if (largeView) await bringWindowForward();
 					await openConversationAgent(holder.agentId, profile.backendProfileId, revealAgent);
 					return;
 				}
 				case "remove_superseded_agent":
-					if (runtimeRepair?.presentation.supersededBy?.agentId !== command.holderId)
+					if (runtimeRepair?.presentation.continuedIn?.agentId !== command.holderId)
 						throw new StructuredAgentPaneRefusal();
 					if (largeView) await bringWindowForward();
 					openAgentRemovalDialog(agent);

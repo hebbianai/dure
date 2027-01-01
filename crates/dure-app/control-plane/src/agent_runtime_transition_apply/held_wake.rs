@@ -12,10 +12,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 #[derive(Default)]
-pub(crate) struct HeldWakes(Mutex<BTreeMap<OperationIdV1, Blocked>>);
+pub(crate) struct HeldWakes(Mutex<BTreeMap<AgentIdV1, Blocked>>);
 
-#[derive(Default)]
+impl HeldWakes {
+    pub(crate) fn forget(&self, agent: &AgentIdV1) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|mut recorded| recorded.remove(agent).is_some())
+    }
+}
+
 struct Blocked {
+    operation: OperationIdV1,
     revision: i64,
     holder: Option<ManagedCreateReconcileRequest>,
     logged: BTreeSet<(&'static str, Option<String>)>,
@@ -62,6 +70,45 @@ fn cause(code: &str) -> &'static str {
     .into_iter()
     .find(|known| *known == code)
     .unwrap_or("target_start_failed")
+}
+
+/// Check pre-upgrade launches once per requested wake. Once an attempt has
+/// been observed, any new resume ends the wake in its launch transaction.
+pub(super) async fn already_continued(
+    state: &ServiceState,
+    step: &AgentRuntimeTransitionRecordV1,
+) -> Result<bool, String> {
+    let agent = &step.intent.source.agent_id;
+    if step.intent.target_interaction_profile != AgentInteractionProfileV1::StructuredProtocol
+        || !matches!(
+            step.deferred_target,
+            Some(dure_app::AgentRuntimeDeferredTargetV1::Requested { .. })
+        )
+        || state
+            .held_wakes
+            .0
+            .lock()
+            .is_ok_and(|seen| seen.get(agent).is_some_and(|entry| entry.matches(step)))
+    {
+        return Ok(false);
+    }
+    if state
+        .store
+        .reconcile_chat_wake(step)
+        .await
+        .map_err(store_error)?
+    {
+        state.held_wakes.forget(agent);
+        crate::agent_runtime_changes::announce(state, agent).await;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+impl Blocked {
+    fn matches(&self, step: &AgentRuntimeTransitionRecordV1) -> bool {
+        self.operation == step.intent.operation_id && self.revision == step.journal_revision
+    }
 }
 
 pub(super) async fn watch<T>(
@@ -120,12 +167,15 @@ fn note(
     let Ok(mut recorded) = state.held_wakes.0.lock() else {
         return;
     };
-    let seen = recorded.entry(operation.clone()).or_default();
-    if seen.revision != step.journal_revision {
-        *seen = Blocked {
-            revision: step.journal_revision,
-            ..Default::default()
-        };
+    let fresh = || Blocked {
+        operation: operation.clone(),
+        revision: step.journal_revision,
+        holder: None,
+        logged: BTreeSet::new(),
+    };
+    let seen = recorded.entry(agent.clone()).or_insert_with(fresh);
+    if !seen.matches(step) {
+        *seen = fresh();
     }
     // A pending launch can later name a writer. Keep each distinct
     // diagnosis once even when two failures alternate on the same step.
@@ -146,9 +196,7 @@ fn note(
 }
 
 pub(super) fn clear(state: &ServiceState, step: &AgentRuntimeTransitionRecordV1) {
-    if let Ok(mut recorded) = state.held_wakes.0.lock()
-        && recorded.remove(&step.intent.operation_id).is_some()
-    {
+    if state.held_wakes.forget(&step.intent.source.agent_id) {
         state
             .agent_runtime_changes
             .announce(&step.intent.source.agent_id);
@@ -200,9 +248,11 @@ async fn owner(
                 .as_deref()
                 == Some(session)
             && state.store.agent(&id).await.ok()??.workspace_id.as_str() == workspace
-            && found.replace(id).is_some()
         {
-            return None;
+            if found.is_some() {
+                return None;
+            }
+            found = Some(id);
         }
     }
     found
@@ -214,8 +264,8 @@ pub(super) async fn holder(
 ) -> Option<Holder> {
     let seen = {
         let recorded = state.held_wakes.0.lock().ok()?;
-        let blocked = recorded.get(&step.intent.operation_id)?;
-        if blocked.revision != step.journal_revision {
+        let blocked = recorded.get(&step.intent.source.agent_id)?;
+        if !blocked.matches(step) {
             return None;
         }
         blocked.holder.clone()?
@@ -253,6 +303,9 @@ pub(super) async fn continued_in(
         .agent_runtime_transition(&stopped.operation_id)
         .await
         .ok()??;
+    if !step.conversation_continued() {
+        return None;
+    }
     let operation = step.superseded_by_operation_id?;
     let receipt = state.store.agent_spawn_receipt(&operation).await.ok()??;
     let next = receipt.plan.agent_id;
