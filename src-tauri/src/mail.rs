@@ -58,6 +58,7 @@ struct Owner {
 #[derive(Default)]
 pub(crate) struct Mail {
     owner: Mutex<Option<Owner>>,
+    retry: tokio::sync::Notify,
     requests: Arc<Mutex<writes::Requests>>,
     remote: Mutex<BTreeMap<server::Server, Arc<Mutex<writes::Requests>>>>,
 }
@@ -66,6 +67,63 @@ pub(crate) fn start(app: &AppHandle) {
     if relay::supported() {
         relay::start(app.clone());
         server::start(app.clone());
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                let owner = app.clone();
+                // Retry only the local index. Never replay a command, token
+                // exchange or provider revocation in the background.
+                app.state::<Mail>()
+                    .retry_restrictions(move || with_accounts(&owner, Accounts::save_restrictions))
+                    .await;
+            }
+        });
+    }
+}
+
+impl Mail {
+    async fn retry_restrictions(&self, save: impl Fn() -> Result<()> + Clone + Send + 'static) {
+        self.retry.notified().await;
+        retry_store(Duration::from_secs(1), save).await;
+    }
+
+    fn track_restrictions<T, S: accounts::Vault>(
+        &self,
+        accounts: &mut Accounts<S>,
+        action: impl FnOnce(&mut Accounts<S>) -> Result<T>,
+        changed: impl FnOnce(&Accounts<S>, bool),
+    ) -> Result<T> {
+        let before = accounts.last_revision;
+        let was_pending = accounts.pending_restrictions();
+        let result = action(accounts);
+        if accounts.last_revision != before {
+            let pending = accounts.pending_restrictions();
+            if !was_pending && pending {
+                self.retry.notify_one();
+            }
+            changed(accounts, was_pending && !pending);
+        }
+        result
+    }
+}
+
+// A locked store is neither an empty grant list nor a successful save.
+// Sleep outside the owner lock and keep system calls off the executor.
+async fn retry_store<T: Send + 'static>(
+    mut delay: Duration,
+    operation: impl Fn() -> Result<T> + Clone + Send + 'static,
+) -> T {
+    loop {
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        let attempt = operation.clone();
+        if let Ok(Ok(value)) =
+            tokio::task::spawn_blocking(move || crate::keystore::without_prompts(attempt)).await
+        {
+            return value;
+        }
+        delay = (delay * 2).clamp(Duration::from_secs(1), Duration::from_secs(60));
     }
 }
 
@@ -99,15 +157,17 @@ fn access<T>(
         });
     }
     let accounts = &mut guard.as_mut().ok_or(STORAGE)?.accounts;
-    let before = accounts.last_revision;
-    let result = f(accounts);
-    if accounts.last_revision != before {
+    state.track_restrictions(accounts, f, |accounts, saved| {
         writes::revalidate(app, accounts);
         server::changed();
-        notify();
+        if saved {
+            // Even an unrelated renewal can publish the restricted index.
+            relay::changed();
+        } else {
+            notify();
+        }
         let _ = app.emit("mail-connections-changed", ());
-    }
-    result
+    })
 }
 
 fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
@@ -681,24 +741,9 @@ pub(crate) async fn mail_project(
         return Err("unavailable");
     }
     settings(app, webview, move |app| {
-        with_accounts(app, |book| {
-            let row = book.find(&id)?;
-            if row.removing || row.unsaved || (allow && !row.service.is_mail() && row.needs_sign_in)
-            {
-                return Err(STORAGE);
-            }
-            if allow {
-                book.edit(&id, |row| {
-                    row.projects.insert(project);
-                })
-            } else {
-                book.restrict(&id, |row| {
-                    row.projects.remove(&project);
-                })
-            }
-        })?;
+        with_accounts(app, |book| book.set_project(&id, project, allow))?;
         if !allow {
-            let _ = with_accounts(app, |book| book.save_restrictions(&id));
+            let _ = with_accounts(app, Accounts::save_restrictions);
         }
         Ok(SettingsOutcome::Ok)
     })

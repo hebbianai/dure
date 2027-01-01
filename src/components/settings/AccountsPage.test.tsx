@@ -840,6 +840,49 @@ describe("AccountsPage sign-in state", () => {
 		}
 	});
 
+	it.each(["same menu", "other menu", "other button"])("preserves focus on the %s immediately after Cancel", async (target) => {
+		const dir = "/accounts/codex-reopen";
+		useStore.setState({ accounts: [
+			{ id: "other", provider: "codex", name: "Other", dir: "/accounts/codex-other" },
+			{ id: "studio", provider: "codex", name: "Studio", dir },
+		] });
+		vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? "auto" : null);
+		setLang("en");
+		try {
+			render(<AccountsPage />);
+			const row = within(screen.getByRole("radio", { name: /Studio/ }));
+			await row.findByText(/Codex may keep this login/);
+			const title = t("settings.accounts.actionsMenu");
+			const trigger = row.getByTitle(title);
+			const other = within(screen.getByRole("radio", { name: /Other/ })).getByTitle(title);
+			fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+			fireEvent.click(await screen.findByRole("menuitem", { name: "Sign in again" }));
+			const dialog = await screen.findByRole("alertdialog");
+			fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+			// Claim focus before Radix runs the dialog's deferred close autofocus.
+			if (target === "other button") other.focus();
+			else fireEvent.pointerDown(target === "same menu" ? trigger : other, { button: 0, ctrlKey: false });
+			const menu = target === "other button" ? null : await screen.findByRole("menu");
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+			if (!menu) {
+				expect(document.activeElement).toBe(other);
+				return;
+			}
+			expect(menu.isConnected).toBe(true);
+			expect(screen.getByRole("menu")).toBe(menu);
+			if (target === "same menu") {
+				fireEvent.click(within(menu).getByRole("menuitem", { name: "Sign in again" }));
+				expect(await screen.findByRole("alertdialog")).toBeTruthy();
+			}
+		} finally {
+			setLang("ko");
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
 	it("leaves no address placeholder above a warning when the identity lookup fails", async () => {
 		const dir = "/accounts/codex-no-address";
 		useStore.setState({ accounts: [{ id: "studio", provider: "codex", name: "Studio", dir }] });

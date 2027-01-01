@@ -428,7 +428,7 @@ impl<S: Vault> Accounts<S> {
     // index (the owner holds the app-home lock for this session).
     fn commit(
         &mut self,
-        accounts: Vec<Account>,
+        mut accounts: Vec<Account>,
         saved: bool,
         retire: Option<Credential>,
     ) -> Result<()> {
@@ -458,6 +458,12 @@ impl<S: Vault> Accounts<S> {
             }
             index.retired.retain(|key| key.remove(&self.store).is_err());
             self.current.retired = index.retired;
+            // Every durable commit includes all restrictions. Only the
+            // successful add can make the remaining grants active again.
+            for row in accounts.iter_mut().filter(|row| row.unsaved) {
+                row.unsaved = false;
+                row.revision = self.last_revision + 1;
+            }
         }
         self.current.accounts = accounts;
         self.last_revision += 1;
@@ -568,7 +574,6 @@ impl<S: Vault> Accounts<S> {
         old: Option<Account>,
         token: Zeroizing<Vec<u8>>,
     ) -> Result<()> {
-        let mut rows = self.rows().to_vec();
         if old.as_ref().is_some_and(|previous| previous.id == row.id) {
             row.credential = Credential::new(random_id()?, &token);
         }
@@ -594,6 +599,7 @@ impl<S: Vault> Accounts<S> {
             return Err(STORAGE);
         }
         let saved = !row.temporary;
+        let mut rows = self.rows().to_vec();
         rows.retain(|a| old.as_ref().is_none_or(|previous| a.id != previous.id));
         rows.push(row);
         let retire = old
@@ -635,7 +641,7 @@ impl<S: Vault> Accounts<S> {
     }
 
     // Automatic expiry must not interrupt a different tool on this
-    // connection. On a storage failure disable the connection until Retry.
+    // connection. On a storage failure disable the connection until the save succeeds.
     pub fn expire_rules(
         &mut self,
         id: &ConnectionIdV1,
@@ -647,6 +653,29 @@ impl<S: Vault> Accounts<S> {
         let saved = !row.temporary;
         self.commit(rows, saved, None).inspect_err(|_| {
             let _ = self.restrict(id, |row| row.rules.retain(|r| !stale(r)));
+        })
+    }
+
+    pub fn set_project(
+        &mut self,
+        id: &ConnectionIdV1,
+        project: Project,
+        allow: bool,
+    ) -> Result<()> {
+        let row = self.find(id)?;
+        if row.removing {
+            return Err(STORAGE);
+        }
+        if !allow {
+            return self.restrict(id, |row| {
+                row.projects.remove(&project);
+            });
+        }
+        if row.unsaved || (!row.service.is_mail() && row.needs_sign_in) {
+            return Err(STORAGE);
+        }
+        self.edit(id, |row| {
+            row.projects.insert(project);
         })
     }
 
@@ -662,7 +691,7 @@ impl<S: Vault> Accounts<S> {
         })?;
         // As with switching off a project, a failed save leaves the account
         // disabled with Retry available in Settings.
-        let _ = self.save_restrictions(id);
+        let _ = self.save_restrictions();
         Ok(())
     }
 
@@ -697,9 +726,13 @@ impl<S: Vault> Accounts<S> {
         Ok(())
     }
 
-    pub fn save_restrictions(&mut self, id: &ConnectionIdV1) -> Result<()> {
-        if self.find(id)?.unsaved {
-            self.edit(id, |row| row.unsaved = false)?;
+    pub fn pending_restrictions(&self) -> bool {
+        self.rows().iter().any(|row| row.unsaved)
+    }
+
+    pub fn save_restrictions(&mut self) -> Result<()> {
+        if self.pending_restrictions() {
+            self.commit(self.rows().to_vec(), true, None)?;
         }
         Ok(())
     }
@@ -713,8 +746,9 @@ impl<S: Vault> Accounts<S> {
     }
 
     pub fn persist_restriction(&mut self, id: &ConnectionIdV1) -> Result<Service> {
-        self.save_restrictions(id)?;
-        Ok(self.find(id)?.service)
+        let service = self.find(id)?.service;
+        self.save_restrictions()?;
+        Ok(service)
     }
 
     pub fn revocation(&self, id: &ConnectionIdV1) -> Result<Option<Zeroizing<Vec<u8>>>> {
