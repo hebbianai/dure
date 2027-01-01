@@ -209,6 +209,10 @@ async function publish(folder, auth, canceled, sleep, errorOutput) {
   return false;
 }
 
+/** The settings of Codex's that can start programs: `CODEX_FILES` of the
+ * backend's `kept_settings.rs`, which a test compares. */
+export const CODEX_SETTINGS = ["config.toml", "hooks.json"];
+
 /** Closes what an account on Windows uses to other accounts, or throws. */
 function closeAccount(places) {
   for (const [path, how] of places) {
@@ -243,7 +247,7 @@ function makeHome(home, environment, homeDirectory) {
       // Closing a folder ends the access a file brought along from another one,
       // so what lies in it is judged first.
       [accounts, { readable: true }], [home, { readable: true }],
-      [join(home, "config.toml"), { file: true, readable: true }],
+      ...CODEX_SETTINGS.map((name) => [join(home, name), { file: true, readable: true }]),
       [join(home, "auth.json"), { file: true }], [home],
     ]);
     if (fs.existsSync(home)) return false;
