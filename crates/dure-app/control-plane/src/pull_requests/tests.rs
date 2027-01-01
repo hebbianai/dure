@@ -339,6 +339,54 @@ pub(crate) fn checked(state: &str, head: &str) -> HeadPullRequest {
 }
 
 #[tokio::test]
+async fn expiring_a_watch_without_new_events_keeps_the_observer_alive() {
+    expire_watch(false).await;
+}
+
+#[tokio::test]
+async fn expiring_a_watch_does_not_hide_a_merge_in_the_same_wake() {
+    expire_watch(true).await;
+}
+
+async fn expire_watch(merge: bool) {
+    let (root, mut state, _, _) = crate::service_fixture::fixture(vec![]).await;
+    let forge = Arc::new(ScriptedForge::default());
+    state.pull_requests.forge = forge.clone();
+    let mut observer = PullRequestObserver::default();
+    let now = crate::now_ms().unwrap();
+    for (branch, number) in [("old", 11), ("current", 12)] {
+        let mut run = branch_run(branch, "/repo", branch, now - MINUTE);
+        run.checkout_path = root.path().to_string_lossy().into_owned();
+        observer.runs.insert(run.run.clone(), run);
+        forge.show(branch, pull_request(number, None));
+    }
+    observer.next_ask_ms = Some(0);
+    wake(&state, &mut observer).await;
+    assert_eq!(observer.events.len(), 2);
+
+    // Advance the old Run past the watch window and make the next poll due.
+    let old = OperationIdV1::new("old").unwrap();
+    observer.runs.get_mut(&old).unwrap().started_at_ms = now - WATCH_WINDOW_MS - 1;
+    observer.schedules.clear();
+    if merge {
+        let at = chrono::DateTime::from_timestamp_millis(now)
+            .unwrap()
+            .to_rfc3339();
+        forge.show("current", pull_request(12, Some(&at)));
+    }
+    wake(&state, &mut observer).await;
+    assert!(!observer.runs.contains_key(&old));
+    assert_eq!(observer.events.len(), 1 + usize::from(merge));
+    let current = observer.runs.values().next().unwrap();
+    assert_eq!(
+        state
+            .agent_unfinished
+            .worktree_generation(&current.agent_id),
+        u64::from(merge)
+    );
+}
+
+#[tokio::test]
 async fn an_opening_already_stored_for_an_expired_run_keeps_the_merge_watched() {
     let root = TempDir::new().unwrap();
     let first = branch_run("first", "/app/.git", "agent/fix", T0);
