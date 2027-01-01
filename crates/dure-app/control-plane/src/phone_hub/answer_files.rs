@@ -447,10 +447,10 @@ fn of_git_bash(path: &Path) -> Option<PathBuf> {
     is_drive.then(|| Path::new(&format!("{drive}:\\")).join(parts.as_path()))
 }
 
-/// `folder` by the names the disk keeps: Windows gives `%TEMP%`, and with it a
-/// project in there, with a short one (`PERSON~1`) where the account's is long. Nothing else may differ. Where
-/// a link leads to it, it stays as it is, and the walk refuses the link. That it
-/// may only get longer also keeps out a link that is put there meanwhile.
+/// `folder` by the names the disk keeps: where the account's name is long,
+/// Windows gives `%TEMP%`, and with it a project in there, with a short one
+/// (`PERSON~1`). Only short names may differ. Where a link leads to it, it stays
+/// as it is, and the walk refuses the link.
 fn in_full(folder: &Path) -> PathBuf {
     let is_no_link = |folder: &Path| Entry::at(folder).is_ok_and(|entry| !entry.is_link());
     let only_longer = |kept: &PathBuf| {
