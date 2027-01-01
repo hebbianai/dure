@@ -1872,7 +1872,7 @@ where
     }
 
     /// `resolve`, keeping what an unavailable credential lacked.
-    async fn resolve_with_detail(
+    pub async fn resolve_with_detail(
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
