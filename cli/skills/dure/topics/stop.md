@@ -40,7 +40,7 @@ removed through its Run record on the backend selected by `--backend ID`,
 `DURE_BACKEND_PROFILE` or the local backend; select it by Agent ID, operation ID
 or Run name from `dure runs list` or `dure schedule runs`. A saved stop that
 names an earlier runtime generation is planned again before it is applied.
-`dure hmux stop` is another name for `dure stop`. Do not inject `/exit` or kill a PID to bypass `dispatch.stop`.
+`dure hmux stop` is another name for `dure stop`. Do not inject `/exit` or kill a PID to bypass Dure's stop or removal.
 Read `dure remove --help` and `dure stop --help` for options. Exit 0 with `ok: true` confirms the stop or removal;
 after an uncertain response, retry the same Agent ID to reconcile the saved stop.
 Stopping an Agent does not submit a completion report for its assigned work.

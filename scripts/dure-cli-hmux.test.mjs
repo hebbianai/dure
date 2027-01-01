@@ -147,13 +147,12 @@ function homeWithServer(prefix, port, token, capabilities) {
 // DURE_FAKE_BACKEND_STALE_PLAN=1 the journal starts with a saved plan that
 // names an earlier runtime generation, which apply refuses as stale. Each
 // backend request is logged as one JSON line.
-function scheduledRunBackendFixture(appPort, { supportsStopKeep = false } = {}) {
+function scheduledRunBackendFixture(appPort, { extraCapabilities = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-stop-run-record-"));
   temporaryRoots.push(root);
   if (appPort !== undefined) writeServerConfig(root, appPort, "stop-token");
   const capabilities = ["agent_spawn.list", "dispatch.stop.apply", "dispatch.stop.preview", "dispatch.stop.status",
-    "schedule.occurrences", "schedule.runtime_observation_v1",
-    ...(supportsStopKeep ? ["agent_runtime.projection.inspect", "agent_runtime.stop"] : [])];
+    "schedule.occurrences", "schedule.runtime_observation_v1", ...extraCapabilities];
   writeFileSync(join(root, "backend-profiles.json"), JSON.stringify({
     schemaVersion: 1, kind: "dure.backend_profiles", profiles: [{
       id: "remote-a", default: true,
@@ -989,7 +988,7 @@ describe("Dure Hmux IDE CLI", () => {
       appCalled = true;
       respondJson(response, { ok: true });
     });
-    const root = scheduledRunBackendFixture(port, { supportsStopKeep: true });
+    const root = scheduledRunBackendFixture(port, { extraCapabilities: ["agent_runtime.projection.inspect", "agent_runtime.stop"] });
     const environment = isolatedEnvironment({ HOME: root.root, DURE_HOME: root.root, DURE_BACKEND_PROFILE: "remote-a",
       PATH: `${root.bin}:${process.env.PATH}`, DURE_FAKE_BACKEND_LOG: root.log });
     for (const args of [
@@ -1018,19 +1017,20 @@ describe("Dure Hmux IDE CLI", () => {
     expect(ops).not.toContain("dispatch.stop.preview");
     expect(ops).not.toContain("dispatch.stop.apply");
 
-    // An older backend without agent_runtime.stop refuses instead of falling back to removal.
-    const older = scheduledRunBackendFixture(port);
+    // An older backend that inspects runtime state but lacks agent_runtime.stop
+    // refuses at the stop step instead of falling back to removal.
+    const older = scheduledRunBackendFixture(port, { extraCapabilities: ["agent_runtime.projection.inspect"] });
     const refused = await runCli(["stop", "agent-scheduled-1", "--json"], isolatedEnvironment({
       HOME: older.root, DURE_HOME: older.root, DURE_BACKEND_PROFILE: "remote-a",
       PATH: `${older.bin}:${process.env.PATH}`, DURE_FAKE_BACKEND_LOG: older.log,
     }));
     expect(refused.code).toBe(1);
     expect(JSON.parse(refused.stdout)).toMatchObject({ apiVersion: "dure.agent-stop/v1", ok: false,
-      error: { code: "backend_transport_capability_missing" } });
+      agent: { id: "agent-scheduled-1", name: "nightly-review" },
+      error: { code: "backend_transport_profile_capability_missing" } });
     expect(appCalled).toBe(false);
     const olderOps = readFileSync(older.log, "utf8").trim().split("\n").map((line) => JSON.parse(line).operation);
-    expect(olderOps).not.toContain("dispatch.stop.preview");
-    expect(olderOps).not.toContain("dispatch.stop.apply");
+    expect(olderOps).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect"]);
   });
 
   it("prints stop and remove help without a running app", async () => {

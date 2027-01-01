@@ -46,23 +46,22 @@ function fixture({ capabilities = [], stop = { schemaVersion: 1, stopped: true }
 }
 
 describe("dure stop", () => {
-  it.each([["plain", {}], ["--keep", { keep: true }]])(
-    "ends the session and keeps the Agent (%s), with no notice or removal", async (_mode, mode) => {
-      const f = fixture();
-      const report = await f.collect("lead", mode);
-      expect(report).toEqual({ apiVersion: "dure.agent-stop/v1", ok: true, kept: true, agent: { id: "agent-lead", name: "lead" },
-        next: { resume: ["runs", "resume", "agent-lead", "--backend", "local", "--confirm-restart"],
-          remove: ["remove", "agent-lead", "--backend", "local", "--yes"] } });
-      expect(report).not.toHaveProperty("notice");
-      expect(report).not.toHaveProperty("stakeUnknown");
-      expect(f.requestBackend.mock.calls.at(-1)[1]).toMatchObject({ operation: "agent_runtime.stop",
-        body: { schemaVersion: 1, agentId: "agent-lead" } });
-      expect(f.operations()).not.toContain("dispatch.stop.preview");
-      expect(formatAgentStopReport(report, "lead")).toBe([
-        "lead stopped. The Agent is kept, with its manager, children, goal and unread messages.",
-        "Start it again: dure runs resume agent-lead --backend local --confirm-restart",
-        "Remove it: dure remove agent-lead --backend local --yes"].join("\n"));
-    });
+  it("ends the session and keeps the Agent, with no notice or removal", async () => {
+    const f = fixture();
+    const report = await f.collect("lead");
+    expect(report).toEqual({ apiVersion: "dure.agent-stop/v1", ok: true, kept: true, agent: { id: "agent-lead", name: "lead" },
+      next: { resume: ["runs", "resume", "agent-lead", "--backend", "local", "--confirm-restart"],
+        remove: ["remove", "agent-lead", "--backend", "local", "--yes"] } });
+    expect(report).not.toHaveProperty("notice");
+    expect(report).not.toHaveProperty("stakeUnknown");
+    expect(f.requestBackend.mock.calls.at(-1)[1]).toMatchObject({ operation: "agent_runtime.stop",
+      body: { schemaVersion: 1, agentId: "agent-lead" } });
+    expect(f.operations()).not.toContain("dispatch.stop.preview");
+    expect(formatAgentStopReport(report, "lead")).toBe([
+      "lead stopped. The Agent is kept, with its manager, children, goal and unread messages.",
+      "Start it again: dure runs resume agent-lead --backend local --confirm-restart",
+      "Remove it: dure remove agent-lead --backend local --yes"].join("\n"));
+  });
 
   it.each(["codex", "claude", "antigravity"])("offers a restart only for a resumable %s cloud thread", async (providerId) => {
     const receipt = succeededStructuredReceipt(request({ providerId, worktree: { kind: "cloud",

@@ -444,7 +444,7 @@ async fn a_stopped_lead_keeps_its_worker_and_hears_it_once_it_is_started_again()
     )
     .await;
     let director_session = current_generation(state, &director.plan.agent_id).await;
-    crate::workflow_tests::agent_manager_fixture::choose(
+    crate::workflow_tests::agent_manager_tests::choose(
         state,
         &[lead.as_str()],
         json!({ "agentId": director.plan.agent_id.as_str() }),

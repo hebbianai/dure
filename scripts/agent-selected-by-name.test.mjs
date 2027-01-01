@@ -62,9 +62,7 @@ describe("an Agent's name as a selector", () => {
 
 /** The commands whose effect can't be taken back, each on "fix-login". */
 const acts = (registry, requestApp, appServer) => ({
-  "stop --keep": (f) => collectAgentStop({ selector: "fix-login", keep: true, registry, requestApp, appServer,
-    requestBackend: f.requestBackend, resolveBackend: async () => f.backend }),
-  stop: (f) => collectAgentStop({ selector: "fix-login", registry, requestApp, appServer, requestBackend: f.requestBackend,
+  stop: (f) => collectAgentStop({ selector: "fix-login", registry, requestBackend: f.requestBackend,
     resolveBackend: async () => f.backend }),
   remove: (f) => collectAgentRemoval({ selector: "fix-login", registry, requestApp, appServer, requestBackend: f.requestBackend,
     resolveBackend: async () => f.backend }),
