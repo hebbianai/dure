@@ -10,6 +10,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dure_provider_adapter::program_files;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{Notify, mpsc, watch};
@@ -72,7 +73,11 @@ impl Supervision {
         // The provider starts in a folder of its own, so nothing it writes
         // beside its login lands in a person's folder.
         let workspace = tempfile::tempdir().map_err(|_| unavailable())?;
-        let mut command = tokio::process::Command::new(&launch.executable);
+        let path = hebbian_bounded_process::person_launch::search_path();
+        let mut command = tokio::process::Command::from(
+            program_files::command(&launch.executable, path.as_deref())
+                .map_err(|_| unavailable())?,
+        );
         crate::provider_executable::apply_provider_environment(&mut command, &launch.environment);
         if let Some(account) = &launch.account {
             command.args(account.invocation.arguments(&account.directory));
