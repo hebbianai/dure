@@ -430,7 +430,17 @@ fn a_phone_brought_to_the_team_link_is_cut_off_and_not_told_it_was_removed() {
         },
     };
     let reads = [HubRequest::Catalog, HubRequest::LaunchOffer];
-    for request in reads.into_iter().chain([key_answer, folder_answer]) {
+    let server_key = HubRequest::ServerKeyV1 {
+        public_key: Some(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ"
+                .parse()
+                .unwrap(),
+        ),
+    };
+    for request in reads
+        .into_iter()
+        .chain([key_answer, folder_answer, server_key])
+    {
         let mut tls = hosted.session();
         let hello = hello::encode_hello_for(&paired, request).unwrap();
         tls.write_all(&hello).and_then(|()| tls.flush()).unwrap();

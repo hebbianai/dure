@@ -170,6 +170,7 @@ pub(super) struct ServedHub<'a> {
     pub push: Option<&'a super::push::PushService>,
     /// The one-time codes this hub drew. None: it draws none.
     pub codes: Option<&'a PairingCodes>,
+    pub server_keys: bool,
     /// The removed phones that have not heard so.
     pub untold: Option<&'a super::untold::Untold>,
     /// The notices its phones may read. None: it keeps none, and a phone's
@@ -282,6 +283,7 @@ pub struct HubServices {
     pub(crate) push: Option<Arc<super::push::PushService>>,
     /// The one-time codes this hub drew.
     pub(crate) codes: Option<Arc<PairingCodes>>,
+    pub(crate) server_keys: bool,
     /// The removed phones that have not heard so.
     pub(crate) untold: Option<Arc<super::untold::Untold>>,
     /// The notices its phones may read.
@@ -344,6 +346,7 @@ impl HubServices {
             prompt_image_budget: Arc::default(),
             push: None,
             codes: None,
+            server_keys: false,
             untold: None,
             notices: None,
             key_asks: None,
@@ -407,6 +410,7 @@ impl HubServices {
                 }),
             push: self.push.as_deref(),
             codes: self.codes.as_deref(),
+            server_keys: self.server_keys,
             untold: self.untold.as_deref(),
             notices: self.notices.as_ref(),
             key_asks: self.key_asks.as_ref(),
@@ -441,6 +445,13 @@ impl HubServices {
     #[must_use]
     pub fn redeeming(mut self, codes: Arc<PairingCodes>) -> Self {
         self.codes = Some(codes);
+        self
+    }
+
+    /// Only the app's computer can arrange direct access to other servers.
+    #[must_use]
+    pub fn accepting_server_keys(mut self) -> Self {
+        self.server_keys = true;
         self
     }
 
@@ -1513,6 +1524,8 @@ impl CatalogSource for LocalSessions {
                 // Kept by every hub. One that lists no Host of another hub,
                 // as a full Host's own, is named none (#2247).
                 held_hosts: true,
+                needs_server_key: false,
+                direct_hosts: None,
                 chat_sessions: shown.chat_sessions(chats.agents, &self.box_id, &self.box_label),
                 changes: None,
                 hub_catalog_version: HUB_CATALOG_VERSION,
@@ -1675,10 +1688,15 @@ fn takes_a_phones_place(
 /// Withdrawal can win the writer lock after the last token check. A missing
 /// device ends the connection before its acknowledgement. As before, a failed
 /// write can be retried on the next connection.
-fn can_acknowledge(registry: &DeviceRegistry, device: &DeviceToken) -> bool {
-    device.has_connected()
+fn can_acknowledge(
+    registry: &DeviceRegistry,
+    device: &DeviceToken,
+    sends_server_key: Option<bool>,
+) -> bool {
+    (device.has_connected()
+        && sends_server_key.is_none_or(|flag| device.servers.sends_server_key == Some(flag)))
         || registry
-            .record_connection(&device.device_id)
+            .record_greeting(&device.device_id, sends_server_key)
             .unwrap_or(true)
 }
 
@@ -1718,6 +1736,7 @@ pub(super) fn serve_one(
         redemption_id,
         device_label,
         known_as,
+        public_key,
     } = &hello.request
     {
         pairing_codes::serve(
@@ -1729,6 +1748,8 @@ pub(super) fn serve_one(
             &pairing_codes::Phone {
                 label: device_label,
                 known_as: known_as.as_ref(),
+                public_key: public_key.as_ref().filter(|_| hub.server_keys),
+                sends_server_key: hub.server_keys && hello.sends_server_key,
             },
         );
         return;
@@ -1769,7 +1790,11 @@ pub(super) fn serve_one(
     if !takes_a_phones_place(connection, registry, hello.device) {
         return;
     }
-    if !can_acknowledge(registry, hello.device) {
+    if !can_acknowledge(
+        registry,
+        hello.device,
+        hub.server_keys.then_some(hello.sends_server_key),
+    ) {
         return;
     }
     let outcome = matches!(
@@ -2461,7 +2486,7 @@ mod tests {
         let checked = registry.register("Phone".into()).unwrap();
         // The greeting passed its last token check, then withdrawal won the writer lock.
         assert!(registry.withdraw_unused(&checked.device_id).unwrap());
-        assert!(!can_acknowledge(&registry, &checked));
+        assert!(!can_acknowledge(&registry, &checked, None));
         assert!(registry.load().unwrap().is_empty());
     }
 

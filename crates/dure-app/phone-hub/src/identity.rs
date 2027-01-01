@@ -26,6 +26,7 @@ use base64::Engine as _;
 use dure_hub_protocol::held_hosts::HeldHost;
 use dure_hub_protocol::push::PushSubscription;
 use dure_hub_protocol::redemption::KnownAs;
+use dure_hub_protocol::server_key::ServerKey;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use subtle::ConstantTimeEq as _;
@@ -291,6 +292,33 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), IdentityError> {
     Ok(())
 }
 
+/// Only a key from redemption can be associated with the code's choices.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerKeySource {
+    Redemption,
+    Later,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServerKeyFacts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ServerKeySource>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_server_key: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
+    /// An absent flag identifies an older app once it connects with its token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends_server_key: Option<bool>,
+}
+
+impl ServerKeyFacts {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// 페어링된 기기 하나가 이 허브에 자신을 증명하는 값.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeviceToken {
@@ -344,6 +372,12 @@ pub struct DeviceToken {
     /// their alerts comes twice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_hosts: Vec<HeldHost>,
+    /// An older writer drops both fields. The computer must ask again,
+    /// and the next key can only be a later submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_key: Option<ServerKey>,
+    #[serde(default, skip_serializing_if = "ServerKeyFacts::is_empty")]
+    pub servers: ServerKeyFacts,
     /// When the phone was registered. Absent from one paired before Dure kept
     /// it, unless it redeemed a code (`redeemed`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -512,6 +546,8 @@ pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, Ident
         push_api: None,
         known_as: None,
         held_hosts: Vec::new(),
+        server_key: None,
+        servers: ServerKeyFacts::default(),
         paired_at_ms: Some(super::devices::now_ms()),
         connected: false,
         answers_allowed_at_ms: None,

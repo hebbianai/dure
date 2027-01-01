@@ -198,7 +198,8 @@ pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 ///   runs (`agent_mute.v1`, #2247), and a phone changes one through it with no
 ///   screen. A computer pairs a phone with a full Host only where its hub does:
 ///   otherwise an agent the person muted would alert from there.
-pub(crate) const FEATURES: [&str; 8] = [
+/// - `server_key.v1`: the computer takes a phone's key with a code or on request.
+pub(crate) const FEATURES: [&str; 9] = [
     "host.v1",
     "screen.v1",
     "alerts.v1",
@@ -207,6 +208,7 @@ pub(crate) const FEATURES: [&str; 8] = [
     "host_off.v1",
     "held_mutes.v1",
     live_states::FEATURE,
+    "server_key.v1",
 ];
 
 /// Listed beside [`FEATURES`] where the person may turn team chat on or off
@@ -1847,6 +1849,11 @@ impl PhoneHubService {
         .telling_removed(Arc::clone(&hosting.untold))
         .registering_push_with(Arc::clone(&self.push))
         .saving_attachments_in(self.attachments.clone());
+        let services = if matches!(hosting.owner(), Some(HomeOwner::App(_))) {
+            services.accepting_server_keys()
+        } else {
+            services
+        };
         // Dark until `notices.v1`: a phone's question reads as unknown.
         let services = if self.notices.on() {
             services.keeping_notices(Arc::clone(&self.notices.store))
@@ -2031,7 +2038,7 @@ fn status(hosting: &Hosting, push: &PushService) -> Value {
         // to hear so, for a person to be told by name. The backend that replaces
         // this one knows of none.
         "untoldPhones": hosting.untold.list(),
-        "devices": identity.and_then(|identity| identity.registry.list(None).ok()).map(|devices| devices.len()),
+        "devices": identity.and_then(|identity| identity.registry.load().ok()).map(|devices| devices.len()),
         "relay": relay,
         // Read again each time: the person may name another service, or
         // break the file that does, while this backend runs.

@@ -142,6 +142,52 @@ mod tests {
     use crate::hello::HubRequest;
 
     #[test]
+    fn server_key_fields_are_optional_across_phone_and_hub_versions() {
+        #[derive(Deserialize)]
+        struct OldHello {
+            token: String,
+            request: OldRedemption,
+        }
+        #[derive(Deserialize)]
+        struct OldRedemption {
+            kind: String,
+            redemption_id: String,
+            device_label: String,
+        }
+        let mut wire = serde_json::json!({
+            "hub_hello_version": 2, "token":"secret", "request": {
+                "kind":"redeem_offer_v1","redemption_id":"r","device_label":"Phone"
+            }
+        });
+        let read = |wire: &serde_json::Value| {
+            let bytes = frame::encode(wire, MAX_HELLO_BYTES).unwrap();
+            hello::read_hello(&mut bytes.as_slice()).unwrap()
+        };
+        let older = read(&wire);
+        assert_eq!(serde_json::json!(older), wire);
+        let app = hello::encode_phone_hello_for("secret", older.request).unwrap();
+        let app: serde_json::Value = frame::read(&mut app.as_slice(), MAX_HELLO_BYTES).unwrap();
+        assert!(app.get("sends_server_key").is_none());
+
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
+        wire["sends_server_key"] = true.into();
+        wire["request"]["public_key"] = key.into();
+        wire["request"]["future"] = true.into();
+        wire["future"] = true.into();
+        let heard = read(&wire);
+        assert!(!format!("{heard:?}").contains(key));
+        let sent = serde_json::json!(heard);
+        assert_eq!(sent["sends_server_key"], true);
+        assert!(sent["request"]["public_key"] == key);
+        let old: OldHello = serde_json::from_value(sent).unwrap();
+        assert_eq!(old.token, "secret");
+        assert_eq!(old.request.kind, "redeem_offer_v1");
+        assert_eq!(old.request.redemption_id, "r");
+        assert_eq!(old.request.device_label, "Phone");
+    }
+
+    #[test]
     fn the_token_the_hub_issues_is_the_token_the_phone_keeps() {
         let framed = encode("device-token").expect("encodes");
         assert_eq!(
@@ -157,6 +203,7 @@ mod tests {
         let request = HubRequest::RedeemOfferV1 {
             redemption_id: "redemption-1".to_string().into(),
             device_label: "My phone".to_string(),
+            public_key: None,
             known_as: None,
         };
         assert_eq!(
@@ -197,6 +244,7 @@ mod tests {
         let request = HubRequest::RedeemOfferV1 {
             redemption_id: "redemption-1".to_string().into(),
             device_label: "My phone".to_string(),
+            public_key: None,
             known_as: Some(known_as.clone()),
         };
         let mut wire = serde_json::json!({

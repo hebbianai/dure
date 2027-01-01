@@ -122,6 +122,7 @@ impl TestHub {
             box_label: "Laptop".into(),
             relay_endpoint: Some(self.relay.clone()),
             server_id: Some(SERVER_ID.into()),
+            server_key_v1: false,
             direct_pairing_payload: Some("hmux-pair:1?a=192.168.0.12&p=47821".into()),
             host: Default::default(),
         };
@@ -189,6 +190,8 @@ fn empty_catalog() -> HubCatalog {
     HubCatalog {
         boxes: Vec::new(),
         held_hosts: false,
+        needs_server_key: false,
+        direct_hosts: None,
         changes: None,
         hub_catalog_version: HUB_CATALOG_VERSION,
         now_unix_ms: None,

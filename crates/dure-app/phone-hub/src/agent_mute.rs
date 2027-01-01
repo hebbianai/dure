@@ -128,6 +128,8 @@ mod tests {
         let mut catalog = HubCatalog {
             boxes: Vec::new(),
             held_hosts: false,
+            needs_server_key: false,
+            direct_hosts: None,
             // The last one runs on another backend and is listed here too.
             chat_sessions: vec![chat("muted", true), chat("loud", false)],
             changes: None,

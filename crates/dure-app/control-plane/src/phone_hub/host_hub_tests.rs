@@ -102,6 +102,50 @@ fn at_the_laptop() -> KnownAs {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "phone hub is not enabled on Windows")]
+async fn only_the_computers_hub_takes_server_keys() {
+    use dure_hub_protocol::server_key::{HubServerKeyResult, ServerKey};
+    let key: ServerKey =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ"
+            .parse()
+            .unwrap();
+    for computer in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let service = hosting(home.path()).await;
+        if computer {
+            turn_on(&service, &relay()).await;
+        } else {
+            turn_on_host(&service, &relay()).await;
+        }
+        let registry = test_support::phone_registry(&service).await;
+        Phone::redeeming_with_key(&draw(&service).await, "first", None, Some(key.clone()))
+            .await
+            .unwrap();
+        let first = registry.list(None).unwrap().remove(0);
+        assert_eq!(first.server_key.is_some(), computer);
+        let phone = Phone::redeeming(&draw(&service).await, "second")
+            .await
+            .unwrap();
+        assert!(
+            registry
+                .ask_server_key(phone.field("deviceId"), true)
+                .unwrap()
+        );
+        let result: HubServerKeyResult = phone
+            .ask(HubRequest::ServerKeyV1 {
+                public_key: Some(key.clone()),
+            })
+            .await;
+        assert_eq!(result.saved, computer);
+        assert_eq!(
+            registry.list(None).unwrap()[1].server_key.is_some(),
+            computer
+        );
+        service.shutdown().await;
+    }
+}
+
 /// Phones join a full Host's own hub only by a code, which names who each
 /// phone is at the computer that drew it. No app is its screen, and its
 /// phones read its rows with no sidebar.

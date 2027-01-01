@@ -32,9 +32,24 @@ use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::personal::{
     self as personal_wire, HubPersonal, HubPersonalAnswer, PersonalFailure,
 };
+use dure_hub_protocol::server_key::{self, HubServerKeyResult};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use std::io::Write;
+
+pub(super) fn whole_catalog(mut list: catalog::HubCatalog) -> Result<Vec<u8>, FrameError> {
+    match catalog::encode(&list) {
+        // Omission leaves grants intact until the list fits again.
+        Err(FrameError::OutOfRange { .. })
+            if list.direct_hosts.is_some() || list.needs_server_key =>
+        {
+            list.direct_hosts = None;
+            list.needs_server_key = false;
+            catalog::encode(&list)
+        }
+        result => result,
+    }
+}
 
 /// Answer one request on a connection that has been acknowledged.
 pub(super) fn serve(
@@ -46,6 +61,7 @@ pub(super) fn serve(
     let AuthenticatedHello {
         device,
         request,
+        sends_server_key,
         shows_turn_failures,
         reads_no_capabilities,
         list_changes,
@@ -173,6 +189,13 @@ pub(super) fn serve(
             }
             // Date only this reply, after all reads, outside the source and kept layout.
             catalog.now_unix_ms = Some(super::devices::now_ms());
+            let include_servers = hub.server_keys && sends_server_key;
+            catalog.needs_server_key = include_servers && device.servers.needs_server_key;
+            catalog.direct_hosts = if include_servers {
+                registry.direct_hosts(device)
+            } else {
+                None
+            };
             // Only hash what this particular phone would have received.
             let changes = hub
                 .connection
@@ -185,7 +208,7 @@ pub(super) fn serve(
                         &hub.permission,
                     )
                 });
-            let framed = changes.map_or_else(|| catalog::encode(&catalog), Ok);
+            let framed = changes.map_or_else(|| whole_catalog(catalog), Ok);
             write_frame(&mut tls, framed, "session_list");
         }
 
@@ -255,6 +278,20 @@ pub(super) fn serve(
             )),
             "push_registration_result",
         ),
+
+        HubRequest::ServerKeyV1 { public_key } => {
+            let saved = hub.server_keys
+                && public_key.is_some_and(|key| {
+                    registry
+                        .save_server_key(&device.token, key)
+                        .unwrap_or(false)
+                });
+            write_frame(
+                &mut tls,
+                server_key::encode(&HubServerKeyResult::of(saved)),
+                "server_key_answer",
+            );
+        }
 
         // The catalog offers it (`held_hosts`, #2247).
         HubRequest::HeldHostsV1 { hosts, .. } => {

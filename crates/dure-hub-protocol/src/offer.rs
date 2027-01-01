@@ -174,6 +174,9 @@ pub struct HubOffer {
     /// 이 폰이 노트북과 무관하게 SSH/Tailscale 서버에 붙게 하는 기존 온라인 초대.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_pairing_payload: Option<String>,
+    /// The computer takes this phone's public key at redemption.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub server_key_v1: bool,
     /// What only a full Host's own hub's code carries. Empty in a computer's.
     #[serde(flatten)]
     pub host: HostPairing,
@@ -522,6 +525,7 @@ mod tests {
 
     fn offer() -> HubOffer {
         HubOffer {
+            server_key_v1: false,
             endpoint: "192.168.0.12:47823".to_string(),
             // 손으로 만든 43자가 아니라 실제 계산 결과. 픽스처가 진짜 모양을
             // 쓰지 않으면 검사 규칙이 실제 값과 어긋나도 시험이 통과한다.
@@ -582,6 +586,17 @@ mod tests {
             server_id: None,
             ..offer()
         }
+    }
+
+    #[test]
+    fn server_key_support_is_optional_on_the_same_code_version() {
+        let mut wire = serde_json::to_value(one_time()).unwrap();
+        assert!(wire.get("server_key_v1").is_none());
+        wire["server_key_v1"] = true.into();
+        wire["future"] = true.into();
+        let heard = decode(&code(PAIRING_SCHEME_V4, &wire)).unwrap();
+        assert_eq!(serde_json::to_value(&heard).unwrap()["server_key_v1"], true);
+        assert_eq!(decode(&encode(&heard)).unwrap(), heard);
     }
 
     #[test]

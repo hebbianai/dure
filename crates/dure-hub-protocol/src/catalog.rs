@@ -1155,11 +1155,74 @@ pub struct HubCatalog {
     /// older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held_hosts: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_server_key: bool,
+    /// None leaves the last list alone. Only an explicit empty list clears it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_direct_hosts"
+    )]
+    pub direct_hosts: Option<Vec<DirectHost>>,
     /// Whether this computer serves what its agents say to the person
     /// (`personal.rs`, #2824). Absent from an older one, and from one that
     /// keeps no such messages; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personal: Option<crate::personal::HubPersonal>,
+}
+
+pub const MAX_DIRECT_HOSTS: usize = 128;
+pub const MAX_DIRECT_HOSTS_BYTES: usize = 256 * 1024;
+
+/// What this computer reports for one server, including failed installs.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DirectHost {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key_fingerprint: Option<String>,
+}
+
+impl DirectHost {
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+        self.port != 0
+            && [&self.id, &self.name, &self.host, &self.user]
+                .iter()
+                .all(|text| text.len() <= 256)
+            && self.host_key_fingerprint.as_deref().is_none_or(|pin| {
+                pin.strip_prefix(crate::fingerprint::PREFIX)
+                    .is_some_and(|digest| {
+                        digest.len() == 43
+                            && STANDARD_NO_PAD.decode_slice(digest, &mut [0; 32]) == Ok(32)
+                    })
+            })
+    }
+}
+
+fn read_direct_hosts<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<DirectHost>>, D::Error> {
+    let serde_json::Value::Array(rows) = serde_json::Value::deserialize(input)? else {
+        return Ok(None);
+    };
+    // Truncating an oversized list would withdraw grants on the phone.
+    if rows.len() > MAX_DIRECT_HOSTS
+        || serde_json::to_vec(&rows).map_or(true, |bytes| bytes.len() > MAX_DIRECT_HOSTS_BYTES)
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        rows.into_iter()
+            .filter_map(|row| serde_json::from_value(row).ok())
+            .filter(DirectHost::is_well_formed)
+            .collect(),
+    ))
 }
 
 /// The most boxes a catalog names ([`HubCatalog::boxes`]).
@@ -2588,6 +2651,8 @@ mod tests {
             agent_spawn: None,
             boxes: Vec::new(),
             held_hosts: false,
+            needs_server_key: false,
+            direct_hosts: None,
         }
     }
 
@@ -2595,6 +2660,99 @@ mod tests {
         HostMachine {
             user: user.to_string(),
             host_key_fingerprints: vec![crate::fingerprint::of_der(b"an ssh host key")],
+        }
+    }
+
+    #[test]
+    fn the_largest_direct_list_fits_beside_a_large_catalog() {
+        let mut full = catalog();
+        full.sessions = (0..2_000)
+            .map(|index| HubCatalogEntry {
+                session_id: format!("session-{index}"),
+                ..entry()
+            })
+            .collect();
+        let text = "é".repeat(128);
+        full.direct_hosts = Some(vec![
+            DirectHost {
+                id: text.clone(),
+                name: text.clone(),
+                host: text.clone(),
+                user: text,
+                port: u16::MAX,
+                installed: false,
+                host_key_fingerprint: Some(crate::fingerprint::of_der(b"host"))
+            };
+            MAX_DIRECT_HOSTS
+        ]);
+        let bytes = encode(&full).unwrap();
+        let added = serde_json::to_vec(&full.direct_hosts).unwrap().len();
+        println!(
+            "direct hosts {added} bytes, framed catalog {} bytes",
+            bytes.len()
+        );
+        assert!(added <= MAX_DIRECT_HOSTS_BYTES);
+        assert!(bytes.len() - 4 <= MAX_CATALOG_BYTES);
+        assert_eq!(read(&mut bytes.as_slice()).unwrap(), full);
+
+        // JSON escaping can take a list of the same width right up to the byte limit.
+        let mut left = MAX_DIRECT_HOSTS_BYTES - added;
+        for row in full.direct_hosts.as_mut().unwrap() {
+            for text in [&mut row.id, &mut row.name, &mut row.host, &mut row.user] {
+                let escaped = left.min(256);
+                *text = "\\".repeat(escaped) + &"a".repeat(256 - escaped);
+                left -= escaped;
+            }
+        }
+        assert_eq!(
+            serde_json::to_vec(&full.direct_hosts).unwrap().len(),
+            MAX_DIRECT_HOSTS_BYTES
+        );
+        let largest = encode(&full).unwrap();
+        println!("with maximum escaping {} bytes", largest.len());
+        assert_eq!(read(&mut largest.as_slice()).unwrap(), full);
+    }
+
+    #[test]
+    fn direct_hosts_drop_bad_rows_and_ignore_unreadable_lists() {
+        use serde_json::json;
+        let mut wire = json!(catalog());
+        assert!(wire.get("direct_hosts").is_none());
+        let good = json!({"id":"dev","name":"Dev","host":"dev.example","port":65535,
+            "user":"me","installed":true, "host_key_fingerprint":crate::fingerprint::of_der(b"host")});
+        let mut rows = vec![good.clone(), json!(null)];
+        for (field, value) in [
+            ("port", json!(0)),
+            ("port", json!(65536)),
+            ("port", json!("22")),
+            ("user", json!("é".repeat(129))),
+            ("name", json!("a".repeat(257))),
+            ("host", json!("a".repeat(257))),
+            ("id", json!("a".repeat(257))),
+            ("installed", json!(1)),
+            ("host_key_fingerprint", json!("SHA256:short")),
+            (
+                "host_key_fingerprint",
+                json!(format!("SHA256:{}", "?".repeat(43))),
+            ),
+        ] {
+            let mut bad = good.clone();
+            bad[field] = value;
+            rows.push(bad);
+        }
+        let failed =
+            json!({"id":"box","name":"Box","host":"box","port":1,"user":"you","installed":false});
+        rows.push(failed.clone());
+        rows[0]["future"] = true.into();
+        let mut read = |list| {
+            wire["direct_hosts"] = list;
+            let frame = frame::encode(&wire, MAX_CATALOG_BYTES).unwrap();
+            json!(super::read(&mut frame.as_slice()).unwrap())
+        };
+        assert_eq!(read(json!(rows))["direct_hosts"], json!([good, failed]));
+        assert_eq!(read(json!([]))["direct_hosts"], json!([]));
+        for bad in [json!(null), json!("?"), json!(vec![good; 129])] {
+            assert!(read(bad).get("direct_hosts").is_none());
         }
     }
 

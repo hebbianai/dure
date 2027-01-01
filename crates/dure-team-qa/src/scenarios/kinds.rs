@@ -6,7 +6,7 @@ use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
 
 /// How many kinds [`existing_kinds`] covers: every kind but the team's four,
 /// and the one no build knows.
-pub const EXISTING_KINDS: usize = 66;
+pub const EXISTING_KINDS: usize = 67;
 
 /// One request of every kind that is not a team kind, with ids nothing has.
 #[must_use]
@@ -239,6 +239,7 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             redemption_id: id().into(),
             device_label: id(),
             known_as: None,
+            public_key: None,
         },
         // No picture: the hub answers it without reading a frame.
         HubRequest::AgentPromptV2 {
@@ -307,6 +308,13 @@ pub fn existing_kinds() -> Vec<HubRequest> {
                 device_id: "device_qa".to_string(),
             }],
             not_held: vec![id()],
+        },
+        HubRequest::ServerKeyV1 {
+            public_key: Some(
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ"
+                    .parse()
+                    .unwrap(),
+            ),
         },
         // What the agents said to the person is their own phones' alone.
         HubRequest::PersonalQueryV1 { box_id: id() },
@@ -407,6 +415,7 @@ mod tests {
             HubRequest::ProviderMovesV1 { .. } => 63,
             HubRequest::MoveToProviderV1 { .. } => 64,
             HubRequest::CancelProviderMoveV1 { .. } => 65,
+            HubRequest::ServerKeyV1 { .. } => 66,
             HubRequest::TeamQueryV1 { .. }
             | HubRequest::TeamCommandV1 { .. }
             | HubRequest::TeamWatchV1 { .. }

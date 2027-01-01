@@ -29,6 +29,36 @@ fn deliver(reply: &HubCatalog, base: Option<&HeldCatalog>) -> HeldCatalog {
 }
 
 #[test]
+fn server_key_and_hosts_change_independently_in_both_directions() {
+    let mut current = json!(list(&[1]));
+    let (whole, mut snapshot) = answer(&list(&[1]), Mark("a".into()), None).unwrap();
+    let mut held = deliver(&whole, None);
+    let hosts = json!([{"id":"dev","name":"Dev","host":"dev.example","user":"me","port":22,"installed":true}]);
+    for (mark, ask, rows) in [
+        ("b", true, None),
+        ("c", true, Some(hosts.clone())),
+        ("d", false, Some(hosts)),
+        ("e", false, Some(json!([]))),
+        ("f", false, None),
+    ] {
+        let fields = current.as_object_mut().unwrap();
+        fields.remove("needs_server_key");
+        fields.remove("direct_hosts");
+        if ask {
+            fields.insert("needs_server_key".into(), json!(true));
+        }
+        if let Some(rows) = rows {
+            fields.insert("direct_hosts".into(), rows);
+        }
+        let list = serde_json::from_value(current.clone()).unwrap();
+        let (delta, next) = answer(&list, Mark(mark.into()), Some(&snapshot)).unwrap();
+        held = deliver(&delta, Some(&held));
+        assert_eq!(json!(held.catalog), current);
+        snapshot = next;
+    }
+}
+
+#[test]
 fn removed_added_moved_and_cleared_parts_survive_the_wire() {
     let mut old = list(&[1, 2, 3]);
     old.held_hosts = true;

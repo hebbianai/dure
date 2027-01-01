@@ -60,6 +60,7 @@ pub mod question;
 pub mod redemption;
 pub mod relay;
 pub mod secret;
+pub mod server_key;
 pub mod session_account;
 pub mod session_file;
 pub mod session_resume;

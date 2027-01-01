@@ -170,6 +170,8 @@ fn rest(list: &HubCatalog) -> HubCatalog {
         folder_answer: list.folder_answer,
         boxes: list.boxes.clone(),
         held_hosts: list.held_hosts,
+        needs_server_key: list.needs_server_key,
+        direct_hosts: list.direct_hosts.clone(),
         personal: list.personal,
     }
 }
