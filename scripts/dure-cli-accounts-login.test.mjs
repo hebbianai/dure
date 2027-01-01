@@ -98,7 +98,7 @@ if (END === "crash") process.kill(process.pid, "SIGKILL");
   }
   const run = (END, ...args) => spawnSync(process.execPath, [...cli, ...args], {
     env: { ...env, END }, cwd: root, encoding: "utf8", input: "interactive",
-    // PowerShell says who may open a folder, and starts slowly in a new home folder.
+    // PowerShell says who may open a folder, and its first start on a computer can take 16 seconds.
     timeout: process.platform === "win32" ? 60_000 : 10_000,
   });
   return { root, home, env, auth, old, check, call, run };
