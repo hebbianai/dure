@@ -38,6 +38,7 @@ it("shows only this terminal's grants, naming each mailbox and reconnecting the 
 	render(<WorkSideApps agent={agent} />);
 	await screen.findByText(mail.name);
 	expect(screen.getByText(expired.name)).toBeTruthy();
+	expect(screen.queryByText(expired.address)).toBeNull();
 	expect(screen.getAllByRole("button")).toHaveLength(1);
 	action.mockRejectedValueOnce("wrong_account");
 	fireEvent.click(reconnect());
@@ -51,6 +52,17 @@ it("shows only this terminal's grants, naming each mailbox and reconnecting the 
 	await waitFor(() => expect(screen.queryByRole("button")).toBeNull());
 	expect(screen.getByText(expired.name)).toBeTruthy();
 	expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("distinguishes expired mailboxes with the same name by their addresses", async () => {
+	connections = [{ ...mail, needsSignIn: true }, { ...expired, name: mail.name }];
+	render(<WorkSideApps agent={agent} />);
+	const rows = await screen.findAllByRole("listitem");
+	expect(rows[0].textContent).toContain(mail.address);
+	expect(rows[1].textContent).toContain(expired.address);
+	action.mockResolvedValueOnce(null);
+	await act(async () => { fireEvent.click(screen.getAllByRole("button")[1]); });
+	expect(action).toHaveBeenCalledWith("mail_reconnect", { id: expired.id });
 });
 
 it("asks for a passive read and leaves Apps out when the store is locked", async () => {
