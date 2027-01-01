@@ -302,7 +302,12 @@ pub enum ServerKeySource {
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ServerKeyFacts {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// One that a later version wrote reads as absent, never as `Redemption`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::attention::readable"
+    )]
     pub source: Option<ServerKeySource>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_server_key: bool,
@@ -373,8 +378,13 @@ pub struct DeviceToken {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_hosts: Vec<HeldHost>,
     /// An older writer drops both fields. The computer must ask again,
-    /// and the next key can only be a later submission.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// and the next key can only be a later submission. A kind of key from a
+    /// later version reads as absent: an error would lock out every phone.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::attention::readable"
+    )]
     pub server_key: Option<ServerKey>,
     #[serde(default, skip_serializing_if = "ServerKeyFacts::is_empty")]
     pub servers: ServerKeyFacts,
