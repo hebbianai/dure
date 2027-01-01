@@ -6,10 +6,13 @@
 
 use crate::permission::{self, PhonePermission};
 use dure_hub_protocol::folder_browser::{FolderEntry, HubFolderBrowserResult};
+use dure_private_files::check_file_name;
 use hebbian_bounded_process::launch_umask;
+use std::fs::DirEntry;
 use std::path::{Component, Path, PathBuf};
 
 const NO_HOME: &str = "Could not find the home directory";
+const OUTSIDE: &str = "Only folders inside the home directory can be opened";
 
 pub fn browse(home: Option<&Path>, path: Option<&str>) -> HubFolderBrowserResult {
     let Some(home) = home else {
@@ -51,19 +54,23 @@ fn create_inside(
             "invalid_folder_name",
         );
     };
-    let home = match std::fs::canonicalize(home) {
+    let home = match dunce::canonicalize(home) {
         Ok(home) => home,
         Err(error) => {
             return HubFolderBrowserResult::refused(error.to_string(), "folder_unavailable");
         }
     };
-    let parent = match std::fs::canonicalize(parent) {
-        Ok(parent) if !is_inside(&home, &parent) => {
-            return HubFolderBrowserResult::refused(
-                "Folders can only be created inside the home directory",
-                "folder_unavailable",
-            );
-        }
+    let outside = || {
+        HubFolderBrowserResult::refused(
+            "Folders can only be created inside the home directory",
+            "folder_unavailable",
+        )
+    };
+    if !may_be_inside(&home, Path::new(parent)) {
+        return outside();
+    }
+    let parent = match dunce::canonicalize(parent) {
+        Ok(parent) if !is_inside(&home, &parent) => return outside(),
         Ok(parent) if parent.is_dir() => parent,
         Ok(_) => {
             return HubFolderBrowserResult::refused(
@@ -98,9 +105,38 @@ fn folder_name(name: &str) -> Option<&str> {
     let trimmed = name.trim();
     let mut components = Path::new(trimmed).components();
     match (components.next(), components.next()) {
+        // Windows reads some names as another one, or as a device.
+        (Some(Component::Normal(_)), None) if cfg!(windows) => {
+            check_file_name(trimmed).is_ok().then_some(trimmed)
+        }
         (Some(Component::Normal(_)), None) if !trimmed.is_empty() => Some(trimmed),
         _ => None,
     }
+}
+
+/// Whether `path` can be inside `home`, before the disk is asked: on Windows a
+/// path can name another computer, which would be contacted to look for it.
+fn may_be_inside(home: &Path, path: &Path) -> bool {
+    let drive = |path: &Path| match dunce::simplified(path).components().next() {
+        Some(Component::Prefix(drive)) => Some(drive.as_os_str().to_ascii_lowercase()),
+        _ => None,
+    };
+    !cfg!(windows) || path.is_absolute() && drive(path) == drive(home)
+}
+
+/// Whether the computer's own file windows leave it out too.
+fn is_hidden(entry: &DirEntry) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        let hidden =
+            |metadata: std::fs::Metadata| metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0;
+        if entry.metadata().is_ok_and(hidden) {
+            return true;
+        }
+    }
+    entry.file_name().as_encoded_bytes().starts_with(b".")
 }
 
 fn is_inside(home: &Path, path: &Path) -> bool {
@@ -112,15 +148,18 @@ fn open_directory(
     path: impl AsRef<Path>,
 ) -> Result<(String, Vec<FolderEntry>), String> {
     let path = resolve_inside(home, path)?;
-    let home = std::fs::canonicalize(home).map_err(|error| error.to_string())?;
+    let home = dunce::canonicalize(home).map_err(|error| error.to_string())?;
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(&path).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
+        if is_hidden(&entry) {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(entry_path) = std::fs::canonicalize(entry.path()) else {
+        let Ok(entry_path) = dunce::canonicalize(entry.path()) else {
             continue;
         };
-        if name.starts_with('.') || !entry_path.is_dir() || !is_inside(&home, &entry_path) {
+        if !entry_path.is_dir() || !is_inside(&home, &entry_path) {
             continue;
         }
         entries.push(FolderEntry {
@@ -133,10 +172,13 @@ fn open_directory(
 }
 
 fn resolve_inside(home: &Path, path: impl AsRef<Path>) -> Result<PathBuf, String> {
-    let home = std::fs::canonicalize(home).map_err(|error| error.to_string())?;
-    let path = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+    let home = dunce::canonicalize(home).map_err(|error| error.to_string())?;
+    if !may_be_inside(&home, path.as_ref()) {
+        return Err(OUTSIDE.to_string());
+    }
+    let path = dunce::canonicalize(path).map_err(|error| error.to_string())?;
     if !is_inside(&home, &path) {
-        return Err("Only folders inside the home directory can be opened".to_string());
+        return Err(OUTSIDE.to_string());
     }
     if !path.is_dir() {
         return Err("The selected path is not a folder".to_string());
@@ -223,5 +265,108 @@ mod tests {
 
         assert!(open_directory(home.path(), outside.path()).is_err());
         assert!(resolve_inside(home.path(), outside.path()).is_err());
+    }
+
+    #[test]
+    fn a_hidden_folder_is_left_out() {
+        let root = tempfile::tempdir().expect("tempdir");
+        for name in [".config", "AppData", "work"] {
+            std::fs::create_dir(root.path().join(name)).expect("dir");
+        }
+        #[cfg(windows)]
+        attrib("+h", &root.path().join("AppData"));
+        let (_, entries) = open_directory(root.path(), root.path()).expect("browse");
+        let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        let shown: &[_] = if cfg!(windows) {
+            &["work"]
+        } else {
+            &["AppData", "work"]
+        };
+        assert_eq!(names, shown);
+    }
+
+    #[cfg(windows)]
+    fn attrib(change: &str, path: &Path) {
+        let attrib = std::process::Command::new("attrib")
+            .arg(change)
+            .arg(path)
+            .status();
+        assert!(attrib.expect("attrib").success());
+    }
+
+    /// The phone sends a folder back by the path it was told, which is one a
+    /// person can read.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_is_named_as_a_person_writes_it() {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(root.path().join("work")).expect("dir");
+        let (home, entries) = open_directory(root.path(), root.path()).expect("browse");
+        assert!(!home.starts_with(r"\\"), "{home}");
+        let work = &entries[0].path;
+        assert_eq!(*work, format!(r"{home}\work"));
+        for path in [
+            work.clone(),
+            work.to_uppercase(),
+            work.replace('\\', "/"),
+            format!(r"\\?\{work}"),
+        ] {
+            let found = resolve_inside(root.path(), &path);
+            assert_eq!(found.as_deref(), Ok(Path::new(work)), "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn another_computer_is_not_asked_for_a_folder() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let home = dunce::canonicalize(root.path()).expect("home");
+        for path in [
+            r"\\other.invalid\share\work",
+            "//other.invalid/share/work",
+            r"\\?\UNC\other.invalid\share\work",
+            r"\\.\C:\work",
+            r"\work",
+            "work",
+            "C:work",
+        ] {
+            // By its words alone.
+            assert!(!may_be_inside(&home, Path::new(path)), "{path}");
+            let found = resolve_inside(&home, path);
+            assert_eq!(found, Err(OUTSIDE.to_string()), "{path}");
+        }
+        assert!(may_be_inside(&home, &home.join("work")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_does_not_lead_out_of_the_home() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (home, outside) = (root.path().join("home"), root.path().join("outside"));
+        for folder in [&home, &outside] {
+            std::fs::create_dir(folder).expect("dir");
+        }
+        let junction = home.join("work");
+        dure_private_files::link_folder(&outside, &junction).expect("junction");
+        let found = resolve_inside(&home, &junction);
+        assert_eq!(found, Err(OUTSIDE.to_string()));
+        let (_, entries) = open_directory(&home, &home).expect("browse");
+        assert!(entries.is_empty());
+        let permission = crate::permission::PhonePermission::always();
+        let made = create_inside(&home, junction.to_str().expect("path"), "new", &permission);
+        assert!(!made.ok);
+        assert!(!outside.join("new").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_name_windows_reads_as_another_makes_no_folder() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let home = root.path().to_str().expect("path");
+        let permission = crate::permission::PhonePermission::always();
+        for name in ["NUL", "com1.txt", "work.", "work:new", r"a\b", "a/b"] {
+            let made = create_inside(root.path(), home, name, &permission);
+            assert_eq!(made.code.as_deref(), Some("invalid_folder_name"), "{name}");
+        }
     }
 }
