@@ -534,9 +534,8 @@ impl Places {
     fn find(&self, path: &str) -> Result<Found, NotSent> {
         let path = real(Path::new(path));
         let path = of_git_bash(&path).filter(|_| cfg!(windows)).unwrap_or(path);
-        let called = self.called.iter();
-        let kept = called.filter_map(|(called, kept)| Some(kept.join(below(&path, called)?)));
-        let path = kept.last().unwrap_or(path);
+        let kept = |(called, kept): &(PathBuf, PathBuf)| Some(kept.join(below(&path, called)?));
+        let path = self.called.iter().find_map(kept).unwrap_or(path);
         let path = if path.is_absolute() {
             path
         } else {
@@ -1009,7 +1008,7 @@ mod tests {
             return; // this drive keeps none
         };
         let (home, dure_home) = (computer.path("home"), computer.path("home/dure"));
-        let places = Places::among(None, &[short.clone()], &home, &dure_home).unwrap();
+        let places = Places::among(None, std::slice::from_ref(&short), &home, &dure_home).unwrap();
         for folder in [&short, &long] {
             let chart = folder.join("mine").join("chart.png");
             assert_eq!(open(&places, chart.to_str().unwrap()), Ok(()), "{chart:?}");
@@ -1085,7 +1084,7 @@ mod tests {
         let link = computer.path("temporary");
         link_folder(&computer.path("home/project"), &link).unwrap();
         let (home, dure_home) = (computer.path("home"), computer.path("home/dure"));
-        let places = Places::among(None, &[link.clone()], &home, &dure_home).unwrap();
+        let places = Places::among(None, std::slice::from_ref(&link), &home, &dure_home).unwrap();
         for path in [link.join("chart.png").to_str().unwrap(), "/tmp/chart.png"] {
             assert_eq!(open(&places, path), Err(NotSent::NotPlain), "{path}");
         }
