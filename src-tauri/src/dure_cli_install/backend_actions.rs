@@ -18,6 +18,7 @@
 //! Each stage line an install or a removal prints on stderr reaches the window
 //! that asked; its report or refusal is the answer.
 
+use super::refused_login::RefusedLogin;
 use super::{required_channel_cli, use_app_catalog, valid_token, MAX_INSTALL_OUTPUT_BYTES};
 use crate::dure_backend_transport::DureBackendTransportState;
 use hebbian_bounded_process::CommandSpec;
@@ -238,9 +239,16 @@ pub(crate) struct BackendSetupCheck {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct BackendUpdateError {
     code: String,
     message: String,
+    /// Which case a refused sign-in was, for the app to word.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login: Option<Box<RefusedLogin>>,
+    /// Whether the server showed another key than the trusted one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    server_key_refused: bool,
     /// The releases an older-release refusal compared, for the row to name.
     #[serde(skip_serializing_if = "Option::is_none")]
     releases: Option<RefusedReleases>,
@@ -281,6 +289,8 @@ fn refusal(code: &str, message: impl Into<String>) -> BackendUpdateError {
     BackendUpdateError {
         code: code.to_string(),
         message: message.into(),
+        login: None,
+        server_key_refused: false,
         releases: None,
         removal: None,
     }
@@ -750,9 +760,12 @@ struct Space {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ReportError {
     code: String,
     message: String,
+    login: Option<RefusedLogin>,
+    server_key: Option<String>,
     releases: Option<RefusedReleases>,
     step: Option<String>,
     reason: Option<String>,
@@ -841,6 +854,8 @@ fn checked(report: Report) -> BackendSetupCheck {
 fn cli_refusal(action: BackendAction, error: ReportError) -> BackendUpdateError {
     let a_line = |text: &String| text.len() <= 512 && !text.chars().any(char::is_control);
     BackendUpdateError {
+        login: error.login.map(|login| Box::new(login.keeping(a_line))),
+        server_key_refused: error.server_key.as_deref() == Some("refused"),
         removal: (action == BackendAction::RemoveBackend).then(|| {
             Box::new(StoppedRemoval {
                 step: error

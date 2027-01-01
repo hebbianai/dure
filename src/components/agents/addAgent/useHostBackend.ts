@@ -94,7 +94,8 @@ export function useHostBackend(hostId: string | null): HostBackend {
 		};
 	}, [selection, request, backends]);
 	const row = useMemo(() => {
-		if (answer?.selection !== selection) return;
+		// An edited Host keeps its row while the catalog is read again.
+		if (answer?.selection.hostId !== hostId) return;
 		return backendHostRows(
 			backends,
 			answer.catalog,
@@ -105,7 +106,7 @@ export function useHostBackend(hostId: string | null): HostBackend {
 				return phase === "running" || phase === "done";
 			},
 		).find((candidate) => candidate.host?.id === hostId);
-	}, [answer, selection, backends, hosts, local, runs]);
+	}, [answer, hostId, backends, hosts, local, runs]);
 	if (hostId === null) return { known: true, runs: true, retry };
 	// Even a readable profile from before setup may point to the old backend.
 	if (

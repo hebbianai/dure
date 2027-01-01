@@ -40,6 +40,9 @@ const FAILURE_STEPS: Partial<Record<BackendActionFailure, () => StepsLink>> = {
 	}),
 };
 
+/** A server that refused: what to do stands below its line, as one step. */
+const SAYS_ITS_STEP: ReadonlySet<BackendActionFailure> = new Set(["login", "serverKey"]);
+
 /** Each action's control and the keys of what its run says. */
 export const ACTION_UI = {
 	setup: {
@@ -104,8 +107,9 @@ export function actionLine(
 				text: t(`settings.backends.${run.action}.failed.${run.failure}`, {
 					user,
 				}),
-				link:
-					FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
+				link: SAYS_ITS_STEP.has(run.failure)
+					? undefined
+					: (FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps)),
 				command: FAILURE_COMMANDS[run.failure],
 				// What the host is, said plainly: nothing failed that a retry fixes.
 				tone: backendActionFailureIsFact(run.failure)

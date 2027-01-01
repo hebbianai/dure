@@ -24,7 +24,6 @@ import {
 	BackendRemoveDialog,
 } from "@/components/settings/BackendRemoveDialog";
 import {
-	RunDetails,
 	StepLine,
 	WaitingLine,
 } from "@/components/settings/BackendRowLine";
@@ -33,6 +32,7 @@ import {
 	actionLine,
 	nextStep,
 } from "@/components/settings/backendRowSteps";
+import { FailedRunDetails } from "@/components/settings/BackendRefusal";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { ServerIdLine, useServerIds } from "@/components/common/ServerIds";
@@ -53,6 +53,7 @@ import {
 	type BackendAction,
 	type BackendActionRun,
 	hostRunKey,
+	needsHostKeys,
 	offeredBackendAction,
 	shownBackendAction,
 	shownBackendStatusKind,
@@ -223,6 +224,7 @@ export function BackendsPage({
 								host={row.host}
 								appVersion={appVersion}
 								onKeyCard={onClose}
+								onEdit={() => row.host && setEditing(row.host)}
 								onLeave={(ask) => startLeaving(ask, row.backend, row.host)}
 								onLookAgain={() => removal.lookAgain(row.backend.profileId)}
 							>
@@ -286,6 +288,7 @@ export function BackendsPage({
 									setSettingUp({ host: row.host, profileId })
 								}
 								onEdit={() => setEditing(row.host)}
+								onLeave={onClose}
 								onForget={(backend) =>
 									startLeaving("forget", backend, row.host)
 								}
@@ -475,6 +478,7 @@ function BackendRow({
 	host,
 	appVersion,
 	onKeyCard,
+	onEdit,
 	onLeave,
 	onLookAgain,
 	children,
@@ -488,6 +492,7 @@ function BackendRow({
 	/** The Host's key waits on its card, with its fingerprint: Settings
 	 * gives way to it. */
 	onKeyCard: () => void;
+	onEdit: () => void;
 	/** Asks before removing the backend, or forgetting it here. */
 	onLeave: (ask: "remove" | "forget") => void;
 	/** Reads the server of its removal once more. */
@@ -532,13 +537,14 @@ function BackendRow({
 	// app needs, or can't be used here until it is pinned again.
 	const warns =
 		kind === "outdated" || kind === "replaced" || kind === "notPinned";
+	const fromHost = host !== undefined && needsHostKeys(run);
 	// Pin again… asks about the key of the Host the profile is linked to, so
 	// only that Host's row offers it.
 	const linkedHost =
-		backend.kind === "notPinned" && host?.id === backend.hostId
+		fromHost || (backend.kind === "notPinned" && host?.id === backend.hostId)
 			? host
 			: undefined;
-	const offered = offeredBackendAction(backend, run);
+	const offered = fromHost ? "pinAgain" : offeredBackendAction(backend, run);
 	const action = offered === "pinAgain" && !linkedHost ? null : offered;
 	return (
 		<div
@@ -601,7 +607,7 @@ function BackendRow({
 								onContinue={() => onLeave("remove")}
 								onLookAgain={onLookAgain}
 							/>
-						) : unreachable ? (
+						) : unreachable && !fromHost ? (
 							<Button
 								size="sm"
 								variant="outline"
@@ -633,7 +639,10 @@ function BackendRow({
 				<WaitingLine backend={backend} server={title} />
 			)}
 			{!removal && (
-				<RunDetails detail={run?.phase === "failed" ? run.detail : undefined} />
+				<FailedRunDetails
+					run={run}
+					host={host && { id: host.id, onEdit, onLeave: onKeyCard }}
+				/>
 			)}
 			{!removal && children}
 			<NotForgotten profileId={backend.profileId} />
@@ -676,6 +685,7 @@ function HostRow({
 	backend,
 	onSetUp,
 	onEdit,
+	onLeave,
 	onForget,
 	onContinue,
 	onLookAgain,
@@ -686,6 +696,8 @@ function HostRow({
 	backend: BackendStatus | undefined;
 	onSetUp: (profileId: string) => void;
 	onEdit: () => void;
+	/** Settings gives way to the Host's terminal. */
+	onLeave: () => void;
 	onForget: (backend: BackendStatus) => void;
 	/** Goes on with the removal of its backend that stopped. */
 	onContinue: (backend: BackendStatus) => void;
@@ -784,7 +796,7 @@ function HostRow({
 			) : (
 				step && <StepLine step={step} />
 			)}
-			<RunDetails detail={run?.phase === "failed" ? run.detail : undefined} />
+			{acting && <FailedRunDetails run={run} host={{ id: host.id, onEdit, onLeave }} />}
 			{backend && <NotForgotten profileId={backend.profileId} />}
 			{backend?.kind === "gone" && run?.phase !== "running" && !stopped && halfway?.phase !== "running" && (
 				<LeaveButton ask="forget" onClick={() => onForget(backend)} />
