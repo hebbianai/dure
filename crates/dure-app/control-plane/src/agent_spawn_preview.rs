@@ -1,4 +1,6 @@
 mod account;
+#[cfg(all(test, windows))]
+mod changeable_folder_tests;
 #[cfg(all(test, unix))]
 mod occupied_folder_tests;
 mod provider;
@@ -508,9 +510,13 @@ pub(crate) async fn preview_agent_spawn_at(
     }
     let credential = state
         .credential_profiles
-        .resolve(&request.provider_id, &request.execution_profile)
+        .resolve_with_detail(
+            &request.provider_id,
+            &request.execution_profile,
+            provider_credential_profile::AccountLookup::Registered,
+        )
         .await
-        .map_err(|error| error.code().to_string())?;
+        .map_err(|failure| account_refusal(failure.spawn_preparation_error()))?;
     if existing.is_none()
         && request.setup_command.is_some()
         && hebbian_bounded_process::command_shell::resolve(project.root(), "/bin/sh").is_none()
