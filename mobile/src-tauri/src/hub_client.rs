@@ -212,6 +212,15 @@ fn send_greeting(
     stream: &mut (impl Read + Write),
     framed: Result<Vec<u8>, FrameError>,
 ) -> Result<HubHelloAck, HubClientError> {
+    write_greeting(stream, framed)?;
+    Ok(hello::read_ack(stream)?)
+}
+
+/// A background sender can release the mutation guard before awaiting the answer.
+pub(crate) fn write_greeting(
+    stream: &mut impl Write,
+    framed: Result<Vec<u8>, FrameError>,
+) -> Result<(), HubClientError> {
     let framed = framed.map_err(|error| HubClientError::Protocol(error.to_string()))?;
     stream
         .write_all(&framed)
@@ -219,8 +228,7 @@ fn send_greeting(
         // 여기서의 쓰기 실패는 대개 상대가 이미 끊은 것이다. TLS 는 섰는데
         // 인사에서 끊긴다면 등록되지 않은 기기라는 뜻이 아니라 — 허브는 인사를
         // *읽고* 나서 끊는다 — 네트워크가 사라진 것이다.
-        .map_err(|error| HubClientError::Unreachable(error.to_string()))?;
-    Ok(hello::read_ack(stream)?)
+        .map_err(|error| HubClientError::Unreachable(error.to_string()))
 }
 
 /// 목록 한 덩이.
@@ -500,13 +508,14 @@ pub fn redeem_offer(
     redemption_id: RedemptionId,
     device_label: String,
     known_as: Option<KnownAs>,
+    public_key: Option<dure_hub_protocol::server_key::ServerKey>,
 ) -> Result<String, HubClientError> {
     let mut tls = dial_tls(relay, pinned_fingerprint)?;
     let request = HubRequest::RedeemOfferV1 {
         redemption_id,
         device_label,
         known_as,
-        public_key: None,
+        public_key,
     };
     handshake_for(&mut tls, secret, request).map_err(|error| match error {
         // A clean close, which only the computer can send.
@@ -739,7 +748,7 @@ mod tests {
             assert_eq!(remaining, terminal);
             let flag = if ask { r#","attach_outcome":true"# } else { "" };
             let greeting = format!(
-                r#"{{"hub_hello_version":2,"token":"t","request":{{"kind":"attach","writable":false,"box_id":"b"{flag}}},"removal_notice":true,"tells_held_hosts":true}}"#
+                r#"{{"hub_hello_version":2,"token":"t","request":{{"kind":"attach","writable":false,"box_id":"b"{flag}}},"removal_notice":true,"tells_held_hosts":true,"sends_server_key":true}}"#
             );
             assert_eq!(stream.written, framed(greeting.as_bytes()));
         }

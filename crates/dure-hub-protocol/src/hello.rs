@@ -1306,7 +1306,7 @@ fn encode_greeting(
             request,
             removal_notice: from_the_phone_app,
             tells_held_hosts: from_the_phone_app,
-            sends_server_key: false,
+            sends_server_key: from_the_phone_app,
         },
         MAX_HELLO_BYTES,
     )
@@ -1514,14 +1514,24 @@ mod tests {
         assert!(!hello.removal_notice);
     }
 
-    /// Only the phone app asks to be told that it was removed, and says that it
-    /// tells which Hosts it holds. Both fields are absent from every other
-    /// greeting, so those read exactly as before them.
+    /// Only the phone app asks for removal notices, tells which Hosts it holds
+    /// and offers its public key for servers.
     #[test]
     fn only_the_phone_greeting_says_what_the_phone_app_does() {
         let phone = encode_phone_hello_for("token-1", HubRequest::LaunchOffer).expect("encodes");
         let hello = read_hello(&mut phone.as_slice()).expect("reads");
         assert!(hello.removal_notice && hello.tells_held_hosts);
+        assert!(hello.sends_server_key);
+        for greeting in [
+            encode_phone_hello_with_hold("token-1", HubRequest::Catalog),
+            encode_list_changes("token-1", None),
+        ] {
+            assert!(
+                read_hello(&mut greeting.unwrap().as_slice())
+                    .unwrap()
+                    .sends_server_key
+            );
+        }
         assert_eq!(hello.request, HubRequest::LaunchOffer);
 
         let other = encode_hello_for("token-1", HubRequest::LaunchOffer).expect("encodes");
@@ -1529,6 +1539,7 @@ mod tests {
             frame::read(&mut other.as_slice(), MAX_HELLO_BYTES).expect("a frame");
         assert!(document.get("removal_notice").is_none(), "{document}");
         assert!(document.get("tells_held_hosts").is_none(), "{document}");
+        assert!(document.get("sends_server_key").is_none());
     }
 
     /// A greeting from before a field reads as one that did not set it, and a

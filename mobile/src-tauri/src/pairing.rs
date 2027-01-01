@@ -504,6 +504,14 @@ pub struct PairedHost {
 }
 
 impl PairedHost {
+    pub(crate) fn label(&self) -> String {
+        if self.name.trim().is_empty() {
+            self.host.clone()
+        } else {
+            self.name.clone()
+        }
+    }
+
     /// Whether this device can actually dial the server.
     ///
     /// Two conditions, not one. A server the laptop failed to install on is
@@ -514,6 +522,10 @@ impl PairedHost {
     #[must_use]
     pub fn is_usable(&self) -> bool {
         self.installed && self.host_key_fingerprint.is_some()
+    }
+
+    pub(crate) fn can_adopt(&self, through_computer: bool) -> bool {
+        self.is_usable() && !(through_computer && self.is_loopback())
     }
 
     /// An address on the computer that listed it, such as a port forward
@@ -555,7 +567,7 @@ impl PairedHost {
     }
 }
 
-/// Everything the laptop had to say, and the last thing it will ever say.
+/// The complete answer to an invitation.
 #[derive(Clone, Debug, Serialize)]
 pub struct PairingAnswer {
     pub device_id: String,
@@ -583,8 +595,9 @@ impl PairingAnswer {
     /// cannot reach it, and that computer lists its sessions anyway. A direct
     /// pairing keeps it, for a simulator on the same machine can.
     pub fn adopted(&self, through_computer: bool) -> impl Iterator<Item = &PairedHost> {
-        self.usable()
-            .filter(move |host| !(through_computer && host.is_loopback()))
+        self.hosts
+            .iter()
+            .filter(move |host| host.can_adopt(through_computer))
     }
 }
 
@@ -606,11 +619,7 @@ impl PairingAnswer {
 pub fn to_entry(host: &PairedHost, granted_by: Option<&str>) -> ServerEntry {
     ServerEntry {
         id: host.id.clone(),
-        label: if host.name.trim().is_empty() {
-            host.host.clone()
-        } else {
-            host.name.clone()
-        },
+        label: host.label(),
         host: host.host.clone(),
         port: host.port,
         username: host.user.clone(),

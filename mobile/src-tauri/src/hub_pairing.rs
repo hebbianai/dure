@@ -25,12 +25,13 @@ use base64::Engine as _;
 use dure_hub_protocol::offer::{HubOffer, OfferGrant};
 use dure_hub_protocol::redemption::KnownAs;
 use dure_hub_protocol::redemption::RedemptionId;
+use dure_hub_protocol::server_key::ServerKey;
 use ring::hmac;
 use ring::rand::SystemRandom;
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// Pairs with the computer that drew `offer` and returns its session list.
+/// Returns the session list and any invitation the phone still needs to use.
 /// The computer is saved in this phone's list at `store`, under `guard`, which
 /// refuses once the device was reset.
 ///
@@ -41,7 +42,8 @@ pub(crate) fn pair<G>(
     device_label: &str,
     store: &Path,
     guard: impl Fn() -> Result<G, CommandError>,
-) -> Result<HubProbe, CommandError> {
+    key: impl FnOnce() -> Option<ServerKey>,
+) -> Result<(HubProbe, Option<String>), CommandError> {
     let keep = |entry: HubEntry, read: Option<&mut HubProbe>| -> Result<(), CommandError> {
         let _guard = guard()?;
         let mut document = hub_store::load(store)?;
@@ -60,24 +62,34 @@ pub(crate) fn pair<G>(
         keep(entry, Some(&mut probe))?;
         Ok(probe)
     };
-    match &offer.grant {
-        OfferGrant::Token(token) => list(entry_for(offer, token.clone())),
+    let mut invitation = offer.direct_pairing_payload.clone();
+    let probe = match &offer.grant {
+        OfferGrant::Token(token) => list(entry_for(offer, token.clone()))?,
         OfferGrant::Secret(secret) => {
             // Asked first: a token that cannot be saved would leave a device on
             // the computer that no phone holds, again on every try.
-            let known_as = {
+            let (known_as, public_key) = {
                 let _guard = guard()?;
                 let document = hub_store::load(store)?;
                 hub_store::can_keep(&document, &offer.fingerprint)?;
                 // On a Host's own hub, who this phone is at the computer that
                 // drew the code, so that computer can remove it there too.
-                offer
+                let known_as = offer
                     .host
                     .drawn_by
                     .as_deref()
-                    .and_then(|computer| hub_store::known_at(&document, computer))
+                    .and_then(|computer| hub_store::known_at(&document, computer));
+                let public_key = if offer.server_key_v1 && offer.host.machine.is_none() {
+                    key()
+                } else {
+                    None
+                };
+                (known_as, public_key)
             };
-            let token = redeem(offer, secret, device_label, known_as)
+            if public_key.is_some() {
+                invitation = None;
+            }
+            let token = redeem(offer, secret, device_label, known_as, public_key)
                 .map_err(|error| client_error(&error))?;
             let entry = entry_for(offer, token);
             keep(entry.clone(), None)?;
@@ -85,10 +97,11 @@ pub(crate) fn pair<G>(
                 // The device was reset meanwhile: the computer is not saved any
                 // more, and nothing else of this pairing may go on.
                 guard()?;
-                Ok(unlisted(offer, device_label, error))
-            })
+                Ok::<_, CommandError>(unlisted(offer, device_label, error))
+            })?
         }
-    }
+    };
+    Ok((probe, invitation))
 }
 
 /// A computer that is paired and whose session list could not be read yet.
@@ -103,6 +116,7 @@ fn unlisted(offer: &HubOffer, device_label: &str, error: CommandError) -> HubPro
         layout: None,
         layout_note: None,
         direct_pairing: None,
+        failed_servers: Vec::new(),
         direct_pairing_error: None,
         list_error: Some(error),
         unreachable: Vec::new(),
@@ -133,6 +147,7 @@ fn redeem(
     secret: &str,
     device_label: &str,
     known_as: Option<KnownAs>,
+    public_key: Option<ServerKey>,
 ) -> Result<String, HubClientError> {
     hub_client::redeem_offer(
         offer
@@ -144,6 +159,7 @@ fn redeem(
         redemption_id(&offer.fingerprint, secret)?,
         device_label.to_string(),
         known_as,
+        public_key,
     )
 }
 
@@ -166,6 +182,7 @@ fn entry_for(offer: &HubOffer, token: String) -> HubEntry {
         boxes: Vec::new(),
         held_hosts: false,
         told_hosts: Vec::new(),
+        direct_hosts: None,
         offline_since_unix_ms: None,
     }
 }

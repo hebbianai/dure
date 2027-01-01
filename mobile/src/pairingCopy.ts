@@ -37,8 +37,8 @@ export function describePairingError(error: unknown): Notice {
  * What to say about a computer that is now paired. Nothing when all of it
  * worked.
  *
- * Servers that could not be added are a failure: nothing adds them later. A
- * session list that has not loaded is not one, because the app keeps asking for
+ * Report an invitation failure here. Servers can also arrive later with
+ * a computer's list. A missing list is temporary because the app keeps asking for
  * it and Home says so too (`unreadHubs`). So a failure is said alone. A list
  * this version can't read only confirms the pairing: Home's update line says
  * what to do, and stays until it is done (`phoneUpdate.ts`).
@@ -62,4 +62,35 @@ export function pairedNotice(probe: HubProbe): ToastModel | undefined {
     };
   }
   return undefined;
+}
+
+/** Only a pairing made here starts a window. Reopening an old computer never does. */
+export function createServerNotices() {
+  const recent = new Map<string, { until: number; seen: Set<string> }>();
+  return {
+    paired(id: string, now: number) {
+      for (const [computer, pairing] of recent) {
+        if (now >= pairing.until) recent.delete(computer);
+      }
+      recent.set(id, { until: now + 10 * 60_000, seen: new Set() });
+    },
+    read(probe: HubProbe, now: number): ToastModel | undefined {
+      const pairing = recent.get(probe.id);
+      if (!pairing || now >= pairing.until) return undefined;
+      const failed = [];
+      for (const row of probe.failed_servers ?? []) {
+        if (pairing.seen.has(row.id)) continue;
+        pairing.seen.add(row.id);
+        failed.push(row.label);
+      }
+      if (!failed.length) return undefined;
+      const computer = probe.box_label;
+      return {
+        tone: "destructive",
+        title: failed.length === 1
+          ? t("pairing.notice.serverAccessFailed", { server: failed[0], computer })
+          : t("pairing.notice.severalServerAccessFailed", { count: failed.length, computer }),
+      };
+    },
+  };
 }

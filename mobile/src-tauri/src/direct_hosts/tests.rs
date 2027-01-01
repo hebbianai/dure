@@ -1,0 +1,238 @@
+use super::*;
+use crate::credential_store::{memory::MemoryStore, testing};
+use crate::identity_store::KeyRole;
+use std::fs;
+use std::time::{Duration, SystemTime};
+
+fn build() -> DirectHost {
+    DirectHost {
+        id: "build".into(),
+        name: "Build".into(),
+        host: "build.example".into(),
+        port: 22,
+        user: "dev".into(),
+        installed: true,
+        host_key_fingerprint: Some(dure_hub_protocol::fingerprint::of_der(b"build")),
+    }
+}
+
+struct Phone(tempfile::TempDir);
+
+impl Phone {
+    fn new() -> Self {
+        let phone = Self(tempfile::tempdir().unwrap());
+        let mut document = hub_store::HubDocument::default();
+        for id in ["one", "two", "host"] {
+            let mut entry: hub_store::HubEntry = serde_json::from_value(serde_json::json!({
+                "id":id,"fingerprint":id,"box_label":"Computer","endpoint":"computer.invalid:0",
+                "token":"paired-token"
+            }))
+            .unwrap();
+            if id == "host" {
+                entry.account = Some(dure_hub_protocol::offer::HostMachine {
+                    user: "dev".into(),
+                    host_key_fingerprints: vec![],
+                });
+            }
+            hub_store::upsert(&mut document, entry).unwrap();
+        }
+        hub_store::save(&phone.hubs(), &document).unwrap();
+        phone
+    }
+
+    fn hubs(&self) -> std::path::PathBuf {
+        self.0.path().join("hubs.json")
+    }
+    fn servers(&self) -> std::path::PathBuf {
+        self.0.path().join("servers.json")
+    }
+    fn keys(&self) -> std::path::PathBuf {
+        self.0.path().join("keys")
+    }
+
+    fn list(&self, id: &str, rows: &[DirectHost]) -> Vec<FailedServer> {
+        self.read(id, "paired-token", Some(rows))
+    }
+    fn read(&self, id: &str, token: &str, rows: Option<&[DirectHost]>) -> Vec<FailedServer> {
+        let mut failed = vec![];
+        hub_store::change_locked(&self.hubs(), |document| {
+            rows.is_some_and(|rows| {
+                receive(
+                    document,
+                    &self.servers(),
+                    &self.keys(),
+                    id,
+                    token,
+                    rows,
+                    &mut failed,
+                )
+            })
+        });
+        failed
+    }
+    fn saved(&self) -> Vec<ServerEntry> {
+        server_store::load(&self.servers()).unwrap().servers
+    }
+    fn applied(&self) -> Option<Vec<DirectHost>> {
+        hub_store::load(&self.hubs())
+            .unwrap()
+            .hubs
+            .remove(0)
+            .direct_hosts
+    }
+}
+
+#[test]
+fn only_the_same_computer_and_token_can_grant_or_withdraw() {
+    let phone = Phone::new();
+    phone.list("host", &[build()]);
+    phone.list("forgotten", &[build()]);
+    assert!(phone.saved().is_empty());
+    phone.list("one", &[build()]);
+    let stored = phone.saved().remove(0);
+    assert_eq!(stored.granted_by, ["one"]);
+    assert!(identity_store::has_key(
+        &phone.keys(),
+        "build",
+        KeyRole::Attach
+    ));
+    for (token, rows) in [("paired-token", None), ("old", Some(&[][..]))] {
+        phone.read("one", token, rows);
+        assert_eq!(phone.saved(), [stored.clone()]);
+        assert_eq!(phone.applied(), Some(vec![build()]));
+    }
+    phone.list("one", &[]);
+    assert!(phone.saved().is_empty());
+    assert!(!identity_store::has_key(
+        &phone.keys(),
+        "build",
+        KeyRole::Attach
+    ));
+    assert_eq!(phone.applied(), Some(vec![]));
+}
+
+#[test]
+fn edits_and_deletions_last_until_that_row_changes() {
+    let phone = Phone::new();
+    let mut row = build();
+    phone.list("one", &[row.clone()]);
+    let mut edited = phone.saved().remove(0);
+    edited.host = "edited".into();
+    edited.label = "My name".into();
+    edited.label_given = true;
+    server_store::upsert(&phone.servers(), edited.clone()).unwrap();
+    let other = DirectHost {
+        id: "other".into(),
+        ..build()
+    };
+    phone.list("one", &[row.clone()]);
+    phone.list("one", &[row.clone(), other.clone()]);
+    assert_eq!(phone.saved()[0], edited);
+    row.port += 1;
+    phone.list("one", &[row.clone()]);
+    let moved = phone.saved();
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].port, row.port);
+    assert_eq!(moved[0].label, "My name");
+    server_store::remove(&phone.servers(), "build").unwrap();
+    phone.list("one", &[row.clone()]);
+    assert!(phone.saved().is_empty());
+    phone.list("one", &[other, row.clone()]);
+    assert_eq!(phone.saved()[0].id, "other");
+    assert_eq!(phone.saved().len(), 1);
+    phone.list("one", &[]);
+    phone.list("one", &[row]);
+    assert_eq!(phone.saved()[0].id, "build");
+}
+
+#[test]
+fn an_invitation_or_a_manual_entry_survives_the_first_list() {
+    for paired in [true, false] {
+        let phone = Phone::new();
+        let mut stored = pairing::to_entry(&PairedHost::from(build()), paired.then_some("one"));
+        stored.paired = paired;
+        stored.host = "edited".into();
+        server_store::upsert(&phone.servers(), stored.clone()).unwrap();
+        phone.list("one", &[build()]);
+        assert_eq!(phone.saved(), [stored.clone()]);
+        assert!(!phone.keys().exists());
+        phone.list("one", &[]);
+        if paired {
+            assert!(phone.saved().is_empty());
+        } else {
+            phone.list("one", &[build()]);
+            assert_eq!(phone.saved(), [stored]);
+            assert!(!phone.keys().exists());
+        }
+    }
+}
+
+#[test]
+fn failed_or_unpinned_servers_lose_only_this_grant_and_loopbacks_stay_out() {
+    let phone = Phone::new();
+    phone.list("one", &[build()]);
+    phone.list("two", &[build()]);
+    assert_eq!(phone.saved()[0].granted_by.len(), 2);
+    let failed = DirectHost {
+        installed: false,
+        ..build()
+    };
+    let local = DirectHost {
+        id: "local".into(),
+        host: "[::1]".into(),
+        ..build()
+    };
+    let errors = phone.list("one", &[failed, local]);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].label, "Build");
+    assert_eq!(phone.saved().len(), 1);
+    assert_eq!(phone.saved()[0].granted_by, ["two"]);
+    assert!(identity_store::has_key(
+        &phone.keys(),
+        "build",
+        KeyRole::Attach
+    ));
+    let unpinned = DirectHost {
+        host_key_fingerprint: None,
+        ..build()
+    };
+    assert_eq!(phone.list("two", &[unpinned]).len(), 1);
+    assert!(phone.saved().is_empty());
+    assert!(!identity_store::has_key(
+        &phone.keys(),
+        "build",
+        KeyRole::Attach
+    ));
+}
+
+#[test]
+fn a_store_failure_retries_and_an_equal_list_writes_nothing() {
+    let store = Box::leak(Box::new(MemoryStore::default()));
+    let _guard = testing::use_store(store);
+    let phone = Phone::new();
+    crate::pairing_identity(&phone.keys()).unwrap();
+    *store.refuse_writes.lock().unwrap() = true;
+    phone.list("one", &[build()]);
+    assert!(phone.saved().is_empty());
+    assert_eq!(phone.applied(), None);
+    *store.refuse_writes.lock().unwrap() = false;
+    phone.list("one", &[build()]);
+    assert_eq!(phone.saved().len(), 1);
+    assert_eq!(phone.applied(), Some(vec![build()]));
+    let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let files = [phone.hubs(), phone.servers()];
+    for file in &files {
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+    }
+    let writes = *store.writes.lock().unwrap();
+    phone.list("one", &[build()]);
+    assert_eq!(*store.writes.lock().unwrap(), writes);
+    for file in files {
+        assert_eq!(file.metadata().unwrap().modified().unwrap(), past);
+    }
+}

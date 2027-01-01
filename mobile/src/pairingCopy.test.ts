@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { HubProbe } from "./ipc";
-import { describePairingError, pairedNotice } from "./pairingCopy";
+import { createServerNotices, describePairingError, pairedNotice } from "./pairingCopy";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 
 function speak(language: "en" | "ko"): void {
@@ -81,6 +81,36 @@ describe("pairedNotice", () => {
 
   it("says nothing about a pairing that worked", () => {
     expect(pairedNotice(paired)).toBeUndefined();
+  });
+
+  it("reports only new failed servers during the first ten minutes of this pairing", () => {
+    speak("en");
+    const notices = createServerNotices();
+    const failed = (...ids: string[]) => ({
+      ...paired, failed_servers: ids.map((id) => ({ id, label: `Build ${id}` })),
+    });
+    expect(notices.read(failed("A"), 0)).toBeUndefined();
+    notices.paired(paired.id, 1000);
+    expect(notices.read(paired, 1001)).toBeUndefined();
+    expect(notices.read({ ...failed("A"), id: "older" }, 1002)).toBeUndefined();
+    expect(notices.read(failed("A"), 1100)).toEqual({
+      tone: "destructive",
+      title: "Couldn't set up access to Build A. Try again in Settings → Phone on Studio.",
+    });
+    expect(notices.read(failed("A"), 1200)).toBeUndefined();
+    expect(notices.read(failed("A", "B", "C"), 1300)?.title).toBe(
+      "Couldn't set up access to 2 servers. Try again in Settings → Phone on Studio.",
+    );
+    expect(notices.read(failed("C", "A", "B"), 1400)).toBeUndefined();
+    speak("ko");
+    expect(notices.read(failed("D"), 600999)?.title).toBe(
+      "Build D 서버에 접속할 수 있도록 설정하지 못했습니다. Studio의 설정 → 휴대폰에서 다시 시도하세요.",
+    );
+    expect(notices.read(failed("E"), 601000)).toBeUndefined();
+    notices.paired(paired.id, 602000);
+    expect(notices.read(failed("A", "B"), 603000)?.title).toBe(
+      "서버 2대에 접속할 수 있도록 설정하지 못했습니다. Studio의 설정 → 휴대폰에서 다시 시도하세요.",
+    );
   });
 
   it("reports a list that has not loaded without calling it a failure", () => {

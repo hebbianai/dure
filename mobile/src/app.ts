@@ -1022,7 +1022,7 @@ export function startApp(root: HTMLElement): () => void {
    */
   function publishHome(patch: Partial<State>, background: boolean, visible: boolean): void {
     const isHome = toList(state.screen);
-    const full = isHome && (!background || !!state.failedStartKey || !!workQueue?.openDetailModel());
+    const full = isHome && (!background || !!patch.banner || !!state.failedStartKey || !!workQueue?.openDetailModel());
     // A replaced row cannot deliver the rest of its touch sequence, and a list
     // in sight behind a sliding page would change under it.
     if ((full || visible || workspace.sliding()) && listingRedraw.defer(full ? "screen" : "list")) { writeState(patch); return; }
@@ -2712,8 +2712,8 @@ export function startApp(root: HTMLElement): () => void {
   /**
    * The hub path, after the fingerprint has been confirmed.
    *
-   * Does not join the SSH server list — a different transport, and different
-   * things work over it.
+   * The hub goes in the list of computers. Its servers can arrive with
+   * the pairing invitation or with a later session list.
    *
    * On success it goes straight to that computer's sessions. Saying "connected"
    * in a banner and staying here would make the person back out and come in
@@ -2746,6 +2746,7 @@ export function startApp(root: HTMLElement): () => void {
         });
         return;
       }
+      if (!hub.account) sessionCensus.paired(hub.id);
       setState({
         hubs,
         hubLayouts: rememberLayout(hub.id, probe),

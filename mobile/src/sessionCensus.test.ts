@@ -559,6 +559,44 @@ it("catches up on returning to Work when the day elapsed in the background", () 
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it("shows a failed server on a later poll once, even when the sessions stay the same", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  census.paired(probe.id);
+  await census.hubs();
+  native.hubOpen.mockResolvedValue({ ...probe, failed_servers: [{ id: "server", label: "Builder" }] });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(state.banner).toMatchObject({ title: expect.stringContaining("Builder") });
+  state = { ...state, banner: undefined };
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(state.banner).toBeUndefined();
+});
+
+it("updates the server list and drops withdrawn sessions when a computer changes its grants", async () => {
+  const row: ServerRow = {
+    id: "ssh", label: "Build", host: "build.local", port: 22, username: "dev",
+    host_key_fingerprint: "SHA256:k", paired: true, attach_key_confinement: "forced_command",
+    has_attach_key: true, has_list_key: true,
+  };
+  native.hubOpen.mockResolvedValue({ ...probe, host_labels_revision: 1 });
+  native.listServers.mockResolvedValueOnce({ servers: [row] });
+  await census.hubs();
+  expect(state.servers).toEqual([row]);
+  await census.refresh();
+  await settle();
+  expect(state.serverListings.ssh.sessions).toEqual([session]);
+  const slow = deferred<ServerReport[]>();
+  native.takeSessionCensus.mockReturnValueOnce(slow.promise);
+  await census.refresh();
+  native.hubOpen.mockResolvedValue({ ...probe, host_labels_revision: 2 });
+  await census.hubs();
+  slow.resolve(reports);
+  await settle();
+  expect(state.servers).toEqual([]);
+  expect(state.reports).toEqual([]);
+  expect(state.serverListings).toEqual({});
+  expect(state.hostChecks).toEqual({});
+});
+
 it("reloads stored hubs and servers level-triggered without clearing banner or reverting on overlapping reads (#2690)", async () => {
   const hostAccount = { user: "dev", host_key_fingerprints: ["SHA256:k"] };
   const laptop = { id: "laptop", box_label: "MacBook", endpoint: "qa", relay_offered: true };

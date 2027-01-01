@@ -109,11 +109,13 @@ export interface HubProbe extends ListedBoxes, Pick<HubRow, "id" | "box_label"> 
   layout_note: string | null;
   direct_pairing: PairingOutcome | null;
   direct_pairing_error: CommandError | null;
+  /** Unusable rows from a computer's latest server list, for pairing feedback. */
+  failed_servers?: { id: string; label: string }[];
   /** Why a computer just paired could not list its sessions. `sessions` is then unread, not empty. */
   list_error?: CommandError;
   /** 대답하지 못한 상자. 목록에서 빼면 없는 상자로 읽힌다. */
   unreachable: string[];
-  host_labels_revision?: number; // Monotonic revision bumped on stored Host/server renames (#2690).
+  host_labels_revision?: number; // Stored Host names and direct server changes.
   /** The newest phone feature this computer serves, sent only while this phone shows less (`phoneUpdate.ts`). */
   newer_phone_feature?: number;
 }

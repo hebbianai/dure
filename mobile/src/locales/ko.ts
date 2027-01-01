@@ -425,6 +425,8 @@ export const ko: Record<string, string> = {
   "pairing.error.notCode": "hmux 페어링 코드가 아닙니다",
   "pairing.notice.listUnread": "{computer} 페어링을 마쳤습니다. 세션을 계속 불러오는 중입니다",
   "pairing.notice.paired": "{computer} 페어링을 마쳤습니다.",
+  "pairing.notice.serverAccessFailed": "{server} 서버에 접속할 수 있도록 설정하지 못했습니다. {computer}의 설정 → 휴대폰에서 다시 시도하세요.",
+  "pairing.notice.severalServerAccessFailed": "서버 {count}대에 접속할 수 있도록 설정하지 못했습니다. {computer}의 설정 → 휴대폰에서 다시 시도하세요.",
   "sshKey.storage.iphone": "개인키는 이 기기의 키체인에만 보관됩니다. Secure Enclave에 있는 키가 아닌 소프트웨어 키입니다.",
   "sshKey.storage.android":
     "개인키는 이 기기에만, Keystore 키로 봉인한 파일에 보관됩니다. Keystore 안에 있는 키가 아닌 소프트웨어 키입니다.",

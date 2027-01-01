@@ -11,6 +11,8 @@
  * the account the phone will reach there (#2247); `&long=1` gives the Host and the account long
  * names. `?code=forget-host` opens Settings › Computers with that Host paired beside the computer
  * and asks to forget the Host.
+ * `?code=every-server|one-failed|several-failed` pairs with a computer, then reads
+ * the servers that arrived with its next list.
  */
 import "../src/styles.css";
 import { mockIPC } from "@tauri-apps/api/mocks";
@@ -21,6 +23,7 @@ const query = new URLSearchParams(location.search);
 const code = query.get("code");
 const lang = query.get("lang");
 const long = query.get("long") === "1";
+const serverCase = code === "every-server" || code === "one-failed" || code === "several-failed";
 const root = document.querySelector<HTMLElement>("#app")!;
 
 saveSettingsPreferences({
@@ -30,7 +33,7 @@ saveSettingsPreferences({
 });
 const computer = {
   id: "SHA256:q0m3Vd0bq1Uo9c6yR2pX7tLw8sZkJ4nHfEaGvYiTbMs",
-  box_label: "Studio Mac",
+  box_label: serverCase ? (lang === "ko" ? "디자인 스튜디오의 작업용 MacBook Pro" : "Design Studio MacBook Pro") : "Studio Mac",
   endpoint: "192.168.0.12:0",
   relay_offered: true,
 };
@@ -58,13 +61,37 @@ const pairedHost = {
   ...host,
 };
 let paired = code === "forget-host";
+const servers = (lang === "ko"
+  ? ["서울 사무실의 모바일 앱 빌드", "테스트 자동화", "문서 미리보기", "디자인 검토"]
+  : ["Seoul mobile application build runner", "Test automation", "Documentation preview", "Design review"]
+).map((label, index) => ({
+  id: `runner-${index}`, label, host: `runner-${index}.example`, port: 22, username: "dev",
+  host_key_fingerprint: "SHA256:Nq7kRZQ9bBGrV1xTrDHCkQpn0hd0D2YBm2bVyGMyKdM",
+  paired: true, has_attach_key: true, has_list_key: true, attach_key_confinement: "forced_command",
+}));
+const failed = code === "one-failed" ? 1 : code === "several-failed" ? 3 : 0;
+let listed = false;
+const catalog = {
+  ...computer, device_label: "My phone", layout: null, layout_note: null,
+  direct_pairing: null, direct_pairing_error: null, unreachable: [],
+  sessions: servers.map(({ id, label }) => ({
+    session_id: id, session_name: label, workspace_id: "studio", session_class: "standalone",
+    lifecycle: "ready", provider_id: "codex", runner_principal: "dev", runner_instance: id,
+    presentation: { displayState: "working" },
+    channel_epoch: "1", host_instance_id: id, terminal_epoch: "1", capabilities: [], ready: true,
+    box_id: `ssh:${id}`, box_label: label, launch_program: null,
+  })),
+};
 
 mockIPC((command, args) => {
   switch (command) {
-    case "list_servers": return { version: 3, servers: [] };
+    case "list_servers": return { version: 3, servers: listed ? servers.slice(failed) : [] };
     case "take_session_census": return [];
     case "hub_list": return paired ? [computer, ...(code === "forget-host" ? [pairedHost] : [])] : [];
-    case "hub_open": throw unlisted;
+    case "hub_open":
+      if (!serverCase) throw unlisted;
+      listed = true;
+      return { ...catalog, host_labels_revision: 1, failed_servers: servers.slice(0, failed).map(({ id, label }) => ({ id, label })) };
     case "hub_layouts": return {};
     case "sync_push_notifications": return { supported: false, outcomes: [] };
     case "pairing_flow_for":
@@ -76,6 +103,10 @@ mockIPC((command, args) => {
     case "hub_preview":
       return { ...computer, fingerprint: computer.id, ...(code === "host" ? host : {}) };
     case "hub_probe":
+      if (serverCase) {
+        paired = true;
+        return catalog;
+      }
       if (code !== "unlisted" && code !== "outdated") throw { code: "hub_offer_spent", message: "Spent pairing code" };
       paired = true;
       return {

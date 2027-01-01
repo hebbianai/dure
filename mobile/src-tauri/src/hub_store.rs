@@ -99,12 +99,22 @@ pub struct HubEntry {
     /// ([`crate::held_hosts`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub told_hosts: Vec<HeldHost>,
+    /// Last list applied from this computer. An older build drops it on
+    /// rewrite, so the next list preserves existing grants as after an invitation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_hosts: Option<Vec<dure_hub_protocol::catalog::DirectHost>>,
     /// When this phone first found nobody at the relay for this hub since its
     /// last answer (`hub_computer_offline`, #2537), in Unix milliseconds.
     /// Cleared by any answer; untouched by `hub_unreachable`. An older build
     /// drops it on rewrite and the next offline read sets it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline_since_unix_ms: Option<u64>,
+}
+
+impl HubEntry {
+    pub(crate) fn is_computer(&self, id: &str, token: &str) -> bool {
+        self.account.is_none() && self.id == id && !token.is_empty() && self.token == token
+    }
 }
 
 /// 토큰을 찍지 않는다. 그 값을 가진 쪽은 이 폰인 척할 수 있다.
@@ -554,6 +564,7 @@ mod tests {
             held_hosts: false,
             told_hosts: Vec::new(),
             offline_since_unix_ms: None,
+            direct_hosts: None,
         }
     }
 
@@ -1161,5 +1172,9 @@ mod tests {
         let loaded = load_with(&path, None).unwrap();
         assert_eq!(loaded.hubs.len(), 1);
         assert_eq!(loaded.hubs[0].offline_since_unix_ms, None);
+        assert!(loaded.hubs[0].direct_hosts.is_none());
+        save_with(&path, &loaded, None).unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written, older);
     }
 }
