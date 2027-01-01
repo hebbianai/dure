@@ -197,7 +197,9 @@ impl InputAdmission {
                             [key]
                                 if key.modifiers == 0
                                     && !key.repeat
-                                    && (key.key != "Enter" || key.code == "Enter") =>
+                                    && (key.key != "Enter" || key.code == "Enter")
+                                    && (key.key != "2"
+                                        || matches!(key.code.as_str(), "" | "Digit2")) =>
                             {
                                 Some(key.key.clone())
                             }

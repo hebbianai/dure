@@ -795,6 +795,7 @@ pub(crate) async fn prepare_stage(
                 session_id: session_id.into(),
                 runtime_kind_id: runtime.runtime_kind_id.clone(),
                 provider_id: plan.request.provider_id.clone(),
+                provider_conversation_fork: plan.request.provider_conversation_fork.clone(),
                 provider_conversation_ref: plan.request.provider_conversation_ref.clone(),
                 permission_mode: plan.request.permission_mode.clone(),
                 setup_command: plan.request.setup_command.clone(),
@@ -983,8 +984,7 @@ async fn execute_prepared_stage(
                 provider_conversation_ref: receipt
                     .plan
                     .request
-                    .provider_conversation_ref
-                    .as_option()
+                    .launch_conversation()
                     .map(str::to_string),
                 permission_mode: receipt.plan.request.permission_mode.clone(),
                 provider_executable: provider_executable.clone(),
@@ -1602,8 +1602,10 @@ async fn persist_native_runtime_selection(
         authority.binding.runtime_kind_id == runtime.runtime_kind_id
             && authority.binding.session_id == session.session_id
             && authority.binding.credential_reference_id == credential_reference_id
-            && authority.binding.provider_conversation_id.as_deref()
-                == receipt.plan.request.provider_conversation_ref.as_option()
+            // On replay the Host may already have announced the child's ID.
+            && (authority.binding.provider_conversation_id.as_deref() == receipt.plan.request.launch_conversation()
+                || (receipt.plan.request.provider_conversation_fork.is_some()
+                    && receipt.plan.request.launch_conversation().is_none()))
             && authority.runtime_workspace_id == session.workspace_id
             && authority.runner_principal == session.runner_principal
             && authority.runner_instance == session.runner_instance
@@ -1629,8 +1631,7 @@ async fn persist_native_runtime_selection(
                     provider_conversation_id: receipt
                         .plan
                         .request
-                        .provider_conversation_ref
-                        .as_option()
+                        .launch_conversation()
                         .map(str::to_string),
                     credential_reference_id,
                     binding_generation,
@@ -2281,6 +2282,21 @@ fn delivery_evidence_id(evidence: &dure_app::WorkflowPromptDeliveryEvidenceV1) -
     format!("delivery-{}", &digest[..32])
 }
 
+/// A failure's detail can quote what a program printed, so it is masked like
+/// Claude's exit lines. One without anything to mask stays as it is. What
+/// stands in for a masked part can be longer, so the line is bounded again.
+fn masked(mut body: AgentSpawnJournalEventBodyV1) -> AgentSpawnJournalEventBodyV1 {
+    if let AgentSpawnJournalEventBodyV1::StageFailed { error_detail, .. } = &mut body
+        && let Some(detail) = error_detail
+    {
+        let read = dure_team::redact::redact(detail);
+        if !read.found.is_empty() {
+            *error_detail = crate::workspace_git::bounded_detail(&read.text);
+        }
+    }
+    body
+}
+
 pub(crate) async fn append(
     store: &SqliteDomainStore,
     receipt: &AgentSpawnJournalReceiptV1,
@@ -2299,7 +2315,7 @@ pub(crate) async fn append(
             operation_id: receipt.operation_id.clone(),
             sequence,
             plan_token: receipt.plan.plan_token.clone(),
-            body,
+            body: masked(body),
             recorded_at_ms,
         })
         .await

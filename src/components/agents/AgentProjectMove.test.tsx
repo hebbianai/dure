@@ -9,6 +9,8 @@ import {
 } from "@testing-library/react";
 import { focusByKeyboard } from "@/test/keyboardFocus";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentMenuEntry } from "./AgentMenuEntry";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent } from "@/components/ui/dropdown-menu";
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { t } from "@/lib/i18n";
 import {
@@ -796,5 +798,29 @@ it("asks once about the keep when moving to a project outside the keep", async (
 		}))).toBeTruthy();
 	} finally {
 		main.mockRestore();
+	}
+});
+
+it.each([null, "agent_project_move_provider_version_unsupported"])("moves from the pane menu with the same refusal check (%s)", async (code) => {
+	const readRefusal = vi.fn().mockResolvedValue(code);
+	render(<>
+		<AgentProjectMove menuId="agent:a" port={port} readRefusal={readRefusal} />
+		<DropdownMenu>
+			<DropdownMenuTrigger>More</DropdownMenuTrigger>
+			<DropdownMenuContent><AgentMenuEntry menuId="agent:a" action="move" /></DropdownMenuContent>
+		</DropdownMenu>
+	</>);
+	expect(screen.queryByRole("button", { name: t("agents.projectMove.title") })).toBeNull();
+	fireEvent.pointerDown(screen.getByText("More"), { button: 0 });
+	const item = await screen.findByRole("menuitem");
+	expect(readRefusal).toHaveBeenCalledOnce();
+	if (code) {
+		await waitFor(() => expect(item.getAttribute("aria-disabled")).toBe("true"));
+		expect(item.textContent).not.toBe(t("agents.projectMove.title"));
+		expect(f.prepare).not.toHaveBeenCalled();
+	} else {
+		fireEvent.click(item);
+		await screen.findByRole("option", { name: "New" });
+		expect(f.prepare).toHaveBeenCalledOnce();
 	}
 });

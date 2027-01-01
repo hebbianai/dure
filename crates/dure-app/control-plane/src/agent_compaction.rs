@@ -1,4 +1,4 @@
-//! One follow per running Claude conversation. Coalesce file writes and
+//! One follow per running Claude or Codex conversation. Coalesce file writes and
 //! accepted inputs by agent, including conversations without an open view.
 pub(crate) mod hand_off;
 pub(crate) mod handover;
@@ -34,6 +34,7 @@ pub(super) use worker::run_loop;
 
 pub(super) const OPERATION: &str = "agent_runtime.load.v1";
 const HISTORY: i64 = 26 * 3_600_000;
+const MESSAGE_LIMIT: usize = 45;
 const PAGE: &str = follow::COMPACTION_PAGE;
 const COMMAND: &str = "/compact Summarize briefly: the goal, decisions made, open tasks and files changed. Leave out the history, tool output and finished steps. Don't carry an earlier summary forward in full.";
 
@@ -67,7 +68,7 @@ struct Episode {
 /// IDs stable when a later receipt or a seventh boundary arrived meanwhile.
 /// At most six boundaries need testing: then frequency itself holds.
 fn first_crossing(stops: &[Stop], arrivals: &[i64], now: i64) -> i64 {
-    let mut first = arrivals.get(45).copied().unwrap_or(now);
+    let mut first = arrivals.get(MESSAGE_LIMIT).copied().unwrap_or(now);
     let mut recent: Vec<_> = stops
         .iter()
         .copied()
@@ -102,14 +103,41 @@ impl Episode {
 
     /// Replay the union of the rules' active intervals from the receipt.
     /// Three full hours below all three limits separate two episodes.
-    fn restore(&mut self, prior: notice::Prior, stops: &[Stop], arrivals: &[i64], now: i64) {
+    fn restore(
+        &mut self,
+        prior: notice::Prior,
+        reader: &Reader,
+        arrivals: &[messages::Arrival],
+        terminal: &[std::ops::Range<i64>],
+        now: i64,
+    ) {
         let mut intervals = Vec::new();
-        for group in arrivals.windows(46) {
-            if group[45] < group[0] + WINDOW {
-                intervals.push((group[45], group[0] + WINDOW));
+        // The Chat journal has no gap. The missing start of a truncated
+        // transcript is bridged where a crossing depends on that transcript,
+        // or where the agent was in a terminal during the gap, less than
+        // three hours before.
+        let mut add = |start: i64, end, transcript| {
+            let continuous = reader.limited_since().is_some_and(|edge| {
+                prior.at < edge
+                    && start < edge + WINDOW
+                    && (transcript
+                        || terminal
+                            .iter()
+                            .any(|it| it.start < edge && it.end > prior.at.max(start - WINDOW)))
+            });
+            intervals.push((if continuous { prior.at } else { start }, end));
+        };
+        for group in arrivals.windows(MESSAGE_LIMIT + 1) {
+            if group[MESSAGE_LIMIT].at < group[0].at + WINDOW {
+                add(
+                    group[MESSAGE_LIMIT].at,
+                    group[0].at + WINDOW,
+                    group.iter().any(|input| input.terminal),
+                );
             }
         }
-        let mut recent: Vec<_> = stops
+        let mut recent: Vec<_> = reader
+            .stops
             .iter()
             .copied()
             .filter(|s| s.end <= now && s.end > prior.at - WINDOW)
@@ -120,7 +148,7 @@ impl Episode {
             // through that contribution, until the sixth newest expires.
             if let Some(until) = measure(&recent[i.saturating_sub(5)..=i], stop.end, stop.end).until
             {
-                intervals.push((stop.end, until));
+                add(stop.end, until, true);
             }
         }
         intervals.sort_unstable();
@@ -165,7 +193,11 @@ impl Episode {
         let reading = measure(stops, end, end);
         let often = reading.often_until.unwrap_or_default();
         let long = reading.long_until.unwrap_or_default();
-        let messages = arrivals.iter().rev().nth(45).map_or(0, |at| at + WINDOW);
+        let messages = arrivals
+            .iter()
+            .rev()
+            .nth(MESSAGE_LIMIT)
+            .map_or(0, |at| at + WINDOW);
         let until = often.max(long).max(messages);
         let latest = end.max(arrivals.last().copied().unwrap_or_default());
         if until > now {
@@ -349,6 +381,7 @@ struct Track {
     episode: Episode,
     day_start: Option<i64>,
     chat: Option<dure_app::AgentInteractionBindingV1>,
+    history: messages::History,
     messages: messages::Messages,
     live: bool,
     recovered: bool,
@@ -543,6 +576,7 @@ impl Track {
             runs: live,
             chat,
         } = current;
+        let provider = selection.provider_id.as_str();
         if !live {
             self.live = false;
             self.unfollow();
@@ -559,6 +593,21 @@ impl Track {
         {
             *self = Self::default();
             self.conversation = conversation.clone();
+            self.reader = Arc::new(Mutex::new(Reader::with_sender(messages::terminal_sender)));
+        }
+        if matches!(provider, "claude" | "codex") && self.history.revision != selection.revision {
+            let Some(history) = messages::History::read(state, &selection, &conversation).await
+            else {
+                return false;
+            };
+            if history.former_chat != self.history.former_chat {
+                self.messages = messages::Messages::default();
+            }
+            self.history = history;
+        }
+        if chat.is_some() != self.chat.is_some() {
+            // Switch the source of inputs without losing the episode.
+            self.messages = messages::Messages::default();
         }
         if chat.is_some() && self.chat.is_none() {
             state
@@ -570,7 +619,7 @@ impl Track {
         }
         self.live = live;
         self.chat = chat;
-        if self.follow.is_some() || selection.provider_id.as_str() != "claude" {
+        if self.follow.is_some() || !matches!(provider, "claude" | "codex") {
             return true;
         }
         let Ok(roots) =
@@ -579,15 +628,24 @@ impl Track {
             return self.chat.is_some();
         };
         let sink = Sink(id.clone(), state.compactions.pending.clone());
+        let cached = self.path.clone();
+        let provider = provider.to_owned();
         let found = tokio::task::spawn_blocking(move || {
             let file = FollowedConversation {
-                provider: "claude".into(),
+                provider,
                 conversation_id: conversation,
             };
-            let path = follow::transcript_path(&file, |provider, conversation| {
-                newest_conversation_file(&roots, &[], provider, conversation)
-            })
-            .ok()?;
+            // Even without a watch, Host state changes and accepted Chat
+            // inputs revisit this track. Retry the slot without scanning
+            // the session directories again while the file still exists.
+            let path = if !cached.as_os_str().is_empty() && cached.try_exists().unwrap_or(true) {
+                cached
+            } else {
+                follow::transcript_path(&file, |provider, conversation| {
+                    newest_conversation_file(&roots, &[], provider, conversation)
+                })
+                .ok()?
+            };
             let page = FollowPage {
                 window: PAGE.into(),
                 generation: 0,
@@ -642,19 +700,26 @@ impl Track {
             let path = self.path.clone();
             let start = since.min(replay_from);
             let chat = self.chat.is_some();
+            let terminal_inputs = !self.history.terminal.is_empty();
             let result = tokio::task::spawn_blocking(move || {
                 let mut reader = reader.lock().unwrap_or_else(PoisonError::into_inner);
                 let read = reader.read(&path, start)?;
                 // A Chat conversation may have run in a terminal when it
                 // heard the advice, before its inbox existed.
-                if cold && !reader.stops.is_empty() {
+                if cold {
                     let mut edge = start;
                     while (!chat || edge > now - HISTORY)
                         && reader.advice_at.is_none_or(|at| at - WINDOW < edge)
-                        && reader.stops.iter().any(|s| s.end <= edge + 2 * WINDOW)
+                        && (reader.stops.iter().any(|s| s.end <= edge + 2 * WINDOW)
+                            || terminal_inputs
+                                && reader
+                                    .inputs()
+                                    .filter(|(at, _)| *at <= edge + 2 * WINDOW)
+                                    .nth(MESSAGE_LIMIT)
+                                    .is_some())
                     {
                         // Even when the first block contained the whole
-                        // episode, the reader set older stops aside. Bring
+                        // episode, the reader set older records aside. Bring
                         // them back to the receipt's window in one read.
                         edge = reader.advice_at.map_or(edge - WINDOW, |at| at - WINDOW);
                         if chat {
@@ -669,8 +734,12 @@ impl Track {
                 Ok::<_, std::io::Error>((read.changed, reader.advice_at))
             })
             .await;
-            let Ok(Ok((news, typed))) = result else {
-                return false;
+            let (news, typed) = match result {
+                Ok(Ok(facts)) => facts,
+                // Chat deliveries have their own cursor and remain
+                // available even if the provider has archived the file.
+                _ if chat => (false, None),
+                _ => return false,
             };
             changed = news;
             if cold
@@ -690,18 +759,27 @@ impl Track {
             }
         }
         let mut earlier = Vec::new();
-        if (changed || refresh || cold)
-            && let Some(binding) = &self.chat
-        {
-            let Some((news, times)) = self.messages.read(state, binding, now, replay_from).await
-            else {
-                return false;
-            };
-            earlier = times;
-            changed |= news;
-        }
         if changed || refresh || cold {
+            let before = self.messages.count();
+            if let Some(binding) = self.chat.as_ref().or(self.history.former_chat.as_ref()) {
+                let Some((news, times)) =
+                    self.messages.read(state, binding, now, replay_from).await
+                else {
+                    return false;
+                };
+                earlier = times;
+                changed |= news;
+            }
             let reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
+            if !self.history.terminal.is_empty() {
+                earlier.extend(self.messages.terminal(
+                    &reader,
+                    &self.history.terminal,
+                    now,
+                    replay_from,
+                ));
+                changed |= before != self.messages.count();
+            }
             let times = self.messages.times();
             self.episode
                 .update(&self.conversation, &reader.stops, &times, now);
@@ -709,9 +787,10 @@ impl Track {
                 // A receipt takes precedence over another attempt that the
                 // previous backend made later in the same episode.
                 prior.sort_by_key(|p| (p.hand_off, matches!(p.outcome, Advice::Accepted), p.at));
-                earlier.extend(times);
+                let earlier = self.messages.replay(earlier);
                 for receipt in prior {
-                    self.episode.restore(receipt, &reader.stops, &earlier, now);
+                    self.episode
+                        .restore(receipt, &reader, &earlier, &self.history.terminal, now);
                 }
                 self.recovered = true;
             }
@@ -734,7 +813,7 @@ impl Track {
             let r = measure(&reader.stops, now, now);
             agent_notice(
                 &r,
-                &self.messages.breakdown(),
+                &self.messages.description(),
                 self.messages.count(),
                 reader.commands(now),
             )
@@ -927,7 +1006,7 @@ async fn read_load(
             value["compactionCount"] = json!(reading.count);
             value["long"] = json!(reading.long_until.is_some());
         }
-        if track.chat.is_some() {
+        if track.chat.is_some() || count > 0 {
             value["messageCount"] = json!(count);
             value["senders"] = json!(track.messages.breakdown());
         }

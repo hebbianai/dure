@@ -25,7 +25,7 @@ export function useCloudChoice(enabled: boolean, choices: NewAgentChoices, path?
 			latest.current += 1;
 		};
 	}, [refresh]);
-	return { choice: at && read?.path === at ? read.choice : undefined, refresh };
+	return { choice: at && read?.path === at ? read.choice : undefined, pending: !!at && read?.path !== at, refresh };
 }
 
 /** The choices with that lasting choice in them, unless the person picked a
@@ -34,7 +34,7 @@ export function withCloudChoice(choices: NewAgentChoices, choice: CloudChoice | 
 	// A restored start holds the choice as it was then.
 	const { cloudSetFor, ...picked } = choices;
 	const now: NewAgentChoices = cloudSetFor === undefined ? choices : { ...picked, cloudIfPossible: undefined };
-	return !choice?.clouds.includes(now.provider) ||
+	return now.autoProvider || !choice?.clouds.includes(now.provider) ||
 		now.placeChosen ||
 		now.hostId ||
 		now.cloud ||

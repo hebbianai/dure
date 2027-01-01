@@ -10,6 +10,7 @@ import {
   formatMemoryWaitLine,
   formatQueuedRun,
   formatQueueWaitReason,
+  formatRunsQueueCommand,
   maybeQueueAgentRun,
 } from "../cli/lib/run-queue.mjs";
 import { RUN_HELP } from "../cli/lib/agent-run-help.mjs";
@@ -28,7 +29,7 @@ const queueBackend = (capabilities = [AGENT_SPAWN_QUEUE_CAPABILITY]) => ({
 });
 
 describe("dure run --when-room", () => {
-  it("parses --when-room and refuses it with cloud options, hand-off or --provider auto", () => {
+  it("parses --when-room and refuses it with cloud options, hand-off or Auto with a fixed account", () => {
     const opts = parseOpts(["--when-room", "--provider", "codex", "Audit logs"], { run: true });
     expect(opts.whenRoom).toBe(true);
     expect(cloudRunProblem("codex", opts)).toBeUndefined();
@@ -36,8 +37,8 @@ describe("dure run --when-room", () => {
     expect(cloudRunProblem("codex", { whenRoom: true, cloudIfPossible: true })).toMatch(/--when-room.*--cloud-if-possible/);
     expect(cloudRunProblem("codex", { whenRoom: true, issue: "4858" })).toBeUndefined();
     expect(cloudRunProblem("codex", { whenRoom: true, handOff: true })).toMatch(/--hand-off without --when-room/);
-    expect(cloudRunProblem("auto", { whenRoom: true })).toMatch(/explicit --provider with --when-room/);
-    expect(cloudRunProblem("auto", { whenRoom: true, account: "work" })).toMatch(/explicit --provider with --when-room/);
+    expect(cloudRunProblem("auto", { whenRoom: true })).toBeUndefined();
+    expect(cloudRunProblem("auto", { whenRoom: true, account: "work" })).toMatch(/specific account/);
   });
 
   it("only assigns queued issues on a backend that records them", async () => {
@@ -122,7 +123,9 @@ describe("dure run --when-room", () => {
       requestBackend,
     });
     expect(report.ok).toBe(true);
-    expect(formatQueuedRun(report)).toBe("queued #3 (queue-8f2a1c000001): waits for room on this computer");
+    expect(formatQueuedRun(report)).toBe(
+      "queued #3 (queue-8f2a1c000001): waits for room on this computer (4 of 4 working): start it now with dure runs queue start queue-8f2a1c000001, or raise the limit with dure runs queue limit",
+    );
   });
 
   it("refuses cross-backend remote parent cleanly instead of dropping local parent links", async () => {
@@ -172,7 +175,7 @@ describe("dure run --when-room", () => {
     expect(report.ok).toBe(true);
   });
 
-  it("refuses --when-room with providerId auto without enqueuing", async () => {
+  it("refuses --when-room with Auto and an account without enqueuing", async () => {
     const requestBackend = vi.fn();
     const report = await enqueueAgentRun({
       projectPath: "/repo",
@@ -185,7 +188,7 @@ describe("dure run --when-room", () => {
     });
     expect(report.ok).toBe(false);
     expect(report.error.code).toBe("agent_spawn_request_invalid");
-    expect(report.error.message).toMatch(/explicit --provider with --when-room/);
+    expect(report.error.message).toMatch(/specific account/);
     expect(requestBackend).not.toHaveBeenCalled();
   });
 
@@ -205,6 +208,31 @@ describe("dure run --when-room", () => {
       details: { capability: AGENT_SPAWN_QUEUE_CAPABILITY },
     });
     expect(requestBackend).not.toHaveBeenCalled();
+  });
+
+  it("prioritizes memory and load over the working limit and handles missing counts", () => {
+    const busy = { kind: "computer_busy", workingAgents: 8, maxWorking: 8 };
+    expect(formatQueueWaitReason({ ...busy, memoryCritical: true })).toBe("waits for free memory on this computer");
+    expect(formatQueueWaitReason({ ...busy, loadCritical: true })).toBe("waits until this computer is less busy");
+    expect(formatQueueWaitReason({ ...busy, memoryCritical: true, loadCritical: true }, { host: "build-box" }))
+      .toBe("waits for free memory on build-box");
+    expect(formatQueueWaitReason({ ...busy, maxWorking: null }, { host: "build-box" })).toBe("waits for room on build-box");
+    expect(formatQueueWaitReason({ ...busy, workingAgents: "8" })).toBe("waits for room on this computer");
+  });
+
+  it("names the working limit and both commands with the queue ID or a placeholder", () => {
+    const reason = { kind: "computer_busy", workingAgents: 8, maxWorking: 8 };
+    expect(formatQueueWaitReason(reason, { queueId: " queue-1 ", backendId: "local" })).toBe(
+      "waits for room on this computer (8 of 8 working): start it now with dure runs queue start queue-1, or raise the limit with dure runs queue limit",
+    );
+    for (const queueId of [undefined, "  "]) {
+      expect(formatQueueWaitReason(reason, { queueId })).toBe(
+        "waits for room on this computer (8 of 8 working): start it now with dure runs queue start <id>, or raise the limit with dure runs queue limit",
+      );
+    }
+    expect(formatQueueWaitReason(reason, { queueId: "queue-2", host: "build-box", backendId: "ssh-1" })).toBe(
+      "waits for room on build-box (8 of 8 working): start it now with dure runs queue start queue-2 --backend ssh-1, or raise the limit with dure runs queue limit --backend ssh-1",
+    );
   });
 
   it("formats every queue wait reason in lowercase plain English using catalog labels", () => {
@@ -320,7 +348,7 @@ describe("dure runs queue", () => {
     expect(formatRunsCommand(listed)).toBe([
       "Room: 4/4 working (auto (4))",
       "POS\tID\tPROVIDER\tTITLE\tSTATUS",
-      "#1\tqueue-001\tClaude Code\tFix queue tests\twaits for room on this computer",
+      "#1\tqueue-001\tClaude Code\tFix queue tests\twaits for room on this computer (4 of 4 working): start it now with dure runs queue start queue-001, or raise the limit with dure runs queue limit",
     ].join("\n"));
 
     const started = await test.run(["queue", "start", "queue-001"]);
@@ -357,6 +385,21 @@ describe("dure runs queue", () => {
     expect(limitAuto.ok).toBe(true);
     expect(test.requestBackend.mock.calls.at(-1)[1].body).toEqual({ schemaVersion: 1, maxWorking: null });
     expect(formatRunsCommand(limitAuto)).toBe("Room: 2/4 working (auto (4))");
+  });
+
+  it("keeps both commands on the selected backend in enqueue, list and error text", async () => {
+    const listed = await fixture().run(["queue", "list", "--backend", "build-box", "--json"]);
+    const json = JSON.stringify(listed);
+    const [item] = listed.items;
+    const reason = "waits for room on build-box (4 of 4 working): start it now with dure runs queue start queue-001 --backend build-box, or raise the limit with dure runs queue limit --backend build-box";
+    expect(formatQueuedRun({ ok: true, item, backendProfileId: listed.backendProfileId })).toBe(`queued #1 (queue-001): ${reason}`);
+    expect(formatRunsQueueCommand(listed).split("\n").at(-1)).toBe(`#1\tqueue-001\tClaude Code\tFix queue tests\t${reason}`);
+    expect(JSON.stringify(listed)).toBe(json);
+
+    const error = { code: "blocked", message: "Cannot start", waitReason: item.waitReason };
+    const failed = { ok: false, backendProfileId: listed.backendProfileId };
+    expect(formatRunsQueueCommand({ ...failed, queueId: item.queueId, error })).toBe(`blocked: Cannot start: ${reason}`);
+    expect(formatRunsQueueCommand({ ...failed, error: { ...error, queueId: item.queueId } })).toBe(`blocked: Cannot start: ${reason}`);
   });
 
   it("refuses invalid queue subcommands, flags and limits", async () => {

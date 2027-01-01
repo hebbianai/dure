@@ -13,7 +13,6 @@
 
 import { t } from "@/lib/i18n";
 import type { SidebarTab } from "@/lib/sidebar/sidebarTabs";
-import type { InterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 
 /** How a view earns its icon on a rail the person has not changed. */
 type RailViewRule = "start" | "more";
@@ -24,8 +23,6 @@ interface RailViewDescriptor {
 	readonly label: () => string;
 	/** English words search finds the view by under any UI language. */
 	readonly keywords: readonly string[];
-	/** Basic folds a Pro view away: it opens nowhere, its icon included. */
-	readonly tier?: InterfaceMode;
 	/** Channels opens only while the team space shows (TeamSpaceRoot). */
 	readonly needsTeamSpace?: boolean;
 	/** Work's icon is the main window's, like Next up: it reveals agents into
@@ -72,13 +69,11 @@ export const RAIL_VIEWS = [
 		label: () => t("common.sourceControl"),
 		keywords: ["source control", "git", "changes"],
 	},
-	// Automations needs Pro.
 	{
 		id: "automations",
 		rule: "more",
 		label: () => t("automations.title"),
 		keywords: ["automations", "schedules"],
-		tier: "pro",
 	},
 ] as const satisfies readonly RailViewDescriptor[];
 
@@ -98,20 +93,14 @@ export function railViewRule(
 	return view.rule;
 }
 
-/** What a window offers: its interface mode and whether the team space
- * shows. */
 export interface RailViewHost {
-	readonly mode: InterfaceMode;
 	readonly teamSpace: boolean;
 }
 
 /** Whether a view can open in this window at all. A window whose saved tab
  * cannot shows Spaces instead, the saved tab untouched. */
 export function railViewOpens(view: RailViewDescriptor, host: RailViewHost): boolean {
-	return (
-		(view.tier !== "pro" || host.mode === "pro") &&
-		(!view.needsTeamSpace || host.teamSpace)
-	);
+	return !view.needsTeamSpace || host.teamSpace;
 }
 
 /** The tab a window shows for its saved tab: Spaces while the saved view

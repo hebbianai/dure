@@ -77,7 +77,7 @@ export function WorkStartedBanner({
 				</div>
 			)}
 			{notice && (
-				<div className="mt-1">
+				<div className={started.providerNotice ? "mt-1 text-center" : "mt-1"}>
 					<span role="status">
 						<UncutText text={notice.text} whole={notice.whole} />
 						{notice.warning && (

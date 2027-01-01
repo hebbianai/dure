@@ -1,29 +1,9 @@
 /**
  * Catalog and single resolver for agent pane-toolbar control visibility.
  *
- * Two layers, one authority (2026-08-31, approved design): the interface
- * mode (`basic` shows only tier-basic controls, `pro` shows all) is the
- * baseline, and an explicit per-control hidden list — written by the
- * toolbar's right-click "hide" — sits on top. Restoring a control deletes
- * its hidden entry so it falls back to whatever the mode says. Every
- * surface that renders one of these controls (panel toolbars, the chat
- * composer's launch pills) must gate through `agentToolbarControlVisible`
- * rather than re-deriving policy.
- *
- * The caller's `mustShow` attention signal (a credential switch pending or
- * failed, a failed turn that asks for another model, skip approvals active)
- * overrides the person's hide, never the mode: a Pro-tier control such as
- * Permissions stays out of Basic even while skip approvals is active.
- *
- * One toolbar renders on two surfaces: the Agent's pane and its large window
- * (#624). Each descriptor's `largeWindow` rule is the only place a control
- * differs between them, and no attention signal overrides it. The large
- * window has no Dockview pane of its own, so an offered control either runs
- * in the source pane's window through the agent-session bridge or needs no
- * pane at all.
+ * A control must belong to this surface. Attention can then override a
+ * manual hide, for example while the agent skips approvals.
  */
-
-import type { InterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 
 export type AgentToolbarControlId =
 	| "account"
@@ -50,11 +30,9 @@ type AgentToolbarLargeWindowRule =
 
 export interface AgentToolbarControlDescriptorV1 {
 	readonly id: AgentToolbarControlId;
-	/** Lowest interface mode that shows the control; Basic never shows a
-	 * Pro-tier control, whatever the attention signal. */
-	readonly tier: InterfaceMode;
 	/** i18n key for a short neutral control name (hide menu, restore list). */
 	readonly labelKey: string;
+	readonly largeWindowOnly?: boolean;
 	readonly largeWindow: AgentToolbarLargeWindowRule;
 }
 
@@ -67,37 +45,30 @@ const LAUNCH_SELECTION_FROM_SOURCE_PANE: AgentToolbarLargeWindowRule = {
 
 export const AGENT_TOOLBAR_CONTROLS: readonly AgentToolbarControlDescriptorV1[] =
 	[
-		// #554 (M3 handover) reverses the 2026-08-31 Pro-only call: the one
-		// View control (Terminal / Conversation / Chat) is how a Basic user
-		// moves an existing terminal agent into Chat.
 		{
 			id: "view-switch",
-			tier: "basic",
 			labelKey: "agents.runtime.viewLabel",
 			largeWindow: { offered: true, runs: "source_pane" },
 		},
 		{
 			id: "project-move",
-			tier: "pro",
+			largeWindowOnly: true,
 			labelKey: "agents.projectMove.title",
 			largeWindow: { offered: true, runs: "source_pane" },
 		},
 		{
 			id: "diff-window",
-			tier: "basic",
 			labelKey: "panels.agent.toolbar.control.diffWindow",
 			// Opens the Agent's own diff window; no pane is involved.
 			largeWindow: { offered: true, runs: "local" },
 		},
 		{
 			id: "source-control-window",
-			tier: "basic",
 			labelKey: "panels.agent.toolbar.control.sourceControlWindow",
 			largeWindow: { offered: true, runs: "local" },
 		},
 		{
 			id: "conversation-history",
-			tier: "basic",
 			labelKey: "panels.agent.toolbar.control.conversationHistory",
 			largeWindow: {
 				offered: false,
@@ -107,26 +78,22 @@ export const AGENT_TOOLBAR_CONTROLS: readonly AgentToolbarControlDescriptorV1[] 
 		},
 		{
 			id: "account",
-			tier: "basic",
 			labelKey: "common.paneAccount",
 			largeWindow: { offered: true, runs: "source_pane" },
 		},
 		// #1977: choosing the model and effort is a core action in every mode.
 		{
 			id: "launch-model",
-			tier: "basic",
 			labelKey: "agents.chat.modelLabel",
 			largeWindow: LAUNCH_SELECTION_FROM_SOURCE_PANE,
 		},
 		{
 			id: "launch-effort",
-			tier: "basic",
 			labelKey: "agents.chat.effortLabel",
 			largeWindow: LAUNCH_SELECTION_FROM_SOURCE_PANE,
 		},
 		{
 			id: "launch-permissions",
-			tier: "pro",
 			labelKey: "agents.chat.permissionLabel",
 			largeWindow: LAUNCH_SELECTION_FROM_SOURCE_PANE,
 		},
@@ -137,21 +104,18 @@ const CONTROLS_BY_ID = new Map(
 );
 
 export interface AgentToolbarVisibilityPrefsV1 {
-	/** Effective build-constrained mode, resolved before toolbar projection. */
-	readonly interfaceMode: InterfaceMode;
 	readonly hiddenToolbarControls?: readonly string[];
 	/** The surface rendering the toolbar; a pane when omitted. */
 	readonly surface?: AgentToolbarSurface;
 }
 
-/** Whether a surface offers a control at all, before mode and hide prefs. */
+/** Whether a surface offers a control at all, before hide preferences. */
 export function agentToolbarControlOffered(
 	id: AgentToolbarControlId,
 	surface: AgentToolbarSurface,
 ): boolean {
-	return (
-		surface === "pane" || CONTROLS_BY_ID.get(id)?.largeWindow.offered === true
-	);
+	const control = CONTROLS_BY_ID.get(id);
+	return surface === "pane" ? !control?.largeWindowOnly : control?.largeWindow.offered === true;
 }
 
 export interface AgentToolbarControlSignals {
@@ -164,11 +128,6 @@ export function agentToolbarControlVisible(
 	signals: AgentToolbarControlSignals = {},
 ): boolean {
 	if (!agentToolbarControlOffered(id, prefs.surface ?? "pane")) return false;
-	if (
-		prefs.interfaceMode === "basic" &&
-		CONTROLS_BY_ID.get(id)?.tier !== "basic"
-	)
-		return false;
 	if (signals.mustShow === true) return true;
 	return !prefs.hiddenToolbarControls?.includes(id);
 }

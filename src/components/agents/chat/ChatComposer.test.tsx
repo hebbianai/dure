@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { launchPill, launchRow, openLaunchRow, closeLaunchMenu } from "@/test/launchMenu";
 import {
 	act,
 	cleanup,
@@ -49,7 +50,6 @@ import {
 	memorySubmissionStore,
 } from "@/test/agentConversationClientFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import { openSelect } from "@/test/select";
 import { stubSmallPictureDrawing } from "@/test/smallPictureStub";
 import { pastedFile, pastedPicture, pastedPictureLater, webkitClipboard } from "@/test/webkitPaste";
 import { buttonDisabled } from "@/qa/buttonDisabled";
@@ -2119,14 +2119,23 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 	});
 });
 
-describe("ChatComposer launch-selection controls", () => {
-	beforeEach(() => {
-		// These flows exercise the Permissions pill too, which only Beta
-		// (pro) shows; Basic shows Model and Effort.
-		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
-		}));
+function Follower({ value }: { value: AgentChatSessionView }) {
+	const { launchSelection } = useChatLaunchSelectionOwner(value, {
+		agentId: value.draftIdentity.agentId,
+		launch: mocks.launch,
+		busy: false,
 	});
+	return (
+		<ChatComposer
+			session={value}
+			disabled={false}
+			launchSelection={launchSelection}
+			attachmentTarget={onDevbox}
+		/>
+	);
+}
+
+describe("ChatComposer launch-selection controls", () => {
 	afterEach(() => {
 		cleanup();
 		mocks.launch.switchSelection.mockClear();
@@ -2165,10 +2174,12 @@ describe("ChatComposer launch-selection controls", () => {
 			},
 		};
 		const value = { ...base, page: { ...page, rows: [...page.rows, reported] } };
-		const pill = (label: string) =>
-			screen
-				.getByRole("combobox", { name: t(label) })
-				.hasAttribute("disabled");
+		const locked = (label: string) => {
+			if (launchPill().hasAttribute("disabled")) return true;
+			const disabled = launchRow(t(label)).hasAttribute("data-disabled");
+			closeLaunchMenu();
+			return disabled;
+		};
 		const sendWithFiles = async () => {
 			let finish!: (paths: string[]) => void;
 			vi.mocked(upload).mockImplementationOnce(
@@ -2197,36 +2208,21 @@ describe("ChatComposer launch-selection controls", () => {
 				attachmentTarget={onDevbox}
 			/>,
 		);
-		expect(pill("agents.chat.permissionLabel")).toBe(false);
+		expect(locked("agents.chat.permissionLabel")).toBe(false);
 		let sent = await sendWithFiles();
-		expect(pill("agents.chat.effortLabel")).toBe(false);
-		expect(pill("agents.chat.permissionLabel")).toBe(true);
+		expect(locked("work.launch.effortLabel")).toBe(false);
+		expect(locked("agents.chat.permissionLabel")).toBe(true);
 		await sent();
-		expect(pill("agents.chat.permissionLabel")).toBe(false);
+		expect(locked("agents.chat.permissionLabel")).toBe(false);
 		cleanup();
 
 		// A composer that follows the pane, which doesn't see its send, holds
 		// every pick until it is sent.
-		function Follower() {
-			const { launchSelection } = useChatLaunchSelectionOwner(value, {
-				agentId: value.draftIdentity.agentId,
-				launch: mocks.launch,
-				busy: false,
-			});
-			return (
-				<ChatComposer
-					session={value}
-					disabled={false}
-					launchSelection={launchSelection}
-					attachmentTarget={onDevbox}
-				/>
-			);
-		}
-		render(<Follower />);
+		render(<Follower value={value} />);
 		sent = await sendWithFiles();
-		expect(pill("agents.chat.effortLabel")).toBe(true);
+		expect(locked("work.launch.effortLabel")).toBe(true);
 		await sent();
-		expect(pill("agents.chat.effortLabel")).toBe(false);
+		expect(locked("work.launch.effortLabel")).toBe(false);
 	});
 
 	it("dismisses a failed launch-selection action without another runtime mutation", () => {
@@ -2314,8 +2310,8 @@ describe("ChatComposer launch-selection controls", () => {
 			launch={{ ...mocks.launch, model: "opus" }} catalogSource={{ key: "local", load }} />);
 		const ring = () => view.container.querySelector('[data-slot="chat-context"]');
 		expect(ring()).not.toBeNull();
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
-		await screen.findByRole("option", { name: "Installed Opus" });
+		openLaunchRow(t("agents.chat.modelLabel"));
+		await screen.findByRole("menuitemradio", { name: "Installed Opus" });
 		expect(ring()).not.toBeNull();
 	});
 
@@ -2397,8 +2393,7 @@ describe("ChatComposer launch-selection controls", () => {
 				launch={mocks.launch}
 			/>,
 		);
-		expect(screen.getByRole("combobox", {name: t("agents.chat.modelLabel")}).textContent).toBe("GPT-5.6 Sol");
-		expect(screen.getByRole("combobox", { name: t("agents.chat.effortLabel") }).textContent).toBe("XHigh");
+		expect(launchPill().textContent).toBe(`GPT-5.6 Sol ${t("work.launch.effort.xhigh")}`);
 	});
 
 	it("keeps a Codex Chat's pills through a turn and a pick its runtime takes from its next turn", () => {
@@ -2426,7 +2421,7 @@ describe("ChatComposer launch-selection controls", () => {
 			activeTurn: { turnId: "turn-1", clientMessageId: "message-1" },
 		});
 		const waitingEffort = {
-			name: `${t("agents.chat.effortLabel")}: ${t("agents.runtime.fromNextTurn")}`,
+			name: `${t("work.launch.effortLabel")}: ${t("agents.runtime.fromNextTurn")}`,
 		};
 		const { rerender } = render(
 			<PaneChatComposer
@@ -2435,19 +2430,17 @@ describe("ChatComposer launch-selection controls", () => {
 				launch={mocks.launch}
 			/>,
 		);
-		// The runtime runs High; the XHigh picked waits for the next turn.
-		expect(screen.getByRole("combobox", waitingEffort).hasAttribute("disabled")).toBe(false);
+		// The runtime runs High. Extra high waits for the next turn.
+		expect(launchRow(waitingEffort.name).hasAttribute("data-disabled")).toBe(false);
 		expect(
-			screen
-				.getByRole("combobox", { name: t("agents.chat.permissionLabel") })
-				.hasAttribute("disabled"),
+			launchRow(t("agents.chat.permissionLabel")).hasAttribute("data-disabled"),
 		).toBe(true);
 
 		// A turn longer than the page pushes the report out; the composer keeps it.
 		rerender(
 			<PaneChatComposer session={running(page.rows)} disabled={false} launch={mocks.launch} />,
 		);
-		expect(screen.getByRole("combobox", waitingEffort)).toBeTruthy();
+		expect(launchRow(waitingEffort.name)).toBeTruthy();
 
 		// A pick the runtime takes replaces nothing.
 		rerender(
@@ -2458,7 +2451,7 @@ describe("ChatComposer launch-selection controls", () => {
 			/>,
 		);
 		expect(screen.queryByText(t("agents.chat.switching"))).toBeNull();
-		expect(screen.getByRole("combobox", waitingEffort).hasAttribute("disabled")).toBe(true);
+		expect(launchPill().hasAttribute("disabled")).toBe(true);
 
 		// Between turns, the draft stays and nothing sends until the backend answers.
 		const idle = (launch: ComponentProps<typeof PaneChatComposer>["launch"]) => (
@@ -2507,8 +2500,7 @@ describe("ChatComposer launch-selection controls", () => {
 			/>,
 		);
 		expect(
-			screen
-				.getByRole("combobox", { name: t("agents.chat.effortLabel") })
+			launchPill()
 				.hasAttribute("disabled"),
 		).toBe(true);
 
@@ -2521,8 +2513,7 @@ describe("ChatComposer launch-selection controls", () => {
 			/>,
 		);
 		expect(
-			screen
-				.getByRole("combobox", { name: t("agents.chat.effortLabel") })
+			launchPill()
 				.hasAttribute("disabled"),
 		).toBe(true);
 	});
@@ -2541,9 +2532,7 @@ describe("ChatComposer launch-selection controls", () => {
 		);
 
 		expect(
-			screen.getByRole<HTMLButtonElement>("combobox", {
-				name: t("agents.chat.modelLabel"),
-			}).disabled,
+			screen.getByRole<HTMLButtonElement>("button", { name: t("work.new.runSettings") }).disabled,
 		).toBe(false);
 	});
 
@@ -2557,8 +2546,8 @@ describe("ChatComposer launch-selection controls", () => {
 				launch={mocks.launch}
 			/>,
 		);
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
-		fireEvent.click(screen.getByRole("option", { name: "GPT-5.6 Luna" }));
+		openLaunchRow(t("agents.chat.modelLabel"));
+		fireEvent.click(screen.getByRole("menuitemradio", { name: "GPT-5.6 Luna" }));
 		// Luna has no "ultra" rung — the switch must not smuggle it through.
 		expect(
 			resolveLastLaunchSelection({
@@ -2582,8 +2571,8 @@ describe("ChatComposer launch-selection controls", () => {
 				launch={mocks.launch}
 			/>,
 		);
-		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
-		fireEvent.click(screen.getByRole("option", { name: "GPT-5.6 Luna" }));
+		openLaunchRow(t("agents.chat.modelLabel"));
+		fireEvent.click(screen.getByRole("menuitemradio", { name: "GPT-5.6 Luna" }));
 
 		expect(
 			resolveLastLaunchSelection({
@@ -2606,10 +2595,8 @@ describe("ChatComposer launch-selection controls", () => {
 				launch={mocks.launch}
 			/>,
 		);
-		openSelect(
-			screen.getByRole("combobox", { name: t("agents.chat.permissionLabel") }),
-		);
-		fireEvent.click(screen.getByRole("option", {name: t("agents.chat.permissionSkip")}));
+		openLaunchRow(t("agents.chat.permissionLabel"));
+		fireEvent.click(screen.getByRole("menuitemradio", {name: t("agents.chat.permissionSkip")}));
 		expect(resolveLastLaunchSelection()).toEqual({
 			model: "gpt-5.6-sol",
 			effort: "xhigh",
@@ -2625,10 +2612,8 @@ describe("ChatComposer launch-selection controls", () => {
 				launch={mocks.launch}
 			/>,
 		);
-		openSelect(
-			screen.getByRole("combobox", { name: t("agents.chat.permissionLabel") }),
-		);
-		fireEvent.click(screen.getByRole("option", {name: t("agents.chat.permissionAutoEdit")}));
+		openLaunchRow(t("agents.chat.permissionLabel"));
+		fireEvent.click(screen.getByRole("menuitemradio", {name: t("agents.chat.permissionAutoEdit")}));
 		expect(resolveLastLaunchSelection()).toEqual({
 			model: "gpt-5.6-sol",
 			effort: "xhigh",
@@ -2674,7 +2659,7 @@ describe("ChatComposer launch-selection controls", () => {
 			/>,
 		);
 		expect(
-			screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
+			launchPill(),
 		).toBeTruthy();
 		expect(mocks.launch.switchSelection).not.toHaveBeenCalled();
 		view.unmount();
@@ -2688,7 +2673,7 @@ describe("ChatComposer launch-selection controls", () => {
 			/>,
 		);
 		expect(
-			screen.queryByRole("combobox", { name: t("agents.chat.modelLabel") }),
+			screen.queryByRole("button", { name: t("work.new.runSettings") }),
 		).toBeNull();
 	});
 

@@ -542,6 +542,7 @@ pub(super) async fn preflight(
                     permission_mode: &permission_mode,
                     model: launch.model.as_ref(),
                     effort: launch.effort.as_ref(),
+                    provider_conversation_fork: None,
                     provider_conversation_ref: intent.provider_conversation_ref.as_option(),
                     conversation_placeholder:
                         hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,

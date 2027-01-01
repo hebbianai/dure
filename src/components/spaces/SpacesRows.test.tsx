@@ -233,52 +233,16 @@ describe("OpenSpaceRow managed promotion", () => {
     expect(line.lastElementChild?.classList.contains("font-mono")).toBe(true);
   });
 
-  it("hides an ineligible shield until the row is hovered, keeping its slot", () => {
-    render(
-      row(handlers(), {
-        ...space,
-        managedPromotion: "working",
-        displayState: "working",
-      }),
-    );
-    const shield = screen.getByLabelText(
-      "에이전트가 작업을 마치면 관리 세션으로 전환할 수 있습니다.",
-    );
-    // 자리는 남기고(레이아웃 불변) 평소에는 그리지 않는다 — 행 호버에서만.
-    expect(shield.className).toContain("disabled:opacity-0");
-    expect(shield.className).toContain(
-      "group-hover/space-row:disabled:opacity-40",
-    );
+  it.each(["working", "eligible"] as const)("keeps the %s shield off the row", (managedPromotion) => {
+    render(row(handlers(), { ...space, managedPromotion }));
+    expect(screen.queryByRole("button", { name: /관리 세션으로 전환/ })).toBeNull();
   });
 
-  it("keeps an eligible shield always visible", () => {
-    render(row(handlers()));
-    const shield = screen.getByLabelText("관리 세션으로 전환");
-    expect(shield.className).not.toContain("disabled:opacity-0");
-  });
-
-  it("shows an always-visible direct action and routes it without navigating", async () => {
-    useStore.setState({ accounts: [], activeAccounts: {} });
+  it("promotes from the row menu without navigating", async () => {
     const onPromoteManaged = vi.fn();
-    render(row(handlers(onPromoteManaged)));
-
-    const promotion = screen.getByLabelText("관리 세션으로 전환");
-    expect(promotion.getAttribute("title")).toBeNull();
-    expect(promotion.getAttribute("data-slot")).toBe("tooltip-trigger");
-    focusByKeyboard(promotion);
-    expect(
-      (await screen.findByText("관리 세션으로 전환")).getAttribute(
-        "data-slot",
-      ),
-    ).toBe("tooltip-label");
-    expect(
-      (
-        await screen.findByText(
-          "Dure를 닫거나 다시 시작해도 세션이 계속 실행됩니다.",
-        )
-      ).getAttribute("data-slot"),
-    ).toBe("tooltip-description");
-    fireEvent.click(promotion);
+    const { container } = render(row(handlers(onPromoteManaged)));
+    fireEvent.contextMenu(container.querySelector("button")!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "관리 세션으로 전환" }));
     expect(onPromoteManaged).toHaveBeenCalledWith(space.key);
   });
 
@@ -430,7 +394,7 @@ describe("OpenSpaceRow managed promotion", () => {
     }
   });
 
-  it("keeps a working pane visible but disabled with the defer reason", () => {
+  it("keeps a working pane visible but disabled with the defer reason", async () => {
     useStore.setState({ accounts: [], activeAccounts: {} });
     render(
       row(handlers(), {
@@ -440,10 +404,9 @@ describe("OpenSpaceRow managed promotion", () => {
       }),
     );
 
-    expect(
-      screen.getByLabelText(
-        "에이전트가 작업을 마치면 관리 세션으로 전환할 수 있습니다.",
-      ),
-    ).toHaveProperty("disabled", true);
+    fireEvent.contextMenu(document.querySelector("[data-space-key]")!);
+    expect(await screen.findByRole("menuitem", {
+      name: "에이전트가 작업을 마치면 관리 세션으로 전환할 수 있습니다.",
+    })).toHaveProperty("ariaDisabled", "true");
   });
 });

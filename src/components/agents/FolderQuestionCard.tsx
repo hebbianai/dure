@@ -55,6 +55,11 @@ export const FOLDER_NOTE_MS = 6_000;
 type AnswerProgress = { busy: boolean; taken: boolean };
 const UNANSWERED: AnswerProgress = { busy: false, taken: false };
 
+/** The person's own login, as the list of trusted folders names it. */
+const OWN_LOGINS: Record<string, string> = {
+	codex: "settings.trustedFolders.codexOwnLogin",
+};
+
 /** The corner card that asks the person whether a provider may trust the
  *  folder a start waits on. It never takes the focus, and Don't trust comes
  *  before Trust, so a key pressed for something else can't trust a folder; nor
@@ -160,7 +165,7 @@ function FolderQuestionCard({
 						<p className="text-meta break-words text-muted-foreground">
 							{names.account
 								? t("agents.folderTrust.account", { account: names.account })
-								: t("agents.folderTrust.ownLogin")}
+								: t(OWN_LOGINS[question.provider] ?? "agents.folderTrust.ownLogin")}
 						</p>
 					)}
 				</div>

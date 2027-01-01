@@ -83,6 +83,20 @@ const answered = () => ({
 	activeTurn: null,
 });
 
+function Conversation({ rows }: { rows: TimelineRow[] }) {
+	const extra = useWorkAgentStepsRow(listed);
+	return (
+		<TeamTimeline
+			conversation={listed.key}
+			rows={rows}
+			granted={[]}
+			inThread={false}
+			onOpenThread={() => {}}
+			extra={extra}
+		/>
+	);
+}
+
 /** The conversation: who wrote each message, in order. */
 function conversation(authors: string[], other: TeamPrincipal = helper) {
 	const messages = authors.map(
@@ -97,22 +111,9 @@ function conversation(authors: string[], other: TeamPrincipal = helper) {
 		},
 		actions: {},
 	} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
-	function Conversation() {
-		const extra = useWorkAgentStepsRow(listed);
-		return (
-			<TeamTimeline
-				conversation={listed.key}
-				rows={rows}
-				granted={[]}
-				inThread={false}
-				onOpenThread={() => {}}
-				extra={extra}
-			/>
-		);
-	}
 	return (
 		<TeamChannelsProvider source={source}>
-			<Conversation />
+			<Conversation rows={rows} />
 		</TeamChannelsProvider>
 	);
 }

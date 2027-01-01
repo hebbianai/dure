@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { launchRow } from "@/test/launchMenu";
 import { ServerSignInNeededError } from "@/lib/agents/serverSignIn";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -511,11 +512,6 @@ describe("NativeAgentPanel mount", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mocks.splitHandler = undefined;
-		// Most mounted toolbar flows exercise the Permissions pill, which only
-		// Beta (pro) shows. Credential switching is also exercised in Basic.
-		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
-		}));
 		mocks.terminalProviderHints.length = 0;
 		mocks.terminalInputDisabled.length = 0;
 		mocks.terminalRecoveryVisible = false;
@@ -608,10 +604,7 @@ describe("NativeAgentPanel mount", () => {
 	});
 
 	it("keeps the terminal mounted through credential replacement and restores a settled failure", async () => {
-		useStore.setState((state) => ({
-			accounts: [],
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" },
-		}));
+		useStore.setState({ accounts: [] });
 		let reject!: (error: Error) => void;
 		const switchCredential = vi.fn(
 			() =>
@@ -1098,7 +1091,7 @@ describe("NativeAgentPanel mount", () => {
 		);
 	});
 
-	it("keeps Pro toolbar actions selectable in development", () => {
+	it("keeps toolbar actions selectable in development", () => {
 		const agent = mountedAgent(0);
 
 		render(
@@ -1113,18 +1106,18 @@ describe("NativeAgentPanel mount", () => {
 		);
 
 		expect(
-			screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
+			launchRow(t("agents.chat.modelLabel")),
 		).toBeTruthy();
 		expect(
-			screen.getByRole("combobox", { name: t("agents.chat.effortLabel") }),
+			launchRow(t("work.launch.effortLabel")),
 		).toBeTruthy();
 		expect(
-			screen.getByRole("combobox", { name: t("agents.chat.permissionLabel") }),
+			launchRow(t("agents.chat.permissionLabel")),
 		).toBeTruthy();
 	});
 
-	it("keeps Pro toolbar actions folded when a Basic-only build receives direct store pro", () => {
-		vi.stubEnv("VITE_DURE_INTERFACE_MODE_POLICY", "basic-only");
+	it("shows Permissions alongside Model and Effort", () => {
+
 		const agent = mountedAgent(0);
 
 		render(
@@ -1138,18 +1131,15 @@ describe("NativeAgentPanel mount", () => {
 			/>,
 		);
 
-		// Model and Effort are Basic controls (#1977); Permissions stays Pro.
 		expect(
-			screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
+			launchRow(t("agents.chat.modelLabel")),
 		).toBeTruthy();
 		expect(
-			screen.getByRole("combobox", { name: t("agents.chat.effortLabel") }),
+			launchRow(t("work.launch.effortLabel")),
 		).toBeTruthy();
 		expect(
-			screen.queryByRole("combobox", {
-				name: t("agents.chat.permissionLabel"),
-			}),
-		).toBeNull();
+			launchRow(t("agents.chat.permissionLabel")),
+		).toBeTruthy();
 	});
 
 	it("does not require legacy conversation identity for a structured credential action", () => {
@@ -1498,13 +1488,7 @@ describe("NativeAgentPanel mount", () => {
 		);
 
 		expect(
-			screen.queryByRole("combobox", { name: t("agents.chat.modelLabel") }),
-		).toBeNull();
-		expect(
-			screen.queryByRole("combobox", { name: t("agents.chat.effortLabel") }),
-		).toBeNull();
-		expect(
-			screen.queryByRole("combobox", { name: t("agents.chat.permissionLabel") }),
+			screen.queryByRole("button", { name: t("work.new.runSettings") }),
 		).toBeNull();
 	});
 
@@ -1757,9 +1741,6 @@ describe("NativeAgentPanel mount", () => {
 	});
 
 	it("shows the status card instead of the toolbar and terminal while crowded, and returns the terminal when larger", () => {
-		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
-		}));
 		const agent = mountedAgent(0);
 		const props = {
 			agent,
@@ -1966,9 +1947,6 @@ describe("NativeAgentPanel mount", () => {
 	});
 
 	it("brings the toolbar back over a card while its message's account menu is open", () => {
-		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
-		}));
 		mocks.activity = "exited";
 		const agent = mountedAgent(0);
 		render(

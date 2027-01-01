@@ -52,8 +52,7 @@ use hmux_host::local_protocol::{
     FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY, FrameBody, FrameCodec, FrameLimits,
     HelloAck, InputReceipt, InputReceiptState, LIMIT_MENU_DISMISS_CAPABILITY, LifecycleState,
     MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
-    MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
-    MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY, MANAGED_PROVIDER_STOP_CAPABILITY,
+    MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY, MANAGED_PROVIDER_STOP_CAPABILITY,
     ManagedProviderStopReceipt, ManagedProviderStopReceiptState, OperationReceiptReason,
     PROTOCOL_V1, PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY, ProcessProof,
@@ -200,7 +199,6 @@ fn advertised_capabilities() -> Vec<String> {
 
 fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String> {
     let capabilities = [
-        hmux_host::local_protocol::PROVIDER_RELEASE_BARRIER_CAPABILITY,
         hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY,
@@ -216,15 +214,12 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
         AGENT_STATE_REPORT_CAPABILITY,
         AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
-        AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
         FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY,
         MANAGED_PROVIDER_STOP_CAPABILITY,
         MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
-        MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY,
         hmux_host::local_protocol::MANAGED_PROVIDER_SETTLED_ERROR_STOP_CAPABILITY,
         hmux_host::local_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY,
         hmux_host::local_protocol::AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY,
-        hmux_host::local_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY,
         MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
         LIMIT_MENU_DISMISS_CAPABILITY,
         PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
@@ -249,7 +244,25 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
     capabilities
 }
 
-fn effective_managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String> {
+fn host_capabilities(
+    session_class: SessionClass,
+    process_observed_agent_prompt: bool,
+) -> Vec<String> {
+    let mut capabilities = advertised_capabilities();
+    match session_class {
+        SessionClass::Standalone => {
+            capabilities.push(STANDALONE_TERMINATION_CAPABILITY.to_string());
+        }
+        SessionClass::Managed => {
+            capabilities.extend(managed_host_capabilities(process_observed_agent_prompt));
+        }
+    }
+    capabilities
+}
+
+fn effective_managed_host_capabilities(
+    process_observed_agent_prompt: bool,
+) -> hmux_host::local_protocol::ManifestCapabilities {
     managed_create_failure::effective_host_capabilities(managed_host_capabilities(
         process_observed_agent_prompt,
     ))
@@ -1373,15 +1386,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         &packet.provider_args,
     );
     let process_observed_agent_prompt = launch.agent.is_some();
-    let mut capabilities = advertised_capabilities();
-    match packet.session_class {
-        SessionClass::Standalone => {
-            capabilities.push(STANDALONE_TERMINATION_CAPABILITY.to_string());
-        }
-        SessionClass::Managed => {
-            capabilities.extend(managed_host_capabilities(process_observed_agent_prompt));
-        }
-    }
+    let capabilities = host_capabilities(packet.session_class, process_observed_agent_prompt);
     let capabilities = managed_create_failure::effective_host_capabilities(capabilities);
     let common = ManifestCommon {
         schema_version: 1,
@@ -3944,6 +3949,24 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
     mutex
         .lock()
         .map_err(|_| "hmux runtime lock was poisoned".into())
+}
+
+#[test]
+fn windows_hosts_keep_the_original_lists_and_the_implied_names_older_clients_need() {
+    assert_eq!(
+        host_capabilities(SessionClass::Standalone, false).len(),
+        24,
+        "put new names in additional_capabilities"
+    );
+    for process_observed in [false, true] {
+        let listed = host_capabilities(SessionClass::Managed, process_observed);
+        assert_eq!(
+            listed.len(),
+            53 + usize::from(process_observed),
+            "put new names in additional_capabilities"
+        );
+        assert_implied_capabilities(SessionClass::Managed, &listed);
+    }
 }
 
 #[cfg(test)]

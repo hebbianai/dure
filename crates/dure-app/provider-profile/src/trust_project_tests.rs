@@ -93,6 +93,81 @@ fn a_chosen_project_is_recorded_in_every_home_that_has_a_record() {
     assert!(stamps() == written, "already trusted: nothing is written");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_codex_answer_follows_launches_and_leaves_the_accounts_own_choices_alone() {
+    let homes = Homes::new();
+    let dure = homes.home.join(".dure");
+    let config = homes.home.join(".codex/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "# mine\n").unwrap();
+    let folder = homes.project.to_str().unwrap();
+    let outside = homes.home.join("elsewhere");
+    std::fs::create_dir(&outside).unwrap();
+    let account = |name| dure.join("accounts").join(format!("codex-{name}"));
+    let prepare = |name| {
+        let root = account(name);
+        std::fs::create_dir_all(&root).unwrap();
+        prepare_provider_profile_launch("codex", &dure, &homes.home, &root, None).unwrap();
+        let trusted = |path: &Path| workspace_trusted("codex", &root, path).unwrap();
+        assert_eq!(trusted(&outside), Ok(false));
+        assert_eq!(trusted(homes.project.parent().unwrap()), Ok(false));
+        trusted(&homes.project)
+    };
+    let choose = |name, level| {
+        let choice = format!("[projects.{}]\ntrust_level = '{level}'\n", json!(folder));
+        std::fs::write(account(name).join("config.toml"), choice).unwrap();
+    };
+    for name in ["work", "spare", "trusted", "untrusted"] {
+        std::fs::create_dir_all(account(name)).unwrap();
+        std::fs::write(account(name).join("config.toml"), "# account\n").unwrap();
+        assert_eq!(prepare(name), Ok(false));
+    }
+    choose("trusted", "trusted");
+    choose("untrusted", "untrusted");
+    let shared = || shared_trust(&homes.home, "codex", &homes.project);
+    assert_eq!(shared(), Some(false));
+    let answer = FolderTrustGrant {
+        provider: "codex".into(),
+        account: None,
+        folder: folder.into(),
+        answered_on: TrustAnsweredOn::Window,
+        phone: None,
+        at_ms: 7,
+    };
+    let grant = || grant_folder_trust(&dure, &homes.home, &answer, || Ok(()));
+    assert_eq!(grant(), Ok(true));
+    let once = std::fs::read(&config).unwrap();
+    assert_eq!(grant(), Ok(false));
+    assert_eq!(std::fs::read(&config).unwrap(), once);
+    assert_eq!(shared(), Some(true));
+    // Twice, as the second launch knows what the first one wrote.
+    for name in ["work", "spare", "later", "trusted"].repeat(2) {
+        assert_eq!(prepare(name), Ok(true), "{name}");
+    }
+    assert!(prepare("untrusted").is_err());
+    let grants = folder_trust_grants(&dure, &homes.home).unwrap();
+    assert_eq!(grants, std::slice::from_ref(&answer));
+    take_back_folder_trust(&dure, &homes.home, &answer).unwrap();
+    for name in ["work", "spare", "later"] {
+        assert_eq!(prepare(name), Ok(false), "{name}");
+    }
+    assert_eq!(prepare("trusted"), Ok(true));
+    assert!(prepare("untrusted").is_err());
+}
+
+/// The accounts' own settings stay as they are: no file is made in the
+/// person's home, which would then come before them.
+#[test]
+fn without_codex_settings_of_the_persons_own_an_answer_names_its_account() {
+    let homes = Homes::new();
+    for provider in ["codex", "claude", "antigravity"] {
+        let shared = shared_trust(&homes.home, provider, &homes.project);
+        assert_eq!(shared, None, "{provider}");
+    }
+    assert!(!homes.home.join(".codex").exists());
+}
+
 #[test]
 fn a_folder_claude_opens_without_asking_is_not_recorded_again() {
     let homes = Homes::new();
@@ -614,4 +689,167 @@ fn dures_own_entry_counts_only_while_the_repository_is_trusted() {
     std::fs::write(&work, settings.to_string()).unwrap();
     assert_eq!(homes.on_spare("antigravity", &worktree), Ok(false));
     assert_eq!(trusted(&spare), json!([]));
+}
+
+/// A launch that broke off, or a full disk, leaves no record of what an account
+/// took from the person's own settings.
+#[cfg(unix)]
+#[test]
+fn an_answer_taken_back_leaves_no_copy_whose_origin_is_unknown() {
+    // When the records go: before the take-back, with or without a start in
+    // between, or after it.
+    let cases = ["before", "started", "after"];
+    for (project, lost) in [false, true]
+        .into_iter()
+        .flat_map(|project| cases.map(|lost| (project, lost)))
+    {
+        let homes = Homes::new();
+        let dure = homes.home.join(".dure");
+        std::fs::create_dir_all(homes.home.join(".codex")).unwrap();
+        std::fs::write(homes.home.join(".codex/config.toml"), "# mine\n").unwrap();
+        let folder = homes.project.to_str().unwrap();
+        let account = |name: &str| dure.join("accounts").join(format!("codex-{name}"));
+        let prepare = |name: &str| {
+            let root = account(name);
+            std::fs::create_dir_all(&root).unwrap();
+            prepare_provider_profile_launch("codex", &dure, &homes.home, &root, None).unwrap();
+            workspace_trusted("codex", &root, &homes.project).unwrap()
+        };
+        let answer = |account: Option<&str>| FolderTrustGrant {
+            provider: "codex".into(),
+            account: account.map(str::to_owned),
+            folder: folder.into(),
+            answered_on: TrustAnsweredOn::Window,
+            phone: None,
+            at_ms: 7,
+        };
+        let names = ["work", "lost", "answered", "fresh"];
+        for name in ["work", "lost", "answered"] {
+            assert_eq!(prepare(name), Ok(false));
+        }
+        // One login is answered before its first start.
+        std::fs::create_dir_all(account("fresh")).unwrap();
+        std::fs::write(account("fresh").join("config.toml"), "# its own\n").unwrap();
+        for alone in ["codex-answered", "codex-fresh"] {
+            assert_eq!(
+                grant_folder_trust(&dure, &homes.home, &answer(Some(alone)), || Ok(())),
+                Ok(true)
+            );
+        }
+        assert_eq!(prepare("fresh"), Ok(true));
+        let share = || {
+            if project {
+                grant_project_trust(&dure, &homes.home, folder, 7, || Ok(())).unwrap();
+            } else {
+                grant_folder_trust(&dure, &homes.home, &answer(None), || Ok(())).unwrap();
+            }
+        };
+        share();
+        for name in names {
+            assert_eq!(prepare(name), Ok(true), "{name}");
+        }
+        let lose_records = || {
+            for name in ["lost", "answered", "fresh"] {
+                std::fs::remove_file(account(name).join(".dure-written-settings-v2")).unwrap();
+            }
+        };
+        if lost != "after" {
+            lose_records();
+        }
+        if lost == "started" {
+            for name in names {
+                assert_eq!(prepare(name), Ok(true), "{name}");
+            }
+        }
+        take_back_folder_trust(&dure, &homes.home, &answer(None)).unwrap();
+        if lost == "after" {
+            lose_records();
+        }
+        assert_eq!(prepare("work"), Ok(false));
+        assert_eq!(prepare("lost"), Ok(false));
+        assert_eq!(prepare("answered"), Ok(true));
+        assert_eq!(prepare("fresh"), Ok(true));
+        share();
+        for name in names {
+            assert_eq!(prepare(name), Ok(true), "{name} after a new answer");
+        }
+    }
+}
+
+/// Dure's own folder for an agent is trusted without an answer, and a folder's
+/// other settings are no trust.
+#[cfg(unix)]
+#[test]
+fn a_login_without_a_record_keeps_what_was_trusted_for_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let homes = Homes::new();
+    let dure = homes.home.join(".dure");
+    std::fs::create_dir_all(homes.home.join(".codex")).unwrap();
+    std::fs::write(homes.home.join(".codex/config.toml"), "# mine\n").unwrap();
+    let account = dure.join("accounts/codex-work");
+    std::fs::create_dir_all(&account).unwrap();
+    let project = homes.project.to_str().unwrap();
+    let settings = account.join("config.toml");
+    std::fs::write(
+        &settings,
+        format!("[projects.'{project}']\ntrust_level = 'trusted'\nnote = 'kept'\n"),
+    )
+    .unwrap();
+    let made = homes.home.join("made");
+    std::fs::create_dir(&made).unwrap();
+    std::fs::set_permissions(&made, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        crate::trust_made_folder(
+            &dure,
+            &homes.home,
+            "agent-1",
+            "codex",
+            Some("codex-work"),
+            &made
+        ),
+        Ok(true)
+    );
+    prepare_provider_profile_launch("codex", &dure, &homes.home, &account, None).unwrap();
+    let trusted = |folder| workspace_trusted("codex", &account, folder).unwrap();
+    assert_eq!(trusted(&made), Ok(true));
+    assert_eq!(trusted(&homes.project), Ok(false));
+    let written = std::fs::read_to_string(&settings).unwrap();
+    assert!(written.contains("note = "), "{written}");
+}
+
+/// Dure still lists an answer whose entry the person took out in Codex. The
+/// login's record says that what it has now came from the shared answer.
+#[cfg(unix)]
+#[test]
+fn an_outdated_answer_makes_no_copy_the_logins_own() {
+    let homes = Homes::new();
+    let dure = homes.home.join(".dure");
+    std::fs::create_dir_all(homes.home.join(".codex")).unwrap();
+    std::fs::write(homes.home.join(".codex/config.toml"), "# mine\n").unwrap();
+    let account = dure.join("accounts/codex-work");
+    std::fs::create_dir_all(&account).unwrap();
+    let prepare = || {
+        prepare_provider_profile_launch("codex", &dure, &homes.home, &account, None).unwrap();
+        workspace_trusted("codex", &account, &homes.project).unwrap()
+    };
+    let folder = homes.project.to_str().unwrap();
+    let answer = |account: Option<&str>| FolderTrustGrant {
+        provider: "codex".into(),
+        account: account.map(str::to_owned),
+        folder: folder.into(),
+        answered_on: TrustAnsweredOn::Window,
+        phone: None,
+        at_ms: 7,
+    };
+    let give = |answer| grant_folder_trust(&dure, &homes.home, &answer, || Ok(()));
+    assert_eq!(prepare(), Ok(false));
+    assert_eq!(give(answer(Some("codex-work"))), Ok(true));
+    assert_eq!(prepare(), Ok(true));
+    crate::codex_trust::untrust_folder(&account.join("config.toml"), folder).unwrap();
+    assert_eq!(prepare(), Ok(false));
+    assert_eq!(give(answer(None)), Ok(true));
+    assert_eq!(prepare(), Ok(true));
+    assert_eq!(prepare(), Ok(true));
+    take_back_folder_trust(&dure, &homes.home, &answer(None)).unwrap();
+    assert_eq!(prepare(), Ok(false));
 }

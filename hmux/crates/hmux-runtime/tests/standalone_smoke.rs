@@ -8508,20 +8508,15 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
         )
         .unwrap();
     let session = created.session().clone();
-    assert!(
-        session
-            .descriptor()
-            .capabilities
-            .iter()
-            .any(|capability| capability == "agent_state_report_v1")
-    );
-    assert!(
-        session
-            .descriptor()
-            .capabilities
-            .iter()
-            .any(|capability| { capability == "agent_state_report_completion_id_v1" })
-    );
+    for name in [
+        hmux_host::local_protocol::AGENT_STATE_REPORT_CAPABILITY,
+        hmux_host::local_protocol::AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
+    ] {
+        assert!(
+            session.descriptor().lists_capability(name),
+            "missing {name}"
+        );
+    }
     let catalog = LocalSessionCatalog::new(&discovery_root);
     let mut observer = LocalSessionObserver::connect(
         &catalog,

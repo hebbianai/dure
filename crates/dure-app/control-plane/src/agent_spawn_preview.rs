@@ -3,9 +3,10 @@ mod account;
 mod occupied_folder_tests;
 mod provider;
 pub(crate) use account::{Choice as AccountChoice, Need, alternative, candidate, for_cloud};
+pub(crate) use provider::work::CAPABILITY as WORK_LEVEL_CAPABILITY;
 pub(crate) use provider::{
-    AutoSettings, check_room as check_auto_provider_room, is_supported as provider_plan_supported,
-    lookup, suggest,
+    AutoSettings, catalog_levels, check_room as check_auto_provider_room,
+    is_supported as provider_plan_supported, lookup, suggest,
 };
 
 use super::*;
@@ -33,6 +34,7 @@ struct AgentSpawnPreviewBody {
     #[serde(default)]
     project_path: Option<String>,
     provider_id: ProviderIdV1,
+    work_level: Option<dure_app::WorkLevelRequestV1>,
     /// None names no account: the start takes the system login, or the first
     /// listed account when Dure may choose.
     execution_profile: Option<AgentExecutionProfileV1>,
@@ -41,6 +43,8 @@ struct AgentSpawnPreviewBody {
     worktree: AgentSpawnPreviewWorktree,
     #[serde(default)]
     provider_conversation_ref: AgentProviderConversationPlanV1,
+    /// agent_spawn.conversation_fork.v1. Only the backend may allocate a child ID.
+    provider_conversation_fork: Option<ConversationFork>,
     #[serde(default)]
     permission_override: Option<ProviderLaunchPermissionOverrideV1>,
     prompt_digest: Option<AgentSpawnPromptDigestV1>,
@@ -70,6 +74,29 @@ struct AgentSpawnPreviewBody {
     notify_batch_ms: Option<i64>,
     #[serde(default)]
     agent_name_supplied: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConversationFork {
+    source_conversation_ref: String,
+}
+
+fn fork_conversation_id() -> Result<String, String> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| "agent_spawn_entropy_unavailable".to_string())?;
+    // RFC 9562 version 4 and variant 10.
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = format!("{:032x}", u128::from_be_bytes(bytes));
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
 }
 
 /// The interface a workflow agent step asks for, where no app states a
@@ -166,6 +193,17 @@ pub(crate) async fn preview_agent_spawn_at(
 ) -> Result<Value, BackendDispatchError> {
     let mut incoming: AgentSpawnPreviewBody = serde_json::from_value(body.clone())
         .map_err(|_| "agent_spawn_request_invalid".to_string())?;
+    if body.get("workLevel").is_some()
+        && (resolved.is_none()
+            || incoming.provider_id.as_str() != "auto"
+            || body.get("model").is_some()
+            || incoming
+                .work_level
+                .as_ref()
+                .is_none_or(|level| !level.valid()))
+    {
+        return Err("agent_spawn_request_invalid".into());
+    }
     let names_account = incoming.execution_profile.is_some();
     let execution_profile = incoming
         .execution_profile
@@ -190,6 +228,19 @@ pub(crate) async fn preview_agent_spawn_at(
         || (incoming.parent_claim.is_some()
             && (incoming.parent.is_some() || incoming.parent_agent.is_some()))
         || (incoming.include_start_folder && resolved.is_some())
+    {
+        return Err("agent_spawn_request_invalid".into());
+    }
+    if body.get("providerConversationFork").is_some()
+        && (incoming.provider_conversation_fork.is_none()
+            || resolved.is_some()
+            || incoming.provider_conversation_ref.as_option().is_some()
+            || !matches!(
+                incoming.worktree,
+                AgentSpawnPreviewWorktree::Dedicated { .. }
+            )
+            || incoming.interaction_preference
+                != Some(AgentSpawnInteractionPreferenceV1::NativeCli))
     {
         return Err("agent_spawn_request_invalid".into());
     }
@@ -303,6 +354,30 @@ pub(crate) async fn preview_agent_spawn_at(
         .agent_spawn_receipt_by_idempotency_key(&incoming.idempotency_key)
         .await
         .map_err(agent_spawn_support::store_error)?;
+    let provider_conversation_fork = if let Some(fork) = incoming.provider_conversation_fork {
+        let source = fork.source_conversation_ref;
+        AgentProviderConversationPlanV1::resume(&source)
+            .map_err(|_| "conversation_resume_identity_invalid".to_string())?;
+        let takes_id =
+            dure_provider_adapter::native_provider_fork_takes_id(&incoming.provider_id, &source)
+                .map_err(|error| error.as_str().to_string())?;
+        let conversation_ref = if let Some(receipt) = &existing {
+            receipt
+                .plan
+                .request
+                .provider_conversation_fork
+                .as_ref()
+                .and_then(|fork| fork.conversation_ref.clone())
+        } else {
+            takes_id.then(fork_conversation_id).transpose()?
+        };
+        Some(dure_app::AgentSpawnConversationForkV1 {
+            source_conversation_ref: source,
+            conversation_ref,
+        })
+    } else {
+        None
+    };
     let ParentFields {
         parent,
         parent_agent,
@@ -324,6 +399,7 @@ pub(crate) async fn preview_agent_spawn_at(
         execution_profile,
         agent_name: incoming.agent_name,
         worktree,
+        provider_conversation_fork,
         provider_conversation_ref: incoming.provider_conversation_ref,
         permission_override: incoming.permission_override,
         prompt_digest: incoming.prompt_digest,
@@ -351,13 +427,21 @@ pub(crate) async fn preview_agent_spawn_at(
     } else {
         crate::project_accounts::StartAccountSet::default()
     };
-    let provider_notice = if request.provider_id.as_str() == "auto" {
+    let (provider_notice, work) = if request.provider_id.as_str() == "auto" {
         if resolved.is_none() {
             return Err("agent_spawn_request_invalid".into());
         }
-        Some(provider::choose(state, &mut request, existing.as_ref(), &effective_set).await?)
+        let (notice, work) = provider::choose(
+            state,
+            &mut request,
+            existing.as_ref(),
+            &effective_set,
+            incoming.work_level,
+        )
+        .await?;
+        (Some(notice), work)
     } else {
-        None
+        (None, None)
     };
     let may_change_account = incoming
         .account_choice
@@ -572,9 +656,12 @@ pub(crate) async fn preview_agent_spawn_at(
             ));
         }
     }
-    if existing.is_none()
-        && (effective_set.needs_check() || request.provider_conversation_ref.as_option().is_some())
-    {
+    let source = request
+        .provider_conversation_fork
+        .as_ref()
+        .map(|fork| fork.source_conversation_ref.as_str())
+        .or(request.provider_conversation_ref.as_option());
+    if existing.is_none() && (effective_set.needs_check() || source.is_some()) {
         let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
         if effective_set.needs_check() {
             crate::project_accounts::check_account_start(
@@ -592,7 +679,7 @@ pub(crate) async fn preview_agent_spawn_at(
             &request.project_id,
             &request.provider_id,
             &request.execution_profile,
-            request.provider_conversation_ref.as_option(),
+            source,
             now,
         )
         .await?;
@@ -608,6 +695,18 @@ pub(crate) async fn preview_agent_spawn_at(
     {
         return Err(provider_credential_profile::FIRST_SETUP_OPEN.into());
     }
+    if existing.is_none()
+        && request.provider_id.as_str() == "claude"
+        && let Some(fork) = &request.provider_conversation_fork
+        && conversation_folder::fork_source_missing(
+            &request.provider_id,
+            credential.as_ref(),
+            &fork.source_conversation_ref,
+        )
+        .await
+    {
+        return Err("conversation_resume_identity_invalid".into());
+    }
     let start_folder = if !cloud && existing.is_none() && resolved.is_none() {
         conversation_folder::for_start(state, &request, project.root()).await
     } else {
@@ -622,7 +721,7 @@ pub(crate) async fn preview_agent_spawn_at(
             project.projection().clone(),
             request,
             recorded_at_ms,
-            (start, service_resolved_base),
+            (start, service_resolved_base, work.as_ref()),
         )
         .await?
     } else if service_resolved_base {
@@ -711,9 +810,8 @@ pub(crate) async fn preview_agent_spawn_at(
     Ok(response)
 }
 
-/// How long a start waits for the provider's answer about its login. Clients
-/// give a preview 2.5 seconds, and Codex answers in about a tenth of one; the
-/// tests' stand-in may run on a busy machine.
+/// How long ordinary preparation waits for a login check. The test
+/// stand-in may run on a busy machine. Auto has one shared deadline.
 const LOGIN_PROBE: std::time::Duration =
     std::time::Duration::from_millis(if cfg!(test) { 30_000 } else { 1_500 });
 

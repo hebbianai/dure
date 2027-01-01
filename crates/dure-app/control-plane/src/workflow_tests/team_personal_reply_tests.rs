@@ -1101,7 +1101,7 @@ async fn delayed_chat_answers(case: ChatCase) {
 }
 
 #[tokio::test]
-async fn chat_acceptance_stays_sent_until_the_completed_turn_proves_read() {
+async fn chat_acceptance_confirms_only_the_live_input_until_the_completed_turn_proves_read() {
     let mut mentioned = Mentioned::start().await;
     let (mut chat, provider) = super::super::child_result_delivery_tests::chat_agent(
         &mentioned.state,
@@ -1158,7 +1158,10 @@ async fn chat_acceptance_stays_sent_until_the_completed_turn_proves_read() {
         .unwrap()["answer"]["with"]["receipts"]
             .clone()
     };
-    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
+    assert_eq!(
+        receipts().await,
+        json!([{ "seq": seq, "status": "sent", "inSession": true }])
+    );
     let late = post(
         &mentioned,
         &conversation,
@@ -1167,6 +1170,13 @@ async fn chat_acceptance_stays_sent_until_the_completed_turn_proves_read() {
         "Still queued",
     )
     .await;
+    assert_eq!(
+        receipts().await,
+        json!([
+            { "seq": seq, "status": "sent", "inSession": true },
+            { "seq": late, "status": "sent" },
+        ])
+    );
     let mut done = chat.lifecycle(
         "receipt-completed",
         AgentTimelineLifecycleStateV1::TurnCompleted,
@@ -1265,7 +1275,7 @@ async fn chat_receipt_becomes_read_once_provider_commits_progress_after_input() 
     // Acceptance alone without subsequent provider model progress stays Sent.
     assert_eq!(
         receipts().await,
-        json!([{ "seq": first, "status": "sent" }])
+        json!([{ "seq": first, "status": "sent", "inSession": true }])
     );
 
     // A completion event for an already-running tool does not prove the model
@@ -1292,7 +1302,7 @@ async fn chat_receipt_becomes_read_once_provider_commits_progress_after_input() 
     .await;
     assert_eq!(
         receipts().await,
-        json!([{ "seq": first, "status": "sent" }])
+        json!([{ "seq": first, "status": "sent", "inSession": true }])
     );
 
     // Once the provider commits an assistant message in the same turn after
@@ -1355,7 +1365,7 @@ async fn chat_receipt_becomes_read_once_provider_commits_progress_after_input() 
         receipts().await,
         json!([
             { "seq": first, "status": "read" },
-            { "seq": second, "status": "sent" },
+            { "seq": second, "status": "sent", "inSession": true },
         ])
     );
 
@@ -2624,8 +2634,7 @@ async fn quiet_interim_progress_updates_in_place_survives_follow_up_and_reconnec
         json!({ "activityAtMs": tool_at_ms })
     );
 
-    // Complete person-facing assistant finding updates the progress line in place,
-    // stripping fenced code blocks so raw commands never leak.
+    // Even committed assistant text can concern other work in this turn.
     let finding_at_ms = chat.at_ms();
     chat.commit(
         &mentioned.state,
@@ -2649,11 +2658,7 @@ async fn quiet_interim_progress_updates_in_place_survives_follow_up_and_reconnec
     let after_finding = read_page().await;
     assert_eq!(
         after_finding["progress"],
-        json!({
-            "summary": "Checked retry logs: backoff loop is tight.",
-            "updatedAtMs": finding_at_ms,
-            "activityAtMs": finding_at_ms,
-        })
+        json!({ "activityAtMs": finding_at_ms })
     );
 
     // Person sends a follow-up during the same turn; steer it into the active turn.
@@ -2691,6 +2696,13 @@ async fn quiet_interim_progress_updates_in_place_survives_follow_up_and_reconnec
         .await
         .unwrap();
 
+    assert_eq!(
+        read_page().await["receipts"],
+        json!([
+            { "seq": first, "status": "read" },
+            { "seq": followup, "status": "sent", "inSession": true },
+        ])
+    );
     // Explicit quiet progress via phone_hub.notify updates in place with no desktop/phone
     // alert, posts no DM bubble, and leaves the request awaiting its final answer.
     let agent_id = AgentIdV1::new("quiet-progress-agent").unwrap();

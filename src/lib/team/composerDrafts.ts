@@ -12,6 +12,9 @@ import type {
 
 export interface ComposerDraft {
 	body: string;
+	/** A first message composed for Work itself stays there if the session
+	 * changes. A resting terminal's draft can follow it on wake. */
+	directOnly?: true;
 	/** Who was picked as a mention; which of them the words still name is
 	 * read from the words (`draftMentions`). */
 	chosen: readonly TeamPrincipal[];

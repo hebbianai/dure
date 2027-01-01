@@ -51,6 +51,8 @@ const DIAGNOSTIC_BYTES: usize = 8192;
 pub(super) struct Diagnostics {
     prefix: Vec<u8>,
     line: Vec<u8>,
+    cut: bool,
+    last: Option<String>,
     busy: bool,
     task_limit: bool,
 }
@@ -62,12 +64,39 @@ impl Diagnostics {
         for chunk in bytes.split_inclusive(|c| *c == b'\n') {
             let n = chunk.len().min(DIAGNOSTIC_BYTES - self.line.len());
             self.line.extend_from_slice(&chunk[..n]);
+            self.cut |= n < chunk.len();
             if chunk.ends_with(b"\n") {
                 self.busy |= self.is_busy_line();
                 self.task_limit |= self.complete_line().is_some_and(task_limit_line);
+                if let Some(line) = self.detail() {
+                    self.last = Some(line);
+                }
                 self.line.clear();
+                self.cut = false;
             }
         }
+    }
+
+    // Preserve the provider's spacing. The ordinary receipt formatter folds
+    // whitespace and would silently lose the end of an oversized line.
+    fn detail(&self) -> Option<String> {
+        use crate::workspace_git::DETAIL_BYTES;
+
+        let mut text = crate::provider_sign_in::plain_text(&self.line);
+        text.retain(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'));
+        let text = text.strip_prefix("Error: ").unwrap_or(&text);
+        if text.trim().is_empty() {
+            return None;
+        }
+        let text = dure_team::redact::redact(text).text;
+        if self.cut || text.len() > DETAIL_BYTES {
+            let mut end = text.len().min(DETAIL_BYTES - '…'.len_utf8());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            return Some(format!("{}…", &text[..end]));
+        }
+        Some(text)
     }
 
     fn complete_line(&self) -> Option<&str> {
@@ -82,11 +111,22 @@ impl Diagnostics {
         self.line.len() < 256 && self.complete_line().is_some_and(busy_line)
     }
 
-    pub fn failure(&self, before_start: bool) -> Failure {
+    pub fn failure(&self, before_start: bool, refused: bool) -> Failure {
         if before_start && (self.busy || self.is_busy_line()) {
             Failure::from_message(ACTIVE_TURN, true)
         } else {
-            Failure::from_message(&String::from_utf8_lossy(&self.prefix), false)
+            let mut failure = Failure::from_message(&String::from_utf8_lossy(&self.prefix), false);
+            if refused && failure.error.code == "cloud_turn_failed" {
+                let detail = self
+                    .detail()
+                    .or_else(|| self.last.clone())
+                    .unwrap_or_default();
+                // Codex has already exited. This names its answer and lets
+                // the person try elsewhere. Dure adds no stop here.
+                // Not a refusal: cloud_start_refused
+                failure.error = CommandError::new("cloud_start_refused", detail);
+            }
+            failure
         }
     }
 

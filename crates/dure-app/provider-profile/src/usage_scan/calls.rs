@@ -8,7 +8,7 @@ use super::{
 use dure_app::AgentSpawnModelSelectionV1;
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::ControlFlow::{self, Break, Continue},
     path::{Path, PathBuf},
     sync::Arc,
@@ -73,6 +73,8 @@ pub struct Call {
 #[derive(Default)]
 pub struct Scan {
     pub calls: Vec<Call>,
+    /// Completed main-thread boundaries. Never charge other threads to the lead.
+    pub compactions: BTreeMap<(&'static str, String), Vec<i64>>,
     pub bytes: u64,
     /// If only older files failed, more recent windows can still be complete.
     pub complete_after_ms: Option<i64>,
@@ -104,6 +106,7 @@ struct Log {
     fork_at: Option<i64>,
     referenced: bool,
     events: Vec<Event>,
+    compactions: Vec<i64>,
     retained: usize,
     baseline: Option<(i64, Counts)>,
     before: u64,
@@ -233,6 +236,14 @@ impl Log {
     // A wider window invalidates a projection only if it needs an event
     // we discarded. Keep the very last total before the window for deltas.
     fn trim(&mut self, from: i64) {
+        self.compactions.retain(|&at| {
+            if at >= from {
+                return true;
+            }
+            self.retained -= size_of::<i64>();
+            self.discarded = Some(self.discarded.map_or(at, |t| t.max(at)));
+            false
+        });
         if self.events.first().is_none_or(|e| e.at >= from) {
             return;
         }
@@ -264,17 +275,26 @@ impl Log {
         mut observe_model: impl FnMut(&Value) -> Option<u8>,
     ) {
         let claude = provider == "claude";
-        if !line.contains(if claude { "\"usage\"" } else { "token_count" })
-            && (claude
-                || ![
-                    "session_meta",
-                    "turn_context",
-                    "task_started",
-                    "task_complete",
-                    "turn_aborted",
-                ]
-                .iter()
-                .any(|marker| line.contains(marker)))
+        let records_usage = if claude {
+            line.contains("\"usage\"")
+        } else {
+            [
+                "token_count",
+                "session_meta",
+                "turn_context",
+                "task_started",
+                "task_complete",
+                "turn_aborted",
+            ]
+            .iter()
+            .any(|marker| line.contains(marker))
+        };
+        if !records_usage
+            && !line.contains(if claude {
+                "\"compact_boundary\""
+            } else {
+                "\"compacted\""
+            })
         {
             return;
         }
@@ -283,6 +303,26 @@ impl Log {
             self.turn_model = None;
             return;
         };
+        if let Some(stop) = dure_provider_transcript::compaction::stop(provider, &v) {
+            // The file belongs to its original writer. A side log can quote
+            // a main conversation or carry its session id.
+            if stop.end < from {
+                self.discarded = Some(self.discarded.map_or(stop.end, |t| t.max(stop.end)));
+            } else if (!claude
+                || (v["agentId"].as_str().is_none()
+                    && v["sessionId"]
+                        .as_str()
+                        .is_none_or(|id| id == self.conversation)))
+                && self.compactions.last() != Some(&stop.end)
+            {
+                self.retained += size_of::<i64>();
+                self.compactions.push(stop.end);
+            }
+            return;
+        }
+        if !records_usage {
+            return;
+        }
         if !claude {
             if v["type"] == "turn_context" {
                 self.turn_model = observe_model(&v["payload"]["model"]);
@@ -623,6 +663,7 @@ impl CallCache {
             self.discovery = Some(discovery);
             return Scan {
                 calls: vec![],
+                compactions: BTreeMap::new(),
                 bytes: 0,
                 complete_after_ms: None,
                 complete: false,
@@ -704,6 +745,7 @@ impl CallCache {
                         return false;
                     }
                     let before = log.events.len();
+                    let stops = log.compactions.len();
                     if let Some(line) = line {
                         log.read(name, line, from, &mut messages, |value| {
                             self.models.observe(value)
@@ -715,11 +757,17 @@ impl CallCache {
                     if retained + log.retained > cap {
                         // Stop before this record. A smaller window can evict
                         // older messages and resume here without losing it.
-                        log.retained -= log.events.pop().unwrap().retained_bytes();
+                        if log.compactions.len() > stops {
+                            log.compactions.pop();
+                            log.retained -= size_of::<i64>();
+                        } else {
+                            log.retained -= log.events.pop().unwrap().retained_bytes();
+                        }
                         full = true;
                         return false;
                     }
-                    budget.left.records -= log.events.len() - before;
+                    budget.left.records -=
+                        (log.events.len() - before) + (log.compactions.len() - stops);
                     true
                 });
                 let Ok(end) = consumed else {
@@ -729,6 +777,7 @@ impl CallCache {
                 budget.bytes += end - start;
                 budget.left.bytes -= bytes;
                 log.events.shrink_to_fit();
+                log.compactions.shrink_to_fit();
                 log.oversized = oversized;
                 log.resume = resume_at(path, end);
                 log.stamp = *stamp;
@@ -791,6 +840,7 @@ impl CallCache {
     ) -> Scan {
         let mut scan = Scan {
             calls: vec![],
+            compactions: BTreeMap::new(),
             bytes: budget.bytes,
             complete_after_ms: watermark.filter(|_| !budget.complete),
             complete: budget.complete,
@@ -817,6 +867,27 @@ impl CallCache {
             };
             if log.stamp.mtime != stamp.mtime {
                 continue;
+            }
+            if !log.compactions.is_empty() {
+                let owner = if *provider == "claude" || log.origin == Origin::Itself {
+                    Some(log.conversation.as_str())
+                } else {
+                    // A registered child owns its own boundaries. A helper
+                    // sharing the parent's session must never contribute.
+                    log.thread.as_deref().filter(|id| {
+                        log.origin == Origin::Fork
+                            && log.has_writer
+                            && first_binding(provider, id).is_some()
+                    })
+                };
+                if let Some(owner) = owner {
+                    scan.compactions
+                        .entry((*provider, owner.to_owned()))
+                        .or_default()
+                        .extend(log.compactions.iter().copied().filter(|at| {
+                            (from..=to).contains(at) && log.fork_at.is_none_or(|fork| *at >= fork)
+                        }));
+                }
             }
             if *provider == "claude" {
                 for e in &log.events {
@@ -864,6 +935,10 @@ impl CallCache {
                     .or_default()
                     .extend(log.events.iter().map(|e| (log, e)));
             }
+        }
+        for ends in scan.compactions.values_mut() {
+            ends.sort_unstable();
+            ends.dedup();
         }
         // A copied Claude message can name several sessions. Prefer the
         // session bound when the call happened, then the original file.
@@ -1638,6 +1713,32 @@ mod tests {
         let models = scan.calls.iter().map(|call| call.model.as_deref());
         assert_eq!(models.clone().filter(|m| m.is_none()).count(), 1);
         assert_eq!(models.filter(|m| *m == Some("model-0")).count(), 2);
+    }
+
+    #[test]
+    fn a_boundary_over_the_retained_budget_resumes_without_losing_a_call() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(".claude/projects");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("chat.jsonl");
+        fs::write(&file, claude(1)).unwrap();
+        let mut cache = CallCache::default();
+        assert!(cache.scan(temp.path(), None, FROM, TO).complete);
+        let cap = cache.files[&file].retained;
+        cache.limits.retained_bytes = cap;
+        fs::write(&file, claude(1) + r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-01-01T00:00:03Z"}"# + "\n").unwrap();
+        let result = cache.scan(temp.path(), None, FROM, TO);
+        assert!(!result.complete);
+        assert_eq!(result.calls.len(), 1);
+        assert!(result.compactions.is_empty());
+        cache.limits.retained_bytes += size_of::<i64>();
+        let resumed = cache.scan(temp.path(), None, FROM, TO);
+        assert!(resumed.complete);
+        assert_eq!(resumed.calls.len(), 1);
+        assert_eq!(
+            resumed.compactions[&("claude", "chat".into())],
+            [FROM + 2000]
+        );
     }
 
     #[test]

@@ -182,10 +182,11 @@ pub use session_liveness::{
 pub use session_processes::local_session_processes_gone;
 #[cfg(feature = "terminal-state-stream")]
 pub use terminal_surface::{
-    FrameHold, FreshAgentPromptDelivery, TerminalAgentPromptError, TerminalAgentPromptHeld,
-    TerminalAgentPromptReceipt, TerminalCommandInputError, TerminalCommandInputReceipt,
-    TerminalIntentReceipt, TerminalSurfaceAccess, TerminalSurfaceAttachment, TerminalSurfaceEvent,
-    TerminalSurfaceFrame, agent_prompt_receipt_margin,
+    FrameHold, FreshAgentPromptDelivery, ResumeChoice, TerminalAgentPromptError,
+    TerminalAgentPromptHeld, TerminalAgentPromptReceipt, TerminalCommandInputError,
+    TerminalCommandInputReceipt, TerminalIntentReceipt, TerminalSurfaceAccess,
+    TerminalSurfaceAttachment, TerminalSurfaceEvent, TerminalSurfaceFrame,
+    agent_prompt_receipt_margin,
 };
 #[cfg(feature = "terminal-state-stream")]
 pub use terminal_view_fit::{

@@ -10,8 +10,7 @@
 //! and this test is the computer, as in `host_hub_ssh`. Linux only.
 
 use super::client_link_ssh::{
-    StopOnFailure, add_profile, ask, backend_home, capabilities, kill_backend, remote_machine,
-    seed_agent,
+    StopOnFailure, add_profile, ask, backend_home, capabilities, kill_backend, seed_agent,
 };
 use super::host_hub_ssh::over_ssh;
 use super::*;
@@ -143,14 +142,18 @@ fn an_answer_whose_connection_ended_before_its_reply_is_found_there_and_stands_o
     let runtime = tokio::runtime::Runtime::new().unwrap();
     seed_agent(&runtime, &server, AGENT, WORKSPACE);
     bind_session(&runtime, &server);
-    let machine = remote_machine(&lab);
+    // The gateway and its backend run from the same installation. The
+    // cargo build and the installed copy have different file identities.
+    let gateway = server.join("installed-cli/dure-control-plane");
+    let machine =
+        dure_backend_client::test_support::remote_machine(&lab, gateway.to_str().unwrap(), false);
     add_profile(
         &computer,
         &lab,
         &machine,
         &read_descriptor(&server),
         PROFILE,
-        &capabilities(&["team.v1"]),
+        &capabilities(&["team.v1", dure_backend_client::SERVER_ONCE]),
     );
     let over = |operation: &str, body: Value, cut_once: Option<&dyn Fn() -> bool>| {
         over_ssh(
@@ -222,7 +225,68 @@ fn an_answer_whose_connection_ended_before_its_reply_is_found_there_and_stands_o
 
     a_file_goes_there_and_back(ask_over, conversation);
 
+    // The new gateway must prove this real backend before receiving a
+    // marker. A plain post is never an open card, even over a proved SSH hop.
+    runtime.block_on(async {
+        use dure_backend_client::{RuntimeConfig, pinned_keys_of, selected_profile, server_once};
+        let config = RuntimeConfig::default();
+        let selected = selected_profile(&computer, &config, Some(PROFILE)).unwrap();
+        let key = pinned_keys_of(&selected).unwrap().remove(0);
+        let marker = dure_backend_client::request_id().unwrap();
+        let request = json!({
+            "schemaVersion":1, "generation": selected.profile.expected.generation,
+            "card": {"conversation": conversation, "message": "m-1", "seq": 1, "agent":AGENT,
+                "label":"Release key", "command":"./release", "name":"KEY", "folder":"/srv"},
+            "action":{"give":{"submissionId":"one","latestStartMs":i64::MAX,"value":marker}}
+        });
+        let refusal = server_once(&selected, &config, &key, &request, || true)
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.code(), "team_refused");
+        assert!(!format!("{refusal:?}").contains(&marker));
+
+        let mut replaced = selected.clone();
+        replaced.profile.expected.generation = "local-v1-11111111111111111111111111111111".into();
+        let refusal = server_once(&replaced, &config, &key, &request, || {
+            panic!("wrong generation invited input")
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(refusal.code(), "backend_transport_generation_mismatch");
+
+        // Another program owned by the very same account at the right
+        // address. The gateway must refuse before the client can write.
+        let socket = read_descriptor(&server).socket_path;
+        let saved = socket.with_extension("saved");
+        fs::rename(&socket, &saved).unwrap();
+        let other = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let answer = server_once(&selected, &config, &key, &request, || {
+            panic!("wrong program invited input")
+        })
+        .await;
+        drop(other);
+        fs::rename(&saved, &socket).unwrap();
+        assert!(answer.is_err());
+        for root in [&computer, &server] {
+            no_marker(root, marker.as_bytes());
+        }
+    });
+
     for root in [&server, &computer] {
         kill_backend(root);
+    }
+}
+
+fn no_marker(root: &Path, marker: &[u8]) {
+    for entry in fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            no_marker(&entry.path(), marker);
+        } else if kind.is_file() {
+            let bytes = fs::read(entry.path()).unwrap();
+            assert!(!bytes.windows(marker.len()).any(|part| part == marker));
+        }
     }
 }

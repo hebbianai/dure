@@ -1149,33 +1149,33 @@ async fn secret_alert_names_the_card_but_its_notice_has_no_words() {
     assert_eq!(answer, dure_hub_protocol::notice::HubNoticeAnswer::gone());
 }
 
+fn check_files(path: &Path, marker: &[u8]) {
+    for entry in fs::read_dir(path).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            check_files(&entry.path(), marker);
+        } else if kind.is_file()
+            // Locked on Windows: SQLite's index of the other files, and the
+            // file only one hub holds. Neither has words in it.
+            && !(cfg!(windows)
+                && ["-shm", ".lock"]
+                    .iter()
+                    .any(|end| entry.path().to_string_lossy().ends_with(end)))
+        {
+            let bytes = fs::read(entry.path())
+                .unwrap_or_else(|error| panic!("{}: {error}", entry.path().display()));
+            assert!(!bytes.windows(marker.len()).any(|part| part == marker));
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn secret_alert_reply_is_refused_without_writing_its_words() {
     use dure_app::AgentQueuedTurnStore as _;
     use dure_hub_protocol::personal::{PersonalCommand, PersonalFailure, PersonalOutcome};
     use dure_phone_hub::permission::PhonePermission;
     use dure_phone_hub::personal::answer_command;
-
-    fn check_files(path: &Path, marker: &[u8]) {
-        for entry in fs::read_dir(path).unwrap() {
-            let entry = entry.unwrap();
-            let kind = entry.file_type().unwrap();
-            if kind.is_dir() {
-                check_files(&entry.path(), marker);
-            } else if kind.is_file()
-                // Locked on Windows: SQLite's index of the other files, and the
-                // file only one hub holds. Neither has words in it.
-                && !(cfg!(windows)
-                    && ["-shm", ".lock"]
-                        .iter()
-                        .any(|end| entry.path().to_string_lossy().ends_with(end)))
-            {
-                let bytes = fs::read(entry.path())
-                    .unwrap_or_else(|error| panic!("{}: {error}", entry.path().display()));
-                assert!(!bytes.windows(marker.len()).any(|part| part == marker));
-            }
-        }
-    }
 
     let (root, state) = setup().await;
     let card = asked(&state).await;
@@ -1251,5 +1251,6 @@ mod kept;
 mod offers;
 #[cfg(not(windows))] // `served()`: no phone is offered it there.
 mod phones;
+mod server;
 mod timed_offers;
 mod until;

@@ -106,6 +106,17 @@ it.each([false, true])(
 	},
 );
 
+const original = (
+	Workspace as unknown as {
+		type: (props: ComponentProps<typeof Workspace>) => ReactNode;
+	}
+).type;
+const Updated = memo(function RefreshedWorkspace(
+	props: ComponentProps<typeof Workspace>,
+) {
+	return original(props);
+});
+
 it("reconnects the retained grid after Fast Refresh without restoring its panes", async () => {
 	refresh.register(Workspace, "launcher-workspace");
 	render(<Workspace desktopId="desk-launcher" active />);
@@ -130,16 +141,6 @@ it("reconnects the retained grid after Fast Refresh without restoring its panes"
 		),
 	);
 	const panel = api.activePanel!;
-	const original = (
-		Workspace as unknown as {
-			type: (props: ComponentProps<typeof Workspace>) => ReactNode;
-		}
-	).type;
-	const Updated = memo(function RefreshedWorkspace(
-		props: ComponentProps<typeof Workspace>,
-	) {
-		return original(props);
-	});
 	await act(async () => {
 		refresh.register(Updated, "launcher-workspace");
 		refresh.performReactRefresh();

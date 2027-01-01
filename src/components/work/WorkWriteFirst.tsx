@@ -44,7 +44,7 @@ export function WorkFirstDraftOnWake({ agent, profile, name }: {
 		checked.current = here;
 		const { drafts, change } = useComposerDrafts.getState();
 		const first = drafts.get(here);
-		if (!first || first.sending || first.notice || !chatDraftIsEmpty(live.draft)) return;
+		if (!first || first.directOnly || first.sending || first.notice || !chatDraftIsEmpty(live.draft)) return;
 		const attachments = first.files.flatMap(({ fileName, dataB64 }) =>
 			dataB64 === undefined ? [] : [{ fileName, dataB64 }],
 		);
@@ -72,8 +72,7 @@ export function WorkFirstDraftLeftover({ profile, agentId, name, fileContext }: 
 	) : null;
 }
 
-/** The box for an agent that has not written to the person and shows no
- * box of its provider's (#3111). The first send opens their conversation
+/** The first send opens the person's conversation with the agent (#3111)
  * unless the app writes to the terminal itself (#5113). */
 export function WorkWriteFirst({
 	profile,
@@ -151,6 +150,7 @@ export function WorkWriteFirst({
 				fileContext={fileContext}
 				controls={{ write: true, upload: true, mentionPeople: false, mentionAgents: false }}
 				send={send}
+				directOnly={placement === "standalone" && !writeInTerminal}
 				focusOnSubmit={writeInTerminal}
 			/>
 		</FileDropArea>

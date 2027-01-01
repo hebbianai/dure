@@ -80,8 +80,7 @@ use hmux_host::local_protocol::{
     ErrorFrame, FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY, FrameBody, FrameCodec,
     FrameLimits, HelloAck, InputReceipt, LIMIT_MENU_DISMISS_CAPABILITY, LifecycleState,
     MANAGED_AUTHORIZATION_GRANT_CAPABILITY, MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
-    MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
-    MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY, MANAGED_PROVIDER_STOP_CAPABILITY,
+    MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY, MANAGED_PROVIDER_STOP_CAPABILITY,
     ManagedAuthorizationGrantReceipt, ManagedProviderStopConversationFence,
     ManagedProviderStopQuiescenceFence, ManagedProviderStopReceipt,
     ManagedProviderStopReceiptState, OperationReceiptReason, PROTOCOL_V1,
@@ -321,7 +320,6 @@ const HOST_CAPABILITIES: &[&str] = &[
     SCREEN_SNAPSHOT_PROFILE_CAPABILITY,
     AGENT_STATE_REPORT_CAPABILITY,
     AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
-    AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
     PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
     FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY,
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
@@ -353,16 +351,13 @@ fn advertised_base_capabilities() -> Vec<String> {
 
 fn managed_host_capabilities() -> Vec<String> {
     let capabilities = [
-        hmux_host::local_protocol::PROVIDER_RELEASE_BARRIER_CAPABILITY,
         PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
         PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
         MANAGED_PROVIDER_STOP_CAPABILITY,
         MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
-        MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY,
         hmux_host::local_protocol::MANAGED_PROVIDER_SETTLED_ERROR_STOP_CAPABILITY,
         hmux_host::local_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY,
         hmux_host::local_protocol::AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY,
-        hmux_host::local_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY,
         MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
         MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
         LIMIT_MENU_DISMISS_CAPABILITY,
@@ -400,7 +395,7 @@ fn host_capabilities(session_class: SessionClass) -> Vec<String> {
     capabilities
 }
 
-fn effective_managed_host_capabilities() -> Vec<String> {
+fn effective_managed_host_capabilities() -> hmux_host::local_protocol::ManifestCapabilities {
     managed_create_failure::effective_host_capabilities(managed_host_capabilities())
 }
 
@@ -6306,7 +6301,7 @@ mod tests {
     use super::*;
     use hmux_host::local_protocol::{
         AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-        AgentRuntimeStateProjection, AgentRuntimeStateSource, Detach, ImpliedBy, InputReceiptState,
+        AgentRuntimeStateProjection, AgentRuntimeStateSource, Detach, InputReceiptState,
         OutputDelta, WireFrame,
     };
     use subscriber_delivery::{FrameQueue, OutboundRecord};
@@ -6343,42 +6338,20 @@ mod tests {
         assert_eq!(named(built.clone(), None), None);
     }
 
-    /// Readers before #2037 know no implied capabilities, so a Host keeps
-    /// listing each one beside its parent until those readers are gone.
     #[test]
-    fn every_unix_host_still_lists_what_its_parents_imply() {
+    fn unix_hosts_list_only_the_implied_names_older_clients_need() {
         for session_class in [SessionClass::Standalone, SessionClass::Managed] {
-            let listed = host_capabilities(session_class);
-            let names = |name: &str| listed.iter().any(|capability| capability == name);
-            for (parent, implied) in hmux_host::local_protocol::IMPLIED_CAPABILITIES_V1 {
-                let applies = match parent {
-                    ImpliedBy::Capability(parent) => {
-                        assert!(names(parent), "a {session_class:?} Host lists {parent}");
-                        true
-                    }
-                    ImpliedBy::SessionClass(class) => *class == session_class,
-                };
-                if applies {
-                    for name in *implied {
-                        assert!(names(name), "a {session_class:?} Host lists {name}");
-                    }
-                }
-            }
+            assert_implied_capabilities(session_class, &host_capabilities(session_class));
         }
     }
 
-    /// The check `publish_starting` makes when a Host creates a session, made
-    /// here without starting one: a session lists only what the oldest reader
-    /// in use accepts (CONTRIBUTING.md, "Hmux capabilities").
     #[test]
-    fn every_unix_host_lists_no_more_than_older_readers_accept() {
-        for session_class in [SessionClass::Standalone, SessionClass::Managed] {
-            let listed = host_capabilities(session_class).len();
-            assert!(
-                listed <= hmux_host::local_protocol::MAX_ADVERTISED_CAPABILITIES_V1,
-                "a {session_class:?} Host lists {listed} capabilities and older readers accept \
-                 {}: retire one, or raise the advertised limit in its staged order",
-                hmux_host::local_protocol::MAX_ADVERTISED_CAPABILITIES_V1,
+    fn unix_hosts_keep_the_original_manifest_list_frozen() {
+        for (class, count) in [(SessionClass::Standalone, 49), (SessionClass::Managed, 59)] {
+            assert_eq!(
+                host_capabilities(class).len(),
+                count,
+                "put new names in additional_capabilities"
             );
         }
     }

@@ -11,6 +11,9 @@ import {
 } from "@/lib/agents/sshHostRemovalPlan";
 import { SshHostUnreachedError } from "@/lib/agents/sshHostUnreached";
 import { t } from "@/lib/i18n";
+import { forgetKeptOfRemovedServer } from "@/lib/team/keptOfProject";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
+import { showErrorToast } from "@/lib/toast";
 
 /** A removal that can't be done safely: the Host stays, and why. */
 const sayHostWasKept = (error: unknown) =>
@@ -64,6 +67,7 @@ export function sshHostRemovalQuestion({
 					}),
 				]
 			: []),
+		t("ssh.removeHost.forgetKept"),
 		t("ssh.removeHost.keepsRemoteData"),
 	].join(" ");
 }
@@ -109,6 +113,15 @@ export function useSshHostRemoval() {
 		setRemoving(true);
 		try {
 			await executeSshHostRemoval(plan, { fromAppOnly });
+			// Use the confirmed login, including for removal from this app alone.
+			// Try take-back while the backend profile is still present.
+			if (plan.scope.host && await forgetKeptOfRemovedServer(plan.scope.host)) {
+				showErrorToast(t("spaces.locations.serverKeptLeft", {
+					server: plan.scope.host.name || plan.scope.host.host, page: t("settings.nav.privacy"),
+				}), { action: {
+					label: t("common.openSettings"), run: () => openSettingsPage("privacy"),
+				} });
+			}
 			const left = await forgetSshHostBackendProfile(plan);
 			setUnreached(null);
 			if (left) {

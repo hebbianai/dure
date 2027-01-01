@@ -7,7 +7,7 @@
 import { asRecord } from "@/lib/payloadGuards";
 import { newActionId } from "./actionId";
 import type { HubSessions } from "./allSessions";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import type { NewAnswer } from "./newAgent";
 import type { Notice } from "./toast";
 import {
@@ -131,6 +131,7 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 					key: phoneQueueKey(hub.hubId, item.queueId),
 					hubId: hub.hubId,
 					computer: hub.hubLabel,
+					isServer: Boolean(hub.account),
 					reachable,
 					item,
 				});
@@ -362,6 +363,8 @@ export function createWorkQueueController(ports: WorkQueuePorts) {
 					entry.computer,
 					now(),
 					entry.item.providerId,
+					currentLanguage(),
+					entry.isServer,
 				);
 			}
 		}

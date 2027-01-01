@@ -74,6 +74,7 @@ const WINDOW_ACTION_CONTROL_IDS = [
  * own surface; the large window passes the one it mirrors from the pane. */
 export interface StructuredAgentViewRuntime {
 	readonly surface: AgentToolbarSurface;
+	readonly paneId?: string;
 	/** Set when the window that owns the pane cannot be reached; every control
 	 * that runs there is disabled with this title. */
 	readonly sourceUnavailableTitle?: string;
@@ -423,6 +424,16 @@ function StructuredAgentViewContent({
 			}
 		: undefined;
 
+	const projectMove = offersAgentProjectMove(agent) && (
+		<AgentProjectMove
+			key={`project-move:${runtimeOwnerKey}`}
+			menuId={runtime.surface === "pane" ? runtime.paneId ?? `agent:${agent.id}` : undefined}
+			port={runtime.projectMove}
+			disabled={presentation.accountMovesLocked || locked || agentProjectMoveWaits(agent)}
+			disabledTitle={sourceUnavailableTitle}
+			onBusyChange={runtime.setTransitioning}
+		/>
+	);
 	return (
 		<div className="flex h-full flex-col">
 			<AgentPanelToolbarFrame agent={agent} hmux presentFork={runtime.presentFork}>
@@ -497,22 +508,9 @@ function StructuredAgentViewContent({
 							}}
 						/>,
 					)}
-				{offersAgentProjectMove(agent) &&
-					toolbarControls.visible("project-move") &&
-					toolbarControls.slot(
-						"project-move",
-						<AgentProjectMove
-							key={`project-move:${runtimeOwnerKey}`}
-							port={runtime.projectMove}
-							disabled={
-								presentation.accountMovesLocked ||
-								locked ||
-								agentProjectMoveWaits(agent)
-							}
-							disabledTitle={sourceUnavailableTitle}
-							onBusyChange={runtime.setTransitioning}
-						/>,
-					)}
+				{runtime.surface === "pane"
+					? projectMove
+					: projectMove && toolbarControls.visible("project-move") && toolbarControls.slot("project-move", projectMove)}
 				<AgentPanelWindowActions
 					agent={agent}
 					project={project}

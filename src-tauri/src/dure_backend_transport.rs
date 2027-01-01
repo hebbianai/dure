@@ -12,6 +12,7 @@ mod one_machine;
 mod operation_capability;
 mod profile_fit;
 mod proven_servers;
+mod server_once;
 pub(crate) mod subscription;
 
 pub(crate) use one_machine::OneMachine;
@@ -224,14 +225,20 @@ impl<'a> SupportedOperation<'a> {
         if let Some(removal_pause) = schedule_removal_pause(self.name, declared) {
             required.push(removal_pause);
         }
+        use dure_backend_client::RESUME_CHOICE_CAPABILITY as RESUME;
+        if self.name == "agent_runtime.projection.inspect"
+            && declared.iter().any(|name| name == RESUME)
+        {
+            required.push(RESUME);
+        }
         if let Some(notice) = turn_notice(self.name, declared) {
             required.push(notice);
         }
-        if let Some(choice) = launch_choice_capability(self.name, body) {
+        for choice in launch_choice_capabilities(self.name, body) {
             required_capabilities(selected, choice)?;
             required.push(choice);
         }
-        if self.name == dure_app::AGENT_START_QUEUE_ENQUEUE_OPERATION && !body["issue"].is_null() {
+        if self.name == dure_app::AGENT_START_QUEUE_ENQUEUE_OPERATION {
             // A batched start can have the wake policy as its primary capability.
             for capability in dure_app::agent_start_queue_capabilities(self.name, body) {
                 if !required.contains(&capability) {
@@ -1066,6 +1073,7 @@ pub async fn dure_backend_route_assert(
 #[cfg(all(test, unix))]
 mod tests {
     mod concurrency;
+    mod queue;
     mod ssh_profiles;
 
     use super::*;
@@ -1205,8 +1213,13 @@ mod tests {
         assert!(missing.contains(&json!("backend.release.v1")));
         assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
         assert_eq!(summary["takesFolderAnswers"], false);
+        assert_eq!(summary["offersResumeChoice"], false);
+        assert_eq!(summary["remembersResumeChoice"], false);
         assert_eq!(summary["offersProviderChoice"], false);
-        assert_eq!(summary.as_object().unwrap().len(), 8);
+        assert_eq!(summary["storesWorkLevels"], false);
+        assert_eq!(summary["offersWorkLevelChoice"], false);
+        assert_eq!(summary["offersQueuedWorkLevelChoice"], false);
+        assert_eq!(summary.as_object().unwrap().len(), 13);
     }
 
     /// A profile pinned for an app SSH Host names that Host (#1949); one
@@ -1310,41 +1323,6 @@ mod tests {
             required_capabilities(&selected, capability).unwrap(),
             vec![PERSISTENT_CAPABILITY]
         );
-    }
-
-    #[test]
-    fn restoring_an_issue_requires_progress_and_keeps_queue_and_batch_capabilities() {
-        let mut selected = ssh_selected(ProfileEndpoint::Tcp {
-            host: "127.0.0.1".into(),
-            port: 4681,
-        });
-        let queue = "agent_spawn.queue.v1";
-        let progress = "work_claim.progress.v1";
-        let batch = "agent_runtime.inbox_wake_policy.v1";
-        let enqueue = "agent_spawn.queue.enqueue";
-        selected.profile.expected.capabilities.push(queue.into());
-        let mut body = json!({"start":{"providerId":"codex"}});
-        let plain = SupportedOperation::parse(enqueue, &body).unwrap();
-        assert_eq!(
-            plain.required(&selected, &body).unwrap(),
-            required_capabilities(&selected, queue).unwrap()
-        );
-        body["issue"] = json!("8");
-        assert_eq!(launch_choice_capability("agent_spawn.start", &body), None);
-        let error = plain.required(&selected, &body).unwrap_err();
-        assert_eq!(error.details, Some(json!({"capability":progress})));
-        selected.profile.expected.capabilities.push(progress.into());
-        selected.profile.expected.capabilities.push(batch.into());
-        for batched in [false, true] {
-            if batched {
-                body["start"]["notifyBatchMs"] = json!(600_000);
-            }
-            let operation = SupportedOperation::parse(enqueue, &body).unwrap();
-            let required = operation.required(&selected, &body).unwrap();
-            assert!(required.contains(&queue));
-            assert!(required.contains(&progress));
-            assert_eq!(required.contains(&batch), batched);
-        }
     }
 
     #[test]

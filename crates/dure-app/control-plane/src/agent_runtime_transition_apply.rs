@@ -181,6 +181,8 @@ pub(crate) struct AgentRuntimeTransitionApplyReceiptV1 {
     transition_lineage: Option<AgentRuntimeTransitionLineageV1>,
     #[serde(skip_serializing_if = "Option::is_none")]
     schedule_notice: Option<schedule_notice::ScheduleNotice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume_from_preference: Option<hmux_client::ResumeChoice>,
     /// The same for the word to continue a stopped turn, where no schedule
     /// went with it (#4621). A field of its own, as an app from before it says
     /// of the other that schedules may not run.
@@ -640,6 +642,7 @@ fn runtime_receipt(
             predecessor_operation_id: record.predecessor_operation_id.clone(),
         }),
         schedule_notice: None,
+        resume_from_preference: None,
         turn_notice: None,
         scheduled_before_restart: transition
             .and_then(|record| record.intent.pending_scheduled_prompts.clone()),

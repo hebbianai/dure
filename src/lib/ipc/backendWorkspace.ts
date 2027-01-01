@@ -32,7 +32,7 @@ const KEEPS_DECISIONS = "conversations.decisions.v1";
 const SEARCHES = "search.v1";
 
 /** What this computer's backend lists while it holds a value the person
- * gives one command of an agent's (#2843). A server's is never given one. */
+ * gives one command of an agent's (#2843). */
 const HOLDS_SECRETS = "team.personal_secret.v1";
 const RELEASE_ONCE = "agent_secret.release_once.v1";
 /** What it lists once it ends all of a kept value's use when told (#4625). */
@@ -63,7 +63,7 @@ export type WorkspaceStatus =
 			/** A value the person gives one command of an agent's can be
 			 * given there: this computer's backend only. */
 			secrets?: SecretSupport;
-			/** A value can be kept for a project and given again. */
+			/** A value can be kept for a project and given again via this backend. */
 			keepsSecrets?: true;
 	  }
 	| { says: "empty" }
@@ -115,6 +115,7 @@ async function readStatus(profile: string): Promise<WorkspaceStatus> {
 			...(offered.includes(KEEPS_ANSWERS) ? { answers: true as const } : {}),
 			...(here && offered.includes(KEEPS_DECISIONS) ? { decisions: true as const } : {}),
 			...(offered.includes(SEARCHES) ? { search: true as const } : {}),
+			...(!here && offered.includes("agent_secret.server_kept.v1") ? { keepsSecrets: true as const } : {}),
 			...(here && offered.includes(HOLDS_SECRETS) ? { secrets: release, ...(offered.includes(ENDS_KEPT) ? { keepsSecrets: true as const } : {}) } : {}),
 		};
 	return { says: personal?.unavailable ? "unreachable" : "empty" };

@@ -28,6 +28,7 @@ import { PROVIDERS, type Provider } from "@/types";
  * where it lives, offered right under it. */
 export function CredentialAccountMenu({
 	submenu = false,
+	embedded = false,
 	open,
 	onOpenChange,
 	trigger,
@@ -48,17 +49,19 @@ export function CredentialAccountMenu({
 	header,
 	children,
 	onSwitch,
+	switchUnavailable,
 	onManageAccounts,
 }: {
 	submenu?: boolean;
+	embedded?: boolean;
 	open: boolean;
 	onOpenChange(open: boolean): void;
-	trigger: ReactElement;
+	trigger?: ReactElement;
 	provider: Provider;
 	/** Undefined for a new launch, null when the agent has no selected model. */
 	model?: string | null;
 	accounts: readonly AccountChoice[];
-	currentAccountId: string | null;
+	currentAccountId: string | null | undefined;
 	pendingAccountId?: string | null;
 	followsGlobal?: boolean;
 	hostName?: string;
@@ -74,12 +77,13 @@ export function CredentialAccountMenu({
 	header?: ReactNode;
 	children?: ReactNode;
 	onSwitch(id: string | null): void;
+	switchUnavailable?(id: string): string | undefined;
 	onManageAccounts?: () => void;
 }) {
 	const limitOf = useAccountRowLimit(provider, { open, localUsage });
 	// Opening the menu lists the logins registered from the CLI too; the
 	// caller's `accounts` follow the app's account list.
-	useRegisteredAccountSync(open);
+	useRegisteredAccountSync(open && localUsage);
 	const choices: AccountRow[] = [
 		{ id: null, name: t("agents.account.defaultCli") },
 		...accounts,
@@ -88,13 +92,8 @@ export function CredentialAccountMenu({
 	const Menu = submenu ? DropdownMenuSub : DropdownMenu;
 	const Trigger = submenu ? DropdownMenuSubTrigger : DropdownMenuTrigger;
 	const Content = submenu ? DropdownMenuSubContent : DropdownMenuContent;
-	return (
-		<Menu open={open} onOpenChange={onOpenChange}>
-			<Trigger asChild={!submenu}>{trigger}</Trigger>
-			<Content
-				{...(!submenu ? { align: "end" as const } : {})}
-				className="w-64 max-w-(--radix-dropdown-menu-content-available-width)"
-			>
+	const rows = (
+		<>
 				{loadFailure && (
 					<>
 						<DropdownMenuLabel className="whitespace-normal text-xs text-destructive">
@@ -127,6 +126,7 @@ export function CredentialAccountMenu({
 						account.id === null
 							? { name: account.name }
 							: accountChoiceName({ ...account, id: account.id });
+					const unavailable = account.id === null ? undefined : switchUnavailable?.(account.id);
 					const again =
 						account.id !== null && settled
 							? signInAgain?.({ ...account, id: account.id })
@@ -137,8 +137,8 @@ export function CredentialAccountMenu({
 								// The check and the tag sit on the account's name, however
 								// many usage lines follow it.
 								className="items-start"
-								disabled={disabled || loading || !!loadFailure}
-								title={disabledTitle}
+								disabled={disabled || loading || !!loadFailure || !!unavailable}
+								title={unavailable ?? disabledTitle}
 								onSelect={() => onSwitch(account.id)}
 							>
 								<span className="flex h-4 w-3 shrink-0 items-center">
@@ -153,7 +153,7 @@ export function CredentialAccountMenu({
 								<AccountRowLabel
 									account={account}
 									provider={provider}
-									limit={limitOf(account, currentAccountId === account.id ? undefined : model)}
+									limit={limitOf(account, !embedded && currentAccountId === account.id ? undefined : model)}
 									checking={checking}
 									localUsage={localUsage}
 								/>
@@ -191,6 +191,17 @@ export function CredentialAccountMenu({
 						</DropdownMenuItem>
 					</>
 				)}
+		</>
+	);
+	if (embedded) return rows;
+	return (
+		<Menu open={open} onOpenChange={onOpenChange}>
+			<Trigger asChild={!submenu}>{trigger}</Trigger>
+			<Content
+				{...(!submenu ? { align: "end" as const } : {})}
+				className="w-64 max-w-(--radix-dropdown-menu-content-available-width)"
+			>
+				{rows}
 			</Content>
 		</Menu>
 	);

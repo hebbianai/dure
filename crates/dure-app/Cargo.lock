@@ -1023,10 +1023,12 @@ name = "dure-backend-client"
 version = "0.1.0"
 dependencies = [
  "core-foundation",
+ "dunce",
  "dure-app-protocol",
  "dure-code-signature",
  "dure-private-files",
  "getrandom 0.4.3",
+ "hebbian-bounded-process",
  "hmux-client",
  "hmux-local-platform",
  "libc",

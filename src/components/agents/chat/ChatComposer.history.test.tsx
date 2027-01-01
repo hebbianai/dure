@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { launchPill, launchRow, openLaunchRow, closeLaunchMenu } from "@/test/launchMenu";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { PaneChatComposer } from "@/test/paneChatComposer";
@@ -9,16 +10,12 @@ import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { chatComposerSessionFixture as session } from "@/test/chatComposerSessionFixture";
 import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
-import { openSelect } from "@/test/select";
 
 // The pane's composer: it owns the Agent's launch selection.
 const launch = agentLaunchSelectionFixture();
 
 beforeEach(() => {
-	useStore.setState((state) => ({
-		chatDrafts: {},
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro", hiddenToolbarControls: [] },
-	}));
+	useStore.setState({ chatDrafts: {} });
 });
 
 afterEach(() => {
@@ -115,11 +112,11 @@ function facts(sequence: number, model: string, label: string, reason: string) {
 }
 
 function expectModelOption(label: string, absent?: string) {
-	openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
-	expect(screen.getByRole("option", { name: label })).toBeTruthy();
+	openLaunchRow(t("agents.chat.modelLabel"));
+	expect(screen.getByRole("menuitemradio", { name: label })).toBeTruthy();
 	if (absent)
-		expect(screen.queryByRole("option", { name: absent })).toBeNull();
-	fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+		expect(screen.queryByRole("menuitemradio", { name: absent })).toBeNull();
+	closeLaunchMenu();
 }
 
 it("refreshes observed model and catalog when the page changes and clears them on detach", () => {
@@ -154,9 +151,7 @@ it("refreshes observed model and catalog when the page changes and clears them o
 		<PaneChatComposer launch={launch} session={{ ...next, page: undefined }} disabled={false} />,
 	);
 	expect(screen.queryByText("reported-two")).toBeNull();
-	expect(
-		screen.queryByRole("combobox", { name: t("agents.chat.modelLabel") }),
-	).toBeNull();
+	expect(screen.queryByRole("button", { name: t("work.new.runSettings") })).toBeNull();
 });
 
 /** A failed turn whose provider refused the request: the catalog, the
@@ -179,8 +174,7 @@ function refusedModelRows(): AgentTimelineRowV1[] {
 	];
 }
 
-const modelPill = () =>
-	screen.queryByRole("combobox", { name: t("agents.chat.modelLabel") });
+const showsReportedModel = () => launchPill().textContent?.includes("reported");
 
 it("keeps a hidden model pill on screen while the latest failure asks for another model", () => {
 	// The person hid the model pill; a failure that asks for another model
@@ -188,7 +182,6 @@ it("keeps a hidden model pill on screen while the latest failure asks for anothe
 	useStore.setState((state) => ({
 		uiPrefs: {
 			...state.uiPrefs,
-			interfaceMode: "basic",
 			hiddenToolbarControls: ["launch-model"],
 		},
 	}));
@@ -204,7 +197,9 @@ it("keeps a hidden model pill on screen while the latest failure asks for anothe
 	const view = render(
 		<PaneChatComposer launch={launch} session={failed(refusedModelRows(), "provider_error")} disabled={false} />,
 	);
-	expect(modelPill()).toBeTruthy();
+	expect(showsReportedModel()).toBe(true);
+	expect(launchRow(t("agents.chat.permissionLabel"))).toBeTruthy();
+	closeLaunchMenu();
 	expect(screen.queryByText(t("agents.chat.turnFailure.runtimeOutdated"))).toBeNull();
 
 	view.rerender(
@@ -214,14 +209,13 @@ it("keeps a hidden model pill on screen while the latest failure asks for anothe
 			disabled={false}
 		/>,
 	);
-	expect(modelPill()).toBeNull();
+	expect(showsReportedModel()).toBe(false);
 });
 
 it("follows a running turn without revisiting unchanged rows", () => {
 	useStore.setState((state) => ({
 		uiPrefs: {
 			...state.uiPrefs,
-			interfaceMode: "basic",
 			hiddenToolbarControls: ["launch-model"],
 		},
 	}));
@@ -234,7 +228,7 @@ it("follows a running turn without revisiting unchanged rows", () => {
 	};
 	const view = render(<PaneChatComposer launch={launch} session={value} disabled={false} />);
 	const initialReads = history.reads();
-	expect(modelPill()).toBeTruthy();
+	expect(showsReportedModel()).toBe(true);
 	view.rerender(
 		<PaneChatComposer
 			launch={launch}
@@ -245,8 +239,8 @@ it("follows a running turn without revisiting unchanged rows", () => {
 			disabled={false}
 		/>,
 	);
-	expect(modelPill()).toBeNull();
+	expect(showsReportedModel()).toBe(false);
 	view.rerender(<PaneChatComposer launch={launch} session={value} disabled={false} />);
-	expect(modelPill()).toBeTruthy();
+	expect(showsReportedModel()).toBe(true);
 	expect(history.reads() - initialReads).toBe(0);
 });

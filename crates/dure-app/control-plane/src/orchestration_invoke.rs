@@ -345,4 +345,14 @@ mod tests {
             local
         );
     }
+
+    #[test]
+    fn store_busy_error_carries_adapter_busy_reason_code() {
+        let error = orchestration_store_error(DomainStoreErrorV1::Busy {
+            operation: "resolve_orchestration_context",
+        });
+        assert_eq!(error.code, "orchestration_store_unavailable");
+        assert_eq!(error.details, Some(json!({ "reasonCode": "adapter_busy" })));
+        assert_eq!(error.disposition, BackendFailureDispositionV1::RetrySame);
+    }
 }

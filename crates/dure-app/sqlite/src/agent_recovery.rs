@@ -514,13 +514,21 @@ async fn settle_without_target_on(
     Ok(())
 }
 
+/// The continuation loop must keep recovery ahead of goals for the whole
+/// pass, even when verification finishes just after this decision.
+pub enum RecoveryPreparation {
+    CheckingHistory,
+    Ready(Option<AgentRecoveryAttemptV1>),
+}
+
 async fn prepare_on(
+    checks: &crate::agent_history_index::Checks,
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
     observed_at_ms: i64,
     observed: Option<AgentFailureObservationV1<'_>>,
     policy_override: Option<(&ProviderRecoveryPolicyV1, &dure_app::EffectiveAccountSetV1)>,
-) -> Result<Option<AgentRecoveryAttemptV1>, DomainStoreErrorV1> {
+) -> Result<RecoveryPreparation, DomainStoreErrorV1> {
     // Resume the saved intent even if runtime replacement is incomplete. The
     // runtime journal, rather than a new failure observation, owns that effect.
     if let Some(source) = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
@@ -531,7 +539,7 @@ async fn prepare_on(
     .await
     .map_err(|error| map_sqlx("read_pending_agent_recovery", error))?
     {
-        return decode(&source).map(Some);
+        return Ok(RecoveryPreparation::Ready(Some(decode(&source)?)));
     }
     // A native terminal's failure is the Host's, not a timeline row: any
     // conversation attempt the Agent kept from an earlier Chat is history.
@@ -544,20 +552,29 @@ async fn prepare_on(
                 native,
                 policy_override,
             )
-            .await;
+            .await
+            .map(RecoveryPreparation::Ready);
         }
         Some(AgentFailureObservationV1::QuotaReset(resets_at_ms)) => Some(resets_at_ms),
         None => None,
     };
-    Ok(prepare_conversation_on(
+    let Some(source) = binding_for_agent_on(connection, agent_id).await? else {
+        return Ok(RecoveryPreparation::Ready(None));
+    };
+    if checks.contains(&source) {
+        return Ok(RecoveryPreparation::CheckingHistory);
+    }
+    let attempt = prepare_conversation_on(
         connection,
         agent_id,
+        source,
         observed_at_ms,
         quota_reset,
         policy_override,
     )
     .await?
-    .map(|record| AgentRecoveryAttemptV1::Conversation(Box::new(record))))
+    .map(|record| AgentRecoveryAttemptV1::Conversation(Box::new(record)));
+    Ok(RecoveryPreparation::Ready(attempt))
 }
 
 /// Each provider's active policy, its registered accounts and those its pool
@@ -1128,13 +1145,11 @@ async fn input_on(
 async fn prepare_conversation_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
+    source: dure_app::AgentInteractionBindingV1,
     observed_at_ms: i64,
     quota_reset: Option<i64>,
     policy_override: Option<(&ProviderRecoveryPolicyV1, &dure_app::EffectiveAccountSetV1)>,
 ) -> Result<Option<AgentRecoveryRecordV1>, DomainStoreErrorV1> {
-    let Some(source) = binding_for_agent_on(connection, agent_id).await? else {
-        return Ok(None);
-    };
     let Some(failure) = latest_failure_on(connection, &source).await? else {
         return Ok(None);
     };
@@ -1348,6 +1363,7 @@ async fn wait_unwritten_on(
 }
 
 async fn prepare_turn_on(
+    checks: &crate::agent_history_index::Checks,
     connection: &mut SqliteConnection,
     attempt_id: &str,
     observed_at_ms: i64,
@@ -1362,7 +1378,7 @@ async fn prepare_turn_on(
         return Ok(None);
     };
     if let Some(request) = &record.continuation {
-        return prepare_continuation_on(connection, request).await;
+        return prepare_continuation_on(checks, connection, request).await;
     }
     // Not due yet is not superseded: the wait keeps its intent.
     if record.stopped.is_some()
@@ -1371,6 +1387,14 @@ async fn prepare_turn_on(
         return Ok(None);
     }
     let binding = binding_for_agent_on(connection, &record.source.agent_id).await?;
+    // Keep the attempt pending until the timeline notification. Waiting here
+    // would hold the provider admission lock ahead of a person's queued input.
+    if binding
+        .as_ref()
+        .is_some_and(|current| checks.contains(current))
+    {
+        return Ok(None);
+    }
     let mut selection =
         crate::agent_runtime_transition::selection_on(connection, &record.source.agent_id).await?;
     // A pick the Chat took from its next turn kept the runtime the wait holds
@@ -1514,7 +1538,8 @@ async fn prepare_turn_on(
             }),
             _ => None,
         };
-        if let Some(receipt) = prepare_continuation_with_body_on(connection, &request, body).await?
+        if let Some(receipt) =
+            prepare_continuation_with_body_on(checks, connection, &request, body).await?
         {
             record.continuation = Some(request);
             save_on(
@@ -2300,13 +2325,14 @@ impl SqliteDomainStore {
         observed_at_ms: i64,
         observed: Option<AgentFailureObservationV1<'_>>,
         policy_override: Option<(&ProviderRecoveryPolicyV1, &dure_app::EffectiveAccountSetV1)>,
-    ) -> Result<Option<AgentRecoveryAttemptV1>, DomainStoreErrorV1> {
+    ) -> Result<RecoveryPreparation, DomainStoreErrorV1> {
         let mut transaction = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|error| map_sqlx("prepare_agent_recovery", error))?;
         let result = prepare_on(
+            &self.history_checks,
             &mut transaction,
             agent_id,
             observed_at_ms,
@@ -2356,6 +2382,7 @@ impl SqliteDomainStore {
             .await
             .map_err(|error| map_sqlx("prepare_agent_recovery_turn", error))?;
         let result = prepare_turn_on(
+            &self.history_checks,
             &mut transaction,
             attempt_id,
             observed_at_ms,
@@ -2560,8 +2587,13 @@ impl AgentRecoveryStore for SqliteDomainStore {
         observed: Option<AgentFailureObservationV1<'a>>,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryAttemptV1>> {
         Box::pin(async move {
-            self.prepare_agent_recovery_with_policy(agent_id, observed_at_ms, observed, None)
-                .await
+            match self
+                .prepare_agent_recovery_with_policy(agent_id, observed_at_ms, observed, None)
+                .await?
+            {
+                RecoveryPreparation::Ready(attempt) => Ok(attempt),
+                RecoveryPreparation::CheckingHistory => Ok(None),
+            }
         })
     }
 

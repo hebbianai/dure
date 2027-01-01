@@ -690,7 +690,7 @@ export interface RemoteAccountOverlayReceipt {
 	credentialPresent: boolean;
 }
 
-export class SshCredentialOverlayBackendUnavailableError extends Error {
+class SshCredentialOverlayBackendUnavailableError extends Error {
 	readonly code = "remote_credential_overlay_backend_unavailable";
 
 	constructor() {
@@ -815,7 +815,7 @@ export const sshHostRefusal = (text: string) =>
 	invoke<SshHostRefusal | null>("ssh_host_refusal", { text });
 
 /** A key OpenSSH accepts for a Host without asking. */
-export interface SshTrustedKey {
+interface SshTrustedKey {
 	/** Such as `ssh-ed25519`. */
 	keyType: string;
 	/** The key in base64, as known_hosts writes it. */
@@ -875,7 +875,7 @@ export const sshHostTrustedKeys = (question: SshHostKeyQuestion) =>
 
 /** Whether a card in the app asks the person about a registered Host's
  *  unknown key, or they declined it, and since when. */
-export interface SshKeyAskReceipt {
+interface SshKeyAskReceipt {
 	state: "waiting" | "declined";
 	since: string;
 }
@@ -888,7 +888,7 @@ export const sshHostKeyCheck = (question: SshHostKeyQuestion) =>
 
 /** What became of a fingerprint given on the command line. Only `accepted`
  *  stored a key; `advice` is the app's sentence to pass on. */
-export interface SshGivenKey {
+interface SshGivenKey {
 	fingerprint: string;
 	outcome:
 		| "accepted"

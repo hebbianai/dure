@@ -87,6 +87,7 @@ mod schedule;
 mod session_checkout;
 pub mod shell_words;
 mod work_claim;
+mod work_levels;
 mod work_message;
 mod workflow;
 
@@ -137,13 +138,13 @@ pub use agent_runtime_rehost::*;
 pub use agent_runtime_transition::*;
 pub use agent_spawn::{
     AGENT_SPAWN_SCHEMA_VERSION_V1, AgentSpawnAuthorityV1, AgentSpawnBranchModeV1,
-    AgentSpawnCommittedWorkspaceV1, AgentSpawnContractErrorV1, AgentSpawnEffortSelectionV1,
-    AgentSpawnExistingWorkspaceAuthorityV1, AgentSpawnInteractionPreferenceV1,
-    AgentSpawnJournalEventBodyV1, AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1,
-    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnLaunchPlanV1,
-    AgentSpawnModelSelectionV1, AgentSpawnParentAgentV1, AgentSpawnParentClientV1,
-    AgentSpawnParentV1, AgentSpawnPermissionModeV1, AgentSpawnPlanDraftV1,
-    AgentSpawnPlanIntentDraftV1, AgentSpawnPlanTokenV1, AgentSpawnPlanV1,
+    AgentSpawnCommittedWorkspaceV1, AgentSpawnContractErrorV1, AgentSpawnConversationForkV1,
+    AgentSpawnEffortSelectionV1, AgentSpawnExistingWorkspaceAuthorityV1,
+    AgentSpawnInteractionPreferenceV1, AgentSpawnJournalEventBodyV1, AgentSpawnJournalEventV1,
+    AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
+    AgentSpawnLaunchPlanV1, AgentSpawnModelSelectionV1, AgentSpawnParentAgentV1,
+    AgentSpawnParentClientV1, AgentSpawnParentV1, AgentSpawnPermissionModeV1,
+    AgentSpawnPlanDraftV1, AgentSpawnPlanIntentDraftV1, AgentSpawnPlanTokenV1, AgentSpawnPlanV1,
     AgentSpawnPreviewIntentV1, AgentSpawnPreviewRequestV1, AgentSpawnPromptDigestV1,
     AgentSpawnRecoveryDirectiveV1, AgentSpawnRuntimePlanV1, AgentSpawnSendDeliveryV1,
     AgentSpawnSourceRuntimeAuthorityV1, AgentSpawnSourceSelectionAuthorityV1,
@@ -426,6 +427,7 @@ pub use session_checkout::{
     SessionCheckoutOwnerV1, SessionCheckoutRecordV1,
 };
 pub use work_claim::*;
+pub use work_levels::*;
 pub use work_message::{typed_work_message, work_message_preview};
 pub use workflow::{
     DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1, DelegateOncePreparedV1,

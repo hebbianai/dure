@@ -126,7 +126,7 @@ const allRailViewsPinned: RailViewMarks = Object.fromEntries(
 );
 
 describe("ActivityRail", () => {
-	it("opens Automations from the collapsed rail in Pro", () => {
+	it("opens Automations from the collapsed rail", () => {
 		useWindowSidebarStore.setState({ open: false, tab: "spaces" });
 		render(<ActivityRail onOpenSettings={vi.fn()} />);
 		act(() => screen.getByRole("button", { name: t("automations.title") }).click());
@@ -151,7 +151,6 @@ describe("ActivityRail", () => {
 		useStore.setState((state) => ({
 			uiPrefs: {
 				...state.uiPrefs,
-				interfaceMode: "pro" as const,
 				railViews: allRailViewsPinned,
 				railViewsVersion: RAIL_VIEWS_EXPLICIT_VERSION,
 			},
@@ -611,14 +610,10 @@ describe("ActivityRail", () => {
 		expect(button.innerHTML).not.toContain("M9 18c-4.51 2-5-2-7-2");
 	});
 
-	it("folds optional rail tabs in basic mode while keeping Files and Source control visible", () => {
-		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
-		}));
+	it("selects pinned Automations alongside Files and Source control", () => {
 		useWindowSidebarStore.setState({ open: true, tab: "automations" });
 		render(<ActivityRail onOpenSettings={vi.fn()} />);
 
-		// Source control is core, not a pro surface (owner decision 2026-09-03).
 		expect(
 			screen.getByRole("button", { name: t("common.sourceControl") }),
 		).toBeTruthy();
@@ -630,19 +625,10 @@ describe("ActivityRail", () => {
 		expect(
 			screen.queryByRole("button", { name: t("common.plugin") }),
 		).toBeNull();
-		// The persisted Automations selection reads as spaces: the chip moves
-		// with the panel instead of leaving no tab selected.
-		expect(
-			screen.getByRole("button", { name: /스페이스|Space/ }).getAttribute(
-				"aria-pressed",
-			),
-		).toBe("true");
+		expect(screen.getByRole("button", { name: t("automations.title") }).getAttribute("aria-pressed")).toBe("true");
 	});
 
-	it("keeps a persisted Files selection active in basic mode", () => {
-		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
-		}));
+	it("keeps a persisted Files selection active", () => {
 		useWindowSidebarStore.setState({ open: true, tab: "files" });
 		render(<ActivityRail onOpenSettings={vi.fn()} />);
 
@@ -806,13 +792,10 @@ describe("ActivityRail", () => {
 			expect(screen.queryByRole("button", { name: t("automations.title") })).toBeNull();
 		});
 
-		it("offers Automations nowhere in Basic, the default", async () => {
-			useStore.setState((state) => ({
-				uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
-			}));
+		it("offers Automations in More by default", async () => {
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
 			const listed = await openMore();
-			expect(listed).not.toContain(t("automations.title"));
+			expect(listed).toContain(t("automations.title"));
 			expect(listed).toContain(t("common.space"));
 			expect(screen.queryByRole("button", { name: t("automations.title") })).toBeNull();
 		});

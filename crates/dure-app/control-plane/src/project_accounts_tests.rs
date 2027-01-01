@@ -1879,6 +1879,7 @@ async fn ancestor_chain_exceeding_limit_refuses_instead_of_silently_dropping_par
                 execution_profile: acc_a.execution_profile(),
                 agent_name: format!("chain-{depth}"),
                 worktree: dure_app::AgentSpawnWorktreePolicyV1::ProjectRoot {},
+                provider_conversation_fork: None,
                 provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::default(),
                 permission_override: None,
                 prompt_digest: Some(dure_app::AgentSpawnPromptDigestV1::sha256("chain step")),

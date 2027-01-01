@@ -1,6 +1,6 @@
+include!("dispatch_stop_fixture.rs");
+
 use super::*;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use dure_app::{
     AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_DISPATCH_STOP_SCHEMA_VERSION_V1,
@@ -61,26 +61,6 @@ struct DispatchStopSeed {
     checkout: PathBuf,
     spawn_session: Option<WorkflowSessionGenerationV1>,
     current_session: Option<WorkflowSessionGenerationV1>,
-}
-
-pub(super) fn run_git(repository: &Path, arguments: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repository)
-        .args(arguments)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {:?} failed: stdout={} stderr={}",
-        arguments,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
 fn initialize_repository(
@@ -446,6 +426,7 @@ async fn seed_dispatch_stop_with_runtime(
             execution_profile: execution_profile.clone(),
             agent_name: "dispatch-agent".into(),
             worktree: worktree.clone(),
+            provider_conversation_fork: None,
             provider_conversation_ref: Default::default(),
             permission_mode: ProviderPermissionModeV1::Default,
             prompt_digest: prompt_digest.clone(),
@@ -503,6 +484,7 @@ async fn seed_dispatch_stop_with_runtime(
                 session_id: spawn_session.session_id.clone(),
                 runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
                 provider_id: provider_id.clone(),
+                provider_conversation_fork: None,
                 provider_conversation_ref: Default::default(),
                 permission_mode: spawn.request.permission_mode.clone(),
                 setup_command: None,

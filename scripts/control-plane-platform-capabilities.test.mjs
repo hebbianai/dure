@@ -13,6 +13,10 @@ const REPOSITORY_MANIFEST = JSON.parse(
   readFileSync(new URL("../cli/lib/control-plane-build-identity.json", import.meta.url), "utf8"),
 );
 
+it("announces native conversation forks on every platform", () => {
+  expect(REPOSITORY_MANIFEST.identity.capabilities).toContain("agent_spawn.conversation_fork.v1");
+});
+
 /** The repository manifest with two shared names and `platformCapabilities`. */
 function manifest(platformCapabilities) {
   const value = structuredClone(REPOSITORY_MANIFEST);

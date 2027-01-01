@@ -1,10 +1,7 @@
 //! Capabilities a Host's list implies without naming them.
 //!
-//! Some capabilities have been listed by every public Host wherever that Host
-//! lists their parent, from the oldest public Hmux on. Readers count each of
-//! them as listed whenever the parent is, so a later Host can stop listing
-//! them and free room in its list (CONTRIBUTING.md, "Hmux capabilities")
-//! without any of these readers losing them.
+//! Every public Host offers these capabilities wherever the parent applies.
+//! A Host can leave a name off its manifest and still select it in a hello.
 
 use crate::discovery::{ManifestCommon, SessionClass};
 
@@ -16,27 +13,35 @@ pub enum ImpliedBy {
     SessionClass(SessionClass),
 }
 
-/// Each parent with the names it implies. A capability that arrived after its
-/// parent, or that some public Host listed without it, stays a check of its
-/// own. A capability added from now on can never join a group, because
-/// earlier Hosts list the parent without it.
+/// A name can only join a group if every public Host with the parent has
+/// always supported it. New capabilities therefore need their own checks.
 pub const IMPLIED_CAPABILITIES_V1: &[(ImpliedBy, &[&str])] = &[
     (
         ImpliedBy::Capability(crate::AGENT_STATE_REPORT_CAPABILITY),
         &[
+            // Before v0.2.130, brokers refuse a turn's start without the
+            // causality or conversation fence name, leaving it looking idle.
             crate::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
+            crate::FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY,
+            // Keep this name listed too. Old brokers drop the ID instead of
+            // refusing, so a repeated completion can end the next turn.
             crate::AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
             crate::AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
-            crate::FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY,
+            // Old relays skip identity-only updates without this name. Even
+            // a clean exit then looks like a failure before the first turn.
             crate::PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
         ],
     ),
     (
         ImpliedBy::SessionClass(SessionClass::Managed),
         &[
+            // Omit both together. Older backends refuse an idle stop without
+            // the first, but time idle locally if only the second is absent.
             crate::MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY,
             crate::SEMANTIC_IDLE_OBSERVATION_CAPABILITY,
             crate::PROVIDER_RELEASE_BARRIER_CAPABILITY,
+            // Keep both environment names listed. Clients before v0.2.131
+            // check them after launch and can report failure for a live provider.
             crate::PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
             crate::PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
         ],

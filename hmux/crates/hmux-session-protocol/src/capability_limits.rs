@@ -1,12 +1,9 @@
-//! What one Hmux capability list may carry: how many names, and which names
-//! no Host lists any more.
-//!
-//! A Host lists its capabilities in its discovery manifest, a client lists the
-//! ones it asks for in its hello, and the Host answers with the ones it
-//! selected. Hosts, clients and the readers between them update independently,
-//! and every reader refuses a list longer than its own limit. So a build
-//! accepts more than it lists itself, and it lists only as many as the oldest
-//! reader still in use accepts (CONTRIBUTING.md, "Hmux capabilities").
+//! Older readers count only the original manifest field. A hello has just
+//! one list, so it must still fit the oldest Host.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::ops::Deref;
 
 use crate::Hello;
 use crate::discovery::{ManifestCommon, ManifestValidationError};
@@ -16,12 +13,82 @@ use crate::validation::FrameValidationError;
 /// a hello_ack. Readers before this limit accepted 64.
 pub const MAX_ACCEPTED_CAPABILITIES_V1: usize = 256;
 
-/// How many capabilities a list this build chooses may carry: the list a Host
-/// creates its session with, and the list a client asks for in its hello. It
-/// stays within what the oldest reader in use accepts. Raising it is a staged
-/// change: readers accept more first, and builds list more only once those
-/// readers are the oldest in use.
+/// The original manifest field and a client's hello each fit older readers.
 pub const MAX_ADVERTISED_CAPABILITIES_V1: usize = 64;
+
+/// One ordered set for all callers. Only the manifest writer needs the split:
+/// rewriting a session must never move a new name into an older reader's list.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize)]
+#[serde(from = "CapabilityFields<Vec<String>>")]
+pub struct ManifestCapabilities {
+    names: Vec<String>,
+    original_len: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CapabilityFields<T> {
+    capabilities: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    additional_capabilities: Option<T>,
+}
+
+impl ManifestCapabilities {
+    #[must_use]
+    pub fn new(mut original: Vec<String>, additional: Vec<String>) -> Self {
+        let mut seen = HashSet::new();
+        original.retain(|name| seen.insert(name.clone()));
+        let original_len = original.len();
+        original.extend(
+            additional
+                .into_iter()
+                .filter(|name| seen.insert(name.clone())),
+        );
+        Self {
+            names: original,
+            original_len,
+        }
+    }
+}
+
+impl From<Vec<String>> for ManifestCapabilities {
+    fn from(original: Vec<String>) -> Self {
+        Self::new(original, Vec::new())
+    }
+}
+
+impl FromIterator<String> for ManifestCapabilities {
+    fn from_iter<I: IntoIterator<Item = String>>(iter: I) -> Self {
+        Self::from(iter.into_iter().collect::<Vec<_>>())
+    }
+}
+
+impl From<CapabilityFields<Vec<String>>> for ManifestCapabilities {
+    fn from(fields: CapabilityFields<Vec<String>>) -> Self {
+        Self::new(
+            fields.capabilities,
+            fields.additional_capabilities.unwrap_or_default(),
+        )
+    }
+}
+
+impl Serialize for ManifestCapabilities {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (capabilities, additional) = self.names.split_at(self.original_len);
+        CapabilityFields {
+            capabilities,
+            additional_capabilities: (!additional.is_empty()).then_some(additional),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl Deref for ManifestCapabilities {
+    type Target = [String];
+
+    fn deref(&self) -> &Self::Target {
+        &self.names
+    }
+}
 
 /// Capabilities no Host lists any more, and one that released clients ask for
 /// and no Host ever listed. A client that predates a retirement may still ask
@@ -48,11 +115,10 @@ const _: () = assert!(
 );
 
 impl ManifestCommon {
-    /// Refuses a capability list longer than the oldest reader in use
-    /// accepts. A Host checks it when it creates a session, where a session's
-    /// list is chosen; every later manifest of that session keeps the list.
+    /// At creation, the original field must also fit the oldest reader.
+    /// Manifest validation already bounds the union at every publication.
     pub fn validate_advertised_capabilities(&self) -> Result<(), ManifestValidationError> {
-        let actual = self.capabilities.len();
+        let actual = self.capabilities.original_len;
         if actual > MAX_ADVERTISED_CAPABILITIES_V1 {
             return Err(ManifestValidationError::TooMany {
                 field: "capabilities",
@@ -175,7 +241,7 @@ mod tests {
                     minimum: PROTOCOL_V1,
                     maximum: PROTOCOL_V1,
                 },
-                capabilities: capabilities(count),
+                capabilities: capabilities(count).into(),
                 lifetime: HostLifetimeIdentity {
                     workspace_id: "workspace".into(),
                     session_id: "session".into(),
@@ -394,6 +460,53 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_counts_the_union_once_and_preserves_the_original_field() {
+        let original = starting_manifest(64);
+        let mut wire = serde_json::to_value(&original).unwrap();
+        let first = wire["manifest"]["common"]["capabilities"].clone();
+        // Include all 64 original names again, and repeat one new name.
+        let mut extra = capabilities(256);
+        extra.push("capability_255_v1".into());
+        wire["manifest"]["common"]["additional_capabilities"] = serde_json::json!(extra);
+        let read: DiscoveryManifest = serde_json::from_value(wire.clone()).unwrap();
+        read.validate(&ManifestLimits::default()).unwrap();
+        read.common().validate_advertised_capabilities().unwrap();
+        assert!(read.common().lists_capability("capability_255_v1"));
+        assert_eq!(&*read.common().capabilities, capabilities(256));
+        let saved = serde_json::to_value(&read).unwrap();
+        let common = &saved["manifest"]["common"];
+        assert_eq!(common["capabilities"], first);
+        assert_eq!(
+            common["additional_capabilities"],
+            serde_json::json!(&capabilities(256)[64..])
+        );
+
+        wire["manifest"]["common"]["additional_capabilities"] =
+            serde_json::json!(capabilities(257));
+        let past: DiscoveryManifest = serde_json::from_value(wire).unwrap();
+        assert_eq!(
+            past.validate(&ManifestLimits::default()),
+            Err(ManifestValidationError::TooMany {
+                field: "capabilities",
+                actual: 257,
+                maximum: 256,
+            })
+        );
+    }
+
+    #[test]
+    fn the_second_field_does_not_fill_spare_slots_in_the_first() {
+        let mut wire = serde_json::to_value(starting_manifest(1)).unwrap();
+        wire["manifest"]["common"]["additional_capabilities"] = serde_json::json!(["new_v1"]);
+        let read: DiscoveryManifest = serde_json::from_value(wire.clone()).unwrap();
+        assert!(read.common().lists_capability("new_v1"));
+        assert_eq!(serde_json::to_value(read).unwrap(), wire);
+        wire["manifest"]["common"]["additional_capabilities"] = serde_json::json!([""]);
+        let invalid: DiscoveryManifest = serde_json::from_value(wire).unwrap();
+        assert!(invalid.validate(&ManifestLimits::default()).is_err());
+    }
+
+    #[test]
     fn a_build_lists_no_more_than_the_oldest_reader_accepts() {
         let fits = MAX_ADVERTISED_CAPABILITIES_V1;
         let past = MAX_ADVERTISED_CAPABILITIES_V1 + 1;
@@ -425,9 +538,6 @@ mod tests {
 
     #[test]
     fn what_a_build_lists_today_is_what_older_readers_accept() {
-        // Raising the advertised limit past this is the second, later step of
-        // the staged change; its pull request names the oldest release that
-        // breaks and updates this test.
         assert_eq!(
             MAX_ADVERTISED_CAPABILITIES_V1,
             OLDER_READER_MAX_CAPABILITIES

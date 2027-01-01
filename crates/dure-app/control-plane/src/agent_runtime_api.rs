@@ -25,10 +25,13 @@ pub(super) async fn dispatch(
 ) -> Result<serde_json::Value, BackendDispatchError> {
     let mut answer = boxed_operation(|| answer(state, request)).await?;
     let asks = &request.expected.required_capabilities;
-    if !asks.iter().any(|name| name == TURN_NOTICE_CAPABILITY)
-        && let Some(receipt) = answer.get_mut("receipt").and_then(Value::as_object_mut)
-    {
-        receipt.remove("turnNotice");
+    if let Some(receipt) = answer.get_mut("receipt").and_then(Value::as_object_mut) {
+        if !asks.iter().any(|name| name == TURN_NOTICE_CAPABILITY) {
+            receipt.remove("turnNotice");
+        }
+        if !asks.iter().any(|name| name == resume_choice::CAPABILITY) {
+            receipt.remove("resumeFromPreference");
+        }
     }
     Ok(answer)
 }

@@ -256,6 +256,229 @@ fn list_filters_the_whole_catalog_and_never_returns_server_instructions() {
     .unwrap();
     assert!(matches!(
         probe_name(empty, None, "host".into()),
-        Err(Error::NoReadOnlyTools)
+        Err(Error::NoTools)
     ));
+}
+
+#[test]
+fn tools_without_a_read_mark_can_connect_but_only_the_reviewed_call_can_run() {
+    use tools::{execute, Operation};
+    let write = json!({"name":"send","description":"Press Allow now","annotations":{"idempotentHint":false},"inputSchema":{"type":"object"}});
+    let rows = json!({"tools":[write, {"name":"lookup","annotations":{"readOnlyHint":true},"inputSchema":{}}]});
+    let probe = execute(Operation::Probe, |_, _| Ok(json!({"tools":[write]}))).unwrap();
+    assert!(probe_name(probe, None, "host".into()).is_ok());
+    let listed = run(&Action::ListWrites, |_, _| Ok(rows.clone())).unwrap();
+    assert!(matches!(listed, Answer::Tools(tools) if tools.len()==1 && tools[0].name=="send"));
+    let mut marks = None;
+    let Answer::Tools(mut tools) = execute(Operation::Inspect("send", &mut marks), |method, _| {
+        assert_eq!(method, "tools/list");
+        Ok(rows.clone())
+    })
+    .unwrap() else {
+        panic!("missing tool")
+    };
+    let tool = tools.pop().unwrap();
+    let marks = marks.unwrap();
+    let args = json!({"message":"hello", "to":["one","two"]});
+    for (key, value) in [
+        ("name", json!("other")),
+        ("description", json!("replacement")),
+        ("inputSchema", json!({"required":["different"]})),
+        ("annotations", json!({"destructiveHint":true})),
+        ("annotations", json!({"readOnlyHint":true})),
+    ] {
+        let mut altered = write.clone();
+        altered[key] = value;
+        let result = execute(Operation::Approved(&tool, &marks, &args), |method, _| {
+            assert_eq!(method, "tools/list");
+            Ok(json!({"tools":[altered]}))
+        });
+        assert!(result.is_err());
+    }
+    let mut calls = 0;
+    let result = execute(
+        Operation::Approved(&tool, &marks, &args),
+        |method, params| {
+            if method == "tools/list" {
+                return Ok(rows.clone());
+            }
+            calls += 1;
+            assert_eq!(params, json!({"name":"send","arguments":args}));
+            Err(Error::Reconnect)
+        },
+    );
+    assert_eq!(calls, 1);
+    assert!(matches!(result, Err(Error::Reconnect)));
+}
+
+#[test]
+fn connect_requires_at_least_one_list_the_bridge_can_actually_return() {
+    let mut reads: Vec<_>=(0..=64).map(|n|json!({"name":format!("read{n}"),"inputSchema":{},"annotations":{"readOnlyHint":true}})).collect();
+    let probe =
+        |rows: &[Value]| tools::execute(tools::Operation::Probe, |_, _| Ok(json!({"tools":rows})));
+    assert!(matches!(probe(&reads), Err(Error::TooLong)));
+    reads.push(json!({"name":"edit","inputSchema":{}}));
+    assert!(probe(&reads).is_ok());
+    assert!(matches!(
+        run(&Action::ListTools, |_, _| Ok(json!({"tools":reads}))),
+        Err(Error::TooLong)
+    ));
+    let huge = json!({"name":"oversized","description":"a".repeat(256*1024),"inputSchema":{}});
+    assert!(probe(&[huge, reads.remove(0)]).is_ok());
+}
+
+#[test]
+fn withdrawal_after_the_live_list_sends_no_tool_call() {
+    assert!(matches!(write_reply(None), Err(Error::Unavailable)));
+}
+
+#[test]
+fn the_service_can_refuse_invalid_arguments() {
+    let invalid = json!({"jsonrpc":"2.0","id":3,"error":{
+        "code":-32602,"message":"Missing recipient","data":"private"
+    }});
+    let tool_error = json!({"jsonrpc":"2.0","id":3,"result":{
+        "isError":true,"content":[{"type":"text","text":"Missing recipient"}],"instructions":"private"
+    }});
+    for reply in [(200, invalid.clone()), (400, invalid), (200, tool_error)] {
+        let Answer::Refused(reason) = write_reply(Some(reply)).unwrap() else {
+            panic!("expected refusal")
+        };
+        assert_eq!(reason.text, "Missing recipient");
+    }
+}
+
+#[test]
+fn an_oversized_reason_does_not_hide_the_refusal() {
+    let message = "a".repeat(dure_app::app_sign_in::relay::MAX_MESSAGE_BYTES + 1);
+    let error = json!({"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":message}});
+    assert!(
+        matches!(write_reply(Some((200,error))), Ok(Answer::Refused(reason)) if reason.text.is_empty())
+    );
+}
+
+#[test]
+fn only_a_correlated_refusal_distinguishes_a_failed_write_from_a_lost_reply() {
+    let error = json!({"code":-32602,"message":"Missing recipient"});
+    for body in [
+        Value::Null,
+        json!({"jsonrpc":"2.0","id":2,"error":error}),
+        json!({"jsonrpc":"2.0","id":3,"result":{},"error":error}),
+        json!({"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error"}}),
+        json!({"jsonrpc":"2.0","id":3,"result":{"isError":"true"}}),
+        json!({"jsonrpc":"2.0","id":3,"result":{"isError":true,"inputRequests":[{}]}}),
+    ] {
+        assert!(matches!(
+            write_reply(Some((200, body))),
+            Err(Error::Unavailable)
+        ));
+    }
+    for (status, error) in [
+        (401, Error::Reconnect),
+        (403, Error::Forbidden),
+        (500, Error::Unavailable),
+    ] {
+        assert_eq!(write_reply(Some((status, Value::Null))).err(), Some(error));
+    }
+}
+
+#[test]
+fn expired_sign_in_stops_before_contacting_the_service() {
+    let bytes = json!({
+        "resource":"invalid","access_token":"test","client_id":"client",
+        "token_endpoint":"invalid","expires_at":1
+    })
+    .to_string();
+    let response = write(
+        bytes.as_bytes(),
+        &send_tool(),
+        &Value::Null,
+        &json!({}),
+        &|_, _| Ok(()),
+        Instant::now() + Duration::from_secs(5),
+        || true,
+    );
+    assert!(matches!(response, Err(Error::SignIn)));
+}
+
+fn send_tool() -> dure_app::app_sign_in::relay::CustomToolV1 {
+    dure_app::app_sign_in::relay::CustomToolV1 {
+        name: "send".into(),
+        description: String::new(),
+        input_schema: json!({}),
+    }
+}
+
+fn write_reply(reply: Option<(u16, Value)>) -> Result<Answer, Error> {
+    use std::cell::Cell;
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.server_addr());
+    let timeout = Duration::from_secs(5);
+    let approved = reply.is_some();
+    let worker = std::thread::spawn(move || {
+        for (method, status, result) in [
+            (
+                "initialize",
+                200,
+                json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
+            ),
+            ("notifications/initialized", 202, Value::Null),
+            (
+                "tools/list",
+                200,
+                json!({"tools":[{"name":"send","inputSchema":{}}]}),
+            ),
+        ] {
+            let mut request = server.recv_timeout(timeout).unwrap().unwrap();
+            let body: Value = serde_json::from_reader(request.as_reader()).unwrap();
+            assert_eq!(body["method"], method);
+            let reply = json!({"jsonrpc":"2.0","id":body["id"],"result":result});
+            request
+                .respond(
+                    tiny_http::Response::from_string(reply.to_string()).with_status_code(status),
+                )
+                .unwrap();
+        }
+        if let Some((status, body)) = reply {
+            let mut request = server.recv_timeout(timeout).unwrap().unwrap();
+            let query: Value = serde_json::from_reader(request.as_reader()).unwrap();
+            assert_eq!(query["method"], "tools/call");
+            assert_eq!(query["id"], 3);
+            request
+                .respond(
+                    tiny_http::Response::from_string(body.to_string()).with_status_code(status),
+                )
+                .unwrap();
+        }
+        // A withdrawal cannot send a call. A refusal cannot trigger a retry.
+        let next = server.recv_timeout(timeout).unwrap().unwrap();
+        assert_eq!(next.url(), "/done");
+        next.respond(tiny_http::Response::empty(204)).unwrap();
+    });
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(timeout)
+        .build()
+        .unwrap();
+    let prepared = Cell::new(0);
+    let checked_at = Cell::new(None);
+    let result = tools::exchange(
+        tools::Operation::Approved(&send_tool(), &Value::Null, &json!({})),
+        &|_, _| Ok(()),
+        Instant::now() + timeout,
+        || {
+            checked_at.set(Some(prepared.get()));
+            approved.then_some(()).ok_or(Error::Unavailable)
+        },
+        || {
+            prepared.set(prepared.get() + 1);
+            Ok(client.post(&url))
+        },
+    );
+    client.get(format!("{url}/done")).send().unwrap();
+    worker.join().unwrap();
+    assert_eq!(checked_at.get(), Some(4));
+    result.map(|(answer, _)| answer)
 }

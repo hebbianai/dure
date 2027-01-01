@@ -17,6 +17,7 @@ use mach2::port::{MACH_PORT_NULL, MACH_PORT_RIGHT_RECEIVE, mach_port_right_t, ma
 use mach2::traps::mach_task_self;
 
 use super::wire::Key;
+use crate::Stop;
 
 const ASK: mach_msg_id_t = 0x4475_7201;
 const ANSWER: mach_msg_id_t = 0x4475_7202;
@@ -198,16 +199,31 @@ impl Counter {
         &self,
         key: &Key,
         trusts: impl Fn(&AuditToken) -> bool,
-        timeout: Duration,
+        until: Instant,
+        stop: &Stop,
     ) -> io::Result<()> {
-        let until = Instant::now() + timeout;
         loop {
-            let (asked, from) = Message::receive(&self.port, until)?;
+            if stop.stopped() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let poll = until.min(Instant::now() + Duration::from_millis(20));
+            let (asked, from) = match Message::receive(&self.port, poll) {
+                Err(e) if e.kind() == io::ErrorKind::TimedOut && poll < until => continue,
+                result => result?,
+            };
             let once =
                 asked.header.msgh_bits & MACH_MSGH_BITS_REMOTE_MASK == MACH_MSG_TYPE_MOVE_SEND_ONCE;
             if !(once && asked.is(ASK, HEADER) && trusts(&from)) {
                 asked.destroy();
                 continue;
+            }
+            if stop.stopped() {
+                asked.destroy();
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if Instant::now() >= until {
+                asked.destroy();
+                return Err(io::ErrorKind::TimedOut.into());
             }
             let mut answer = Message::new(
                 ANSWER,
@@ -229,6 +245,28 @@ pub fn ask(
     trusts: impl Fn(&AuditToken) -> bool,
     timeout: Duration,
 ) -> io::Result<Option<Key>> {
+    let answers = request(name)?;
+    receive_key(&answers, trusts, timeout)
+}
+
+#[cfg(any(test, feature = "helper-program"))]
+fn receive_key(
+    answers: &Port,
+    trusts: impl Fn(&AuditToken) -> bool,
+    timeout: Duration,
+) -> io::Result<Option<Key>> {
+    // If Dure drops the service or exits, the outstanding send-once right
+    // goes away. Its notification isn't an answer, so the helper ends.
+    let (answer, from) = Message::receive(answers, Instant::now() + timeout)?;
+    if answer.is(ANSWER, HEADER + size_of::<Key>()) && trusts(&from) {
+        return Ok(Some(answer.key));
+    }
+    answer.destroy();
+    Ok(None)
+}
+
+#[cfg(any(test, feature = "helper-program"))]
+fn request(name: &str) -> io::Result<Port> {
     use mach2::bootstrap::bootstrap_look_up;
     use mach2::mach_port::mach_port_allocate;
     use mach2::port::MACH_PORT_RIGHT_SEND;
@@ -254,12 +292,7 @@ pub fn ask(
     };
     let bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE);
     Message::new(ASK, bits, to.name, answers.name).send(HEADER)?;
-    let (answer, from) = Message::receive(&answers, Instant::now() + timeout)?;
-    if answer.is(ANSWER, HEADER + size_of::<Key>()) && trusts(&from) {
-        return Ok(Some(answer.key));
-    }
-    answer.destroy();
-    Ok(None)
+    Ok(answers)
 }
 
 #[cfg(test)]
@@ -281,8 +314,80 @@ mod tests {
         let counter = Counter::open().unwrap();
         let name = counter.name().to_string();
         let asking = std::thread::spawn(move || ask(&name, dure, Duration::from_millis(500)));
-        let handed = counter.hand_over(&KEY, asker, Duration::from_millis(500));
+        let handed = counter.hand_over(
+            &KEY,
+            asker,
+            Instant::now() + Duration::from_millis(500),
+            &Stop::default(),
+        );
         (handed, asking.join().unwrap())
+    }
+
+    #[test]
+    fn a_waiting_helper_leaves_when_the_service_is_dropped() {
+        let counter = Counter::open().unwrap();
+        let pending = request(counter.name()).unwrap();
+        drop(counter);
+        assert_eq!(receive_key(&pending, this_process, SOON).unwrap(), None);
+    }
+
+    #[test]
+    fn a_waiting_helper_leaves_when_dure_is_killed() {
+        use std::process::Command;
+
+        const SERVICE: &str = "DURE_TEST_DICTATION_SERVICE_FILE";
+        if let Some(file) = std::env::var_os(SERVICE) {
+            let counter = Counter::open().unwrap();
+            std::fs::write(file, counter.name()).unwrap();
+            std::thread::sleep(Duration::from_secs(20));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("service");
+        let mut owner = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "helper::handover::tests::a_waiting_helper_leaves_when_dure_is_killed",
+            ])
+            .env(SERVICE, &file)
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + SOON;
+        let pending = loop {
+            if let Ok(name) = std::fs::read_to_string(&file)
+                && !name.is_empty()
+            {
+                break request(&name);
+            }
+            if Instant::now() >= until {
+                break Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        owner.kill().unwrap();
+        owner.wait().unwrap();
+        assert_eq!(
+            receive_key(&pending.unwrap(), this_process, SOON).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn cancelling_during_identification_sends_no_key() {
+        let stop = Stop::default();
+        let counter = Counter::open().unwrap();
+        let pending = request(counter.name()).unwrap();
+        let result = counter.hand_over(
+            &KEY,
+            |_| {
+                stop.stop();
+                true
+            },
+            Instant::now() + SOON,
+            &stop,
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(receive_key(&pending, this_process, SOON).unwrap(), None);
     }
 
     #[test]

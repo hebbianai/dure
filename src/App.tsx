@@ -21,6 +21,7 @@ import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { WorkImportSessionDialogHost } from "@/components/work/WorkImportSessionDialog";
 import { WorkMain } from "@/components/work/WorkMain";
 import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
+import { installAppWrites } from "@/lib/agents/appWrites";
 import { installWaitingReviews } from "@/lib/agents/waitingReviews";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import { installAgentRestWatch } from "@/lib/agents/agentRestWatch";
@@ -71,6 +72,7 @@ import { preloadTerminalFont } from "@/lib/terminal/renderer/terminalFontPreload
 import { useRootDarkClass } from "@/lib/theme/themePreference";
 import { startUpdateNoticeRuntime } from "@/lib/updates/updateRuntime";
 import { useAppLanguage } from "@/components/settings/useAppLanguage";
+import { useDefaultProviderUpgrade } from "@/components/settings/useDefaultProviderUpgrade";
 import { useProviderLaunchDefaultsProjection } from "@/components/settings/useProviderLaunchDefaultsProjection";
 import { cn } from "@/lib/utils";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
@@ -118,6 +120,7 @@ function useBackendCompatibility() {
   // 일회성 검사가 아니라 주기 감시 — dev에선 프론트만 리로드되어 skew가
   // 나중에 생기고, 그 상태의 연결 오류는 원인 불명으로 보인다 (bd 5hc).
   useEffect(() => (isMainWindow() ? startBackendCompatibilityWatch() : undefined), []);
+  useEffect(() => (isMainWindow() ? installAppWrites() : undefined), []);
   useEffect(() => (isMainWindow() ? installWaitingReviews() : undefined), []);
 }
 
@@ -190,6 +193,7 @@ export default function App() {
   usePreviousBackend();
   useProviderLaunchDefaultsProjection();
   useSelectedAccountPublication();
+  useDefaultProviderUpgrade(isMainWindow());
   useHubLaunchOffer(hubPublishLaunchOffer);
   useHubStartAgent();
   useHubSessionAccount();

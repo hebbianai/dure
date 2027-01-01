@@ -16,6 +16,7 @@ import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Provider } from "@/types";
 
 const fixture = vi.hoisted(() => ({
+	queuedLevels: false,
 	limited: false,
 	offline: false,
 	profile: "local" as string | undefined,
@@ -35,6 +36,7 @@ vi.mock("./useWorkNew", async () => {
 			const choices = store.choices!;
 			return {
 				...store,
+				auto: choices.workLevel && { enabled: true, levels: true, queuedLevels: fixture.queuedLevels, levelPick: { levelRevision: 4 } },
 				project: undefined,
 				projects: [],
 				folder: checkout.newAgentFolder(choices, []),
@@ -85,6 +87,7 @@ const route = testDureBackendRouteAuthority("local", "gen-1", "local");
 beforeEach(() => {
 	localStorage.clear();
 	vi.clearAllMocks();
+	fixture.queuedLevels = false;
 	fixture.limited = false;
 	fixture.offline = false;
 	fixture.profile = "local";
@@ -123,6 +126,37 @@ afterEach(() => {
 });
 
 describe("WorkNewComposer Start when there is room", () => {
+	it("requires queue support for this kind and never starts directly on an enqueue refusal", async () => {
+		const workLevel = { kind: "hard", levelRevision: 4, providerId: "claude", executionProfile: { kind: "provider_default" } } as const;
+		useWorkNewStore.getState().change({ workLevel, effort: "high", autoProvider: true });
+		const launch = vi.fn();
+		const queue = vi.fn().mockRejectedValue(new Error("refused"));
+		const view = render(<WorkNewComposer launch={launch} queue={queue} />);
+		const action = () => screen.queryByRole("button", { name: t("work.new.startWhenRoom") });
+		expect(action()).toBeNull();
+		fixture.queuedLevels = true;
+		view.rerender(<WorkNewComposer launch={launch} queue={queue} />);
+		fireEvent.click(action()!);
+		await waitFor(() => expect(queue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workLevel, effort: "high" })));
+		expect(launch).not.toHaveBeenCalled();
+		expect(useWorkNewStore.getState().choices?.workLevel).toEqual(workLevel);
+		expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).body).toBe("Investigate flaky test");
+	});
+
+	it("queues a single account and effort override and clears both before the next draft", async () => {
+		const workLevel = { kind: "hard", levelRevision: 4, providerId: "claude",
+			executionProfile: { kind: "credential_reference", reference_id: "home", credential_generation: "first" } } as const;
+		fixture.queuedLevels = true;
+		useWorkNewStore.getState().change({ workLevel, effort: "high", autoProvider: true, workLevelRoute: route });
+		const queue = vi.fn().mockResolvedValue({ profileId: "local", outcome: { kind: "already_started" } });
+		render(<WorkNewComposer queue={queue} />);
+		fireEvent.click(screen.getByRole("button", { name: t("work.new.startWhenRoom") }));
+		await waitFor(() => expect(queue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+			workLevel, effort: "high", workLevelRoute: route,
+		})));
+		expect(useWorkNewStore.getState().choices).toMatchObject({ workLevel: undefined, workLevelRoute: undefined, effort: null });
+	});
+
 	it("stays enabled at usage limit, clears draft and custom name, keeps New open, and shows confirmation toast", async () => {
 		fixture.limited = true;
 		const queue = vi.fn().mockResolvedValue({

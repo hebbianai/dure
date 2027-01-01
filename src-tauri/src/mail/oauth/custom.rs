@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 
 mod discovery;
 mod tools;
+pub(in crate::mail) use tools::{fingerprint, Observe};
 mod transport;
 pub(in crate::mail) use transport::parse_custom_address;
 
@@ -240,8 +241,10 @@ pub(in crate::mail) fn connect(
     };
     let probe = tools::session(
         &saved,
-        &Action::ListTools,
+        tools::Operation::Probe,
+        &|_, _| Ok(()),
         Instant::now() + Duration::from_secs(20),
+        || Ok(()),
     )
     .and_then(|(answer, name)| {
         let name = probe_name(answer, name, host)?;
@@ -255,7 +258,7 @@ pub(in crate::mail) fn connect(
 fn probe_name(answer: Answer, name: Option<String>, host: String) -> Result<String, Error> {
     match answer {
         Answer::Tools(tools) if !tools.is_empty() => Ok(name.unwrap_or(host)),
-        Answer::Tools(_) => Err(Error::NoReadOnlyTools),
+        Answer::Tools(_) => Err(Error::NoTools),
         _ => Err(Error::Unavailable),
     }
 }
@@ -296,10 +299,71 @@ pub(in crate::mail) fn refresh(
 pub(in crate::mail) fn read(
     bytes: &[u8],
     action: &Action,
+    observe: Observe<'_>,
     deadline: Instant,
 ) -> Result<Answer, Error> {
     let saved = Saved::load(bytes)?;
-    tools::session(&saved, action, deadline).map(|(answer, _)| answer)
+    tools::session(
+        &saved,
+        tools::Operation::Read(action),
+        observe,
+        deadline,
+        || Ok(()),
+    )
+    .map(|(answer, _)| answer)
+}
+
+pub(in crate::mail) fn inspect(
+    bytes: &[u8],
+    name: &str,
+    marks: &mut Option<Value>,
+    observe: Observe<'_>,
+    deadline: Instant,
+) -> Result<Answer, Error> {
+    let saved = Saved::load(bytes)?;
+    tools::session(
+        &saved,
+        tools::Operation::Inspect(name, marks),
+        observe,
+        deadline,
+        || Ok(()),
+    )
+    .map(|(answer, _)| answer)
+}
+
+pub(in crate::mail) fn write(
+    bytes: &[u8],
+    tool: &dure_app::app_sign_in::relay::CustomToolV1,
+    marks: &Value,
+    arguments: &Value,
+    observe: Observe<'_>,
+    deadline: Instant,
+    current: impl Fn() -> bool,
+) -> Result<Answer, Error> {
+    let saved = Saved::load(bytes)?;
+    // A delayed approval uses only the sign-in that produced its card.
+    let check_sign_in = || {
+        let at = now()?;
+        if saved.expires_at.is_some_and(|end| at >= end) {
+            // Distinct from a 401 returned by tools/call after handoff.
+            return Err(Error::SignIn);
+        }
+        Ok(())
+    };
+    check_sign_in()?;
+    tools::session(
+        &saved,
+        tools::Operation::Approved(tool, marks, arguments),
+        observe,
+        deadline,
+        || {
+            if !current() {
+                return Err(Error::Unavailable);
+            }
+            check_sign_in()
+        },
+    )
+    .map(|(answer, _)| answer)
 }
 
 pub(in crate::mail) fn revoke_until(bytes: &[u8], deadline: Instant) -> Result<bool, Error> {

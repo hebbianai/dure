@@ -80,7 +80,7 @@ export function FileViewerPanel(
     workspacePerformance.markPaneReady(paneId);
   }, [paneId]);
   useEffect(() => {
-    if (file) applyAutomaticPaneTitle(props.api, dirty ? `● ${file.name}` : file.name);
+    if (file) applyAutomaticPaneTitle(props.api, dirty ? `• ${file.name}` : file.name);
   }, [file, dirty, props.api]);
 
   const showEditor = textual && (!renderedView || (editable && sourceMode));

@@ -1,6 +1,15 @@
 // Nobody reads the backend's error output on a normal start. What it has to say
 // is an event in its log (`backend_log/event.rs`).
 #![cfg_attr(not(test), deny(clippy::print_stderr))]
+// A partial library test build keeps fixtures that only the other part uses.
+#![cfg_attr(
+    all(
+        test,
+        any(feature = "test-service", feature = "test-workflow"),
+        not(all(feature = "test-service", feature = "test-workflow"))
+    ),
+    allow(dead_code, unused_imports)
+)]
 
 // The control plane trusts owner-only Unix sockets, files and process groups
 // throughout. A port to another platform belongs behind the existing
@@ -58,6 +67,7 @@ mod agent_unfinished;
 mod apps;
 mod boot_clock;
 mod chat_host_move;
+mod resume_choice;
 use agent_spawn_preview::preview_agent_spawn;
 use agent_spawn_preview::unattended_interaction_preference;
 use folder_questions::UntrustedFolder;
@@ -87,6 +97,7 @@ pub mod claude_process_relay;
 #[cfg(windows)]
 pub mod cli_command;
 mod conversation_folder;
+mod deadline_operation;
 mod dispatch_deadlines;
 mod first_prompt;
 mod folder_questions;
@@ -181,6 +192,7 @@ mod structured_provider_composition;
 mod team;
 mod timeline_turns;
 mod work_claim;
+mod work_levels;
 
 #[cfg(all(test, unix))]
 use dure_provider_runtime::managed_create_recovery_test_support;
@@ -414,6 +426,7 @@ pub struct ControlPlanePreflightV1 {
 
 #[derive(Clone, Debug)]
 pub struct GatewayOptions {
+    pub server_once: bool,
     pub socket_path: PathBuf,
     pub expected_generation: String,
 }
@@ -845,12 +858,14 @@ struct ServiceState {
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,
     start_queue: Arc<agent_start_queue::StartQueue>,
+    resume_choices: resume_choice::Menus,
     agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
     /// What the Host pass read of the terminal children whose inspections
     /// child-result delivery keeps.
     child_hosts: Arc<child_result_delivery::ChildHosts>,
+    child_result_retries: child_result_notices::Retries,
     wake_watch: Arc<interaction_wake::QueuedWakeWatch>,
     /// The Agents that keep a change for their rest (#3902).
     at_rest: Arc<agent_runtime_at_rest::AtRestWatch>,
@@ -2393,14 +2408,7 @@ async fn apply_agent_spawn_once(
             receipt.plan.request.parent.as_ref(),
         )
         .await?;
-        if project_set.needs_check()
-            || receipt
-                .plan
-                .request
-                .provider_conversation_ref
-                .as_option()
-                .is_some()
-        {
+        if project_set.needs_check() || receipt.plan.request.source_conversation().is_some() {
             let now = now_ms()
                 .map_err(|_| BackendDispatchError::from("agent_spawn_clock_unavailable"))?;
             if project_set.needs_check() {
@@ -2419,7 +2427,7 @@ async fn apply_agent_spawn_once(
                 &receipt.plan.request.project_id,
                 &receipt.plan.request.provider_id,
                 &receipt.plan.request.execution_profile,
-                receipt.plan.request.provider_conversation_ref.as_option(),
+                receipt.plan.request.source_conversation(),
                 now,
             )
             .await?;
@@ -2487,22 +2495,10 @@ async fn apply_agent_spawn_once(
                     .map_err(provider_launch_defaults_error)?;
                 let provider = state
                     .agent_providers
-                    .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
-                        provider_id: &receipt.plan.request.provider_id,
-                        permission_mode: &receipt.plan.request.permission_mode,
-                        model: receipt.plan.request.model.as_ref(),
-                        effort: receipt.plan.request.effort.as_ref(),
-                        provider_conversation_ref: receipt
-                            .plan
-                            .request
-                            .provider_conversation_ref
-                            .as_option(),
-                        conversation_placeholder:
-                            hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-                        account_moved: receipt.plan.request.resumes_on_chosen_account(),
-                        launch_features: &launch_features,
-                        names_default_mode: false,
-                    })
+                    .session_launch_plan(agent_spawn_api::session_request(
+                        &receipt.plan.request,
+                        &launch_features,
+                    ))
                     .map_err(|error| {
                         state.provider_preflight_failure(
                             agent_spawn_api::PROVIDER_PREFLIGHT_FAILED,
@@ -2515,7 +2511,7 @@ async fn apply_agent_spawn_once(
                     .agent_providers
                     .prompt_target(
                         &receipt.plan.request.provider_id,
-                        receipt.plan.request.provider_conversation_ref.as_option(),
+                        receipt.plan.request.launch_conversation(),
                     )
                     .ok_or_else(|| "agent_spawn_provider_unavailable".to_string())?;
                 let provider_executable = resolve_provider_executable(&provider.launch.executable)
@@ -2833,6 +2829,7 @@ async fn workflow_launch_request(
             permission_mode: &permission_mode,
             model: None,
             effort: None,
+            provider_conversation_fork: None,
             provider_conversation_ref: None,
             conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
             account_moved: false,
@@ -3372,7 +3369,7 @@ async fn complete_delegate_once(
         .map_err(workflow_store_error)?;
     if current.status == WorkflowDispatchStateV1::Completed {
         if current.result.as_deref() != Some(result_markdown.as_str()) {
-            return Err(BackendDispatchError::from(
+            return Err(BackendDispatchError::terminal(
                 "orchestration_idempotency_conflict",
             ));
         }
@@ -4117,7 +4114,10 @@ fn capability(prefix: &str) -> Result<CapabilityRef, BackendDispatchError> {
 }
 
 fn orchestration_service_error(error: ServiceError) -> BackendDispatchError {
-    let disposition = if matches!(&error, ServiceError::Invalid { .. }) {
+    let disposition = if matches!(
+        &error,
+        ServiceError::Invalid { .. } | ServiceError::IdempotencyConflict
+    ) {
         BackendFailureDispositionV1::Terminal
     } else {
         BackendFailureDispositionV1::RetrySame
@@ -4160,6 +4160,14 @@ fn orchestration_service_error(error: ServiceError) -> BackendDispatchError {
 }
 
 fn orchestration_store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
+    let disposition = if matches!(
+        &error,
+        DomainStoreErrorV1::InvalidRecord { .. } | DomainStoreErrorV1::IdempotencyConflict { .. }
+    ) {
+        BackendFailureDispositionV1::Terminal
+    } else {
+        BackendFailureDispositionV1::RetrySame
+    };
     let (code, details) = match error {
         DomainStoreErrorV1::InvalidRecord { field, .. } => (
             "orchestration_request_invalid",
@@ -4170,13 +4178,17 @@ fn orchestration_store_error(error: DomainStoreErrorV1) -> BackendDispatchError 
         DomainStoreErrorV1::IdempotencyConflict { .. } => {
             ("orchestration_idempotency_conflict", None)
         }
+        DomainStoreErrorV1::Busy { .. } => (
+            "orchestration_store_unavailable",
+            Some(json!({ "reasonCode": "adapter_busy" })),
+        ),
         _ => ("orchestration_store_unavailable", None),
     };
     BackendDispatchError {
         code: code.into(),
         message: "orchestration store rejected the operation".into(),
         details,
-        disposition: BackendFailureDispositionV1::RetrySame,
+        disposition,
     }
 }
 
@@ -4343,7 +4355,9 @@ fn interaction_read_error(error: ServiceError) -> BackendDispatchError {
 
 fn exact_decision_error(error: ServiceError) -> BackendDispatchError {
     let disposition = match &error {
-        ServiceError::Invalid { .. } => BackendFailureDispositionV1::Terminal,
+        ServiceError::Invalid { .. } | ServiceError::IdempotencyConflict => {
+            BackendFailureDispositionV1::Terminal
+        }
         ServiceError::StorageUnavailable { .. } | ServiceError::StorageCorrupt { .. } => {
             BackendFailureDispositionV1::RetrySame
         }
@@ -4572,9 +4586,13 @@ pub(crate) async fn dispatch_authorized(
         }
         // Served on this computer's socket alone (`handle_connection`), where
         // the calling desktop window process is verified (#4898).
-        storage_api::CONVERSATIONS_REMOVE_OPERATION | pull_requests::review::PERSON_ANSWER => Err(
-            BackendDispatchError::terminal("backend_operation_unavailable"),
-        ),
+        resume_choice::GET => resume_choice::settings(state, request),
+        resume_choice::SET
+        | resume_choice::ANSWER
+        | storage_api::CONVERSATIONS_REMOVE_OPERATION
+        | pull_requests::review::PERSON_ANSWER => Err(BackendDispatchError::terminal(
+            "backend_operation_unavailable",
+        )),
         child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {
             boxed_operation(|| {
                 child_result_policy::invoke(state, &request.operation, &request.body)
@@ -4853,6 +4871,9 @@ pub(crate) async fn dispatch_authorized(
             boxed_operation(|| show_agent_spawn(state, body))
                 .await
                 .map_err(Into::into)
+        }
+        work_levels::GET | work_levels::PUT => {
+            boxed_operation(|| work_levels::dispatch(state, request)).await
         }
         "provider_launch_defaults.get"
         | "provider_launch_defaults.put"
@@ -5329,7 +5350,7 @@ fn execution_result(
 
 pub(crate) fn log_request_deadline_exceeded(operation: &str, elapsed: Duration) {
     backend_log::record(backend_log::event::request_deadline_exceeded(
-        backend_log::event::BackendOperation::of(operation),
+        deadline_operation::named(operation),
         elapsed,
         backend_log::event::RequestDeadlineCode::BackendRequestDeadlineExceeded,
     ));
@@ -5361,6 +5382,8 @@ async fn serve_the_person(
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
     match request.operation.as_str() {
+        resume_choice::SET => resume_choice::settings(state, request),
+        resume_choice::ANSWER => agent_runtime_native_io::dispatch(state, request).await,
         pull_requests::review::PERSON_ANSWER => {
             pull_requests::review::dispatch(state, request, None).await
         }
@@ -5537,6 +5560,15 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
+                        let app_writer = opened
+                            .as_ref()
+                            .filter(|program| {
+                                alone
+                                    && request.operation == apps::CHECK_WRITE
+                                    && apps::signed_desktop(reader.get_ref(), Some(program))
+                                        .is_some()
+                            })
+                            .cloned();
                         // Once more, right before it acts.
                         let still = kept.map(|capability| {
                             person_request::still_the_app(&state, &reader, &caller, capability)
@@ -5560,8 +5592,16 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                     })
                                     .await;
                                 }
+                                if request.operation == apps::CHECK_WRITE {
+                                    return apps::check_write(
+                                        &dispatch_state,
+                                        app_writer.as_ref(),
+                                        request,
+                                    )
+                                    .await;
+                                }
                                 if mail {
-                                    return apps::read(&dispatch_state, peer.as_ref(), request)
+                                    return apps::dispatch(&dispatch_state, peer.as_ref(), request)
                                         .await;
                                 }
                                 if let Some(body) = secret_body {

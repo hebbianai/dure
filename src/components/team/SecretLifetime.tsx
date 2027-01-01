@@ -11,13 +11,14 @@ export function untilTime(ms: number) {
 	return formatMoment("secretUntil", { dateStyle: "medium", timeStyle: "short" }, ms);
 }
 
-export function SecretTime({ atMs, words, agent, text }: {
+export function SecretTime({ atMs, words, agent, server, text }: {
 	atMs: number;
 	words?: string;
 	agent?: string;
+	server?: string;
 	text?: string;
 }) {
-	const [before, after] = words ? tAround(words, "time", agent ? { agent } : undefined) : [];
+	const [before, after] = words ? tAround(words, "time", server ? { server } : agent ? { agent } : undefined) : [];
 	return <>{before}<time className="tabular-nums whitespace-nowrap" dateTime={new Date(atMs).toISOString()}>
 		{text ?? untilTime(atMs)}
 	</time>{after}</>;

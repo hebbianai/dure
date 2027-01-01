@@ -24,6 +24,8 @@ pub(in crate::mail) fn search_threads(
     Service::open_until(deadline)?.search_threads(saved, query)
 }
 
+const MAX_RPC_BYTES: u64 = 2 * 1024 * 1024;
+
 fn valid_id(id: &str) -> bool {
     (1..=128).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric())
 }
@@ -183,6 +185,9 @@ impl Service<'_> {
             )?
             .send()
             .map_err(|_| Error::Unavailable)?;
+        if !reply.status().is_success() {
+            return json_response_until(reply, MAX_RPC_BYTES, self.deadline);
+        }
         let result = rpc_result(reply, 1, self.deadline).map_err(|error| match error {
             Error::TooLong if params["name"] != "get_thread" => Error::Unavailable,
             _ => error,
@@ -204,39 +209,66 @@ pub(super) fn tool_data<T: serde::de::DeserializeOwned>(mut result: Value) -> Re
     serde_json::from_str(text).map_err(|_| Error::Unavailable)
 }
 
+pub(super) enum RpcReply {
+    Success(Value),
+    InvalidRequest(String),
+    ToolError(Value),
+}
+
+impl RpcReply {
+    pub fn success(self) -> Result<Value, Error> {
+        match self {
+            Self::Success(result) => Ok(result),
+            _ => Err(Error::Unavailable),
+        }
+    }
+}
+
 pub(super) fn rpc_result(
     reply: reqwest::blocking::Response,
     id: u64,
     deadline: Option<Instant>,
 ) -> Result<Value, Error> {
+    rpc_reply(reply, id, deadline)?.success()
+}
+
+pub(super) fn rpc_reply(
+    reply: reqwest::blocking::Response,
+    id: u64,
+    deadline: Option<Instant>,
+) -> Result<RpcReply, Error> {
+    let bad_request = reply.status() == 400;
     let mut rpc = mcp_response(reply, deadline)?;
-    if rpc["jsonrpc"] != "2.0"
-        || rpc["id"] != id
-        || rpc.get("error").is_some()
-        || rpc.get("method").is_some()
-    {
+    if rpc["jsonrpc"] != "2.0" || rpc["id"] != id || rpc.get("method").is_some() {
+        return Err(Error::Unavailable);
+    }
+    if let Some(error) = rpc.get("error") {
+        // Only request, method and parameter errors say that this call was
+        // rejected. An internal error can follow a completed action.
+        if rpc.get("result").is_none() && matches!(error["code"].as_i64(), Some(-32602..=-32600)) {
+            let message = error["message"].as_str().ok_or(Error::Unavailable)?;
+            return Ok(RpcReply::InvalidRequest(message.to_owned()));
+        }
         return Err(Error::Unavailable);
     }
     let result = rpc.get_mut("result").ok_or(Error::Unavailable)?;
-    if result
-        .get("isError")
-        .is_some_and(|v| v.as_bool() != Some(false))
+    if bad_request
         || result["resultType"] == "input_required"
         || result.get("inputRequests").is_some()
     {
         return Err(Error::Unavailable);
     }
-    Ok(result.take())
+    match result.get("isError") {
+        None | Some(Value::Bool(false)) => Ok(RpcReply::Success(result.take())),
+        Some(Value::Bool(true)) => Ok(RpcReply::ToolError(result.take())),
+        _ => Err(Error::Unavailable),
+    }
 }
 
 fn mcp_response(
     reply: reqwest::blocking::Response,
     deadline: Option<Instant>,
 ) -> Result<Value, Error> {
-    const LIMIT: u64 = 2 * 1024 * 1024;
-    if !reply.status().is_success() {
-        return json_response_until(reply, LIMIT, deadline);
-    }
     let streamed = reply
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -244,9 +276,9 @@ fn mcp_response(
         .and_then(|value| value.split(';').next())
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/event-stream"));
     if streamed {
-        first_message_until(reply, LIMIT, deadline)
+        first_message_until(reply, MAX_RPC_BYTES, deadline)
     } else {
-        serde_json::from_slice(&bounded_with_deadline(reply, LIMIT, deadline)?)
+        serde_json::from_slice(&bounded_with_deadline(reply, MAX_RPC_BYTES, deadline)?)
             .map_err(|_| Error::Unavailable)
     }
 }

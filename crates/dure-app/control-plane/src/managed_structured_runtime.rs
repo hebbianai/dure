@@ -1428,10 +1428,18 @@ where
         if !runtime.binding.same_runtime_authority(binding) {
             return Err(conflict());
         }
-        let outcome = self
+        let outcome = match self
             .drain_and_stop(binding, runtime.bridge.as_ref(), &runtime.descriptor)
             .await
-            .inspect_err(|_| runtime.bridge.cancel_drain())?;
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                runtime.bridge.cancel_drain();
+                drop(active);
+                let _ = self.conversation_service.invalidate_runtime(binding).await;
+                return Err(error);
+            }
+        };
         let stopped = StoppedManagedRuntime {
             outcome,
             descriptor: Some(runtime.descriptor.clone()),

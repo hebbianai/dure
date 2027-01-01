@@ -252,22 +252,38 @@ export function createAccountSheetFlow(ports: AccountSheetPorts) {
       ? sheet.press.actionId
       : newActionId();
     const { accounts, move } = sheet.stage;
+    const press = { key, actionId, keep: true };
+    // Reopening even the same row starts a new sheet. Redrawing the other
+    // provider's section preserves this press.
+    const pending = () => currentAccountSheet(open)?.press === press;
     ports.show({
       ...sheet,
-      press: { key, actionId, keep: true },
+      press,
       stage: { kind: "ready", accounts, move, switching: target },
     });
     try {
       const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sheet.sessionId, actionId, accountId, confirmOutsideProject);
-      const next = await resolveAccountSwitchAnswer({ answer, accounts, accountId, confirmOutsideProject, notice, reloadAccounts: () => ipc.hubSessionAccounts(sheet.hubId, sheet.sessionId) });
-      updateAccountSheet(open, (current) => ({ ...current, press: { key, actionId, keep: retryKeepsPress(answer) }, stage: { kind: "ready", ...next, move: moveOf(current) } }));
-      if (answer.outcome !== "refused") {
-        // The row's account line comes from the catalog; ask for it again. And
-        // a switch that waits or was taken back changes what else may be asked.
-        void ports.refresh();
-        if (move) void reloadProviderMove(open);
+      // The row's account line comes from the catalog, also once the sheet is
+      // closed: ask for it again.
+      if (answer.outcome !== "refused") void ports.refresh();
+      if (!pending()) return;
+      const { sessionId, ...next } = await resolveAccountSwitchAnswer({
+        answer, accounts, accountId, confirmOutsideProject, notice,
+        reloadAccounts: () => ipc.hubSessionAccounts(sheet.hubId, sheet.sessionId),
+      });
+      if (!pending()) return;
+      updateAccountSheet(open, (current) => ({
+        ...current,
+        sessionId: sessionId ?? current.sessionId,
+        press: { key, actionId, keep: retryKeepsPress(answer) },
+        stage: { kind: "ready", ...next, move: moveOf(current) },
+      }));
+      // A switch that waits or was taken back changes what else may be asked.
+      if ((move && answer.outcome !== "refused") || (sheet.movesProvider && sessionId && sessionId !== sheet.sessionId)) {
+        void reloadProviderMove(open);
       }
     } catch (error) {
+      if (!pending()) return;
       updateAccountSheet(open, (current) => ({
         ...current,
         stage: { kind: "ready", accounts, move: moveOf(current), notice: { tone: "error", text: describeError(error) } },

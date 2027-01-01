@@ -41,7 +41,7 @@ use crate::provider_login_observation::{
     keychain_item_written_at_ms,
 };
 use crate::provider_sign_in::ProviderSignIns;
-use dure_provider_profile::claude_login::{self, StoredCredential};
+use dure_provider_profile::claude_login::{self, StoredCredential, ask_claude_auth_status_detail};
 use marker::{
     new_credential_generation, observe_profile_directory, publish_profile_generation,
     read_profile_generation, read_published_profile_generation, renew_profile_generation,
@@ -782,43 +782,6 @@ async fn ask_claude_auth_status(
     ask_claude_auth_status_detail(executable, ambient, environment, observed_at_ms)
         .await
         .map(ClaudeAuthStatus::is_signed_in)
-}
-
-async fn ask_claude_auth_status_detail(
-    executable: &Path,
-    ambient: Vec<(std::ffi::OsString, std::ffi::OsString)>,
-    environment: &ProviderStateEnvironment,
-    observed_at_ms: i64,
-) -> Option<ClaudeAuthStatus> {
-    use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
-    let mut command = CommandSpec::new(executable);
-    command
-        .args(["auth", "status", "--json"])
-        .clear_env()
-        .on_output_limit(OutputLimitAction::TerminateProcessTree);
-    for (name, value) in ambient {
-        if name.to_str().is_none_or(|name| {
-            !environment.removals().contains(name) && !environment.values().contains_key(name)
-        }) {
-            command.env(name, value);
-        }
-    }
-    for (name, value) in environment.values() {
-        command.env(name, value);
-    }
-    let output = run_async(
-        &command,
-        std::time::Duration::from_secs(10),
-        64 * 1024,
-        tokio::time::sleep,
-    )
-    .await
-    .ok()?;
-    // Claude Code exits 1 when it is not logged in.
-    if !output.status.success() && output.status.code() != Some(1) {
-        return None;
-    }
-    crate::provider_login_observation::claude_auth_status_detail(&output.stdout, observed_at_ms)
 }
 
 /// Durable backend registration identity for a provider that the native
@@ -2280,6 +2243,34 @@ where
             backend_log::record(event::worktree_trust_not_removed());
         }
         settled
+    }
+
+    /// The account a question about `folder` names for the login `account` of
+    /// `execution_profile`, or none where the answer counts for every account.
+    /// Where the person's own login trusts the folder already, only a login that
+    /// doesn't follow it needs an answer of its own.
+    pub async fn folder_trust_account(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        account: &str,
+        folder: &str,
+    ) -> Option<String> {
+        let provider = provider_id.as_str().to_owned();
+        let asked = PathBuf::from(folder);
+        let shared = self.in_trust_homes(move |_, home| {
+            Ok(dure_provider_profile::shared_trust(home, &provider, &asked))
+        });
+        let reaches = match shared.await {
+            Ok(Some(true)) => {
+                self.workspace_trusted(provider_id, execution_profile, Path::new(folder))
+                    .await
+                    == Ok(true)
+            }
+            Ok(Some(false)) => true,
+            Ok(None) | Err(_) => false,
+        };
+        (!reaches).then(|| account.to_owned())
     }
 
     /// Runs `change` with Dure's home and the person's, away from the runtime:

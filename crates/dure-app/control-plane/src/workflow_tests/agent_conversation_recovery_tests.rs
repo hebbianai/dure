@@ -1,3 +1,5 @@
+include!("agent_conversation_recovery_fixture.rs");
+
 use super::*;
 
 mod ended_chat;
@@ -4413,12 +4415,6 @@ async fn claude_chat_with_a_pending_wakeup() -> (
     state.structured_runtimes = Arc::new(runtimes);
     make_fixture_mutation_authority(&mut state);
     (root, state, binding, stops, records)
-}
-
-pub(super) fn iso_ms(ms: u64) -> String {
-    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(i64::try_from(ms).unwrap())
-        .unwrap()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// Claude Code drops a pending wakeup as it resumes a conversation: measured

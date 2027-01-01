@@ -1061,7 +1061,6 @@ describe("StructuredAgentPanel mount", () => {
 			useStore.setState({
 				uiPrefs: {
 					...previousPrefs,
-					interfaceMode: "pro",
 					hiddenToolbarControls: [],
 				},
 			});
@@ -1813,9 +1812,6 @@ describe("StructuredAgentPanel mount", () => {
 	});
 
 	it("keeps account and terminal switches available while chat reconnects", () => {
-		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
-		}));
 		mocks.accounts = [
 			{
 				id: "account-a",
@@ -1856,9 +1852,6 @@ describe("StructuredAgentPanel mount", () => {
 			disabled: false,
 		});
 		expect(mocks.profileProps).toMatchObject({ disabled: false });
-		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
-		}));
 	});
 
 	it.each([
@@ -1939,9 +1932,6 @@ describe("StructuredAgentPanel mount", () => {
 	);
 
 	it("keeps the terminal escape available while a stale active turn reconnects", () => {
-		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
-		}));
 		mocks.chatHook.mockReturnValue({
 			phase: "connecting",
 			reconnecting: true,
@@ -1967,9 +1957,6 @@ describe("StructuredAgentPanel mount", () => {
 		);
 
 		expect(mocks.profileProps).toMatchObject({ disabled: false });
-		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
-		}));
 	});
 
 	it("lets the user dismiss a conversation-history launch error", () => {

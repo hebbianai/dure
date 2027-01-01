@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
+import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { AccountProfile, Agent, Project } from "@/types";
@@ -40,7 +41,7 @@ function harness(overrides: Partial<ProviderMovePorts> = {}) {
 	const sessionIdOf = (agent: Agent) => agent.runtimeBinding?.sessionId;
 	const answer = createHubProviderMoveAnswerer({
 		agentForSession: (id) => (sessionIdOf(state.agent) === id ? state.agent : undefined),
-		agentById: (id) => (id === state.agent.id ? state.agent : undefined),
+		agentById: ({ agentId }) => (agentId === state.agent.id ? state.agent : undefined),
 		sessionIdOf,
 		accounts: () => accounts,
 		projects: () => [{ id: "project-1", name: "cedar", path: "/work/app", kind: "local" }] as Project[],
@@ -75,6 +76,46 @@ const cancelOf = (change_id: string): ProviderMovePress => ({
 });
 
 describe("a phone lets an agent go on with another provider", () => {
+	it.each([true, false])("targets only the named session for Cancel, move and retry (local first: %s)", async (first) => {
+		const other = agentOn("claude", "other");
+		if (other.runtimeBinding?.runtime === "hmux_managed_v1")
+			other.runtimeBinding = { ...other.runtimeBinding, backendProfileId: "other-backend" };
+		const owner = { agentId: "agent-1", backendProfileId: "local" };
+		const seen: Agent[] = [];
+		const { state, ask, cancel, move } = harness({
+			agentForSession: (id) => agents().find((one) => one.runtimeBinding?.sessionId === id),
+			agentById: ({ agentId, backendProfileId }) => {
+				const found = resolveBackendAgentTarget(agents(), [], agentId, backendProfileId);
+				return found.kind === "match" ? found.agent : undefined;
+			},
+			inspect: async (agent) => { seen.push(agent); return state.on; },
+		});
+		function agents(): Agent[] { return first ? [state.agent, other] : [other, state.agent]; }
+		state.on = { ...state.on, atRest: waitingMove("pending") };
+		expect(await ask()).toMatchObject({ outcome: "listed", session_id: "session-1" });
+		expect(await ask(cancelOf("pending"))).toMatchObject({ outcome: "cancelled" });
+		expect(await ask(goOn())).toMatchObject({ outcome: "moved", session_id: "session-2" });
+		expect(await ask(goOn())).toMatchObject({ outcome: "moved", session_id: "session-2" });
+		expect(await ask(goOn("late"))).toMatchObject({ outcome: "refused", code: "session_missing" });
+		expect(await ask({ ...cancelOf("pending"), action_id: "late-cancel" })).toMatchObject({ code: "session_missing" });
+		expect(seen).not.toContain(other);
+		expect(cancel).toHaveBeenCalledExactlyOnceWith(owner, "pending");
+		expect(move).toHaveBeenCalledExactlyOnceWith(owner, "codex", "codex-work");
+	});
+
+	it("refuses a move or Cancel whose session belongs to a different ID", async () => {
+		const inspect = vi.fn(async () => ({ provider: "claude", permissionMode: "default" as const, atRest: waitingMove("pending") }));
+		const { ask, move, cancel } = harness({
+			agentForSession: () => ({ ...agentOn("claude", "session-1"), id: "someone-else" }), inspect,
+		});
+		for (const press of [goOn(), cancelOf("pending")]) {
+			expect(await ask(press)).toMatchObject({ outcome: "refused", code: "session_missing" });
+		}
+		expect(inspect).not.toHaveBeenCalled();
+		expect(move).not.toHaveBeenCalled();
+		expect(cancel).not.toHaveBeenCalled();
+	});
+
 	it("lists the other provider's logins, and none that the computer would refuse or ask about as a choice", async () => {
 		const { ask, move } = harness({
 			projectAccounts: async () =>
@@ -139,7 +180,7 @@ describe("a phone lets an agent go on with another provider", () => {
 		const { ask, move } = harness();
 		expect(await ask(goOn())).toMatchObject({ outcome: "moved", provider: "codex", session_id: "session-2" });
 		expect(await ask(goOn())).toMatchObject({ outcome: "moved", session_id: "session-2" });
-		expect(move).toHaveBeenCalledExactlyOnceWith("agent-1", "codex", "codex-work");
+		expect(move).toHaveBeenCalledExactlyOnceWith({ agentId: "agent-1", backendProfileId: "local" }, "codex", "codex-work");
 	});
 
 	it("leaves an agent alone that has moved since the person looked", async () => {
@@ -215,7 +256,7 @@ describe("a phone lets an agent go on with another provider", () => {
 		state.on = { ...state.on, atRest: waitingMove("made-on-the-computer") };
 		expect((await ask()).offer?.waiting).toEqual({ change_id: "made-on-the-computer", account_id: "codex-work" });
 		expect(await ask(cancelOf("made-on-the-computer"))).toMatchObject({ outcome: "cancelled", provider: "claude" });
-		expect(cancel).toHaveBeenCalledExactlyOnceWith("agent-1", "made-on-the-computer");
+		expect(cancel).toHaveBeenCalledExactlyOnceWith({ agentId: "agent-1", backendProfileId: "local" }, "made-on-the-computer");
 	});
 
 	it("changes nothing by a Cancel that comes late or names another change", async () => {

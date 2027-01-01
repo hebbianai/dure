@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 fn merged(last: Option<&str>, home: &str, account: &str) -> String {
     let parse = |text: &str| toml::Value::Table(toml::from_str(text).unwrap());
     let last = last.map(|last| digests(&parse(last)));
-    let merged = CODEX_CONFIG.merge(&parse(home), &parse(account), last.as_ref());
+    let merged = CODEX_CONFIG.merge(&parse(home), &parse(account), last.as_ref(), &[]);
     toml::to_string(&merged).unwrap()
 }
 
@@ -350,6 +350,13 @@ fn a_folder_the_home_does_not_trust_is_not_trusted_in_the_account() {
         ),
         ("nothing known", None, &untrusted, &trusted, &untrusted),
         (
+            "nothing known, newly trusted in the home",
+            None,
+            &trusted,
+            &untrusted,
+            &untrusted,
+        ),
+        (
             "nothing known, only in the account",
             None,
             "",
@@ -532,7 +539,7 @@ fn what_a_setting_names_comes_along() {
 fn hooks(last: Option<&Value>, home: &Value, account: &Value) -> Value {
     let of = |groups: &Value| json!({"hooks": {"Stop": groups}});
     let last = last.map(|last| digests(&of(last)));
-    let merged = CODEX_HOOKS.merge(&of(home), &of(account), last.as_ref());
+    let merged = CODEX_HOOKS.merge(&of(home), &of(account), last.as_ref(), &[]);
     merged["hooks"]["Stop"].clone()
 }
 
@@ -652,19 +659,20 @@ fn hooks_that_decide_for_a_person_are_the_homes() {
             let last = digests(&home);
             let wanted = if stays { &account } else { &home };
             assert_eq!(
-                &CODEX_HOOKS.merge(&home, &account, Some(&last)),
+                &CODEX_HOOKS.merge(&home, &account, Some(&last), &[]),
                 wanted,
                 "{event}"
             );
 
             // The same in `config.toml`.
             let toml = |value: &Value| toml::Value::try_from(value).unwrap();
-            let merged = CODEX_CONFIG.merge(&toml(&home), &toml(&account), Some(&last));
+            let merged = CODEX_CONFIG.merge(&toml(&home), &toml(&account), Some(&last), &[]);
             assert_eq!(merged, toml(wanted), "{event}");
 
             // An account that can't be written starts with no other hooks.
             let files = [&home, &account].map(|it| it.to_string().into_bytes());
-            let starts = CODEX_HOOKS.has_every_limit::<Value>(&files[0], &files[1], Some(&last));
+            let starts =
+                CODEX_HOOKS.has_every_limit::<Value>(&files[0], &files[1], Some(&last), &[]);
             assert_eq!(starts, stays, "{event}");
         }
     }
@@ -675,7 +683,7 @@ fn hooks_that_decide_for_a_person_are_the_homes() {
         json!({"hooks": {"Stop": 1}, "mine": 1}),
     ] {
         let last = digests(&home);
-        assert_eq!(CODEX_HOOKS.merge(&home, &account, Some(&last)), home);
+        assert_eq!(CODEX_HOOKS.merge(&home, &account, Some(&last), &[]), home);
     }
 }
 
@@ -714,7 +722,7 @@ fn a_hook_codex_cannot_read_never_joins_the_homes() {
 /// What a Claude account gets: the home's settings at the last launch, its own
 /// now, and the account's.
 fn claude(last: Option<&Value>, home: &Value, account: &Value) -> Value {
-    CLAUDE_SETTINGS.merge(home, account, last.map(digests).as_ref())
+    CLAUDE_SETTINGS.merge(home, account, last.map(digests).as_ref(), &[])
 }
 
 /// `value` at `place` of an otherwise empty file, and no setting for null.
@@ -1040,10 +1048,10 @@ fn a_value_claude_refuses_never_becomes_an_accounts_own() {
             }
             // Nor does a file with it pass for one that can be started on.
             let files = [&none, &account].map(|it| it.to_string().into_bytes());
-            let starts = CLAUDE_SETTINGS.has_every_limit::<Value>(&files[0], &files[1], None);
+            let starts = CLAUDE_SETTINGS.has_every_limit::<Value>(&files[0], &files[1], None, &[]);
             assert_eq!(starts, is_accepted, "{answer}: {case}");
             // The same in the home is no change of the account.
-            assert!(CLAUDE_SETTINGS.has_every_limit::<Value>(&files[1], &files[1], None));
+            assert!(CLAUDE_SETTINGS.has_every_limit::<Value>(&files[1], &files[1], None, &[]));
         }
     }
 }
@@ -1067,7 +1075,7 @@ fn an_entry_claude_refuses_never_joins_the_homes() {
             };
             assert!(wanted, "{answer}: {case}: {merged}");
             let files = [&home, &account].map(|it| it.to_string().into_bytes());
-            let starts = CLAUDE_SETTINGS.has_every_limit::<Value>(&files[0], &files[1], None);
+            let starts = CLAUDE_SETTINGS.has_every_limit::<Value>(&files[0], &files[1], None, &[]);
             assert_eq!(starts, merged == account, "{answer}: {case}");
         }
     }
@@ -1124,7 +1132,7 @@ fn a_byte_order_mark_is_no_mistake() {
     ] {
         let (home, account) = (home.as_bytes(), account.as_bytes());
         let last = digests(&json!({}));
-        let merged = CLAUDE_SETTINGS.merge_content::<Value>(home, Some(account), Some(&last));
+        let merged = CLAUDE_SETTINGS.merge_content::<Value>(home, Some(account), Some(&last), &[]);
         let Merged::From(content, _) = merged else {
             panic!("it was read as a mistake");
         };

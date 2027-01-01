@@ -2,7 +2,7 @@ use super::*;
 use crate::child_result_delivery::{self, ChildResultDeliveries};
 use crate::workflow_tests::child_result_delivery_tests::{
     ChatConversation, PARENT_SESSION, PARENT_WORKSPACE, RecordingCommands, parent_message,
-    stops::stop_via_api,
+    stop_via_api,
 };
 use crate::workflow_tests::inbox_digest_tests::worker_read;
 use crate::workflow_tests::spawn_children_tests::listed_child;

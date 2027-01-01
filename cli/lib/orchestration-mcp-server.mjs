@@ -8,7 +8,7 @@ import {
   requestOrchestration,
 } from "./orchestration-client.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
-import { appsTool, callApps } from "./apps-mcp-tool.mjs";
+import { appsTool, appsWriteTool, callApps, callAppsWrite } from "./apps-mcp-tool.mjs";
 import { withSenderClaim } from "./orchestration-sender-claim.mjs";
 import { deferredWake, inboxReadWakeNotice } from "./deferred-wake.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
@@ -294,16 +294,17 @@ async function withBackendRejectionDetails(action) {
   } catch (error) {
     if (
       error instanceof BackendTransportError &&
-      error.code === "backend_transport_remote_error" &&
-      typeof error.details?.code === "string"
+      ((error.code === "backend_transport_remote_error" && typeof error.details?.code === "string") ||
+        (error.code === "backend_transport_malformed_response" && error.details?.reasonCode === "empty_response"))
     ) {
       const detail = orchestrationFailureDetail(error);
+      const code = detail.remoteCode ?? detail.code;
       const reason = detail.reasonCode ? `: ${detail.reasonCode}` : "";
       const disposition =
         detail.disposition
           ? ` (${detail.disposition})`
           : "";
-      throw new Error(`${detail.remoteCode}${reason}${disposition}: ${detail.message}`, {
+      throw new Error(`${code}${reason}${disposition}: ${detail.message}`, {
         cause: error,
       });
     }
@@ -563,10 +564,20 @@ async function readCurrentEvents({
   const context = await currentDispatchContext(environment, dependencies);
   const checkpoint = currentOrchestrationCheckpoint(environment, context.endpointFence?.endpointRef);
   const acknowledgedCursor = checkpointedCursor(checkpoint);
-  const after = Math.max(
-    acknowledgedCursor,
-    intent.acknowledgement?.through ?? 0,
-  );
+  if (intent.acknowledgement && intent.acknowledgement.through < acknowledgedCursor) {
+    throw Object.assign(
+      new Error(
+        `orchestration_events_read: acknowledgement.through (${intent.acknowledgement.through}) is behind the acknowledged checkpoint (${acknowledgedCursor}). ` +
+          `Read without acknowledgement or use cursor ${acknowledgedCursor} or later; retrying the same request cannot succeed.`,
+      ),
+      {
+        code: "orchestration_request_invalid",
+        field: "acknowledgement.through",
+        disposition: "terminal",
+      },
+    );
+  }
+  const after = intent.acknowledgement?.through ?? acknowledgedCursor;
   const body = {
     schemaVersion: 1,
     authority: context.target?.authority,
@@ -600,9 +611,7 @@ async function readCurrentEvents({
       response.receipt,
       intent.acknowledgement.through,
     );
-    if (acknowledged.through >= acknowledgedCursor) {
-      writeCheckpoint(checkpoint, acknowledged.through, acknowledged.deliveryReceiptId);
-    }
+    writeCheckpoint(checkpoint, acknowledged.through, acknowledged.deliveryReceiptId);
   }
   const read = intent.includeInteractions
     ? {
@@ -637,13 +646,14 @@ export async function handleMcpRequest(
     };
   }
   if (message.method === "tools/list") {
-    return { tools: [...tools, ...appControlMcpTools, jevMcpTool, appsTool] };
+    return { tools: [...tools, ...appControlMcpTools, jevMcpTool, appsTool, appsWriteTool] };
   }
   if (message.method !== "tools/call") throw new Error(`unsupported MCP method: ${message.method}`);
   const endpoint = defaultOrchestrationEndpoint(environment);
   const name = message.params?.name;
   const input = message.params?.arguments ?? {};
   if (name === appsTool.name) return toolResult(await callApps(endpoint, input, environment));
+  if (name === appsWriteTool.name) return toolResult(await callAppsWrite(endpoint, input, environment));
   if (name === "jev_evaluate") return callJevMcpTool(input, environment, dependencies);
   const appResult = await callAppControlMcpTool(name, input, environment, dependencies);
   if (appResult !== undefined) return appResult;

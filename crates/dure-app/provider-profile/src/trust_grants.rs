@@ -55,11 +55,22 @@ pub struct FolderTrustGrant {
     pub at_ms: u64,
 }
 
+/// Whether the person's own login trusts `folder`, where an answer there reaches
+/// every account: Codex's take their trust from it at each launch. None where an
+/// answer is for one account, or where their own settings can't take it.
+pub fn shared_trust(platform_home: &Path, provider: &str, folder: &Path) -> Option<bool> {
+    if provider != "codex" || !takes_folder_trust(provider, platform_home) {
+        return None;
+    }
+    crate::workspace_trusted(provider, platform_home, folder)?.ok()
+}
+
 /// Records the person's answer: `grant.folder` is trusted by that provider in
-/// that account and nowhere else, and says whether it wrote. Nothing is written
-/// or recorded where the provider wouldn't have asked. `may_answer` is asked
-/// last, under the locks, also where nothing is left to write: a phone may have
-/// been removed while this waited.
+/// that account and nowhere else, and says whether it wrote. An answer that
+/// names a Codex account stays there: an older backend's card promised no more.
+/// Nothing is written or recorded where the provider wouldn't have asked.
+/// `may_answer` is asked last, under the locks, also where nothing is left to
+/// write: a phone may have been removed while this waited.
 pub fn grant_folder_trust(
     dure_home: &Path,
     platform_home: &Path,

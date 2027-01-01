@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use dure_dictation::{
     AudioSource, Dictation, DictationError, DictationFault, Ended, Engine, Fetch, Meter, Stop,
-    WhisperEngine, WhisperModel,
+    WhisperEngine, WhisperModel, MODEL_IDLE,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
@@ -27,9 +27,6 @@ use models::{
 /// Told to open windows whenever the active model or a download state changes.
 const MODELS_EVENT: &str = "dictation:models-changed";
 
-/// A loaded model holds as much memory as its file is long; one nobody has
-/// spoken to for this long is let go and loaded again when next needed.
-const MODEL_IDLE: Duration = Duration::from_secs(5 * 60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A download that hears nothing for this long has stalled.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);

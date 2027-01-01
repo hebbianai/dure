@@ -324,6 +324,15 @@ pub struct ProviderAccountRoomV1 {
     pub login_expires_at_ms: Option<i64>,
 }
 
+/// Indices into a single allocation pass. Only the logins still eligible
+/// after the store's exclusions can contribute to an effort decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderLaunchSelectionV1 {
+    pub index: usize,
+    pub fresh: bool,
+    pub eligible: Vec<usize>,
+}
+
 /// A possible new launch, including the provider's own login when there is
 /// no selected account or switching list. The reading never enters the plan.
 #[derive(Clone, Debug)]

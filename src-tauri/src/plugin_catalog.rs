@@ -117,18 +117,6 @@ fn catalog_policy(source_id: &PluginPackageSourceIdV2) -> Option<DurePluginCatal
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct DurePluginCatalogEntry {
-    pub manifest: PluginManifestV2,
-    pub compatibility: PluginCompatibilityOutcomeV2,
-    pub distribution: DurePluginDistribution,
-    pub installed: bool,
-    pub removable: bool,
-    pub settings_schema: PluginSettingsSchemaV1,
-    pub issue_tracker_contributions: Vec<DureIssueTrackerCatalogContribution>,
-    pub view_contributions: Vec<DureViewsCatalogContribution>,
-}
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DurePluginCatalogCandidateIdentityV2 {
     pub source_id: String,
@@ -1108,20 +1096,6 @@ fn catalog_snapshot_from_registry(
     }
 }
 
-fn legacy_catalog_entry(entry: &DurePluginCatalogEntryV2) -> Option<DurePluginCatalogEntry> {
-    let settings_schema = entry.settings_contribution.as_ref()?.schema.clone();
-    Some(DurePluginCatalogEntry {
-        manifest: entry.manifest.clone(),
-        compatibility: entry.compatibility.clone(),
-        distribution: entry.distribution,
-        installed: entry.installed,
-        removable: entry.removable,
-        settings_schema,
-        issue_tracker_contributions: entry.issue_tracker_contributions.clone(),
-        view_contributions: entry.view_contributions.clone(),
-    })
-}
-
 fn bundled_plugin_entry(plugin_id: &PluginIdV2) -> Result<DurePluginCatalogEntryV2, String> {
     let registry = bundled_plugin_registry();
     let package = registry
@@ -1139,33 +1113,6 @@ pub fn dure_plugin_catalog_v2(
 
 fn plugin_catalog_v2(state: &DurePluginState) -> DurePluginCatalogSnapshotV2 {
     catalog_snapshot_from_registry(state.registry())
-}
-
-fn legacy_catalog_projection(
-    snapshot: DurePluginCatalogSnapshotV2,
-) -> Result<Vec<DurePluginCatalogEntry>, String> {
-    let mut entries = Vec::new();
-    for outcome in snapshot.outcomes {
-        if let DurePluginCatalogOutcomeV2::Available { entry, .. } = outcome {
-            if let Some(entry) = legacy_catalog_entry(&entry) {
-                entries.push(entry);
-            }
-        }
-    }
-    Ok(entries)
-}
-
-#[tauri::command]
-pub fn dure_plugin_catalog(
-    state: State<'_, DurePluginState>,
-) -> Result<Vec<DurePluginCatalogEntry>, String> {
-    legacy_plugin_catalog(&state)
-}
-
-fn legacy_plugin_catalog(
-    state: &DurePluginState,
-) -> Result<Vec<DurePluginCatalogEntry>, String> {
-    legacy_catalog_projection(plugin_catalog_v2(state))
 }
 
 pub(crate) fn bundled_agent_claim_statuses(
@@ -1884,10 +1831,6 @@ pub async fn dure_plugin_settings_update(
 }
 
 #[cfg(test)]
-#[path = "plugin_catalog_optional_tests.rs"]
-mod optional_tracker_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::TryLockError;
@@ -2288,7 +2231,7 @@ mod tests {
         PluginPackageCatalogSnapshotV2::try_new(manifest, resources).unwrap()
     }
 
-    pub(super) fn registry_with_packages(
+    fn registry_with_packages(
         packages: Vec<PluginPackageCatalogSnapshotV2>,
     ) -> PluginPackageRegistryV2 {
         let source = InMemoryPluginPackageSourceV2::new(packages);
@@ -2339,7 +2282,7 @@ mod tests {
         (manifest, BTreeMap::from([(settings_path, settings)]))
     }
 
-    pub(super) fn settings_only_package(
+    fn settings_only_package(
         plugin_id: &str,
         display_name: &str,
     ) -> PluginPackageCatalogSnapshotV2 {
@@ -2411,10 +2354,6 @@ mod tests {
             core.workflow_contributions[0].workflow.kind.as_str(),
             "workflow.delegate_once"
         );
-
-        let legacy_catalog = legacy_plugin_catalog(&state).unwrap();
-        // Core does not carry settings and stays out of the legacy projection.
-        assert!(legacy_catalog.is_empty());
 
         let snapshot = plugin_catalog_v2(&state);
         assert_eq!(snapshot.schema_version, PLUGIN_CATALOG_SCHEMA_VERSION_V2);
@@ -2489,12 +2428,6 @@ mod tests {
             wire["outcomes"][0]["entry"]["settings_contribution"]["contribution_id"],
             "example.issues.settings"
         );
-        let legacy_catalog = legacy_catalog_projection(snapshot).unwrap();
-        assert_eq!(legacy_catalog.len(), 1);
-        let legacy_wire = serde_json::to_value(&legacy_catalog).unwrap();
-        assert!(legacy_wire.is_array());
-        assert!(legacy_wire[0].get("settings_schema").is_some());
-        assert!(legacy_wire[0].get("settings_contribution").is_none());
     }
 
     #[test]
@@ -2566,7 +2499,6 @@ mod tests {
         assert!(entry.settings_contribution.is_none());
         assert!(entry.issue_tracker_contributions.is_empty());
         assert!(entry.view_contributions.is_empty());
-        assert!(legacy_catalog_entry(entry).is_none());
         assert!(matches!(
             &entry.compatibility,
             PluginCompatibilityOutcomeV2::Supported {
@@ -2577,33 +2509,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_projection_includes_settings_contributions_from_available_plugins() {
-        let mut sibling_manifest =
-            renamed_fixture_manifest("example.agent-only", "Agent only");
-        sibling_manifest.contributions.clear();
-        sibling_manifest.permissions.clear();
-        let registry = registry_with_packages(vec![
-            package(fixture_manifest(), fixture_contribution_resources()),
-            package(sibling_manifest, BTreeMap::new()),
-        ]);
-        let legacy = legacy_catalog_projection(catalog_snapshot_from_registry(&registry)).unwrap();
-        assert_eq!(legacy.len(), 1);
-        assert_eq!(legacy[0].manifest.id.as_str(), FIXTURE_PLUGIN_ID);
-
-        let mut settings_less_fixture = fixture_manifest();
-        settings_less_fixture.contributions.clear();
-        settings_less_fixture.permissions.clear();
-        let registry = registry_with_packages(vec![package(
-            settings_less_fixture,
-            BTreeMap::new(),
-        )]);
-        assert!(legacy_catalog_projection(catalog_snapshot_from_registry(&registry))
-            .unwrap()
-            .is_empty());
-    }
-
-    #[test]
-    fn malformed_package_is_rejected_without_hiding_valid_siblings_or_legacy_projection() {
+    fn malformed_package_is_rejected_without_hiding_valid_siblings() {
         let valid = package(fixture_manifest(), fixture_contribution_resources());
         let broken_manifest = renamed_fixture_manifest("example.broken", "Broken");
         let mut broken_resources = fixture_contribution_resources();
@@ -2648,9 +2554,6 @@ mod tests {
                 "family": "dure.settings",
             })
         );
-        let legacy = legacy_catalog_projection(snapshot).unwrap();
-        assert_eq!(legacy.len(), 1);
-        assert_eq!(legacy[0].manifest.id.as_str(), FIXTURE_PLUGIN_ID);
     }
 
     #[test]
@@ -2771,7 +2674,6 @@ mod tests {
         assert!(wire["outcomes"][0]["candidates"][0]
             .get("candidate_id")
             .is_some());
-        assert!(legacy_catalog_projection(snapshot).unwrap().is_empty());
     }
 
     struct RejectedSiblingSource;

@@ -342,6 +342,7 @@ fn parses_official_single_bucket_wrapper_and_secondary_position_fallback() {
 #[test]
 fn failure_keeps_the_last_success_snapshot_fields() {
     let mut snapshot = CodexUsageSnapshot {
+        pace: Default::default(),
         credential_id: Some("acc-a".into()),
         profile_directory_name: None,
         captured_at: Some(100),

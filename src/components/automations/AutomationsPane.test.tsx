@@ -24,9 +24,6 @@ vi.mock("@/components/automations/GraphEditor", () => ({
 
 beforeEach(() => {
 	setLang("en");
-	useStore.setState((state) => ({
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" },
-	}));
 });
 afterEach(() => {
 	cleanup();
@@ -256,7 +253,6 @@ it("names the last blocker and the age of each automatic pause in its row", asyn
 });
 
 it("opens Runs on the folder decline that followed an automatic pause and two skips", async () => {
-	useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" } }));
 	const runs = [3, 2, 1].map((time) => ({
 		schemaVersion: 2, scheduleId: "daily", scheduleRevision: 1,
 		trigger: { kind: "scheduled", scheduledForMs: time },
@@ -277,6 +273,7 @@ it("opens Runs on the folder decline that followed an automatic pause and two sk
 	render(<AutomationsPane />);
 	await screen.findByText(t("automations.pausedNotTrusted"));
 	fireEvent.click(screen.getByRole("button", { name: /Review/ }));
+	fireEvent.click(await screen.findByText(t("automations.runs")));
 	await screen.findByRole("heading", { name: t("automations.folderNotTrusted") });
 	expect(screen.getByRole("button", { name: /Skipped/ }).getAttribute("aria-pressed")).toBe("false");
 });

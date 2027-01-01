@@ -6,6 +6,9 @@ use crate::{
     Transcript,
 };
 
+/// How long to retain the model and any preparation for another recording.
+pub const MODEL_IDLE: Duration = Duration::from_secs(5 * 60);
+
 /// One dictation at a time for the whole app. A cold model starts loading
 /// alongside the microphone. A warm model is reused across turns.
 pub struct Dictation {
@@ -73,6 +76,7 @@ impl Dictation {
         if self.engine.id() == engine.id() && self.engine.model() == engine.model() {
             return Ok(());
         }
+        self.source.keep_warm(false);
         self.engine = engine;
         self.model = None;
         self.used = None;
@@ -182,6 +186,7 @@ impl Dictation {
     pub fn shutdown(self, deadline: Instant) {
         drop(self.live);
         drop(self.recording);
+        drop(self.source);
         drop(self.model);
         let (workers, done) = self.workers;
         drop(workers);
@@ -215,6 +220,10 @@ impl Dictation {
             Ok(None)
         };
         drop(guard);
+        // A launch must not compete with the final read.
+        if !stop.stopped() {
+            self.source.keep_warm(true);
+        }
         self.model = Some(model);
         self.used = Some(Instant::now());
         Ok(live.finish(result?))
@@ -222,7 +231,9 @@ impl Dictation {
 
     /// The previous turn's idle timer can fire while this one is recording.
     pub fn unload_idle(&mut self, idle: Duration) {
-        self.used.take_if(|last| last.elapsed() >= idle);
+        if self.used.take_if(|last| last.elapsed() >= idle).is_some() {
+            self.source.keep_warm(false);
+        }
         if self.recording.is_none() {
             self.discard_unused_model();
         }
@@ -291,6 +302,7 @@ mod tests {
     struct FakeSource {
         captured: Captured,
         open: Arc<Mutex<usize>>,
+        warm: Arc<Mutex<bool>>,
         refuse: bool,
         wait_for_load: Option<mpsc::Receiver<()>>,
     }
@@ -301,7 +313,15 @@ mod tests {
     }
 
     impl AudioSource for FakeSource {
+        fn keep_warm(&mut self, warm: bool) {
+            if warm {
+                assert_eq!(*self.open.lock().unwrap(), 0);
+            }
+            *self.warm.lock().unwrap() = warm;
+        }
+
         fn start(&mut self, _: &Stop) -> Result<Box<dyn Recording>, DictationError> {
+            *self.warm.lock().unwrap() = false;
             if let Some(loading) = self.wait_for_load.take() {
                 loading.recv_timeout(Duration::from_secs(5)).unwrap();
             }
@@ -365,6 +385,7 @@ mod tests {
         readings: Arc<AtomicUsize>,
         loads: Arc<AtomicUsize>,
         open: Arc<Mutex<usize>>,
+        warm: Arc<Mutex<bool>>,
         _root: tempfile::TempDir,
     }
 
@@ -387,7 +408,9 @@ mod tests {
             loads: loads.clone(),
             readings: readings.clone(),
         });
+        let warm = Arc::new(Mutex::new(false));
         let source = Box::new(FakeSource {
+            warm: warm.clone(),
             captured,
             open: open.clone(),
             refuse,
@@ -399,6 +422,7 @@ mod tests {
             loads,
             readings,
             open,
+            warm,
             _root: root,
         }
     }
@@ -712,6 +736,68 @@ mod tests {
         dictation.unload_idle(Duration::ZERO);
         dictation.cancel();
         assert!(dictation.model.is_none());
+    }
+
+    #[test]
+    fn preparation_waits_for_the_final_read_even_when_it_fails() {
+        struct Read {
+            warm: Arc<Mutex<bool>>,
+            fail: bool,
+        }
+        impl Transcriber for Read {
+            fn transcribe(
+                &mut self,
+                _: &Speech,
+                _: crate::Reading,
+                _: &Stop,
+            ) -> Result<Transcript, DictationError> {
+                assert!(!*self.warm.lock().unwrap());
+                if self.fail {
+                    return Err(DictationError::EngineFailed("read failed".into()));
+                }
+                Ok(Transcript {
+                    text: "done".into(),
+                    language: None,
+                })
+            }
+        }
+
+        let mut bench = bench(voice());
+        put(&bench);
+        for fail in [false, true] {
+            let read = Read {
+                warm: bench.warm.clone(),
+                fail,
+            };
+            let dictation = &mut bench.dictation;
+            dictation.model = Some(Arc::new(Mutex::new(Model::Ready(Ok(Box::new(read))))));
+            dictation.start(&Stop::default()).unwrap();
+            assert_eq!(dictation.finish(&Stop::default()).is_err(), fail);
+            assert!(*bench.warm.lock().unwrap());
+        }
+    }
+
+    #[test]
+    fn only_a_completed_reading_prepares_a_start_and_only_while_the_model_is_warm() {
+        let mut bench = bench(voice());
+        put(&bench);
+        let prepared = || *bench.warm.lock().unwrap();
+        let dictation = &mut bench.dictation;
+        let stop = Stop::default();
+        assert!(!prepared());
+        dictation.start(&stop).unwrap();
+        dictation.cancel();
+        assert!(!prepared());
+        for _ in 0..2 {
+            dictation.start(&stop).unwrap();
+            assert!(!prepared());
+            dictation.finish(&stop).unwrap();
+            assert!(prepared());
+            dictation.unload_idle(MODEL_IDLE);
+            assert!(prepared());
+        }
+        dictation.unload_idle(Duration::ZERO);
+        assert!(!prepared());
     }
 
     #[test]

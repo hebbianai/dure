@@ -335,3 +335,41 @@ pub fn exact_peers() -> bool {
     #[cfg(not(target_os = "linux"))]
     !cfg!(windows)
 }
+
+/// A disposable loopback profile with one name and all of its pinned keys.
+#[cfg(target_os = "linux")]
+pub fn loopback_profile(
+    lab: &Path,
+    port: u16,
+    pins: &[&str],
+    endpoint: ProfileEndpoint,
+) -> SelectedProfile {
+    let mut selected = ssh_selected(endpoint);
+    let ProfileTransport::Ssh {
+        host,
+        port: saved_port,
+        user,
+        ..
+    } = &mut selected.profile.transport
+    else {
+        unreachable!()
+    };
+    *host = "127.0.0.1".into();
+    *saved_port = port;
+    *user = sshd::current_username();
+    selected.profile.auth = ProfileAuth::IdentityFile {
+        reference: "credential-profile:remote-build".into(),
+    };
+    selected.profile.deadline_ms = 15_000;
+    let file = lab.join(format!("keys-{port}"));
+    let lines: String = pins
+        .iter()
+        .map(|key| format!("[127.0.0.1]:{port} {key}\n"))
+        .collect();
+    write_owner_file(&file, lines.as_bytes(), false);
+    let identity = |path| ssh_references::material_identity_with_hook(path, || {}).unwrap();
+    let files = selected.ssh_references.as_mut().unwrap();
+    files.known_hosts_file = identity(file);
+    files.identity_file = Some(identity(lab.join("client_key")));
+    selected
+}

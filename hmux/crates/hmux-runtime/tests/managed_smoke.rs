@@ -3256,9 +3256,7 @@ fn managed_create_is_idempotent_and_reattaches_to_one_provider_pty() {
         first
             .session()
             .descriptor()
-            .capabilities
-            .iter()
-            .any(|capability| capability == "provider_state_environment_v1")
+            .lists_capability(hmux_host::local_protocol::PROVIDER_STATE_ENVIRONMENT_CAPABILITY)
     );
     assert!(
         !first
@@ -7829,34 +7827,17 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
         )
         .unwrap();
     let session = created.session().clone();
-    assert!(
-        session
-            .descriptor()
-            .capabilities
-            .iter()
-            .any(|capability| capability == "agent_state_report_v1")
-    );
-    assert!(
-        session
-            .descriptor()
-            .capabilities
-            .iter()
-            .any(|capability| capability == "agent_state_report_completion_id_v1")
-    );
-    assert!(
-        session
-            .descriptor()
-            .capabilities
-            .iter()
-            .any(|capability| capability == "provider_conversation_identity_v1")
-    );
-    assert!(
-        session
-            .descriptor()
-            .capabilities
-            .iter()
-            .any(|capability| capability == "provider_conversation_identity_only_report_v1")
-    );
+    for name in [
+        hmux_host::local_protocol::AGENT_STATE_REPORT_CAPABILITY,
+        hmux_host::local_protocol::AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
+        hmux_host::local_protocol::PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+        hmux_host::local_protocol::PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
+    ] {
+        assert!(
+            session.descriptor().lists_capability(name),
+            "missing {name}"
+        );
+    }
     let controller = ManagedSessionAttacher::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
         .with_discovery_root(&discovery_root)
         .attach(ManagedAttachRequest::new("managed-report", "workspace-managed-report").unwrap())

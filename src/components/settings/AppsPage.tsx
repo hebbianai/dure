@@ -59,7 +59,7 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 	const custom = connection.service === "custom";
 	const host = custom ? parseCustomAppAddress(address)?.host : undefined;
 	const recovering = unsaved || removing;
-	const options = mailProjectOptions(connection.projects, projects);
+	const options = mailProjectOptions(connection.projects, projects, connection.rules);
 	const granted = options.filter(option => option.granted);
 	const available = options.filter(option => !option.granted);
 	const grant = confirm?.grant;
@@ -74,10 +74,10 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 		: `${selected.length ? t("settings.mail.disconnectProjects", { projects: listOf(selected) }) : t("settings.mail.disconnectEmpty")} ${t("settings.mail.revoke", { name })}`;
 	return (
 		<section aria-label={name} className="flex min-w-0 flex-col gap-3 border-t pt-5 text-xs [overflow-wrap:anywhere]">
-			<SettingRow title={name} desc={custom
+			<SettingRow title={name} desc={connection.rules.length ? <bdi dir="ltr">{address}</bdi> : custom
 				? name !== host && host
-					? <><bdi>{host}</bdi> · <span>{t("settings.custom.readOnly")}</span></>
-					: <span>{t("settings.custom.readOnly")}</span>
+					? <><bdi>{host}</bdi> · <span>{t("settings.custom.ask")}</span></>
+					: <span>{t("settings.custom.ask")}</span>
 				: issues ? issuesHost : name !== address && address}>
 				{!recovering && !confirm && (
 					<Button size="xs" variant="ghost" className="text-muted-foreground" disabled={disabled} onClick={() => ask({ id })}>
@@ -125,18 +125,32 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 				</>
 			)}
 			{!confirm && !expired && (
-				<div className="flex flex-wrap items-center gap-2">
+				<div className={connection.rules.length ? "flex flex-col items-start gap-3" : "flex flex-wrap items-center gap-2"}>
 					{!selected.length && <span className="text-muted-foreground">{t("settings.apps.none")}</span>}
-					{granted.map(({ key, label, project }) => (
-						<span key={key} className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted pl-2">
-							<span className={recovering ? "min-w-0 py-1 pr-2" : "min-w-0"}>{label}</span>
-							{!recovering && (
-								<IconButton className="shrink-0" disabled={disabled} title={t("settings.mail.remove", { project: label })}
-									onClick={() => change({ command: "mail_project", id, project, allow: false })}>
-									<X />
-								</IconButton>
-							)}
-						</span>
+					{granted.map(({ key, label, project, rules }) => (
+						<div key={key} className={rules.length ? "flex w-full flex-col items-start gap-1" : "contents"}>
+							<span className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted pl-2">
+								<span className={recovering ? "min-w-0 py-1 pr-2" : "min-w-0"}>{label}</span>
+								{!recovering && (
+									<IconButton className="shrink-0" disabled={disabled} title={t("settings.mail.remove", { project: label })}
+										onClick={() => change({ command: "mail_project", id, project, allow: false })}>
+										<X />
+									</IconButton>
+								)}
+							</span>
+							{rules.map(rule => (
+								<div key={rule.id} role="group" aria-label={`${label} · ${rule.tool}`} data-app-rule={rule.id} tabIndex={-1}
+									className="flex w-full items-center justify-between gap-2 rounded-md pl-2 focus:bg-muted">
+									<span className="min-w-0"><span className="text-muted-foreground">{t("settings.custom.allowed")} · </span><code>{rule.tool}</code></span>
+									{!recovering && (
+										<Button size="xs" variant="ghost" disabled={disabled}
+											onClick={() => change({ command: "mail_remove_rule", id, ruleId: rule.id })}>
+											{t("common.remove")}
+										</Button>
+									)}
+								</div>
+							))}
+						</div>
 					))}
 					{!recovering && available.length > 0 && (
 						<DropdownMenu>
@@ -158,7 +172,7 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 	);
 }
 
-export function AppsPage() {
+export function AppsPage({ targetRule }: { targetRule?: string }) {
 	const [apps, setApps] = useState<NonNullable<Awaited<ReturnType<typeof mailConnections>>>>();
 	const connections = apps?.connections;
 	const [projects, setProjects] = useState<Projects>();
@@ -177,6 +191,20 @@ export function AppsPage() {
 	const [customError, setCustomError] = useState<string>();
 	const [adding, setAdding] = useState(false);
 	const [confirm, ask] = useState<Confirmation>();
+	const root = useRef<HTMLDivElement>(null);
+	const followed = useRef<string | undefined>(undefined);
+	const ruleGone = targetRule && connections && !connections.some(row => row.rules.some(rule => rule.id === targetRule));
+	useEffect(() => {
+		// Follow a Work entry once, after loading the rules. A later refresh
+		// must not move focus back or target a replacement with the same name.
+		if (!targetRule || followed.current === targetRule || !connections) return;
+		const target = Array.from(root.current?.querySelectorAll<HTMLElement>("[data-app-rule]") ?? [])
+			.find(row => row.dataset.appRule === targetRule);
+		if (!target) return;
+		followed.current = targetRule;
+		target.scrollIntoView?.({ block: "center" });
+		target.focus({ preventScroll: true });
+	}, [targetRule, connections]);
 	useEffect(() => {
 		let current = true;
 		function refresh() {
@@ -296,7 +324,8 @@ export function AppsPage() {
 	);
 
 	return (
-		<div data-section="apps" className="flex flex-col gap-5">
+		<div ref={root} data-section="apps" className="flex flex-col gap-5">
+			{ruleGone && <p role="status" tabIndex={-1} data-app-rule={targetRule} className="text-xs">{t("settings.custom.ruleGone")}</p>}
 			{(busy || (!connections && !error)) && <p role="status" className="text-xs">{t("common.loading")}</p>}
 			{missing && <p role="status" className="text-xs text-status-warn [overflow-wrap:anywhere]">{missing.service === "custom"
 				? t("settings.custom.missingSignIn", { host: parseCustomAppAddress(missing.address)?.host ?? missing.address })

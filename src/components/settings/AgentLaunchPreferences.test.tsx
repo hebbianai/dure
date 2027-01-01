@@ -8,7 +8,7 @@ import {
 	waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished as afterTest, vi } from "vitest";
-import { AgentLaunchPreferences } from "@/components/settings/AgentLaunchPreferences";
+import { AgentLaunchPreferences, DefaultProvider } from "@/components/settings/AgentLaunchPreferences";
 import { currentLang, setLang, t } from "@/lib/i18n";
 import { synchronizeProviderLaunchDefaults } from "@/lib/settings/providerLaunchDefaults";
 import { useStore } from "@/store";
@@ -268,7 +268,7 @@ it("shows the saved permission as the raised pill and keeps it selected until co
 it.each([true, false, null])("reflects this computer’s approval support (%s) until bypassed", (commandApproval) => {
 	const { installedAgents, uiPrefs, applyProviderLaunchDefaultsProjection } = useStore.getState();
 	afterTest(() => { useStore.setState({ installedAgents, uiPrefs }); });
-	useStore.setState({ installedAgents: ["cline", "oh-my-pi"], uiPrefs: { ...uiPrefs, interfaceMode: "pro" } });
+	useStore.setState({ installedAgents: ["cline", "oh-my-pi"], uiPrefs: { ...uiPrefs } });
 	applyProviderLaunchDefaultsProjection({
 		document: { ...document, defaults: {} },
 		backend: { id: "local", generation: "generation-1", commandApproval: commandApproval ?? false },
@@ -291,7 +291,7 @@ it.each([true, false, null])("reflects this computer’s approval support (%s) u
 it("shows the Cline bypass saved before the switch was available", ({ onTestFinished }) => {
 	const { installedAgents, uiPrefs, applyProviderLaunchDefaultsProjection } = useStore.getState();
 	onTestFinished(() => { useStore.setState({ installedAgents, uiPrefs }); });
-	useStore.setState({ installedAgents: ["cline"], uiPrefs: { ...uiPrefs, interfaceMode: "pro" } });
+	useStore.setState({ installedAgents: ["cline"], uiPrefs: { ...uiPrefs } });
 	applyProviderLaunchDefaultsProjection({
 		document: { ...document, defaults: { cline: { permissionMode: "bypass_approvals" } } },
 		backend: { id: "local", generation: "generation-1" },
@@ -313,7 +313,7 @@ it("explains provider rules on the OpenCode row and omits the Droid bypass", ({ 
 	useStore.setState({
 		installedAgents: ["opencode", "droid", "goose"],
 		skipPermissions: {},
-		uiPrefs: { ...uiPrefs, interfaceMode: "pro" },
+		uiPrefs: { ...uiPrefs },
 		providerLaunchDefaults: document,
 	});
 	render(<AgentLaunchPreferences />);
@@ -329,4 +329,27 @@ it("explains provider rules on the OpenCode row and omits the Droid bypass", ({ 
 	act(() => useStore.setState({ skipPermissions: { opencode: true } }));
 	expect(switchFor("OpenCode")?.getAttribute("aria-checked")).toBe("true");
 	expect(screen.queryByText(notice)).toBeNull();
+});
+
+it("explains a moved default only in Settings until dismissal or a manual choice", () => {
+	const { uiPrefs, defaultProviderUpgrade } = useStore.getState();
+	const message = t("settings.general.defaultProvider.moved", { label: "Claude Code" });
+	try {
+		useStore.setState({ defaultProviderUpgrade: "moved", uiPrefs: { ...uiPrefs, defaultProvider: "claude" } });
+		const view = render(<AgentLaunchPreferences />);
+		expect(screen.queryByText(message)).toBeNull();
+		view.rerender(<DefaultProvider showUpgrade />);
+		expect(screen.getByText(message)).toBeTruthy();
+		expect(screen.queryByText(t("settings.general.defaultProvider.desc"))).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+		expect(screen.queryByText(message)).toBeNull();
+		expect(useStore.getState().uiPrefs.defaultProvider).toBe("claude");
+		act(() => useStore.setState({ defaultProviderUpgrade: "moved" }));
+		fireEvent.click(screen.getByRole("radio", { name: t("settings.general.defaultProvider.auto") }));
+		expect(useStore.getState().uiPrefs.defaultProvider).toBeUndefined();
+		expect(screen.getByText(t("settings.general.defaultProvider.desc"))).toBeTruthy();
+		expect(useStore.getState().defaultProviderUpgrade).toBeUndefined();
+	} finally {
+		act(() => useStore.setState({ uiPrefs, defaultProviderUpgrade }));
+	}
 });

@@ -118,6 +118,9 @@ describe("WorkWaitingQueueDetail", () => {
 		);
 		expect(reason?.className).not.toContain("truncate");
 		expect(reason?.className).not.toContain("line-clamp");
+		expect(reason?.textContent).toBe(
+			"Waits for room on this computer (4 of 4 working). Press Start now, or raise the limit in Settings › Agents.",
+		);
 
 		const startNow = screen.getByRole("button", {
 			name: t("work.queue.action.startNow"),
@@ -275,6 +278,9 @@ describe("WorkWaitingQueueDetail", () => {
 			container.querySelector('[data-slot="work-queue-detail-meta"]')
 				?.textContent,
 		).toBe(`#1 in line on build-box · Added ${dayAndClockIn("en", createdMs, nowMs)}`);
+		expect(container.querySelector('[data-slot="work-queue-detail-reason"]')?.textContent).toBe(
+			"Waits for room on build-box (4 of 4 working). Press Start now, or raise the limit on build-box with `dure runs queue limit`.",
+		);
 
 		setLang("ko");
 		rerender(
@@ -289,5 +295,8 @@ describe("WorkWaitingQueueDetail", () => {
 			container.querySelector('[data-slot="work-queue-detail-meta"]')
 				?.textContent,
 		).toBe(`build-box 대기 #1 · ${dayAndClockIn("ko", createdMs, nowMs)} 추가`);
+		expect(container.querySelector('[data-slot="work-queue-detail-reason"]')?.textContent).toBe(
+			"build-box에 자리가 날 때까지 기다립니다(4/4 작업 중). 지금 시작을 누르거나 build-box에서 `dure runs queue limit` 명령으로 한도를 늘리세요.",
+		);
 	});
 });

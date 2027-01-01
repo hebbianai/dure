@@ -30,7 +30,7 @@ pub enum PersonalOperation {
     /// A part of a file that a message there carries.
     File,
     /// A password, key or code the person gives one command of an agent's
-    /// (#2843): this computer's backend only.
+    /// (#2843). Server requests use a separate verified connection.
     Secret,
 }
 
@@ -86,6 +86,13 @@ async fn ask(
     body: &mut Value,
 ) -> Result<Value, TeamError> {
     if !backend.is_this_computer() {
+        if operation == PersonalOperation::Secret {
+            let profile = backend.profile(crate::dure_backend_transport::knows_profile)?;
+            return app
+                .state::<crate::dure_backend_transport::DureBackendTransportState>()
+                .work_request(profile, body)
+                .await;
+        }
         return backend.ask_server(app, operation, body).await;
     }
     // What names a kept value is this app's native side's to say (`kept_values`).

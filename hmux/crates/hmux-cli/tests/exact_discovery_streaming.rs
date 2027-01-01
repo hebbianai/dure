@@ -94,7 +94,7 @@ fn publish_ready_unix_session(
             minimum: ProtocolVersion { major: 1, minor: 0 },
             maximum: ProtocolVersion { major: 1, minor: 0 },
         },
-        capabilities: vec!["screen_snapshot".into(), "live_output".into()],
+        capabilities: vec!["screen_snapshot".into(), "live_output".into()].into(),
         lifetime: HostLifetimeIdentity {
             workspace_id: workspace_id.into(),
             session_id: session_id.into(),

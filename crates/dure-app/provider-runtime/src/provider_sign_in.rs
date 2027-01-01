@@ -39,6 +39,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
+pub use prompt::plain_text;
 use prompt::{SignInProgram, sign_in_program};
 use supervision::Supervision;
 

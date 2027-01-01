@@ -58,37 +58,39 @@ function senderGroups(fact: AgentLoadV1, limit: number) {
 	const known = [...senders].sort((a, b) => b.count - a.count);
 	const top = known.slice(0, limit);
 	const rest = known.slice(limit);
-	const remaining = count - top.reduce((sum, sender) => sum + sender.count, 0);
-	// A delivery without a sender counts toward the total, but we don't
-	// know how many distinct senders those deliveries represent.
-	const unidentified =
-		remaining > rest.reduce((sum, sender) => sum + sender.count, 0);
-	return { count, top, rest, remaining, unidentified };
+	const remaining = rest.reduce((sum, sender) => sum + sender.count, 0);
+	// Prompts typed in a terminal, for example, carry no sender.
+	const unnamed = Math.max(
+		0,
+		count - known.reduce((sum, sender) => sum + sender.count, 0),
+	);
+	return { count, top, rest, remaining, unnamed };
 }
 
 export function loadSenderRows(fact: AgentLoadV1) {
 	const groups = senderGroups(fact, 3);
 	if (!groups) return [];
-	const { top, rest, remaining, unidentified } = groups;
+	const { top, rest, remaining, unnamed } = groups;
 	const rows = top.map(({ kind, name, count }) => ({
 		label: kind === "person" ? t("team.personal.you") : name,
 		count,
 	}));
 	if (remaining > 0) {
-		const label = unidentified
-			? t("agents.compaction.othersUnknown")
-			: rest.length === 1
+		const label =
+			rest.length === 1
 				? t("agents.compaction.oneOtherLabel")
 				: t("agents.compaction.othersLabel", { count: rest.length });
 		rows.push({ label, count: remaining });
 	}
+	if (unnamed)
+		rows.push({ label: t("agents.compaction.noSenderLabel"), count: unnamed });
 	return rows;
 }
 
 export function loadSenders(fact: AgentLoadV1) {
 	const groups = senderGroups(fact, 2);
 	if (!groups) return;
-	const { count, top, rest, remaining, unidentified } = groups;
+	const { count, top, rest, remaining, unnamed } = groups;
 	const parts = top.map((sender) =>
 		sender.kind === "person"
 			? t("agents.compaction.you", { count: sender.count })
@@ -97,9 +99,7 @@ export function loadSenders(fact: AgentLoadV1) {
 					count: sender.count,
 				}),
 	);
-	if (unidentified) {
-		parts.push(t("agents.compaction.fromOthers", { count: remaining }));
-	} else if (rest.length) {
+	if (rest.length) {
 		const includesPerson = rest.some((sender) => sender.kind === "person");
 		parts.push(
 			t(
@@ -117,13 +117,16 @@ export function loadSenders(fact: AgentLoadV1) {
 			),
 		);
 	}
-	const [a, b, c] = parts;
-	if (!a) return;
-	const sources = c
-		? t("agents.compaction.three")
-		: b
-			? t("agents.compaction.two")
-			: "{a}";
+	if (!parts.length) return;
+	if (unnamed) parts.push(t("agents.compaction.noSender", { count: unnamed }));
+	const [a, b, c, d] = parts;
+	const sources = d
+		? t("agents.compaction.four")
+		: c
+			? t("agents.compaction.three")
+			: b
+				? t("agents.compaction.two")
+				: "{a}";
 	const template =
 		fact.line === "messages"
 			? t("agents.compaction.sources", { sources })
@@ -137,10 +140,9 @@ export function loadSenders(fact: AgentLoadV1) {
 	// Keep each sender with its count and the comma after it. Split the
 	// translation before inserting names so punctuation or braces in a name are
 	// always literal.
-	return template.split(/(\{[abc]\}[^\s{]*)/).map((part) => {
+	return template.split(/(\{[abcd]\}[^\s{]*)/).map((part) => {
 		const slot = part.slice(0, 3);
-		const value =
-			slot === "{a}" ? a : slot === "{b}" ? b : slot === "{c}" ? c : undefined;
+		const value = { "{a}": a, "{b}": b, "{c}": c, "{d}": d }[slot];
 		return value ? { slot, text: value + part.slice(3) } : { text: part };
 	});
 }

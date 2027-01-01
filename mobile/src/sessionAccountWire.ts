@@ -93,6 +93,8 @@ type SessionAccountOutcomeKind =
 /** The computer's answer to an account read or switch. A refusal is a result. */
 export interface SessionAccountOutcome {
   outcome: SessionAccountOutcomeKind;
+  /** The session these accounts belong to, when the computer names it. */
+  session_id?: string | null;
   accounts: SessionAccountChoice[];
   detail: string | null;
   code: string | null;

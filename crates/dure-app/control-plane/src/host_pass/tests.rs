@@ -38,7 +38,11 @@ pub(crate) struct FakeHosts {
 
 impl FakeHosts {
     pub(crate) async fn new() -> Self {
-        let (root, mut state) = crate::service_fixture::goal_runtime_fixture().await;
+        let (root, state) = crate::service_fixture::goal_runtime_fixture().await;
+        Self::with_backend(root, state).await
+    }
+
+    pub(crate) async fn with_backend(root: TempDir, mut state: ServiceState) -> Self {
         let receipt = root.path().join("probe-receipt.json");
         let calls = root.path().join("probe-calls");
         let inspected = root.path().join("show-calls");
@@ -480,7 +484,7 @@ pub(crate) fn resting(revision: u32) -> Value {
 }
 
 /// An agent state at work.
-fn working() -> Value {
+pub(crate) fn working() -> Value {
     let mut state = resting(2);
     state["activity"] = "working".into();
     state
@@ -592,6 +596,47 @@ fn woken(wakes: &mut tokio::sync::mpsc::UnboundedReceiver<AgentIdV1>) -> Vec<Str
     std::iter::from_fn(|| wakes.try_recv().ok())
         .map(|agent_id| agent_id.as_str().to_owned())
         .collect()
+}
+
+#[tokio::test]
+async fn a_host_can_be_working_without_a_running_foreground_turn() {
+    let hosts = FakeHosts::new().await;
+    let agent_id = hosts.add("a", OTHER).await;
+    let authority = hosts
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let read = |mut reported: Value| {
+        reported["terminal_epoch"] = json!(authority.terminal_epoch);
+        HostReading {
+            agent_id: agent_id.clone(),
+            authority: authority.clone(),
+            runtime: serde_json::from_value(reported.clone()).unwrap(),
+            reported,
+        }
+    };
+
+    let mut state = working();
+    state["background_work"] = true.into();
+    let background = read(state.clone());
+    assert!(background.runtime.has_background_work());
+    assert!(background.working());
+    assert!(!background.turn_running());
+
+    state["background_work"] = false.into();
+    assert!(read(state.clone()).turn_running());
+    assert!(!read(resting(3)).turn_running());
+
+    let mut approval = state.clone();
+    approval["attention"] = "approval_required".into();
+    approval["attention_id"] = "attention-1".into();
+    assert!(!read(approval).turn_running());
+
+    state["lifecycle"] = "exited".into();
+    assert!(!read(state).turn_running());
 }
 
 #[tokio::test]

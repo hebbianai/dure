@@ -1,6 +1,10 @@
 //! A bounded read on the host that holds the login. Shared session
 //! directories carry no account identity: only Dure's bindings can supply it.
 mod combined;
+#[cfg(test)]
+#[path = "by_agent/compaction_tests.rs"]
+mod compaction_tests;
+mod compactions;
 
 use crate::{BackendDispatchError, ServiceState};
 use dure_app::ProviderCredentialProfileStore;
@@ -303,7 +307,13 @@ fn window(
         "resumable":resumable, "rows":rows.into_values().collect::<Vec<_>>()
     });
     if let Some(combined) = combined {
-        answer["agents"] = combined.finish();
+        // Partial scans can omit the intervening call or boundary.
+        let details = if complete {
+            compactions::measure(scan, histories, from..=to)
+        } else {
+            BTreeMap::new()
+        };
+        answer["agents"] = combined.finish(details);
     }
     if account.is_some() {
         answer["unknownAccountCalls"] = json!(unknown_account_calls);
@@ -804,6 +814,7 @@ mod tests {
             uncertain: false,
         };
         let scan = Scan {
+            compactions: BTreeMap::new(),
             calls: vec![
                 call("other", "home"),
                 call("another", "home"),

@@ -256,8 +256,8 @@ export function ManagedAgentRecoveryBar({
 		});
 	};
 
-	// The pane header's Refresh (resume this exact conversation on a new Host)
-	// is one authority shared by its menu, the CLI and this notice.
+	// The recovery button uses the pane's named refresh action to restart
+	// this exact conversation.
 	const refreshHost = async () => {
 		await runRecovery(async () => {
 			const result = await invokePaneAction(panelId, "refresh");
@@ -314,7 +314,7 @@ export function ManagedAgentRecoveryBar({
 						disabled={actionDisabled || !refreshConversationId}
 						onClick={() => void refreshHost()}
 					>
-						<RefreshCw className="size-3" /> {t("common.refresh")}
+						<RefreshCw className="size-3" /> {t("agents.restart.action")}
 					</Button>
 				}
 			>

@@ -201,17 +201,223 @@ fn the_record_of_removed_profiles_is_made_private_again() {
 }
 
 #[tokio::test]
-async fn a_server_is_refused_with_the_reason() {
-    let selected = ssh_selected(ProfileEndpoint::Tcp {
+async fn a_missing_ssh_and_an_alias_are_refused_with_what_to_do() {
+    let mut selected = ssh_selected(ProfileEndpoint::Tcp {
         host: "127.0.0.1".into(),
         port: 1,
     });
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let auth = ProfileAuth::IdentityFile {
+        reference: "credential-profile:a".into(),
+    };
+    selected.profile.auth = auth.clone();
     let config = RuntimeConfig::default();
-    let refused = PersistentConnection::connect(&selected, &config, deadline);
-    let refused = refused.await.err().unwrap();
-    assert_eq!(refused.code(), "backend_transport_ssh_unsupported");
-    assert!(refused.message().contains("can't connect to servers"));
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    assert_eq!(config.ssh_command, system.join(r"System32\OpenSSH\ssh.exe"));
+    assert!(config.ssh_command.is_file());
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = write_ssh_reference_fixture(root.path());
+    let references = |alias: Option<&str>| {
+        let known_hosts = paths["__KNOWN_HOSTS_A__"].clone();
+        let key = paths["__IDENTITY_A__"].clone();
+        ssh_references::from_paths(&auth, known_hosts, Some(key), alias.map(Into::into)).unwrap()
+    };
+    let missing = RuntimeConfig {
+        ssh_command: root.path().join("ssh.exe"),
+        ..config
+    };
+    for (alias, code, says) in [
+        (
+            None,
+            "backend_transport_ssh_unavailable",
+            "Optional features",
+        ),
+        (
+            Some("work"),
+            "backend_transport_ssh_route_unsupported",
+            "SSH config alias",
+        ),
+    ] {
+        selected.ssh_references = Some(references(alias));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let refused = PersistentConnection::connect(&selected, &missing, deadline).await;
+        let refused = refused.err().unwrap();
+        assert_eq!(refused.code(), code);
+        assert!(refused.message().contains(says), "{refused:?}");
+    }
+}
+
+/// `ssh -G` says how it read what it was given.
+#[test]
+fn windows_ssh_reads_the_key_and_the_host_keys_under_any_name() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("a b 50% 키&(");
+    std::fs::create_dir(&folder).unwrap();
+    let paths = write_ssh_reference_fixture(&folder);
+    let auth = ProfileAuth::IdentityFile {
+        reference: "credential-profile:a".into(),
+    };
+    let key = paths["__IDENTITY_A__"].clone();
+    let references =
+        ssh_references::from_paths(&auth, paths["__KNOWN_HOSTS_A__"].clone(), Some(key), None)
+            .unwrap();
+    let pinned = ssh_references::pin(&references, None, |_| {}).unwrap();
+    let identity = pinned.identity_file().unwrap();
+    assert!(!identity.to_str().unwrap().starts_with(r"\\?\"));
+    let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 1,
+    });
+    selected.profile.auth = auth;
+    // The copy has a plain name in a temporary folder, which may have any.
+    let known_hosts = &paths["__KNOWN_HOSTS_A__"];
+    let arguments = ssh_arguments(&selected, known_hosts, Some(identity), None).unwrap();
+    let shown = Command::new(RuntimeConfig::default().ssh_command)
+        .arg("-G")
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(shown.status.success(), "{shown:?}");
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    for (name, path) in [
+        ("identityfile", identity),
+        ("userknownhostsfile", known_hosts),
+    ] {
+        let value = shown.lines().find_map(|line| line.strip_prefix(name));
+        let plain = path.to_str().unwrap().replace('\\', "/");
+        // Before `%` is expanded or after it, by version.
+        let value = value.unwrap().trim().replace("%%", "%");
+        assert_eq!(value, plain);
+    }
+    assert!(windows_option_path(r"C:\${HOME}\key").is_none());
+}
+
+/// As Windows' own `ssh` has it: whatever others may do with a key, it isn't
+/// used, and the sentence names the file and the command that closes it.
+#[test]
+fn a_key_others_can_open_is_named_with_the_command_that_closes_it() {
+    let root = tempfile::tempdir().unwrap();
+    let key = root.path().join("it's Jay\u{2019}s $key");
+    std::fs::write(&key, "made up\n").unwrap();
+    let read = || ssh_references::material_identity_with_hook(key.clone(), || {});
+    read().unwrap();
+    for rights in ["R", "W", "RA"] {
+        grant_everyone(&key, &format!("({rights})"));
+        let refused = read().unwrap_err();
+        assert_eq!(refused.code(), "backend_transport_reference_unavailable");
+        assert!(refused.message().contains(key.to_str().unwrap()));
+        assert!(!refused.message_without_route().contains("$key"));
+        let (_, command) = refused.message().split_once("then try again: ").unwrap();
+        let ran = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", command])
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        read().unwrap();
+    }
+    // `ssh` takes one that the Administrators group owns.
+    for_administrators(&key);
+    read().unwrap();
+}
+
+/// A refused login names a default key that `ssh` passed over, and of a link
+/// the file behind it.
+#[test]
+fn a_default_key_that_ssh_passes_over_is_named() {
+    let home = tempfile::tempdir().unwrap();
+    let ssh = home.path().join(".ssh");
+    std::fs::create_dir(&ssh).unwrap();
+    let key = ssh.join("id_ed25519");
+    std::fs::write(&key, "made up\n").unwrap();
+    assert!(crate::ssh::passed_over_default_key(home.path()).is_none());
+    grant_everyone(&key, "(R)");
+    let named = || crate::ssh::passed_over_default_key(home.path()).unwrap();
+    assert!(named().message().contains(r".ssh\id_ed25519"));
+
+    let behind = home.path().join("kept elsewhere");
+    std::fs::rename(&key, &behind).unwrap();
+    // An ordinary account can't make such a link.
+    if std::os::windows::fs::symlink_file(&behind, &key).is_ok() {
+        let message = named().message().to_owned();
+        assert!(message.contains("kept elsewhere"), "{message}");
+        assert!(!message.contains("id_ed25519"), "{message}");
+    }
+}
+
+/// `ssh` asks the agent that `SSH_AUTH_SOCK` names, and only without one
+/// Windows' own.
+#[tokio::test]
+async fn an_agent_is_looked_for_where_ssh_asks_it() {
+    let runs = |address: &str| crate::ssh::agent_runs(Some(address.as_ref()));
+    let pipe = pipe();
+    let address = pipe.to_str().unwrap();
+    assert!(!runs(address));
+    let _agent = tokio::net::windows::named_pipe::ServerOptions::new()
+        .create(&pipe)
+        .unwrap();
+    assert!(runs(address));
+    assert!(runs(&address.replace('\\', "/")));
+    assert!(!runs("/tmp/ssh-made-up/agent.1"));
+}
+
+/// A home folder on a company's server resolves to the long form of a network
+/// path, which `ssh` can't take. The key is read under its plain name.
+#[test]
+fn a_key_on_a_network_drive_reaches_ssh_under_its_plain_name() {
+    let root = tempfile::tempdir().unwrap();
+    let local = ssh_references::plain_path(&root.path().canonicalize().unwrap());
+    let shared = format!(
+        r"\\localhost\{}",
+        local.to_str().unwrap().replacen(':', "$", 1)
+    );
+    // Only an administrator reaches this computer's drives that way.
+    let Ok(resolved) = std::fs::canonicalize(&shared) else {
+        return;
+    };
+    assert!(resolved.to_str().unwrap().starts_with(r"\\?\UNC\"));
+    let plain = ssh_references::plain_path(&resolved);
+    assert_eq!(plain, Path::new(&shared));
+    let keygen = RuntimeConfig::default()
+        .ssh_command
+        .with_file_name("ssh-keygen.exe");
+    let key = local.join("id");
+    let made = Command::new(&keygen)
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&key)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let option = windows_option_path(plain.join("id").to_str().unwrap()).unwrap();
+    let read = Command::new(&keygen)
+        .args(["-y", "-f", option.trim_matches('"')])
+        .output()
+        .unwrap();
+    assert!(read.status.success(), "{read:?}");
+}
+
+/// What the CLI writes gets the list of Dure's folder, which others may read.
+#[test]
+fn host_keys_the_command_line_pinned_are_closed_and_taken() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("dure");
+    dure_private_files::create_private_directory(&root).unwrap();
+    let paths = write_ssh_reference_fixture(&root);
+    grant_everyone(&root, "(OI)(CI)RX");
+    let pins = &paths["__KNOWN_HOSTS_A__"];
+    std::fs::remove_file(pins).unwrap();
+    std::fs::write(pins, "server ssh-ed25519 AAAA\n").unwrap();
+    let entry = || dure_private_files::Entry::at(pins).unwrap();
+    assert!(!entry().owner_only());
+    let no_other = ssh_references::Compatibility {
+        profile_id: None,
+        known_hosts_file: None,
+        identity_file: None,
+    };
+    let trust = ProfileTrust::KnownHosts {
+        reference: "known-hosts-profile:remote-a".into(),
+    };
+    ssh_references::resolve(&root, "remote-a", &ProfileAuth::SshAgent, &trust, no_other).unwrap();
+    assert!(entry().owner_only());
 }
 
 /// Gives `path` to the Administrators group, as a program running as

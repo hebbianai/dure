@@ -135,6 +135,7 @@ pub(super) async fn give(
     give: SendFirst,
     kept: Option<Kept>,
     request_id: &str,
+    latest_start_ms: Option<i64>,
 ) -> Result<Value, BackendDispatchError> {
     let SendFirst {
         target,
@@ -147,14 +148,15 @@ pub(super) async fn give(
     }
     let (opened, home) = opened(state, None).await?;
     let agent = resolve(state, &target).await.map(|(agent, _)| agent);
-    let entry = match &agent {
-        Some(agent) => match kept_entry(state, agent, kept).await {
-            Ok(entry) => entry,
+    let origin = match &agent {
+        Some(agent) => match origin(state, agent, kept, latest_start_ms).await {
+            Ok(origin) => origin,
             Err(reason) => return Ok(declined(reason)),
         },
         None if kept.is_some() => return Ok(declined(SecretRefusal::TargetUnavailable)),
-        None => None,
+        None => Origin::default(),
     };
+    let entry = origin.entry.clone();
     let conversation = target.conversation;
     let accepted = |seq: u64| {
         json!({
@@ -175,11 +177,15 @@ pub(super) async fn give(
         Post {
             agent,
             conversation: conversation.clone(),
-            id: submission_id("offer", request_id)?,
+            id: if latest_start_ms.is_some() {
+                server::offer_id(request_id)?
+            } else {
+                submission_id("offer", request_id)?
+            },
             label: label.clone(),
             source: protocol::Source::Computer {},
             deadline_ms,
-            entry,
+            origin,
         },
     )
     .await?;
@@ -194,7 +200,7 @@ pub(super) async fn give(
                     target.agent_id.as_str(),
                     Some(&label),
                     deadline_ms,
-                    value.text(),
+                    (value.text(), entry.as_ref()),
                 ) {
                     Repeat::Pending | Repeat::Gone => unknown(seq),
                     Repeat::Same => accepted(seq),
@@ -225,7 +231,7 @@ pub(super) struct Post {
     pub(super) label: String,
     pub(super) source: protocol::Source,
     pub(super) deadline_ms: Option<i64>,
-    pub(super) entry: Option<EntryId>,
+    pub(super) origin: Origin,
 }
 
 pub(super) async fn stage(
@@ -239,7 +245,7 @@ pub(super) async fn stage(
         label,
         source,
         deadline_ms,
-        entry,
+        origin,
     }: Post,
 ) -> Result<Offered<Slot>, BackendDispatchError> {
     #[cfg(test)]
@@ -272,7 +278,7 @@ pub(super) async fn stage(
                     given_at_ms: 0,
                     deadline,
                     record_end: deadline.map(|_| record(message.id.clone())),
-                    entry,
+                    origin,
                     state: Holding::Pending(id),
                 })?;
                 Ok((slot, phone_name))

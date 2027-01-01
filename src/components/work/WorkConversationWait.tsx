@@ -10,12 +10,14 @@ import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { saidUnreachable } from "@/lib/platform/backendStatus";
 import { useBackendStarting, usePreviousBackendStore, useReadAtBackendStart } from "@/lib/platform/previousBackend";
+import { useComposerDrafts, writeFirstPlace } from "@/lib/team/composerDrafts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { backendWaitWords, type ConversationWait, conversationWait, READ_DEADLINE_MS } from "@/lib/work/conversationWait";
 import { workRowKeyOf } from "@/lib/work/agentInWork";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { workRowBox } from "@/lib/work/workRowBox";
 import { writesToWorkTerminal } from "@/lib/work/writeWorkTerminal";
+import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 
 /** Whether `ms` passed since this showed, or since `from` last changed. */
 function usePassed(ms: number, from: unknown): boolean {
@@ -86,7 +88,7 @@ export function WorkConversationEmpty({ profile }: { profile: string }) {
  * own prompt share the same composer shell. Focus the one that opens. */
 export function WorkFirstBox({ agent: { app, profile, id }, work, write }: {
 	agent: WorkListAgent;
-	work: ReactNode;
+	work(startMessage?: () => void): ReactNode;
 	write(terminal: boolean): ReactNode;
 }) {
 	const { runtime } = useNativeAgentResponseState(app);
@@ -94,6 +96,11 @@ export function WorkFirstBox({ agent: { app, profile, id }, work, write }: {
 	const terminal = writesToWorkTerminal(app);
 	const finding = useFindWorkConversation(profile, id, terminal);
 	const key = workRowKeyOf(app);
+	// Restore a Work draft on row entry. Once chosen, keep its destination
+	// even if the session switches from Chat to Terminal while typing.
+	const [writing, setWriting] = useState<boolean>(() =>
+		useComposerDrafts.getState().drafts.get(writeFirstPlace(profile, id))?.directOnly ?? false,
+	);
 	const requested = useWorkConversationStore((state) => state.compose === key);
 	const focus = useCallback((field: HTMLTextAreaElement) => {
 		const store = useWorkConversationStore.getState();
@@ -102,9 +109,15 @@ export function WorkFirstBox({ agent: { app, profile, id }, work, write }: {
 		store.composerFocused(key);
 	}, [key]);
 	if (finding) return <WorkConversationWait profile={profile} onAgain={finding} />;
+	const chat = agentSessionWindowTarget(app)?.kind === "chat";
+	const startMessage = () => {
+		setWriting(true);
+		useWorkConversationStore.getState().requestComposer(key);
+	};
+	const showSession = !writing && workRowBox({ written: false, app }, runtime) === "agentWork";
 	return (
 		<ComposerFocus.Provider value={requested ? focus : undefined}>
-			{workRowBox({ written: false, app }, runtime) === "agentWork" ? work : write(terminal)}
+			{showSession ? work(chat ? startMessage : undefined) : write(terminal)}
 		</ComposerFocus.Provider>
 	);
 }

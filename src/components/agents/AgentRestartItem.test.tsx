@@ -62,7 +62,7 @@ beforeEach(() => {
 		projects: [
 			{ id: "project-1", name: "repo", path: "/repo", kind: "local" } as never,
 		],
-		agentActivity: {},
+		agentActivity: { [agent.id]: "waiting" },
 		agentRuntimeLaunchPresentation: {},
 	});
 	useBackendCompatibilityStore.setState({
@@ -81,6 +81,14 @@ afterEach(() => {
 });
 
 describe("an agent menu's Restart", () => {
+	it("offers the run alone while the row has no pane", () => {
+		useStore.setState({ agentActivity: { [agent.id]: "working" } });
+		show();
+		expect(entry()).toBe("이번 턴이 끝나면 다시 시작");
+		act(() => useStore.setState({ agentActivity: { [agent.id]: "waiting" } }));
+		expect(entry()).toBe("다시 시작");
+	});
+
 	it.each(["applying", "unavailable"] as const)("names the restart action for %s without a status warning", (state) => {
 		useStore.setState({
 			agentRuntimeLaunchPresentation: {
@@ -172,7 +180,7 @@ describe("an agent menu's Restart", () => {
 		);
 		expect(entry()).toBeUndefined();
 		act(() => useStore.setState({ agentRuntimeRepair: {} }));
-		expect(entry()).toBe(t("agents.restart.action"));
+		expect(entry()).toBe("이번 턴이 끝나면 다시 시작");
 		act(() => {
 			useBackendCompatibilityStore.setState({ localBackend: null });
 		});

@@ -83,10 +83,7 @@ async function press(key: string) {
 }
 
 beforeEach(() => {
-	useStore.setState((state) => ({
-		chatDrafts: {},
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" },
-	}));
+	useStore.setState({ chatDrafts: {} });
 	const prototype = window.Element.prototype;
 	prototype.hasPointerCapture ??= () => false;
 	prototype.setPointerCapture ??= () => {};
@@ -151,10 +148,8 @@ describe("ChatComposer slash commands", () => {
 		// The open menu is modal: it hides the rest of the pane from queries.
 		expect(input.value).toBe("");
 		expect(
-			screen
-				.getByRole("combobox", { name: t("agents.chat.modelLabel"), hidden: true })
-				.getAttribute("aria-expanded"),
-		).toBe("true");
+			screen.getByRole("searchbox", { name: t("work.launch.search") }),
+		).toBeTruthy();
 	});
 
 	it("starts a new conversation for /clear, shadowing the provider's own /clear", async () => {

@@ -24,12 +24,25 @@ describe("a notice and a composer on screen", () => {
 			"ResizeObserver",
 			class {
 				tell: () => void;
+				observed = new Set<Element>();
 				constructor(told: (entries: unknown[]) => void) {
-					this.tell = () => told([]);
+					// As a browser does, it reports each element it observes with
+					// its size; @floating-ui/dom 1.8.1 updates only for those.
+					this.tell = () =>
+						told(
+							[...this.observed].map((target) => ({
+								target,
+								contentRect: target.getBoundingClientRect(),
+							})),
+						);
 					resized.add(this.tell);
 				}
-				observe() {}
-				unobserve() {}
+				observe(element: Element) {
+					this.observed.add(element);
+				}
+				unobserve(element: Element) {
+					this.observed.delete(element);
+				}
 				disconnect() {
 					resized.delete(this.tell);
 				}

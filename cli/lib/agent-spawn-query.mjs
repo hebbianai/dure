@@ -1,5 +1,6 @@
+import { sameConversationFork, validConversationFork } from "./contracts/agent-spawn-fork.mjs";
 import { WAKE_POLICY } from "./inbox-wake-policy.mjs";
-import { previewRequest, AGENT_SPAWN_QUERY_SCHEMA_VERSION, createPreviewWait, DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, MAX_AGENT_SPAWN_DEADLINE_MS } from "./agent-spawn-preview.mjs";
+import { requestPreview, previewRequest, AGENT_SPAWN_QUERY_SCHEMA_VERSION, createPreviewWait, DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, MAX_AGENT_SPAWN_DEADLINE_MS } from "./agent-spawn-preview.mjs";
 import { spawnFailureDetail } from "./agent-spawn-refusals.mjs";
 import { startHandle, startPayload, startRequest, launchSupport } from "./agent-start-query.mjs";
 import {
@@ -258,20 +259,10 @@ function validAgentNameSupplied(value) {
 }
 
 function validNormalizedRequest(value) {
-  const setupKeys = value?.setupCommand === undefined ? [] : ["setupCommand"];
-  const executionProfileKeys = value?.executionProfile === undefined
-    ? []
-    : ["executionProfile"];
-  const providerConversationKeys = value?.providerConversationRef === undefined
-    ? []
-    : ["providerConversationRef"];
-  const modelKeys = value?.model === undefined ? [] : ["model"];
-  const effortKeys = value?.effort === undefined ? [] : ["effort"];
-  const interactionKeys = value?.interactionPreference === undefined
-    ? []
-    : ["interactionPreference"];
-  const recordedKeys = ["parent", "parentAgent", "parentClient", "sendDelivery", "agentNameSupplied"]
-    .filter((key) => value?.[key] !== undefined);
+  const recordedKeys = [
+    "executionProfile", "providerConversationRef", "providerConversationFork", "model", "effort", "setupCommand",
+    "interactionPreference", "parent", "parentAgent", "parentClient", "sendDelivery", "agentNameSupplied",
+  ].filter((key) => value?.[key] !== undefined);
   return (
     exactKeys(value, [
       "schemaVersion",
@@ -280,14 +271,8 @@ function validNormalizedRequest(value) {
       "providerId",
       "agentName",
       "worktree",
-      ...providerConversationKeys,
       "permissionMode",
       "promptDigest",
-      ...executionProfileKeys,
-      ...setupKeys,
-      ...modelKeys,
-      ...effortKeys,
-      ...interactionKeys,
       ...recordedKeys,
     ]) &&
     validRequestFields(value) &&
@@ -330,7 +315,7 @@ function validPreviewRequest(value, newAgent) {
       ...conversationKeys,
       "promptDigest",
       ...setupKeys,
-      ...["model", "effort", "executionProfile", "parent", "parentAgent", "parentClient", "parentClaim", "sendDelivery",
+      ...["model", "effort", "workLevel", "executionProfile", "parent", "parentAgent", "parentClient", "parentClaim", "sendDelivery",
         "agentNameSupplied"].filter((key) => value[key] !== undefined),
     ]) &&
     (value.providerConversationRef === undefined ||
@@ -461,6 +446,7 @@ function validPlan(value) {
     ROOT_ID.test(value.authority.rootId) &&
     REPOSITORY_ID.test(value.authority.repositoryId) &&
     validNormalizedRequest(value.request) &&
+    validConversationFork(value.request, launch?.interactionProfile) &&
     value.request.projectId === value.authority.projectId &&
     isDureDomainIdV1(value.agentId) &&
     isDureDomainIdV1(value.workspaceId) &&
@@ -546,6 +532,7 @@ function validStageInputs(value) {
         "runtime_kind_id",
         "provider_id",
         ...providerConversationKeys,
+        ...(value.provider_conversation_fork === undefined ? [] : ["provider_conversation_fork"]),
         "permission_mode",
         ...setupKeys,
         ...modelKeys,
@@ -774,6 +761,7 @@ function stageInputsMatchPlan(inputs, plan, completed) {
       inputs.provider_id === plan.request.providerId &&
       (inputs.provider_conversation_ref ?? null) ===
         (plan.request.providerConversationRef ?? null) &&
+      sameConversationFork(plan.request.providerConversationFork, inputs.provider_conversation_fork) &&
       inputs.permission_mode === plan.request.permissionMode &&
       inputs.model === plan.request.model &&
       inputs.effort === plan.request.effort &&
@@ -1180,7 +1168,7 @@ export async function collectAgentSpawnQuery({
   accountChoice, unattended = false, startedByAgent,
   projectId,
   projectPath,
-  providerId,
+  providerId, workLevel,
   agentName,
   agentNameSupplied = false,
   worktree,
@@ -1222,7 +1210,7 @@ export async function collectAgentSpawnQuery({
       ? previewRequest({
           projectId,
           projectPath,
-          providerId,
+          providerId, workLevel,
           agentName: newAgent ? startHandle(agentName) : agentName ?? "agent",
           agentNameSupplied: newAgent || nameSuppliedRecorded,
           worktree,
@@ -1309,8 +1297,6 @@ export async function collectAgentSpawnQuery({
   // Both previews journal at most one plan per key. Only prepareOnly: true
   // makes start return before it keeps the note, creates a folder or launches.
   const isPreview = operation === "agent_spawn.preview" || (operation === "agent_spawn.start" && body.prepareOnly === true);
-  // Only preparation may exceed the profile deadline. Launch still uses the original profile.
-  const target = isPreview ? { ...profile, deadlineMs: effectiveDeadlineMs } : profile;
   const options = {
     ...backend.transportOptions,
     deadlineMs: effectiveDeadlineMs,
@@ -1320,10 +1306,10 @@ export async function collectAgentSpawnQuery({
     envelope.body = { ...body, notifyBatchMs };
     envelope.requiredCapabilities = [...envelope.requiredCapabilities, WAKE_POLICY];
   }
-  const send = () => requestBackend(target, envelope, options);
   let response;
   try {
-    response = isPreview ? await previewWait.waitFor(send, { retry: deadlineMs === undefined }) : await send();
+    response = isPreview ? await requestPreview(previewWait, requestBackend, profile, envelope, options, deadlineMs === undefined)
+      : await requestBackend(profile, envelope, options);
   } catch (error) {
     const report = failure(error);
     if (isPreview) report.error = previewWait.timeout(report.error) ?? report.error;
@@ -1354,6 +1340,7 @@ export async function collectAgentSpawnQuery({
     receipt: parsed.receipt,
     ...(permission ? { permission } : {}),
     ...(parsed.accountNotice ? { accountNotice: parsed.accountNotice } : {}),
+    ...(parsed.providerNotice ? { providerNotice: parsed.providerNotice } : {}),
     ...(parsed.place ? { place: parsed.place, conversation: parsed.conversation } : {}),
     ...(parsed.presentationProject ? { presentationProject: parsed.presentationProject } : {}),
     ...(parsed.startFolder !== undefined ? { startFolder: parsed.startFolder } : {}),

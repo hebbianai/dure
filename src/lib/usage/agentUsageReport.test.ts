@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+	type AccountUsageByAgentProvider,
 	type AccountUsageByAgentSnapshot,
 	accountUsageForkShare,
 	accountUsageModelShare,
 	accountUsageTokens,
 	parseAccountUsageByAgentSnapshot,
 } from "../../../cli/lib/contracts/account-usage-by-agent.mjs";
-import { buildAgentUsageReport, missingWindowMetric } from "./agentUsageReport";
+import {
+	buildAgentUsageReport,
+	formatCompactionElapsedMs,
+	missingWindowMetric,
+} from "./agentUsageReport";
 
 const HOUR = 3_600_000;
 const TO = 1_767_398_400_000;
@@ -341,5 +346,191 @@ describe("buildAgentUsageReport", () => {
 		expect(report.agents[0].hasSplit).toBe(true);
 		expect(report.agents[0].models).toEqual([]);
 		expect(report.agents[0].logins).toHaveLength(1);
+	});
+
+	it("keeps older reports without compaction unaffected", () => {
+		const claude: AccountUsageByAgentProvider = "claude";
+		const model = {
+			providerId: claude,
+			model: "model-alpha",
+			modelTokens: 60,
+			...breakdown([4, 48, 4, 4, 4]),
+		};
+		const snapshot: AccountUsageByAgentSnapshot = {
+			fromMs: FROM,
+			toMs: TO,
+			complete: true,
+			resumable: false,
+			rows: [
+				{
+					providerId: claude,
+					accountId: "login-a",
+					agentId: "agent-1234567890abcdef",
+					agentName: "Finch",
+					...breakdown([4, 48, 4, 4, 4]),
+					firstAtMs: FROM + 100,
+					lastAtMs: TO - 100,
+					uncertain: false,
+				},
+			],
+			agents: [
+				{
+					agentId: "agent-1234567890abcdef",
+					agentName: "Finch",
+					loginCount: 1,
+					uncertain: false,
+					models: [model],
+				},
+			],
+		};
+
+		const report = buildAgentUsageReport(snapshot);
+		expect(report.agents[0].models[0].currentCompaction).toBeNull();
+		expect(report.agents[0].models[0].previousCompaction).toBeNull();
+	});
+
+	it("carries per-model compaction in both periods from the shared parser and keeps missing detail null", () => {
+		const raw = {
+			schemaVersion: 1,
+			fromMs: FROM,
+			toMs: TO,
+			complete: true,
+			resumable: false,
+			rows: [
+				{
+					providerId: "claude",
+					accountId: "login-a",
+					agentId: "agent-1234567890abcdef",
+					agentName: "Finch",
+					...breakdown([4, 48, 4, 4, 4]),
+					firstAtMs: FROM + 100,
+					lastAtMs: TO - 100,
+					uncertain: false,
+				},
+			],
+			agents: [
+				{
+					agentId: "agent-1234567890abcdef",
+					agentName: "Finch",
+					loginCount: 1,
+					uncertain: false,
+					models: [
+						{
+							providerId: "claude",
+							model: "model-alpha",
+							modelTokens: 60,
+							...breakdown([4, 48, 4, 4, 4]),
+							compaction: {
+								count: 4,
+								paired: 3,
+								medianBeforeTokens: 245_000,
+								medianAfterTokens: 88_000,
+								intervals: 3,
+								medianIntervalMs: 2_700_000,
+								futureExtraField: "ignored",
+							},
+						},
+						{
+							providerId: "codex",
+							model: "model-beta",
+							modelTokens: 40,
+							...breakdown([2, 20, 10, null, 10]),
+						},
+					],
+				},
+			],
+			previous: {
+				fromMs: PREV_FROM,
+				toMs: PREV_TO,
+				complete: true,
+				resumable: false,
+				rows: [
+					{
+						providerId: "claude",
+						accountId: "login-a",
+						agentId: "agent-1234567890abcdef",
+						agentName: "Finch",
+						...breakdown([3, 36, 12, 6, 6]),
+						firstAtMs: PREV_FROM + 100,
+						lastAtMs: PREV_TO - 100,
+						uncertain: false,
+					},
+				],
+				agents: [
+					{
+						agentId: "agent-1234567890abcdef",
+						agentName: "Finch",
+						loginCount: 1,
+						uncertain: false,
+						models: [
+							{
+								providerId: "claude",
+								model: "model-alpha",
+								modelTokens: 60,
+								...breakdown([3, 36, 12, 6, 6]),
+								compaction: {
+									count: 2,
+									paired: 0,
+									medianBeforeTokens: null,
+									medianAfterTokens: null,
+									intervals: 1,
+									medianIntervalMs: 5_400_000,
+								},
+							},
+						],
+					},
+				],
+			},
+		};
+
+		const snapshot = parseAccountUsageByAgentSnapshot(raw, {
+			compare: true,
+			models: "optional",
+		});
+		expect(snapshot).not.toBeNull();
+		if (!snapshot) throw new Error("Expected parsed snapshot");
+		const report = buildAgentUsageReport(snapshot);
+		const finch = report.agents[0];
+
+		const sonnet = finch.models.find((m) => m.model === "model-alpha");
+		expect(sonnet?.currentCompaction).toEqual({
+			count: 4,
+			paired: 3,
+			medianBeforeTokens: 245_000,
+			medianAfterTokens: 88_000,
+			intervals: 3,
+			medianIntervalMs: 2_700_000,
+		});
+		expect(sonnet?.previousCompaction).toEqual({
+			count: 2,
+			paired: 0,
+			medianBeforeTokens: null,
+			medianAfterTokens: null,
+			intervals: 1,
+			medianIntervalMs: 5_400_000,
+		});
+
+		const beta = finch.models.find((m) => m.model === "model-beta");
+		expect(beta?.currentCompaction).toBeNull();
+		expect(beta?.previous).toBeNull();
+		expect(beta?.previousCompaction).toBeNull();
+	});
+});
+
+describe("formatCompactionElapsedMs", () => {
+	it("formats elapsed durations across second, minute, hour, and day boundaries in English and Korean", () => {
+		expect(formatCompactionElapsedMs(0, "en")).toBe("0 sec");
+		expect(formatCompactionElapsedMs(45_000, "en")).toBe("45 sec");
+		expect(formatCompactionElapsedMs(59_600, "en")).toBe("1 min");
+		expect(formatCompactionElapsedMs(90_000, "en")).toBe("1 min 30 sec");
+		expect(formatCompactionElapsedMs(2_700_000, "en")).toBe("45 min");
+		expect(formatCompactionElapsedMs(3_599_600, "en")).toBe("1 hr");
+		expect(formatCompactionElapsedMs(5_400_000, "en")).toBe("1 hr 30 min");
+		expect(formatCompactionElapsedMs(86_390_000, "en")).toBe("1 day");
+		expect(formatCompactionElapsedMs(90_000_000, "en")).toBe("1 day 1 hr");
+
+		expect(formatCompactionElapsedMs(2_700_000, "ko")).toBe("45분");
+		expect(formatCompactionElapsedMs(5_400_000, "ko")).toBe("1시간 30분");
+		expect(formatCompactionElapsedMs(90_000_000, "ko")).toBe("1일 1시간");
 	});
 });

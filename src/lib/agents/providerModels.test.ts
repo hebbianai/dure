@@ -317,3 +317,20 @@ it("offers no sign-in after shutdown on this computer or SSH", () => {
 it("does not offer a custom model for Continue's Hub package option", () => {
 	expect(catalogAllowsCustomModel("continue", "version_unsupported")).toBe(false);
 });
+
+it("preserves a manual catalog across absent, malformed and unavailable work metadata", () => {
+	const base = { models: [{ value: "opaque", displayName: "Model" }] };
+	const legacy = parseProviderCatalog(base);
+	expect(legacy?.models).toHaveLength(1);
+	expect(legacy?.workLevels).toBeUndefined();
+	for (const workLevels of [true, null, { state: "ready", levels: { easy: [] } },
+		{ state: "ready", levels: { hard: [], medium: [], easy: [null] } }]) {
+		expect(parseProviderCatalog({ ...base, workLevels })).toEqual(legacy);
+	}
+	for (const workLevels of [
+		{ state: "ready", levels: { hard: [], medium: [], easy: [] } },
+		{ state: "unavailable", reason: "unconfirmed" },
+	]) {
+		expect(parseProviderCatalog({ ...base, workLevels })).toEqual({ ...legacy, workLevels });
+	}
+});

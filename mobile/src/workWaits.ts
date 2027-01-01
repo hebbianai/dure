@@ -14,7 +14,7 @@
 
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
-import { RESUME_SUMMARY_ANSWER } from "@/lib/agents/inputReason";
+import { resumeOption } from "@/lib/agents/inputReason";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { answerableQuestion } from "@/lib/agents/questionRequest";
@@ -34,7 +34,7 @@ import {
 } from "./agentChatPending";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import { allowRefusals } from "./allowRefusals";
-import type { UnifiedRow, UnifiedSource } from "./allSessions";
+import { sessionOrigin, type UnifiedRow, type UnifiedSource } from "./allSessions";
 import { continuesAfterResetText, failureRowText, limitResetsText, needsPersonParts } from "./agentRowText";
 import { approvalUnshownLine } from "./approvalUnshown";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
@@ -99,6 +99,8 @@ export interface ComputerAsks {
  * home, so they outlive its elements. */
 const presses = createRequestPresses();
 const diffs = openedDiffs();
+/** Unsent checks shared by Work and Talk, only for the lifetime of each menu. */
+const checkedResumes = new Set<string>();
 
 /** The request or wait a row stands for. A Host counts its attention ids from
  * the start of each terminal, so one alone names no request. */
@@ -127,6 +129,7 @@ export function needsYouKey(card: NeedsYouCard): string {
 /** What a press on the card is for: another offer of a model is another press,
  * also where the card stays (#4621). */
 export function pressKey(card: NeedsYouCard): string {
+	if (card.resumeChoice) return JSON.stringify([needsYouKey(card), card.resumeChoice.choices, card.resumeChoice.remember]);
 	const offer = card.view.goOnWithModel;
 	return offer ? JSON.stringify([needsYouKey(card), offer.stop, offer.model]) : needsYouKey(card);
 }
@@ -174,7 +177,11 @@ export function placeWaits(
 	{ keys, folders }: ComputerAsks,
 	leadsCards: readonly NeedsYouCard[] = [],
 ): void {
-	diffs.keep([...cards.map(needsYouKey), ...leadsCards.map(needsYouKey)]);
+	const waitingCards = [...cards, ...leadsCards];
+	diffs.keep(waitingCards.map(needsYouKey));
+	for (const key of checkedResumes) {
+		if (!waitingCards.some((card) => card.resumeChoice?.remember && needsYouKey(card) === key)) checkedResumes.delete(key);
+	}
 	presses.place([
 		...waiting(keys, keyAskKey).map(keyAskKey),
 		...waiting(folders, folderCardKey).map(folderCardKey),
@@ -371,7 +378,7 @@ export function wireCardOpen(item: HTMLElement, open: () => void): void {
 	item.classList.add("needs-you__card--openable");
 	item.addEventListener("click", (event) => {
 		const target = event.target;
-		if (target instanceof Element && target.closest("button, a, input, textarea, select, [role='button']")) {
+		if (target instanceof Element && target.closest("button, a, input, label, textarea, select, [role='button']")) {
 			return;
 		}
 		// The tap that ends selecting the card's own words opens nothing.
@@ -574,7 +581,7 @@ function askedInRow(
 	};
 }
 
-/** Only the computer can confirm the cursor is still on the summary option. */
+/** Only the computer can confirm the menu still stands untouched. */
 function renderResumeChoice(
 	card: NeedsYouCard,
 	answers: Readonly<Record<string, ApprovalAnswer>>,
@@ -599,11 +606,36 @@ function renderResumeChoice(
 	}
 	const buttons = element("div", "needs-you__actions");
 	const pick = actions.answerQuestion;
-	if (card.resumeChoice?.canAnswer && pick) {
-		const summary = element("button", "needs-you__action", t("home.resumeChoice.summary"));
-		summary.type = "button";
-		presses.wire(summary, key, () => answer?.state === "sending", () => pick(card, RESUME_SUMMARY_ANSWER.option));
-		buttons.append(summary);
+	const menu = card.resumeChoice;
+	if (menu && pick && answer?.problem !== "chat.approval.unconfirmed") {
+		const sending = () => answer?.state === "sending";
+		const check = menu.remember ? element("input") : undefined;
+		if (check) {
+			const remember = element("label", "needs-you__remember");
+			check.type = "checkbox";
+			check.checked = checkedResumes.has(key);
+			check.addEventListener("change", () => {
+				if (check.checked) checkedResumes.add(key);
+				else checkedResumes.delete(key);
+				// In a wide window, the same menu can be on both sides.
+				for (const peer of document.querySelectorAll<HTMLInputElement>(".needs-you__remember input")) {
+					if (peer.closest<HTMLElement>("[data-request]")?.dataset.request === key) peer.checked = check.checked;
+				}
+			});
+			presses.wire(check, key, sending);
+			remember.append(check, t("home.resumeChoice.remember", {
+				provider: PROVIDERS.claude.label,
+				computer: sessionOrigin(row.source).label,
+			}));
+			item.append(remember);
+		}
+		for (const choice of menu.choices) {
+			const button = element("button", "needs-you__action", t(`home.resumeChoice.${choice}`));
+			button.type = "button";
+			presses.wire(button, `${key}:${choice}`, sending, () =>
+				pick(card, resumeOption(choice, check?.checked === true)));
+			buttons.append(button);
+		}
 	}
 	const terminal = element("button", "needs-you__action", t("home.resumeChoice.terminal"));
 	terminal.type = "button";

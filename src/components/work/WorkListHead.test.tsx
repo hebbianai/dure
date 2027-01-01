@@ -20,6 +20,11 @@ function renderList() {
 	return render(<WorkConversationList />);
 }
 
+function Probe({ report }: { report: (shortcut: string) => void }) {
+	report(formatShortcutLabels(useShortcutKeys("quick-dispatch")));
+	return <WorkConversationList />;
+}
+
 describe("WorkListHead (#2651)", () => {
 	beforeEach(() => {
 		useStore.setState(initialStore, true);
@@ -75,13 +80,7 @@ describe("WorkListHead (#2651)", () => {
 
 	it("advertises New with its configured shortcut in the tooltip while keeping the accessible name 'New'", () => {
 		let expectedShortcut = "";
-		function Probe() {
-			expectedShortcut = formatShortcutLabels(
-				useShortcutKeys("quick-dispatch"),
-			);
-			return <WorkConversationList />;
-		}
-		render(<Probe />);
+		render(<Probe report={(shortcut) => { expectedShortcut = shortcut; }} />);
 
 		const newBtn = screen.getByRole("button", { name: t("work.new.title") });
 		expect(newBtn.getAttribute("aria-label")).toBe(t("work.new.title"));

@@ -1412,7 +1412,7 @@ async fn refused_steers_count_once_until_withdrawn() {
     busy_with_a_question(&state, &mut chat, "question-1").await;
     let budgets = budgets();
     let held: Vec<Held> = (1..=3).map(|n| entry(n, to(&agent), "hi")).collect();
-    let (interactions, (prefix, suffix)) =
+    let (_, (prefix, suffix)) =
         crate::client_link::waiting_patterns(&consent.profile_id, &agent, Kind::Message);
     for (n, held) in held[..2].iter().enumerate() {
         for _ in 0..2 {
@@ -1426,10 +1426,10 @@ async fn refused_steers_count_once_until_withdrawn() {
         assert_eq!(
             state
                 .store
-                .client_link_waiting(&interactions, (&prefix, &suffix), 0)
+                .client_link_queued((&prefix, &suffix))
                 .await
                 .unwrap(),
-            (0, u32::try_from(n + 1).unwrap()),
+            u32::try_from(n + 1).unwrap(),
             "each refused input counts once, including when its entry is retried"
         );
     }
@@ -1457,10 +1457,10 @@ async fn refused_steers_count_once_until_withdrawn() {
     assert_eq!(
         state
             .store
-            .client_link_waiting(&interactions, (&prefix, &suffix), 0)
+            .client_link_queued((&prefix, &suffix))
             .await
             .unwrap(),
-        (0, 0),
+        0,
         "withdrawing the queued fallbacks releases the recipient's budget"
     );
     assert!(provider.inputs().is_empty());
@@ -2302,4 +2302,256 @@ async fn a_relay_to_the_backend_it_came_from_settles_without_waiting_on_a_gate()
     assert_eq!(decided, NOT_DELIVERED);
     drop(in_flight);
     withdrawing.await.unwrap();
+}
+
+async fn set_coordinator_profile(
+    root: &TempDir,
+    state: &ServiceState,
+    interaction_profile: AgentInteractionProfileV1,
+) {
+    let mut selection = state
+        .store
+        .agent_runtime_selection(&coordinator())
+        .await
+        .unwrap()
+        .unwrap();
+    selection.interaction_profile = interaction_profile;
+    let profile = match interaction_profile {
+        AgentInteractionProfileV1::NativeCli => "native_cli",
+        AgentInteractionProfileV1::StructuredProtocol => "structured_protocol",
+    };
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(root.path().join("domain.sqlite")),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE agent_runtime_selections SET interaction_profile = ?2, selection_json = ?3 WHERE agent_id = ?1",
+    )
+    .bind(coordinator().as_str())
+    .bind(profile)
+    .bind(serde_json::to_string(&selection).unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+}
+
+async fn bind_coordinator_chat(
+    state: &ServiceState,
+) -> (
+    ChatConversation,
+    Arc<super::child_result_delivery_tests::RecordingCommands>,
+) {
+    let binding = AgentInteractionBindingV1 {
+        schema_version: 1,
+        interaction_session_id: AgentInteractionSessionIdV1::new("interaction-coordinator-chat")
+            .unwrap(),
+        agent_id: coordinator(),
+        provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        provider_conversation_ref: Some("coordinator-chat-conversation".into()),
+        runtime: AgentProviderRuntimeFenceV1 {
+            runtime_generation: "runtime-coordinator-chat".into(),
+            provider_epoch: "provider-coordinator-chat".into(),
+        },
+        timeline_epoch: AgentTimelineEpochV1::new("timeline-coordinator-chat").unwrap(),
+        binding_revision: 1,
+        history_complete: true,
+        created_at_ms: 10,
+        updated_at_ms: 10,
+    };
+    state
+        .store
+        .create_agent_interaction(&binding)
+        .await
+        .unwrap();
+    let commands = Arc::new(super::child_result_delivery_tests::RecordingCommands::default());
+    state
+        .agent_conversation_runtimes
+        .register(binding.clone(), commands.clone())
+        .unwrap();
+    (
+        ChatConversation {
+            binding,
+            sequence: 0,
+        },
+        commands,
+    )
+}
+
+/// Unread terminal inbox Messages left before an agent moved to Chat never
+/// block remote or relayed deliveries to its Chat conversation; Chat's own
+/// queued-input limit still applies.
+#[tokio::test]
+async fn stale_terminal_unread_does_not_hold_back_a_chat_agent() {
+    let (root, state, _deliverer, _context, consent) =
+        consented_waking("any", vec![DeliveryOutcome::Succeed; 80]).await;
+    linked_computer(&state).await;
+    for n in 1..=32u64 {
+        assert_eq!(
+            decided(
+                &state,
+                &consent,
+                &entry(n, to(&coordinator()), "hi"),
+                &budgets()
+            )
+            .await,
+            DELIVERED
+        );
+    }
+    assert!(matches!(
+        decided(
+            &state,
+            &consent,
+            &entry(33, to(&coordinator()), "hi"),
+            &budgets()
+        )
+        .await,
+        Decision::Wait {
+            recipient: Some(_),
+            ..
+        }
+    ));
+    for n in 1..=32u8 {
+        assert_eq!(
+            relay_to(&state, &RELAYS, COMPUTER, n, &coordinator(), "hi")
+                .await
+                .unwrap()["outcome"],
+            "delivered"
+        );
+    }
+    assert_eq!(
+        relay_to(&state, &RELAYS, COMPUTER, 33, &coordinator(), "hi")
+            .await
+            .unwrap()["outcome"],
+        "later"
+    );
+
+    let (mut chat, provider) = bind_coordinator_chat(&state).await;
+    set_coordinator_profile(&root, &state, AgentInteractionProfileV1::StructuredProtocol).await;
+    provider.lack_steering();
+    busy_with_a_question(&state, &mut chat, "question-after-switch").await;
+
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(33, to(&coordinator()), "hi"),
+            &budgets()
+        )
+        .await,
+        DELIVERED
+    );
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(34, to(&coordinator()), "hi"),
+            &budgets()
+        )
+        .await,
+        DELIVERED
+    );
+    assert!(matches!(
+        decided(
+            &state,
+            &consent,
+            &entry(35, to(&coordinator()), "hi"),
+            &budgets()
+        )
+        .await,
+        Decision::Wait {
+            recipient: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(
+        relay_to(&state, &RELAYS, COMPUTER, 33, &coordinator(), "hi")
+            .await
+            .unwrap()["outcome"],
+        "delivered"
+    );
+    assert_eq!(
+        relay_to(&state, &RELAYS, COMPUTER, 34, &coordinator(), "hi")
+            .await
+            .unwrap()["outcome"],
+        "delivered"
+    );
+    assert_eq!(
+        relay_to(&state, &RELAYS, COMPUTER, 35, &coordinator(), "hi")
+            .await
+            .unwrap()["outcome"],
+        "later"
+    );
+}
+
+/// Queued Chat inputs left before an agent moved back to its terminal never
+/// block remote or relayed deliveries to its terminal inbox.
+#[tokio::test]
+async fn stale_chat_queued_input_does_not_hold_back_a_terminal_agent() {
+    let (root, state, _deliverer, _context, consent) = consented("any").await;
+    linked_computer(&state).await;
+    let (mut chat, provider) = bind_coordinator_chat(&state).await;
+    set_coordinator_profile(&root, &state, AgentInteractionProfileV1::StructuredProtocol).await;
+    provider.lack_steering();
+    busy_with_a_question(&state, &mut chat, "question-before-switch").await;
+
+    for n in 1..=2u64 {
+        assert_eq!(
+            decided(
+                &state,
+                &consent,
+                &entry(n, to(&coordinator()), "hi"),
+                &budgets()
+            )
+            .await,
+            DELIVERED
+        );
+    }
+    assert!(matches!(
+        decided(
+            &state,
+            &consent,
+            &entry(3, to(&coordinator()), "hi"),
+            &budgets()
+        )
+        .await,
+        Decision::Wait {
+            recipient: Some(_),
+            ..
+        }
+    ));
+    for n in 1..=2u8 {
+        assert_eq!(
+            relay_to(&state, &RELAYS, COMPUTER, n, &coordinator(), "hi")
+                .await
+                .unwrap()["outcome"],
+            "delivered"
+        );
+    }
+    assert_eq!(
+        relay_to(&state, &RELAYS, COMPUTER, 3, &coordinator(), "hi")
+            .await
+            .unwrap()["outcome"],
+        "later"
+    );
+
+    set_coordinator_profile(&root, &state, AgentInteractionProfileV1::NativeCli).await;
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(3, to(&coordinator()), "hi"),
+            &budgets()
+        )
+        .await,
+        DELIVERED
+    );
+    assert_eq!(
+        relay_to(&state, &RELAYS, COMPUTER, 3, &coordinator(), "hi")
+            .await
+            .unwrap()["outcome"],
+        "delivered"
+    );
 }

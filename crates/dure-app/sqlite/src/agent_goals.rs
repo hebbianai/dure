@@ -596,6 +596,7 @@ pub(crate) async fn settle_for_selection_on(
 }
 
 async fn prepare_on(
+    checks: &crate::agent_history_index::Checks,
     connection: &mut SqliteConnection,
     request: &AgentGoalTurnRequestV1,
 ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
@@ -619,7 +620,10 @@ async fn prepare_on(
             "goal continuation belongs to another conversation",
         ));
     }
-    if timeline_cursor_on(connection, &binding).await? != request.expected_cursor {
+    // A failed turn may still be recovered after history verification.
+    if checks.contains(&binding)
+        || timeline_cursor_on(connection, &binding).await? != request.expected_cursor
+    {
         return Ok(None);
     }
     if settle_if_stopped_on(connection, &binding, &goal, request.intent.requested_at_ms)
@@ -637,6 +641,7 @@ async fn prepare_on(
 }
 
 async fn settle_stopped_on(
+    checks: &crate::agent_history_index::Checks,
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
     expected_revision: u64,
@@ -653,6 +658,9 @@ async fn settle_stopped_on(
     let Some(binding) = binding_for_agent_on(connection, agent_id).await? else {
         return Ok(None);
     };
+    if checks.contains(&binding) {
+        return Ok(None);
+    }
     settle_if_stopped_on(connection, &binding, &goal, observed_at_ms).await
 }
 
@@ -725,7 +733,7 @@ impl AgentGoalStore for SqliteDomainStore {
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|error| map_sqlx("prepare_agent_goal_turn", error))?;
-            let result = prepare_on(&mut connection, request).await?;
+            let result = prepare_on(&self.history_checks, &mut connection, request).await?;
             connection
                 .commit()
                 .await
@@ -746,9 +754,14 @@ impl AgentGoalStore for SqliteDomainStore {
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|error| map_sqlx("settle_stopped_agent_goal", error))?;
-            let result =
-                settle_stopped_on(&mut connection, agent_id, expected_revision, observed_at_ms)
-                    .await?;
+            let result = settle_stopped_on(
+                &self.history_checks,
+                &mut connection,
+                agent_id,
+                expected_revision,
+                observed_at_ms,
+            )
+            .await?;
             connection
                 .commit()
                 .await

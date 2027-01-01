@@ -56,7 +56,6 @@ export function AutomationEditor({
 	authority,
 	schedule,
 	note,
-	pro,
 	onSaved,
 	onClose,
 }: {
@@ -65,14 +64,13 @@ export function AutomationEditor({
 	schedule: AutomationSchedule;
 	/** What its row says beside whether it is on. */
 	note?: ScheduleNote;
-	pro: boolean;
 	onSaved: () => void;
 	onClose: () => void;
 }) {
 	const [saved, setSaved] = useState(schedule);
 	const [draft, setDraft] = useState(() => scheduleDraft(schedule));
 	const [step, setStep] = useState<AutomationStep>("trigger");
-	const [tab, setTab] = useState<"flow" | "runs">(pro ? "flow" : "runs");
+	const [tab, setTab] = useState<"flow" | "runs">("flow");
 	// Only the agents a schedule starts start in a project.
 	const startsAgents = schedule.runTemplate !== undefined;
 	const [projects, setProjects] = useState<ScheduleProject[]>([]);
@@ -160,7 +158,7 @@ export function AutomationEditor({
 		});
 	}
 	function run() {
-		if (!pro || dirty) return;
+		if (dirty) return;
 		const key = `schedule-run-${crypto.randomUUID()}`;
 		void action.perform(async () => {
 			const occurrence = await client.runOnce(saved, key, authority);
@@ -238,7 +236,7 @@ export function AutomationEditor({
 								<FormField label={t("automations.name")}>
 									<Input
 										value={draft.name}
-										disabled={!pro || locked}
+										disabled={locked}
 										onChange={(event) =>
 											setDraft({ ...draft, name: event.target.value })
 										}
@@ -264,7 +262,7 @@ export function AutomationEditor({
 								step={step}
 								setStep={setStep}
 								setDraft={setDraft}
-								disabled={!pro || locked}
+								disabled={locked}
 								projects={projects}
 							/>
 						</>
@@ -336,7 +334,7 @@ export function AutomationEditor({
 								{t(saved.enabled ? "automations.pause" : "automations.resume")}
 							</Button>
 							<div className="ml-auto flex items-center gap-2">
-								{pro && !shutdown && (
+								{!shutdown && (
 									<Button
 										size="sm"
 										variant="outline"
@@ -348,14 +346,12 @@ export function AutomationEditor({
 										{t("automations.testRun")}
 									</Button>
 								)}
-								{pro && (
-									<ConfirmationButton
-										disabled={!valid || locked || !dirty}
-										onClick={() => persist()}
-									>
-										{t("common.save")}
-									</ConfirmationButton>
-								)}
+								<ConfirmationButton
+									disabled={!valid || locked || !dirty}
+									onClick={() => persist()}
+								>
+									{t("common.save")}
+								</ConfirmationButton>
 							</div>
 						</div>
 					)}

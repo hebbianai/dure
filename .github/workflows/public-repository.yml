@@ -1026,13 +1026,12 @@ jobs:
     if: ${{ needs.plan.outputs.run_app_tests == 'true' }}
     # Compiles the tests of `pnpm app:verify` once for the app job's slices, and
     # runs the doc tests; app-lints runs the rest. workspace is every package but
-    # the control plane. library has the control plane's library tests, the only ones
-    # that compile it unoptimized, and programs its other test programs, which start
-    # or measure a real backend.
+    # the control plane. service and workflow split the unoptimized library
+    # tests. programs builds the tests that start or measure a real backend.
     strategy:
       fail-fast: false
       matrix:
-        set: [workspace, library, programs]
+        set: [workspace, service, workflow, programs]
     # Hosted in the merge queue too: the checkout's path is compiled into the
     # programs, and each persistent runner has another one.
     runs-on: ubuntu-24.04
@@ -1050,7 +1049,7 @@ jobs:
           shared-key: app-core
           # Only main's runs save it: a push refills it when main's copy no
           # longer fits (main-caches.mjs).
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.set == 'library' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.set == 'service' }}
       - name: Fetch the pinned Node
         shell: bash
         run: bash scripts/fetch-pinned-node.sh
@@ -1084,8 +1083,8 @@ jobs:
           - { set: workspace, slice: 1/3 }
           - { set: workspace, slice: 2/3 }
           - { set: workspace, slice: 3/3 }
-          - { set: library, slice: 1/2 }
-          - { set: library, slice: 2/2 }
+          - { set: service, slice: 1/1 }
+          - { set: workflow, slice: 1/1 }
           - { set: programs, slice: 1/6 }
           - { set: programs, slice: 2/6 }
           - { set: programs, slice: 3/6 }

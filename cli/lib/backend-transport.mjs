@@ -1,11 +1,11 @@
 import { localEndpointSupported, sshProfileReferences } from "./backend-profiles.mjs";
 import {
-  describeSshFailure,
+  sshFailureDetails,
   exchangeOverSshProfile,
   isSshDestination,
   savedSshDestination,
 } from "./backend-ssh-dial.mjs";
-import { PROFILE_SSH_OPTIONS } from "./backend-ssh-options.mjs";
+import { PROFILE_SSH_OPTIONS, sshOptionPath } from "./backend-ssh-options.mjs";
 import { controlPlaneProgram } from "./program-launch.mjs";
 import { exchangeCommandStdio } from "./backend-ssh-stdio.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
@@ -13,11 +13,12 @@ import {
   BackendTransportError,
   environmentRecipeRefusalDetails,
   integrationRefusalDetails,
+  refusalReasonDetails,
   remoteRefusalDetails,
+  saysWhatToDo,
   validTransportToken as validToken,
 } from "./backend-transport-error.mjs";
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
-import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -302,6 +303,11 @@ function decodeResponse(value, maximumBytes) {
   if (bytes.byteLength > maximumBytes) {
     fail("backend_transport_output_limit");
   }
+  if (bytes.byteLength === 0) {
+    fail("backend_transport_malformed_response", {
+      details: { reasonCode: "empty_response" },
+    });
+  }
   let source;
   try {
     source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -384,6 +390,7 @@ export function parseBackendTransportResponse(
     nowMs = Date.now(),
     profile,
     requestId,
+    readProviderRefusal,
     requiredCapabilities = [],
     maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
   },
@@ -450,7 +457,7 @@ export function parseBackendTransportResponse(
     if (disposition !== undefined && !validOperationDisposition(disposition)) {
       fail("backend_transport_malformed_response");
     }
-    const details = remoteRefusalDetails(profile, response.error);
+    const details = remoteRefusalDetails(profile, response.error, readProviderRefusal);
     if (details.code === "backend_operation_unsupported") {
       failBackendLacks(profile, "backend_transport_remote_error", details);
     }
@@ -519,6 +526,8 @@ function buildSshTransportArgv(
   if (!boundedPath(knownHostsFile)) {
     fail("backend_transport_reference_unavailable");
   }
+  const hostKeys = sshOptionPath(knownHostsFile);
+  if (hostKeys === null) fail("backend_transport_reference_unavailable");
   const connectTimeout =
     Math.max(1, Math.ceil(profile.transport.connectTimeoutMs / 1_000)) +
     (proxyCommand === undefined ? 0 : ROUTE_REPORT_SECONDS);
@@ -531,18 +540,20 @@ function buildSshTransportArgv(
     "-o",
     `ConnectTimeout=${connectTimeout}`,
     "-o",
-    `UserKnownHostsFile=${knownHostsFile}`,
+    `UserKnownHostsFile=${hostKeys}`,
   ];
   if (proxyCommand !== undefined) argv.push("-o", `ProxyCommand=${proxyCommand}`);
   if (profile.auth.kind === "identity_file") {
     if (!boundedPath(resolvedReferences.identityFile)) {
       fail("backend_transport_reference_unavailable");
     }
+    const identityFile = sshOptionPath(resolvedReferences.identityFile);
+    if (identityFile === null) fail("backend_transport_reference_unavailable");
     argv.push(
       "-o",
       "IdentitiesOnly=yes",
       "-o",
-      `IdentityFile=${resolvedReferences.identityFile}`,
+      `IdentityFile=${identityFile}`,
     );
   } else if (profile.auth.kind === "ssh_agent") {
     // With -F /dev/null, omitting IdentityFile lets ssh try its defaults after the agent.
@@ -697,9 +708,7 @@ function mapExchangeFailure(result, transportKind) {
   }
   if (transportKind === "ssh") {
     if (result.kind === "unavailable") fail("backend_transport_ssh_unavailable");
-    fail("backend_transport_ssh_failed", {
-      details: { context: describeSshFailure(result), ...(result.loginDenied && { login: "denied" }) },
-    });
+    fail("backend_transport_ssh_failed", { details: sshFailureDetails(result) });
   }
   if (result.code === GATEWAY_OTHER_RIGHTS_STATUS) fail("backend_transport_other_rights");
   fail("backend_transport_unavailable");
@@ -719,13 +728,14 @@ export async function performBackendProfileRequest(
   {
     deadlineMs: requestedDeadlineMs,
     localExchange = exchangeLocalBackendRequest,
+    readProviderRefusal,
     platform = process.platform, environment, spawnProcess, onStdout,
     clearResponse = false,
     maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
     now = Date.now,
     resolveSshReferences,
     signal,
-    sshCommand = "ssh",
+    sshCommand,
     sshExchange = exchangeSshBackendRequest,
     hmuxCommand,
   } = {},
@@ -782,7 +792,7 @@ export async function performBackendProfileRequest(
     } catch (error) {
       // A profile that pins no host key says so, with the way to pin one
       // again (#2232); any other failure to read its material stays opaque.
-      if (error?.code === "backend_transport_host_key_not_pinned") throw error;
+      if (error?.code === "backend_transport_host_key_not_pinned" || saysWhatToDo(error)) throw error;
       fail("backend_transport_reference_unavailable");
     }
     exchange = await exchangeOverSshProfile(
@@ -815,6 +825,7 @@ export async function performBackendProfileRequest(
       nowMs: now(),
       profile,
       requestId: request.requestId,
+      readProviderRefusal,
       requiredCapabilities,
       maxResponseBytes,
     });
@@ -847,27 +858,7 @@ export function backendTransportErrorReport(error, profile) {
         ? { capability: typed.details.capability }
         : {}),
       ...(typed.details?.code ? { remoteCode: typed.details.code } : {}),
-      ...(validToken(typed.details?.reasonCode)
-        ? { reasonCode: typed.details.reasonCode }
-        : {}),
-      ...(validToken(typed.details?.reasonCheck)
-        ? { reasonCheck: typed.details.reasonCheck }
-        : {}),
-      ...(isDureDomainIdV1(typed.details?.accountId)
-        ? { accountId: typed.details.accountId }
-        : {}),
-      ...(isDureDomainIdV1(typed.details?.alternative)
-        ? { alternative: typed.details.alternative }
-        : {}),
-      ...(validToken(typed.details?.reasonLogin)
-        ? { reasonLogin: typed.details.reasonLogin }
-        : {}),
-      ...(validToken(typed.details?.keptCause)
-        ? { keptCause: typed.details.keptCause }
-        : {}),
-      ...(validToken(typed.details?.pendingCheck)
-        ? { pendingCheck: typed.details.pendingCheck }
-        : {}),
+      ...refusalReasonDetails(typed.details),
       ...moveBackgroundDetails(typed.details),
       ...(validToken(typed.details?.providerCode)
         ? { providerCode: typed.details.providerCode }
@@ -882,6 +873,9 @@ export function backendTransportErrorReport(error, profile) {
       ...(typed.details?.backgroundWork
         ? { backgroundWork: typed.details.backgroundWork }
         : {}),
+      ...(typed.details?.logins ? { logins: typed.details.logins } : {}),
+      ...(typed.details?.services ? { services: typed.details.services } : {}),
+      ...(typed.details?.nextRoomAtMs ? { nextRoomAtMs: typed.details.nextRoomAtMs } : {}),
       ...(typed.details?.limitResetsAtMs !== undefined
         ? { limitResetsAtMs: typed.details.limitResetsAtMs }
         : {}),

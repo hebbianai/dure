@@ -56,6 +56,10 @@ pub(super) fn reconcile_existing(
         || persisted_request.agent_name != request.agent_name
         || persisted_request.worktree != request.worktree
         || persisted_request.provider_conversation_ref != request.provider_conversation_ref
+        // A racing preview can allocate another child UUID. The first plan
+        // owns it, and only the source is part of the caller's intent.
+        || persisted_request.provider_conversation_fork.as_ref().map(|fork| &fork.source_conversation_ref)
+            != request.provider_conversation_fork.as_ref().map(|fork| &fork.source_conversation_ref)
         || persisted_request.prompt_digest != request.prompt_digest
         || persisted_request.setup_command != request.setup_command
         || persisted_request.model != request.model

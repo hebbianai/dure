@@ -99,7 +99,7 @@ it("reads optional quiet interim progress on a personal message page and ignores
 		answer: "messages",
 		with: {
 			messages: [{ id: "m", conversation: "c", seq: 1, author: "p", body: "Investigate", mentions: [], clientId: "q", createdAtMs: 1, replies: 0 }],
-			progress: { summary: "Found the root cause.", updatedAtMs: 5_000, activityAtMs: 6_000 },
+			progress: { explicit: true, summary: "Found the root cause.", updatedAtMs: 5_000, activityAtMs: 6_000 },
 			more: false,
 		},
 	}, () => "local");
@@ -107,6 +107,12 @@ it("reads optional quiet interim progress on a personal message page and ignores
 		answer: "messages",
 		progress: { summary: "Found the root cause.", updatedAtMs: 5_000, activityAtMs: 6_000 },
 	});
+	const older = readHostAnswer({
+		answer: "messages",
+		with: { messages: [], progress: { summary: "Private transcript", activityAtMs: 6_000 } },
+	}, () => "local");
+	expect(older).toMatchObject({ progress: { activityAtMs: 6_000 } });
+	expect(older).not.toHaveProperty("progress.summary");
 	const malformed = readHostAnswer({
 		answer: "messages",
 		with: {

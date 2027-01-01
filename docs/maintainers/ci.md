@@ -101,11 +101,18 @@ list to edit. When a slice gets slow, give its set one more in the job's matrix.
 The checkout's path is compiled into the programs, so these jobs run on hosted
 machines in the merge queue too.
 
-To run one slice yourself:
+The control plane library runs in two sets. Only whole modules in
+[`workflow_tests.rs`](../../crates/dure-app/control-plane/src/workflow_tests.rs)
+choose a build. The `service` set also runs every test shared by both builds,
+including new modules without a feature. The 18 MiB check counts the larger
+build, including all shared fixtures. Plain `cargo test` still builds both
+sets in one program.
+
+To run the workflow set locally, use
 
 ```sh
-node scripts/app-core-tests.mjs build library
-node scripts/app-core-tests.mjs run library 1/2
+node scripts/app-core-tests.mjs build workflow
+node scripts/app-core-tests.mjs run workflow 1/1
 ```
 
 ## The required result
@@ -271,8 +278,10 @@ smoke, and those tests and lint.
 [Windows release build](../../.github/workflows/windows-release.yml) runs the same
 build and smokes for every release once its Release run has succeeded, from the
 release's own commit. The release doesn't wait for it, and it takes no Mac: the
-checkout helpers come from the release's Linux supply, and the terminal core
-proof from the newest nightly Windows build with the same recipe. It publishes
+programs for SSH hosts come from the release's Linux supply, and the terminal core
+proof from the newest nightly Windows build with the same recipe. The app lists
+those programs and downloads them from the release, as on macOS and Linux; a
+nightly build has no list, so it can't set up a terminal on a new host. It publishes
 nothing; its installer is unsigned and kept for 3 days. A failure opens an issue.
 A release run that made a draft of a branch, which is never published, gets no
 build.
