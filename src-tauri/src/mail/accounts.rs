@@ -151,7 +151,7 @@ impl Account {
     }
 
     pub fn permits(&self, service: Service, project: &Project) -> bool {
-        self.service == service && self.active() && self.projects.contains(project)
+        self.allows(service, project, None)
     }
 
     pub fn allows(
