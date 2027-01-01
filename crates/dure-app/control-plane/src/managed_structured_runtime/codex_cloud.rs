@@ -50,25 +50,32 @@ pub(super) fn diagnostic(code: &str) -> Option<&'static str> {
     }
 }
 
+/// Starts `program` with the PATH a new program gets now.
+fn cli(program: &Path) -> Result<Command, CommandError> {
+    let path = hebbian_bounded_process::person_launch::search_path();
+    let mut command = dure_provider_adapter::program_files::command(program, path.as_deref())
+        .map_err(|_| missing())?;
+    command.envs(hebbian_bounded_process::person_launch::path_override());
+    Ok(command.into())
+}
+
+fn missing() -> CommandError {
+    CommandError::new(
+        "cloud_cli_missing",
+        diagnostic("cloud_cli_missing").unwrap(),
+    )
+}
+
 pub(super) async fn check(program: &Path) -> Result<(), CommandError> {
     let version = timeout(
         Duration::from_secs(5),
-        Command::new(program)
-            .envs(hebbian_bounded_process::person_launch::path_override())
-            .arg("--version")
-            .kill_on_drop(true)
-            .output(),
+        cli(program)?.arg("--version").kill_on_drop(true).output(),
     )
     .await
     .ok()
     .and_then(Result::ok)
     .filter(|out| out.status.success())
-    .ok_or_else(|| {
-        CommandError::new(
-            "cloud_cli_missing",
-            diagnostic("cloud_cli_missing").unwrap(),
-        )
-    })?;
+    .ok_or_else(missing)?;
     let output = String::from_utf8_lossy(&version.stdout);
     let raw = output.trim().strip_prefix("codex-cli ").unwrap_or_default();
     let parts: Option<Vec<u32>> = raw
@@ -184,8 +191,7 @@ impl CodexCloud {
                     "This agent needs its original Codex login. Sign back in to continue.",
                 )
             })?;
-        let mut command = Command::new(&self.program);
-        command.envs(hebbian_bounded_process::person_launch::path_override());
+        let mut command = cli(&self.program)?;
         command.current_dir(&self.cwd).envs(login.values());
         for key in login.removals() {
             command.env_remove(key);

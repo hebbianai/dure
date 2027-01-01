@@ -28,6 +28,40 @@ fn fixture(dir: &TempDir, script: &str) -> PathBuf {
     cli
 }
 
+/// `cli` as npm installs Codex: a script for Node that starts the program.
+#[cfg(windows)]
+fn installed_by_npm(dir: &TempDir, cli: &Path) -> PathBuf {
+    let script = dir
+        .path()
+        .join("npm/node_modules/@openai/codex/bin/codex.js");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    // Codex gets the console's Ctrl+C itself, and its script waits for it.
+    let starts = format!(
+        r#"
+const child = require("child_process").spawn({}, process.argv.slice(2), {{ stdio: "inherit" }});
+process.on("SIGINT", () => {{}});
+child.on("exit", (code) => process.exit(code ?? 1));
+"#,
+        json!(cli)
+    );
+    std::fs::write(&script, starts).unwrap();
+    script
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn npms_codex_is_cloud_capable_too() {
+    let dir = TempDir::new().unwrap();
+    for (version, refused) in [("0.178.9", Some("cloud_cli_old")), ("0.179.0", None)] {
+        let cli = fixture(&dir, &format!("echo codex-cli {version}"));
+        let checked = check(&installed_by_npm(&dir, &cli)).await;
+        assert_eq!(
+            checked.err().map(|error| error.code),
+            refused.map(Into::into)
+        );
+    }
+}
+
 #[tokio::test]
 async fn requires_a_cloud_capable_codex() {
     let dir = TempDir::new().unwrap();
@@ -733,6 +767,22 @@ fn waits_for_ctrl_c() {
 #[tokio::test]
 async fn stop_sends_ctrl_c_to_only_the_matching_cli() {
     let (temp, provider, binding) = client(&runs_until_ctrl_c()).await;
+    stops_with_ctrl_c(temp, provider, binding).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stop_reaches_the_codex_behind_npms_script() {
+    let (temp, mut provider, binding) = client(&runs_until_ctrl_c()).await;
+    provider.program = installed_by_npm(&temp, &provider.program);
+    stops_with_ctrl_c(temp, provider, binding).await;
+}
+
+async fn stops_with_ctrl_c(
+    temp: TempDir,
+    provider: CodexCloud,
+    binding: AgentInteractionBindingV1,
+) {
     let first = intent(&binding, "first");
     provider
         .service

@@ -28,7 +28,12 @@ pub async fn probe_target(
 ) -> Result<bool, Error> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-    let mut command = tokio::process::Command::new(executable);
+    let path = hebbian_bounded_process::person_launch::search_path();
+    let Ok(command) = dure_provider_adapter::program_files::command(executable, path.as_deref())
+    else {
+        return Ok(false);
+    };
+    let mut command = tokio::process::Command::from(command);
     command
         .args(["app-server", "-c", "features.plugins=false"])
         .stdin(std::process::Stdio::piped())
@@ -138,6 +143,39 @@ pub async fn probe_target(
     let _ = child.kill().await;
     let _ = child.wait().await;
     result
+}
+
+/// npm installs Codex as a script, which Windows starts only through Node.
+#[cfg(all(windows, test))]
+#[tokio::test]
+async fn npms_codex_answers_for_the_login_it_would_start_with() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("node_modules/@openai/codex/bin/codex.js");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    let answers = r#"
+require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === "initialize") console.log(JSON.stringify({ id, result: { codexHome: process.env.CODEX_HOME } }));
+  if (method === "account/read") console.log(JSON.stringify({ id, result: { account: { type: "chatgpt" } } }));
+});
+"#;
+    std::fs::write(&script, answers).unwrap();
+    let environment =
+        hmux_client::ProviderStateEnvironment::new(std::collections::BTreeMap::from([(
+            "CODEX_HOME".to_owned(),
+            temp.path().to_string_lossy().into_owned(),
+        )]))
+        .unwrap();
+    assert!(
+        confirm_target_login(
+            &script,
+            &environment,
+            Some(temp.path()),
+            std::time::Duration::from_secs(30),
+        )
+        .await
+        .unwrap()
+    );
 }
 
 #[cfg(all(unix, test))]

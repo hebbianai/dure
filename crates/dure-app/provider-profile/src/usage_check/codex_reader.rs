@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
+use dure_provider_adapter::program_files;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
@@ -199,7 +200,15 @@ async fn probe_profile(
     codex_home: &Path,
 ) -> Result<CodexUsageReading, &'static str> {
     require_login_file(codex_home)?;
-    let mut probe = Command::new(dunce::simplified(&command.executable));
+    let path = command
+        .environment
+        .iter()
+        .find(|(name, _)| super::launch::same_name(name, "PATH"))
+        .map(|(_, path)| std::ffi::OsStr::new(path));
+    let mut probe = program_files::command(dunce::simplified(&command.executable), path)
+        .map_err(|_| "codex_usage_probe_spawn_failed")?;
+    hebbian_bounded_process::without_console_window(&mut probe);
+    let mut probe = Command::from(probe);
     probe
         // App Server is the complete probe interface. TUI execution policy
         // flags are unrelated to this protocol and have changed across Codex
