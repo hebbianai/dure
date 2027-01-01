@@ -549,8 +549,9 @@ pub(crate) async fn mail_agent_connections(
     let body = json!({"schemaVersion":1, "agentId":agent_id, "session":session});
     let operation = "apps.project.v1";
     let (answer, server) = if profile == "local" {
-        let route = DureBackendRouteV1::Selected {
-            profile_id: Some(profile),
+        let local = relay::local().ok_or("unavailable")?;
+        let route = DureBackendRouteV1::Exact {
+            authority: route_authority::authority_for(&local),
         };
         let answer = transport
             .request(
@@ -562,13 +563,6 @@ pub(crate) async fn mail_agent_connections(
             )
             .await
             .map_err(|_| "unavailable")?;
-        let local = relay::local().ok_or("unavailable")?;
-        if !answer
-            .route_authority
-            .same_route(&route_authority::authority_for(&local))
-        {
-            return Err("unavailable");
-        }
         (answer.result, None)
     } else {
         // A profile may pin several machines. Only the connection that
