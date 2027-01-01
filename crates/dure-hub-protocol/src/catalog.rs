@@ -51,6 +51,9 @@ pub struct HubCatalogEntry {
     pub channel_epoch: String,
     pub host_instance_id: String,
     pub terminal_epoch: String,
+    /// What the session's Host negotiates. Empty for a phone that reads none
+    /// ([`HubHello::reads_no_capabilities`](crate::hello::HubHello)), never
+    /// left out: every phone so far fails on a row without the field.
     pub capabilities: Vec<String>,
     /// 이 세션이 무엇을 실행하도록 띄워졌는지, 이름만.
     ///

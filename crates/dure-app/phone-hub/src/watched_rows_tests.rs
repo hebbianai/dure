@@ -2218,6 +2218,63 @@ fn catalog_turn_failures_are_structured_and_only_for_phones_that_ask() {
     }
 }
 
+/// The names are about half of a row, and Work reads the list every 2 seconds
+/// (#5590). The field stays on the wire, empty: no phone reads a row without it.
+#[test]
+fn a_phone_that_reads_no_capabilities_gets_rows_without_their_names() {
+    use crate::server::{CatalogSource, HubServices};
+    use crate::test_hub::{NoSessions, TestHub};
+    use dure_hub_protocol::{
+        frame,
+        hello::{self, HubRequest},
+    };
+
+    const NAMES: usize = 60;
+    struct Busy;
+    impl CatalogSource for Busy {
+        fn catalog(&self) -> HubCatalog {
+            let mut catalog = NoSessions.catalog();
+            catalog.sessions = (0..80)
+                .map(|agent| {
+                    let mut row = row(&format!("agent-{agent}"));
+                    row.prompt_while_working = true;
+                    row.capabilities = (0..NAMES)
+                        .map(|name| format!("terminal_capability_name_{name}_v1"))
+                        .collect();
+                    row
+                })
+                .collect();
+            catalog
+        }
+    }
+
+    let hub = TestHub::start(|_| HubServices::catalog_only(Arc::new(Busy)));
+    let older = hello::encode_hello_for(hub.token(), HubRequest::Catalog).unwrap();
+    let mut stream = hub.send(&older);
+    hello::read_ack(&mut stream).unwrap();
+    let before = frame::read_bytes(&mut stream, frame::MAX_CATALOG_BYTES).unwrap();
+    let after =
+        frame::read_bytes(&mut hub.ask(HubRequest::Catalog), frame::MAX_CATALOG_BYTES).unwrap();
+    assert!(
+        after.len() * 2 < before.len(),
+        "{} of {} bytes",
+        after.len(),
+        before.len()
+    );
+
+    let mut older: Value = serde_json::from_slice(&before).unwrap();
+    let mut newer: Value = serde_json::from_slice(&after).unwrap();
+    for row in older["sessions"].as_array_mut().unwrap() {
+        let names = row["capabilities"].as_array_mut().unwrap();
+        assert_eq!(names.len(), NAMES, "an older phone gets them");
+        names.clear();
+    }
+    for list in [&mut older, &mut newer] {
+        list["now_unix_ms"] = Value::Null;
+    }
+    assert_eq!(newer, older, "nothing else differs");
+}
+
 #[test]
 fn watched_turn_failures_clear_with_the_error() {
     let rows = Rows::new();
