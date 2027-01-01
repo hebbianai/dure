@@ -163,7 +163,7 @@ function workflowArguments(args) {
 
 export function windowsCommands(args) {
   const run = ["nextest", "run", ...BACKEND];
-  const packages = ["dure-provider-runtime", "dure-provider-profile", "dure-provider-adapter", "dure-app"];
+  const packages = ["dure-provider-runtime", "dure-provider-profile", "dure-provider-adapter", "dure-phone-hub", "dure-app"];
   const backend = [...run, ...packages.flatMap((name) => ["-p", name])];
   if (!args.includes("--lib") && args.some((arg) => ["--bins", "--bin", "--test"].includes(arg))) {
     return [[...backend, ...args]];

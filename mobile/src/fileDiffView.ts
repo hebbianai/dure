@@ -17,6 +17,7 @@
  * one place where "this cannot be undone" is said.
  */
 
+import { pathBasename } from "@/lib/files/paths";
 import { element, loader } from "./dom";
 import { type DiffRow, parseUnifiedDiff } from "./fileDiff";
 import { t } from "./i18n";
@@ -98,20 +99,15 @@ export function patchFromOutcome(outcome: FileDiffOutcome): FilePatch {
   };
 }
 
-/** The last path segment. The header has room for a name, not a path. */
-function fileName(path: string): string {
-  const cut = path.lastIndexOf("/");
-  return cut === -1 ? path : path.slice(cut + 1);
-}
-
-/** The glass header: back, the file's name, and its ± under it. */
+/** The glass header: back, the file's name, and its ± under it. It has room
+ * for a name, not a path. */
 function header(model: FileDiffModel, actions: FileDiffActions): HTMLElement {
   const bar = element("header", "session__header session__header--center");
 
   bar.append(backButton(actions.back));
 
   const text = element("div", "session__heading diff__heading");
-  text.append(element("h1", "session__title", fileName(model.path)));
+  text.append(element("h1", "session__title", pathBasename(model.path)));
   const patch = model.patch;
   if (patch.kind === "read" && (patch.added !== undefined || patch.deleted !== undefined)) {
     const counts = element("p", "diff__counts");

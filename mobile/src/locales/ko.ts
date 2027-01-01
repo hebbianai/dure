@@ -131,6 +131,7 @@ export const ko: Record<string, string> = {
   "new.projectAccounts.notAllowed": "{account} 계정은 {project} 프로젝트의 계정이 아닙니다. 다른 계정을 고르세요.",
   "new.cloud.ifPossible": "가능하면 {cloud}",
   "new.cloud.otherwise": "안 되면 {computer}",
+  "new.folder.nameRefused": "{computer}에서 쓸 수 없는 폴더 이름입니다. 다른 이름을 쓰세요.",
   "new.cloud.picked": "{cloud}에서는 직접 고른 항목({picks})을 쓸 수 없습니다.",
   "new.cloud.pick.model": "모델",
   "new.cloud.pick.effort": "추론 노력",

@@ -5,6 +5,7 @@
  * alone writes the trust, once it has checked that the start still waits.
  */
 
+import { pathParts } from "@/lib/files/paths";
 import { visiblePath } from "@/lib/ui/visibleText";
 import type { HubSessions } from "./allSessions";
 import { sendFolderAnswer } from "./approvalAnswers";
@@ -153,12 +154,11 @@ function trustEffect(
 function folderPath(folder: string): HTMLElement {
 	const path = element("code", "folder-ask__path");
 	path.dir = "ltr";
-	const names = visiblePath(folder).split("/");
-	names.forEach((name, index) => {
+	pathParts(visiblePath(folder)).forEach(({ name, separator }, index) => {
 		if (index > 1) path.append(document.createElement("wbr"));
 		const part = element("span", "folder-ask__name");
 		part.append(element("bdi", "", name));
-		if (index < names.length - 1) part.append("/");
+		part.append(separator);
 		path.append(part);
 	});
 	return path;
