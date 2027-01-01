@@ -307,7 +307,7 @@ function browse(path: string | null): FolderBrowserOutcome {
 function createFolder(parent: string, name: string): FolderBrowserOutcome {
   const trimmed = name.trim();
   if (!trimmed || trimmed.includes("/")) {
-    return { ok: false, path: null, entries: [], detail: "폴더 이름에 쓸 수 없는 글자가 있습니다", code: "invalid_name" };
+    return { ok: false, path: null, entries: [], detail: "폴더 이름에 쓸 수 없는 글자가 있습니다", code: "invalid_folder_name" };
   }
   const path = `${parent}/${trimmed}`;
   if (!folders[parent]) folders[parent] = [];

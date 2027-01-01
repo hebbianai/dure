@@ -50,7 +50,7 @@ fn create_inside(
 ) -> HubFolderBrowserResult {
     let Some(name) = folder_name(name) else {
         return HubFolderBrowserResult::refused(
-            "The folder name cannot contain a path",
+            "This name can't be used for a folder. Choose another one.",
             "invalid_folder_name",
         );
     };
