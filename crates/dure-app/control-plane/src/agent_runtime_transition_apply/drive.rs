@@ -175,14 +175,26 @@ pub(super) async fn drive_prepared_with_repeat(
                 )));
             }
             AgentRuntimeTransitionStateV1::SourceStopped => {
-                Box::pin(left_work::keep_restart(state, &transition)).await?;
-                if !transition.permits_target_effects() {
-                    return Ok(TransitionDriveOutcome::Deferred);
-                }
-                launched_at_ms = Some(transition.updated_at_ms);
-                let target = start_target(state, &transition, prepared_profile.take()).await;
+                let target = held_wake::watch(
+                    state,
+                    &transition,
+                    Box::pin(async {
+                        Box::pin(left_work::keep_restart(state, &transition))
+                            .await
+                            .map_err(TargetStartFailure::retryable)?;
+                        if !transition.permits_target_effects() {
+                            return Ok(None);
+                        }
+                        launched_at_ms = Some(transition.updated_at_ms);
+                        start_target(state, &transition, prepared_profile.take())
+                            .await
+                            .map(Some)
+                    }),
+                )
+                .await;
                 match target {
-                    Ok(started) => started,
+                    Ok(None) => return Ok(TransitionDriveOutcome::Deferred),
+                    Ok(Some(started)) => started,
                     Err(TargetStartFailure::RepairRequired {
                         failure,
                         replacement_authority,
@@ -199,6 +211,7 @@ pub(super) async fn drive_prepared_with_repeat(
                             },
                         )
                         .await?;
+                        held_wake::clear(state, &transition);
                         // A synchronous wake may have no input waiting.
                         // The incomplete scan skips parked transitions.
                         if replacement::can_retry_parked_chat(&parked) {

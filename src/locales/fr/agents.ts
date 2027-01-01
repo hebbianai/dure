@@ -665,6 +665,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.runtimeRepair.settings": "Le changement de modèle ou d’effort n’a pas démarré cette session : rien ne tourne.",
 	"agents.chat.runtimeRepair.folder": "Le déplacement de projet n’a pas démarré cette session : rien ne tourne.",
 	"agents.chat.runtimeRepair.restart": "La reprise n’a pas démarré cette session : rien ne tourne.",
+	"agents.chat.runtimeRepair.heldWake": "La session {session} utilise cette conversation. Une fois son travail terminé, arrêtez cette session en conservant la conversation pour que cet agent puisse se réveiller.",
 	"agents.chat.runtimeRepair.unknown": "Une modification n’a pas démarré cette session : rien ne tourne.",
 	"agents.chat.runtimeRepair.signInCause": "La connexion de ce compte est inutilisable.",
 	"agents.chat.runtimeRepair.checkCause": "Ce compte est inutilisable là où l’agent s’exécute. {check}",

@@ -330,8 +330,13 @@ own_ids! {
         "device_" => Ending::Hex(16),
     }
 
-    /// A terminal session.
+    /// A managed session.
     SessionId(id: str => id) {
+        "antigravity-chat-" => Ending::Hex(24),
+        "claude-chat-" => Ending::Hex(24),
+        "codex-chat-" => Ending::Hex(24),
+        "opencode-chat-" => Ending::Hex(24),
+        "pi-chat-" => Ending::Hex(24),
         "session-" => Ending::Hex(32),
         "session_" => Ending::Hex(32),
         "runtime-native-" => Ending::Hex(32),
@@ -1175,6 +1180,9 @@ log_events! {
         step: SettingsStep,
         code: Option<SystemCode>,
     );
+
+    /// A Chat wake has not started. A confirmed writer is named when known.
+    chat_wake_blocked(agent: Option<AgentId>, change: Option<ChangeId>, session: Option<SessionId>, cause: Option<Reason>);
 
     /// A Chat's runtime could not be attached, to the provider that was
     /// running it or to one started for it, after `waited`. `step` is how far

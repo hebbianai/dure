@@ -1,4 +1,5 @@
 const DOMAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
+const HMUX_OPAQUE_ID = /^[A-Za-z0-9._:+-]{1,256}$/;
 const PROVIDER_CONVERSATION_REF = /^[A-Za-z0-9._:/-]{1,160}$/;
 const WIRE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/;
 // Lower-case names people choose: agent, worktree and project names.
@@ -14,6 +15,12 @@ const SSH_HOST_ID = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,2047}$/;
 
 export function isDureDomainIdV1(value) {
   return typeof value === "string" && DOMAIN_ID.test(value);
+}
+
+/** Hmux's opaque identities include session IDs, workspace IDs, runner
+ * and host identities, terminal epochs and conversation IDs. */
+export function isHmuxOpaqueId(value) {
+  return typeof value === "string" && HMUX_OPAQUE_ID.test(value);
 }
 
 /** Provider references may start with punctuation and contain path segments. */

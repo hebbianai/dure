@@ -54,7 +54,11 @@ pub(super) enum FailedLogin {
 #[cfg(unix)]
 pub(super) struct Fixture {
     _root: TempDir,
-    _host: LifetimeLock,
+    host: LifetimeLock,
+    released: Option<(
+        hmux_client::recovery_journal::managed_create_ledger::ManagedCreateLedgerReservation,
+        String,
+    )>,
     hmux_runtime: PathBuf,
     pub(super) manager: Arc<ManagedStructuredRuntimeManager<SqliteDomainStore>>,
     pub(super) binding: AgentInteractionBindingV1,
@@ -237,6 +241,16 @@ pub(super) async fn chat_fixture(
     failed: Option<FailedLogin>,
     status: Option<&'static str>,
 ) -> Fixture {
+    driver_fixture(kind, failed, status, None).await
+}
+
+#[cfg(unix)]
+async fn driver_fixture(
+    kind: ManagedProviderKind,
+    failed: Option<FailedLogin>,
+    status: Option<&'static str>,
+    wake: Option<&mut crate::ServiceState>,
+) -> Fixture {
     let root = tempfile::Builder::new()
         .prefix("dll")
         .tempdir_in("/tmp")
@@ -360,17 +374,91 @@ pub(super) async fn chat_fixture(
         Arc::clone(&store),
     );
 
+    // The backend published the target binding and started its driver,
+    // but did not get to record TargetStarted.
+    let waking = wake.is_some();
+    let binding = if let Some(state) = wake {
+        state.store = Arc::clone(&store);
+        let asleep = crate::service_fixture::put_to_rest(state, &agent.agent_id, "rest").await;
+        let dure_app::AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken) = store
+            .authorize_agent_runtime_transition_wake(
+                &dure_app::AgentRuntimeTransitionWakeRequestV1 {
+                    schema_version: 1,
+                    operation_id: asleep.intent.operation_id,
+                    expected_journal_revision: asleep.journal_revision,
+                    wake_operation_id: OperationIdV1::new("wake").unwrap(),
+                    woken_at_ms: asleep.updated_at_ms + 1,
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("first wake")
+        };
+        manager
+            .replace_binding(&binding, &request, transition_runtime(&woken))
+            .await
+            .unwrap()
+    } else {
+        binding
+    };
+
     // The driver an earlier backend started, which only its exact stop ends.
     let files = runtime_files(&manager.configuration, &binding).unwrap();
     ensure_runtime_directory(&files.directory).unwrap();
     let workspace_id = agent.workspace_id.as_str();
-    let (host, receipt) = publish_completed_successor(
-        &discovery_root,
-        workspace_id,
-        &files.session_id,
-        &files.idempotency_key,
-        kind.id(),
-    );
+    let (host, receipt) = if waking {
+        wake::publish_target(
+            &discovery_root,
+            workspace_id,
+            &files.session_id,
+            &files.idempotency_key,
+        )
+    } else {
+        publish_completed_successor(
+            &discovery_root,
+            workspace_id,
+            &files.session_id,
+            &files.idempotency_key,
+            kind.id(),
+        )
+    };
+    let released = if waking {
+        // A new installation has a different launcher command. Replaying
+        // create cannot reproduce the earlier request digest.
+        managed_create_checkpoint::prepare_managed_create_checkpoint(
+            &files,
+            workspace_id,
+            &files.session_id,
+            &files.idempotency_key,
+            &digest("earlier launcher"),
+        )
+        .unwrap();
+        use hmux_client::recovery_journal::managed_create_ledger::{
+            ManagedCreateLedgerState, reserve,
+        };
+        let ManagedCreateLedgerState::Prepared(mut launch) = reserve(
+            &discovery_root,
+            workspace_id,
+            &files.session_id,
+            &files.idempotency_key,
+            &"a".repeat(64),
+        )
+        .unwrap() else {
+            panic!("first launch")
+        };
+        launch.checkpoint_pre_spawn_absence().unwrap();
+        launch
+            .mark_spawn_reserved(ProcessDescriptor {
+                process_id: 999_991,
+                start_marker: "999991-1".into(),
+            })
+            .unwrap();
+        launch.release_with_barrier_proof().unwrap();
+        Some((launch, serde_json::to_string(&receipt).unwrap()))
+    } else {
+        None
+    };
     frame(
         &hmux_runtime.with_extension("create-reconcile"),
         &ManagedCreateReconcileBrokerResponse::Completed(Box::new(receipt)),
@@ -432,7 +520,8 @@ pub(super) async fn chat_fixture(
     );
     Fixture {
         _root: root,
-        _host: host,
+        host,
+        released,
         hmux_runtime,
         manager: Arc::new(manager),
         binding,
@@ -444,6 +533,10 @@ pub(super) async fn chat_fixture(
         refused,
     }
 }
+
+#[cfg(unix)]
+#[path = "left_login_tests/wake.rs"]
+mod wake;
 
 /// A Codex app-server on `socket` running thread `thread-left` in `cwd` on
 /// the login in `home`, which fails there as `failed` says. Its newest turn

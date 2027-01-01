@@ -227,6 +227,7 @@ function WorkChatConversation({
 		goOnWithModel,
 	};
 	const repair = useAgentRuntimeRepair(agent.id, {
+		backendProfileId: profile.backendProfileId,
 		canSignIn: signIn !== undefined,
 		canChooseAccount: false,
 	});

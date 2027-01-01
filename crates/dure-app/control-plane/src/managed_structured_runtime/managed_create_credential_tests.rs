@@ -76,11 +76,11 @@ async fn credential_changed_request_stays_prepared_until_create_receipt_is_valid
         create_managed_connection_driver(
             &configuration,
             &binding,
-            "workspace-test",
-            root.path(),
+            ("workspace-test", root.path()),
             &files,
             environment("profile-a"),
             &settings,
+            ManagedLaunchMode::Ensure,
         )
         .await
         .unwrap();
@@ -119,11 +119,11 @@ async fn credential_changed_request_stays_prepared_until_create_receipt_is_valid
             let error = create_managed_connection_driver(
                 &configuration,
                 &binding,
-                "workspace-test",
-                root.path(),
+                ("workspace-test", root.path()),
                 &files,
                 environment("profile-b"),
                 &settings,
+                ManagedLaunchMode::Ensure,
             )
             .await
             .unwrap_err();
@@ -197,11 +197,11 @@ async fn credential_changed_request_stays_prepared_until_create_receipt_is_valid
             create_managed_connection_driver(
                 &configuration,
                 &binding,
-                "workspace-test",
-                root.path(),
+                ("workspace-test", root.path()),
                 &files,
                 environment("profile-c"),
                 &settings,
+                ManagedLaunchMode::Ensure,
             )
             .await
             .is_err()
@@ -224,11 +224,11 @@ async fn credential_changed_request_stays_prepared_until_create_receipt_is_valid
         create_managed_connection_driver(
             &configuration,
             &binding,
-            "workspace-test",
-            root.path(),
+            ("workspace-test", root.path()),
             &files,
             environment("profile-b"),
             &settings,
+            ManagedLaunchMode::Ensure,
         )
         .await
         .unwrap();

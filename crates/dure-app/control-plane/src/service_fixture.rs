@@ -69,6 +69,17 @@ pub(crate) async fn put_to_rest(
     agent: &AgentIdV1,
     operation: &str,
 ) -> AgentRuntimeTransitionRecordV1 {
+    let asleep = stop_for_replacement(state, agent, operation, true).await;
+    assert!(asleep.is_dormant(), "{asleep:?}");
+    asleep
+}
+
+pub(crate) async fn stop_for_replacement(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    operation: &str,
+    deferred: bool,
+) -> AgentRuntimeTransitionRecordV1 {
     let crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
         selection,
         authority,
@@ -98,16 +109,31 @@ pub(crate) async fn put_to_rest(
             conversation,
         )
         .unwrap(),
-        target_launch_selection: None,
+        target_launch_selection: (!deferred).then(|| dure_app::AgentRuntimeLaunchSelectionV1 {
+            model: None,
+            effort: Some(dure_app::AgentSpawnEffortSelectionV1::parse("high").unwrap()),
+            permission_mode: None,
+        }),
         workspace_move: None,
         requested_at_ms,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
         target_provider_id: None,
     };
-    let admitted = state.store.admit_deferred_agent_runtime_transition(&intent);
-    admitted.await.unwrap();
-    let asleep = state
+    if deferred {
+        state
+            .store
+            .admit_deferred_agent_runtime_transition(&intent)
+            .await
+            .unwrap();
+    } else {
+        state
+            .store
+            .admit_agent_runtime_transition(&intent)
+            .await
+            .unwrap();
+    }
+    state
         .store
         .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
             schema_version: 1,
@@ -117,9 +143,7 @@ pub(crate) async fn put_to_rest(
             advanced_at_ms: requested_at_ms + 1,
         })
         .await
-        .unwrap();
-    assert!(asleep.is_dormant(), "{asleep:?}");
-    asleep
+        .unwrap()
 }
 
 /// Transcript roots no fixture writes to.
@@ -750,6 +774,7 @@ fn open_service(
         turn_models: Default::default(),
         compactions: Default::default(),
         limit_moves: Default::default(),
+        held_wakes: Default::default(),
         stable_runtime_requests: Default::default(),
         rehost_watches: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),

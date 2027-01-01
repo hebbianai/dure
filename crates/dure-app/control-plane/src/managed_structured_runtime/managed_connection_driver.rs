@@ -51,6 +51,7 @@ pub(super) struct RuntimeFiles {
 
 #[derive(Debug)]
 pub(super) enum ManagedConnectionDriverCreateOutcome {
+    Existing(Box<SessionDescriptor>),
     Live(
         Box<SessionDescriptor>,
         Option<hmux_client::ProcessDescriptor>,
@@ -178,12 +179,16 @@ pub(super) fn codex_driver_detail(
 pub(super) async fn create_managed_connection_driver(
     configuration: &ManagedStructuredRuntimeConfiguration,
     binding: &AgentInteractionBindingV1,
-    workspace_id: &str,
-    cwd: &Path,
+    (workspace_id, cwd): (&str, &Path),
     files: &RuntimeFiles,
     environment: ProviderStateEnvironment,
     settings: &ProviderTurnSettings,
+    mode: super::ManagedLaunchMode,
 ) -> Result<ManagedConnectionDriverCreateOutcome, Error> {
+    let waking = matches!(
+        mode,
+        super::ManagedLaunchMode::TransitionEnsure { waking: true }
+    );
     let command = configuration.provider.command(
         &configuration.provider_launcher_executable,
         files,
@@ -251,6 +256,21 @@ pub(super) async fn create_managed_connection_driver(
             .canonical_create_identity_json()
             .map_err(|_| invalid())?,
     );
+    if waking
+        && !first_attempt
+        && let Some(descriptor) = super::managed_create_checkpoint::recover_wake(
+            configuration,
+            workspace_id,
+            files,
+            &request,
+            &request_digest,
+        )
+        .await?
+    {
+        return Ok(ManagedConnectionDriverCreateOutcome::Existing(Box::new(
+            descriptor,
+        )));
+    }
     prepare_managed_create_checkpoint(
         files,
         workspace_id,
@@ -274,6 +294,16 @@ pub(super) async fn create_managed_connection_driver(
                 | ManagedCreateAdvanceResolution::AuthorityUnavailable(_),
             ))
             | Err(_) => return Err(super::recovery_pending()),
+            Ok(Err(create_error))
+                if waking
+                    && create_error.code()
+                        == hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE =>
+            {
+                return Err(error(
+                    ErrorKind::RuntimeUnavailable,
+                    hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE,
+                ));
+            }
             Ok(Err(create_error)) => {
                 return Err(match create_error.disposition() {
                     ManagedCreateFailureDisposition::Rejected => {

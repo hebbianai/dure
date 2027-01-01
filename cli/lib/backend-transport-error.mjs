@@ -7,6 +7,7 @@ import { accountFolderSentence, firstSetupLogin } from "./contracts/account-prep
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
+import { heldWake } from "./contracts/conversation-writer-reasons.mjs";
 
 export const GIT_FOR_WINDOWS_MISSING = "Git for Windows is missing, so install it to run this command.";
 
@@ -248,10 +249,12 @@ export function refusalReasonDetails(details) {
 export function remoteRefusalDetails(profile, error, readProviderRefusal) {
   const { disposition, throughProfileId, queueId } = error.details ?? {};
   const provider = providerFailure(error);
+  const held = heldWake(error.details?.conversationHolderSessionId);
   // Remote text stays private but for sentences a reviewed contract reads.
   const remoteMessage = error.code === "environment_git_for_windows_missing" ? GIT_FOR_WINDOWS_MISSING
     : error.code === "project_accounts_not_allowed" && /^[^\p{C}]+ is kept for [^\p{C}]+\.$/u.test(error.message)
       ? error.message
+    : held && held.code === error.code ? held.message
     : firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ?? provider?.remoteMessage;
   const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
   const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);

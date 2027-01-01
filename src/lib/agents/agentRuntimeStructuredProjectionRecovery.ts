@@ -387,7 +387,14 @@ export function createStructuredAgentRuntimeProjectionRecovery(
 				request.kind === "initial_attach"
 					? await observeRuntimeConvergence(
 							{
-								inspect: () => dependencies.inspect(source),
+								inspect: async () => {
+									const current = await dependencies.inspect(source);
+									// A wake may discover a holder during this wait. Show
+									// it while continuing to follow the backend's retries.
+									if (current.state === "transitioning" && hasActiveAttach(attachSignals))
+										acceptObservation(state, current);
+									return current;
+								},
 							},
 							source.agentId,
 							{

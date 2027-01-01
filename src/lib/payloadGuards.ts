@@ -40,14 +40,7 @@ export function nonBlankString(value: unknown): value is string {
 	return typeof value === "string" && value.trim().length > 0;
 }
 
-const SAFE_OPAQUE_ID = /^[A-Za-z0-9._:+-]{1,256}$/;
-
-/** Hmux's opaque identity rule (session, workspace, runner, host, terminal
- *  epoch, provider and conversation ids): 1–256 ASCII letters, digits and
- *  `._:+-`. */
-export function safeOpaqueId(value: unknown): value is string {
-	return typeof value === "string" && SAFE_OPAQUE_ID.test(value);
-}
+export { isHmuxOpaqueId as safeOpaqueId } from "../../cli/lib/contracts/protocol-identity.mjs";
 
 /** Subset check: every observed key is allowed (missing keys are fine). */
 export function hasOnlyKeys(

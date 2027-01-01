@@ -37,6 +37,8 @@ pub(crate) use at_rest::{
     AgentRuntimeAtRestProjectionV1, AskedV1, Look, Tried, ask as ask_at_rest, ask_locked,
     holding as at_rest_holding, settle_restarts, try_locked as try_at_rest_locked,
 };
+mod held_wake;
+pub(crate) use held_wake::HeldWakes;
 mod inspection;
 pub(crate) mod left_work;
 pub(crate) mod project_move;

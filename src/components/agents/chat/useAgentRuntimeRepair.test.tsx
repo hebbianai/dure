@@ -26,8 +26,14 @@ const park = (patch: Partial<AgentRuntimeRepair> = {}) =>
 	useStore.setState({
 		agentRuntimeRepair: { "agent-1": { ...repair, ...patch } },
 	});
-const pane = { canSignIn: true, canChooseAccount: true };
-const render = () => renderHook(() => useAgentRuntimeRepair("agent-1", pane));
+const render = (backendProfileId = "local") =>
+	renderHook(() =>
+		useAgentRuntimeRepair("agent-1", {
+			backendProfileId,
+			canSignIn: true,
+			canChooseAccount: true,
+		}),
+	);
 
 beforeEach(() => {
 	mocks.resume.mockReset();
@@ -37,6 +43,19 @@ beforeEach(() => {
 afterEach(() => useStore.setState({ agentRuntimeRepair: {}, accounts: [] }));
 
 describe("an Agent's runtime change that did not start it", () => {
+	it("shows a held wake only on its own backend when two Agents share an ID", () => {
+		useStore.getState().setAgentRuntimeRepair("agent-1", {
+			operationId: "wake-1",
+			routeAuthority: testDureBackendRouteAuthority("backend-2", "generation-1", "remote"),
+			conversationHolderSessionId: "holder-1",
+		});
+		expect(render("local").result.current).toBeUndefined();
+		expect(render("remote").result.current?.presentation).toMatchObject({
+			conversationHolderSessionId: "holder-1",
+			steps: [],
+		});
+	});
+
 	it("offers nothing while no change is parked, and reads the Agent's runtime when it opens", async () => {
 		useStore.setState({ agentRuntimeRepair: {} });
 		expect(render().result.current).toBeUndefined();

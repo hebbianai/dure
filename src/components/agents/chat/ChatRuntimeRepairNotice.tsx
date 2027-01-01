@@ -102,8 +102,10 @@ export function ChatRuntimeRepairNotice({
 		choose_account: t("agents.chat.runtimeRepair.chooseAccount"),
 	};
 	const title = (
-		<span data-selectable className="block">
-			{t(CHANGE_SENTENCE[change ?? "unknown"])}
+		<span data-selectable className="block break-words">
+			{view.conversationHolderSessionId
+				? t("agents.chat.runtimeRepair.heldWake", { session: view.conversationHolderSessionId })
+				: t(CHANGE_SENTENCE[change ?? "unknown"])}
 		</span>
 	);
 	const actions = (

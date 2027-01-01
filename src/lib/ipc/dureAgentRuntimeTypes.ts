@@ -206,7 +206,11 @@ export type DureAgentRuntimeInspectResultV1 =
 	  }
 	| (RuntimeTransitionObservationV1 &
 			(
-				| { state: "transitioning"; stage: AgentRuntimeTransitionStageV1 }
+				| {
+						state: "transitioning";
+						stage: AgentRuntimeTransitionStageV1;
+						conversationHolderSessionId?: string;
+				  }
 				| { state: "dormant"; stage: "source_stopped"; restingSinceMs?: number; providerConversationRef?: string }
 			))
 	| DureAgentRuntimeRepairRequiredV1

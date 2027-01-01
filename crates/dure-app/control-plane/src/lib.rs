@@ -898,6 +898,7 @@ struct ServiceState {
     turn_models: agent_turn_model::TurnModels,
     compactions: agent_compaction::Compactions,
     limit_moves: phone_hub::LimitMoves,
+    held_wakes: agent_runtime_transition_apply::HeldWakes,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     rehost_watches: managed_rehost_recovery::RehostWatches,
     managed_rehost_recovery_wake: Notify,
