@@ -58,9 +58,9 @@ impl ProbeGate {
 
     fn try_begin(&mut self, now: Instant) -> bool {
         if self.in_flight
-            || self
-                .last
-                .is_some_and(|previous| now.saturating_duration_since(previous) < LOCAL_NETWORK_PROBE_DEBOUNCE)
+            || self.last.is_some_and(|previous| {
+                now.saturating_duration_since(previous) < LOCAL_NETWORK_PROBE_DEBOUNCE
+            })
         {
             return false;
         }
@@ -130,13 +130,19 @@ fn local_network_probe_enabled() -> bool {
 }
 
 fn local_network_probe_enabled_from(value: Option<&OsStr>) -> bool {
-    matches!(
-        value.and_then(OsStr::to_str),
-        Some("1" | "observe")
-    )
+    matches!(value.and_then(OsStr::to_str), Some("1" | "observe"))
 }
 
 fn schedule_local_network_probe(trigger: &'static str) {
+    struct ResetInFlight;
+    impl Drop for ResetInFlight {
+        fn drop(&mut self) {
+            LOCAL_NETWORK_PROBE_GATE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .finish();
+        }
+    }
     {
         let mut gate = LOCAL_NETWORK_PROBE_GATE
             .lock()
@@ -145,17 +151,9 @@ fn schedule_local_network_probe(trigger: &'static str) {
             return;
         }
     }
+    let reset = ResetInFlight;
     tauri::async_runtime::spawn_blocking(move || {
-        struct ResetInFlight;
-        impl Drop for ResetInFlight {
-            fn drop(&mut self) {
-                LOCAL_NETWORK_PROBE_GATE
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .finish();
-            }
-        }
-        let _reset = ResetInFlight;
+        let _reset = reset;
         let outcome = send_local_network_probe_packet();
         eprintln!("{}", format_local_network_probe_outcome(trigger, &outcome));
     });
@@ -647,7 +645,9 @@ mod tests {
         assert!(!local_network_probe_enabled_from(Some(OsStr::new("0"))));
         assert!(!local_network_probe_enabled_from(Some(OsStr::new("true"))));
         assert!(local_network_probe_enabled_from(Some(OsStr::new("1"))));
-        assert!(local_network_probe_enabled_from(Some(OsStr::new("observe"))));
+        assert!(local_network_probe_enabled_from(Some(OsStr::new(
+            "observe"
+        ))));
 
         assert_eq!(
             format_local_network_probe_outcome("startup", &Ok(())),

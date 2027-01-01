@@ -307,8 +307,7 @@ pub fn launch_via_launchd_until(
         starter_executable,
         desk.name(),
         associated_bundle_enabled(),
-    )
-    else {
+    ) else {
         return Err(LaunchFailure {
             step: LaunchStep::PlistRender,
             elapsed: started_at.elapsed(),
@@ -599,7 +598,6 @@ fn render_launchd_plist(
         label = escape_xml(label),
         exe = escape_xml(exe),
         service = escape_xml(service_name),
-        associated_bundle = associated_bundle,
     ))
 }
 
