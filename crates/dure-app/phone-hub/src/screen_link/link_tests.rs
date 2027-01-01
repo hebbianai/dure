@@ -27,7 +27,6 @@ use dure_hub_protocol::ssh_key_ask::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -174,6 +173,7 @@ struct Hub {
     recorded: Arc<Recorded>,
     widths: Arc<TerminalWidths>,
     path: PathBuf,
+    _listening: test_link::Listening,
     _root: tempfile::TempDir,
 }
 
@@ -185,7 +185,7 @@ impl Hub {
 
     fn hosting_with(write_limit: Duration) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("screen.sock");
+        let path = test_link::address(root.path(), "screen.sock");
         let recorded = Arc::new(Recorded::default());
         let widths = Arc::new(TerminalWidths::default());
         let link = HubLink::with_write_limit(
@@ -195,21 +195,16 @@ impl Hub {
             write_limit,
         );
         link.set_owner(Some("stable".into()));
-        let listener = UnixListener::bind(&path).unwrap();
-        std::thread::spawn({
+        let listening = test_link::listen(&path, {
             let link = Arc::clone(&link);
-            move || {
-                for stream in listener.incoming() {
-                    let link = Arc::clone(&link);
-                    std::thread::spawn(move || link.serve(stream.unwrap()));
-                }
-            }
+            move |stream| link.serve(stream)
         });
         Self {
             link,
             recorded,
             widths,
             path,
+            _listening: listening,
             _root: root,
         }
     }
@@ -238,7 +233,7 @@ impl Hub {
     }
 
     /// A control stream a test speaks on itself.
-    fn control(&self, channel: &str, generation: &str) -> (UnixStream, Greeting) {
+    fn control(&self, channel: &str, generation: &str) -> (LinkStream, Greeting) {
         self.control_serving(channel, generation, Probe::PREFIX)
     }
 
@@ -247,8 +242,8 @@ impl Hub {
         channel: &str,
         generation: &str,
         serves: &str,
-    ) -> (UnixStream, Greeting) {
-        let mut stream = UnixStream::connect(&self.path).unwrap();
+    ) -> (LinkStream, Greeting) {
+        let mut stream = LinkStream::connect(&self.path).unwrap();
         let hello = wire::encode_hello(Stream::Control {
             channel: channel.into(),
             generation: generation.into(),
@@ -264,8 +259,8 @@ impl Hub {
 struct Path(PathBuf);
 
 impl Dial for Path {
-    fn dial(&self) -> io::Result<UnixStream> {
-        UnixStream::connect(&self.0)
+    fn dial(&self) -> io::Result<LinkStream> {
+        LinkStream::connect(&self.0)
     }
 }
 
@@ -278,7 +273,7 @@ struct Answering<F> {
 
 fn answering<F>(answer: F) -> (Arc<dyn Answers>, Receiver<Snapshot>)
 where
-    F: Fn(UnixStream) + Send + Sync + 'static,
+    F: Fn(LinkStream) + Send + Sync + 'static,
 {
     let (widths, told) = channel();
     let screen = Answering {
@@ -303,12 +298,12 @@ fn echoing() -> Arc<dyn Answers> {
     .0
 }
 
-impl<F: Fn(UnixStream) + Send + Sync + 'static> Answers for Answering<F> {
+impl<F: Fn(LinkStream) + Send + Sync + 'static> Answers for Answering<F> {
     fn serves(&self) -> Vec<String> {
         self.serves.clone()
     }
 
-    fn answer(&self, serves: &str, stream: UnixStream) {
+    fn answer(&self, serves: &str, stream: LinkStream) {
         assert_eq!(serves, Probe::PREFIX);
         (self.answer)(stream);
     }
@@ -375,7 +370,7 @@ fn only_the_owners_screen_of_this_backend_is_taken() {
         assert!(matches!(refused, AttachError::Refused(given) if given == code));
     }
 
-    let mut later = UnixStream::connect(&hub.path).unwrap();
+    let mut later = LinkStream::connect(&hub.path).unwrap();
     let hello = json!({ "screen_link_version": 2, "stream": "control" });
     later
         .write_all(&frame::encode(&hello, wire::MAX_REQUEST_BYTES).unwrap())
@@ -598,7 +593,7 @@ impl Answers for KeyScreen {
         vec![wire::SSH_KEY_ANSWER.into()]
     }
 
-    fn answer(&self, serves: &str, stream: UnixStream) {
+    fn answer(&self, serves: &str, stream: LinkStream) {
         assert_eq!(serves, wire::SSH_KEY_ANSWER);
         key_asks::answer_key(stream, |answer, _| {
             self.answered.lock().unwrap().push(answer.clone());
@@ -731,7 +726,7 @@ impl Answers for FolderScreen {
         vec![wire::FOLDER_ANSWER.into()]
     }
 
-    fn answer(&self, serves: &str, stream: UnixStream) {
+    fn answer(&self, serves: &str, stream: LinkStream) {
         assert_eq!(serves, wire::FOLDER_ANSWER);
         folder_questions::answer_folder(stream, |answer, phone, _| {
             let mut answered = self.0.lock().unwrap();
@@ -954,8 +949,10 @@ fn widths_belong_to_the_attachment_that_was_told_them() {
 #[test]
 fn a_dial_that_fails_asks_where_the_hub_is_now() {
     let root = tempfile::tempdir().unwrap();
-    let (gone, now) = (root.path().join("gone"), root.path().join("now"));
-    let _listener = UnixListener::bind(&now).unwrap();
+    let (gone, now) = ["gone", "now"]
+        .map(|name| test_link::address(root.path(), name))
+        .into();
+    let _listening = test_link::listen(&now, drop);
     let asked = Arc::new(AtomicUsize::new(0));
     let address = screen::Address::new(gone.clone(), {
         let (asked, now) = (Arc::clone(&asked), now.clone());
@@ -1003,7 +1000,7 @@ fn without_a_screen_that_answers_the_kind_the_question_is_undeliverable_at_once(
     let (widths, _) = channel();
     let (_screen, _) = hub.attach(Arc::new(Answering {
         serves: vec!["another-kind".into()],
-        answer: |_: UnixStream| panic!("it does not serve the probe"),
+        answer: |_: LinkStream| panic!("it does not serve the probe"),
         widths: Mutex::new(widths),
     }));
     assert_eq!(hub.ask("status"), Probe::undeliverable());
@@ -1332,7 +1329,7 @@ fn the_next_screens_layout_comes_after_the_last_ones_leaving() {
 /// A refusal and an answer are often the last thing before the stream closes.
 #[test]
 fn what_was_said_before_the_stream_closed_is_still_read() {
-    let (mut peer, stream) = UnixStream::pair().unwrap();
+    let (mut peer, stream) = test_link::pair();
     peer.write_all(b"the answer").unwrap();
     drop(peer);
     let mut stream = UntilStream::new(stream, Instant::now() + SOON);
@@ -1346,7 +1343,7 @@ fn what_was_said_before_the_stream_closed_is_still_read() {
 #[test]
 fn a_connection_that_says_nothing_is_closed() {
     let hub = Hub::hosting();
-    let mut mute = UnixStream::connect(&hub.path).unwrap();
+    let mut mute = LinkStream::connect(&hub.path).unwrap();
     mute.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let connected = Instant::now();
     assert_eq!(mute.read(&mut [0]).unwrap(), 0);

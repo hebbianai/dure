@@ -1,7 +1,9 @@
 //! What a second local account, and this account with other rights, can do to
 //! a private pipe. For a machine that is thrown away: they make local accounts.
 
-use super::{WindowsNamedPipeListener, create_server_end, open_client_end};
+use super::{
+    PipeStream, WindowsNamedPipeListener, create_server_end, is_pipe_busy, open_client_end,
+};
 use crate::local_peer_identity::{
     PeerIdentityError, verify_named_pipe_same_user, verify_named_pipe_server_same_user,
 };
@@ -157,6 +159,8 @@ fn another_account_can_neither_open_nor_pass_for_a_private_pipe() {
         "{refused:?}"
     );
     drop(client);
+    let refused = PipeStream::connect(&theirs).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
     fs::write(base.path().join("enough"), "").unwrap();
     other.finish();
 }
@@ -192,7 +196,8 @@ try {
 $open = New-Object IO.Pipes.PipeSecurity
 $everyone = New-Object Security.Principal.SecurityIdentifier("S-1-1-0")
 $open.AddAccessRule((New-Object IO.Pipes.PipeAccessRule($everyone, "FullControl", "Allow")))
-$server = New-Object IO.Pipes.NamedPipeServerStream($Theirs, [IO.Pipes.PipeDirection]::InOut, 10, "Byte", "None", 0, 0, $open)
+# One for each of the two clients that come.
+$servers = 1..2 | ForEach-Object { New-Object IO.Pipes.NamedPipeServerStream($Theirs, [IO.Pipes.PipeDirection]::InOut, 10, "Byte", "None", 0, 0, $open) }
 [IO.File]::WriteAllText("$Base\said.txt", $said + "done")
 while (-not (Test-Path "$Base\enough")) { Start-Sleep -Milliseconds 100 }
 '@ | Set-Content "$Base\inner.ps1"
@@ -288,10 +293,54 @@ fn one_of_two_programs_of_an_account() {
     exchange(&client, true);
     exchange(&server, false);
     let to_client = verify_named_pipe_same_user(server.as_raw_handle());
-    let said = format!("server: {to_server:?}\nclient: {to_client:?}\ndone");
+    let streams = [us, other].map(|name| address(&format!("{name}-stream")));
+    let (stream_to_server, stream_to_client, _client) = both_ends_of_streams(streams, deadline);
+    let said = format!(
+        "server: {to_server:?}\nclient: {to_client:?}\nstream to the server: {stream_to_server:?}\nstream to the client: {stream_to_client:?}\ndone"
+    );
     fs::write(base.join(format!("{us}.txt")), said).unwrap();
     // The other end has to be there while it is looked at.
     wait_for(&base.join(format!("{other}.txt")));
+}
+
+/// What a stream makes of the other program as its server, and as its client.
+/// The last is the client this program is there, for as long as it is looked at.
+fn both_ends_of_streams(
+    [ours, theirs]: [PathBuf; 2],
+    deadline: Instant,
+) -> (io::ErrorKind, io::ErrorKind, OwnedHandle) {
+    let mut listener = WindowsNamedPipeListener::bind(&ours).unwrap();
+    // On a thread of its own: each client the other program makes needs an end.
+    let to_client = std::thread::spawn(move || {
+        loop {
+            let accepted = listener.accept_before(Some(deadline)).unwrap();
+            match accepted.into_stream_before(deadline).unwrap_err().kind() {
+                // The one that saw whose the pipe is, and left.
+                io::ErrorKind::UnexpectedEof => {}
+                refused => return refused,
+            }
+        }
+    });
+    let to_server = loop {
+        match PipeStream::connect(&theirs).unwrap_err().kind() {
+            io::ErrorKind::NotFound if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            refused => break refused,
+        }
+    };
+    // It says something all the same, as a client would that checks nothing.
+    let client = loop {
+        match open_client_end(&theirs) {
+            Err(error) if is_pipe_busy(&error) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            opened => break opened.unwrap(),
+        }
+    };
+    exchange(&client, true);
+    let to_client = to_client.join().unwrap();
+    (to_server, to_client, client)
 }
 
 #[test]
@@ -314,7 +363,9 @@ fn an_accounts_elevated_and_ordinary_programs_refuse_each_other() {
         let said = wait_for(&base.path().join(name).with_extension("txt"));
         assert!(
             said.contains("server: Err(SecurityPostureMismatch)")
-                && said.contains("client: Err(SecurityPostureMismatch)"),
+                && said.contains("client: Err(SecurityPostureMismatch)")
+                && said.contains("stream to the server: PermissionDenied")
+                && said.contains("stream to the client: PermissionDenied"),
             "{name}: {said}"
         );
     }

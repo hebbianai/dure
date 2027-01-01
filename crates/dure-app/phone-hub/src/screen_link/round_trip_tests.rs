@@ -2,9 +2,9 @@
 //! screen link to a screen and back (#1246): every kind in its own codec, and
 //! a kind nobody answers.
 
-use super::ScreenKind;
 use super::hub::{HubLink, Published};
 use super::screen::{self, Answers, Attachment, Dial};
+use super::{LinkStream, ScreenKind, test_link};
 use crate::alerts::AlertRules;
 use crate::host::ListedBox;
 use crate::layout::SidebarLayout;
@@ -20,7 +20,6 @@ use dure_hub_protocol::start_agent::HubStartAgentResult;
 use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
 use serde_json::Value;
 use std::io;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -44,28 +43,23 @@ struct Linked {
     link: Arc<HubLink>,
     path: PathBuf,
     phone: TestHub,
+    _listening: test_link::Listening,
     _root: tempfile::TempDir,
 }
 
 impl Linked {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("screen.sock");
+        let path = test_link::address(root.path(), "screen.sock");
         let link = HubLink::new(
             "g-1".into(),
             Arc::new(Nothing),
             Arc::new(TerminalWidths::default()),
         );
         link.set_owner(Some("stable".into()));
-        let listener = UnixListener::bind(&path).unwrap();
-        std::thread::spawn({
+        let listening = test_link::listen(&path, {
             let link = Arc::clone(&link);
-            move || {
-                for stream in listener.incoming() {
-                    let link = Arc::clone(&link);
-                    std::thread::spawn(move || link.serve(stream.unwrap()));
-                }
-            }
+            move |stream| link.serve(stream)
         });
         let phone = TestHub::start({
             let link = Arc::clone(&link);
@@ -82,6 +76,7 @@ impl Linked {
             link,
             path,
             phone,
+            _listening: listening,
             _root: root,
         }
     }
@@ -101,8 +96,8 @@ impl Linked {
 struct Path(PathBuf);
 
 impl Dial for Path {
-    fn dial(&self) -> io::Result<UnixStream> {
-        UnixStream::connect(&self.0)
+    fn dial(&self) -> io::Result<LinkStream> {
+        LinkStream::connect(&self.0)
     }
 }
 
@@ -111,7 +106,7 @@ impl Dial for Path {
 type Asked = (String, Value, Duration);
 
 /// How a test's screen answers one question of the kind it is named.
-type Answer = Box<dyn Fn(&str, UnixStream) + Send + Sync>;
+type Answer = Box<dyn Fn(&str, LinkStream) + Send + Sync>;
 
 /// A screen that answers the kinds it serves.
 struct Screen {
@@ -124,7 +119,7 @@ impl Answers for Screen {
         self.serves.clone()
     }
 
-    fn answer(&self, serves: &str, stream: UnixStream) {
+    fn answer(&self, serves: &str, stream: LinkStream) {
         (self.answer)(serves, stream);
     }
 
@@ -136,7 +131,7 @@ impl Answers for Screen {
 }
 
 /// Answer one question of kind `T` with `answer`, telling `asked` what came.
-fn reply<T: ScreenKind>(stream: UnixStream, asked: &Sender<Asked>, answer: T) {
+fn reply<T: ScreenKind>(stream: LinkStream, asked: &Sender<Asked>, answer: T) {
     screen::answer_round_trip::<T>(stream, |question, within, _| {
         let _ = asked.send((T::PREFIX.to_string(), question, within));
         answer

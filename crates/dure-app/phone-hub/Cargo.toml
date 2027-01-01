@@ -57,6 +57,10 @@ tokio = { version = "1", features = ["rt", "sync", "time"] }
 ureq = { version = "3.5", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
 url = "2"
 
+# The pipe to the app's screen (`screen_link/link_stream.rs`).
+[target.'cfg(windows)'.dependencies]
+hmux-local-platform = { path = "../../../hmux/crates/hmux-local-platform" }
+
 [features]
 # `test_phone`: a phone for tests of the hub's hosts.
 test-support = []
